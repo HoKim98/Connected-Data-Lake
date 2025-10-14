@@ -26,7 +26,7 @@ just install-dev
 You can download the latest prebuilt container image with
 
 ```bash
-docker pull quay.io/ulagbulag/wasm-direct:latest
+docker pull harbor.mobilex.kr/ulagbulag/wasm-direct:latest
 ```
 
 ## Getting Started
