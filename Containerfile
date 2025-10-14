@@ -6,13 +6,31 @@
 FROM nvcr.io/nvidia/deepstream:8.0-triton-multiarch AS base
 
 # Install dependencies
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install --reinstall -y \
     gstreamer1.0-libav \
+    gstreamer1.0-pipewire \
     gstreamer1.0-plugins-bad \
     gstreamer1.0-plugins-base \
     gstreamer1.0-plugins-good \
     gstreamer1.0-plugins-ugly \
+    gstreamer1.0-pulseaudio \
+    libdca0 \
+    libde265-0 \
+    libdvdnav4 \
+    libdvdread8 \
+    libfaad2 \
+    libflac12 \
+    libmjpegutils-2.1-0 \
+    libmp3lame0 \
+    libmpeg2-4 \
+    libmpeg2encpp-2.1-0 \
+    libmpg123-0 \
     libopenblas-dev \
+    libopenh264-7 \
+    libvo-aacenc0 \
+    libvpx9 \
+    libx264-164 \
+    libx265-199 \
     numactl \
     pipewire \
     # Cleanup
@@ -97,6 +115,9 @@ COPY --from=builder /src/LICENSE "/usr/share/licenses/wasm-direct/LICENSE"
 COPY --from=builder /out/gstreamer/*.so /usr/lib/x86_64-linux-gnu/gstreamer-1.0/
 COPY --from=builder /out/host/* /usr/local/bin/
 COPY --from=builder /out/services /var/lib/wasm-direct/services
+
+# Configure environment variables
+RUN XDG_RUNTIME_DIR="/run/user/2000"
 
 # Mark as executable
 CMD [ "./wasm-direct", "gateway" ]

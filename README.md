@@ -143,6 +143,29 @@ docker run \
         --topic "${KAFKA_TOPIC}"
 ```
 
+##### Automatic Speech Recognition (ASR) + Record Desktop Audio Sink
+
+```bash
+# TODO(user): Please download the proper whisper model into the directory.
+MODEL_HOME=~/Models
+
+pw-record --format f32 --channels 1 --rate 16000 - \
+    | docker run -i \
+        --gpus all \
+        --rm \
+        --privileged \
+        --volume "${MODEL_HOME}:/data:ro" \
+        --volume "/run/user:/run/user:ro" \
+        "harbor.mobilex.kr/ulagbulag/wasm-direct:latest" \
+    gst-launch-1.0 --quiet fdsrc \
+    ! audio/x-raw,format=F32LE,channels=1,rate=16000 \
+    ! queue \
+    ! asrfilter device=gpu:0 whisper-model-path="/data/ggml-large-v3.bin" \
+    ! fdsink
+```
+
+pw-record --channels 1 --format f32 --rate 16000 - | gst-launch-1.0 audiotestsrc ! 'audio/x-raw,format=F32LE,rate=16000,channels=1' ! queue ! asrfilter device=gpu:0 whisper-model-path=/data/ggml-large-v3.bin ! fdsink
+
 ## License
 
 Please check the [LICENSE](/LICENSE) file.
