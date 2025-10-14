@@ -1,0 +1,32 @@
+[package]
+name = "wasm-direct-service-apache-iceberg-sql"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[dependencies]
+wasm-direct-sdk = { workspace = true, features = [
+    "async",
+    "serde-json",
+    "std",
+] }
+
+iceberg = { workspace = true, features = ["storage-all", "tokio"] }

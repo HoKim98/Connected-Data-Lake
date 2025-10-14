@@ -1,0 +1,94 @@
+package wasm-direct:core@0.1.0;
+
+interface filesystem {
+    use error.{error};
+
+    enum chunk-mode {
+        transfer-encoding,
+    }
+
+    record entry-options {
+        max-entries: u32,
+        prefix: option<string>,
+        recursive: bool,
+        sorted: bool,
+    }
+
+    record lock-options {
+        ttl-ns: option<s64>,
+        writable: bool,
+    }
+
+    enum remove-options {
+        all,
+        directory,
+        file,
+    }
+
+    record metadata {
+        // A file's cachable ETag.
+        etag: option<string>,
+
+        // A canonical file path.
+        key: string,
+
+        // A file's last modified date.
+        last-modified: option<s64>,
+
+        // A file's mode.
+        mode: u32,
+
+        // A file content size.
+        // Could be `0` if not supported.
+        size: u64,
+    }
+
+    resource file {
+        chunked: func(mode: chunk-mode);
+
+        copy: func(to: borrow<file>) -> result<u64, error>;
+
+        from-bytes: static func(bytes: list<u8>) -> file;
+
+        flush: func() -> result<_, error>;
+
+        metadata: func() -> result<metadata, error>;
+
+        read: func(count: u64) -> result<list<u8>, error>;
+
+        read-to-end: func() -> result<list<u8>, error>;
+
+        reserve: func(additional: u64) -> result<u64, error>;
+
+        sync: func() -> result<_, error>;
+
+        write: func(bytes: list<u8>, flush: bool) -> result<u64, error>;
+    }
+
+    variant file-entry {
+        dir(list<metadata>),
+        file(metadata),
+    }
+
+    resource filesystem {
+        // connect: static func(name: string) -> result<filesystem, error>;
+
+        current: static func() -> result<filesystem, error>;
+
+        create: func(key: string, mkdir: bool) -> result<file, error>;
+
+        entry: func(key: string, options: entry-options) -> result<file-entry, error>;
+
+        exists: func(key: string) -> result<_, error>;
+
+        get: func(key: string) -> result<file, error>;
+
+        metadata: func(key: string) -> result<metadata, error>;
+
+        mkdir: func(key: string, recursive: bool) -> result<_, error>;
+
+        remove: func(key: string, options: remove-options) -> result<_, error>;
+
+        rename: func(src: string, dst: string) -> result<_, error>;
+    }
+}

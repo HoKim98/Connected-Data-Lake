@@ -1,0 +1,19 @@
+[target.wasm32-unknown-unknown]
+rustflags = ["--cfg=target_wasm"]
+
+[target.wasm32-wasip2]
+runner = "wasmtime"
+rustdocflags = ["--cfg=target_wasm", "--cfg=tokio_unstable"]
+rustflags = ["--cfg=target_wasm", "--cfg=tokio_unstable"]
+
+[build]
+rustdocflags = ["--cfg=target_native"]
+rustflags = ["--cfg=target_native"]
+
+[env]
+WASI_SDK_PATH = "/opt/wasi-sdk"
+WASI_SYSROOT = "/opt/wasi-sdk/share/wasi-sysroot"
+
+# [unstable]
+# build-std = ["std", "panic_abort"]
+# build-std-features = ["panic_immediate_abort"]

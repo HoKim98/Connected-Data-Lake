@@ -1,0 +1,24 @@
+package wasm-direct:core@0.1.0;
+
+interface metadata {
+    enum kind {
+        http,
+    }
+
+    record constraints {
+        max-fuel: u64,
+    }
+
+    record path {
+        name: string,
+        namespace: string,
+    }
+
+    record metadata {
+        constraints: constraints,
+        kind: kind,
+        path: path,
+    }
+
+    get-metadata: func() -> metadata;
+}

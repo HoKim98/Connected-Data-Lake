@@ -1,0 +1,52 @@
+[package]
+name = "wasm-direct-sdk"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# [lib]
+# crate-type = ["cdylib", "rlib"]
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+async = ["wasm-direct-bindgen-sdk/async", "wasm-direct-derive/async"]
+std = [
+    "serde/std",
+    "serde-json?/std",
+    "wasm-direct-bindgen-sdk/std",
+    "wasm-direct-derive/std",
+]
+full = ["serde-json", "serde-urlencoded", "serde-xml"]
+
+# Serde
+serde-json = ["dep:serde-json", "std"]
+serde-urlencoded = ["dep:serde-urlencoded", "std"]
+serde-xml = ["dep:quick-xml", "std"]
+
+[dependencies]
+wasm-direct-bindgen-sdk = { workspace = true }
+wasm-direct-derive = { workspace = true }
+
+dlmalloc = { workspace = true, features = ["global"] }
+quick-xml = { workspace = true, optional = true, features = [
+    "encoding",
+    "serialize",
+] }
+serde = { workspace = true, features = ["alloc"] }
+serde-json = { workspace = true, optional = true, features = ["alloc"] }
+serde-urlencoded = { workspace = true, optional = true }

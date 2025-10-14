@@ -1,0 +1,143 @@
+{
+  "editor.detectIndentation": false,
+  "editor.formatOnSave": true,
+  "editor.insertSpaces": true,
+  "editor.tabSize": 4,
+  "files.associations": {
+    "*.conf": "ini",
+    "*.css": "tailwindcss",
+    "*.md": "markdown",
+    "*.tpl": "jinja-yaml",
+    "*.xml": "xml",
+    "*.yaml": "yaml",
+    "**/charts/*/Chart.yaml": "yaml",
+    "**/charts/*/manifest.yaml": "jinja-yaml",
+    "**/charts/*/patches.yaml": "jinja-yaml",
+    "**/charts/*/templates/**/_*.yaml": "jinja-yaml",
+    "**/charts/*/templates/**/*.yaml": "jinja-yaml",
+    "**/charts/*/values.yaml": "yaml",
+    "**/crates/**/*.rs": "rust",
+    "**/hack/deps/*.sh": "jinja-shell",
+    "**/images/*/Containerfile": "jinja-dockerfile",
+    "**/images/*/manifest.yaml": "jinja-yaml",
+    "**/images/*/patches.yaml": "jinja-yaml",
+    "**/images/*/values.yaml": "yaml",
+    "**/images/template/**/*.containerfile": "jinja-dockerfile",
+    "**/images/template/defaults.yaml": "jinja-yaml",
+    "**/images/template/templates/**/*.yaml": "jinja-yaml",
+    "**/templates/applications.yaml": "jinja-yaml",
+    ".containerignore": "gitignore",
+    ".dockerignore": "gitignore",
+    ".gitignore": "gitignore",
+    ".helmignore": "gitignore",
+    "Cargo.toml": "toml",
+    "nginx.conf": "jinja-nginx",
+    "values.yaml": "yaml"
+  },
+  "chat.agent.enabled": false,
+  "chat.checkpoints.enabled": false,
+  "chat.commandCenter.enabled": false,
+  "chat.notifyWindowOnConfirmation": false,
+  "git.alwaysSignOff": true,
+  "git.enableCommitSigning": true,
+  "github.copilot.chat.agent.runTasks": false,
+  "github.copilot.chat.fixTestFailure.enabled": false,
+  "github.copilot.editor.enableAutoCompletions": false,
+  "github.copilot.editor.enableCodeActions": false,
+  "github.copilot.enabled": false,
+  "github.copilot.nextEditSuggestions.enabled": false,
+  "files.exclude": {
+    "**/.DS_Store": true,
+    "**/.git": true,
+    "**/.hg": true,
+    "**/.svn": true,
+    "**/Cargo.lock": true,
+    "**/coverage": true,
+    "**/dist": true,
+    "**/node_modules": true,
+    "**/package-lock.json": true,
+    "**/target": true,
+    "**/Thumbs.db": true,
+    "**/warp-*.json.zst": true
+  },
+  "markdown-pdf.format": "A4",
+  "markdown-pdf.highlight": true,
+  "markdown-pdf.highlightStyle": "github.css",
+  "markdown-pdf.quality": 100,
+  "markdown-pdf.scale": 0.7,
+  "markdown-pdf.styles": [
+    // "../markdown-pdf-styles/styles/column-two.css",
+    "../markdown-pdf-styles/styles/reference.css"
+  ],
+  "markdown-pdf.type": ["pdf"],
+  "python.analysis.autoImportCompletions": true,
+  "python.analysis.typeCheckingMode": "standard",
+  "markiscodecoverage.searchCriteria": "coverage/lcov*.info",
+  "remote.SSH.experimental.chat": false,
+  "rust-analyzer.cargo.cfgs": [
+    "debug_assertions",
+    "miri",
+    "target_native",
+    "target_wasm"
+  ],
+  "rust-analyzer.check.command": "clippy",
+  "search.exclude": {
+    "charts/exdns-2/values.yaml": true,
+    "charts/template/defaults.yaml": true,
+    "images/*/.cargo": true,
+    "3rd": true,
+    "images/*/Cargo.toml": true,
+    "images/*/crates": true,
+    "images/*/LICENSE": true,
+    "images/*/README.md": true
+  },
+  "tailwindCSS.includeLanguages": {
+    "plaintext": "html",
+    "rust": "html"
+  },
+  "telemetry.feedback.enabled": false,
+  "[dockerfile]": {},
+  "[gitignore]": {},
+  "[html]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
+    "editor.tabSize": 2
+  },
+  "[jinja-yaml]": {
+    "editor.defaultFormatter": null,
+    "editor.formatOnSave": false,
+    "editor.tabSize": 2
+  },
+  "[json]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
+    "editor.tabSize": 2
+  },
+  "[markdown]": {},
+  "[nginx]": {},
+  "[proto3]": {
+    "editor.defaultFormatter": "zxh404.vscode-proto3",
+    "editor.tabSize": 2
+  },
+  "[python]": {
+    "editor.tabSize": 4
+  },
+  "[rust]": {},
+  "[scss]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
+    "editor.tabSize": 2
+  },
+  "[tailwindcss]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
+    "editor.quickSuggestions": {
+      "strings": "on"
+    }
+  },
+  "[toml]": {},
+  "[typescript]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
+    "editor.tabSize": 2
+  },
+  "[yaml]": {
+    "editor.defaultFormatter": "esbenp.prettier-vscode",
+    "editor.tabSize": 2
+  }
+}

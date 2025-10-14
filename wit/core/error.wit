@@ -1,0 +1,91 @@
+package wasm-direct:core@0.1.0;
+
+interface error {
+    enum http-error-kind {
+        // 200
+        ok,
+        // 204
+        empty,
+
+        // 400
+        bad-request,
+        // 401
+        unauthorized,
+        // 403
+        forbidden,
+        // 404
+        not-found,
+        // 409
+        conflict,
+        // 413
+        content-too-large,
+        // 429
+        too-many-requests,
+
+        // 500
+        internal-server-error,
+        // 501
+        not-implemented,
+        // 502
+        bad-gateway,
+        // 504
+        gateway-timeout,
+        // 507
+        insufficient-storage,
+        // 508
+        loop-detected,
+    }
+
+    enum io-error-kind {
+        not-found,
+        permission-denied,
+        connection-refused,
+        connection-reset,
+        host-unreachable,
+        network-unreachable,
+        connection-aborted,
+        not-connected,
+        addr-in-use,
+        addr-not-available,
+        network-down,
+        broken-pipe,
+        already-exists,
+        would-block,
+        not-a-directory,
+        is-a-directory,
+        directory-not-empty,
+        read-only-filesystem,
+        filesystem-loop,
+        stale-network-file-handle,
+        invalid-input,
+        invalid-data,
+        timed-out,
+        write-zero,
+        storage-full,
+        not-seekable,
+        quota-exceeded,
+        file-too-large,
+        resource-busy,
+        executable-file-busy,
+        deadlock,
+        crosses-devices,
+        too-many-links,
+        invalid-filename,
+        argument-list-too-long,
+        interrupted,
+        unsupported,
+        unexpected-eof,
+        out-of-memory,
+        other,
+    }
+
+    variant error-kind {
+        io(io-error-kind),
+        http(http-error-kind),
+    }
+
+    record error {
+        kind: error-kind,
+        message: option<string>,
+    }
+}
