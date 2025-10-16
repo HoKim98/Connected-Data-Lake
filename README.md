@@ -143,7 +143,32 @@ docker run \
         --topic "${KAFKA_TOPIC}"
 ```
 
-##### Automatic Speech Recognition (ASR) + Record Desktop Audio Sink
+##### Automatic Speech Recognition (ASR) + Denoise
+
+Please install `gst-plugin-rsaudiofx` before running the command below.
+
+```bash
+# TODO(user): Please download the proper whisper model into the directory.
+MODEL_HOME=~/Models
+
+pw-record --format f32 --channels 1 --rate 48000 - \
+    | docker run -i \
+        --gpus all \
+        --rm \
+        --privileged \
+        --volume "${MODEL_HOME}:/data:ro" \
+        --volume "/run/user:/run/user:ro" \
+        "harbor.mobilex.kr/ulagbulag/wasm-direct:latest" \
+    gst-launch-1.0 --quiet fdsrc \
+    ! audio/x-raw,format=F32LE,channels=1,rate=48000 \
+    ! queue ! audiornnoise voice-activity-threshold=0.98 ! audioresample \
+    ! audio/x-raw,format=F32LE,channels=1,rate=16000 \
+    ! queue \
+    ! asrfilter device=gpu:0 whisper-model-path="/data/ggml-large-v3.bin" language=ko \
+    ! fdsink
+```
+
+##### Automatic Speech Recognition (ASR) + Record Desktop Audio Source
 
 ```bash
 # TODO(user): Please download the proper whisper model into the directory.

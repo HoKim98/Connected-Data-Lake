@@ -29,7 +29,7 @@ export IMAGE_TAG := env('IMAGE_TAG', 'latest')
 
 ## GStreamer
 export BLAS_INCLUDE_DIRS := env('BLAS_INCLUDE_DIRS', '')
-export CUDA_HOME := env('CUDA_HOME', '/usr/local/cuda-12.9')
+export CUDA_HOME := env('CUDA_HOME', '/usr/local/cuda')
 export CUDACXX := env('CUDACXX', x"${CUDA_HOME}/bin/nvcc")
 
 ## Jaeger Tracing
@@ -251,8 +251,12 @@ dev-opt *ARGS: install-dev
 dev-stress *ARGS: install-dev
     @just _cargo_run "run --release --package 'wasm-direct-stress'" {{ ARGS }}
 
+gst-inspect *ARGS: install-dev
+    @cargo build --release --package 'wasm-direct-gstreamer-plugins'
+    @GST_PLUGIN_PATH="$(pwd)/target/release/" gst-inspect-1.0 {{ ARGS }} <&0
+
 gst-launch *ARGS: install-dev
-    @cargo build --release --package 'wasm-direct-gstreamer'
+    @cargo build --release --package 'wasm-direct-gstreamer-plugins'
     @GST_PLUGIN_PATH="$(pwd)/target/release/" gst-launch-1.0 {{ ARGS }} <&0
 
 install-demo-ponds: check

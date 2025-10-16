@@ -64,13 +64,15 @@ impl AutomaticSpeechRecognitionDevice {
     }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Clone, Debug)]
 pub struct AutomaticSpeechRecognitionOptions {
     buf_size: u64,
     chunk_size: u64,
     device: AutomaticSpeechRecognitionDevice,
+    language: Option<String>,
     min_segment_ms: i64,
     sample_rate: u64,
+    translate: bool,
 }
 
 impl Default for AutomaticSpeechRecognitionOptions {
@@ -79,8 +81,10 @@ impl Default for AutomaticSpeechRecognitionOptions {
             buf_size: Self::default_buf_size(),
             chunk_size: Self::default_chunk_size(),
             device: Self::default_device(),
+            language: None,
             min_segment_ms: Self::default_min_segment_ms(),
             sample_rate: Self::default_sample_rate(),
+            translate: Self::default_translate(),
         }
     }
 }
@@ -109,6 +113,11 @@ impl AutomaticSpeechRecognitionOptions {
     #[inline]
     pub const fn default_sample_rate() -> u64 {
         16_000
+    }
+
+    #[inline]
+    pub const fn default_translate() -> bool {
+        false
     }
 
     #[inline]
@@ -149,8 +158,20 @@ impl AutomaticSpeechRecognitionBuilder {
     }
 
     #[inline]
+    pub fn language(mut self, language: Option<String>) -> Self {
+        self.options.language = language;
+        self
+    }
+
+    #[inline]
     pub fn min_segment_ms(mut self, min_segment_ms: i64) -> Self {
         self.options.min_segment_ms = min_segment_ms;
+        self
+    }
+
+    #[inline]
+    pub fn translate(mut self, translate: bool) -> Self {
+        self.options.translate = translate;
         self
     }
 
@@ -170,8 +191,10 @@ impl AutomaticSpeechRecognitionBuilder {
             buf_size,
             chunk_size,
             device,
+            ref language,
             min_segment_ms,
             sample_rate,
+            translate: _,
         } = options;
 
         // Validate the options
@@ -188,6 +211,13 @@ impl AutomaticSpeechRecognitionBuilder {
         if chunk_size == 0 {
             let kind = io::ErrorKind::InvalidInput;
             let error = "Chunk size cannot be zero";
+            return Err(io::Error::new(kind, error));
+        }
+        if let Some(language) = language
+            && !(language.is_ascii() && language.len() == 2)
+        {
+            let kind = io::ErrorKind::InvalidData;
+            let error = format!("Invalid language: {language:?}");
             return Err(io::Error::new(kind, error));
         }
         if min_segment_ms < 0 {
@@ -295,8 +325,10 @@ impl AutomaticSpeechRecognition {
                     buf_size: _,
                     chunk_size,
                     device: _,
+                    language,
                     min_segment_ms,
                     sample_rate,
+                    translate,
                 },
             special_token_ids,
             state,
@@ -309,9 +341,10 @@ impl AutomaticSpeechRecognition {
         let sample_rate = *sample_rate as usize;
 
         // Validate the samples
-        if samples.len() > chunk_size {
+        let sample_size = samples.len();
+        if sample_size > chunk_size {
             let kind = io::ErrorKind::InvalidData;
-            let error = "Invalid sample size";
+            let error = format!("Invalid sample size: {sample_size:?}");
             return Err(io::Error::new(kind, error));
         }
 
@@ -393,9 +426,9 @@ impl AutomaticSpeechRecognition {
             params.set_token_timestamps(true);
 
             // Language support
-            params.set_detect_language(false);
-            params.set_language(Some("ko"));
-            params.set_translate(false);
+            params.set_detect_language(language.is_none());
+            params.set_language(language.as_deref());
+            params.set_translate(*translate);
 
             // Real-time streaming
             params.set_no_context(true);

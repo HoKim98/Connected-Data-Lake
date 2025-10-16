@@ -3,7 +3,7 @@
 # found in the LICENSE file.
 
 # Be ready for base image
-FROM nvcr.io/nvidia/deepstream:8.0-triton-multiarch AS base
+FROM nvcr.io/nvidia/deepstream:6.4-triton-multiarch AS base
 
 # Install dependencies
 RUN apt-get update && apt-get install --reinstall -y \
@@ -14,22 +14,24 @@ RUN apt-get update && apt-get install --reinstall -y \
     gstreamer1.0-plugins-good \
     gstreamer1.0-plugins-ugly \
     gstreamer1.0-pulseaudio \
+    libavcodec58 \
+    libavutil56 \
     libdca0 \
     libde265-0 \
     libdvdnav4 \
     libdvdread8 \
     libfaad2 \
-    libflac12 \
+    # libflac12 \
     libmjpegutils-2.1-0 \
     libmp3lame0 \
     libmpeg2-4 \
     libmpeg2encpp-2.1-0 \
     libmpg123-0 \
     libopenblas-dev \
-    libopenh264-7 \
+    # libopenh264-7 \
     libvo-aacenc0 \
-    libvpx9 \
-    libx264-164 \
+    libvpx7 \
+    libx264-163 \
     libx265-199 \
     numactl \
     pipewire \
@@ -38,7 +40,7 @@ RUN apt-get update && apt-get install --reinstall -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Be ready for building
-FROM base AS builder
+FROM base AS builder-base
 
 # Install build dependencies
 RUN apt-get update && apt-get install -y \
@@ -50,20 +52,46 @@ RUN apt-get update && apt-get install -y \
     libgstreamer-plugins-base1.0-dev \
     libgstreamer1.0-dev \
     libgstrtspserver-1.0-dev \
-    rustup \
     # Cleanup
     && apt-get clean all \
     && rm -rf /var/lib/apt/lists/*
 
 # Install rust toolchain
-RUN true \
-    # Switch channel
-    && rustup default nightly \
-    && rustup target add 'wasm32-wasip2' \
-    && rustup component add 'clippy' 'rustfmt' \
+RUN curl --proto '=https' --tlsv1.2 -sSf 'https://sh.rustup.rs' -o '/tmp/rustup.sh' \
+    && chmod u+x '/tmp/rustup.sh' \
+    && '/tmp/rustup.sh' -y \
+    --component 'clippy,miri,rustfmt' \
+    --default-toolchain 'nightly' \
+    --profile 'default' \
+    --target 'wasm32-wasip2' \
     # Cleanup
-    && apt-get clean all \
-    && rm -rf /var/lib/apt/lists/*
+    && rm '/tmp/rustup.sh'
+
+# Be ready for building gst-plugins-rs
+FROM builder-base AS builder-gst
+
+# Load source files
+RUN git clone "https://gitlab.freedesktop.org/gstreamer/gst-plugins-rs.git" /src \
+    --branch 'main'
+WORKDIR /src
+
+# Build it!
+RUN \
+    # Cache build outputs
+    --mount=type=cache,target=/root/.cache \
+    --mount=type=cache,target=/root/.cargo/git \
+    --mount=type=cache,target=/root/.cargo/registry \
+    --mount=type=cache,target=/src/target \
+    # Activate the cargo environment
+    source "${HOME}/.cargo/env" \
+    # Create output directories
+    && mkdir -p /out/gstreamer \
+    # Build
+    && cargo build --release --package 'gst-plugin-audiofx' \
+    && find './target/release/' -maxdepth 1 -type f -name 'libgst*.so' -perm -a=x -print0 | xargs -0 -I {} mv {} /out/gstreamer
+
+# Be ready for building workspace
+FROM builder-base AS builder-workspace
 
 # Load source files
 ADD . /src
@@ -71,17 +99,21 @@ WORKDIR /src
 
 # Build it!
 ENV BLAS_INCLUDE_DIRS=""
-ENV CMAKE_CUDA_ARCHITECTURES="all-major"
+ENV CMAKE_CUDA_ARCHITECTURES="75;80;86;90"
+ENV CUDA_DOCKER_ARCH="all"
 ENV CUDA_HOME="/usr/local/cuda"
 ENV CUDACXX="${CUDA_HOME}/bin/nvcc"
 RUN \
     # Cache build outputs
     --mount=type=cache,target=/root/.cache \
-    # --mount=type=cache,target=/src/target \
-    --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/root/.cargo/git \
+    --mount=type=cache,target=/root/.cargo/registry \
+    --mount=type=cache,target=/src/target \
     # Create a fake git repository
     git config --global init.defaultBranch 'ci' \
     && git init \
+    # Activate the cargo environment
+    && source "${HOME}/.cargo/env" \
     # Patch Cargo.toml
     && cat './Cargo.toml' | awk '/^\[patch\.crates-io\]$/{p=1;next} /^\[/{p=0} !p' >'./Cargo.patch.toml' \
     && cat './Cargo.ci.toml' >>'./Cargo.patch.toml' \
@@ -111,10 +143,11 @@ RUN groupadd --gid "2000" "user" \
     --shell "/bin/bash" --non-unique "user"
 
 # Copy executable files
-COPY --from=builder /src/LICENSE "/usr/share/licenses/wasm-direct/LICENSE"
-COPY --from=builder /out/gstreamer/*.so /usr/lib/x86_64-linux-gnu/gstreamer-1.0/
-COPY --from=builder /out/host/* /usr/local/bin/
-COPY --from=builder /out/services /var/lib/wasm-direct/services
+COPY --from=builder-gst /out/gstreamer/*.so /usr/lib/x86_64-linux-gnu/gstreamer-1.0/
+COPY --from=builder-workspace /src/LICENSE "/usr/share/licenses/wasm-direct/LICENSE"
+COPY --from=builder-workspace /out/gstreamer/*.so /usr/lib/x86_64-linux-gnu/gstreamer-1.0/
+COPY --from=builder-workspace /out/host/* /usr/local/bin/
+COPY --from=builder-workspace /out/services /var/lib/wasm-direct/services
 
 # Configure environment variables
 RUN XDG_RUNTIME_DIR="/run/user/2000"

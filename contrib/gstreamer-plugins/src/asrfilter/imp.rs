@@ -8,7 +8,7 @@ use gst::{
     Buffer, BufferMap, BufferRef, Caps, CapsIntersectMode, ErrorMessage, FlowError, FlowSuccess,
     LibraryError, PadDirection, PadPresence, PadTemplate, debug, error_msg,
     glib::{
-        self, ParamSpecBuilderExt,
+        self,
         subclass::{object::ObjectImpl, types::ObjectSubclass},
         value::ToValue,
     },
@@ -32,19 +32,25 @@ use crate::parser::{Parser, Store};
 
 #[derive(Clone, Debug, Parser)]
 struct Args {
-    #[arg(construct_only, default_value_t = AutomaticSpeechRecognitionOptions::default_buf_size())]
+    #[arg(default_value_t = AutomaticSpeechRecognitionOptions::default_buf_size())]
     buf_size: u64,
 
-    #[arg(construct_only, default_value_t = AutomaticSpeechRecognitionOptions::default_chunk_size())]
+    #[arg(default_value_t = AutomaticSpeechRecognitionOptions::default_chunk_size())]
     chunk_size: u64,
 
-    #[arg(construct_only, default_value = "cpu")]
+    #[arg(default_value = "cpu")]
     device: String,
 
-    #[arg(construct_only, default_value_t = AutomaticSpeechRecognitionOptions::default_min_segment_ms())]
+    #[arg(default_value = "")]
+    language: String,
+
+    #[arg(default_value_t = AutomaticSpeechRecognitionOptions::default_min_segment_ms())]
     min_segment_ms: i64,
 
-    #[arg(construct_only, default_value = "./ggml-large-v3.bin")]
+    #[arg(default_value_t = AutomaticSpeechRecognitionOptions::default_translate())]
+    translate: bool,
+
+    #[arg(default_value = "./ggml-large-v3.bin")]
     whisper_model_path: String,
 }
 
@@ -114,7 +120,7 @@ impl ElementImpl for Plugin {
             let caps = AudioCapsBuilder::new()
                 .channels(super::metadata::CHANNEL as _)
                 .format_list(formats)
-                .layout(AudioLayout::NonInterleaved)
+                .layout_list([AudioLayout::Interleaved, AudioLayout::NonInterleaved])
                 .rate(super::metadata::SAMPLE_RATE as _)
                 .build();
 
@@ -147,7 +153,9 @@ impl BaseTransformImpl for Plugin {
             buf_size,
             chunk_size,
             device,
+            language,
             min_segment_ms,
+            translate,
             whisper_model_path,
         } = (&*guard).clone();
 
@@ -156,13 +164,20 @@ impl BaseTransformImpl for Plugin {
             let kind = LibraryError::Init;
             error_msg!(kind, ("invalid device: {device:?}"))
         })?;
+        let language = if language.is_empty() {
+            None
+        } else {
+            Some(language.clone())
+        };
 
         // Load and instantiate a context and model
         let svc = AutomaticSpeechRecognition::builder()
             .buf_size(buf_size)
             .chunk_size(chunk_size)
             .device(device)
+            .language(language)
             .min_segment_ms(min_segment_ms)
+            .translate(translate)
             .whisper_model_path(whisper_model_path)
             .build()
             .map_err(|error| {
