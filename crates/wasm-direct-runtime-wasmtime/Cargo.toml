@@ -43,15 +43,9 @@ aws-sign-v4 = { workspace = true }
 bytes = { workspace = true, features = ["std"] }
 chrono = { workspace = true, features = ["std"] }
 clap = { workspace = true, optional = true, features = [
-    "color",
     "derive",
     "env",
-    "error-context",
-    "help",
     "std",
-    "suggestions",
-    "unicode",
-    "usage",
 ] }
 futures = { workspace = true, features = ["std"] }
 hex = { workspace = true, features = ["std"] }

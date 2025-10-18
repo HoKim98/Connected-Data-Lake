@@ -27,7 +27,7 @@ RUN apt-get update && apt-get install --reinstall -y \
     libmpeg2-4 \
     libmpeg2encpp-2.1-0 \
     libmpg123-0 \
-    libopenblas-dev \
+    libopenblas0 \
     # libopenh264-7 \
     libvo-aacenc0 \
     libvpx7 \
@@ -52,6 +52,11 @@ RUN apt-get update && apt-get install -y \
     libgstreamer-plugins-base1.0-dev \
     libgstreamer1.0-dev \
     libgstrtspserver-1.0-dev \
+    libopenblas-dev \
+    libsasl2-dev \
+    libssl-dev \
+    libz-dev \
+    libzstd-dev \
     # Cleanup
     && apt-get clean all \
     && rm -rf /var/lib/apt/lists/*
@@ -150,7 +155,7 @@ COPY --from=builder-workspace /out/host/* /usr/local/bin/
 COPY --from=builder-workspace /out/services /var/lib/wasm-direct/services
 
 # Configure environment variables
-RUN XDG_RUNTIME_DIR="/run/user/2000"
+ENV XDG_RUNTIME_DIR="/run/user/2000"
 
 # Mark as executable
 CMD [ "./wasm-direct", "gateway" ]

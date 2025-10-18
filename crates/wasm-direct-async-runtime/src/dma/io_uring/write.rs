@@ -19,8 +19,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::Write<'a>) -> Option<Self> {
-        let ops::Write {
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::Write<'a>) -> Option<Self> {
+        let ops::opcode::Write {
             src,
             dst,
             dst_offset,

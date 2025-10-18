@@ -214,6 +214,7 @@ fn entrypoint(
 
     // Update the CPU affinity
     if let Some(cpuset) = cpuset {
+        #[cfg_attr(not(feature = "tracing"), allow(clippy::map_identity))]
         if let Err(error) = cpuset.apply() {
             #[cfg(feature = "tracing")]
             ::tracing::error!(

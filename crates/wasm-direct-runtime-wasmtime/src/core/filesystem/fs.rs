@@ -2,11 +2,10 @@ use std::{
     collections::VecDeque,
     fmt,
     path::{Path, PathBuf},
-    pin::Pin,
     sync::Arc,
 };
 
-use wasm_direct_async_runtime::{fs, ops};
+use wasm_direct_async_runtime::{fs, future::DynSendFuture, ops};
 use wasm_direct_bindgen_abi_wasmtime::bindings::core::{
     error::Error,
     filesystem::{EntryOptions, FileEntry, Metadata, RemoveOptions},
@@ -33,45 +32,25 @@ pub trait Filesystem
 where
     Self: fmt::Debug + Send + Sync,
 {
-    fn create(
-        &self,
-        key: String,
-        mkdir: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<DynFile, Error>> + Send + '_>>;
+    fn create(&self, key: String, mkdir: bool) -> DynSendFuture<'_, Result<DynFile, Error>>;
 
     fn entry(
         &self,
         key: String,
         options: EntryOptions,
-    ) -> Pin<Box<dyn Future<Output = Result<FileEntry, Error>> + Send + '_>>;
+    ) -> DynSendFuture<'_, Result<FileEntry, Error>>;
 
-    fn exists(&self, key: String) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>>;
+    fn exists(&self, key: String) -> DynSendFuture<'_, Result<(), Error>>;
 
-    fn get(&self, key: String)
-    -> Pin<Box<dyn Future<Output = Result<DynFile, Error>> + Send + '_>>;
+    fn get(&self, key: String) -> DynSendFuture<'_, Result<DynFile, Error>>;
 
-    fn metadata(
-        &self,
-        key: String,
-    ) -> Pin<Box<dyn Future<Output = Result<Metadata, Error>> + Send + '_>>;
+    fn metadata(&self, key: String) -> DynSendFuture<'_, Result<Metadata, Error>>;
 
-    fn mkdir(
-        &self,
-        key: String,
-        recursive: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>>;
+    fn mkdir(&self, key: String, recursive: bool) -> DynSendFuture<'_, Result<(), Error>>;
 
-    fn remove(
-        &self,
-        key: String,
-        options: RemoveOptions,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>>;
+    fn remove(&self, key: String, options: RemoveOptions) -> DynSendFuture<'_, Result<(), Error>>;
 
-    fn rename(
-        &self,
-        src: String,
-        dst: String,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>>;
+    fn rename(&self, src: String, dst: String) -> DynSendFuture<'_, Result<(), Error>>;
 }
 
 #[derive(Clone, Debug)]
@@ -87,7 +66,7 @@ pub(super) struct LocalFilesystemBuilder {
             default_value = Self::default_root(),
         )
     )]
-    root: PathBuf,
+    root: PathBuf, // TODO: Migrate into `wasm-direct-broker-fs`
 }
 
 impl Default for LocalFilesystemBuilder {
@@ -131,11 +110,7 @@ impl LocalFilesystem {
 }
 
 impl Filesystem for LocalFilesystem {
-    fn create(
-        &self,
-        key: String,
-        mkdir: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<DynFile, Error>> + Send + '_>> {
+    fn create(&self, key: String, mkdir: bool) -> DynSendFuture<'_, Result<DynFile, Error>> {
         Box::pin(async move {
             let path = self.parse_path(&key);
             let options = fs::FileOptions::default().create().write_only();
@@ -154,7 +129,7 @@ impl Filesystem for LocalFilesystem {
         &self,
         key: String,
         options: EntryOptions,
-    ) -> Pin<Box<dyn Future<Output = Result<FileEntry, Error>> + Send + '_>> {
+    ) -> DynSendFuture<'_, Result<FileEntry, Error>> {
         Box::pin(async move {
             let EntryOptions {
                 max_entries,
@@ -238,7 +213,7 @@ impl Filesystem for LocalFilesystem {
         })
     }
 
-    fn exists(&self, key: String) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>> {
+    fn exists(&self, key: String) -> DynSendFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             let path = self.parse_path(&key);
             ops::statx(&path).await?;
@@ -246,10 +221,7 @@ impl Filesystem for LocalFilesystem {
         })
     }
 
-    fn get(
-        &self,
-        key: String,
-    ) -> Pin<Box<dyn Future<Output = Result<DynFile, Error>> + Send + '_>> {
+    fn get(&self, key: String) -> DynSendFuture<'_, Result<DynFile, Error>> {
         Box::pin(async move {
             let path = self.parse_path(&key);
             let options = fs::FileOptions::default().read_only();
@@ -260,10 +232,7 @@ impl Filesystem for LocalFilesystem {
         })
     }
 
-    fn metadata(
-        &self,
-        key: String,
-    ) -> Pin<Box<dyn Future<Output = Result<Metadata, Error>> + Send + '_>> {
+    fn metadata(&self, key: String) -> DynSendFuture<'_, Result<Metadata, Error>> {
         Box::pin(async move {
             let path = self.parse_path(&key);
             let metadata = ops::statx(&path).await?;
@@ -271,11 +240,7 @@ impl Filesystem for LocalFilesystem {
         })
     }
 
-    fn mkdir(
-        &self,
-        key: String,
-        recursive: bool,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>> {
+    fn mkdir(&self, key: String, recursive: bool) -> DynSendFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             let path = self.parse_path(&key);
             ops::mkdir(&path, recursive).await?;
@@ -283,11 +248,7 @@ impl Filesystem for LocalFilesystem {
         })
     }
 
-    fn remove(
-        &self,
-        key: String,
-        options: RemoveOptions,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>> {
+    fn remove(&self, key: String, options: RemoveOptions) -> DynSendFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             let path = self.parse_path(&key);
             let options = match options {
@@ -300,11 +261,7 @@ impl Filesystem for LocalFilesystem {
         })
     }
 
-    fn rename(
-        &self,
-        src: String,
-        dst: String,
-    ) -> Pin<Box<dyn Future<Output = Result<(), Error>> + Send + '_>> {
+    fn rename(&self, src: String, dst: String) -> DynSendFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             let src = self.parse_path(&src);
             let dst = self.parse_path(&dst);

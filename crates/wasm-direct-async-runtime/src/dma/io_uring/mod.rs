@@ -187,6 +187,10 @@ define_opcode! {
         type Op = Copy;
     }
 
+    fn copy_stream() {
+        type Op = CopyStream;
+    }
+
     fn fsync() {
         type Op = Fsync;
     }
@@ -728,6 +732,11 @@ impl super::DMABuilder for IoUringDMABuilder {
     fn build(&self) -> io::Result<super::DynDMA> {
         Self::build(self.clone()).map(|dma| Box::new(dma) as super::DynDMA)
     }
+
+    #[inline]
+    fn kind(&self) -> super::DMAKind {
+        super::DMAKind::IoUring
+    }
 }
 
 #[derive(Debug)]
@@ -846,6 +855,11 @@ impl super::DMA for IoUringDMA {
     #[inline]
     fn is_empty(&self) -> bool {
         self.states.is_empty()
+    }
+
+    #[inline]
+    fn kind(&self) -> super::DMAKind {
+        super::DMAKind::IoUring
     }
 
     fn poll(&mut self, wakers: &mut VecDeque<Waker>, force: bool) -> io::Result<()> {

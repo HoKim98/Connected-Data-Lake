@@ -31,9 +31,21 @@ fi
 
 ${_PROMPT} apt-get update
 ${_PROMPT} apt-get install -y \
+    build-essential \
+    ccache \
+    cmake \
     cuda-toolkit-12-9 \
     jq \
+    libclang-dev \
+    libges-1.0-dev \
+    libgstreamer-plugins-base1.0-dev \
+    libgstreamer1.0-dev \
+    libgstrtspserver-1.0-dev \
     libopenblas-dev \
+    libsasl2-dev \
+    libssl-dev \
+    libz-dev \
+    libzstd-dev \
     numactl \
     protobuf-compiler \
     rustup \

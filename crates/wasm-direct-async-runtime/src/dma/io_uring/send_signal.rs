@@ -17,9 +17,9 @@ where
 {
     pub(super) fn new(
         queue: &mut super::Queue,
-        op: ops::SendSignal<'a, T, IOPRIO>,
+        op: ops::opcode::SendSignal<'a, T, IOPRIO>,
     ) -> Option<Self> {
-        let ops::SendSignal { tx, output, ret } = op;
+        let ops::opcode::SendSignal { tx, output, ret } = op;
         let count = size_of::<T>();
 
         let ctx = Self {

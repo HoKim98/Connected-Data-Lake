@@ -12,8 +12,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::Close<'a>) -> Option<Self> {
-        let ops::Close { fd, ret } = op;
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::Close<'a>) -> Option<Self> {
+        let ops::opcode::Close { fd, ret } = op;
 
         if !USE_ASYNC && let Some(fd) = fd.try_as_raw_fd() {
             // Close the fd

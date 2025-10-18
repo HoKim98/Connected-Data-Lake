@@ -29,8 +29,11 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::SocketBindTcp<'a>) -> Option<Self> {
-        let ops::SocketBindTcp { addr, ret } = op;
+    pub(super) fn new(
+        queue: &mut super::Queue,
+        op: ops::opcode::SocketBindTcp<'a>,
+    ) -> Option<Self> {
+        let ops::opcode::SocketBindTcp { addr, ret } = op;
 
         let domain = ::libc::AF_INET;
         // NOTE: `SOCK_CLOEXEC` is not supported for direct fd.

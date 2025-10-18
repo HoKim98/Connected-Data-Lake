@@ -1,0 +1,39 @@
+[package]
+name = "wasm-direct-broker-sdk"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+alloc = ["dep:regex", "futures?/alloc", "serde?/alloc"]
+std = ["alloc", "futures?/std", "regex?/std", "serde?/std"]
+serde = ["dep:serde"]
+
+# Runtime
+runtime = ["dep:futures", "dep:wasm-direct-async-runtime", "std"]
+
+# Tracing
+tracing = []
+
+[dependencies]
+wasm-direct-async-runtime = { workspace = true, optional = true }
+
+futures = { workspace = true, optional = true }
+regex = { workspace = true, optional = true }
+serde = { workspace = true, optional = true, features = ["derive"] }

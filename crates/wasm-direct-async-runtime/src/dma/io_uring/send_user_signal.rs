@@ -9,9 +9,12 @@ pub(super) struct Context<'a>(super::send_signal::Context<'a, DynBox, IOPRIO>);
 
 impl<'a> Context<'a> {
     #[inline]
-    pub(super) fn new(queue: &mut super::Queue, op: ops::SendUserSignal<'a>) -> Option<Self> {
-        let ops::SendUserSignal { tx, output, ret } = op;
-        let op = ops::SendSignal { tx, output, ret };
+    pub(super) fn new(
+        queue: &mut super::Queue,
+        op: ops::opcode::SendUserSignal<'a>,
+    ) -> Option<Self> {
+        let ops::opcode::SendUserSignal { tx, output, ret } = op;
+        let op = ops::opcode::SendSignal { tx, output, ret };
         let ctx = super::send_signal::Context::new(queue, op)?;
         Some(Self(ctx))
     }

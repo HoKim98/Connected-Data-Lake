@@ -32,8 +32,8 @@ impl<'a> ::core::ops::DerefMut for Context<'a> {
 
 impl<'a> Context<'a> {
     #[inline]
-    pub(super) fn new(queue: &mut super::Queue, op: ops::ReadBytes<'a>) -> Option<Self> {
-        let ops::ReadBytes {
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::ReadBytes<'a>) -> Option<Self> {
+        let ops::opcode::ReadBytes {
             src,
             src_offset,
             dst,

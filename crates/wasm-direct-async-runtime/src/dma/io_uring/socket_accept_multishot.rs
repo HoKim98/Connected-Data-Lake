@@ -14,9 +14,9 @@ pub(super) struct Context<'a> {
 impl<'a> Context<'a> {
     pub(super) fn new(
         queue: &mut super::Queue,
-        op: ops::SocketAcceptMultishot<'a>,
+        op: ops::opcode::SocketAcceptMultishot<'a>,
     ) -> Option<Self> {
-        let ops::SocketAcceptMultishot { fd, ret } = op;
+        let ops::opcode::SocketAcceptMultishot { fd, ret } = op;
 
         // NOTE: `SOCK_CLOEXEC` is not supported for direct fd.
         let mut flags = ::libc::SOCK_NONBLOCK;

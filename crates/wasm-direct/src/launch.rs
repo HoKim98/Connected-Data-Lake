@@ -1,12 +1,14 @@
-use std::{
-    fs,
-    io::{self, Write},
-    path::PathBuf,
-    time::Instant,
-};
+use std::{fs, path::PathBuf, time::Instant};
 
 use clap::Parser;
-use wasm_direct_async_runtime::fd::{self, IntoAnyFd};
+use wasm_direct_async_runtime::{
+    fd::{self, IntoAnyFd},
+    ops,
+};
+use wasm_direct_broker::sdk::{
+    models::UniqueAddr,
+    runtime::{Broker, BrokerBuilder, ConnectOptions},
+};
 use wasm_direct_runtime_wasmtime::{EngineBuilder, PersistentFd};
 
 /// Execute a single service.
@@ -15,27 +17,78 @@ use wasm_direct_runtime_wasmtime::{EngineBuilder, PersistentFd};
 #[group(skip)]
 pub(super) struct Args {
     #[command(flatten)]
-    rt: EngineBuilder,
+    broker: ::wasm_direct_broker::Builder,
+
+    #[command(flatten)]
+    engine: EngineBuilder,
 
     #[arg(value_name = "PATH")]
     service_path: PathBuf,
 
-    #[arg(long, value_name = "PATH")]
-    src: Option<PathBuf>,
+    /// Replace the stdout with this address
+    #[arg(long, value_name = "ADDR")]
+    sink: Option<UniqueAddr>,
+
+    /// Replace the stdin with this address
+    #[arg(long, value_name = "ADDR")]
+    src: Option<UniqueAddr>,
 }
 
 impl Args {
     pub(super) fn handle(self) {
         // Parse command-line arguments
         let Args {
-            rt,
+            broker,
+            engine,
             service_path,
+            sink,
             src,
         } = self;
 
         // Build a new runtime
-        let (engine, async_rt) = rt.build().expect("Failed to build a runtime");
+        let (engine, async_rt) = engine.build().expect("Failed to build a runtime");
         async_rt.block_on(async {
+            #[cfg(feature = "tracing")]
+            ::tracing::debug!("Creating a new broker agent");
+
+            // Create a new broker agent
+            let broker = broker
+                .build()
+                .await
+                .expect("Failed to create a broker agent");
+
+            // Connect to the source
+            let src = match src {
+                Some(uaddr) => broker
+                    .connect(uaddr, &ConnectOptions::with_src())
+                    .await
+                    .expect("Failed to connect to a broker src")
+                    .src()
+                    .expect("Missing broker src"),
+                None => {
+                    #[cfg(feature = "tracing")]
+                    ::tracing::debug!("Using stdin as source");
+
+                    fd::STDIN_FILENO.into_any_fd()
+                }
+            };
+
+            // Connect to the sink
+            let sink = match sink {
+                Some(uaddr) => broker
+                    .connect(uaddr, &ConnectOptions::with_sink())
+                    .await
+                    .expect("Failed to connect to a broker sink")
+                    .sink()
+                    .expect("Missing broker sink"),
+                None => {
+                    #[cfg(feature = "tracing")]
+                    ::tracing::debug!("Using stdout as sink");
+
+                    fd::STDOUT_FILENO.into_any_fd()
+                }
+            };
+
             #[cfg(feature = "tracing")]
             ::tracing::debug!("Loading a new component: {}", service_path.display());
 
@@ -53,19 +106,15 @@ impl Args {
             let instant = Instant::now();
 
             // Call a function
-            let response = Vec::with_capacity(1024);
-            let response = match src {
-                Some(src) => {
-                    let request = fs::read(&src).expect("Failed to open the source file");
-                    store.http(request, response).await
-                }
-                None => {
-                    let request = PersistentFd(fd::STDIN_FILENO.into_any_fd());
-                    store.http(request, response).await
-                }
+            {
+                let request = PersistentFd(src);
+                let response = PersistentFd(sink);
+                store
+                    .http(request, response)
+                    .await
+                    .expect("Unexpected EOF")
+                    .expect("Failed to parse a HTTP request");
             }
-            .expect("Unexpected EOF")
-            .expect("Failed to parse a HTTP request");
 
             // Estimate the elapsed time
             #[cfg(feature = "tracing")]
@@ -74,12 +123,9 @@ impl Args {
                 ::tracing::debug!("Elapsed time: {elapsed:?}");
             }
 
-            // Print the output
-            {
-                let mut dst = io::stdout();
-                dst.write_all(&response).ok();
-                drop(response);
-            }
+            // Disconnect the channel
+            ops::close(src).await.ok();
+            ops::close(sink).await.ok();
 
             // Completed
             #[cfg(feature = "tracing")]

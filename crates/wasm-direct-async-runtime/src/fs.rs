@@ -159,6 +159,13 @@ impl const Default for FileOptions {
 }
 
 impl FileOptions {
+    pub const fn append(self) -> Self {
+        let Self { flags } = self;
+        Self {
+            flags: flags | ::libc::O_APPEND | ::libc::O_TRUNC,
+        }
+    }
+
     pub const fn create(self) -> Self {
         let Self { flags } = self;
         Self {

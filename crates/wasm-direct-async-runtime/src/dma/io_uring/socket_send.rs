@@ -15,8 +15,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::SocketSend<'a>) -> Option<Self> {
-        let ops::SocketSend {
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::SocketSend<'a>) -> Option<Self> {
+        let ops::opcode::SocketSend {
             src,
             dst,
             len,

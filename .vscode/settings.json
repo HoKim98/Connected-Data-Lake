@@ -80,6 +80,11 @@
     "target_native",
     "target_wasm"
   ],
+  "rust-analyzer.cargo.extraEnv": {
+    "BLAS_INCLUDE_DIRS": "",
+    "CUDA_HOME": "/usr/local/cuda",
+    "CUDACXX": "/usr/local/cuda/bin/nvcc"
+  },
   "rust-analyzer.check.command": "clippy",
   "search.exclude": {
     "charts/exdns-2/values.yaml": true,

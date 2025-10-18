@@ -20,12 +20,14 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["io-uring"]
+default = ["full"]
 clap = ["dep:clap"]
+full = ["io-uring", "tokio"]
 
 # DMA
 dma = []
 io-uring = ["dep:io-uring", "dma"]
+tokio = ["dep:tokio"]
 
 # Tracing
 tracing = ["dep:tracing"]
@@ -43,6 +45,7 @@ futures = { workspace = true, features = ["async-await", "std"] }
 io-uring = { workspace = true, optional = true, features = ["direct-syscall"] }
 libc = { workspace = true, features = ["std"] }
 pin-project = { workspace = true }
+tokio = { workspace = true, optional = true, features = ["rt"] }
 tracing = { workspace = true, optional = true, features = [
     "attributes",
     "std",

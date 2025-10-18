@@ -155,7 +155,7 @@ impl<T> fd::AsRawFd for SignalRx<T> {
 }
 
 pub(crate) fn pipe2<T>() -> (SignalTx<T>, SignalRx<T>) {
-    let (pipe::Tx(tx), pipe::Rx(rx)) = crate::pipe::pipe2(pipe::DEFAULT_PIPE_SIZE);
+    let (pipe::Tx(tx), pipe::Rx(rx)) = crate::pipe::pipe2(None);
 
     // SAFETY: The fd is newly created from above.
     let rx = SignalRx::new(unsafe { fd::FromRawFd::from_raw_fd(rx) });

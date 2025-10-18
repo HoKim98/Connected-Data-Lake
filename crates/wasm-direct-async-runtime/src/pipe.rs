@@ -8,7 +8,11 @@ use std::{
 
 use futures::{TryFutureExt, TryStreamExt, future::FusedFuture, stream::FusedStream};
 
-use crate::{boxed::DynBox, fd, ops};
+use crate::{
+    boxed::DynBox,
+    fd::{self, AsAnyFd},
+    ops,
+};
 
 /// The linux's default pipe size.
 ///
@@ -20,6 +24,7 @@ pub(crate) const DEFAULT_PIPE_SIZE: u32 = 1 << 16;
 /// This function **does not** cache the output.
 /// You may store the value to reuse it.
 ///
+#[cfg(unix)]
 pub(crate) fn get_max_pipe_size() -> u32 {
     let path = "/proc/sys/fs/pipe-max-size";
     let size = fs::read_to_string(path).expect("Failed to get max pipe size");
@@ -33,10 +38,46 @@ pub(crate) fn get_max_pipe_size() -> u32 {
 ///
 pub struct Tx(pub(crate) fd::RawFd);
 
+impl fd::AsAnyFd for Tx {
+    #[inline]
+    fn as_any_fd(&self) -> fd::AnyFd {
+        fd::AnyFd::Raw(self.0)
+    }
+
+    #[inline]
+    fn is_owned(&self) -> bool {
+        false
+    }
+}
+
 impl fd::AsRawFd for Tx {
     #[inline]
     fn as_raw_fd(&self) -> fd::RawFd {
         self.0
+    }
+}
+
+impl fd::IntoAnyFd for Tx {
+    #[inline]
+    fn into_any_fd(self) -> fd::AnyFd {
+        fd::AnyFd::Raw(self.0)
+    }
+}
+
+impl Tx {
+    #[inline]
+    pub const fn capacity(&self) -> u32 {
+        DEFAULT_PIPE_SIZE
+    }
+
+    #[inline]
+    pub fn send(&self, data: &[u8]) -> impl FusedFuture<Output = io::Result<u64>> + Send {
+        let src = data;
+        let dst = self.as_any_fd();
+        let dst_offset = -1;
+        #[cfg(target_pointer_width = "64")]
+        let len = data.len() as _;
+        ops::write(src, dst, dst_offset, len)
     }
 }
 
@@ -47,6 +88,18 @@ impl fd::AsRawFd for Tx {
 ///
 pub struct Rx(pub(crate) fd::RawFd);
 
+impl fd::AsAnyFd for Rx {
+    #[inline]
+    fn as_any_fd(&self) -> fd::AnyFd {
+        fd::AnyFd::Raw(self.0)
+    }
+
+    #[inline]
+    fn is_owned(&self) -> bool {
+        false
+    }
+}
+
 impl fd::AsRawFd for Rx {
     #[inline]
     fn as_raw_fd(&self) -> fd::RawFd {
@@ -54,7 +107,33 @@ impl fd::AsRawFd for Rx {
     }
 }
 
+impl fd::IntoAnyFd for Rx {
+    #[inline]
+    fn into_any_fd(self) -> fd::AnyFd {
+        fd::AnyFd::Raw(self.0)
+    }
+}
+
+impl Rx {
+    #[inline]
+    pub const fn capacity(&self) -> u32 {
+        DEFAULT_PIPE_SIZE
+    }
+
+    #[inline]
+    pub fn next(&self, buf: &mut Vec<u8>) -> impl FusedFuture<Output = io::Result<u64>> + Send {
+        let src = self.as_any_fd();
+        let src_offset = -1;
+        let dst = buf;
+        let len = self.capacity() as _;
+        ops::read(src, src_offset, dst, len)
+    }
+}
+
 /// Create a new unix pipe pair with given pipe size and flags.
+///
+/// The output pipe pair **does not** drop the value.
+/// You should call `close` to drop the fds.
 ///
 pub(crate) fn pipe2_with_flags(size: u32, flags: i32) -> (Tx, Rx) {
     let mut fds = [-1; 2]; // [rx, tx]
@@ -94,7 +173,8 @@ pub(crate) fn pipe2_with_nonblock(size: u32, nonblock: bool) -> (Tx, Rx) {
 /// Create a new unix pipe pair with given pipe size.
 ///
 #[inline]
-pub(crate) fn pipe2(size: u32) -> (Tx, Rx) {
+pub fn pipe2(size: Option<u32>) -> (Tx, Rx) {
+    let size = size.unwrap_or(DEFAULT_PIPE_SIZE);
     let flags = ::libc::O_NONBLOCK;
     pipe2_with_flags(size, flags)
 }
@@ -117,6 +197,31 @@ where
             fd: self.fd.clone(),
             msg: PhantomData,
         }
+    }
+}
+
+impl<T, Fd> const fd::AsAnyFd for TypedTx<T, Fd>
+where
+    Fd: [const] fd::AsAnyFd,
+{
+    #[inline]
+    fn as_any_fd(&self) -> fd::AnyFd {
+        self.fd.as_any_fd()
+    }
+
+    #[inline]
+    fn is_owned(&self) -> bool {
+        self.fd.is_owned()
+    }
+}
+
+impl<T, Fd> fd::IntoAnyFd for TypedTx<T, Fd>
+where
+    Fd: fd::IntoAnyFd,
+{
+    #[inline]
+    fn into_any_fd(self) -> fd::AnyFd {
+        self.fd.into_any_fd()
     }
 }
 
@@ -206,6 +311,31 @@ where
     }
 }
 
+impl<T, Fd> const fd::AsAnyFd for TypedRx<T, Fd>
+where
+    Fd: [const] fd::AsAnyFd,
+{
+    #[inline]
+    fn as_any_fd(&self) -> fd::AnyFd {
+        self.fd.as_any_fd()
+    }
+
+    #[inline]
+    fn is_owned(&self) -> bool {
+        self.fd.is_owned()
+    }
+}
+
+impl<T, Fd> fd::IntoAnyFd for TypedRx<T, Fd>
+where
+    Fd: fd::IntoAnyFd,
+{
+    #[inline]
+    fn into_any_fd(self) -> fd::AnyFd {
+        self.fd.into_any_fd()
+    }
+}
+
 impl<T> TypedRx<T> {
     /// # Safety
     ///
@@ -272,14 +402,13 @@ where
 }
 
 pub fn typed_pipe2<T>(size: Option<u32>) -> (TypedTx<T>, TypedRx<T>) {
-    // Validate the unit data size
-    let unit_size = size_of::<T>();
-    debug_assert_ne!(unit_size, 0, "Cannot send zero-sized data");
+    let size = size.map(|size| {
+        // Validate the unit data size
+        let unit_size = size_of::<T>();
+        debug_assert_ne!(unit_size, 0, "Cannot send zero-sized data");
 
-    let size = match size {
-        Some(size) => size.saturating_mul(unit_size as _),
-        None => DEFAULT_PIPE_SIZE,
-    };
+        size.saturating_mul(unit_size as _)
+    });
     let (tx, rx) = pipe2(size);
     (TypedTx::new(tx), TypedRx::new(rx))
 }

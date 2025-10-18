@@ -10,8 +10,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::Fsync<'a>) -> Option<Self> {
-        let ops::Fsync { fd, ret } = op;
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::Fsync<'a>) -> Option<Self> {
+        let ops::opcode::Fsync { fd, ret } = op;
 
         let ctx = Self { ret };
         let entry = pin_io_uring_fd!(|fd| opcode::Fsync::new(fd)).build();

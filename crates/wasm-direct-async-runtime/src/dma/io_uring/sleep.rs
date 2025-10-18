@@ -10,8 +10,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::Sleep<'a>) -> Option<Self> {
-        let ops::Sleep { timeout, ret } = op;
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::Sleep<'a>) -> Option<Self> {
+        let ops::opcode::Sleep { timeout, ret } = op;
         let timespec = Box::new(types::Timespec::from(timeout));
 
         let ctx = Self { timespec, ret };

@@ -19,34 +19,22 @@ use crate::{
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
-pub struct EngineBuilder {
+pub struct AsyncRuntimeBuilder {
     #[cfg_attr(feature = "clap", command(flatten))]
     pub dma: DefaultDMABuilder,
 
     #[cfg_attr(feature = "clap", command(flatten))]
     otel: OtelBuilder,
 
-    #[cfg_attr(feature = "clap", arg(long, env = "PARALLEL_COMPILATION"))]
-    parallel_compilation: bool,
-
     #[cfg_attr(feature = "clap", command(flatten))]
     pub pool: PoolBuilder,
-
-    #[cfg_attr(feature = "clap", command(flatten))]
-    state: StateBuilder,
 }
 
-impl EngineBuilder {
+impl AsyncRuntimeBuilder {
     /// Create a new [Engine] instance.
     ///
-    pub fn build(self) -> io::Result<(Engine, AsyncRuntime)> {
-        let Self {
-            dma,
-            otel,
-            parallel_compilation,
-            pool,
-            state,
-        } = self;
+    pub fn build(self) -> io::Result<AsyncRuntime> {
+        let Self { dma, otel, pool } = self;
 
         // Initialize the opentelemetry feature
         otel.init_once();
@@ -59,7 +47,36 @@ impl EngineBuilder {
 
         // Build an async runtime
         let dma = dma.build()?;
-        let rt = AsyncRuntime::new(dma, pool);
+        Ok(AsyncRuntime::new(dma, pool))
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+#[cfg_attr(feature = "clap", derive(::clap::Parser))]
+#[cfg_attr(feature = "clap", group(skip))]
+pub struct EngineBuilder {
+    #[cfg_attr(feature = "clap", command(flatten))]
+    pub async_rt: AsyncRuntimeBuilder,
+
+    #[cfg_attr(feature = "clap", arg(long, env = "PARALLEL_COMPILATION"))]
+    parallel_compilation: bool,
+
+    #[cfg_attr(feature = "clap", command(flatten))]
+    state: StateBuilder,
+}
+
+impl EngineBuilder {
+    /// Create a new [Engine] instance.
+    ///
+    pub fn build(self) -> io::Result<(Engine, AsyncRuntime)> {
+        let Self {
+            async_rt,
+            parallel_compilation,
+            state,
+        } = self;
+
+        // Build an async runtime
+        let async_rt = async_rt.build()?;
 
         #[cfg(feature = "tracing")]
         ::tracing::debug!("Building a wasmtime engine");
@@ -107,7 +124,7 @@ impl EngineBuilder {
         #[cfg(feature = "tracing")]
         ::tracing::debug!("Booted");
 
-        Ok((engine, rt))
+        Ok((engine, async_rt))
     }
 }
 

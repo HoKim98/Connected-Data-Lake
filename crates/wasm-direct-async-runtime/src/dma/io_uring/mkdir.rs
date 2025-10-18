@@ -39,8 +39,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::Mkdir<'a>) -> Option<Self> {
-        let ops::Mkdir {
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::Mkdir<'a>) -> Option<Self> {
+        let ops::opcode::Mkdir {
             path,
             recursive,
             ret,

@@ -22,8 +22,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::OpenFile<'a>) -> Option<Self> {
-        let ops::OpenFile { path, options, ret } = op;
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::OpenFile<'a>) -> Option<Self> {
+        let ops::opcode::OpenFile { path, options, ret } = op;
 
         let dirfd = ::libc::AT_FDCWD | ::libc::AT_SYMLINK_NOFOLLOW;
         let path = CString::new(path.as_os_str().as_encoded_bytes()).unwrap();

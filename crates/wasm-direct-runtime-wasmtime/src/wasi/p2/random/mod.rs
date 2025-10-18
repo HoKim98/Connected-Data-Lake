@@ -1,5 +1,6 @@
 mod insecure;
 mod insecure_seed;
+#[allow(clippy::module_inception)]
 mod random;
 
 use rand::rngs::ThreadRng;

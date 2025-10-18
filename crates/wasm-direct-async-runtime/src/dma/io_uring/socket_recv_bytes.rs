@@ -32,8 +32,11 @@ impl<'a> ::core::ops::DerefMut for Context<'a> {
 
 impl<'a> Context<'a> {
     #[inline]
-    pub(super) fn new(queue: &mut super::Queue, op: ops::SocketRecvBytes<'a>) -> Option<Self> {
-        let ops::SocketRecvBytes {
+    pub(super) fn new(
+        queue: &mut super::Queue,
+        op: ops::opcode::SocketRecvBytes<'a>,
+    ) -> Option<Self> {
+        let ops::opcode::SocketRecvBytes {
             src,
             dst,
             len,

@@ -13,6 +13,27 @@ use crate::{
 
 const SCALE_BLOCKING: u8 = 1; // 2^1 == 2
 
+pub(super) fn get_chunk_size() -> u32 {
+    let pool = unsafe { Pool::get_unchecked() };
+    pool.max_pipe_size()
+}
+
+pub(super) fn is_nonblock(chunk_size: u32, len: u64, dst: fd::AnyFd) -> bool {
+    // If the size is small
+    if (chunk_size as u64) >= len >> SCALE_BLOCKING {
+        return true;
+    }
+
+    // If the fd is not a fd
+    let fd = match dst.try_as_raw_fd() {
+        Some(fd) => fd,
+        None => return true,
+    };
+
+    // Make the fd nonblock
+    ops::blocking::set_nonblock(fd, false).is_err()
+}
+
 #[derive(Debug)]
 enum Phase {
     Copy,
@@ -158,8 +179,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::Copy<'a>) -> Option<Self> {
-        let ops::Copy {
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::Copy<'a>) -> Option<Self> {
+        let ops::opcode::Copy {
             src,
             src_offset,
             dst,
@@ -179,25 +200,8 @@ impl<'a> Context<'a> {
         }
 
         // If the data is too big, use blocking
-        let chunk_size = {
-            let pool = unsafe { Pool::get_unchecked() };
-            pool.max_pipe_size()
-        };
-        let nonblock = 'nonblock: {
-            // If the size is small
-            if (chunk_size as u64) >= len >> SCALE_BLOCKING {
-                break 'nonblock true;
-            }
-
-            // If the fd is not a fd
-            let fd = match dst.try_as_raw_fd() {
-                Some(fd) => fd,
-                None => break 'nonblock true,
-            };
-
-            // Make the fd nonblock
-            ops::blocking::set_nonblock(fd, false).is_err()
-        };
+        let chunk_size = get_chunk_size();
+        let nonblock = is_nonblock(chunk_size, len, dst);
 
         // Open the pipe
         // SAFETY: Pool is alive until this op is finished.

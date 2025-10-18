@@ -8,9 +8,12 @@ const IOPRIO: u16 = 0;
 pub(super) struct Context<'a>(super::recv_signal::Context<'a, DynBox, IOPRIO>);
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::RecvUserSignal<'a>) -> Option<Self> {
-        let ops::RecvUserSignal { rx, ret } = op;
-        let op = ops::RecvSignal { rx, ret };
+    pub(super) fn new(
+        queue: &mut super::Queue,
+        op: ops::opcode::RecvUserSignal<'a>,
+    ) -> Option<Self> {
+        let ops::opcode::RecvUserSignal { rx, ret } = op;
+        let op = ops::opcode::RecvSignal { rx, ret };
         let ctx = super::recv_signal::Context::new(queue, op)?;
         Some(Self(ctx))
     }

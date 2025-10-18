@@ -12,8 +12,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::SocketListen<'a>) -> Option<Self> {
-        let ops::SocketListen { fd, backlog, ret } = op;
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::SocketListen<'a>) -> Option<Self> {
+        let ops::opcode::SocketListen { fd, backlog, ret } = op;
 
         if !USE_ASYNC && let Some(fd) = fd.try_as_raw_fd() {
             let () = block(fd, backlog, &mut *ret)?;

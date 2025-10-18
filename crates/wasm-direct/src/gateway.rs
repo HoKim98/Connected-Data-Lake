@@ -53,8 +53,8 @@ impl Args {
         let signalfd = unsafe { SignalFd::new() };
 
         // Infer the number of available workers
-        let mut num_workers = rt.engine.pool.get_max_local_threads();
-        if rt.engine.pool.get_schedule_current_thread() {
+        let mut num_workers = rt.engine.async_rt.pool.get_max_local_threads();
+        if rt.engine.async_rt.pool.get_schedule_current_thread() {
             num_workers += 1;
         }
 

@@ -1,4 +1,6 @@
-use std::{io, pin::Pin};
+use std::io;
+
+use wasm_direct_async_runtime::future::DynSendFuture;
 
 use crate::core::filesystem::{DynFile, dma_len, file::DynFileState};
 
@@ -13,7 +15,7 @@ impl super::FileFilter for TransferEncodingFilter {
         src: &'b mut DynFileState,
         dst: &'c mut DynFile,
         count: u64,
-    ) -> Pin<Box<dyn Future<Output = io::Result<u64>> + Send + 'a>>
+    ) -> DynSendFuture<'a, io::Result<u64>>
     where
         'b: 'a,
         'c: 'a,

@@ -39,6 +39,7 @@ impl TcpStream {
     /// Bind a new TCP socket.
     ///
     pub async fn bind(addr: net::SocketAddr) -> io::Result<Self> {
+        #[cfg_attr(not(feature = "tracing"), allow(clippy::map_identity))]
         ops::socket_bind_tcp(addr).await.map(Self).map_err(|error| {
             #[cfg(feature = "tracing")]
             ::tracing::error!("Failed to bind a TCP socket: {error}");
@@ -58,6 +59,7 @@ impl TcpStream {
         //     let _ = error;
         // }
 
+        #[cfg_attr(not(feature = "tracing"), allow(clippy::map_identity))]
         ops::socket_listen(fd.as_any_fd(), backlog)
             .await
             .map(|()| TcpListener(fd))

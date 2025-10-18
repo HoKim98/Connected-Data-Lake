@@ -14,8 +14,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::Unlink<'a>) -> Option<Self> {
-        let ops::Unlink { path, options, ret } = op;
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::Unlink<'a>) -> Option<Self> {
+        let ops::opcode::Unlink { path, options, ret } = op;
 
         if !USE_ASYNC {
             // Close the fd

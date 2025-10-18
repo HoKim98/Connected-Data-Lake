@@ -14,9 +14,12 @@ impl BufRingItem for WorkerSignal {}
 pub(super) struct Context<'a>(super::recv_signal::Context<'a, WorkerSignal, IOPRIO>);
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::RecvWorkerSignal<'a>) -> Option<Self> {
-        let ops::RecvWorkerSignal { rx, ret } = op;
-        let op = ops::RecvSignal { rx, ret };
+    pub(super) fn new(
+        queue: &mut super::Queue,
+        op: ops::opcode::RecvWorkerSignal<'a>,
+    ) -> Option<Self> {
+        let ops::opcode::RecvWorkerSignal { rx, ret } = op;
+        let op = ops::opcode::RecvSignal { rx, ret };
         let ctx = super::recv_signal::Context::new(queue, op)?;
         Some(Self(ctx))
     }

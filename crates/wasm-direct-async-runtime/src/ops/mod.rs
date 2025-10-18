@@ -107,126 +107,103 @@ define_opcode_input! { @primitive
     fs::UnlinkOptions,
 }
 
-pub(crate) struct RecvSignal<'a, T, const IOPRIO: u16> {
-    pub(crate) rx: fd::AnyFd,
-    pub(crate) ret: &'a mut Option<io::Result<T>>,
-}
-
-pub(crate) struct RecvSignalMultishot<'a, T, const IOPRIO: u16> {
-    pub(crate) capacity: Option<u16>,
-    pub(crate) rx: fd::AnyFd,
-    pub(crate) ret: &'a mut VecDeque<Option<io::Result<T>>>,
-}
-
-pub(crate) struct SendSignal<'a, T, const IOPRIO: u16> {
-    pub(crate) tx: fd::AnyFd,
-    pub(crate) output: T,
-    pub(crate) ret: &'a mut Option<io::Result<()>>,
-}
-
 macro_rules! define_future {
-    ( @ret_future Future { ret: $ty:ty, send: false, } ) => {
-        impl FusedFuture<Output = $ty>
-    };
-    ( @ret_future Future { ret: $ty:ty, send: true, } ) => {
-        impl FusedFuture<Output = $ty> + Send
-    };
     ( $vis:vis fn $fn:ident($($field:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? {
         const Send = $send:tt;
         type Op = $op:ident;
     } ) => {
-        #[allow(clippy::extra_unused_lifetimes, dead_code)]
         #[cfg(feature = "dma")]
-        $vis fn $fn<'a>($($field: $ty),*) -> define_future!(@ret_future Future {
+        #[pin_project(PinnedDrop)]
+        $vis struct $op<'a> {
+            #[cfg(feature = "tracing")]
+            instant: Instant,
+            is_terminated: bool,
+            lifetime: PhantomData<&'a ()>,
             ret: define_opcode!(@ret_ty $($ret)? {
-                const Multishot = None;
+                const Multishot = Some(false);
             }),
-            send: $send,
-        }) {
-            #[pin_project(PinnedDrop)]
-            struct FutureImpl<'a> {
-                #[cfg(feature = "tracing")]
-                instant: Instant,
-                is_terminated: bool,
-                lifetime: PhantomData<&'a ()>,
-                ret: define_opcode!(@ret_ty $($ret)? {
-                    const Multishot = Some(false);
-                }),
-                task: Option<DMATask>,
-                $( $field: $ty ),*
-            }
+            task: Option<DMATask>,
+            $( $field: $ty ),*
+        }
 
-            unsafe impl Send for FutureImpl<'_> {}
+        #[cfg(feature = "dma")]
+        unsafe impl Send for $op<'_> {}
 
-            impl<'a> Future for FutureImpl<'a> {
-                type Output = define_opcode!(@ret_ty $($ret)? {
-                    const Multishot = None;
-                });
+        #[cfg(feature = "dma")]
+        impl<'a> Future for $op<'a> {
+            type Output = define_opcode!(@ret_ty $($ret)? {
+                const Multishot = None;
+            });
 
-                fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
-                    let this = self.project();
-                    debug_assert!(!*this.is_terminated);
+            fn poll(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Self::Output> {
+                let this = self.project();
+                debug_assert!(!*this.is_terminated);
 
-                    if this.task.is_none() {
-                        match cx.$fn($(this.$field.as_input(),)* &mut *this.ret) {
-                            Some(task) => {
-                                *this.task = Some(task);
-                                Poll::Pending
-                            },
-                            None => {
-                                *this.is_terminated = true;
-                                // SAFETY: The task output is ready.
-                                let output = unsafe { this.ret.take().unwrap_unchecked() };
-                                #[cfg(feature = "tracing")]
-                                {
-                                    let elapsed = this.instant.elapsed();
-                                    tracing::trace!("[future] {}: {:?}", stringify!($fn), elapsed);
-                                }
-                                Poll::Ready(output)
+                if this.task.is_none() {
+                    match cx.$fn($(this.$field.as_input(),)* &mut *this.ret) {
+                        Some(task) => {
+                            *this.task = Some(task);
+                            Poll::Pending
+                        },
+                        None => {
+                            *this.is_terminated = true;
+                            // SAFETY: The task output is ready.
+                            let output = unsafe { this.ret.take().unwrap_unchecked() };
+                            #[cfg(feature = "tracing")]
+                            {
+                                let elapsed = this.instant.elapsed();
+                                tracing::trace!("[future] {}: {:?}", stringify!($fn), elapsed);
                             }
+                            Poll::Ready(output)
                         }
-                    } else {
-                        match this.ret.take() {
-                            Some(output) => {
-                                *this.is_terminated = true;
-                                #[cfg(feature = "tracing")]
-                                {
-                                    let elapsed = this.instant.elapsed();
-                                    tracing::trace!("[future] {}: {:?}", stringify!($fn), elapsed);
-                                }
-                                Poll::Ready(output)
-                            },
-                            None => {
-                                cx.waker().wake_by_ref();
-                                Poll::Pending
+                    }
+                } else {
+                    match this.ret.take() {
+                        Some(output) => {
+                            *this.is_terminated = true;
+                            #[cfg(feature = "tracing")]
+                            {
+                                let elapsed = this.instant.elapsed();
+                                tracing::trace!("[future] {}: {:?}", stringify!($fn), elapsed);
                             }
+                            Poll::Ready(output)
+                        },
+                        None => {
+                            cx.waker().wake_by_ref();
+                            Poll::Pending
                         }
                     }
                 }
             }
+        }
 
-            impl<'a> FusedFuture for FutureImpl<'a> {
-                #[inline]
-                fn is_terminated(&self) -> bool {
-                    self.is_terminated
-                }
+        #[cfg(feature = "dma")]
+        impl<'a> FusedFuture for $op<'a> {
+            #[inline]
+            fn is_terminated(&self) -> bool {
+                self.is_terminated
             }
+        }
 
-            #[pinned_drop]
-            impl PinnedDrop for FutureImpl<'_> {
-                fn drop(self: Pin<&mut Self>) {
-                    let this = self.project();
-                    // Cancel the submitted task
-                    if !*this.is_terminated {
-                        if let Some(task) = this.task.take() {
-                            let dma = get_default_dma();
-                            dma.cancel(task).expect("Failed to cancel a DMA future")
-                        }
+        #[cfg(feature = "dma")]
+        #[pinned_drop]
+        impl PinnedDrop for $op<'_> {
+            fn drop(self: Pin<&mut Self>) {
+                let this = self.project();
+                // Cancel the submitted task
+                if !*this.is_terminated {
+                    if let Some(task) = this.task.take() {
+                        let dma = get_default_dma();
+                        dma.cancel(task).expect("Failed to cancel a DMA future")
                     }
                 }
             }
+        }
 
-            FutureImpl {
+        #[allow(dead_code)]
+        #[cfg(feature = "dma")]
+        $vis fn $fn<'a>($($field: $ty),*) -> $op<'a> {
+            $op {
                 #[cfg(feature = "tracing")]
                 instant: Instant::now(),
                 is_terminated: false,
@@ -240,96 +217,90 @@ macro_rules! define_future {
 }
 
 macro_rules! define_stream {
-    ( @ret_stream Stream { ret: $ty:ty, send: false, } ) => {
-        impl FusedStream<Item = $ty>
-    };
-    ( @ret_stream Stream { ret: $ty:ty, send: true, } ) => {
-        impl FusedStream<Item = $ty> + Send
-    };
     ( $vis:vis fn $fn:ident($($field:ident : $ty:ty),* $(,)?) $(-> $ret:ty)? {
         const Send = $send:tt;
         type Op = $op:ident;
     } ) => {
-        #[allow(clippy::extra_unused_lifetimes)]
         #[cfg(feature = "dma")]
-        $vis fn $fn<'a>($($field: $ty),*) -> define_stream!(@ret_stream Stream {
+        #[pin_project(PinnedDrop)]
+        $vis struct $op<'a> {
+            #[cfg(feature = "tracing")]
+            instant: Instant,
+            is_terminated: bool,
+            lifetime: PhantomData<&'a ()>,
             ret: define_opcode!(@ret_ty $($ret)? {
-                const Multishot = None;
+                const Multishot = Some(true);
             }),
-            send: $send,
-        }) {
-            #[pin_project(PinnedDrop)]
-            struct StreamImpl<'a> {
-                #[cfg(feature = "tracing")]
-                instant: Instant,
-                is_terminated: bool,
-                lifetime: PhantomData<&'a ()>,
-                ret: define_opcode!(@ret_ty $($ret)? {
-                    const Multishot = Some(true);
-                }),
-                task: Option<DMATask>,
-                $( $field: $ty ),*
-            }
+            task: Option<DMATask>,
+            $( $field: $ty ),*
+        }
 
-            unsafe impl Send for StreamImpl<'_> {}
+        #[cfg(feature = "dma")]
+        unsafe impl Send for $op<'_> {}
 
-            impl<'a> Stream for StreamImpl<'a> {
-                type Item = define_opcode!(@ret_ty $($ret)? {
-                    const Multishot = None;
-                });
+        #[cfg(feature = "dma")]
+        impl<'a> Stream for $op<'a> {
+            type Item = define_opcode!(@ret_ty $($ret)? {
+                const Multishot = None;
+            });
 
-                fn poll_next(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Self::Item>> {
-                    let this = self.project();
+            fn poll_next(self: Pin<&mut Self>, cx: &mut Context) -> Poll<Option<Self::Item>> {
+                let this = self.project();
 
-                    // Spawn a task
-                    if this.task.is_none() && !*this.is_terminated {
-                        match cx.$fn($(this.$field.as_input(),)* &mut *this.ret) {
-                            Some(task) => *this.task = Some(task),
-                            None => *this.is_terminated = true,
-                        }
+                // Spawn a task
+                if this.task.is_none() && !*this.is_terminated {
+                    match cx.$fn($(this.$field.as_input(),)* &mut *this.ret) {
+                        Some(task) => *this.task = Some(task),
+                        None => *this.is_terminated = true,
                     }
+                }
 
-                    // Take an output
-                    match this.ret.pop_front() {
-                        Some(output) => {
-                            *this.is_terminated = output.is_none();
-                            #[cfg(feature = "tracing")]
-                            {
-                                let elapsed = this.instant.elapsed();
-                                tracing::trace!("[stream] {}: {:?}", stringify!($fn), elapsed);
-                            }
-                            Poll::Ready(output)
-                        },
-                        None => {
-                            cx.waker().wake_by_ref();
-                            Poll::Pending
+                // Take an output
+                match this.ret.pop_front() {
+                    Some(output) => {
+                        *this.is_terminated = output.is_none();
+                        #[cfg(feature = "tracing")]
+                        {
+                            let elapsed = this.instant.elapsed();
+                            tracing::trace!("[stream] {}: {:?}", stringify!($fn), elapsed);
                         }
+                        Poll::Ready(output)
+                    },
+                    None => {
+                        cx.waker().wake_by_ref();
+                        Poll::Pending
                     }
                 }
             }
+        }
 
-            impl<'a> FusedStream for StreamImpl<'a> {
-                #[inline]
-                fn is_terminated(&self) -> bool {
-                    self.is_terminated && self.ret.is_empty()
-                }
+        #[cfg(feature = "dma")]
+        impl<'a> FusedStream for $op<'a> {
+            #[inline]
+            fn is_terminated(&self) -> bool {
+                self.is_terminated && self.ret.is_empty()
             }
+        }
 
-            #[pinned_drop]
-            impl PinnedDrop for StreamImpl<'_> {
-                fn drop(self: Pin<&mut Self>) {
-                    let this = self.project();
-                    // Cancel the submitted task
-                    if !*this.is_terminated {
-                        if let Some(task) = this.task.take() {
-                            let dma = get_default_dma();
-                            dma.cancel(task).expect("Failed to cancel a DMA stream")
-                        }
+        #[cfg(feature = "dma")]
+        #[pinned_drop]
+        impl PinnedDrop for $op<'_> {
+            fn drop(self: Pin<&mut Self>) {
+                let this = self.project();
+                // Cancel the submitted task
+                if !*this.is_terminated {
+                    if let Some(task) = this.task.take() {
+                        let dma = get_default_dma();
+                        dma.cancel(task).expect("Failed to cancel a DMA stream")
                     }
                 }
             }
+        }
 
-            StreamImpl {
+        // #[allow(clippy::extra_unused_lifetimes)]
+        #[cfg(feature = "dma")]
+        $vis fn $fn<'a>($($field: $ty),*) -> $op<'a> {
+            $op {
                 #[cfg(feature = "tracing")]
                 instant: Instant::now(),
                 is_terminated: false,
@@ -421,10 +392,33 @@ macro_rules! define_opcode {
             )*
         }
 
-        $(
-            #[cfg(feature = "dma")]
-            $vis use self::sealed::$op;
-        )*
+        #[cfg(feature = "dma")]
+        pub mod opcode {
+            use std::{collections::VecDeque, io};
+
+            use crate::fd;
+
+            pub(crate) struct RecvSignal<'a, T, const IOPRIO: u16> {
+                pub(crate) rx: fd::AnyFd,
+                pub(crate) ret: &'a mut Option<io::Result<T>>,
+            }
+
+            pub(crate) struct RecvSignalMultishot<'a, T, const IOPRIO: u16> {
+                pub(crate) capacity: Option<u16>,
+                pub(crate) rx: fd::AnyFd,
+                pub(crate) ret: &'a mut VecDeque<Option<io::Result<T>>>,
+            }
+
+            pub(crate) struct SendSignal<'a, T, const IOPRIO: u16> {
+                pub(crate) tx: fd::AnyFd,
+                pub(crate) output: T,
+                pub(crate) ret: &'a mut Option<io::Result<()>>,
+            }
+
+            $(
+                $vis use super::sealed::$op;
+            )*
+        }
 
         #[cfg(feature = "dma")]
         #[derive(Debug)]
@@ -472,7 +466,7 @@ macro_rules! define_opcode {
                 ) -> Option<DMATask> {
                     let dma = get_default_dma();
                     let waker = self.waker().clone();
-                    let opcode = OpCode::$op($op {
+                    let opcode = OpCode::$op(self::sealed::$op {
                         $( $field, )*
                         ret,
                     });
@@ -510,6 +504,15 @@ define_opcode! {
         const Multishot = false;
         const Send = true;
         type Op = Copy;
+    }
+
+    pub fn copy_stream(
+        src: fd::AnyFd,
+        dst: fd::AnyFd,
+    ) -> io::Result<()> {
+        const Multishot = false;
+        const Send = true;
+        type Op = CopyStream;
     }
 
     pub fn fsync(fd: fd::AnyFd) -> io::Result<()> {

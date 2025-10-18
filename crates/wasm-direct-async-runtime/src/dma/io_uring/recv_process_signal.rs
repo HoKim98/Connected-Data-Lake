@@ -19,8 +19,11 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::RecvProcessSignal<'a>) -> Option<Self> {
-        let ops::RecvProcessSignal { rx, ret } = op;
+    pub(super) fn new(
+        queue: &mut super::Queue,
+        op: ops::opcode::RecvProcessSignal<'a>,
+    ) -> Option<Self> {
+        let ops::opcode::RecvProcessSignal { rx, ret } = op;
 
         let fd = rx;
 

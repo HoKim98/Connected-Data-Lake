@@ -48,6 +48,11 @@ cdl-model-s3 = { path = "models/s3" }
 wasm-direct-async-runtime = { path = "crates/wasm-direct-async-runtime" }
 wasm-direct-bindgen-abi-wasmtime = { path = "crates/wasm-direct-bindgen-abi-wasmtime" }
 wasm-direct-bindgen-sdk = { path = "crates/wasm-direct-bindgen-sdk" }
+wasm-direct-broker = { path = "contrib/broker" }
+wasm-direct-broker-dds = { path = "contrib/broker-dds" }
+wasm-direct-broker-fs = { path = "contrib/broker-fs" }
+wasm-direct-broker-kafka = { path = "contrib/broker-kafka" }
+wasm-direct-broker-sdk = { path = "contrib/broker-sdk" }
 wasm-direct-derive = { path = "crates/wasm-direct-derive" }
 wasm-direct-ebpf = { path = "crates/wasm-direct-ebpf" }
 wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
@@ -106,6 +111,7 @@ sha2 = { version = "=0.10", default-features = false }
 syn = { version = "=2.0", default-features = false }
 tempfile = { version = "=3.23" }
 thiserror = { version = "=2.0", default-features = false }
+tokio = { version = "=1", default-features = false }
 tracing = { version = "=0.1", default-features = false }
 tracing-opentelemetry = { version = "=0.32", default-features = false } # should be synced with opentelemetry
 tracing-subscriber = { version = "=0.3", default-features = false }
@@ -153,13 +159,22 @@ reqwest = { version = "=0.12", default-features = false, features = [
     "system-proxy",
 ] }
 
+# for contribs / broker
+rdkafka = { version = "=0.38", default-features = false, features = [
+    "cmake-build",
+    "gssapi",
+    "libz",
+    "ssl",
+    # "zstd-pkg-config",
+] }
+# rustdds = { version = "=0.11", default-features = false }
+
 # for contribs / gstreamer
 gst = { package = "gstreamer", version = "=0.24", default-features = false }
 gst-audio = { package = "gstreamer-audio", version = "=0.24", default-features = false }
 gst-base = { package = "gstreamer-base", version = "=0.24", default-features = false }
 gst-plugin-version-helper = { version = "=0.8", default-features = false }
 hound = { version = "=3.5", default-features = false }
-tokio = { version = "=1", default-features = false }
 whisper-rs = { version = "=0.15", default-features = false }
 
 # for services

@@ -25,9 +25,9 @@ where
 {
     pub(super) fn new(
         queue: &mut super::Queue,
-        op: ops::RecvSignalMultishot<'a, T, IOPRIO>,
+        op: ops::opcode::RecvSignalMultishot<'a, T, IOPRIO>,
     ) -> Option<Self> {
-        let ops::RecvSignalMultishot { capacity, rx, ret } = op;
+        let ops::opcode::RecvSignalMultishot { capacity, rx, ret } = op;
 
         // Create an empty buffer.
         let stream = match capacity {

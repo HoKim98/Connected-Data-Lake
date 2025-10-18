@@ -24,8 +24,8 @@ pub(super) struct Context<'a, T = Vec<u8>> {
 
 impl<'a> Context<'a> {
     #[inline]
-    pub(super) fn new(queue: &mut super::Queue, op: ops::SocketRecv<'a>) -> Option<Self> {
-        let ops::SocketRecv {
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::SocketRecv<'a>) -> Option<Self> {
+        let ops::opcode::SocketRecv {
             src,
             dst,
             len,

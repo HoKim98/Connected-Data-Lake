@@ -1,6 +1,8 @@
 pub(super) mod http;
 
-use std::{fmt, io, pin::Pin};
+use std::{fmt, io};
+
+use wasm_direct_async_runtime::future::DynSendFuture;
 
 use crate::core::filesystem::{DynFile, file::DynFileState};
 
@@ -17,7 +19,7 @@ where
         file: &'b mut DynFileState,
         count: u64,
         nonblock: bool,
-    ) -> Pin<Box<dyn Future<Output = io::Result<u64>> + Send + 'a>>
+    ) -> DynSendFuture<'a, io::Result<u64>>
     where
         'b: 'a,
     {
@@ -32,7 +34,7 @@ where
         src: &'b mut DynFileState,
         dst: &'c mut DynFile,
         count: u64,
-    ) -> Pin<Box<dyn Future<Output = io::Result<u64>> + Send + 'a>>
+    ) -> DynSendFuture<'a, io::Result<u64>>
     where
         'b: 'a,
         'c: 'a,
@@ -71,7 +73,7 @@ where
         &'a mut self,
         file: &'b mut DynFileState,
         src: &'c [u8],
-    ) -> Pin<Box<dyn Future<Output = io::Result<u64>> + Send + 'a>>
+    ) -> DynSendFuture<'a, io::Result<u64>>
     where
         'b: 'a,
         'c: 'a,

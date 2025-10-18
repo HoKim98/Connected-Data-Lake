@@ -1,5 +1,6 @@
 #![feature(unsafe_cell_access)]
 
+mod broker;
 mod gateway;
 mod launch;
 mod metrics;
@@ -17,6 +18,7 @@ struct Args {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    Broker(self::broker::Args),
     Gateway(self::gateway::Args),
     Launch(self::launch::Args),
 }
@@ -28,6 +30,7 @@ fn main() {
 
     // Handle the selected command
     match command {
+        Command::Broker(args) => args.handle(),
         Command::Gateway(args) => args.handle(),
         Command::Launch(args) => args.handle(),
     }

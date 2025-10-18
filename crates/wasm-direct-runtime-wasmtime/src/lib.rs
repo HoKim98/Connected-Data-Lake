@@ -16,6 +16,6 @@ mod wasi;
 
 pub use self::{
     core::filesystem::{FileIO, Filesystem, LocalFilesystem, PersistentFd, SocketFd},
-    engine::{Engine, EngineBuilder},
+    engine::{AsyncRuntimeBuilder, Engine, EngineBuilder},
     rt::{GlobalRuntime, GlobalRuntimeBuilder, Runtime, RuntimeEvent, RuntimeState},
 };

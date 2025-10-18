@@ -16,10 +16,10 @@ pub(super) struct Context<'a>(super::recv_signal_multishot::Context<'a, DynBox, 
 impl<'a> Context<'a> {
     pub(super) fn new(
         queue: &mut super::Queue,
-        op: ops::RecvUserSignalMultishot<'a>,
+        op: ops::opcode::RecvUserSignalMultishot<'a>,
     ) -> Option<Self> {
-        let ops::RecvUserSignalMultishot { capacity, rx, ret } = op;
-        let op = ops::RecvSignalMultishot {
+        let ops::opcode::RecvUserSignalMultishot { capacity, rx, ret } = op;
+        let op = ops::opcode::RecvSignalMultishot {
             capacity: Some(capacity),
             rx,
             ret,

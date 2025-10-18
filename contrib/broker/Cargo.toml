@@ -1,0 +1,61 @@
+[package]
+name = "wasm-direct-broker"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+clap = [
+    "dep:clap",
+    # "wasm-direct-broker-dds?/clap",
+    "wasm-direct-broker-fs?/clap",
+    "wasm-direct-broker-kafka?/clap",
+]
+full = [
+    # "dds",
+    "fs",
+    "kafka",
+]
+
+# Providers
+# dds = ["dep:wasm-direct-broker-dds"]
+fs = ["dep:wasm-direct-broker-fs"]
+kafka = ["dep:wasm-direct-broker-kafka"]
+
+# Tracing
+tracing = [
+    # "wasm-direct-broker-dds?/tracing",
+    "wasm-direct-broker-fs?/tracing",
+    "wasm-direct-broker-kafka?/tracing",
+    "wasm-direct-broker-sdk/tracing",
+]
+
+[dependencies]
+wasm-direct-async-runtime = { workspace = true }
+# wasm-direct-broker-dds = { workspace = true, optional = true }
+wasm-direct-broker-fs = { workspace = true, optional = true }
+wasm-direct-broker-kafka = { workspace = true, optional = true }
+wasm-direct-broker-sdk = { workspace = true, features = ["runtime"] }
+
+clap = { workspace = true, optional = true, features = [
+    "derive",
+    "env",
+    "std",
+] }
+futures = { workspace = true, features = ["std"] }

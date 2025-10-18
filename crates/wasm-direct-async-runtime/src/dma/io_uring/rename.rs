@@ -14,8 +14,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(queue: &mut super::Queue, op: ops::Rename<'a>) -> Option<Self> {
-        let ops::Rename { src, dst, ret } = op;
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::Rename<'a>) -> Option<Self> {
+        let ops::opcode::Rename { src, dst, ret } = op;
 
         let flags = ::libc::AT_FDCWD | ::libc::AT_SYMLINK_NOFOLLOW;
 

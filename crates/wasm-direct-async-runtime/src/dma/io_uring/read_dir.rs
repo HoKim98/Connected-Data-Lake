@@ -12,8 +12,8 @@ pub(super) struct Context<'a> {
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn new(_: &mut super::Queue, op: ops::ReadDir<'a>) -> Option<Self> {
-        let ops::ReadDir { entries, path, ret } = op;
+    pub(super) fn new(_: &mut super::Queue, op: ops::opcode::ReadDir<'a>) -> Option<Self> {
+        let ops::opcode::ReadDir { entries, path, ret } = op;
 
         let ctx = Self { entries, path, ret };
         let path = ctx.path;

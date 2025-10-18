@@ -22,6 +22,7 @@ pub mod chunk;
 pub mod dma;
 pub mod fd;
 pub mod fs;
+pub mod future;
 pub mod mmap;
 #[cfg(feature = "dma")]
 pub mod net;

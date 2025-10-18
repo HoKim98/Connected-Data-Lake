@@ -29,8 +29,8 @@ pub(super) struct Context<'a, T = Vec<u8>> {
 
 impl<'a> Context<'a> {
     #[inline]
-    pub(super) fn new(queue: &mut super::Queue, op: ops::Read<'a>) -> Option<Self> {
-        let ops::Read {
+    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::Read<'a>) -> Option<Self> {
+        let ops::opcode::Read {
             src,
             src_offset,
             dst,

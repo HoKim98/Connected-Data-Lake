@@ -21,9 +21,9 @@ where
 {
     pub(super) fn new(
         queue: &mut super::Queue,
-        op: ops::RecvSignal<'a, T, IOPRIO>,
+        op: ops::opcode::RecvSignal<'a, T, IOPRIO>,
     ) -> Option<Self> {
-        let ops::RecvSignal { rx, ret } = op;
+        let ops::opcode::RecvSignal { rx, ret } = op;
 
         // Create an empty buffer.
         let stream = queue.buf_ring_read_typed_stream(ret)?;

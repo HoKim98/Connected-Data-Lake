@@ -5,6 +5,8 @@ mod poll;
 pub mod pool;
 pub mod rt;
 pub mod task;
+#[cfg(feature = "tokio")]
+pub mod tokio;
 pub mod worker;
 
 use std::{collections::VecDeque, io, sync::Arc, task::Waker};
@@ -20,6 +22,15 @@ pub type DynDMA = Box<dyn DMA>;
 pub type DynDMABuilder = Arc<dyn DMABuilder + Send + Sync>;
 
 type DMATaskId = u32;
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub enum DMAKind {
+    #[cfg(all(target_os = "linux", feature = "io-uring"))]
+    #[default]
+    IoUring,
+    #[cfg(feature = "tokio")]
+    Tokio,
+}
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum DMATaskKind {
@@ -37,6 +48,10 @@ pub trait DMABuilder {
     /// Create a new [DynDMA] instance.
     ///
     fn build(&self) -> io::Result<DynDMA>;
+
+    /// Return the target [DMA]'s [DMAKind].
+    ///
+    fn kind(&self) -> DMAKind;
 }
 
 pub trait DMA {
@@ -65,6 +80,10 @@ pub trait DMA {
     /// Return [true] if the [DMA] is empty.
     ///
     fn is_empty(&self) -> bool;
+
+    /// Return the current [DMA]'s [DMAKind].
+    ///
+    fn kind(&self) -> DMAKind;
 
     /// Try polling one of tasks.
     ///
@@ -118,6 +137,11 @@ impl DMA for DynDMA {
     #[inline]
     fn is_empty(&self) -> bool {
         self.as_ref().is_empty()
+    }
+
+    #[inline]
+    fn kind(&self) -> DMAKind {
+        self.as_ref().kind()
     }
 
     #[inline]
