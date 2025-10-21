@@ -13,7 +13,7 @@ use wasmtime::{
 use crate::{
     route::HttpRoutePattern,
     service::{Service, ServiceProtocol, ServiceStore},
-    state::{State, StateBuilder},
+    state::{State, StateBuilder, StateMap},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -51,10 +51,13 @@ impl AsyncRuntimeBuilder {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
-pub struct EngineBuilder {
+pub struct EngineBuilder<S>
+where
+    S: StateMap,
+{
     #[cfg_attr(feature = "clap", command(flatten))]
     pub async_rt: AsyncRuntimeBuilder,
 
@@ -62,13 +65,16 @@ pub struct EngineBuilder {
     parallel_compilation: bool,
 
     #[cfg_attr(feature = "clap", command(flatten))]
-    state: StateBuilder,
+    state: StateBuilder<S>,
 }
 
-impl EngineBuilder {
+impl<S> EngineBuilder<S>
+where
+    S: StateMap,
+{
     /// Create a new [Engine] instance.
     ///
-    pub fn build(self) -> io::Result<(Engine, AsyncRuntime)> {
+    pub fn build(self) -> io::Result<(Engine<S>, AsyncRuntime)> {
         let Self {
             async_rt,
             parallel_compilation,
@@ -128,19 +134,25 @@ impl EngineBuilder {
     }
 }
 
-pub struct Engine {
+pub struct Engine<S>
+where
+    S: StateMap,
+{
     engine: ::wasmtime::Engine,
-    linker: Linker<State>,
-    state: Arc<StateBuilder>,
+    linker: Linker<State<S>>,
+    state: Arc<StateBuilder<S>>,
 }
 
-impl Engine {
+impl<S> Engine<S>
+where
+    S: StateMap,
+{
     /// Compile a new [Service] with given component binary.
     ///
     pub async fn compile_component_from_bytes(
         &self,
         binary: &[u8],
-    ) -> io::Result<(Service, ServiceStore)> {
+    ) -> io::Result<(Service<S>, ServiceStore<S>)> {
         // TODO: wasip2 std 없이 빌드하기:
         // cargo build -Zbuild-std=std,panic_abort -Zbuild-std-features=panic_immediate_abort --target wasm32-unknown-unknown
         // wasm-tools component new ./target/wasm32-unknown-unknown/debug/wasm_direct_service_echo.wasm -o ./target/wasm32-wasip2/debug/wasm_direct_service_echo.wasm
@@ -157,7 +169,10 @@ impl Engine {
         };
 
         // Build a state data
-        let data = StateBuilder::clone(&*self.state).build();
+        let data = StateBuilder::clone(&*self.state)
+            .build()
+            .await
+            .expect("Failed to create a state");
 
         // Create a store
         let engine = &self.engine;
@@ -222,5 +237,10 @@ impl Engine {
         };
         let store = ServiceStore::new(abi, store);
         Ok((service, store))
+    }
+
+    #[inline]
+    pub(super) const fn state(&self) -> &Arc<StateBuilder<S>> {
+        &self.state
     }
 }

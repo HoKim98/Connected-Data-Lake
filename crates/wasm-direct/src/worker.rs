@@ -10,7 +10,7 @@ use std::{
 use futures::{StreamExt, future::FusedFuture};
 use pin_project::pin_project;
 use wasm_direct_async_runtime::{dma::task::JoinHandle, ops, pipe};
-use wasm_direct_runtime_wasmtime::{GlobalRuntime, RuntimeEvent, RuntimeState};
+use wasm_direct_runtime_wasmtime::{GlobalRuntime, RuntimeEvent, RuntimeState, StateMap};
 
 use crate::{
     metrics::{Metrics, Weight},
@@ -22,9 +22,12 @@ const WORKER_CAPACITY: u16 = 256;
 /// A worker event.
 ///
 #[derive(Debug)]
-pub(crate) enum WorkerEvent<E> {
+pub(crate) enum WorkerEvent<E, S>
+where
+    S: StateMap,
+{
     Handler(E),
-    Runtime(RuntimeEvent),
+    Runtime(RuntimeEvent<S>),
     Terminate,
 }
 
@@ -56,20 +59,26 @@ impl WorkerState {
 
 /// A worker handle.
 ///
-struct WorkerHandle<E> {
+struct WorkerHandle<E, S>
+where
+    S: StateMap,
+{
     id: usize,
     state: Rc<WorkerState>,
     task: JoinHandle<()>,
-    tx: pipe::TypedTx<WorkerEvent<E>>,
+    tx: pipe::TypedTx<WorkerEvent<E, S>>,
 }
 
-impl<E> WorkerHandle<E> {
+impl<E, S> WorkerHandle<E, S>
+where
+    S: StateMap,
+{
     /// Spawn a new worker, returning a handler.
     ///
-    fn spawn<H, F>(id: usize, handler: F, rt: RuntimeState) -> Self
+    fn spawn<H, F>(id: usize, handler: F, rt: RuntimeState<S>) -> Self
     where
         E: Send,
-        F: HandlerFactory<H>,
+        F: HandlerFactory<H, S>,
         H: Handler<Event = E>,
     {
         #[pin_project]
@@ -133,10 +142,7 @@ impl<E> WorkerHandle<E> {
 
     /// Send an event to the worker.
     ///
-    fn send(
-        &self,
-        event: WorkerEvent<E>,
-    ) -> impl FusedFuture<Output = io::Result<()>> + Send
+    fn send(&self, event: WorkerEvent<E, S>) -> impl FusedFuture<Output = io::Result<()>> + Send
     where
         E: Send + Unpin,
     {
@@ -147,20 +153,24 @@ impl<E> WorkerHandle<E> {
 
 /// A worker pool.
 ///
-pub(crate) struct WorkerPool<E> {
-    handles: Vec<WorkerHandle<E>>,
+pub(crate) struct WorkerPool<E, S>
+where
+    S: StateMap,
+{
+    handles: Vec<WorkerHandle<E, S>>,
 }
 
-impl<E> WorkerPool<E>
+impl<E, S> WorkerPool<E, S>
 where
     E: Send + Unpin,
+    S: StateMap,
 {
     /// Create a new worker pool.
     ///
-    pub(crate) fn new<H, F>(len: usize, handler: F, rt: &mut GlobalRuntime) -> Self
+    pub(crate) fn new<H, F>(len: usize, handler: F, rt: &mut GlobalRuntime<S>) -> Self
     where
         E: Send,
-        F: HandlerFactory<H>,
+        F: HandlerFactory<H, S>,
         H: Handler<Event = E>,
     {
         let mut handles = Vec::with_capacity(len);
@@ -174,7 +184,7 @@ where
 
     /// Broadcast an event to the workers.
     ///
-    pub(crate) async fn broadcast(&mut self, event: RuntimeEvent) {
+    pub(crate) async fn broadcast(&mut self, event: RuntimeEvent<S>) {
         // Send an event to the target worker
         for handle in &self.handles {
             let event = WorkerEvent::Runtime(event);
@@ -252,20 +262,22 @@ where
 
 /// A thread-local worker instance.
 ///
-struct Worker<H>
+struct Worker<H, S>
 where
     H: Handler,
+    S: StateMap,
 {
     id: usize,
     handler: H,
-    rt: RuntimeState,
-    rx: pipe::TypedRx<WorkerEvent<H::Event>>,
+    rt: RuntimeState<S>,
+    rx: pipe::TypedRx<WorkerEvent<H::Event, S>>,
     state: Rc<WorkerState>,
 }
 
-impl<H> Worker<H>
+impl<H, S> Worker<H, S>
 where
     H: Handler,
+    S: StateMap,
 {
     /// Launch a worker daemon.
     ///

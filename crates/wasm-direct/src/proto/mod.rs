@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use wasm_direct_runtime_wasmtime::Runtime;
+use wasm_direct_runtime_wasmtime::{Runtime, StateMap};
 
 use crate::worker::WorkerState;
 
@@ -23,22 +23,24 @@ where
         Self: Sized;
 }
 
-pub(crate) trait HandlerFactory<H>
+pub(crate) trait HandlerFactory<H, S>
 where
     Self: Clone,
+    S: StateMap,
 {
     /// Create a new [Handler].
     ///
-    fn build(&self, rt: Runtime, state: Rc<WorkerState>) -> H;
+    fn build(&self, rt: Runtime<S>, state: Rc<WorkerState>) -> H;
 }
 
-impl<H, T> HandlerFactory<H> for T
+impl<H, S, T> HandlerFactory<H, S> for T
 where
     Self: Clone,
-    Self: Fn(Runtime, Rc<WorkerState>) -> H,
+    Self: Fn(Runtime<S>, Rc<WorkerState>) -> H,
+    S: StateMap,
 {
     #[inline]
-    fn build(&self, rt: Runtime, state: Rc<WorkerState>) -> H {
+    fn build(&self, rt: Runtime<S>, state: Rc<WorkerState>) -> H {
         (*self)(rt, state)
     }
 }

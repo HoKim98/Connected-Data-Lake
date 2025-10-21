@@ -16,18 +16,19 @@ use wasm_direct_bindgen_abi_wasmtime::bindings::{
         http_metadata::{Host as HostMetadata, HostHeaderMap},
     },
 };
+use wasm_direct_fs_sdk::file::{DynFile, FileIO, FileMode};
+use wasm_direct_utils::dma_len;
 use wasmtime::{
     Result,
     component::{HasData, Resource},
 };
 
-use crate::route::HttpRoute;
-use crate::service::{RpcContext, ServiceStore};
 use crate::{
-    core::filesystem::{DynFile, FileIO, FileMode, dma_len},
-    service::ServiceCtx,
+    route::HttpRoute,
+    service::{RpcContext, ServiceCtx, ServiceStore},
+    state::{State, StateMap},
+    types::Unique,
 };
-use crate::{state::State, types::Unique};
 
 const HEADER_CHUNK_SIZE: u64 = fs::PAGE_SIZE;
 const MAX_HEADERS: usize = 128;
@@ -103,15 +104,15 @@ struct ResponseStore {
 }
 
 /// A HTTP request.
-pub(crate) struct Context<I, O> {
-    io: PhantomData<(I, O)>,
+pub(crate) struct Context<I, O, S> {
+    io: PhantomData<(I, O, S)>,
     request: DynFile,
     request_metadata: RequestMetadata,
     response: DynFile,
     response_metadata: ResponseMetadata,
 }
 
-impl<I, O> Context<I, O> {
+impl<I, O, S> Context<I, O, S> {
     #[inline]
     pub(crate) const fn route(&self) -> HttpRoute<'_> {
         HttpRoute {
@@ -126,7 +127,10 @@ impl<I, O> Context<I, O> {
     }
 }
 
-impl<I, O> RpcContext<I, O> for Context<I, O> {
+impl<I, O, S> RpcContext<I, O, S> for Context<I, O, S>
+where
+    S: StateMap,
+{
     async fn parse(request: I, response: O) -> io::Result<Option<Self>>
     where
         I: FileIO,
@@ -254,7 +258,7 @@ impl<I, O> RpcContext<I, O> for Context<I, O> {
         }))
     }
 
-    async fn handle(self, store: &mut ServiceStore) -> io::Result<O>
+    async fn handle(self, store: &mut ServiceStore<S>) -> io::Result<O>
     where
         O: FileIO,
     {
@@ -269,7 +273,7 @@ impl<I, O> RpcContext<I, O> for Context<I, O> {
 
         // Handle the request
         let handler = async |abi: &Abi,
-                             mut store: Pin<&mut ::wasmtime::Store<State>>,
+                             mut store: Pin<&mut ::wasmtime::Store<State<S>>>,
                              mut ctx: Pin<&mut ServiceCtx>| {
             // Store the request
             let data = store.data_mut();
@@ -351,11 +355,14 @@ impl Store {
     }
 }
 
-impl Host for State {}
+impl<S> Host for State<S> where S: StateMap {}
 
-impl HostMetadata for State {}
+impl<S> HostMetadata for State<S> where S: StateMap {}
 
-impl HostHeaderMap for State {
+impl<S> HostHeaderMap for State<S>
+where
+    S: StateMap,
+{
     fn contains_key(&mut self, self_: Resource<HeaderMap>, key: String) -> bool {
         let rep = self_.rep();
         let request = self.proto.http.request.get_raw(rep);
@@ -405,7 +412,10 @@ impl HostHeaderMap for State {
     }
 }
 
-impl HostRequest for State {
+impl<S> HostRequest for State<S>
+where
+    S: StateMap,
+{
     async fn headers(&mut self, self_: Resource<Request>) -> Resource<HeaderMap> {
         Resource::new_own(self_.rep())
     }
@@ -451,7 +461,10 @@ impl HostRequest for State {
     }
 }
 
-impl HostResponse for State {
+impl<S> HostResponse for State<S>
+where
+    S: StateMap,
+{
     async fn append_header(&mut self, self_: Resource<Response>, key: String, value: String) {
         let response = self.proto.http.response.get_mut(&self_);
         let unique = false;
@@ -504,7 +517,10 @@ impl HostResponse for State {
     }
 }
 
-impl State {
+impl<S> State<S>
+where
+    S: StateMap,
+{
     async fn try_write_http_headers(
         &mut self,
         error: Option<Error>,

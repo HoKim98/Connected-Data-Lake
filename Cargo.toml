@@ -55,6 +55,10 @@ wasm-direct-broker-kafka = { path = "contrib/broker-kafka" }
 wasm-direct-broker-sdk = { path = "contrib/broker-sdk" }
 wasm-direct-derive = { path = "crates/wasm-direct-derive" }
 wasm-direct-ebpf = { path = "crates/wasm-direct-ebpf" }
+wasm-direct-fs = { path = "contrib/fs" }
+wasm-direct-fs-filter-http = { path = "contrib/fs-filter-http" }
+wasm-direct-fs-local = { path = "contrib/fs-local" }
+wasm-direct-fs-sdk = { path = "contrib/fs-sdk" }
 wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
 wasm-direct-otel = { path = "crates/wasm-direct-otel" }
 wasm-direct-runtime-wasmtime = { path = "crates/wasm-direct-runtime-wasmtime" }

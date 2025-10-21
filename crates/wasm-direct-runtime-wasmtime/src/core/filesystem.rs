@@ -1,72 +1,85 @@
-mod file;
-mod filter;
-mod fs;
-
-use std::sync::Arc;
+use std::io;
 
 use wasm_direct_async_runtime::fd::{self, IntoAnyFd};
 use wasm_direct_bindgen_abi_wasmtime::bindings::core::{
     error::{ErrorKind, IoErrorKind},
     filesystem::{Filesystem as WasmFilesystem, *},
 };
+use wasm_direct_fs_filter_http::transfer_encoding;
+use wasm_direct_fs_sdk::{
+    Filesystem, FilesystemBuilder,
+    file::{DynFile, FileMode},
+};
 use wasmtime::{
     Result,
     component::{HasData, Resource},
 };
 
-use crate::{core::filesystem::filter::http::TransferEncodingFilter, types::Map};
+use crate::{state::StateMap, types::Map};
 
-pub(crate) use self::file::{FileLike, dma_len};
-use self::fs::DynFilesystem;
-pub use self::{
-    file::{DynFile, FileIO, FileMode, PersistentFd, SocketFd},
-    fs::{Filesystem, LocalFilesystem},
-};
-
-#[derive(Clone, Debug, Default)]
-#[cfg_attr(feature = "clap", derive(::clap::Parser))]
-#[cfg_attr(feature = "clap", group(skip))]
-pub(super) struct StoreBuilder {
-    #[cfg_attr(feature = "clap", command(flatten))]
-    local_filesystem: self::fs::LocalFilesystemBuilder,
+pub(crate) trait FileLike
+where
+    Self: 'static,
+{
 }
 
-impl StoreBuilder {
-    pub(super) fn build(self) -> Store {
-        let Self { local_filesystem } = self;
+impl FileLike for File {}
 
-        let mut filesystems = Map::default();
-        let default_filesystem = {
-            let filesystem: DynFilesystem = Arc::new(local_filesystem.build());
-            filesystems.insert_raw(filesystem)
-        };
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "clap", derive(::clap::Parser))]
+#[cfg_attr(feature = "clap", group(skip))]
+pub(super) struct StoreBuilder<S>
+where
+    S: StateMap,
+{
+    #[cfg_attr(feature = "clap", command(flatten))]
+    fs: S::Filesystem,
+}
 
-        Store {
-            default_filesystem,
+impl<S> StoreBuilder<S>
+where
+    S: StateMap,
+{
+    pub(super) async fn build(self) -> io::Result<Store<S>> {
+        let Self { fs } = self;
+        Ok(Store {
             files: Default::default(),
-            filesystems,
-        }
+            fs: Default::default(),
+            rt: fs.build().await?,
+        })
     }
 }
 
 #[derive(Debug)]
-pub struct Store {
-    default_filesystem: u32,
+pub struct Store<S>
+where
+    S: StateMap,
+{
     files: Map<File, DynFile>,
-    filesystems: Map<WasmFilesystem, DynFilesystem>,
+    fs: Map<WasmFilesystem, ()>,
+    rt: <S::Filesystem as FilesystemBuilder>::Target,
 }
 
-impl HasData for Store {
-    type Data<'a> = &'a mut Self;
+impl<S> HasData for Store<S>
+where
+    S: StateMap,
+{
+    type Data<'a>
+        = &'a mut Self
+    where
+        S: 'a;
 }
 
-impl Host for Store {}
+impl<S> Host for Store<S> where S: StateMap {}
 
-impl HostFile for Store {
+impl<S> HostFile for Store<S>
+where
+    S: StateMap,
+{
     async fn chunked(&mut self, self_: Resource<File>, mode: ChunkMode) {
         let file = self.get_mut(&self_);
         let filter = match mode {
-            ChunkMode::TransferEncoding => Box::new(TransferEncodingFilter::default()),
+            ChunkMode::TransferEncoding => Box::new(transfer_encoding::FileFilter::default()),
         };
         file.set_filter(filter)
     }
@@ -162,13 +175,16 @@ impl HostFile for Store {
     }
 }
 
-impl HostFilesystem for Store {
+impl<S> HostFilesystem for Store<S>
+where
+    S: StateMap,
+{
     // async fn connect(&mut self, name: String) -> Result<Resource<WasmFilesystem>, Error> {
     //     todo!()
     // }
 
     async fn current(&mut self) -> Result<Resource<WasmFilesystem>, Error> {
-        Ok(Resource::new_own(self.default_filesystem))
+        Ok(self.fs.insert(()))
     }
 
     async fn create(
@@ -177,8 +193,8 @@ impl HostFilesystem for Store {
         key: String,
         mkdir: bool,
     ) -> Result<Resource<File>, Error> {
-        let fs = self.filesystems.get(&self_);
-        let file = fs.create(key, mkdir).await?;
+        let &() = self.fs.get(&self_);
+        let file = self.rt.create(key, mkdir).await?;
         Ok(self.files.insert(file))
     }
 
@@ -188,13 +204,13 @@ impl HostFilesystem for Store {
         key: String,
         options: EntryOptions,
     ) -> Result<FileEntry, Error> {
-        let fs = self.filesystems.get(&self_);
-        fs.entry(key, options).await
+        let &() = self.fs.get(&self_);
+        self.rt.entry(key, options).await
     }
 
     async fn exists(&mut self, self_: Resource<WasmFilesystem>, key: String) -> Result<(), Error> {
-        let fs = self.filesystems.get(&self_);
-        fs.exists(key).await
+        let &() = self.fs.get(&self_);
+        self.rt.exists(key).await
     }
 
     async fn get(
@@ -202,8 +218,8 @@ impl HostFilesystem for Store {
         self_: Resource<WasmFilesystem>,
         key: String,
     ) -> Result<Resource<File>, Error> {
-        let fs = self.filesystems.get(&self_);
-        let file = fs.get(key).await?;
+        let &() = self.fs.get(&self_);
+        let file = self.rt.get(key).await?;
         Ok(self.files.insert(file))
     }
 
@@ -212,8 +228,8 @@ impl HostFilesystem for Store {
         self_: Resource<WasmFilesystem>,
         key: String,
     ) -> Result<Metadata, Error> {
-        let fs = self.filesystems.get(&self_);
-        fs.metadata(key).await
+        let &() = self.fs.get(&self_);
+        self.rt.metadata(key).await
     }
 
     async fn mkdir(
@@ -222,8 +238,8 @@ impl HostFilesystem for Store {
         key: String,
         recursive: bool,
     ) -> Result<(), Error> {
-        let fs = self.filesystems.get(&self_);
-        fs.mkdir(key, recursive).await
+        let &() = self.fs.get(&self_);
+        self.rt.mkdir(key, recursive).await
     }
 
     async fn remove(
@@ -232,8 +248,8 @@ impl HostFilesystem for Store {
         key: String,
         options: RemoveOptions,
     ) -> Result<(), Error> {
-        let fs = self.filesystems.get(&self_);
-        fs.remove(key, options).await
+        let &() = self.fs.get(&self_);
+        self.rt.remove(key, options).await
     }
 
     async fn rename(
@@ -242,34 +258,34 @@ impl HostFilesystem for Store {
         src: String,
         dst: String,
     ) -> Result<(), Error> {
-        let fs = self.filesystems.get(&self_);
-        fs.rename(src, dst).await
+        let &() = self.fs.get(&self_);
+        self.rt.rename(src, dst).await
     }
 
     async fn drop(&mut self, rep: Resource<WasmFilesystem>) -> Result<()> {
-        if rep.rep() != self.default_filesystem {
-            self.filesystems.remove_drop(rep)?;
-        }
-        Ok(())
+        self.fs.remove_drop(rep)
     }
 }
 
-impl Store {
+impl<S> Store<S>
+where
+    S: StateMap,
+{
     pub(super) fn clear(&mut self) {
         // TODO: To be implemented!
         self.files.clear();
-        // self.filesystems.clear();
-    }
-
-    pub(crate) fn current(&mut self) -> &DynFilesystem {
-        let rep = self.default_filesystem;
-        self.filesystems.get_raw(rep)
+        self.fs.clear();
     }
 
     #[inline]
-    pub(crate) fn get_mut<T>(&mut self, rep: &Resource<T>) -> &mut DynFile
+    pub(crate) fn current(&mut self) -> &mut impl Filesystem {
+        &mut self.rt
+    }
+
+    #[inline]
+    pub(crate) fn get_mut<F>(&mut self, rep: &Resource<F>) -> &mut DynFile
     where
-        T: FileLike,
+        F: FileLike,
     {
         let rep = rep.rep();
         self.files.get_mut_raw(rep)

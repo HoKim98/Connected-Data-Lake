@@ -5,6 +5,7 @@ mod gateway;
 mod launch;
 mod metrics;
 mod proto;
+mod state;
 mod watcher;
 mod worker;
 

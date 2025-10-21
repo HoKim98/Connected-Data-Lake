@@ -21,6 +21,7 @@ workspace = true
 
 [features]
 default = []
+clap = ["dep:clap", "wasm-direct-broker-sdk/clap"]
 
 # Tracing
 tracing = ["dep:tracing", "rdkafka/tracing", "wasm-direct-broker-sdk/tracing"]

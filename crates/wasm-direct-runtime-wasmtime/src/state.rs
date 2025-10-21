@@ -1,21 +1,37 @@
+use core::fmt;
+use std::{hash::Hash, io};
+
 use wasmtime::component::HasData;
 
-#[derive(Clone, Debug, Default)]
-#[cfg_attr(feature = "clap", derive(::clap::Parser))]
-#[cfg_attr(feature = "clap", group(skip))]
-pub(super) struct StateBuilder {
-    #[cfg_attr(feature = "clap", command(flatten))]
-    core: crate::core::StoreBuilder,
+pub trait StateMap
+where
+    Self: Copy + Clone + fmt::Debug + Default + Eq + Ord + Hash + 'static,
+{
+    type Filesystem: ::wasm_direct_fs_sdk::FilesystemBuilder;
 }
 
-impl StateBuilder {
-    pub(super) fn build(self) -> State {
+#[derive(Clone, Debug)]
+#[cfg_attr(feature = "clap", derive(::clap::Parser))]
+#[cfg_attr(feature = "clap", group(skip))]
+pub(super) struct StateBuilder<S>
+where
+    S: StateMap,
+{
+    #[cfg_attr(feature = "clap", command(flatten))]
+    core: crate::core::StoreBuilder<S>,
+}
+
+impl<S> StateBuilder<S>
+where
+    S: StateMap,
+{
+    pub(super) async fn build(self) -> io::Result<State<S>> {
         let Self { core } = self;
-        State {
-            core: core.build(),
+        Ok(State {
+            core: core.build().await?,
             proto: Default::default(),
             wasi: Default::default(),
-        }
+        })
     }
 }
 
@@ -25,19 +41,28 @@ impl StateBuilder {
 /// So it should be bound into a thread.
 ///
 #[derive(Debug)]
-pub(crate) struct State {
-    pub(crate) core: crate::core::Store,
+pub(crate) struct State<S>
+where
+    S: StateMap,
+{
+    pub(crate) core: crate::core::Store<S>,
     pub(crate) proto: crate::proto::Store,
     pub(crate) wasi: crate::wasi::Store,
 }
 
-unsafe impl Send for State {}
+unsafe impl<S> Send for State<S> where S: StateMap {}
 
-impl HasData for State {
+impl<S> HasData for State<S>
+where
+    S: StateMap,
+{
     type Data<'a> = &'a mut Self;
 }
 
-impl State {
+impl<S> State<S>
+where
+    S: StateMap,
+{
     pub(crate) fn clear(&mut self) {
         self.core.clear();
         self.proto.clear();

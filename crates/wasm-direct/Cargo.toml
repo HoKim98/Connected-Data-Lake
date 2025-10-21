@@ -27,14 +27,15 @@ full = ["tracing"]
 tracing = [
     "dep:tracing",
     "wasm-direct-broker/tracing",
-    "wasm-direct-watcher-fs/tracing",
     "wasm-direct-runtime-wasmtime/tracing",
+    "wasm-direct-watcher-fs/tracing",
 ]
 
 [dependencies]
 wasm-direct-async-runtime = { workspace = true }
 wasm-direct-broker = { workspace = true, features = ["clap", "full"] }
 # wasm-direct-ebpf = { workspace = true }
+wasm-direct-fs = { workspace = true, features = ["clap", "full"] }
 wasm-direct-runtime-wasmtime = { workspace = true, features = ["clap"] }
 wasm-direct-watcher-fs = { workspace = true, features = ["clap"] }
 

@@ -1,14 +1,12 @@
-pub(super) mod http;
-
 use std::{fmt, io};
 
 use wasm_direct_async_runtime::future::DynSendFuture;
 
-use crate::core::filesystem::{DynFile, file::DynFileState};
+use crate::file::{DynFile, DynFileState};
 
-pub(super) type DynFileFilter = Box<dyn FileFilter>;
+pub type DynFileFilter = Box<dyn FileFilter>;
 
-pub(super) trait FileFilter
+pub trait FileFilter
 where
     Self: fmt::Debug + Send,
 {

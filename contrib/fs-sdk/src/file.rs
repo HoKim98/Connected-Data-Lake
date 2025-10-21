@@ -1,36 +1,16 @@
-use std::{io, mem, ops::Range};
+use std::{format, io, mem, ops::Range};
 
-use bytes::BufMut;
+use utils::{dma_len, host_len};
 use wasm_direct_async_runtime::{
     buf::{Buf, BufDyn},
     fd, fs, ops,
 };
-use wasm_direct_bindgen_abi_wasmtime::bindings::core::filesystem::{File, Metadata};
+use wasm_direct_bindgen_abi_wasmtime::bindings::core::filesystem::Metadata;
 
-use crate::core::filesystem::filter::DynFileFilter;
+use crate::filter::DynFileFilter;
 
 // type BytesMut = wasm_direct_async_runtime::buf::PagedBytesMut;
 type BytesMut = ::bytes::BytesMut;
-
-#[cfg(target_pointer_width = "64")]
-#[inline]
-pub(crate) const fn dma_len(len: usize) -> u64 {
-    len as u64
-}
-
-#[cfg(target_pointer_width = "64")]
-#[inline]
-pub(super) const fn host_len(len: u64) -> usize {
-    len as usize
-}
-
-pub(crate) trait FileLike
-where
-    Self: 'static,
-{
-}
-
-impl FileLike for File {}
 
 pub trait FileIO
 where
@@ -141,7 +121,7 @@ impl FileMode {
 }
 
 #[derive(Debug)]
-pub(super) struct DynFileState {
+pub struct DynFileState {
     buf: BytesMut,
     buf_pos: u64,
     direct: bool,
@@ -181,7 +161,7 @@ impl DynFileState {
     }
 
     #[inline]
-    pub(super) const fn borrow_buf(&mut self) -> BorrowedBuf<'_> {
+    pub const fn borrow_buf(&mut self) -> BorrowedBuf<'_> {
         BorrowedBuf { state: self }
     }
 
@@ -196,7 +176,7 @@ impl DynFileState {
     }
 
     #[inline]
-    pub(super) fn buf_remaining(&self) -> u64 {
+    fn buf_remaining(&self) -> u64 {
         self.buf_size() - self.buf_pos
     }
 
@@ -249,7 +229,7 @@ impl DynFileState {
                 let diff = len - mid;
                 if diff > 0 {
                     let remaining = host_len(fs::PAGE_SIZE - diff);
-                    self.buf.put_bytes(0, remaining);
+                    ::bytes::BufMut::put_bytes(&mut self.buf, 0, remaining);
                 }
             }
 
@@ -319,7 +299,9 @@ impl DynFileState {
         self.offset + self.buf_pos
     }
 
-    pub(super) async fn read(&mut self, count: u64, nonblock: bool) -> io::Result<u64> {
+    /// Fill the buffer up from the last buffer with the specified length.
+    ///
+    pub async fn read(&mut self, count: u64, nonblock: bool) -> io::Result<u64> {
         // Validate the file
         if !self.mode.read {
             let kind = io::ErrorKind::InvalidInput;
@@ -365,7 +347,9 @@ impl DynFileState {
         }
     }
 
-    pub(super) fn remaining(&self) -> Option<u64> {
+    /// Return the remaining size.
+    ///
+    pub fn remaining(&self) -> Option<u64> {
         match &self.kind {
             FileKind::Buffer => Some(self.buf_size() - self.buf_pos),
             FileKind::File { .. } | FileKind::Pipe | FileKind::Socket => {
@@ -417,7 +401,10 @@ impl DynFileState {
         }
     }
 
-    pub(super) async fn splice(&mut self, dst: &mut Self, count: u64) -> io::Result<u64> {
+    /// Copy a file to the destination of a specified length.
+    /// Flush the buffer ahead if exists.
+    ///
+    pub async fn splice(&mut self, dst: &mut Self, count: u64) -> io::Result<u64> {
         // Do nothing if the length is zero
         if count == 0 {
             return Ok(0);
@@ -540,7 +527,7 @@ impl DynFileState {
 
     /// Consume the remaining buffer.
     ///
-    pub(super) fn take_buf(&mut self, count: u64) -> OwnedBuf<'_> {
+    pub fn take_buf(&mut self, count: u64) -> OwnedBuf<'_> {
         // Caculate the remaining buffer size
         let pos = self.buf_pos;
         let remaining = self.buf_size() - pos;
@@ -599,7 +586,7 @@ impl DynFileState {
     #[inline]
     fn write_buffer(&mut self, src: &[u8]) -> u64 {
         let count = dma_len(src.len());
-        self.buf.put_slice(src);
+        ::bytes::BufMut::put_slice(&mut self.buf, src);
         count
     }
 
@@ -643,12 +630,12 @@ impl DynFileState {
 
 #[derive(Debug)]
 pub struct DynFile {
-    pub(super) filter: Option<DynFileFilter>,
-    pub(super) state: DynFileState,
+    filter: Option<DynFileFilter>,
+    state: DynFileState,
 }
 
 impl DynFile {
-    pub(super) fn from_bytes(bytes: BytesMut, mode: FileMode) -> Self {
+    pub fn from_bytes(bytes: BytesMut, mode: FileMode) -> Self {
         Self {
             filter: None,
             state: DynFileState {
@@ -666,7 +653,7 @@ impl DynFile {
     }
 
     #[inline]
-    pub(super) fn from_file<T>(data: fs::File<T>, key: String, direct: bool, mode: FileMode) -> Self
+    pub fn from_file<T>(data: fs::File<T>, key: String, direct: bool, mode: FileMode) -> Self
     where
         T: fd::IntoAnyFd,
     {
@@ -689,7 +676,7 @@ impl DynFile {
         }
     }
 
-    pub(super) fn from_pipe_persistent(fd: fd::AnyFd, mode: FileMode) -> Self {
+    pub fn from_pipe_persistent(fd: fd::AnyFd, mode: FileMode) -> Self {
         Self {
             filter: None,
             state: DynFileState {
@@ -726,14 +713,21 @@ impl DynFile {
     /// Return the buffer's remaining size.
     ///
     #[inline]
-    pub(super) fn buf_remaining(&self) -> u64 {
+    fn buf_remaining(&self) -> u64 {
         self.state.buf_remaining()
+    }
+
+    /// Flush the current [DynFileFilter].
+    ///
+    #[inline]
+    pub fn filter(&mut self) -> Option<&mut DynFileFilter> {
+        self.filter.as_mut()
     }
 
     /// Flush the remaining buffer.
     ///
     #[inline]
-    pub(crate) async fn flush(&mut self) -> io::Result<()> {
+    pub async fn flush(&mut self) -> io::Result<()> {
         self.state.flush().await
     }
 
@@ -746,11 +740,11 @@ impl DynFile {
 
     /// Return the file's [Metadata] if exists.
     ///
-    pub(super) fn metadata(&self) -> Option<Metadata> {
+    pub fn metadata(&self) -> Option<Metadata> {
         match &self.state.kind {
             FileKind::File { key } => {
                 let metadata = self.state.metadata.as_ref()?;
-                Some(super::fs::convert_metadata(key.clone(), metadata))
+                Some(super::convert_metadata(key.clone(), metadata))
             }
             FileKind::Buffer | FileKind::Pipe | FileKind::Socket => None,
         }
@@ -758,7 +752,7 @@ impl DynFile {
 
     /// Fill and return the buffer up to the specified size.
     ///
-    pub(crate) async fn peek(&mut self, count: u64) -> io::Result<&[u8]> {
+    pub async fn peek(&mut self, count: u64) -> io::Result<&[u8]> {
         // Fill the buffer
         let filled = self.buf_remaining();
         let len = match count.checked_sub(filled) {
@@ -777,7 +771,7 @@ impl DynFile {
 
     /// Fill and return the buffer up to the end (EOF).
     ///
-    pub(crate) async fn peek_to_end(&mut self) -> io::Result<&[u8]> {
+    pub async fn peek_to_end(&mut self) -> io::Result<&[u8]> {
         let count = self.remaining().unwrap_or(u64::MAX);
         self.peek(count).await
     }
@@ -785,7 +779,7 @@ impl DynFile {
     /// Return the current file cursor position.
     ///
     #[inline]
-    pub(crate) fn pos(&self) -> u64 {
+    fn pos(&self) -> u64 {
         self.state.pos()
     }
 
@@ -801,7 +795,7 @@ impl DynFile {
     /// Return the remaining size.
     ///
     #[inline]
-    pub(crate) fn remaining(&self) -> Option<u64> {
+    pub fn remaining(&self) -> Option<u64> {
         self.state.remaining()
     }
 
@@ -809,13 +803,13 @@ impl DynFile {
     /// Return the allocated size.
     ///
     #[inline]
-    pub(crate) async fn reserve(&mut self, additional: u64) -> io::Result<u64> {
+    pub async fn reserve(&mut self, additional: u64) -> io::Result<u64> {
         self.state.reserve(additional).await
     }
 
     /// Change the buffer cursor into the given position.
     ///
-    pub(crate) async fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
+    pub async fn seek(&mut self, pos: io::SeekFrom) -> io::Result<u64> {
         // Validate the position
         let last_pos = self.pos();
         let len = self.len();
@@ -836,7 +830,7 @@ impl DynFile {
     /// Change the I/O filter.
     ///
     #[inline]
-    pub(super) fn set_filter(&mut self, filter: DynFileFilter) {
+    pub fn set_filter(&mut self, filter: DynFileFilter) {
         self.filter = Some(filter)
     }
 
@@ -844,7 +838,7 @@ impl DynFile {
     /// It **cannot** trancate the size.
     ///
     #[inline]
-    pub(crate) fn set_len(&mut self, len: usize) {
+    pub fn set_len(&mut self, len: usize) {
         let len = dma_len(len).max(self.len());
         self.state.set_len_unchunked(len)
     }
@@ -852,7 +846,7 @@ impl DynFile {
     /// Copy a file to the destination of a specified length.
     /// Flush the buffer ahead if exists.
     ///
-    pub(crate) async fn splice(&mut self, dst: &mut Self, count: u64) -> io::Result<u64> {
+    pub async fn splice(&mut self, dst: &mut Self, count: u64) -> io::Result<u64> {
         // Clamp the length
         let count = count.min(self.remaining().unwrap_or(u64::MAX));
 
@@ -862,17 +856,24 @@ impl DynFile {
         }
     }
 
+    /// Flush the current [DynFileState].
+    ///
+    #[inline]
+    pub fn state(&mut self) -> &mut DynFileState {
+        &mut self.state
+    }
+
     /// Sync the file.
     ///
     #[inline]
-    pub(crate) async fn sync(&mut self) -> io::Result<()> {
+    pub async fn sync(&mut self) -> io::Result<()> {
         self.state.sync().await
     }
 
     /// Write the given data directly.
     /// Flush the buffer ahead if exists.
     ///
-    pub(crate) async fn write(&mut self, src: &[u8]) -> io::Result<u64> {
+    pub async fn write(&mut self, src: &[u8]) -> io::Result<u64> {
         match self.filter.as_mut() {
             Some(filter) => filter.write(&mut self.state, src).await,
             None => self.state.write(src).await,
@@ -882,7 +883,7 @@ impl DynFile {
     /// Write the given data into the buffer.
     ///
     #[inline]
-    pub(crate) fn write_buffer(&mut self, src: &[u8]) -> u64 {
+    pub fn write_buffer(&mut self, src: &[u8]) -> u64 {
         self.state.write_buffer(src)
     }
 
@@ -890,7 +891,7 @@ impl DynFile {
     /// If the writer has been dropped, the buffer would be flushed.
     ///
     #[inline]
-    pub(crate) fn write_buffer_with<F>(&mut self, f: F)
+    pub fn write_buffer_with<F>(&mut self, f: F)
     where
         F: FnOnce(&mut BytesMut),
     {
@@ -901,7 +902,7 @@ impl DynFile {
 
 /// A borrowed buffer.
 ///
-pub(super) struct BorrowedBuf<'a> {
+pub struct BorrowedBuf<'a> {
     state: &'a mut DynFileState,
 }
 
@@ -914,7 +915,7 @@ impl AsRef<[u8]> for BorrowedBuf<'_> {
 
 impl BorrowedBuf<'_> {
     #[inline]
-    pub(super) fn skip(&mut self, count: usize) {
+    pub fn skip(&mut self, count: usize) {
         self.state.buf_pos = self
             .state
             .buf_pos
@@ -925,7 +926,7 @@ impl BorrowedBuf<'_> {
 
 /// An owned buffer.
 ///
-pub(super) struct OwnedBuf<'a> {
+pub struct OwnedBuf<'a> {
     range: Range<usize>,
     state: &'a mut DynFileState,
 }

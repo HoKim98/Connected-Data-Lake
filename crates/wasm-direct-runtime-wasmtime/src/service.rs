@@ -4,13 +4,13 @@ use std::{
 };
 
 use wasm_direct_bindgen_abi_wasmtime::bindings::{Abi, AbiPre, proto};
+use wasm_direct_fs_sdk::file::FileIO;
 use wasmtime::Store;
 
 use crate::{
-    core::filesystem::FileIO,
     proto as host,
     route::HttpRoutePattern,
-    state::{State, StateBuilder},
+    state::{State, StateBuilder, StateMap},
 };
 
 pub trait ServiceKey {
@@ -38,8 +38,11 @@ pub enum ServiceProtocol {
     Http(proto::http_metadata::Metadata),
 }
 
-pub struct Service {
-    pub(crate) abi: AbiPre<State>,
+pub struct Service<S>
+where
+    S: StateMap,
+{
+    pub(crate) abi: AbiPre<State<S>>,
     // pub metadata: metadata::Metadata,
     pub(crate) route: Option<HttpRoutePattern>,
     // pub(crate) proto: ServiceProtocol,
@@ -57,31 +60,37 @@ impl ServiceCtx {
     }
 }
 
-pub struct ServiceStore {
+pub struct ServiceStore<S>
+where
+    S: StateMap,
+{
     abi: Abi,
     ctx: ServiceCtx,
-    store: Store<State>,
+    store: Store<State<S>>,
 }
 
-impl ServiceStore {
+impl<S> ServiceStore<S>
+where
+    S: StateMap,
+{
     #[inline]
-    pub(crate) fn new(abi: Abi, store: Store<State>) -> Self {
+    pub(crate) fn new(abi: Abi, store: Store<State<S>>) -> Self {
         let ctx = ServiceCtx::default();
         Self { abi, ctx, store }
     }
 
     pub(crate) async fn with<'a, 'b, F, Fut>(&'a mut self, f: F) -> Fut::Output
     where
-        F: FnOnce(&'a Abi, Pin<&'a mut Store<State>>, Pin<&'b mut ServiceCtx>) -> Fut,
+        F: FnOnce(&'a Abi, Pin<&'a mut Store<State<S>>>, Pin<&'b mut ServiceCtx>) -> Fut,
         Fut: Future,
     {
         let Self { abi, ctx, store } = self;
         let result = {
             // SAFETY: The store should be alive.
             let store = Pin::new(unsafe {
-                type Src<'a> = &'a mut Store<State>;
-                type Dst<'a> = &'a mut Store<State>;
-                mem::transmute::<Src, Dst>(&mut *store)
+                type Src<'a, S> = &'a mut Store<State<S>>;
+                type Dst<'a, S> = &'a mut Store<State<S>>;
+                mem::transmute::<Src<S>, Dst<S>>(&mut *store)
             });
             let ctx = Pin::new(unsafe {
                 type Src<'a> = &'a mut ServiceCtx;
@@ -102,7 +111,7 @@ impl ServiceStore {
         O: FileIO,
     {
         // Read the header
-        let ctx = match host::http::Context::parse(request, response).await? {
+        let ctx = match host::http::Context::<_, _, S>::parse(request, response).await? {
             Some(ctx) => ctx,
             None => return Ok(None),
         };
@@ -113,13 +122,19 @@ impl ServiceStore {
     }
 }
 
-pub(crate) struct ServicePoolGuard<'a> {
-    pool: &'a mut Vec<ServiceStore>,
-    store: Option<ServiceStore>,
+pub(crate) struct ServicePoolGuard<'a, S>
+where
+    S: StateMap,
+{
+    pool: &'a mut Vec<ServiceStore<S>>,
+    store: Option<ServiceStore<S>>,
 }
 
-impl ops::Deref for ServicePoolGuard<'_> {
-    type Target = ServiceStore;
+impl<S> ops::Deref for ServicePoolGuard<'_, S>
+where
+    S: StateMap,
+{
+    type Target = ServiceStore<S>;
 
     #[inline]
     fn deref(&self) -> &Self::Target {
@@ -128,7 +143,10 @@ impl ops::Deref for ServicePoolGuard<'_> {
     }
 }
 
-impl ops::DerefMut for ServicePoolGuard<'_> {
+impl<S> ops::DerefMut for ServicePoolGuard<'_, S>
+where
+    S: StateMap,
+{
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         // SAFETY: The store should be exist.
@@ -136,7 +154,10 @@ impl ops::DerefMut for ServicePoolGuard<'_> {
     }
 }
 
-impl Drop for ServicePoolGuard<'_> {
+impl<S> Drop for ServicePoolGuard<'_, S>
+where
+    S: StateMap,
+{
     fn drop(&mut self) {
         let Self { pool, store } = self;
         // SAFETY: The store should be exist.
@@ -147,21 +168,35 @@ impl Drop for ServicePoolGuard<'_> {
     }
 }
 
-#[derive(Default)]
-pub(crate) struct ServicePool {
+pub(crate) struct ServicePool<S>
+where
+    S: StateMap,
+{
     _pin: PhantomPinned,
-    map: UnsafeCell<HashMap<usize, Vec<ServiceStore>>>,
-    state: Arc<StateBuilder>,
+    map: UnsafeCell<HashMap<usize, Vec<ServiceStore<S>>>>,
+    state: Arc<StateBuilder<S>>,
 }
 
-unsafe impl Sync for ServicePool {}
+unsafe impl<S> Sync for ServicePool<S> where S: StateMap {}
 
-impl ServicePool {
+impl<S> ServicePool<S>
+where
+    S: StateMap,
+{
+    #[inline]
+    pub(super) fn new(state: Arc<StateBuilder<S>>) -> Self {
+        Self {
+            _pin: PhantomPinned,
+            map: Default::default(),
+            state,
+        }
+    }
+
     /// Get an empty service store.
     /// Create a new one if the pool is empty.
     /// This method's cost is cheap if the pool is not empty.
     ///
-    pub(crate) async fn get<'a>(&'a self, svc: &Arc<Service>) -> ServicePoolGuard<'a> {
+    pub(crate) async fn get<'a>(&'a self, svc: &Arc<Service<S>>) -> ServicePoolGuard<'a, S> {
         let key = Arc::as_ptr(svc) as usize;
         // SAFETY: This pool is not thread-safe.
         let pool = unsafe { self.map.as_mut_unchecked().entry(key).or_default() };
@@ -170,7 +205,10 @@ impl ServicePool {
             None => {
                 // Create a new store
                 let engine = svc.abi.engine();
-                let data = StateBuilder::clone(&*self.state).build();
+                let data = StateBuilder::clone(&*self.state)
+                    .build()
+                    .await
+                    .expect("Failed to create a state");
                 let mut store = Store::new(engine, data);
 
                 // Instantiate the service ABI
@@ -186,14 +224,17 @@ impl ServicePool {
     }
 }
 
-pub trait RpcContext<I, O> {
+pub trait RpcContext<I, O, S>
+where
+    S: StateMap,
+{
     async fn parse(request: I, response: O) -> io::Result<Option<Self>>
     where
         Self: Sized,
         I: FileIO,
         O: FileIO;
 
-    async fn handle(self, store: &mut ServiceStore) -> io::Result<O>
+    async fn handle(self, store: &mut ServiceStore<S>) -> io::Result<O>
     where
         Self: Sized,
         O: FileIO;

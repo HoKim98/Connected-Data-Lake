@@ -1,11 +1,18 @@
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::sockets::udp::*;
 use wasmtime::{Result, component::Resource};
 
-use crate::{disabled, feature::Feature, state::State};
+use crate::{
+    disabled,
+    feature::Feature,
+    state::{State, StateMap},
+};
 
-impl Host for State {}
+impl<S> Host for State<S> where S: StateMap {}
 
-impl HostIncomingDatagramStream for State {
+impl<S> HostIncomingDatagramStream for State<S>
+where
+    S: StateMap,
+{
     fn receive(
         &mut self,
         _: Resource<IncomingDatagramStream>,
@@ -23,7 +30,10 @@ impl HostIncomingDatagramStream for State {
     }
 }
 
-impl HostOutgoingDatagramStream for State {
+impl<S> HostOutgoingDatagramStream for State<S>
+where
+    S: StateMap,
+{
     fn check_send(
         &mut self,
         _: Resource<OutgoingDatagramStream>,
@@ -48,7 +58,10 @@ impl HostOutgoingDatagramStream for State {
     }
 }
 
-impl HostUdpSocket for State {
+impl<S> HostUdpSocket for State<S>
+where
+    S: StateMap,
+{
     fn start_bind(
         &mut self,
         _: Resource<UdpSocket>,

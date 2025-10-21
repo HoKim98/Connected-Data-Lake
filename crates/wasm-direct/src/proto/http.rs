@@ -1,7 +1,8 @@
 use std::{io, rc::Rc};
 
 use wasm_direct_async_runtime::{fd::IntoAnyFd, net, ops};
-use wasm_direct_runtime_wasmtime::{Runtime, SocketFd};
+use wasm_direct_fs::sdk::file::SocketFd;
+use wasm_direct_runtime_wasmtime::{Runtime, StateMap};
 
 use crate::worker::WorkerState;
 
@@ -13,21 +14,30 @@ pub(crate) enum HttpEvent {
 /// A thread-local HTTP handler.
 ///
 #[derive(Clone, Debug)]
-pub(crate) struct HttpHandler {
-    rt: Runtime,
+pub(crate) struct HttpHandler<S>
+where
+    S: StateMap,
+{
+    rt: Runtime<S>,
     state: Rc<WorkerState>,
 }
 
-impl HttpHandler {
+impl<S> HttpHandler<S>
+where
+    S: StateMap,
+{
     /// Create a new [HttpHandler].
     ///
     #[inline]
-    pub(crate) const fn new(rt: Runtime, state: Rc<WorkerState>) -> Self {
+    pub(crate) const fn new(rt: Runtime<S>, state: Rc<WorkerState>) -> Self {
         Self { rt, state }
     }
 }
 
-impl super::Handler for HttpHandler {
+impl<S> super::Handler for HttpHandler<S>
+where
+    S: StateMap,
+{
     type Event = HttpEvent;
 
     async fn handle(self, event: Self::Event) {

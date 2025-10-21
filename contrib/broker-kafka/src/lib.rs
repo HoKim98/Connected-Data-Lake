@@ -1,12 +1,12 @@
 use std::{borrow::Cow, io, time::Duration};
 
-use futures::StreamExt;
+use futures::{StreamExt, stream::FusedStream};
 use rdkafka::{
     ClientConfig, Message,
     consumer::{Consumer, StreamConsumer},
     producer::{FutureProducer, FutureRecord},
 };
-use wasm_direct_async_runtime::{fd::AsAnyFd, future::DynFusedSendStream, ops, pipe};
+use wasm_direct_async_runtime::{fd::AsAnyFd, ops, pipe};
 use wasm_direct_broker_sdk::{
     models::UniqueAddr,
     runtime::{BrokerProperties, Channel, ConnectOptions},
@@ -213,7 +213,7 @@ impl ::wasm_direct_broker_sdk::runtime::Broker for Broker {
         }
     }
 
-    async fn subscribe(&self) -> DynFusedSendStream<'static, io::Result<Channel>> {
+    async fn subscribe(&self) -> impl FusedStream<Item = io::Result<Channel>> + Send {
         // let Self {
         //     builder:
         //         Builder {
@@ -222,6 +222,7 @@ impl ::wasm_direct_broker_sdk::runtime::Broker for Broker {
         //         },
         // } = self;
 
-        todo!()
+        // TODO: To be implemented!
+        ::futures::stream::empty()
     }
 }

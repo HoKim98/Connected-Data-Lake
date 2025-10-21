@@ -220,19 +220,22 @@ build-python-services GROUP="python":
             --python-path './services/{{ GROUP }}' \
         ; done
 
+build-services: install-dev
+    @cargo build --package 'wasm-direct-service-s3-*' --profile 'release' --target 'wasm32-wasip2'
+
 check:
     @./hack/check.sh
 
 cleanup:
     @just _valkey_cleanup
 
-dev *ARGS: install-dev
+dev *ARGS: build-services
     @ \
         WASMTIME_DEBUG_BINDGEN=1 \
         WIT_BINDGEN_DEBUG=1 \
         just _cargo_run "run --package 'wasm-direct'" {{ ARGS }}
 
-dev-flamegraph *ARGS: install-dev
+dev-flamegraph *ARGS: build-services
     @if [ "$(cat '/proc/sys/kernel/kptr_restrict')" != '-1' ]; then \
         echo 0 | sudo tee '/proc/sys/kernel/kptr_restrict' >/dev/null \
     ; fi
@@ -245,10 +248,10 @@ dev-flamegraph *ARGS: install-dev
 dev-miri *ARGS: install-dev
     @just _cargo_run "miri run" {{ ARGS }}
 
-dev-opt *ARGS: install-dev
+dev-opt *ARGS: build-services
     @just _cargo_run "run --release --package 'wasm-direct'" {{ ARGS }}
 
-dev-stress *ARGS: install-dev
+dev-stress *ARGS: build-services
     @just _cargo_run "run --release --package 'wasm-direct-stress'" {{ ARGS }}
 
 gst-inspect *ARGS: install-dev

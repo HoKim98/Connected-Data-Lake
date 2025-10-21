@@ -1,10 +1,14 @@
 use wasm_direct_async_runtime::fd;
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::cli::stdin::*;
+use wasm_direct_fs_sdk::file::FileMode;
 use wasmtime::component::Resource;
 
-use crate::{core::filesystem::FileMode, state::State};
+use crate::state::{State, StateMap};
 
-impl Host for State {
+impl<S> Host for State<S>
+where
+    S: StateMap,
+{
     #[inline]
     fn get_stdin(&mut self) -> Resource<InputStream> {
         let fd = fd::STDIN_FILENO;

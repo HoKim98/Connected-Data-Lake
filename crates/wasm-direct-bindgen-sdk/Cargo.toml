@@ -25,6 +25,6 @@ async = ["wit-bindgen/async"]
 std = ["wasm-direct-utils/std"]
 
 [dependencies]
-wasm-direct-utils = { workspace = true }
+wasm-direct-utils = { workspace = true, features = ["alloc", "file"] }
 
 wit-bindgen = { workspace = true, features = ["realloc"] }

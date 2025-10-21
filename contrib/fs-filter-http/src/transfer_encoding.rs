@@ -1,15 +1,17 @@
 use std::io;
 
 use wasm_direct_async_runtime::future::DynSendFuture;
-
-use crate::core::filesystem::{DynFile, dma_len, file::DynFileState};
+use wasm_direct_fs_sdk::{
+    file::{DynFile, DynFileState},
+    utils::dma_len,
+};
 
 const HEADER_SIZE: u64 = 1 << 16; // 65536
 
 #[derive(Debug, Default)]
-pub struct TransferEncodingFilter {}
+pub struct FileFilter {}
 
-impl super::FileFilter for TransferEncodingFilter {
+impl ::wasm_direct_fs_sdk::filter::FileFilter for FileFilter {
     fn splice<'a, 'b, 'c>(
         &'a mut self,
         src: &'b mut DynFileState,
@@ -87,10 +89,10 @@ impl super::FileFilter for TransferEncodingFilter {
                 // Send the remaining chunk
                 // NOTE: The src buffer is clean
                 if let Some(chunk_size) = chunk_size {
-                    let sent = match dst.filter.as_mut() {
+                    let sent = match dst.filter() {
                         // TODO: To be implemented
                         Some(_) => todo!(),
-                        None => src.splice(&mut dst.state, chunk_size).await?,
+                        None => src.splice(dst.state(), chunk_size).await?,
                     };
                     if sent == 0 {
                         break 'main;

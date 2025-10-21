@@ -8,45 +8,58 @@ use std::{
 
 use async_lock::RwLock;
 use wasm_direct_async_runtime::dma::rt::Runtime as AsyncRuntime;
+use wasm_direct_fs_sdk::file::FileIO;
 
 use crate::{
-    FileIO,
     engine::{Engine, EngineBuilder},
     proto,
     service::{RpcContext, Service, ServiceKey, ServicePool},
+    state::{StateBuilder, StateMap},
 };
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(transparent)]
-struct ServicePtr(*const Service);
+struct ServicePtr<S>(*const Service<S>)
+where
+    S: StateMap;
 
-unsafe impl Send for ServicePtr {}
-unsafe impl Sync for ServicePtr {}
+unsafe impl<S> Send for ServicePtr<S> where S: StateMap {}
+unsafe impl<S> Sync for ServicePtr<S> where S: StateMap {}
 
-impl ServicePtr {
+impl<S> ServicePtr<S>
+where
+    S: StateMap,
+{
     #[inline]
-    fn new(value: &Arc<Service>) -> Self {
+    fn new(value: &Arc<Service<S>>) -> Self {
         Self(Arc::as_ptr(value))
     }
 }
 
 #[derive(Default)]
-struct LocalRuntimeStoreInner(HashMap<ServicePtr, Arc<Service>>);
+struct LocalRuntimeStoreInner<S>(HashMap<ServicePtr<S>, Arc<Service<S>>>)
+where
+    S: StateMap;
 
 /// # Safety
 ///
 /// It **should not** take a reference of the inner data across the polling.
 ///
 #[derive(Default)]
-struct LocalRuntimeStore(UnsafeCell<LocalRuntimeStoreInner>);
+struct LocalRuntimeStore<S>(UnsafeCell<LocalRuntimeStoreInner<S>>)
+where
+    S: StateMap;
 
-unsafe impl Sync for LocalRuntimeStore {}
+unsafe impl<S> Sync for LocalRuntimeStore<S> where S: StateMap {}
 
-impl LocalRuntimeStore {
+impl<S> LocalRuntimeStore<S>
+where
+    S: StateMap,
+{
     #[inline]
-    fn find<P>(&self, predicate: P) -> Option<Arc<Service>>
+    fn find<P>(&self, predicate: P) -> Option<Arc<Service<S>>>
     where
-        P: Fn(&Service) -> bool,
+        P: Fn(&Service<S>) -> bool,
     {
         // SAFETY: It does not hold any reference.
         let store = unsafe { self.0.as_ref_unchecked() };
@@ -54,41 +67,64 @@ impl LocalRuntimeStore {
     }
 
     #[inline]
-    fn insert(&self, ptr: ServicePtr, value: Arc<Service>) {
+    fn insert(&self, ptr: ServicePtr<S>, value: Arc<Service<S>>) {
         // SAFETY: It does not hold any reference.
         let store = unsafe { self.0.as_mut_unchecked() };
         store.0.insert(ptr, value);
     }
 
     #[inline]
-    fn remove(&self, ptr: ServicePtr) {
+    fn remove(&self, ptr: ServicePtr<S>) {
         // SAFETY: It does not hold any reference.
         let store = unsafe { self.0.as_mut_unchecked() };
         store.0.remove(&ptr);
     }
 }
 
-#[derive(Default)]
-struct RuntimeInner {
-    pool: ServicePool,
-    store: LocalRuntimeStore,
+struct RuntimeInner<S>
+where
+    S: StateMap,
+{
+    pool: ServicePool<S>,
+    store: LocalRuntimeStore<S>,
+}
+
+impl<S> RuntimeInner<S>
+where
+    S: StateMap,
+{
+    #[inline]
+    fn new(state: Arc<StateBuilder<S>>) -> Self {
+        Self {
+            pool: ServicePool::new(state),
+            store: Default::default(),
+        }
+    }
 }
 
 /// A thread-local immutable runtime.
 ///
 #[derive(Clone)]
-pub struct Runtime(Rc<RuntimeInner>);
+pub struct Runtime<S>(Rc<RuntimeInner<S>>)
+where
+    S: StateMap;
 
-unsafe impl Send for Runtime {}
-unsafe impl Sync for Runtime {}
+unsafe impl<S> Send for Runtime<S> where S: StateMap {}
+unsafe impl<S> Sync for Runtime<S> where S: StateMap {}
 
-impl fmt::Debug for Runtime {
+impl<S> fmt::Debug for Runtime<S>
+where
+    S: StateMap,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Runtime").finish()
     }
 }
 
-impl Runtime {
+impl<S> Runtime<S>
+where
+    S: StateMap,
+{
     /// Handle a HTTP request.
     ///
     pub async fn http<I, O>(&self, request: I, response: O) -> io::Result<Option<O>>
@@ -99,7 +135,7 @@ impl Runtime {
         let RuntimeInner { pool, store } = self.0.as_ref();
 
         // Read the header
-        let ctx = match proto::http::Context::parse(request, response).await? {
+        let ctx = match proto::http::Context::<_, _, S>::parse(request, response).await? {
             Some(ctx) => ctx,
             None => return Ok(None),
         };
@@ -131,46 +167,63 @@ impl Runtime {
 /// A runtime event.
 ///
 #[derive(Copy, Clone, Debug)]
-pub enum RuntimeEvent {
-    Register(RegisterEvent),
-    Unregister(UnregisterEvent),
+pub enum RuntimeEvent<S>
+where
+    S: StateMap,
+{
+    Register(RegisterEvent<S>),
+    Unregister(UnregisterEvent<S>),
 }
 
 #[derive(Copy, Clone, Debug)]
 #[doc(hidden)]
-pub struct RegisterEvent {
-    last: Option<ServicePtr>,
-    new: ServicePtr,
+pub struct RegisterEvent<S>
+where
+    S: StateMap,
+{
+    last: Option<ServicePtr<S>>,
+    new: ServicePtr<S>,
 }
 
 #[derive(Copy, Clone, Debug)]
 #[doc(hidden)]
-pub struct UnregisterEvent {
-    ptr: ServicePtr,
+pub struct UnregisterEvent<S>
+where
+    S: StateMap,
+{
+    ptr: ServicePtr<S>,
 }
 
 /// # Safety
 ///
 /// This event's pointer just acts as a key.
 ///
-unsafe impl Send for RuntimeEvent {}
+unsafe impl<S> Send for RuntimeEvent<S> where S: StateMap {}
 
 #[derive(Default)]
-struct GlobalRuntimeStoreInner {
-    keys: BTreeMap<String, ServicePtr>,
-    values: BTreeMap<ServicePtr, Arc<Service>>,
+struct GlobalRuntimeStoreInner<S>
+where
+    S: StateMap,
+{
+    keys: BTreeMap<String, ServicePtr<S>>,
+    values: BTreeMap<ServicePtr<S>, Arc<Service<S>>>,
 }
 
 #[derive(Clone, Default)]
-struct GlobalRuntimeStore(Arc<RwLock<GlobalRuntimeStoreInner>>);
+struct GlobalRuntimeStore<S>(Arc<RwLock<GlobalRuntimeStoreInner<S>>>)
+where
+    S: StateMap;
 
-impl GlobalRuntimeStore {
-    async fn get(&self, ptr: ServicePtr) -> Option<Arc<Service>> {
+impl<S> GlobalRuntimeStore<S>
+where
+    S: StateMap,
+{
+    async fn get(&self, ptr: ServicePtr<S>) -> Option<Arc<Service<S>>> {
         let store = self.0.read_arc().await;
         store.values.get(&ptr).cloned()
     }
 
-    async fn insert(&self, key: String, value: Arc<Service>) -> RuntimeEvent {
+    async fn insert(&self, key: String, value: Arc<Service<S>>) -> RuntimeEvent<S> {
         let new = ServicePtr::new(&value);
         let mut store = self.0.write_arc().await;
         let last = store.keys.insert(key, new);
@@ -178,7 +231,7 @@ impl GlobalRuntimeStore {
         RuntimeEvent::Register(RegisterEvent { last, new })
     }
 
-    async fn remove(&self, key: &str) -> Option<RuntimeEvent> {
+    async fn remove(&self, key: &str) -> Option<RuntimeEvent<S>> {
         let mut store = self.0.write_arc().await;
         match store.keys.remove(key) {
             Some(ptr) => {
@@ -192,32 +245,41 @@ impl GlobalRuntimeStore {
 
 /// A thread-local mutable runtime.
 ///
-pub struct RuntimeState {
-    inner: Runtime,
-    store: GlobalRuntimeStore,
+pub struct RuntimeState<S>
+where
+    S: StateMap,
+{
+    inner: Runtime<S>,
+    store: GlobalRuntimeStore<S>,
 }
 
-unsafe impl Sync for RuntimeState {}
+unsafe impl<S> Sync for RuntimeState<S> where S: StateMap {}
 
-impl fmt::Debug for RuntimeState {
+impl<S> fmt::Debug for RuntimeState<S>
+where
+    S: StateMap,
+{
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.inner.fmt(f)
     }
 }
 
-impl RuntimeState {
+impl<S> RuntimeState<S>
+where
+    S: StateMap,
+{
     /// Detach an event store from the runtime.
     ///
     #[inline]
-    pub fn detach(&self) -> Runtime {
+    pub fn detach(&self) -> Runtime<S> {
         self.inner.clone()
     }
 
     /// Accept an runtime event from a controller.
     ///
     #[inline]
-    pub async fn handle(&self, event: RuntimeEvent) {
+    pub async fn handle(&self, event: RuntimeEvent<S>) {
         match event {
             RuntimeEvent::Register(RegisterEvent { last, new }) => {
                 // Evict the entry if exists
@@ -235,18 +297,24 @@ impl RuntimeState {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
-pub struct GlobalRuntimeBuilder {
+pub struct GlobalRuntimeBuilder<S>
+where
+    S: StateMap,
+{
     #[cfg_attr(feature = "clap", command(flatten))]
-    pub engine: EngineBuilder,
+    pub engine: EngineBuilder<S>,
 }
 
-impl GlobalRuntimeBuilder {
+impl<S> GlobalRuntimeBuilder<S>
+where
+    S: StateMap,
+{
     /// Create a new [GlobalRuntime] instance.
     ///
-    pub fn build(self) -> io::Result<(GlobalRuntime, AsyncRuntime)> {
+    pub fn build(self) -> io::Result<(GlobalRuntime<S>, AsyncRuntime)> {
         let Self { engine } = self;
 
         // Create a new engine
@@ -264,24 +332,33 @@ impl GlobalRuntimeBuilder {
 
 /// A global runtime instance.
 ///
-pub struct GlobalRuntime {
-    engine: Engine,
-    store: GlobalRuntimeStore,
+pub struct GlobalRuntime<S>
+where
+    S: StateMap,
+{
+    engine: Engine<S>,
+    store: GlobalRuntimeStore<S>,
 }
 
-impl fmt::Debug for GlobalRuntime {
+impl<S> fmt::Debug for GlobalRuntime<S>
+where
+    S: StateMap,
+{
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RuntimeController").finish()
     }
 }
 
-impl GlobalRuntime {
+impl<S> GlobalRuntime<S>
+where
+    S: StateMap,
+{
     /// Create a thread-local mutable runtime instance.
     ///
     #[inline]
-    pub fn detach(&mut self) -> RuntimeState {
+    pub fn detach(&mut self) -> RuntimeState<S> {
         RuntimeState {
-            inner: Runtime(Default::default()),
+            inner: Runtime(Rc::new(RuntimeInner::new(self.engine.state().clone()))),
             store: self.store.clone(),
         }
     }
@@ -292,7 +369,7 @@ impl GlobalRuntime {
         &self,
         key: K,
         binary: &[u8],
-    ) -> io::Result<RuntimeEvent>
+    ) -> io::Result<RuntimeEvent<S>>
     where
         K: ServiceKey,
     {
@@ -306,7 +383,7 @@ impl GlobalRuntime {
 
     /// Unregister a [Service] with given key.
     ///
-    pub async fn unregister_component<K>(&self, key: K) -> Option<RuntimeEvent>
+    pub async fn unregister_component<K>(&self, key: K) -> Option<RuntimeEvent<S>>
     where
         K: ServiceKey,
     {

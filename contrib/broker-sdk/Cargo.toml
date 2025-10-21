@@ -21,8 +21,21 @@ workspace = true
 
 [features]
 default = []
-alloc = ["dep:regex", "futures?/alloc", "serde?/alloc"]
-std = ["alloc", "futures?/std", "regex?/std", "serde?/std"]
+alloc = [
+    "dep:regex",
+    "futures?/alloc",
+    "serde?/alloc",
+    "wasm-direct-utils?/alloc",
+]
+std = [
+    "alloc",
+    "clap?/std",
+    "futures?/std",
+    "regex?/std",
+    "serde?/std",
+    "wasm-direct-utils?/std",
+]
+clap = ["alloc", "dep:clap", "dep:wasm-direct-utils", "wasm-direct-utils?/clap"]
 serde = ["dep:serde"]
 
 # Runtime
@@ -33,7 +46,9 @@ tracing = []
 
 [dependencies]
 wasm-direct-async-runtime = { workspace = true, optional = true }
+wasm-direct-utils = { workspace = true, optional = true }
 
+clap = { workspace = true, optional = true, features = ["derive"] }
 futures = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }
 serde = { workspace = true, optional = true, features = ["derive"] }

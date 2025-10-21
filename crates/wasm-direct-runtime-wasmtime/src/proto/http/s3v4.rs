@@ -7,9 +7,13 @@ use wasm_direct_bindgen_abi_wasmtime::bindings::{
     core::error::{ErrorKind, IoErrorKind},
     proto::{http::Request, http_auth::*},
 };
+use wasm_direct_fs_sdk::Filesystem;
 use wasmtime::{Result, component::Resource};
 
-use crate::{state::State, types::Map};
+use crate::{
+    state::{State, StateMap},
+    types::Map,
+};
 
 fn error_permission_denied(message: &str) -> Error {
     Error {
@@ -52,7 +56,10 @@ impl Store {
     }
 }
 
-impl State {
+impl<S> State<S>
+where
+    S: StateMap,
+{
     pub(super) async fn http_s3v4(
         &mut self,
         request: &Resource<Request>,
@@ -202,9 +209,12 @@ impl State {
     }
 }
 
-impl Host for State {}
+impl<S> Host for State<S> where S: StateMap {}
 
-impl HostS3v4 for State {
+impl<S> HostS3v4 for State<S>
+where
+    S: StateMap,
+{
     fn access_key(&mut self, self_: Resource<S3v4>) -> String {
         let map = &self.proto.http.auth.s3v4.data;
         let auth = map.get(&self_);

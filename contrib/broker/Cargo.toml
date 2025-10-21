@@ -26,6 +26,7 @@ clap = [
     # "wasm-direct-broker-dds?/clap",
     "wasm-direct-broker-fs?/clap",
     "wasm-direct-broker-kafka?/clap",
+    "wasm-direct-broker-sdk/clap",
 ]
 full = [
     # "dds",

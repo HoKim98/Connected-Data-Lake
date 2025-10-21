@@ -1,12 +1,12 @@
-use core::future::ready;
-use std::{borrow::Cow, boxed::Box, format, io};
+use core::{fmt, future::ready};
+use std::{borrow::Cow, format, io};
 
-use futures::stream;
+use futures::stream::{self, FusedStream};
 use wasm_direct_async_runtime::{
     dma::{DMAKind, task::JoinHandle},
     fd,
-    future::DynFusedSendStream,
 };
+use wasm_direct_utils::clap::{Args, FromArgMatches};
 
 use crate::models::UniqueAddr;
 
@@ -107,7 +107,10 @@ impl Channel {
     }
 }
 
-pub trait BrokerBuilder {
+pub trait BrokerBuilder
+where
+    Self: Clone + fmt::Debug + Args + FromArgMatches,
+{
     type Target: Broker;
 
     fn build(self) -> impl Future<Output = io::Result<Self::Target>> + Send;
@@ -203,7 +206,7 @@ pub trait Broker {
 
     fn subscribe(
         &self,
-    ) -> impl Future<Output = DynFusedSendStream<'static, io::Result<Channel>>> + Send {
-        ready(Box::pin(stream::empty()) as _)
+    ) -> impl Future<Output = impl FusedStream<Item = io::Result<Channel>> + Send> + Send {
+        ready(stream::empty())
     }
 }

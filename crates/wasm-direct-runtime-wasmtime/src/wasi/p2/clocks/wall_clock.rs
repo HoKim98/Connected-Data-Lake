@@ -2,9 +2,12 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::clocks::wall_clock::*;
 
-use crate::state::State;
+use crate::state::{State, StateMap};
 
-impl Host for State {
+impl<S> Host for State<S>
+where
+    S: StateMap,
+{
     fn now(&mut self) -> Datetime {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)

@@ -2,7 +2,7 @@ pub extern crate wasm_direct_broker_sdk as sdk;
 
 use std::io;
 
-use futures::stream::select_all;
+use futures::stream::{FusedStream, select_all};
 use sdk::{
     models::UniqueAddr,
     runtime::{BrokerProperties, Channel, ConnectOptions},
@@ -74,11 +74,11 @@ macro_rules! impl_broker {
                 Self::Properties::default()
             }
 
-            async fn subscribe(&self) -> DynFusedSendStream<'static, io::Result<Channel>> {
-                Box::pin(select_all::<[DynFusedSendStream<_>; _]>([ $(
+            async fn subscribe(&self) -> impl FusedStream<Item = io::Result<Channel>> + Send {
+                select_all::<[DynFusedSendStream<_>; _]>([ $(
                     #[cfg(feature = $feature)]
-                    self.$protocol.subscribe().await,
-                )* ]))
+                    Box::pin(self.$protocol.subscribe().await),
+                )* ])
             }
         }
     };

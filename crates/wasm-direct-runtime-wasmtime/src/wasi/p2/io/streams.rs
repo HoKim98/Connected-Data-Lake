@@ -3,14 +3,20 @@ use std::io;
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::io::streams::*;
 use wasmtime::{Result, component::Resource};
 
-use crate::{core::filesystem::FileLike, state::State};
+use crate::{
+    core::filesystem::FileLike,
+    state::{State, StateMap},
+};
 
 impl FileLike for InputStream {}
 impl FileLike for OutputStream {}
 
-impl Host for State {}
+impl<S> Host for State<S> where S: StateMap {}
 
-impl HostInputStream for State {
+impl<S> HostInputStream for State<S>
+where
+    S: StateMap,
+{
     async fn read(
         &mut self,
         self_: Resource<InputStream>,
@@ -62,7 +68,10 @@ impl HostInputStream for State {
     }
 }
 
-impl HostOutputStream for State {
+impl<S> HostOutputStream for State<S>
+where
+    S: StateMap,
+{
     async fn check_write(&mut self, _: Resource<OutputStream>) -> Result<Result<u64, StreamError>> {
         todo!()
     }

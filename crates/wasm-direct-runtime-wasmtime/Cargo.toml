@@ -29,12 +29,16 @@ tracing = [
     "dep:tracing",
     "dep:wasm-direct-otel",
     "wasm-direct-async-runtime/tracing",
+    "wasm-direct-fs-filter-http/tracing",
+    "wasm-direct-fs-sdk/tracing",
     "wasmtime/trace-log",
 ]
 
 [dependencies]
 wasm-direct-async-runtime = { workspace = true }
 wasm-direct-bindgen-abi-wasmtime = { workspace = true, features = ["std"] }
+wasm-direct-fs-filter-http = { workspace = true }
+wasm-direct-fs-sdk = { workspace = true }
 wasm-direct-otel = { workspace = true, optional = true }
 wasm-direct-utils = { workspace = true, features = ["std"] }
 

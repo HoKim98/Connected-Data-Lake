@@ -24,7 +24,7 @@ default = []
 std = ["wasm-direct-utils/std"]
 
 [dependencies]
-wasm-direct-utils = { workspace = true }
+wasm-direct-utils = { workspace = true, features = ["alloc", "file"] }
 
 wasmtime = { workspace = true, features = [
     "component-model-async",

@@ -15,7 +15,7 @@ mod types;
 mod wasi;
 
 pub use self::{
-    core::filesystem::{FileIO, Filesystem, LocalFilesystem, PersistentFd, SocketFd},
     engine::{AsyncRuntimeBuilder, Engine, EngineBuilder},
     rt::{GlobalRuntime, GlobalRuntimeBuilder, Runtime, RuntimeEvent, RuntimeState},
+    state::StateMap,
 };

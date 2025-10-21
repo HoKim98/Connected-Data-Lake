@@ -7,6 +7,7 @@ use wasm_direct_runtime_wasmtime::{GlobalRuntime, GlobalRuntimeBuilder};
 
 use crate::{
     proto::http::{HttpEvent, HttpHandler},
+    state::StateMap,
     watcher::WatcherBuilder,
     worker::WorkerPool,
 };
@@ -32,7 +33,7 @@ pub(super) struct Args {
     http_service: HttpServiceArgs,
 
     #[command(flatten)]
-    rt: GlobalRuntimeBuilder,
+    rt: GlobalRuntimeBuilder<StateMap>,
 
     #[command(flatten)]
     watcher: WatcherBuilder,
@@ -90,7 +91,7 @@ impl Args {
 struct EventLoop {
     args: HttpServiceArgs,
     num_workers: usize,
-    rt: GlobalRuntime,
+    rt: GlobalRuntime<StateMap>,
     signalfd: SignalFd,
     watcher: WatcherBuilder,
 }

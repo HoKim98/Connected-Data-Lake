@@ -9,7 +9,10 @@ use wasm_direct_broker::sdk::{
     models::UniqueAddr,
     runtime::{Broker, BrokerBuilder, ConnectOptions},
 };
-use wasm_direct_runtime_wasmtime::{EngineBuilder, PersistentFd};
+use wasm_direct_fs::sdk::file::PersistentFd;
+use wasm_direct_runtime_wasmtime::EngineBuilder;
+
+use crate::state::StateMap;
 
 /// Execute a single service.
 ///
@@ -20,7 +23,7 @@ pub(super) struct Args {
     broker: ::wasm_direct_broker::Builder,
 
     #[command(flatten)]
-    engine: EngineBuilder,
+    engine: EngineBuilder<StateMap>,
 
     #[arg(value_name = "PATH")]
     service_path: PathBuf,
