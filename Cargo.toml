@@ -48,17 +48,17 @@ cdl-model-s3 = { path = "models/s3" }
 wasm-direct-async-runtime = { path = "crates/wasm-direct-async-runtime" }
 wasm-direct-bindgen-abi-wasmtime = { path = "crates/wasm-direct-bindgen-abi-wasmtime" }
 wasm-direct-bindgen-sdk = { path = "crates/wasm-direct-bindgen-sdk" }
-wasm-direct-broker = { path = "contrib/broker" }
-wasm-direct-broker-dds = { path = "contrib/broker-dds" }
-wasm-direct-broker-fs = { path = "contrib/broker-fs" }
-wasm-direct-broker-kafka = { path = "contrib/broker-kafka" }
-wasm-direct-broker-sdk = { path = "contrib/broker-sdk" }
+wasm-direct-broker = { path = "crates/wasm-direct-broker" }
+wasm-direct-broker-dds = { path = "crates/wasm-direct-broker-dds" }
+wasm-direct-broker-fs = { path = "crates/wasm-direct-broker-fs" }
+wasm-direct-broker-kafka = { path = "crates/wasm-direct-broker-kafka" }
+wasm-direct-broker-sdk = { path = "crates/wasm-direct-broker-sdk" }
 wasm-direct-derive = { path = "crates/wasm-direct-derive" }
 wasm-direct-ebpf = { path = "crates/wasm-direct-ebpf" }
-wasm-direct-fs = { path = "contrib/fs" }
-wasm-direct-fs-filter-http = { path = "contrib/fs-filter-http" }
-wasm-direct-fs-local = { path = "contrib/fs-local" }
-wasm-direct-fs-sdk = { path = "contrib/fs-sdk" }
+wasm-direct-fs = { path = "crates/wasm-direct-fs" }
+wasm-direct-fs-filter-http = { path = "crates/wasm-direct-fs-filter-http" }
+wasm-direct-fs-local = { path = "crates/wasm-direct-fs-local" }
+wasm-direct-fs-sdk = { path = "crates/wasm-direct-fs-sdk" }
 wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
 wasm-direct-otel = { path = "crates/wasm-direct-otel" }
 wasm-direct-runtime-wasmtime = { path = "crates/wasm-direct-runtime-wasmtime" }
@@ -105,9 +105,17 @@ quick-xml = { version = "=0.38", default-features = false }
 quote = { version = "=1.0", default-features = false }
 rand = { version = "=0.9", default-features = false }
 rand_pcg = { version = "=0.9", default-features = false }
+rdkafka = { version = "=0.38", default-features = false, features = [
+    "cmake-build",
+    "gssapi",
+    "libz",
+    "ssl",
+    # "zstd-pkg-config",
+] }
 regex = { version = "=1.12", default-features = false }
 ring = { version = "=0.17", default-features = false }
-rkyv = { version = "=0.8", default-features = false }
+# rkyv = { version = "=0.8", default-features = false }
+# rustdds = { version = "=0.11", default-features = false }
 serde = { version = "=1.0", default-features = false }
 serde-json = { package = "serde_json", version = "=1.0", default-features = false }
 serde-urlencoded = { package = "serde_urlencoded", version = "=0.7", default-features = false }
@@ -162,16 +170,6 @@ reqwest = { version = "=0.12", default-features = false, features = [
     "http2",
     "system-proxy",
 ] }
-
-# for contribs / broker
-rdkafka = { version = "=0.38", default-features = false, features = [
-    "cmake-build",
-    "gssapi",
-    "libz",
-    "ssl",
-    # "zstd-pkg-config",
-] }
-# rustdds = { version = "=0.11", default-features = false }
 
 # for contribs / gstreamer
 gst = { package = "gstreamer", version = "=0.24", default-features = false }

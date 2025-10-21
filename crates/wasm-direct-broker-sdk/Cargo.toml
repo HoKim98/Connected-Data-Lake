@@ -35,11 +35,16 @@ std = [
     "serde?/std",
     "wasm-direct-utils?/std",
 ]
-clap = ["alloc", "dep:clap", "dep:wasm-direct-utils", "wasm-direct-utils?/clap"]
+clap = ["alloc", "dep:clap", "wasm-direct-utils?/clap"]
 serde = ["dep:serde"]
 
 # Runtime
-runtime = ["dep:futures", "dep:wasm-direct-async-runtime", "std"]
+runtime = [
+    "dep:futures",
+    "dep:wasm-direct-async-runtime",
+    "dep:wasm-direct-utils",
+    "std",
+]
 
 # Tracing
 tracing = []
