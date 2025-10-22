@@ -2,7 +2,7 @@ use std::io;
 
 use wasm_direct_async_runtime::future::DynSendFuture;
 use wasm_direct_fs_sdk::{
-    file::{DynFile, DynFileState},
+    file::{DynFile, DynFileState, FileState},
     utils::dma_len,
 };
 
@@ -42,14 +42,15 @@ impl ::wasm_direct_fs_sdk::filter::FileFilter for FileFilter {
                             let count = remaining.saturating_sub(dma_len(buf.len()));
                             let nonblock = false;
                             src.read(count, nonblock).await?;
-                            src.take_buf(remaining);
+                            src.skip(remaining);
                             debug_assert_eq!(src.remaining().unwrap_or(0), 0);
                             break 'main; // Done
                         }
                         Ok(::httparse::Status::Complete((offset, len))) => {
-                            total_headers += dma_len(offset);
+                            let offset = dma_len(offset);
+                            total_headers += offset;
                             cursor.skip(offset);
-                            break 'prefix len.min(remaining.saturating_sub(dma_len(offset)));
+                            break 'prefix len.min(remaining.saturating_sub(offset));
                         }
                         Ok(::httparse::Status::Partial) => {
                             // Fill in the buffer
@@ -129,9 +130,9 @@ impl ::wasm_direct_fs_sdk::filter::FileFilter for FileFilter {
                     }
 
                     // Pass the trailing code
-                    let count = PATTERN.len();
+                    let count = dma_len(PATTERN.len());
                     cursor.skip(count);
-                    total_headers += dma_len(count);
+                    total_headers += count;
                     break 'suffix;
                 }
             }

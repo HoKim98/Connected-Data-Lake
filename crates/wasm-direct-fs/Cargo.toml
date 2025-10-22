@@ -21,17 +21,31 @@ workspace = true
 
 [features]
 default = []
-clap = ["dep:clap", "wasm-direct-fs-local?/clap", "wasm-direct-fs-sdk/clap"]
-full = ["local"]
+clap = [
+    "dep:clap",
+    "wasm-direct-fs-local?/clap",
+    "wasm-direct-fs-opendal?/clap",
+    "wasm-direct-fs-sdk/clap",
+]
+full = [
+    "local",
+    # "opendal",
+]
 
 # Providers
 local = ["dep:wasm-direct-fs-local"]
+opendal = ["dep:wasm-direct-fs-opendal"]
 
 # Tracing
-tracing = ["wasm-direct-fs-local?/tracing", "wasm-direct-fs-sdk/tracing"]
+tracing = [
+    "wasm-direct-fs-local?/tracing",
+    "wasm-direct-fs-opendal?/tracing",
+    "wasm-direct-fs-sdk/tracing",
+]
 
 [dependencies]
 wasm-direct-fs-local = { workspace = true, optional = true }
+wasm-direct-fs-opendal = { workspace = true, optional = true }
 wasm-direct-fs-sdk = { workspace = true }
 
 clap = { workspace = true, optional = true, features = [

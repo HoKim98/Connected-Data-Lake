@@ -2,7 +2,7 @@ use std::{fmt, io};
 
 use wasm_direct_async_runtime::future::DynSendFuture;
 
-use crate::file::{DynFile, DynFileState};
+use crate::file::{DynFile, DynFileState, FileState};
 
 pub type DynFileFilter = Box<dyn FileFilter>;
 

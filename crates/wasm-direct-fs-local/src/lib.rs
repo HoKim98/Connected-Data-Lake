@@ -7,7 +7,7 @@ use std::{
 use wasm_direct_async_runtime::{fs, ops};
 use wasm_direct_fs_sdk::{
     EntryOptions, Error, FileEntry, Metadata, RemoveOptions, convert_metadata,
-    file::{DynFile, FileMode},
+    file::{BuiltinFileMode, DynFile},
     utils::file::is_dir,
 };
 
@@ -69,7 +69,7 @@ impl ::wasm_direct_fs_sdk::Filesystem for Filesystem {
         }
         let file = ops::open_file_with_statx(&path, options).await?;
         let direct = false;
-        let mode = FileMode::write_only();
+        let mode = BuiltinFileMode::write_only();
         Ok(DynFile::from_file(file, key, direct, mode))
     }
 
@@ -166,7 +166,7 @@ impl ::wasm_direct_fs_sdk::Filesystem for Filesystem {
         let options = fs::FileOptions::default().read_only();
         let file = ops::open_file_with_statx(&path, options).await?;
         let direct = false;
-        let mode = FileMode::read_only();
+        let mode = BuiltinFileMode::read_only();
         Ok(DynFile::from_file(file, key, direct, mode))
     }
 

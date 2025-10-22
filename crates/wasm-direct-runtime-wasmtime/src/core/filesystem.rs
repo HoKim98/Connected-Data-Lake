@@ -8,7 +8,7 @@ use wasm_direct_bindgen_abi_wasmtime::bindings::core::{
 use wasm_direct_fs_filter_http::transfer_encoding;
 use wasm_direct_fs_sdk::{
     Filesystem, FilesystemBuilder,
-    file::{DynFile, FileMode},
+    file::{DynFile, BuiltinFileMode},
 };
 use wasmtime::{
     Result,
@@ -99,7 +99,7 @@ where
 
     async fn from_bytes(&mut self, bytes: Vec<u8>) -> Resource<File> {
         let bytes = ::bytes::BytesMut::from(::bytes::Bytes::from(bytes));
-        let mode = FileMode::bidirect();
+        let mode = BuiltinFileMode::bidirect();
         let file = DynFile::from_bytes(bytes, mode);
         self.files.insert(file)
     }
@@ -313,7 +313,7 @@ where
     //     self.files.insert_dyn(value)
     // }
 
-    pub(crate) fn insert_pipe_persistent<T>(&mut self, fd: fd::RawFd, mode: FileMode) -> Resource<T>
+    pub(crate) fn insert_pipe_persistent<T>(&mut self, fd: fd::RawFd, mode: BuiltinFileMode) -> Resource<T>
     where
         T: FileLike,
     {

@@ -58,6 +58,7 @@ wasm-direct-ebpf = { path = "crates/wasm-direct-ebpf" }
 wasm-direct-fs = { path = "crates/wasm-direct-fs" }
 wasm-direct-fs-filter-http = { path = "crates/wasm-direct-fs-filter-http" }
 wasm-direct-fs-local = { path = "crates/wasm-direct-fs-local" }
+wasm-direct-fs-opendal= { path = "crates/wasm-direct-fs-opendal" }
 wasm-direct-fs-sdk = { path = "crates/wasm-direct-fs-sdk" }
 wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
 wasm-direct-otel = { path = "crates/wasm-direct-otel" }
@@ -97,6 +98,7 @@ multimap = { version = "=0.10", default-features = false }
 notify = { version = "=8.2", default-features = false, features = [
     "macos_fsevent",
 ] }
+opendal = { version = "*", default-features = false }
 opentelemetry = { version = "=0.31", default-features = false }
 percent-encoding = { version = "=2.3", default-features = false }
 pin-project = { version = "=1.1", default-features = false }

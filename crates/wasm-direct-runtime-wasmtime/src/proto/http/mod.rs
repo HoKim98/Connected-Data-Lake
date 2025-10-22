@@ -16,7 +16,7 @@ use wasm_direct_bindgen_abi_wasmtime::bindings::{
         http_metadata::{Host as HostMetadata, HostHeaderMap},
     },
 };
-use wasm_direct_fs_sdk::file::{DynFile, FileIO, FileMode};
+use wasm_direct_fs_sdk::file::{DynFile, FileIO, BuiltinFileMode};
 use wasm_direct_utils::dma_len;
 use wasmtime::{
     Result,
@@ -137,8 +137,8 @@ where
         O: FileIO,
     {
         // Convert I/O into the DynFile
-        let mut request = request.into_dyn(FileMode::read_only()).await;
-        let response = response.into_dyn(FileMode::write_only()).await;
+        let mut request = request.into_dyn(BuiltinFileMode::read_only()).await;
+        let response = response.into_dyn(BuiltinFileMode::write_only()).await;
 
         // Parse the headers
         let mut pos = HEADER_CHUNK_SIZE;

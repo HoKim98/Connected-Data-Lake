@@ -114,7 +114,7 @@ _service_minio *ARGS:
             --cpuset-cpus "$(numactl -H | grep -Po '^node 0 cpus: \K([0-9]+( |$))+' | sed 's/ /,/g')" \
             --env MINIO_ROOT_USER="${AWS_ACCESS_KEY_ID}" \
             --env MINIO_ROOT_PASSWORD="${AWS_SECRET_ACCESS_KEY}" \
-            --volume "$(realpath "${STORE_FS_ROOT}"):/mnt/data:rw" \
+            --volume "$(realpath "${FS_LOCAL_ROOT}"):/mnt/data:rw" \
             "quay.io/minio/minio:${MINIO_VERSION}" \
             server '/mnt/data' {{ ARGS }}
 
@@ -122,10 +122,10 @@ _service_minio_local *ARGS:
     @MINIO_ROOT_USER="${AWS_ACCESS_KEY_ID}" \
      MINIO_ROOT_PASSWORD="${AWS_SECRET_ACCESS_KEY}" \
         numactl -N 0 ~/Library/minio/minio \
-            server "$(realpath "${STORE_FS_ROOT}")" {{ ARGS }}
+            server "$(realpath "${FS_LOCAL_ROOT}")" {{ ARGS }}
 
 _service_influxdb *ARGS:
-    @mkdir -p "$(realpath "${STORE_FS_ROOT}")/influxdb"
+    @mkdir -p "$(realpath "${FS_LOCAL_ROOT}")/influxdb"
     @"{{ CONTAINER_RUNTIME }}" ps | \
         grep -Posq ' influxdb$' || \
         "{{ CONTAINER_RUNTIME }}" run --rm --net host --name 'influxdb' \
@@ -133,7 +133,7 @@ _service_influxdb *ARGS:
             --env INFLUXDB3_NODE_IDENTIFIER_PREFIX='node-0' \
             --env INFLUXDB3_OBJECT_STORE='file' \
             --user "0" \
-            --volume "$(realpath "${STORE_FS_ROOT}")/influxdb:/var/lib/influxdb3/data:rw" \
+            --volume "$(realpath "${FS_LOCAL_ROOT}")/influxdb:/var/lib/influxdb3/data:rw" \
             "docker.io/library/influxdb:3-core" {{ ARGS }}
 
 _influxdb_cleanup:
