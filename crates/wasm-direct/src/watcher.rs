@@ -3,7 +3,8 @@ use std::{fs, io, sync::Arc};
 use clap::Parser;
 use futures::{TryStreamExt, stream::FusedStream};
 use wasm_direct_async_runtime::pipe;
-use wasm_direct_runtime_wasmtime::{GlobalRuntime, RuntimeEvent, StateMap};
+use wasm_direct_plugin::sdk::Plugin;
+use wasm_direct_runtime_wasmtime::{GlobalRuntime, RuntimeEvent};
 use wasm_direct_watcher_fs::WatchEvent as FsEvent;
 
 const WATCHER_CAPACITY: u16 = 64;
@@ -18,9 +19,9 @@ pub(crate) struct WatcherBuilder {
 }
 
 impl WatcherBuilder {
-    pub(crate) fn build<S>(self, rt: GlobalRuntime<S>) -> io::Result<Watcher<S>>
+    pub(crate) fn build<P>(self, rt: GlobalRuntime<P>) -> io::Result<Watcher<P>>
     where
-        S: StateMap,
+        P: Plugin,
     {
         // Create a new pipe
         let size = None;
@@ -41,21 +42,21 @@ impl WatcherBuilder {
     }
 }
 
-pub(crate) struct Watcher<S>
+pub(crate) struct Watcher<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fs: pipe::TypedRx<FsEvent>,
-    rt: GlobalRuntime<S>,
+    rt: GlobalRuntime<P>,
 }
 
-impl<S> Watcher<S>
+impl<P> Watcher<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     pub(crate) fn to_stream(
         &self,
-    ) -> impl FusedStream<Item = io::Result<RuntimeEvent<S>>> + use<'_, S> {
+    ) -> impl FusedStream<Item = io::Result<RuntimeEvent<P>>> + use<'_, P> {
         let Self { fs, rt } = self;
 
         fs.to_stream(WATCHER_CAPACITY)

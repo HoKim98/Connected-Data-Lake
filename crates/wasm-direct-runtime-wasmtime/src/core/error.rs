@@ -1,5 +1,6 @@
 use wasm_direct_bindgen_abi_wasmtime::bindings::core::error::*;
+use wasm_direct_plugin_sdk::Plugin;
 
-use crate::state::{State, StateMap};
+use crate::state::State;
 
-impl<S> Host for State<S> where S: StateMap {}
+impl<P> Host for State<P> where P: Plugin {}

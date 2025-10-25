@@ -1,12 +1,13 @@
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::clocks::wall_clock::*;
+use wasm_direct_plugin_sdk::Plugin;
 
-use crate::state::{State, StateMap};
+use crate::state::State;
 
-impl<S> Host for State<S>
+impl<P> Host for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn now(&mut self) -> Datetime {
         SystemTime::now()

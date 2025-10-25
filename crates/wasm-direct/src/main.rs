@@ -4,8 +4,8 @@ mod broker;
 mod gateway;
 mod launch;
 mod metrics;
+mod plugin;
 mod proto;
-mod state;
 mod watcher;
 mod worker;
 

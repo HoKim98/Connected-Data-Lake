@@ -1,65 +1,140 @@
 use std::{
     cell::UnsafeCell,
+    cmp,
     collections::{BTreeMap, HashMap},
-    fmt, io,
+    fmt,
+    hash::{Hash, Hasher},
+    io,
     rc::Rc,
     sync::Arc,
 };
 
 use async_lock::RwLock;
 use wasm_direct_async_runtime::dma::rt::Runtime as AsyncRuntime;
-use wasm_direct_fs_sdk::file::FileIO;
+use wasm_direct_plugin_sdk::{Plugin, PluginBuilder, fs::file::FileIO};
 
 use crate::{
     engine::{Engine, EngineBuilder},
     proto,
     service::{RpcContext, Service, ServiceKey, ServicePool},
-    state::{StateBuilder, StateMap},
+    state::StateBuilder,
 };
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug)]
 #[repr(transparent)]
-struct ServicePtr<S>(*const Service<S>)
+struct ServicePtr<P>(*const Service<P>)
 where
-    S: StateMap;
+    P: Plugin;
 
-unsafe impl<S> Send for ServicePtr<S> where S: StateMap {}
-unsafe impl<S> Sync for ServicePtr<S> where S: StateMap {}
+impl<P> Copy for ServicePtr<P> where P: Plugin {}
 
-impl<S> ServicePtr<S>
+impl<P> Clone for ServicePtr<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     #[inline]
-    fn new(value: &Arc<Service<S>>) -> Self {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<P> PartialEq for ServicePtr<P>
+where
+    P: Plugin,
+{
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.0.eq(&other.0)
+    }
+}
+
+impl<P> Eq for ServicePtr<P> where P: Plugin {}
+
+impl<P> PartialOrd for ServicePtr<P>
+where
+    P: Plugin,
+{
+    #[inline]
+    fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
+        self.0.partial_cmp(&other.0)
+    }
+}
+
+impl<P> Ord for ServicePtr<P>
+where
+    P: Plugin,
+{
+    #[inline]
+    fn cmp(&self, other: &Self) -> cmp::Ordering {
+        self.0.cmp(&other.0)
+    }
+}
+
+impl<P> Hash for ServicePtr<P>
+where
+    P: Plugin,
+{
+    #[inline]
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.hash(state)
+    }
+}
+
+unsafe impl<P> Send for ServicePtr<P> where P: Plugin {}
+unsafe impl<P> Sync for ServicePtr<P> where P: Plugin {}
+
+impl<P> ServicePtr<P>
+where
+    P: Plugin,
+{
+    #[inline]
+    fn new(value: &Arc<Service<P>>) -> Self {
         Self(Arc::as_ptr(value))
     }
 }
 
-#[derive(Default)]
-struct LocalRuntimeStoreInner<S>(HashMap<ServicePtr<S>, Arc<Service<S>>>)
+struct LocalRuntimeStoreInner<P>(HashMap<ServicePtr<P>, Arc<Service<P>>>)
 where
-    S: StateMap;
+    P: Plugin;
+
+impl<P> Default for LocalRuntimeStoreInner<P>
+where
+    P: Plugin,
+{
+    #[inline]
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
 
 /// # Safety
 ///
 /// It **should not** take a reference of the inner data across the polling.
 ///
-#[derive(Default)]
-struct LocalRuntimeStore<S>(UnsafeCell<LocalRuntimeStoreInner<S>>)
+struct LocalRuntimeStore<P>(UnsafeCell<LocalRuntimeStoreInner<P>>)
 where
-    S: StateMap;
+    P: Plugin;
 
-unsafe impl<S> Sync for LocalRuntimeStore<S> where S: StateMap {}
-
-impl<S> LocalRuntimeStore<S>
+impl<P> Default for LocalRuntimeStore<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     #[inline]
-    fn find<P>(&self, predicate: P) -> Option<Arc<Service<S>>>
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+
+unsafe impl<P> Sync for LocalRuntimeStore<P> where P: Plugin {}
+
+impl<P> LocalRuntimeStore<P>
+where
+    P: Plugin,
+{
+    #[inline]
+    fn find<F>(&self, predicate: F) -> Option<Arc<Service<P>>>
     where
-        P: Fn(&Service<S>) -> bool,
+        F: Fn(&Service<P>) -> bool,
     {
         // SAFETY: It does not hold any reference.
         let store = unsafe { self.0.as_ref_unchecked() };
@@ -67,36 +142,36 @@ where
     }
 
     #[inline]
-    fn insert(&self, ptr: ServicePtr<S>, value: Arc<Service<S>>) {
+    fn insert(&self, ptr: ServicePtr<P>, value: Arc<Service<P>>) {
         // SAFETY: It does not hold any reference.
         let store = unsafe { self.0.as_mut_unchecked() };
         store.0.insert(ptr, value);
     }
 
     #[inline]
-    fn remove(&self, ptr: ServicePtr<S>) {
+    fn remove(&self, ptr: ServicePtr<P>) {
         // SAFETY: It does not hold any reference.
         let store = unsafe { self.0.as_mut_unchecked() };
         store.0.remove(&ptr);
     }
 }
 
-struct RuntimeInner<S>
+struct RuntimeInner<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
-    pool: ServicePool<S>,
-    store: LocalRuntimeStore<S>,
+    pool: ServicePool<P>,
+    store: LocalRuntimeStore<P>,
 }
 
-impl<S> RuntimeInner<S>
+impl<P> RuntimeInner<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     #[inline]
-    fn new(state: Arc<StateBuilder<S>>) -> Self {
+    fn new(plugin: Arc<P>, state: Arc<StateBuilder>) -> Self {
         Self {
-            pool: ServicePool::new(state),
+            pool: ServicePool::new(plugin, state),
             store: Default::default(),
         }
     }
@@ -104,26 +179,35 @@ where
 
 /// A thread-local immutable runtime.
 ///
-#[derive(Clone)]
-pub struct Runtime<S>(Rc<RuntimeInner<S>>)
+pub struct Runtime<P>(Rc<RuntimeInner<P>>)
 where
-    S: StateMap;
+    P: Plugin;
 
-unsafe impl<S> Send for Runtime<S> where S: StateMap {}
-unsafe impl<S> Sync for Runtime<S> where S: StateMap {}
-
-impl<S> fmt::Debug for Runtime<S>
+impl<P> Clone for Runtime<P>
 where
-    S: StateMap,
+    P: Plugin,
+{
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+unsafe impl<P> Send for Runtime<P> where P: Plugin {}
+unsafe impl<P> Sync for Runtime<P> where P: Plugin {}
+
+impl<P> fmt::Debug for Runtime<P>
+where
+    P: Plugin,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("Runtime").finish()
     }
 }
 
-impl<S> Runtime<S>
+impl<P> Runtime<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     /// Handle a HTTP request.
     ///
@@ -135,7 +219,7 @@ where
         let RuntimeInner { pool, store } = self.0.as_ref();
 
         // Read the header
-        let ctx = match proto::http::Context::<_, _, S>::parse(request, response).await? {
+        let ctx = match proto::http::Context::<_, _, P>::parse(request, response).await? {
             Some(ctx) => ctx,
             None => return Ok(None),
         };
@@ -166,64 +250,135 @@ where
 
 /// A runtime event.
 ///
-#[derive(Copy, Clone, Debug)]
-pub enum RuntimeEvent<S>
+#[derive(Debug)]
+pub enum RuntimeEvent<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
-    Register(RegisterEvent<S>),
-    Unregister(UnregisterEvent<S>),
+    Register(RegisterEvent<P>),
+    Unregister(UnregisterEvent<P>),
 }
 
-#[derive(Copy, Clone, Debug)]
-#[doc(hidden)]
-pub struct RegisterEvent<S>
+impl<P> Copy for RuntimeEvent<P> where P: Plugin {}
+
+impl<P> Clone for RuntimeEvent<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
-    last: Option<ServicePtr<S>>,
-    new: ServicePtr<S>,
+    fn clone(&self) -> Self {
+        match self {
+            Self::Register(e) => Self::Register(e.clone()),
+            Self::Unregister(e) => Self::Unregister(e.clone()),
+        }
+    }
 }
 
-#[derive(Copy, Clone, Debug)]
+#[derive(Debug)]
 #[doc(hidden)]
-pub struct UnregisterEvent<S>
+pub struct RegisterEvent<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
-    ptr: ServicePtr<S>,
+    last: Option<ServicePtr<P>>,
+    new: ServicePtr<P>,
+}
+
+impl<P> Copy for RegisterEvent<P> where P: Plugin {}
+
+impl<P> Clone for RegisterEvent<P>
+where
+    P: Plugin,
+{
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            last: self.last,
+            new: self.new,
+        }
+    }
+}
+
+#[derive(Debug)]
+#[doc(hidden)]
+pub struct UnregisterEvent<P>
+where
+    P: Plugin,
+{
+    ptr: ServicePtr<P>,
+}
+
+impl<P> Copy for UnregisterEvent<P> where P: Plugin {}
+
+impl<P> Clone for UnregisterEvent<P>
+where
+    P: Plugin,
+{
+    #[inline]
+    fn clone(&self) -> Self {
+        Self { ptr: self.ptr }
+    }
 }
 
 /// # Safety
 ///
 /// This event's pointer just acts as a key.
 ///
-unsafe impl<S> Send for RuntimeEvent<S> where S: StateMap {}
+unsafe impl<P> Send for RuntimeEvent<P> where P: Plugin {}
 
-#[derive(Default)]
-struct GlobalRuntimeStoreInner<S>
+struct GlobalRuntimeStoreInner<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
-    keys: BTreeMap<String, ServicePtr<S>>,
-    values: BTreeMap<ServicePtr<S>, Arc<Service<S>>>,
+    keys: BTreeMap<String, ServicePtr<P>>,
+    values: BTreeMap<ServicePtr<P>, Arc<Service<P>>>,
 }
 
-#[derive(Clone, Default)]
-struct GlobalRuntimeStore<S>(Arc<RwLock<GlobalRuntimeStoreInner<S>>>)
+impl<P> Default for GlobalRuntimeStoreInner<P>
 where
-    S: StateMap;
-
-impl<S> GlobalRuntimeStore<S>
-where
-    S: StateMap,
+    P: Plugin,
 {
-    async fn get(&self, ptr: ServicePtr<S>) -> Option<Arc<Service<S>>> {
+    fn default() -> Self {
+        Self {
+            keys: Default::default(),
+            values: Default::default(),
+        }
+    }
+}
+
+struct GlobalRuntimeStore<P>(Arc<RwLock<GlobalRuntimeStoreInner<P>>>)
+where
+    P: Plugin;
+
+impl<P> Clone for GlobalRuntimeStore<P>
+where
+    P: Plugin,
+{
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<P> Default for GlobalRuntimeStore<P>
+where
+    P: Plugin,
+{
+    #[inline]
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+
+impl<P> GlobalRuntimeStore<P>
+where
+    P: Plugin,
+{
+    async fn get(&self, ptr: ServicePtr<P>) -> Option<Arc<Service<P>>> {
         let store = self.0.read_arc().await;
         store.values.get(&ptr).cloned()
     }
 
-    async fn insert(&self, key: String, value: Arc<Service<S>>) -> RuntimeEvent<S> {
+    async fn insert(&self, key: String, value: Arc<Service<P>>) -> RuntimeEvent<P> {
         let new = ServicePtr::new(&value);
         let mut store = self.0.write_arc().await;
         let last = store.keys.insert(key, new);
@@ -231,7 +386,7 @@ where
         RuntimeEvent::Register(RegisterEvent { last, new })
     }
 
-    async fn remove(&self, key: &str) -> Option<RuntimeEvent<S>> {
+    async fn remove(&self, key: &str) -> Option<RuntimeEvent<P>> {
         let mut store = self.0.write_arc().await;
         match store.keys.remove(key) {
             Some(ptr) => {
@@ -245,19 +400,19 @@ where
 
 /// A thread-local mutable runtime.
 ///
-pub struct RuntimeState<S>
+pub struct RuntimeState<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
-    inner: Runtime<S>,
-    store: GlobalRuntimeStore<S>,
+    inner: Runtime<P>,
+    store: GlobalRuntimeStore<P>,
 }
 
-unsafe impl<S> Sync for RuntimeState<S> where S: StateMap {}
+unsafe impl<P> Sync for RuntimeState<P> where P: Plugin {}
 
-impl<S> fmt::Debug for RuntimeState<S>
+impl<P> fmt::Debug for RuntimeState<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -265,21 +420,21 @@ where
     }
 }
 
-impl<S> RuntimeState<S>
+impl<P> RuntimeState<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     /// Detach an event store from the runtime.
     ///
     #[inline]
-    pub fn detach(&self) -> Runtime<S> {
+    pub fn detach(&self) -> Runtime<P> {
         self.inner.clone()
     }
 
     /// Accept an runtime event from a controller.
     ///
     #[inline]
-    pub async fn handle(&self, event: RuntimeEvent<S>) {
+    pub async fn handle(&self, event: RuntimeEvent<P>) {
         match event {
             RuntimeEvent::Register(RegisterEvent { last, new }) => {
                 // Evict the entry if exists
@@ -300,21 +455,23 @@ where
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
-pub struct GlobalRuntimeBuilder<S>
+pub struct GlobalRuntimeBuilder<P>
 where
-    S: StateMap,
+    P: PluginBuilder,
+    P::Target: Plugin,
 {
     #[cfg_attr(feature = "clap", command(flatten))]
-    pub engine: EngineBuilder<S>,
+    pub engine: EngineBuilder<P>,
 }
 
-impl<S> GlobalRuntimeBuilder<S>
+impl<P> GlobalRuntimeBuilder<P>
 where
-    S: StateMap,
+    P: PluginBuilder,
+    P::Target: Plugin,
 {
     /// Create a new [GlobalRuntime] instance.
     ///
-    pub fn build(self) -> io::Result<(GlobalRuntime<S>, AsyncRuntime)> {
+    pub fn build(self) -> io::Result<(GlobalRuntime<P::Target>, AsyncRuntime)> {
         let Self { engine } = self;
 
         // Create a new engine
@@ -332,33 +489,35 @@ where
 
 /// A global runtime instance.
 ///
-pub struct GlobalRuntime<S>
+pub struct GlobalRuntime<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
-    engine: Engine<S>,
-    store: GlobalRuntimeStore<S>,
+    engine: Engine<P>,
+    store: GlobalRuntimeStore<P>,
 }
 
-impl<S> fmt::Debug for GlobalRuntime<S>
+impl<P> fmt::Debug for GlobalRuntime<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RuntimeController").finish()
     }
 }
 
-impl<S> GlobalRuntime<S>
+impl<P> GlobalRuntime<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     /// Create a thread-local mutable runtime instance.
     ///
     #[inline]
-    pub fn detach(&mut self) -> RuntimeState<S> {
+    pub fn detach(&mut self) -> RuntimeState<P> {
+        let plugin = self.engine.plugin().clone();
+        let state = self.engine.state().clone();
         RuntimeState {
-            inner: Runtime(Rc::new(RuntimeInner::new(self.engine.state().clone()))),
+            inner: Runtime(Rc::new(RuntimeInner::new(plugin, state))),
             store: self.store.clone(),
         }
     }
@@ -369,7 +528,7 @@ where
         &self,
         key: K,
         binary: &[u8],
-    ) -> io::Result<RuntimeEvent<S>>
+    ) -> io::Result<RuntimeEvent<P>>
     where
         K: ServiceKey,
     {
@@ -383,7 +542,7 @@ where
 
     /// Unregister a [Service] with given key.
     ///
-    pub async fn unregister_component<K>(&self, key: K) -> Option<RuntimeEvent<S>>
+    pub async fn unregister_component<K>(&self, key: K) -> Option<RuntimeEvent<P>>
     where
         K: ServiceKey,
     {

@@ -5,6 +5,7 @@ use wasm_direct_async_runtime::dma::{
 };
 use wasm_direct_bindgen_abi_wasmtime::bindings::{AbiPre, proto};
 use wasm_direct_otel::Args as OtelBuilder;
+use wasm_direct_plugin_sdk::{Plugin, PluginBuilder};
 use wasmtime::{
     Config, Store,
     component::{Component, Linker},
@@ -13,7 +14,7 @@ use wasmtime::{
 use crate::{
     route::HttpRoutePattern,
     service::{Service, ServiceProtocol, ServiceStore},
-    state::{State, StateBuilder, StateMap},
+    state::{State, StateBuilder},
 };
 
 #[derive(Clone, Debug, Default)]
@@ -54,9 +55,10 @@ impl AsyncRuntimeBuilder {
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
-pub struct EngineBuilder<S>
+pub struct EngineBuilder<P>
 where
-    S: StateMap,
+    P: PluginBuilder,
+    P::Target: Plugin,
 {
     #[cfg_attr(feature = "clap", command(flatten))]
     pub async_rt: AsyncRuntimeBuilder,
@@ -65,19 +67,24 @@ where
     parallel_compilation: bool,
 
     #[cfg_attr(feature = "clap", command(flatten))]
-    state: StateBuilder<S>,
+    plugin: P,
+
+    #[cfg_attr(feature = "clap", command(flatten))]
+    state: StateBuilder,
 }
 
-impl<S> EngineBuilder<S>
+impl<P> EngineBuilder<P>
 where
-    S: StateMap,
+    P: PluginBuilder,
+    P::Target: Plugin,
 {
     /// Create a new [Engine] instance.
     ///
-    pub fn build(self) -> io::Result<(Engine<S>, AsyncRuntime)> {
+    pub fn build(self) -> io::Result<(Engine<P::Target>, AsyncRuntime)> {
         let Self {
             async_rt,
             parallel_compilation,
+            plugin,
             state,
         } = self;
 
@@ -120,10 +127,14 @@ where
             return Err(io::Error::new(kind, error));
         }
 
+        // Build a plugin
+        let plugin = async_rt.block_on(plugin.build())?;
+
         // Create a new engine
         let engine = Engine {
             engine,
             linker,
+            plugin: Arc::new(plugin),
             state: Arc::new(state),
         };
 
@@ -134,25 +145,26 @@ where
     }
 }
 
-pub struct Engine<S>
+pub struct Engine<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     engine: ::wasmtime::Engine,
-    linker: Linker<State<S>>,
-    state: Arc<StateBuilder<S>>,
+    linker: Linker<State<P>>,
+    plugin: Arc<P>,
+    state: Arc<StateBuilder>,
 }
 
-impl<S> Engine<S>
+impl<P> Engine<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     /// Compile a new [Service] with given component binary.
     ///
     pub async fn compile_component_from_bytes(
         &self,
         binary: &[u8],
-    ) -> io::Result<(Service<S>, ServiceStore<S>)> {
+    ) -> io::Result<(Service<P>, ServiceStore<P>)> {
         // TODO: wasip2 std 없이 빌드하기:
         // cargo build -Zbuild-std=std,panic_abort -Zbuild-std-features=panic_immediate_abort --target wasm32-unknown-unknown
         // wasm-tools component new ./target/wasm32-unknown-unknown/debug/wasm_direct_service_echo.wasm -o ./target/wasm32-wasip2/debug/wasm_direct_service_echo.wasm
@@ -169,10 +181,7 @@ where
         };
 
         // Build a state data
-        let data = StateBuilder::clone(&*self.state)
-            .build()
-            .await
-            .expect("Failed to create a state");
+        let data = StateBuilder::clone(&*self.state).build(&self.plugin);
 
         // Create a store
         let engine = &self.engine;
@@ -240,7 +249,12 @@ where
     }
 
     #[inline]
-    pub(super) const fn state(&self) -> &Arc<StateBuilder<S>> {
+    pub const fn plugin(&self) -> &Arc<P> {
+        &self.plugin
+    }
+
+    #[inline]
+    pub(super) const fn state(&self) -> &Arc<StateBuilder> {
         &self.state
     }
 }

@@ -1,0 +1,42 @@
+[package]
+name = "wasm-direct-plugin-opendal"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+clap = ["dep:clap", "wasm-direct-plugin-sdk/clap"]
+
+# Tracing
+tracing = [
+    "opendal/layers-tracing",
+    "wasm-direct-async-runtime/tracing",
+    "wasm-direct-plugin-sdk/tracing",
+]
+
+[dependencies]
+wasm-direct-async-runtime = { workspace = true, features = ["tokio"] }
+wasm-direct-plugin-sdk = { workspace = true, features = ["fs", "std"] }
+
+clap = { workspace = true, optional = true, features = [
+    "derive",
+    "env",
+    "std",
+] }
+opendal = { workspace = true, features = ["services-fs", "services-s3"] }

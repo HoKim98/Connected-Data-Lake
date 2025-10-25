@@ -1,11 +1,12 @@
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::cli::terminal_stderr::*;
+use wasm_direct_plugin_sdk::Plugin;
 use wasmtime::component::Resource;
 
-use crate::state::{State, StateMap};
+use crate::state::State;
 
-impl<S> Host for State<S>
+impl<P> Host for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     #[inline]
     fn get_terminal_stderr(&mut self) -> Option<Resource<TerminalOutput>> {

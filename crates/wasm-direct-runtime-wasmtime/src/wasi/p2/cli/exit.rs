@@ -1,15 +1,12 @@
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::cli::exit::*;
+use wasm_direct_plugin_sdk::Plugin;
 use wasmtime::Result;
 
-use crate::{
-    disabled,
-    feature::Feature,
-    state::{State, StateMap},
-};
+use crate::{disabled, feature::Feature, state::State};
 
-impl<S> Host for State<S>
+impl<P> Host for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn exit(&mut self, _: Result<(), ()>) -> Result<()> {
         disabled!(Feature::WasiCli)

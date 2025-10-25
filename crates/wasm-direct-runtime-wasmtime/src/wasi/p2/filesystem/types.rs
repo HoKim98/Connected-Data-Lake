@@ -1,24 +1,21 @@
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::filesystem::types::*;
+use wasm_direct_plugin_sdk::Plugin;
 use wasmtime::{Result, component::Resource};
 
-use crate::{
-    disabled,
-    feature::Feature,
-    state::{State, StateMap},
-};
+use crate::{disabled, feature::Feature, state::State};
 
-impl<S> Host for State<S>
+impl<P> Host for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn filesystem_error_code(&mut self, _: Resource<Error>) -> Result<Option<ErrorCode>> {
         Ok(None)
     }
 }
 
-impl<S> HostDescriptor for State<S>
+impl<P> HostDescriptor for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn read_via_stream(
         &mut self,
@@ -229,9 +226,9 @@ where
     }
 }
 
-impl<S> HostDirectoryEntryStream for State<S>
+impl<P> HostDirectoryEntryStream for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn read_directory_entry(
         &mut self,

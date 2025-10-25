@@ -36,8 +36,8 @@ vulkan = ["wasm-direct-transcriber-rt/vulkan"]
 cuda = ["wasm-direct-transcriber-rt/cuda"]
 
 [dependencies]
-wasm-direct-broker = { workspace = true, features = ["full"] }
 wasm-direct-gstreamer-derive = { workspace = true }
+wasm-direct-plugin = { workspace = true, features = ["full-broker"] }
 wasm-direct-transcriber-rt = { workspace = true, features = ["serde"] }
 
 gst = { workspace = true }

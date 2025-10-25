@@ -22,23 +22,29 @@ workspace = true
 [features]
 default = []
 
-clap = ["dep:clap", "wasm-direct-async-runtime/clap", "wasm-direct-otel/clap"]
+clap = [
+    "dep:clap",
+    "wasm-direct-async-runtime/clap",
+    "wasm-direct-otel/clap",
+    "wasm-direct-plugin-http/clap",
+    "wasm-direct-plugin-sdk/tracing",
+]
 
 # Tracing
 tracing = [
     "dep:tracing",
     "dep:wasm-direct-otel",
     "wasm-direct-async-runtime/tracing",
-    "wasm-direct-fs-filter-http/tracing",
-    "wasm-direct-fs-sdk/tracing",
+    "wasm-direct-plugin-http/tracing",
+    "wasm-direct-plugin-sdk/tracing",
     "wasmtime/trace-log",
 ]
 
 [dependencies]
 wasm-direct-async-runtime = { workspace = true }
 wasm-direct-bindgen-abi-wasmtime = { workspace = true, features = ["std"] }
-wasm-direct-fs-filter-http = { workspace = true }
-wasm-direct-fs-sdk = { workspace = true }
+wasm-direct-plugin-http = { workspace = true }
+wasm-direct-plugin-sdk = { workspace = true }
 wasm-direct-otel = { workspace = true, optional = true }
 wasm-direct-utils = { workspace = true, features = ["std"] }
 

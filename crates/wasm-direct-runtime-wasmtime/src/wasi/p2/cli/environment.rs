@@ -1,10 +1,11 @@
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::cli::environment::*;
+use wasm_direct_plugin_sdk::Plugin;
 
-use crate::state::{State, StateMap};
+use crate::state::State;
 
-impl<S> Host for State<S>
+impl<P> Host for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     #[inline]
     fn get_environment(&mut self) -> Vec<(String, String)> {

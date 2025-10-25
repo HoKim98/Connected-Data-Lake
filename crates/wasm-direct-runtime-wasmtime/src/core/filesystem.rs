@@ -1,21 +1,24 @@
-use std::io;
+use std::sync::Arc;
 
 use wasm_direct_async_runtime::fd::{self, IntoAnyFd};
 use wasm_direct_bindgen_abi_wasmtime::bindings::core::{
     error::{ErrorKind, IoErrorKind},
     filesystem::{Filesystem as WasmFilesystem, *},
 };
-use wasm_direct_fs_filter_http::transfer_encoding;
-use wasm_direct_fs_sdk::{
-    Filesystem, FilesystemBuilder,
-    file::{DynFile, BuiltinFileMode},
+use wasm_direct_plugin_http::transfer_encoding;
+use wasm_direct_plugin_sdk::{
+    Plugin,
+    fs::{
+        Filesystem,
+        file::{BuiltinFileMode, DynFile},
+    },
 };
 use wasmtime::{
     Result,
     component::{HasData, Resource},
 };
 
-use crate::{state::StateMap, types::Map};
+use crate::types::Map;
 
 pub(crate) trait FileLike
 where
@@ -28,53 +31,44 @@ impl FileLike for File {}
 #[derive(Clone, Debug)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
-pub(super) struct StoreBuilder<S>
-where
-    S: StateMap,
-{
-    #[cfg_attr(feature = "clap", command(flatten))]
-    fs: S::Filesystem,
-}
+pub(super) struct StoreBuilder {}
 
-impl<S> StoreBuilder<S>
-where
-    S: StateMap,
-{
-    pub(super) async fn build(self) -> io::Result<Store<S>> {
-        let Self { fs } = self;
-        Ok(Store {
+impl StoreBuilder {
+    pub(super) fn build<P>(self, plugin: &Arc<P>) -> Store<P>
+    where
+        P: Plugin,
+    {
+        let Self {} = self;
+        Store {
             files: Default::default(),
             fs: Default::default(),
-            rt: fs.build().await?,
-        })
+            plugin: plugin.clone(),
+        }
     }
 }
 
 #[derive(Debug)]
-pub struct Store<S>
+pub struct Store<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     files: Map<File, DynFile>,
     fs: Map<WasmFilesystem, ()>,
-    rt: <S::Filesystem as FilesystemBuilder>::Target,
+    plugin: Arc<P>,
 }
 
-impl<S> HasData for Store<S>
+impl<P> HasData for Store<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
-    type Data<'a>
-        = &'a mut Self
-    where
-        S: 'a;
+    type Data<'a> = &'a mut Self;
 }
 
-impl<S> Host for Store<S> where S: StateMap {}
+impl<P> Host for Store<P> where P: Plugin {}
 
-impl<S> HostFile for Store<S>
+impl<P> HostFile for Store<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     async fn chunked(&mut self, self_: Resource<File>, mode: ChunkMode) {
         let file = self.get_mut(&self_);
@@ -175,9 +169,9 @@ where
     }
 }
 
-impl<S> HostFilesystem for Store<S>
+impl<P> HostFilesystem for Store<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     // async fn connect(&mut self, name: String) -> Result<Resource<WasmFilesystem>, Error> {
     //     todo!()
@@ -194,7 +188,8 @@ where
         mkdir: bool,
     ) -> Result<Resource<File>, Error> {
         let &() = self.fs.get(&self_);
-        let file = self.rt.create(key, mkdir).await?;
+        let fs = self.plugin.default_filesystem();
+        let file = fs.create(key, mkdir).await?;
         Ok(self.files.insert(file))
     }
 
@@ -205,12 +200,14 @@ where
         options: EntryOptions,
     ) -> Result<FileEntry, Error> {
         let &() = self.fs.get(&self_);
-        self.rt.entry(key, options).await
+        let fs = self.plugin.default_filesystem();
+        fs.entry(key, options).await
     }
 
     async fn exists(&mut self, self_: Resource<WasmFilesystem>, key: String) -> Result<(), Error> {
         let &() = self.fs.get(&self_);
-        self.rt.exists(key).await
+        let fs = self.plugin.default_filesystem();
+        fs.exists(key).await
     }
 
     async fn get(
@@ -219,7 +216,8 @@ where
         key: String,
     ) -> Result<Resource<File>, Error> {
         let &() = self.fs.get(&self_);
-        let file = self.rt.get(key).await?;
+        let fs = self.plugin.default_filesystem();
+        let file = fs.get(key).await?;
         Ok(self.files.insert(file))
     }
 
@@ -229,7 +227,8 @@ where
         key: String,
     ) -> Result<Metadata, Error> {
         let &() = self.fs.get(&self_);
-        self.rt.metadata(key).await
+        let fs = self.plugin.default_filesystem();
+        fs.metadata(key).await
     }
 
     async fn mkdir(
@@ -239,7 +238,8 @@ where
         recursive: bool,
     ) -> Result<(), Error> {
         let &() = self.fs.get(&self_);
-        self.rt.mkdir(key, recursive).await
+        let fs = self.plugin.default_filesystem();
+        fs.mkdir(key, recursive).await
     }
 
     async fn remove(
@@ -249,7 +249,8 @@ where
         options: RemoveOptions,
     ) -> Result<(), Error> {
         let &() = self.fs.get(&self_);
-        self.rt.remove(key, options).await
+        let fs = self.plugin.default_filesystem();
+        fs.remove(key, options).await
     }
 
     async fn rename(
@@ -259,7 +260,8 @@ where
         dst: String,
     ) -> Result<(), Error> {
         let &() = self.fs.get(&self_);
-        self.rt.rename(src, dst).await
+        let fs = self.plugin.default_filesystem();
+        fs.rename(src, dst).await
     }
 
     async fn drop(&mut self, rep: Resource<WasmFilesystem>) -> Result<()> {
@@ -267,9 +269,9 @@ where
     }
 }
 
-impl<S> Store<S>
+impl<P> Store<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     pub(super) fn clear(&mut self) {
         // TODO: To be implemented!
@@ -278,8 +280,8 @@ where
     }
 
     #[inline]
-    pub(crate) fn current(&mut self) -> &mut impl Filesystem {
-        &mut self.rt
+    pub(crate) fn current(&self) -> &impl Filesystem {
+        self.plugin.default_filesystem()
     }
 
     #[inline]
@@ -313,7 +315,11 @@ where
     //     self.files.insert_dyn(value)
     // }
 
-    pub(crate) fn insert_pipe_persistent<T>(&mut self, fd: fd::RawFd, mode: BuiltinFileMode) -> Resource<T>
+    pub(crate) fn insert_pipe_persistent<T>(
+        &mut self,
+        fd: fd::RawFd,
+        mode: BuiltinFileMode,
+    ) -> Resource<T>
     where
         T: FileLike,
     {

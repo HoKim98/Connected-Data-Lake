@@ -3,9 +3,9 @@ use wasm_direct_async_runtime::{
     fd::{self, IntoAnyFd},
     ops,
 };
-use wasm_direct_broker::sdk::{
-    models::UniqueAddr,
-    runtime::{Broker, BrokerBuilder, ConnectOptions},
+use wasm_direct_plugin::sdk::{
+    broker::{Broker, ConnectOptions, models::UniqueAddr},
+    builder::Builder,
 };
 use wasm_direct_runtime_wasmtime::AsyncRuntimeBuilder;
 
@@ -18,7 +18,7 @@ pub(super) struct Args {
     async_rt: AsyncRuntimeBuilder,
 
     #[command(flatten)]
-    broker: ::wasm_direct_broker::Builder,
+    plugin: ::wasm_direct_plugin::Builder,
 
     /// Replace the stdout with this address
     #[arg(long, value_name = "ADDR")]
@@ -33,8 +33,8 @@ impl Args {
     pub(super) fn handle(self) {
         // Parse command-line arguments
         let Args {
-            broker,
             async_rt,
+            plugin,
             sink,
             src,
         } = self;
@@ -45,17 +45,20 @@ impl Args {
         // Build a new runtime
         async_rt.block_on(async {
             #[cfg(feature = "tracing")]
-            ::tracing::debug!("Creating a new broker agent");
+            ::tracing::debug!("Creating a new plugin agent");
 
-            // Create a new broker agent
-            let broker = broker
+            // Create a new plugin agent
+            let plugin = plugin
                 .build()
                 .await
-                .expect("Failed to create a broker agent");
+                .expect("Failed to create a plugin agent");
+
+            #[cfg(feature = "tracing")]
+            ::tracing::debug!("Connecting to the broker");
 
             // Connect to the source
             let src = match src {
-                Some(uaddr) => broker
+                Some(uaddr) => plugin
                     .connect(uaddr, &ConnectOptions::with_src())
                     .await
                     .expect("Failed to connect to a broker src")
@@ -71,7 +74,7 @@ impl Args {
 
             // Connect to the sink
             let sink = match sink {
-                Some(uaddr) => broker
+                Some(uaddr) => plugin
                     .connect(uaddr, &ConnectOptions::with_sink())
                     .await
                     .expect("Failed to connect to a broker sink")

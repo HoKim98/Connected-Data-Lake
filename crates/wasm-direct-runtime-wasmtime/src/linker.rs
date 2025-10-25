@@ -1,16 +1,17 @@
 use wasm_direct_bindgen_abi_wasmtime::bindings;
+use wasm_direct_plugin_sdk::Plugin;
 use wasmtime::{Result, component::Linker};
 
-use crate::state::{State, StateMap};
+use crate::state::State;
 
-pub(crate) fn add_to_linker<S>(linker: &mut Linker<State<S>>) -> Result<()>
+pub(crate) fn add_to_linker<P>(linker: &mut Linker<State<P>>) -> Result<()>
 where
-    S: StateMap,
+    P: Plugin,
 {
     #[inline]
-    const fn host_getter<S>(state: &mut State<S>) -> &mut State<S>
+    const fn host_getter<P>(state: &mut State<P>) -> &mut State<P>
     where
-        S: StateMap,
+        P: Plugin,
     {
         state
     }
@@ -18,23 +19,23 @@ where
     macro_rules! link {
         ( wasi :: $package:ident :: $interface:ident ) => {{
             bindings::wasi::$package::$interface::add_to_linker::<
-                State<S>,
-                State<S>,
+                State<P>,
+                State<P>,
             >(linker, host_getter)?
         }};
         ( wasi :: $package:ident :: $interface:ident => Package ) => {{
             type Store = $crate::wasi::p2::$package::Store;
 
             #[inline]
-            const fn host_getter<S>(state: &mut State<S>) -> &mut Store
+            const fn host_getter<P>(state: &mut State<P>) -> &mut Store
             where
-                S: StateMap,
+                P: Plugin,
             {
                 &mut state.wasi.p2.$package
             }
 
             bindings::wasi::$package::$interface::add_to_linker::<
-                State<S>,
+                State<P>,
                 Store,
             >(linker, host_getter)?
         }};
@@ -42,15 +43,15 @@ where
             type Store = $crate::wasi::p2::$package::$interface::Store;
 
             #[inline]
-            const fn host_getter<S>(state: &mut State<S>) -> &mut Store
+            const fn host_getter<P>(state: &mut State<P>) -> &mut Store
             where
-                S: StateMap,
+                P: Plugin,
             {
                 &mut state.wasi.p2.$package.$interface
             }
 
             bindings::wasi::$package::$interface::add_to_linker::<
-                State<S>,
+                State<P>,
                 Store,
             >(linker, host_getter)?
         }};
@@ -63,30 +64,30 @@ where
                 )*
             }
             bindings::wasi::$package::$interface::add_to_linker::<
-                State<S>,
-                State<S>,
+                State<P>,
+                State<P>,
             >(linker, &options, host_getter)?
         }};
         ( $package:ident :: $interface:ident ) => {{
-            bindings::$package::$interface::add_to_linker::<State<S>, State<S>>(
+            bindings::$package::$interface::add_to_linker::<State<P>, State<P>>(
                 linker,
                 host_getter,
             )?
         }};
         ( $package:ident :: $interface:ident => $state:ident ) => {{
-            type Store<S> = $crate::$package::$interface::$state<S>;
+            type Store<P> = $crate::$package::$interface::$state<P>;
 
             #[inline]
-            const fn host_getter<S>(state: &mut State<S>) -> &mut Store<S>
+            const fn host_getter<P>(state: &mut State<P>) -> &mut Store<P>
             where
-                S: StateMap,
+                P: Plugin,
             {
                 &mut state.$package.$interface
             }
 
             bindings::$package::$interface::add_to_linker::<
-                State<S>,
-                Store<S>,
+                State<P>,
+                Store<P>,
             >(linker, host_getter)?
         }};
     }

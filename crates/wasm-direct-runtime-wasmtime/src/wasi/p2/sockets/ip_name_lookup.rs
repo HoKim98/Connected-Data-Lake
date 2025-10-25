@@ -1,15 +1,12 @@
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::sockets::ip_name_lookup::*;
+use wasm_direct_plugin_sdk::Plugin;
 use wasmtime::{Result, component::Resource};
 
-use crate::{
-    disabled,
-    feature::Feature,
-    state::{State, StateMap},
-};
+use crate::{disabled, feature::Feature, state::State};
 
-impl<S> Host for State<S>
+impl<P> Host for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn resolve_addresses(
         &mut self,
@@ -20,9 +17,9 @@ where
     }
 }
 
-impl<S> HostResolveAddressStream for State<S>
+impl<P> HostResolveAddressStream for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn resolve_next_address(
         &mut self,

@@ -1,17 +1,14 @@
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::sockets::tcp::*;
+use wasm_direct_plugin_sdk::Plugin;
 use wasmtime::{Result, component::Resource};
 
-use crate::{
-    disabled,
-    feature::Feature,
-    state::{State, StateMap},
-};
+use crate::{disabled, feature::Feature, state::State};
 
-impl<S> Host for State<S> where S: StateMap {}
+impl<P> Host for State<P> where P: Plugin {}
 
-impl<S> HostTcpSocket for State<S>
+impl<P> HostTcpSocket for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn start_bind(
         &mut self,

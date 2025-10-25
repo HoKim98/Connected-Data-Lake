@@ -1,8 +1,8 @@
 use std::{io, rc::Rc};
 
 use wasm_direct_async_runtime::{fd::IntoAnyFd, net, ops};
-use wasm_direct_fs::sdk::file::SocketFd;
-use wasm_direct_runtime_wasmtime::{Runtime, StateMap};
+use wasm_direct_plugin::sdk::{Plugin, fs::file::SocketFd};
+use wasm_direct_runtime_wasmtime::Runtime;
 
 use crate::worker::WorkerState;
 
@@ -13,30 +13,42 @@ pub(crate) enum HttpEvent {
 
 /// A thread-local HTTP handler.
 ///
-#[derive(Clone, Debug)]
-pub(crate) struct HttpHandler<S>
+#[derive(Debug)]
+pub(crate) struct HttpHandler<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
-    rt: Runtime<S>,
+    rt: Runtime<P>,
     state: Rc<WorkerState>,
 }
 
-impl<S> HttpHandler<S>
+impl<P> Clone for HttpHandler<P>
 where
-    S: StateMap,
+    P: Plugin,
+{
+    fn clone(&self) -> Self {
+        Self {
+            rt: self.rt.clone(),
+            state: self.state.clone(),
+        }
+    }
+}
+
+impl<P> HttpHandler<P>
+where
+    P: Plugin,
 {
     /// Create a new [HttpHandler].
     ///
     #[inline]
-    pub(crate) const fn new(rt: Runtime<S>, state: Rc<WorkerState>) -> Self {
+    pub(crate) const fn new(rt: Runtime<P>, state: Rc<WorkerState>) -> Self {
         Self { rt, state }
     }
 }
 
-impl<S> super::Handler for HttpHandler<S>
+impl<P> super::Handler for HttpHandler<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     type Event = HttpEvent;
 

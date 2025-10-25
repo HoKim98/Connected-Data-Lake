@@ -1,13 +1,13 @@
 use wasm_direct_async_runtime::fd;
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::cli::stdout::*;
-use wasm_direct_fs_sdk::file::BuiltinFileMode;
+use wasm_direct_plugin_sdk::{Plugin, fs::file::BuiltinFileMode};
 use wasmtime::component::Resource;
 
-use crate::state::{State, StateMap};
+use crate::state::State;
 
-impl<S> Host for State<S>
+impl<P> Host for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     #[inline]
     fn get_stdout(&mut self) -> Resource<OutputStream> {

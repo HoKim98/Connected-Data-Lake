@@ -16,7 +16,10 @@ use wasm_direct_bindgen_abi_wasmtime::bindings::{
         http_metadata::{Host as HostMetadata, HostHeaderMap},
     },
 };
-use wasm_direct_fs_sdk::file::{DynFile, FileIO, BuiltinFileMode};
+use wasm_direct_plugin_sdk::{
+    Plugin,
+    fs::file::{BuiltinFileMode, DynFile, FileIO},
+};
 use wasm_direct_utils::dma_len;
 use wasmtime::{
     Result,
@@ -26,7 +29,7 @@ use wasmtime::{
 use crate::{
     route::HttpRoute,
     service::{RpcContext, ServiceCtx, ServiceStore},
-    state::{State, StateMap},
+    state::State,
     types::Unique,
 };
 
@@ -104,15 +107,15 @@ struct ResponseStore {
 }
 
 /// A HTTP request.
-pub(crate) struct Context<I, O, S> {
-    io: PhantomData<(I, O, S)>,
+pub(crate) struct Context<I, O, P> {
+    io: PhantomData<(I, O, P)>,
     request: DynFile,
     request_metadata: RequestMetadata,
     response: DynFile,
     response_metadata: ResponseMetadata,
 }
 
-impl<I, O, S> Context<I, O, S> {
+impl<I, O, P> Context<I, O, P> {
     #[inline]
     pub(crate) const fn route(&self) -> HttpRoute<'_> {
         HttpRoute {
@@ -127,9 +130,9 @@ impl<I, O, S> Context<I, O, S> {
     }
 }
 
-impl<I, O, S> RpcContext<I, O, S> for Context<I, O, S>
+impl<I, O, P> RpcContext<I, O, P> for Context<I, O, P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     async fn parse(request: I, response: O) -> io::Result<Option<Self>>
     where
@@ -258,7 +261,7 @@ where
         }))
     }
 
-    async fn handle(self, store: &mut ServiceStore<S>) -> io::Result<O>
+    async fn handle(self, store: &mut ServiceStore<P>) -> io::Result<O>
     where
         O: FileIO,
     {
@@ -273,7 +276,7 @@ where
 
         // Handle the request
         let handler = async |abi: &Abi,
-                             mut store: Pin<&mut ::wasmtime::Store<State<S>>>,
+                             mut store: Pin<&mut ::wasmtime::Store<State<P>>>,
                              mut ctx: Pin<&mut ServiceCtx>| {
             // Store the request
             let data = store.data_mut();
@@ -355,13 +358,13 @@ impl Store {
     }
 }
 
-impl<S> Host for State<S> where S: StateMap {}
+impl<P> Host for State<P> where P: Plugin {}
 
-impl<S> HostMetadata for State<S> where S: StateMap {}
+impl<P> HostMetadata for State<P> where P: Plugin {}
 
-impl<S> HostHeaderMap for State<S>
+impl<P> HostHeaderMap for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn contains_key(&mut self, self_: Resource<HeaderMap>, key: String) -> bool {
         let rep = self_.rep();
@@ -412,9 +415,9 @@ where
     }
 }
 
-impl<S> HostRequest for State<S>
+impl<P> HostRequest for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     async fn headers(&mut self, self_: Resource<Request>) -> Resource<HeaderMap> {
         Resource::new_own(self_.rep())
@@ -461,9 +464,9 @@ where
     }
 }
 
-impl<S> HostResponse for State<S>
+impl<P> HostResponse for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     async fn append_header(&mut self, self_: Resource<Response>, key: String, value: String) {
         let response = self.proto.http.response.get_mut(&self_);
@@ -517,9 +520,9 @@ where
     }
 }
 
-impl<S> State<S>
+impl<P> State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     async fn try_write_http_headers(
         &mut self,

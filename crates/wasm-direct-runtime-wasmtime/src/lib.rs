@@ -17,5 +17,4 @@ mod wasi;
 pub use self::{
     engine::{AsyncRuntimeBuilder, Engine, EngineBuilder},
     rt::{GlobalRuntime, GlobalRuntimeBuilder, Runtime, RuntimeEvent, RuntimeState},
-    state::StateMap,
 };

@@ -1,24 +1,21 @@
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::http::types::*;
+use wasm_direct_plugin_sdk::Plugin;
 use wasmtime::{Result, component::Resource};
 
-use crate::{
-    disabled,
-    feature::Feature,
-    state::{State, StateMap},
-};
+use crate::{disabled, feature::Feature, state::State};
 
-impl<S> Host for State<S>
+impl<P> Host for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn http_error_code(&mut self, _: Resource<IoError>) -> Result<Option<ErrorCode>> {
         disabled!(Feature::WasiHttp)
     }
 }
 
-impl<S> HostFields for State<S>
+impl<P> HostFields for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn new(&mut self) -> Result<Resource<Fields>> {
         disabled!(Feature::WasiHttp)
@@ -74,9 +71,9 @@ where
     }
 }
 
-impl<S> HostFutureIncomingResponse for State<S>
+impl<P> HostFutureIncomingResponse for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn subscribe(&mut self, _: Resource<FutureIncomingResponse>) -> Result<Resource<Pollable>> {
         disabled!(Feature::WasiHttp)
@@ -94,9 +91,9 @@ where
     }
 }
 
-impl<S> HostFutureTrailers for State<S>
+impl<P> HostFutureTrailers for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn subscribe(&mut self, _: Resource<FutureTrailers>) -> Result<Resource<Pollable>> {
         disabled!(Feature::WasiHttp)
@@ -114,9 +111,9 @@ where
     }
 }
 
-impl<S> HostIncomingBody for State<S>
+impl<P> HostIncomingBody for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn stream(&mut self, _: Resource<IncomingBody>) -> Result<Result<Resource<InputStream>, ()>> {
         disabled!(Feature::WasiHttp)
@@ -131,9 +128,9 @@ where
     }
 }
 
-impl<S> HostIncomingRequest for State<S>
+impl<P> HostIncomingRequest for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn method(&mut self, _: Resource<IncomingRequest>) -> Result<Method> {
         disabled!(Feature::WasiHttp)
@@ -167,9 +164,9 @@ where
     }
 }
 
-impl<S> HostIncomingResponse for State<S>
+impl<P> HostIncomingResponse for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn status(&mut self, _: Resource<IncomingResponse>) -> Result<StatusCode> {
         disabled!(Feature::WasiHttp)
@@ -191,9 +188,9 @@ where
     }
 }
 
-impl<S> HostOutgoingBody for State<S>
+impl<P> HostOutgoingBody for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn write(&mut self, _: Resource<OutgoingBody>) -> Result<Result<Resource<OutputStream>, ()>> {
         disabled!(Feature::WasiHttp)
@@ -212,9 +209,9 @@ where
     }
 }
 
-impl<S> HostOutgoingRequest for State<S>
+impl<P> HostOutgoingRequest for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn new(&mut self, _: Resource<Headers>) -> Result<Resource<OutgoingRequest>> {
         disabled!(Feature::WasiHttp)
@@ -277,9 +274,9 @@ where
     }
 }
 
-impl<S> HostOutgoingResponse for State<S>
+impl<P> HostOutgoingResponse for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn new(&mut self, _: Resource<Headers>) -> Result<Resource<OutgoingResponse>> {
         disabled!(Feature::WasiHttp)
@@ -313,9 +310,9 @@ where
     }
 }
 
-impl<S> HostRequestOptions for State<S>
+impl<P> HostRequestOptions for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn new(&mut self) -> Result<Resource<RequestOptions>> {
         disabled!(Feature::WasiHttp)
@@ -362,9 +359,9 @@ where
     }
 }
 
-impl<S> HostResponseOutparam for State<S>
+impl<P> HostResponseOutparam for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     fn send_informational(
         &mut self,

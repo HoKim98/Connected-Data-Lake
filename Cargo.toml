@@ -48,19 +48,15 @@ cdl-model-s3 = { path = "models/s3" }
 wasm-direct-async-runtime = { path = "crates/wasm-direct-async-runtime" }
 wasm-direct-bindgen-abi-wasmtime = { path = "crates/wasm-direct-bindgen-abi-wasmtime" }
 wasm-direct-bindgen-sdk = { path = "crates/wasm-direct-bindgen-sdk" }
-wasm-direct-broker = { path = "crates/wasm-direct-broker" }
-wasm-direct-broker-dds = { path = "crates/wasm-direct-broker-dds" }
-wasm-direct-broker-fs = { path = "crates/wasm-direct-broker-fs" }
-wasm-direct-broker-kafka = { path = "crates/wasm-direct-broker-kafka" }
-wasm-direct-broker-sdk = { path = "crates/wasm-direct-broker-sdk" }
 wasm-direct-derive = { path = "crates/wasm-direct-derive" }
 wasm-direct-ebpf = { path = "crates/wasm-direct-ebpf" }
-wasm-direct-fs = { path = "crates/wasm-direct-fs" }
-wasm-direct-fs-filter-http = { path = "crates/wasm-direct-fs-filter-http" }
-wasm-direct-fs-local = { path = "crates/wasm-direct-fs-local" }
-wasm-direct-fs-opendal= { path = "crates/wasm-direct-fs-opendal" }
-wasm-direct-fs-sdk = { path = "crates/wasm-direct-fs-sdk" }
 wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
+wasm-direct-plugin = { path = "crates/wasm-direct-plugin" }
+wasm-direct-plugin-fs = { path = "crates/wasm-direct-plugin-fs" }
+wasm-direct-plugin-http = { path = "crates/wasm-direct-plugin-http" }
+wasm-direct-plugin-kafka = { path = "crates/wasm-direct-plugin-kafka" }
+wasm-direct-plugin-opendal = { path = "crates/wasm-direct-plugin-opendal" }
+wasm-direct-plugin-sdk = { path = "crates/wasm-direct-plugin-sdk" }
 wasm-direct-otel = { path = "crates/wasm-direct-otel" }
 wasm-direct-runtime-wasmtime = { path = "crates/wasm-direct-runtime-wasmtime" }
 wasm-direct-sdk = { path = "crates/wasm-direct-sdk" }

@@ -1,21 +1,19 @@
 use std::io;
 
 use wasm_direct_bindgen_abi_wasmtime::bindings::wasi::io::streams::*;
+use wasm_direct_plugin_sdk::Plugin;
 use wasmtime::{Result, component::Resource};
 
-use crate::{
-    core::filesystem::FileLike,
-    state::{State, StateMap},
-};
+use crate::{core::filesystem::FileLike, state::State};
 
 impl FileLike for InputStream {}
 impl FileLike for OutputStream {}
 
-impl<S> Host for State<S> where S: StateMap {}
+impl<P> Host for State<P> where P: Plugin {}
 
-impl<S> HostInputStream for State<S>
+impl<P> HostInputStream for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     async fn read(
         &mut self,
@@ -68,9 +66,9 @@ where
     }
 }
 
-impl<S> HostOutputStream for State<S>
+impl<P> HostOutputStream for State<P>
 where
-    S: StateMap,
+    P: Plugin,
 {
     async fn check_write(&mut self, _: Resource<OutputStream>) -> Result<Result<u64, StreamError>> {
         todo!()
