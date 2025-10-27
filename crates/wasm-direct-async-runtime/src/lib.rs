@@ -14,6 +14,9 @@
 #![feature(unsafe_cell_access)]
 #![feature(vec_into_raw_parts)]
 
+#[cfg(not(target_pointer_width = "64"))]
+compile_error!("Only 64-bit processors are supported for now");
+
 pub mod affinity;
 pub mod boxed;
 pub mod buf;

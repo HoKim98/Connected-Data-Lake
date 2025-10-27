@@ -25,7 +25,7 @@ use crate::{boxed::DynBox, buf::PagedBytesMut, chunk::Chunk, fd, fs, signal::Sig
 use crate::{
     dma::{
         DMA, DMATask, DMATaskKind,
-        executor::{Executor, get_default_dma},
+        executor::{Executor, get_default_dma, try_get_default_dma},
         rt::Runtime,
         task::JoinHandle,
         worker::Variable,
@@ -192,8 +192,9 @@ macro_rules! define_future {
                 let this = self.project();
                 // Cancel the submitted task
                 if !*this.is_terminated {
-                    if let Some(task) = this.task.take() {
-                        let dma = get_default_dma();
+                    if let Some(task) = this.task.take()
+                        && let Some(dma) = try_get_default_dma()
+                    {
                         dma.cancel(task).expect("Failed to cancel a DMA future")
                     }
                 }
@@ -289,9 +290,10 @@ macro_rules! define_stream {
                 let this = self.project();
                 // Cancel the submitted task
                 if !*this.is_terminated {
-                    if let Some(task) = this.task.take() {
-                        let dma = get_default_dma();
-                        dma.cancel(task).expect("Failed to cancel a DMA stream")
+                    if let Some(task) = this.task.take()
+                        && let Some(dma) = try_get_default_dma()
+                    {
+                        dma.cancel(task).expect("Failed to cancel a DMA future")
                     }
                 }
             }
@@ -551,17 +553,6 @@ define_opcode! {
         type Op = OpenFileWithStatx;
     }
 
-    pub fn read(
-        src: fd::AnyFd,
-        src_offset: i64,
-        dst: &'a mut Vec<u8>,
-        len: u64,
-    ) -> io::Result<u64> {
-        const Multishot = false;
-        const Send = true;
-        type Op = Read;
-    }
-
     pub fn read_bytes(
         src: fd::AnyFd,
         src_offset: i64,
@@ -571,6 +562,15 @@ define_opcode! {
         const Multishot = false;
         const Send = true;
         type Op = ReadBytes;
+    }
+
+    pub fn read_dir(
+        path: &'a Path,
+        entries: &'a mut Vec<fs::DirEntry>,
+    ) -> io::Result<u32> {
+        const Multishot = false;
+        const Send = true;
+        type Op = ReadDir;
     }
 
     pub fn read_paged(
@@ -584,13 +584,15 @@ define_opcode! {
         type Op = ReadPaged;
     }
 
-    pub fn read_dir(
-        path: &'a Path,
-        entries: &'a mut Vec<fs::DirEntry>,
-    ) -> io::Result<u32> {
+    pub fn read_vec(
+        src: fd::AnyFd,
+        src_offset: i64,
+        dst: &'a mut Vec<u8>,
+        len: u64,
+    ) -> io::Result<u64> {
         const Multishot = false;
         const Send = true;
-        type Op = ReadDir;
+        type Op = ReadVec;
     }
 
     pub(crate) fn recv_process_signal(rx: fd::AnyFd) -> io::Result<Siginfo> {
@@ -671,17 +673,6 @@ define_opcode! {
         type Op = SocketListen;
     }
 
-    pub fn socket_recv(
-        src: fd::AnyFd,
-        dst: &'a mut Vec<u8>,
-        len: u64,
-        nonblock: bool,
-    ) -> io::Result<u64> {
-        const Multishot = false;
-        const Send = true;
-        type Op = SocketRecv;
-    }
-
     pub fn socket_recv_bytes(
         src: fd::AnyFd,
         dst: &'a mut BytesMut,
@@ -702,6 +693,17 @@ define_opcode! {
         const Multishot = false;
         const Send = true;
         type Op = SocketRecvPaged;
+    }
+
+    pub fn socket_recv_vec(
+        src: fd::AnyFd,
+        dst: &'a mut Vec<u8>,
+        len: u64,
+        nonblock: bool,
+    ) -> io::Result<u64> {
+        const Multishot = false;
+        const Send = true;
+        type Op = SocketRecvVec;
     }
 
     pub fn socket_send(
@@ -746,6 +748,104 @@ define_opcode! {
         const Send = true;
         type Op = Write;
     }
+}
+
+mod buf {
+    use super::{BytesMut, fd, io};
+
+    pub trait BufOpImpl {
+        fn read(
+            &mut self,
+            src: fd::AnyFd,
+            src_offset: i64,
+            len: u64,
+        ) -> impl Future<Output = io::Result<u64>> + Send;
+
+        fn socket_recv(
+            &mut self,
+            src: fd::AnyFd,
+            len: u64,
+            nonblock: bool,
+        ) -> impl Future<Output = io::Result<u64>> + Send;
+    }
+
+    impl BufOpImpl for BytesMut {
+        #[inline]
+        fn read(
+            &mut self,
+            src: fd::AnyFd,
+            src_offset: i64,
+            len: u64,
+        ) -> impl Future<Output = io::Result<u64>> + Send {
+            let dst = self;
+            super::read_bytes(src, src_offset, dst, len)
+        }
+
+        #[inline]
+        fn socket_recv(
+            &mut self,
+            src: fd::AnyFd,
+            len: u64,
+            nonblock: bool,
+        ) -> impl Future<Output = io::Result<u64>> + Send {
+            let dst = self;
+            super::socket_recv_bytes(src, dst, len, nonblock)
+        }
+    }
+
+    impl BufOpImpl for Vec<u8> {
+        #[inline]
+        fn read(
+            &mut self,
+            src: fd::AnyFd,
+            src_offset: i64,
+            len: u64,
+        ) -> impl Future<Output = io::Result<u64>> + Send {
+            let dst = self;
+            super::read_vec(src, src_offset, dst, len)
+        }
+
+        #[inline]
+        fn socket_recv(
+            &mut self,
+            src: fd::AnyFd,
+            len: u64,
+            nonblock: bool,
+        ) -> impl Future<Output = io::Result<u64>> + Send {
+            let dst = self;
+            super::socket_recv_vec(src, dst, len, nonblock)
+        }
+    }
+}
+
+pub trait BufOp: self::buf::BufOpImpl {}
+
+impl<T> BufOp for T where Self: self::buf::BufOpImpl {}
+
+#[inline]
+pub fn read<T>(
+    src: fd::AnyFd,
+    src_offset: i64,
+    dst: &mut T,
+    len: u64,
+) -> impl Future<Output = io::Result<u64>> + Send
+where
+    T: BufOp,
+{
+    dst.read(src, src_offset, len)
+}
+
+#[inline]
+pub fn socket_recv<T>(
+    src: fd::AnyFd,
+    dst: &mut T,
+    len: u64,
+    nonblock: bool,
+) -> impl Future<Output = io::Result<u64>> + Send
+where
+    T: BufOp,
+{
+    dst.socket_recv(src, len, nonblock)
 }
 
 /// Wait for the future to be completed.

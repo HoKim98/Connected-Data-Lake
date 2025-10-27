@@ -39,4 +39,6 @@ clap = { workspace = true, optional = true, features = [
     "env",
     "std",
 ] }
+futures = { workspace = true, features = ["std"] }
 opendal = { workspace = true, features = ["services-fs", "services-s3"] }
+tokio = { workspace = true, features = ["rt", "time"] }

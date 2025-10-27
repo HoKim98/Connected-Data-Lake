@@ -43,7 +43,7 @@ where
     ) -> Result<Result<u64, StreamError>> {
         let file = self.core.filesystem.get_mut(&self_);
         let pos = io::SeekFrom::Current(len.try_into().ok().unwrap_or(i64::MAX));
-        let result = file.seek(pos).await;
+        let result = file.seek_head(pos).await;
         self.wasi.p2.io.stream_try(result)
     }
 

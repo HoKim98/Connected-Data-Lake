@@ -17,7 +17,7 @@ use crate::{
 /// The linux's default pipe size.
 ///
 #[cfg(target_os = "linux")]
-pub(crate) const DEFAULT_PIPE_SIZE: u32 = 1 << 16;
+pub(crate) const DEFAULT_PIPE_SIZE: u32 = 1 << 16; // 65536
 
 /// Return the system's max pipe size.
 ///
@@ -126,7 +126,7 @@ impl Rx {
         let src_offset = -1;
         let dst = buf;
         let len = self.capacity() as _;
-        ops::read(src, src_offset, dst, len)
+        ops::read_vec(src, src_offset, dst, len)
     }
 }
 
@@ -146,13 +146,13 @@ pub(crate) fn pipe2_with_flags(size: u32, flags: i32) -> (Tx, Rx) {
     }
 
     let size = size.next_power_of_two();
-    if size != DEFAULT_PIPE_SIZE {
+    {
         let ret = unsafe { ::libc::fcntl(fds[0], ::libc::F_SETPIPE_SZ, size) };
         if ret < 0 {
             let error = io::Error::last_os_error();
-            if !matches!(error.kind(), io::ErrorKind::PermissionDenied) {
-                panic!("Failed to resize a pipe: {error}")
-            }
+            panic!("Failed to resize a pipe: {error}")
+        } else if ret as u32 != size {
+            panic!("Failed to resize a pipe: expected {size:?} but accepted {ret:?}")
         }
     }
 
@@ -402,13 +402,11 @@ where
 }
 
 pub fn typed_pipe2<T>(size: Option<u32>) -> (TypedTx<T>, TypedRx<T>) {
-    let size = size.map(|size| {
-        // Validate the unit data size
-        let unit_size = size_of::<T>();
-        debug_assert_ne!(unit_size, 0, "Cannot send zero-sized data");
+    // Validate the unit data size
+    let unit_size = size_of::<T>();
+    debug_assert_ne!(unit_size, 0, "Cannot send zero-sized data");
 
-        size.saturating_mul(unit_size as _)
-    });
+    let size = size.map(|size| size.saturating_mul(unit_size as _));
     let (tx, rx) = pipe2(size);
     (TypedTx::new(tx), TypedRx::new(rx))
 }

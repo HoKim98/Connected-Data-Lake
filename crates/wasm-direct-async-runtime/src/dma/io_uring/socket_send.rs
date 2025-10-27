@@ -90,7 +90,7 @@ impl<'a> Context<'a> {
         else {
             // Update chunk size
             let remaining = self.len - self.sent;
-            let len = remaining.min(u32::MAX as _) as _;
+            let len = remaining.min(i32::MAX as _) as _;
 
             {
                 let fd = self.dst;

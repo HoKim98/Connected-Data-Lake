@@ -1,6 +1,6 @@
 use std::{mem, ops, ptr, slice, sync::atomic};
 
-use bytes::BytesMut;
+use bytes::{Bytes, BytesMut};
 
 use crate::{
     fs,
@@ -156,7 +156,46 @@ pub trait BufDyn: BufHeap {
 
     fn clear(&mut self);
 
+    fn extend_from_slice(&mut self, other: &[u8]) {
+        let capacity = self.capacity();
+        let count = other.len();
+
+        // Reserve the space
+        let additional = count.saturating_sub(capacity);
+        if additional > 0 {
+            self.reserve(additional)
+        }
+
+        let len = self.len();
+        let new_len = len + count;
+
+        let slice = {
+            let data = self.as_mut_ptr();
+            // SAFETY: Valid pointer and length
+            unsafe { slice::from_raw_parts_mut(data, new_len) }
+        };
+        slice.copy_from_slice(other);
+
+        // SAFETY: Valid length
+        unsafe { self.set_len(new_len) }
+    }
+
+    fn from_vec(vec: Vec<u8>) -> Self;
+
+    fn put_slice(&mut self, value: &[u8]);
+
+    fn put_u8(&mut self, value: u8);
+
     fn reserve(&mut self, additional: usize);
+
+    #[inline]
+    fn reserve_assumed(&mut self, additional: usize) {
+        self.reserve(additional);
+
+        // SAFETY: Valid length
+        let new_len = self.len().saturating_add(additional);
+        unsafe { self.set_len(new_len) }
+    }
 
     fn resize(&mut self, new_len: usize, value: u8);
 
@@ -288,6 +327,26 @@ impl BufDyn for Vec<u8> {
     }
 
     #[inline]
+    fn extend_from_slice(&mut self, other: &[u8]) {
+        Vec::extend_from_slice(self, other)
+    }
+
+    #[inline]
+    fn from_vec(vec: Vec<u8>) -> Self {
+        vec
+    }
+
+    #[inline]
+    fn put_slice(&mut self, src: &[u8]) {
+        ::bytes::BufMut::put_slice(self, src)
+    }
+
+    #[inline]
+    fn put_u8(&mut self, n: u8) {
+        ::bytes::BufMut::put_u8(self, n)
+    }
+
+    #[inline]
     fn reserve(&mut self, additional: usize) {
         Vec::reserve(self, additional)
     }
@@ -353,6 +412,26 @@ impl BufDyn for BytesMut {
     #[inline]
     fn clear(&mut self) {
         BytesMut::clear(self)
+    }
+
+    #[inline]
+    fn extend_from_slice(&mut self, other: &[u8]) {
+        BytesMut::extend_from_slice(self, other)
+    }
+
+    #[inline]
+    fn from_vec(vec: Vec<u8>) -> Self {
+        BytesMut::from(Bytes::from(vec))
+    }
+
+    #[inline]
+    fn put_slice(&mut self, src: &[u8]) {
+        ::bytes::BufMut::put_slice(self, src)
+    }
+
+    #[inline]
+    fn put_u8(&mut self, n: u8) {
+        ::bytes::BufMut::put_u8(self, n)
     }
 
     #[inline]
@@ -482,6 +561,21 @@ impl BufDyn for PagedBytesMut {
     fn clear(&mut self) {
         self.len = 0;
         Vec::clear(&mut self.inner)
+    }
+
+    #[inline]
+    fn from_vec(vec: Vec<u8>) -> Self {
+        Self::from(vec)
+    }
+
+    #[inline]
+    fn put_slice(&mut self, src: &[u8]) {
+        ::bytes::BufMut::put_slice(self, src)
+    }
+
+    #[inline]
+    fn put_u8(&mut self, n: u8) {
+        ::bytes::BufMut::put_u8(self, n)
     }
 
     #[inline]

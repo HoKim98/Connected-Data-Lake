@@ -56,6 +56,9 @@ export POOL_MAX_PIPE_SIZE := env('POOL_MAX_PIPE_SIZE', '1048576')
 ## Rust
 export CARGO_HOME := env('CARGO_HOME', x"${HOME}/.cargo")
 
+## OpenDAL
+export OPENDAL_FS_ROOT := env('OPENDAL_FS_ROOT', './data')
+
 # Internal functions
 
 _cargo COMMAND *ARGS:

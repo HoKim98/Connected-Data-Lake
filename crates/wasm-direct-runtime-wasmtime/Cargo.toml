@@ -26,6 +26,7 @@ clap = [
     "dep:clap",
     "wasm-direct-async-runtime/clap",
     "wasm-direct-otel/clap",
+    "wasm-direct-plugin-fs/clap",
     "wasm-direct-plugin-http/clap",
     "wasm-direct-plugin-sdk/tracing",
 ]
@@ -35,6 +36,7 @@ tracing = [
     "dep:tracing",
     "dep:wasm-direct-otel",
     "wasm-direct-async-runtime/tracing",
+    "wasm-direct-plugin-fs/tracing",
     "wasm-direct-plugin-http/tracing",
     "wasm-direct-plugin-sdk/tracing",
     "wasmtime/trace-log",
@@ -43,6 +45,7 @@ tracing = [
 [dependencies]
 wasm-direct-async-runtime = { workspace = true }
 wasm-direct-bindgen-abi-wasmtime = { workspace = true, features = ["std"] }
+wasm-direct-plugin-fs = { workspace = true }
 wasm-direct-plugin-http = { workspace = true }
 wasm-direct-plugin-sdk = { workspace = true }
 wasm-direct-otel = { workspace = true, optional = true }

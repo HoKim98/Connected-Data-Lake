@@ -32,7 +32,7 @@ interface filesystem {
         // A canonical file path.
         key: string,
 
-        // A file's last modified date.
+        // A file's last modified date as nanoseconds.
         last-modified: option<s64>,
 
         // A file's mode.

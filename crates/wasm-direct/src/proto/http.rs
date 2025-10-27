@@ -1,7 +1,7 @@
 use std::{io, rc::Rc};
 
 use wasm_direct_async_runtime::{fd::IntoAnyFd, net, ops};
-use wasm_direct_plugin::sdk::{Plugin, fs::file::SocketFd};
+use wasm_direct_plugin::sdk::{Plugin, fs::SocketFd};
 use wasm_direct_runtime_wasmtime::Runtime;
 
 use crate::worker::WorkerState;
@@ -53,6 +53,8 @@ where
     type Event = HttpEvent;
 
     async fn handle(self, event: Self::Event) {
+        type File<B> = ::wasm_direct_plugin::fs::File<B>;
+
         let Self { rt, state } = self;
 
         let HttpEvent::Accept(stream) = event;
@@ -64,7 +66,7 @@ where
         let request = SocketFd(fd);
         let response = SocketFd(fd);
         while !state.is_terminating() {
-            match rt.http(request, response).await {
+            match rt.http::<File<_>, _, _>(request, response).await {
                 Ok(Some(_)) => continue,
                 Ok(None) => break, // EOF
                 Err(error) => {

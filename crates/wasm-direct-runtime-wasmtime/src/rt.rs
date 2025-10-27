@@ -11,7 +11,10 @@ use std::{
 
 use async_lock::RwLock;
 use wasm_direct_async_runtime::dma::rt::Runtime as AsyncRuntime;
-use wasm_direct_plugin_sdk::{Plugin, PluginBuilder, fs::file::FileIO};
+use wasm_direct_plugin_sdk::{
+    Plugin, PluginBuilder,
+    fs::{File, FileIO},
+};
 
 use crate::{
     engine::{Engine, EngineBuilder},
@@ -34,7 +37,7 @@ where
 {
     #[inline]
     fn clone(&self) -> Self {
-        Self(self.0.clone())
+        *self
     }
 }
 
@@ -56,7 +59,7 @@ where
 {
     #[inline]
     fn partial_cmp(&self, other: &Self) -> Option<cmp::Ordering> {
-        self.0.partial_cmp(&other.0)
+        Some(self.cmp(other))
     }
 }
 
@@ -211,15 +214,16 @@ where
 {
     /// Handle a HTTP request.
     ///
-    pub async fn http<I, O>(&self, request: I, response: O) -> io::Result<Option<O>>
+    pub async fn http<F, I, O>(&self, request: I, response: O) -> io::Result<Option<O>>
     where
-        I: FileIO,
-        O: FileIO,
+        F: File<P::BytesMut, External = ()> + 'static,
+        I: FileIO<P::BytesMut>,
+        O: FileIO<P::BytesMut>,
     {
         let RuntimeInner { pool, store } = self.0.as_ref();
 
         // Read the header
-        let ctx = match proto::http::Context::<_, _, P>::parse(request, response).await? {
+        let ctx = match proto::http::Context::<F, P, _, _>::parse(request, response).await? {
             Some(ctx) => ctx,
             None => return Ok(None),
         };
@@ -266,10 +270,7 @@ where
     P: Plugin,
 {
     fn clone(&self) -> Self {
-        match self {
-            Self::Register(e) => Self::Register(e.clone()),
-            Self::Unregister(e) => Self::Unregister(e.clone()),
-        }
+        *self
     }
 }
 
@@ -291,10 +292,7 @@ where
 {
     #[inline]
     fn clone(&self) -> Self {
-        Self {
-            last: self.last,
-            new: self.new,
-        }
+        *self
     }
 }
 
@@ -315,7 +313,7 @@ where
 {
     #[inline]
     fn clone(&self) -> Self {
-        Self { ptr: self.ptr }
+        *self
     }
 }
 

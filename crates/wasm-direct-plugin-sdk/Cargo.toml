@@ -58,7 +58,7 @@ wasm-direct-async-runtime = { workspace = true, optional = true }
 wasm-direct-bindgen-abi-wasmtime = { workspace = true, optional = true }
 wasm-direct-utils = { workspace = true }
 
-bytes = { workspace = true, optional = true }
+bytes = { workspace = true, optional = true, features = ["std"] }
 clap = { workspace = true, optional = true, features = ["derive"] }
 futures = { workspace = true, optional = true }
 regex = { workspace = true, optional = true }

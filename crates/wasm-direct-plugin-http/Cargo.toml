@@ -24,13 +24,9 @@ default = []
 clap = ["wasm-direct-plugin-sdk/clap"]
 
 # Tracing
-tracing = [
-    "wasm-direct-async-runtime/tracing",
-    "wasm-direct-plugin-sdk/tracing",
-]
+tracing = ["wasm-direct-plugin-sdk/tracing"]
 
 [dependencies]
-wasm-direct-async-runtime = { workspace = true }
 wasm-direct-plugin-sdk = { workspace = true, features = ["fs", "std"] }
 
 httparse = { workspace = true, features = ["std"] }

@@ -7,7 +7,7 @@ use wasm_direct_async_runtime::{
 };
 use wasm_direct_plugin::sdk::{
     broker::{Broker, ConnectOptions, models::UniqueAddr},
-    fs::file::PersistentFd,
+    fs::PersistentFd,
 };
 use wasm_direct_runtime_wasmtime::EngineBuilder;
 
@@ -35,6 +35,8 @@ pub(super) struct Args {
 
 impl Args {
     pub(super) fn handle(self) {
+        type File<B> = ::wasm_direct_plugin::fs::File<B>;
+
         // Parse command-line arguments
         let Args {
             engine,
@@ -105,7 +107,7 @@ impl Args {
                 let request = PersistentFd(src);
                 let response = PersistentFd(sink);
                 store
-                    .http(request, response)
+                    .http::<File<_>, _, _>(request, response)
                     .await
                     .expect("Unexpected EOF")
                     .expect("Failed to parse a HTTP request");

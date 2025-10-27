@@ -67,40 +67,44 @@ impl Executor {
         pool: Option<PoolBuilder>,
         rx: Option<SignalRx<WorkerSignal>>,
     ) -> Option<&'static mut Self> {
-        EXECUTOR.with(|value| {
-            // SAFETY: The executor is defined globally.
-            let executor: &'static mut Option<Executor> =
-                unsafe { mem::transmute(value.as_mut_unchecked()) };
+        EXECUTOR
+            .try_with(|value| {
+                // SAFETY: The executor is defined globally.
+                let executor: &'static mut Option<Executor> =
+                    unsafe { mem::transmute(value.as_mut_unchecked()) };
 
-            // SAFETY: This method is called in the task context.
-            match executor.as_mut() {
-                Some(_) => None,
-                None => {
-                    let is_controller = rx.is_none();
-                    let rx = rx.unwrap_or_else(|| {
-                        let builder = pool.unwrap_or_default();
-                        let dma = || dma.builder();
-                        let (tx, rx) = pipe2();
-                        Pool::init(builder, dma, tx);
-                        rx
-                    });
-                    *executor = Some(Executor::new(dma, is_controller, rx));
-                    executor.as_mut()
+                // SAFETY: This method is called in the task context.
+                match executor.as_mut() {
+                    Some(_) => None,
+                    None => {
+                        let is_controller = rx.is_none();
+                        let rx = rx.unwrap_or_else(|| {
+                            let builder = pool.unwrap_or_default();
+                            let dma = || dma.builder();
+                            let (tx, rx) = pipe2();
+                            Pool::init(builder, dma, tx);
+                            rx
+                        });
+                        *executor = Some(Executor::new(dma, is_controller, rx));
+                        executor.as_mut()
+                    }
                 }
-            }
-        })
+            })
+            .unwrap_or_default()
     }
 
     /// Return the current thread's [Executor].
     ///
     pub(crate) fn get() -> Option<&'static mut Self> {
-        EXECUTOR.with(|value| {
-            // SAFETY: The executor is defined globally.
-            let executor: &'static mut Option<Executor> =
-                unsafe { mem::transmute(value.as_mut_unchecked()) };
+        EXECUTOR
+            .try_with(|value| {
+                // SAFETY: The executor is defined globally.
+                let executor: &'static mut Option<Executor> =
+                    unsafe { mem::transmute(value.as_mut_unchecked()) };
 
-            executor.as_mut()
-        })
+                executor.as_mut()
+            })
+            .unwrap_or_default()
     }
 
     /// Return the current thread's [Executor].
@@ -134,7 +138,7 @@ impl Executor {
     /// - [crate::worker::ThreadWorker::spawn] (worker thread)
     ///
     pub(crate) unsafe fn destroy() {
-        EXECUTOR.with(|value| {
+        if let Ok(()) = EXECUTOR.try_with(|value| {
             // SAFETY: The executor is defined globally.
             let executor: &'static mut Option<Executor> =
                 unsafe { mem::transmute(value.as_mut_unchecked()) };
@@ -167,7 +171,7 @@ impl Executor {
                 // SAFETY: Pool is initialized by `Self::init`.
                 unsafe { Pool::destroy() }
             }
-        })
+        }) {}
     }
 }
 
@@ -551,11 +555,15 @@ where
 /// Panic if the executor is not running.
 ///
 pub(crate) fn get_default_dma() -> &'static mut impl DMA {
-    match Executor::get() {
-        Some(executor) => executor.dma(),
+    match try_get_default_dma() {
+        Some(dma) => dma,
         None => {
             let name = env!("CARGO_CRATE_NAME");
             panic!("Task is running out of the {name:?} executor")
         }
     }
+}
+
+pub(crate) fn try_get_default_dma() -> Option<&'static mut impl DMA> {
+    Executor::get().map(|executor| executor.dma())
 }

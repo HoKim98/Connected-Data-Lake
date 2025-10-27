@@ -1,83 +1,52 @@
-use alloc::boxed::Box;
 use core::fmt;
 use std::io;
 
-use wasm_direct_async_runtime::future::DynSendFuture;
+#[derive(Copy, Clone, Debug)]
+pub(super) enum FileFilterPhase {
+    Done { remaining: u64 },
+    More { min: u64 },
+    Range { start: u64, end: u64 },
+}
 
-use super::file::{DynFile, DynFileState, FileState};
+#[derive(Copy, Clone, Debug)]
+pub struct FileFilterState {
+    pub(super) consumed: u64,
+    pub(super) phase: FileFilterPhase,
+}
 
-pub type DynFileFilter = Box<dyn FileFilter>;
+impl FileFilterState {
+    #[inline]
+    pub const fn done(remaining: u64) -> Self {
+        Self {
+            consumed: u64::MAX,
+            phase: FileFilterPhase::Done { remaining },
+        }
+    }
+
+    #[inline]
+    pub const fn more(min: u64) -> Self {
+        Self {
+            consumed: 0,
+            phase: FileFilterPhase::More { min },
+        }
+    }
+
+    #[inline]
+    pub const fn range(start: u64, end: u64) -> Self {
+        Self {
+            consumed: end,
+            phase: FileFilterPhase::Range { start, end },
+        }
+    }
+}
 
 pub trait FileFilter
 where
     Self: fmt::Debug + Send,
 {
-    /// Fill the buffer up to the specified length.
+    /// Convert the given data.
     ///
-    fn read<'a, 'b>(
-        &'a mut self,
-        file: &'b mut DynFileState,
-        count: u64,
-        nonblock: bool,
-    ) -> DynSendFuture<'a, io::Result<u64>>
+    fn forward<'a, 'b>(&'a mut self, buf: &'b [u8]) -> io::Result<FileFilterState>
     where
-        'b: 'a,
-    {
-        Box::pin(async move { file.read(count, nonblock).await })
-    }
-
-    /// Copy a file to the destination of a specified length.
-    /// Flush the buffer ahead if exists.
-    ///
-    fn splice<'a, 'b, 'c>(
-        &'a mut self,
-        src: &'b mut DynFileState,
-        dst: &'c mut DynFile,
-        count: u64,
-    ) -> DynSendFuture<'a, io::Result<u64>>
-    where
-        'b: 'a,
-        'c: 'a,
-    {
-        Box::pin(async move {
-            let mut total = 0;
-            while let Some(remaining) = count.checked_sub(total) {
-                // Do nothing if sent all
-                if remaining == 0 {
-                    break;
-                }
-
-                // TODO: Add support for chunk pooling (ring buffer), draining and recycling
-                // Read
-                let nonblock = true;
-                let recv = self.read(src, remaining, nonblock).await?;
-                if recv == 0 {
-                    break;
-                }
-
-                // Write
-                let chunk = src.take_buf(recv);
-                let sent = dst.write(chunk.as_ref()).await?;
-                if sent == 0 {
-                    break;
-                }
-                total += sent;
-            }
-            Ok(total)
-        })
-    }
-
-    /// Write the given data directly.
-    ///
-    fn write<'a, 'b, 'c>(
-        &'a mut self,
-        file: &'b mut DynFileState,
-        src: &'c [u8],
-    ) -> DynSendFuture<'a, io::Result<u64>>
-    where
-        'b: 'a,
-        'c: 'a,
-    {
-        Box::pin(async move { file.write(src).await })
-    }
+        'b: 'a;
 }

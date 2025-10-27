@@ -1,8 +1,10 @@
 mod buf_ring;
 mod poll;
+mod read;
 mod recv_signal;
 mod recv_signal_multishot;
 mod send_signal;
+mod socket_recv;
 
 #[cfg(feature = "tracing")]
 use std::time::Instant;
@@ -211,8 +213,8 @@ define_opcode! {
         type Op = OpenFileWithStatx;
     }
 
-    fn read() {
-        type Op = Read;
+    fn read_dir() {
+        type Op = ReadDir;
     }
 
     fn read_bytes() {
@@ -223,8 +225,8 @@ define_opcode! {
         type Op = ReadPaged;
     }
 
-    fn read_dir() {
-        type Op = ReadDir;
+    fn read_vec() {
+        type Op = ReadVec;
     }
 
     fn recv_user_signal() {
@@ -275,16 +277,16 @@ define_opcode! {
         type Op = SocketListen;
     }
 
-    fn socket_recv() {
-        type Op = SocketRecv;
-    }
-
     fn socket_recv_bytes() {
         type Op = SocketRecvBytes;
     }
 
     fn socket_recv_paged() {
         type Op = SocketRecvPaged;
+    }
+
+    fn socket_recv_vec() {
+        type Op = SocketRecvVec;
     }
 
     fn socket_send() {

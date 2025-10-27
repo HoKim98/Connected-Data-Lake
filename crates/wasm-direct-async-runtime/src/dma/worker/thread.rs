@@ -9,7 +9,7 @@ use crate::{
     affinity::CpuSet,
     dma::{DMA, DMATask, DynDMABuilder},
     dma::{
-        executor::{Executor, get_default_dma},
+        executor::{Executor, try_get_default_dma},
         task::Task,
     },
     fd::AsAnyFd,
@@ -204,8 +204,8 @@ fn entrypoint(
             // Cancel the submitted task
             if !self.completed
                 && let Some(task) = self.task.take()
+                && let Some(dma) = try_get_default_dma()
             {
-                let dma = get_default_dma();
                 dma.cancel(task)
                     .expect("Failed to cancel an offloaded task")
             }

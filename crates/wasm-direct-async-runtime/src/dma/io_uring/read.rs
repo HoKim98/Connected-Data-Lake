@@ -5,7 +5,7 @@ use io_uring::{cqueue, opcode};
 use crate::{
     buf::BufDyn,
     dma::{poll::DMAPoll, pool::Pool},
-    fd, ops, poll_io_uring,
+    fd, pin_io_uring_fd, poll_io_uring,
 };
 
 pub(crate) struct Op<'a, T> {
@@ -17,7 +17,7 @@ pub(crate) struct Op<'a, T> {
 }
 
 #[derive(Debug)]
-pub(super) struct Context<'a, T = Vec<u8>> {
+pub(super) struct Context<'a, T> {
     src: fd::AnyFd,
     src_offset: i64,
     dst: &'a mut T,
@@ -25,29 +25,6 @@ pub(super) struct Context<'a, T = Vec<u8>> {
     len: u64,
     recv: u64,
     ret: &'a mut Option<io::Result<u64>>,
-}
-
-impl<'a> Context<'a> {
-    #[inline]
-    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::Read<'a>) -> Option<Self> {
-        let ops::opcode::Read {
-            src,
-            src_offset,
-            dst,
-            len,
-            ret,
-        } = op;
-
-        let op = Op {
-            src,
-            src_offset,
-            dst,
-            len,
-            ret,
-        };
-
-        Self::from_raw(queue, op)
-    }
 }
 
 impl<'a, T> Context<'a, T>

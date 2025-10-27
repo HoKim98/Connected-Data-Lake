@@ -2,7 +2,6 @@ mod s3v4;
 
 use std::{io, marker::PhantomData, pin::Pin};
 
-use bytes::BufMut;
 use multimap::{Entry, MultiMap};
 use percent_encoding::percent_decode_str;
 use url::Url;
@@ -18,7 +17,7 @@ use wasm_direct_bindgen_abi_wasmtime::bindings::{
 };
 use wasm_direct_plugin_sdk::{
     Plugin,
-    fs::file::{BuiltinFileMode, DynFile, FileIO},
+    fs::{DynFile, File as FileTrait, FileIO, FileMode},
 };
 use wasm_direct_utils::dma_len;
 use wasmtime::{
@@ -107,15 +106,23 @@ struct ResponseStore {
 }
 
 /// A HTTP request.
-pub(crate) struct Context<I, O, P> {
-    io: PhantomData<(I, O, P)>,
-    request: DynFile,
+pub(crate) struct Context<F, P, I, O>
+where
+    F: FileTrait<P::BytesMut>,
+    P: Plugin,
+{
+    io: PhantomData<(P, I, O)>,
+    request: DynFile<P::BytesMut, F>,
     request_metadata: RequestMetadata,
-    response: DynFile,
+    response: DynFile<P::BytesMut, F>,
     response_metadata: ResponseMetadata,
 }
 
-impl<I, O, P> Context<I, O, P> {
+impl<F, P, I, O> Context<F, P, I, O>
+where
+    F: FileTrait<P::BytesMut>,
+    P: Plugin,
+{
     #[inline]
     pub(crate) const fn route(&self) -> HttpRoute<'_> {
         HttpRoute {
@@ -125,23 +132,24 @@ impl<I, O, P> Context<I, O, P> {
     }
 
     #[inline]
-    pub(crate) fn into_inner(self) -> (DynFile, DynFile) {
+    pub(crate) fn into_inner(self) -> (DynFile<P::BytesMut, F>, DynFile<P::BytesMut, F>) {
         (self.request, self.response)
     }
 }
 
-impl<I, O, P> RpcContext<I, O, P> for Context<I, O, P>
+impl<F, P, I, O> RpcContext<P, I, O> for Context<F, P, I, O>
 where
+    F: FileTrait<P::BytesMut, External = ()> + 'static,
     P: Plugin,
 {
     async fn parse(request: I, response: O) -> io::Result<Option<Self>>
     where
-        I: FileIO,
-        O: FileIO,
+        I: FileIO<P::BytesMut>,
+        O: FileIO<P::BytesMut>,
     {
         // Convert I/O into the DynFile
-        let mut request = request.into_dyn(BuiltinFileMode::read_only()).await;
-        let response = response.into_dyn(BuiltinFileMode::write_only()).await;
+        let mut request = request.into_dyn(FileMode::read_only()).await;
+        let response = response.into_dyn(FileMode::write_only()).await;
 
         // Parse the headers
         let mut pos = HEADER_CHUNK_SIZE;
@@ -233,8 +241,8 @@ where
                             .get("content-length")
                             .and_then(|s| s.parse().ok())
                             .unwrap_or(0);
-                        request.seek(io::SeekFrom::Start(pos as _)).await?;
-                        request.set_len(pos + content_length);
+                        request.seek_head(io::SeekFrom::Start(pos as _)).await?;
+                        request.set_len_unchecked(pos.saturating_add(content_length));
                     }
                     break metadata;
                 }
@@ -263,7 +271,7 @@ where
 
     async fn handle(self, store: &mut ServiceStore<P>) -> io::Result<O>
     where
-        O: FileIO,
+        O: FileIO<P::BytesMut>,
     {
         // Unpack the context
         let Self {
@@ -281,7 +289,7 @@ where
             // Store the request
             let data = store.data_mut();
             let request = {
-                let file = Some(data.core.filesystem.insert(request));
+                let file = Some(data.core.filesystem.insert(request.boxed()));
                 let value = RequestStore {
                     file,
                     metadata: request_metadata,
@@ -291,7 +299,7 @@ where
 
             // Store the response
             let response = {
-                let file = data.core.filesystem.insert(response);
+                let file = data.core.filesystem.insert(response.boxed());
                 let value = ResponseStore {
                     file,
                     metadata: response_metadata,
@@ -495,7 +503,7 @@ where
         {
             let response = self.proto.http.response.get_mut(&self_);
             let file = self.core.filesystem.get_mut(&body);
-            response.metadata.content_length = file.remaining();
+            response.metadata.content_length = file.remaining_head();
         }
 
         // Write headers
@@ -589,7 +597,7 @@ where
         // Get a buffer
         let file = self.core.filesystem.get_mut(file);
         file.write_buffer_with(|buf| {
-            BufDyn::reserve(buf, buf_size);
+            buf.reserve(buf_size);
 
             // Write status line
             buf.put_slice(version);

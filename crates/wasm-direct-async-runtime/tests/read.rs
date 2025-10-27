@@ -59,7 +59,7 @@ fn test_ops_read_fn_4k() {
         let src_offset = offset as _;
         let dst = &mut buf;
         let len = size as _;
-        let filled = ops::read(src, src_offset, dst, len).await.unwrap();
+        let filled = ops::read_vec(src, src_offset, dst, len).await.unwrap();
         assert_eq!(len, filled);
 
         // Validate the data with hash
@@ -110,7 +110,7 @@ fn test_ops_read_fn_10mb() {
         let src_offset = offset as _;
         let dst = &mut buf;
         let len = size as _;
-        let filled = ops::read(src, src_offset, dst, len).await.unwrap();
+        let filled = ops::read_vec(src, src_offset, dst, len).await.unwrap();
         assert_eq!(len, filled);
 
         // Validate the data with hash
@@ -175,7 +175,7 @@ fn test_ops_read_write_fn_4k() {
             let src = file.as_any_fd();
             let src_offset = offset as _;
             let dst = &mut buf;
-            ops::read(src, src_offset, dst, len).await.unwrap()
+            ops::read_vec(src, src_offset, dst, len).await.unwrap()
         };
         assert_eq!(len, filled);
 

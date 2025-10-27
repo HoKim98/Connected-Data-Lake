@@ -19,18 +19,18 @@ pub(super) fn get_chunk_size() -> u32 {
 }
 
 pub(super) fn is_nonblock(chunk_size: u32, len: u64, dst: fd::AnyFd) -> bool {
-    // If the size is small
+    // nonblock: if the total size is too large
     if (chunk_size as u64) >= len >> SCALE_BLOCKING {
         return true;
     }
 
-    // If the fd is not a fd
+    // nonblock: if the fd is not a raw fd
     let fd = match dst.try_as_raw_fd() {
         Some(fd) => fd,
         None => return true,
     };
 
-    // Make the fd nonblock
+    // Make the fd be blocked
     ops::blocking::set_nonblock(fd, false).is_err()
 }
 

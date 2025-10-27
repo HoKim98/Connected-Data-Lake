@@ -1,6 +1,9 @@
-use std::sync::Arc;
+use std::{borrow::Cow, sync::Arc};
 
-use wasm_direct_async_runtime::fd::{self, IntoAnyFd};
+use wasm_direct_async_runtime::{
+    buf::BufDyn,
+    fd::{self, IntoAnyFd},
+};
 use wasm_direct_bindgen_abi_wasmtime::bindings::core::{
     error::{ErrorKind, IoErrorKind},
     filesystem::{Filesystem as WasmFilesystem, *},
@@ -8,10 +11,7 @@ use wasm_direct_bindgen_abi_wasmtime::bindings::core::{
 use wasm_direct_plugin_http::transfer_encoding;
 use wasm_direct_plugin_sdk::{
     Plugin,
-    fs::{
-        Filesystem,
-        file::{BuiltinFileMode, DynFile},
-    },
+    fs::{BoxedFile, DynFile, FileMode, Filesystem},
 };
 use wasmtime::{
     Result,
@@ -52,7 +52,7 @@ pub struct Store<P>
 where
     P: Plugin,
 {
-    files: Map<File, DynFile>,
+    files: Map<File, DynFile<P::BytesMut>>,
     fs: Map<WasmFilesystem, ()>,
     plugin: Arc<P>,
 }
@@ -73,9 +73,11 @@ where
     async fn chunked(&mut self, self_: Resource<File>, mode: ChunkMode) {
         let file = self.get_mut(&self_);
         let filter = match mode {
-            ChunkMode::TransferEncoding => Box::new(transfer_encoding::FileFilter::default()),
+            ChunkMode::TransferEncoding => {
+                Box::new(transfer_encoding::TransferEncodingFilter::default())
+            }
         };
-        file.set_filter(filter)
+        file.add_filter_dyn(filter)
     }
 
     async fn copy(&mut self, self_: Resource<File>, to: Resource<File>) -> Result<u64, Error> {
@@ -92,10 +94,12 @@ where
     }
 
     async fn from_bytes(&mut self, bytes: Vec<u8>) -> Resource<File> {
-        let bytes = ::bytes::BytesMut::from(::bytes::Bytes::from(bytes));
-        let mode = BuiltinFileMode::bidirect();
-        let file = DynFile::from_bytes(bytes, mode);
-        self.files.insert(file)
+        type File<B> = ::wasm_direct_plugin_fs::File<B>;
+
+        let bytes = P::BytesMut::from_vec(bytes);
+        let mode = FileMode::bidirect();
+        let file = DynFile::<_, File<_>>::from_bytes(bytes, mode);
+        self.files.insert(file.boxed())
     }
 
     async fn flush(&mut self, self_: Resource<File>) -> Result<(), Error> {
@@ -106,7 +110,7 @@ where
 
     async fn metadata(&mut self, self_: Resource<File>) -> Result<Metadata, Error> {
         let file = self.get_mut(&self_);
-        file.metadata().ok_or_else(|| {
+        file.metadata().map(Cow::into_owned).ok_or_else(|| {
             let kind = ErrorKind::Io(IoErrorKind::NotFound);
             let message = "Not a file";
             Error {
@@ -188,7 +192,7 @@ where
         mkdir: bool,
     ) -> Result<Resource<File>, Error> {
         let &() = self.fs.get(&self_);
-        let fs = self.plugin.default_filesystem();
+        let fs = &self.plugin;
         let file = fs.create(key, mkdir).await?;
         Ok(self.files.insert(file))
     }
@@ -200,14 +204,14 @@ where
         options: EntryOptions,
     ) -> Result<FileEntry, Error> {
         let &() = self.fs.get(&self_);
-        let fs = self.plugin.default_filesystem();
-        fs.entry(key, options).await
+        let fs = &self.plugin;
+        fs.entry(key, options).await.map_err(Into::into)
     }
 
     async fn exists(&mut self, self_: Resource<WasmFilesystem>, key: String) -> Result<(), Error> {
         let &() = self.fs.get(&self_);
-        let fs = self.plugin.default_filesystem();
-        fs.exists(key).await
+        let fs = &self.plugin;
+        fs.exists(key).await.map_err(Into::into)
     }
 
     async fn get(
@@ -216,7 +220,7 @@ where
         key: String,
     ) -> Result<Resource<File>, Error> {
         let &() = self.fs.get(&self_);
-        let fs = self.plugin.default_filesystem();
+        let fs = &self.plugin;
         let file = fs.get(key).await?;
         Ok(self.files.insert(file))
     }
@@ -227,8 +231,8 @@ where
         key: String,
     ) -> Result<Metadata, Error> {
         let &() = self.fs.get(&self_);
-        let fs = self.plugin.default_filesystem();
-        fs.metadata(key).await
+        let fs = &self.plugin;
+        fs.metadata(key).await.map_err(Into::into)
     }
 
     async fn mkdir(
@@ -238,8 +242,8 @@ where
         recursive: bool,
     ) -> Result<(), Error> {
         let &() = self.fs.get(&self_);
-        let fs = self.plugin.default_filesystem();
-        fs.mkdir(key, recursive).await
+        let fs = &self.plugin;
+        fs.mkdir(key, recursive).await.map_err(Into::into)
     }
 
     async fn remove(
@@ -249,8 +253,8 @@ where
         options: RemoveOptions,
     ) -> Result<(), Error> {
         let &() = self.fs.get(&self_);
-        let fs = self.plugin.default_filesystem();
-        fs.remove(key, options).await
+        let fs = &self.plugin;
+        fs.remove(key, options).await.map_err(Into::into)
     }
 
     async fn rename(
@@ -260,8 +264,8 @@ where
         dst: String,
     ) -> Result<(), Error> {
         let &() = self.fs.get(&self_);
-        let fs = self.plugin.default_filesystem();
-        fs.rename(src, dst).await
+        let fs = &self.plugin;
+        fs.rename(src, dst).await.map_err(Into::into)
     }
 
     async fn drop(&mut self, rep: Resource<WasmFilesystem>) -> Result<()> {
@@ -280,12 +284,14 @@ where
     }
 
     #[inline]
-    pub(crate) fn current(&self) -> &impl Filesystem {
-        self.plugin.default_filesystem()
+    pub(crate) fn current(
+        &self,
+    ) -> &Arc<impl Filesystem<P::BytesMut, File = BoxedFile<P::BytesMut>>> {
+        &self.plugin
     }
 
     #[inline]
-    pub(crate) fn get_mut<F>(&mut self, rep: &Resource<F>) -> &mut DynFile
+    pub(crate) fn get_mut<F>(&mut self, rep: &Resource<F>) -> &mut DynFile<P::BytesMut>
     where
         F: FileLike,
     {
@@ -297,48 +303,46 @@ where
     pub(crate) fn get_disjoint_mut<const N: usize>(
         &mut self,
         reps: [&u32; N],
-    ) -> [&mut DynFile; N] {
+    ) -> [&mut DynFile<P::BytesMut>; N] {
         self.files.get_disjoint_mut(reps)
     }
 
     #[inline]
-    pub(crate) fn insert(&mut self, value: DynFile) -> Resource<File> {
+    pub(crate) fn insert(&mut self, value: DynFile<P::BytesMut>) -> Resource<File> {
         self.files.insert(value)
     }
 
     // #[inline]
     // pub(crate) async fn insert_owned<T>(&mut self, file: T) -> Resource<File>
     // where
-    //     T: FileIO,
+    //     T: FileIO<P::BytesMut>,
     // {
     //     let value = file.into_dyn().await;
     //     self.files.insert_dyn(value)
     // }
 
-    pub(crate) fn insert_pipe_persistent<T>(
-        &mut self,
-        fd: fd::RawFd,
-        mode: BuiltinFileMode,
-    ) -> Resource<T>
+    pub(crate) fn insert_pipe_persistent<T>(&mut self, fd: fd::RawFd, mode: FileMode) -> Resource<T>
     where
         T: FileLike,
     {
-        let value = DynFile::from_pipe_persistent(fd.into_any_fd(), mode);
-        self.files.insert_dyn(value)
+        type File<B> = ::wasm_direct_plugin_fs::File<B>;
+
+        let value = DynFile::<_, File<_>>::from_pipe_persistent(fd.into_any_fd(), mode);
+        self.files.insert_dyn(value.boxed())
     }
 
     // #[inline]
     // pub(crate) async fn remove<T, O>(&mut self, rep: Resource<T>) -> O
     // where
     //     T: FileLike,
-    //     O: FileIO,
+    //     O: FileIO<P::BytesMut>,
     // {
     //     let file = self.remove_raw(rep);
     //     O::downcast(file).await
     // }
 
     #[inline]
-    pub(crate) fn remove_raw<T>(&mut self, rep: Resource<T>) -> DynFile
+    pub(crate) fn remove_raw<T>(&mut self, rep: Resource<T>) -> DynFile<P::BytesMut>
     where
         T: FileLike,
     {

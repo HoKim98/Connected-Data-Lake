@@ -31,18 +31,18 @@ clap = [
 ]
 
 full = ["full-broker", "full-fs"]
-full-broker = ["fs", "kafka"]
-full-fs = [
-    "fs",
-    "kafka",
-    # "opendal",
-]
+full-broker = ["_base-broker", "fs", "kafka"]
+full-fs = ["_base-fs", "fs", "opendal"]
+
+# Internal
+_base-broker = []
+_base-fs = []
 
 # Providers
-fs = ["dep:wasm-direct-plugin-fs"]
+fs = ["_base-broker", "_base-fs", "dep:wasm-direct-plugin-fs"]
 http = ["dep:wasm-direct-plugin-http"]
-kafka = ["dep:wasm-direct-plugin-kafka"]
-opendal = ["dep:wasm-direct-plugin-opendal"]
+kafka = ["_base-broker", "dep:wasm-direct-plugin-kafka"]
+opendal = ["_base-fs", "dep:wasm-direct-plugin-opendal"]
 
 # Tracing
 tracing = [
@@ -67,6 +67,7 @@ wasm-direct-plugin-sdk = { workspace = true, features = [
     "std",
 ] }
 
+bytes = { workspace = true, features = ["std"] }
 clap = { workspace = true, optional = true, features = [
     "derive",
     "env",

@@ -1,20 +1,20 @@
 use std::{
     borrow::Cow,
     collections::VecDeque,
-    io,
+    fmt, io,
     path::{Path, PathBuf},
 };
 
 use wasm_direct_async_runtime::{
-    fd::IntoAnyFd,
-    fs::{self, FileOptions},
-    ops,
+    buf::BufDyn,
+    fd::{self, IntoAnyFd},
+    fs, ops,
 };
 use wasm_direct_plugin_sdk::{
     broker::{BrokerProperties, Channel, ConnectOptions, models::UniqueAddr},
     fs::{
-        EntryOptions, Error, FileEntry, Metadata, RemoveOptions, convert_metadata,
-        file::{BuiltinFileMode, DynFile},
+        DynFile, EntryOptions, FileEntry, FileKind, FileMode, Metadata, RemoveOptions,
+        convert_metadata,
     },
     utils::file::is_dir,
 };
@@ -26,6 +26,197 @@ fn parse_path(root: &Path, uaddr: &UniqueAddr) -> PathBuf {
     };
     path.set_extension(uaddr.format());
     path
+}
+
+#[derive(Debug)]
+pub struct File<B> {
+    buf: B,
+    buf_pos: u64,
+    direct: bool,
+    fd: Option<fd::AnyFd>,
+    kind: FileKind<()>,
+    metadata: Option<fs::FileMetadata>,
+    mode: FileMode,
+    offset: u64,
+    permanent: bool,
+}
+
+impl<B> ::wasm_direct_plugin_sdk::fs::FileState for File<B>
+where
+    B: fmt::Debug + Default + BufDyn + ops::BufOp + Send + Sync,
+{
+    type External = ();
+
+    #[inline]
+    fn direct(&self) -> bool {
+        self.direct
+    }
+
+    #[inline]
+    fn fd(&self) -> Option<fd::AnyFd> {
+        self.fd
+    }
+
+    #[inline]
+    fn len_opt(&self) -> Option<u64> {
+        self.metadata.as_ref().map(|metadata| metadata.size)
+    }
+
+    #[inline]
+    fn kind(&self) -> &FileKind<Self::External> {
+        &self.kind
+    }
+
+    fn metadata(&self) -> Option<Cow<'_, Metadata>> {
+        match self.kind() {
+            FileKind::File { key } => {
+                let metadata = self.metadata.as_ref()?;
+                Some(Cow::Owned(convert_metadata(key.clone(), metadata)))
+            }
+            FileKind::Buffer
+            | FileKind::External { data: () }
+            | FileKind::Pipe
+            | FileKind::Socket => None,
+        }
+    }
+
+    #[inline]
+    fn mode(&self) -> &FileMode {
+        &self.mode
+    }
+
+    #[inline]
+    fn offset(&self) -> u64 {
+        self.offset
+    }
+
+    #[inline]
+    fn set_len_unchecked(&mut self, len: u64) {
+        self.metadata.get_or_insert(fs::FileMetadata::PIPE).size = len
+    }
+
+    #[inline]
+    fn set_offset_unchecked(&mut self, pos: u64) {
+        self.offset = pos
+    }
+}
+
+impl<B> ::wasm_direct_plugin_sdk::fs::BufFile<B> for File<B>
+where
+    B: fmt::Debug + Default + BufDyn + ops::BufOp + Send + Sync,
+{
+    #[inline]
+    fn buf_mut_raw(&mut self) -> &mut B {
+        &mut self.buf
+    }
+
+    #[inline]
+    fn buf_pos(&self) -> u64 {
+        self.buf_pos
+    }
+
+    #[inline]
+    fn buf_raw(&self) -> &B {
+        &self.buf
+    }
+
+    #[inline]
+    fn set_buf_pos_unchecked(&mut self, pos: u64) {
+        self.buf_pos = pos
+    }
+}
+
+impl<B> ::wasm_direct_plugin_sdk::fs::File<B> for File<B>
+where
+    B: fmt::Debug + Default + BufDyn + ops::BufOp + Send + Sync,
+{
+    fn from_bytes(bytes: B, mode: FileMode) -> Self {
+        Self {
+            buf: bytes,
+            direct: false,
+            fd: None,
+            kind: FileKind::Buffer,
+            metadata: None,
+            mode,
+            offset: 0,
+            permanent: false,
+            buf_pos: 0,
+        }
+    }
+
+    #[inline]
+    fn from_file<T>(data: fs::File<T>, key: String, direct: bool, mode: FileMode) -> Self
+    where
+        B: Default,
+        T: fd::IntoAnyFd,
+    {
+        let permanent = !data.fd.is_owned();
+        let data = data.forget();
+
+        Self {
+            buf: Default::default(),
+            buf_pos: 0,
+            direct,
+            fd: Some(data.fd),
+            kind: FileKind::File { key },
+            metadata: Some(data.metadata),
+            mode,
+            offset: 0,
+            permanent,
+        }
+    }
+
+    fn from_pipe_persistent(fd: fd::AnyFd, mode: FileMode) -> Self
+    where
+        B: Default,
+    {
+        Self {
+            buf: Default::default(),
+            buf_pos: 0,
+            direct: false,
+            fd: Some(fd),
+            kind: FileKind::Pipe,
+            metadata: None,
+            mode,
+            offset: 0,
+            permanent: true,
+        }
+    }
+
+    fn from_pipe_socket(fd: fd::AnyFd, mode: FileMode) -> Self
+    where
+        B: Default,
+    {
+        Self {
+            buf: Default::default(),
+            buf_pos: 0,
+            direct: false,
+            fd: Some(fd),
+            kind: FileKind::Socket,
+            metadata: None,
+            mode,
+            offset: 0,
+            permanent: true, // Do not close the fd
+        }
+    }
+}
+
+impl<B> Drop for File<B> {
+    fn drop(&mut self) {
+        if !self.permanent
+            && let Some(fd) = self.fd.take()
+        {
+            // Cleanup
+            self.kind = FileKind::Buffer;
+            ops::spawn_local(async move {
+                if let Err(error) = ops::close(fd).await {
+                    #[cfg(feature = "tracing")]
+                    ::tracing::warn!("Failed to close a file: {error}");
+                    let _ = error;
+                }
+            })
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -86,9 +277,9 @@ impl ::wasm_direct_plugin_sdk::broker::Broker for Plugin {
 
         let options = match (src, sink) {
             (false, false) => return Ok(Channel::builder(uaddr).build()),
-            (false, true) => FileOptions::default().create().write_only(),
-            (true, false) => FileOptions::default().read_only(),
-            (true, true) => FileOptions::default().append(),
+            (false, true) => fs::FileOptions::default().create().write_only(),
+            (true, false) => fs::FileOptions::default().read_only(),
+            (true, true) => fs::FileOptions::default().append(),
         };
         let path = parse_path(root, &uaddr);
 
@@ -118,8 +309,13 @@ impl ::wasm_direct_plugin_sdk::broker::Broker for Plugin {
     }
 }
 
-impl ::wasm_direct_plugin_sdk::fs::Filesystem for Plugin {
-    async fn create(&self, key: String, mkdir: bool) -> Result<DynFile, Error> {
+impl<B> ::wasm_direct_plugin_sdk::fs::Filesystem<B> for Plugin
+where
+    B: fmt::Debug + Default + BufDyn + ops::BufOp + Send + Sync,
+{
+    type File = File<B>;
+
+    async fn create(&self, key: String, mkdir: bool) -> io::Result<DynFile<B, Self::File>> {
         let path = self.parse_path(&key);
         let options = fs::FileOptions::default().create().write_only();
         if mkdir && let Some(path) = path.parent() {
@@ -128,11 +324,11 @@ impl ::wasm_direct_plugin_sdk::fs::Filesystem for Plugin {
         }
         let file = ops::open_file_with_statx(&path, options).await?;
         let direct = false;
-        let mode = BuiltinFileMode::write_only();
+        let mode = FileMode::write_only();
         Ok(DynFile::from_file(file, key, direct, mode))
     }
 
-    async fn entry(&self, key: String, options: EntryOptions) -> Result<FileEntry, Error> {
+    async fn entry(&self, key: String, options: EntryOptions) -> io::Result<FileEntry> {
         let EntryOptions {
             max_entries,
             prefix,
@@ -142,11 +338,13 @@ impl ::wasm_direct_plugin_sdk::fs::Filesystem for Plugin {
 
         let max_entries = max_entries as usize;
 
-        // Get a file metadata
+        // Get a file path
         let mut path = self.parse_path(&key);
         if let Some(prefix) = prefix {
             path = path.join(prefix);
         }
+
+        // Get a file metadata
         let fs::FileMetadata { mode, mtime, size } = ops::statx(&path).await?;
 
         // Hide the base path
@@ -214,34 +412,34 @@ impl ::wasm_direct_plugin_sdk::fs::Filesystem for Plugin {
         }
     }
 
-    async fn exists(&self, key: String) -> Result<(), Error> {
+    async fn exists(&self, key: String) -> io::Result<()> {
         let path = self.parse_path(&key);
         ops::statx(&path).await?;
         Ok(())
     }
 
-    async fn get(&self, key: String) -> Result<DynFile, Error> {
+    async fn get(&self, key: String) -> io::Result<DynFile<B, Self::File>> {
         let path = self.parse_path(&key);
         let options = fs::FileOptions::default().read_only();
         let file = ops::open_file_with_statx(&path, options).await?;
         let direct = false;
-        let mode = BuiltinFileMode::read_only();
+        let mode = FileMode::read_only();
         Ok(DynFile::from_file(file, key, direct, mode))
     }
 
-    async fn metadata(&self, key: String) -> Result<Metadata, Error> {
+    async fn metadata(&self, key: String) -> io::Result<Metadata> {
         let path = self.parse_path(&key);
         let metadata = ops::statx(&path).await?;
         Ok(convert_metadata(key, &metadata))
     }
 
-    async fn mkdir(&self, key: String, recursive: bool) -> Result<(), Error> {
+    async fn mkdir(&self, key: String, recursive: bool) -> io::Result<()> {
         let path = self.parse_path(&key);
         ops::mkdir(&path, recursive).await?;
         Ok(())
     }
 
-    async fn remove(&self, key: String, options: RemoveOptions) -> Result<(), Error> {
+    async fn remove(&self, key: String, options: RemoveOptions) -> io::Result<()> {
         let path = self.parse_path(&key);
         let options = match options {
             RemoveOptions::All => fs::UnlinkOptions::All,
@@ -252,7 +450,7 @@ impl ::wasm_direct_plugin_sdk::fs::Filesystem for Plugin {
         Ok(())
     }
 
-    async fn rename(&self, src: String, dst: String) -> Result<(), Error> {
+    async fn rename(&self, src: String, dst: String) -> io::Result<()> {
         let src = self.parse_path(&src);
         let dst = self.parse_path(&dst);
         ops::rename(&src, &dst).await?;

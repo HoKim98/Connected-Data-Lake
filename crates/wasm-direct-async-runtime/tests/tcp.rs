@@ -58,7 +58,7 @@ fn test_ops_tcp_pingpong() {
             let src_offset = -1;
             let dst = &mut buf;
             let len = msg.len() as _;
-            let recv = ops::read(src, src_offset, dst, len).await.unwrap();
+            let recv = ops::read_vec(src, src_offset, dst, len).await.unwrap();
             assert_eq!(len, recv);
 
             // Validate the outputs
@@ -142,7 +142,7 @@ fn test_ops_tcp_pingpong_10mb() {
                 let dst = &mut buf;
                 let len = msg.len() as _;
                 let nonblock = false;
-                let recv = ops::socket_recv(src, dst, len, nonblock).await.unwrap();
+                let recv = ops::socket_recv_vec(src, dst, len, nonblock).await.unwrap();
                 assert_eq!(len, recv);
             };
             let ((), ()) = join!(send, recv).await;
@@ -222,7 +222,7 @@ fn test_ops_tcp_pingpong_multishot() {
             let src_offset = -1;
             let dst = &mut buf;
             let len = msg.len() as _;
-            let recv = ops::read(src, src_offset, dst, len).await.unwrap();
+            let recv = ops::read_vec(src, src_offset, dst, len).await.unwrap();
             assert_eq!(len, recv);
 
             // Validate the outputs

@@ -21,7 +21,7 @@ if which protoc >/dev/null &&
 fi
 
 _PROMPT=''
-if [ "x$(id -u)" != 'x0' ]; then
+if [ "x$(id -u)" != 'x0' ] && which sudo >/dev/null; then
     _PROMPT='sudo '
 fi
 

@@ -2,7 +2,7 @@ use std::io;
 
 use io_uring::{cqueue, opcode};
 
-use crate::{buf::BufDyn, dma::poll::DMAPoll, fd, ops};
+use crate::{buf::BufDyn, dma::poll::DMAPoll, fd, pin_io_uring_fd};
 
 pub(crate) struct Op<'a, T> {
     pub(crate) src: fd::AnyFd,
@@ -13,36 +13,13 @@ pub(crate) struct Op<'a, T> {
 }
 
 #[derive(Debug)]
-pub(super) struct Context<'a, T = Vec<u8>> {
+pub(super) struct Context<'a, T> {
     src: fd::AnyFd,
     dst: &'a mut T,
     len: u64,
     recv: u64,
     nonblock: bool,
     ret: &'a mut Option<io::Result<u64>>,
-}
-
-impl<'a> Context<'a> {
-    #[inline]
-    pub(super) fn new(queue: &mut super::Queue, op: ops::opcode::SocketRecv<'a>) -> Option<Self> {
-        let ops::opcode::SocketRecv {
-            src,
-            dst,
-            len,
-            nonblock,
-            ret,
-        } = op;
-
-        let op = Op {
-            src,
-            dst,
-            len,
-            nonblock,
-            ret,
-        };
-
-        Self::from_raw(queue, op)
-    }
 }
 
 impl<'a, T> Context<'a, T>
@@ -117,7 +94,7 @@ where
         else {
             // Update chunk size
             let remaining = self.len - self.recv;
-            let len = remaining.min(u32::MAX as _) as _;
+            let len = remaining.min(i32::MAX as _) as u32;
 
             {
                 let fd = self.src;

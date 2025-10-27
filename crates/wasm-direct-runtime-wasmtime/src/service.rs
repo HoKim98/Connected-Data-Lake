@@ -4,7 +4,10 @@ use std::{
 };
 
 use wasm_direct_bindgen_abi_wasmtime::bindings::{Abi, AbiPre, proto};
-use wasm_direct_plugin_sdk::{Plugin, fs::file::FileIO};
+use wasm_direct_plugin_sdk::{
+    Plugin,
+    fs::{File, FileIO},
+};
 use wasmtime::Store;
 
 use crate::{
@@ -105,13 +108,14 @@ where
 
     /// Handle a HTTP request.
     ///
-    pub async fn http<I, O>(&mut self, request: I, response: O) -> io::Result<Option<O>>
+    pub async fn http<F, I, O>(&mut self, request: I, response: O) -> io::Result<Option<O>>
     where
-        I: FileIO,
-        O: FileIO,
+        F: File<P::BytesMut, External = ()> + 'static,
+        I: FileIO<P::BytesMut>,
+        O: FileIO<P::BytesMut>,
     {
         // Read the header
-        let ctx = match host::http::Context::<_, _, P>::parse(request, response).await? {
+        let ctx = match host::http::Context::<F, P, _, _>::parse(request, response).await? {
             Some(ctx) => ctx,
             None => return Ok(None),
         };
@@ -223,18 +227,18 @@ where
     }
 }
 
-pub trait RpcContext<I, O, P>
+pub trait RpcContext<P, I, O>
 where
     P: Plugin,
 {
     async fn parse(request: I, response: O) -> io::Result<Option<Self>>
     where
         Self: Sized,
-        I: FileIO,
-        O: FileIO;
+        I: FileIO<P::BytesMut>,
+        O: FileIO<P::BytesMut>;
 
     async fn handle(self, store: &mut ServiceStore<P>) -> io::Result<O>
     where
         Self: Sized,
-        O: FileIO;
+        O: FileIO<P::BytesMut>;
 }

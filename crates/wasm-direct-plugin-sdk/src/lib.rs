@@ -15,13 +15,15 @@ pub mod builder;
 pub mod fs;
 
 #[cfg(all(feature = "broker", feature = "fs"))]
+use wasm_direct_async_runtime::{buf::BufDyn, ops};
+
+#[cfg(all(feature = "broker", feature = "fs"))]
 pub trait Plugin
 where
-    Self: Send + Sync + 'static,
+    Self:
+        self::fs::Filesystem<Self::BytesMut, File = self::fs::BoxedFile<Self::BytesMut>> + 'static,
 {
-    type Filesystem: self::fs::Filesystem;
-
-    fn default_filesystem(&self) -> &Self::Filesystem;
+    type BytesMut: ::core::fmt::Debug + Default + BufDyn + ops::BufOp + Send + Sync;
 }
 
 #[cfg(all(feature = "broker", feature = "fs"))]
