@@ -238,6 +238,9 @@ dev *ARGS: build-services
         WIT_BINDGEN_DEBUG=1 \
         just _cargo_run "run --package 'wasm-direct'" {{ ARGS }}
 
+dev-bench *ARGS: install-dev
+    @just _cargo_run "run --quiet --release --package 'wasm-direct-async-runtime-bench'" {{ ARGS }}
+
 dev-flamegraph *ARGS: build-services
     @if [ "$(cat '/proc/sys/kernel/kptr_restrict')" != '-1' ]; then \
         echo 0 | sudo tee '/proc/sys/kernel/kptr_restrict' >/dev/null \

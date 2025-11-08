@@ -13,7 +13,7 @@ use crate::{
     dma::{
         DMA, DynDMA,
         pool::{Pool, PoolBuilder},
-        task::{JoinHandle, Task, TaskPoll, TaskRef},
+        task::{JoinHandle, LocalJoinHandle, Task, TaskPoll, TaskRef},
         worker::Variable,
     },
     signal::{SignalRx, WorkerSignal, pipe2},
@@ -323,9 +323,32 @@ where
     ///
     #[inline]
     #[track_caller]
-    pub(crate) fn spawn_local<F>(&mut self, future: F)
+    pub(crate) fn spawn_local<'a, F>(&'a mut self, future: F) -> LocalJoinHandle<F::Output>
     where
-        F: Future<Output = ()> + 'static,
+        F: Future + 'a,
+    {
+        let (future, handle) = LocalJoinHandle::spawn(future);
+        self.spawn_local_anonymous(future);
+        handle
+    }
+
+    /// Spawn a future into the current [Executor] and do not receive the outputs.
+    ///
+    /// # Panics
+    ///
+    /// Panic if the internal errors occurs.
+    ///
+    /// # Safety
+    ///
+    /// This method should only be called by below:
+    ///
+    /// - [crate::ops::spawn_local_anonymous]
+    ///
+    #[inline]
+    #[track_caller]
+    pub(crate) fn spawn_local_anonymous<'a, F>(&'a mut self, future: F)
+    where
+        F: Future<Output = ()> + 'a,
     {
         #[cfg(debug_assertions)]
         {

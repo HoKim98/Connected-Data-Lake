@@ -306,7 +306,7 @@ where
                 Some(Ok(WorkerEvent::Handler(event))) => {
                     let handler = handler.clone();
                     let state = state.clone();
-                    ops::spawn_local(async move {
+                    ops::spawn_local_anonymous(async move {
                         handler.handle(event).await;
                         state.metrics.dequeue();
                     });

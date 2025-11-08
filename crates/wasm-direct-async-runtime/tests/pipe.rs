@@ -31,7 +31,7 @@ fn test_pipe_single() {
         let msg = Message::sample();
         for tx in txs {
             let sent = msg.clone();
-            ops::spawn_local(async move {
+            ops::spawn_local_anonymous(async move {
                 for _ in 0..count {
                     tx.send(sent.clone()).await.expect("Cannot send a message")
                 }
@@ -69,7 +69,7 @@ fn test_pipe_multishot() {
         let msg = Message::sample();
         for tx in txs {
             let sent = msg.clone();
-            ops::spawn_local(async move {
+            ops::spawn_local_anonymous(async move {
                 for _ in 0..count {
                     tx.send(sent.clone()).await.expect("Cannot send a message")
                 }

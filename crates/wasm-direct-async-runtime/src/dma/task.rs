@@ -2,7 +2,7 @@
 use std::sync::atomic;
 use std::{
     borrow::Cow,
-    cell::UnsafeCell,
+    cell::{RefCell, UnsafeCell},
     fmt,
     future::Future,
     hash::{Hash, Hasher},
@@ -11,9 +11,11 @@ use std::{
     mem, ops, panic,
     pin::Pin,
     ptr,
+    rc::Rc,
     task::{Context, Poll, RawWaker, RawWakerVTable, Waker},
 };
 
+use futures::{FutureExt, future::FusedFuture};
 use pin_project::pin_project;
 
 use crate::{boxed::DynBox, dma::pool::DynJoinHandle};
@@ -500,5 +502,134 @@ impl<T> Future for JoinHandle<T> {
             Poll::Ready(Ok(output)) => Poll::Ready(Ok(unsafe { output.into_inner() })),
             Poll::Ready(Err(error)) => Poll::Ready(Err(error)),
         }
+    }
+}
+
+#[pin_project]
+pub struct LocalJoinHandleInner<T> {
+    completed: bool,
+    output: Option<T>,
+}
+
+impl<T> LocalJoinHandleInner<T> {
+    /// Create a new [LocalJoinHandleInner].
+    ///
+    #[inline]
+    const fn new() -> Self {
+        Self {
+            completed: false,
+            output: None,
+        }
+    }
+
+    /// Store the output value.
+    ///
+    #[inline]
+    fn send(&mut self, value: T) {
+        self.completed = true;
+        self.output = Some(value)
+    }
+}
+
+impl<T> Future for LocalJoinHandleInner<T> {
+    type Output = T;
+
+    fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.project();
+        if *this.completed {
+            let output = this.output.take().expect("already polled");
+            Poll::Ready(output)
+        } else {
+            Poll::Pending
+        }
+    }
+}
+
+impl<T> FusedFuture for LocalJoinHandleInner<T> {
+    #[inline]
+    fn is_terminated(&self) -> bool {
+        !self.completed
+    }
+}
+
+#[pin_project]
+pub(crate) struct LocalJoinHandleFuture<F>
+where
+    F: Future,
+{
+    #[pin]
+    inner: F,
+    handle: LocalJoinHandle<F::Output>,
+}
+
+impl<F> LocalJoinHandleFuture<F>
+where
+    F: Future,
+{
+    /// Create a new [LocalJoinHandleFuture].
+    ///
+    #[inline]
+    const fn new(future: F, handle: LocalJoinHandle<F::Output>) -> Self {
+        Self {
+            inner: future,
+            handle,
+        }
+    }
+}
+
+impl<F> Future for LocalJoinHandleFuture<F>
+where
+    F: Future,
+{
+    type Output = ();
+
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.project();
+        match this.inner.poll(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(output) => {
+                this.handle.send(output);
+                Poll::Ready(())
+            }
+        }
+    }
+}
+
+pub struct LocalJoinHandle<T>(Rc<RefCell<LocalJoinHandleInner<T>>>);
+
+impl<T> Clone for LocalJoinHandle<T> {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+impl<T> LocalJoinHandle<T> {
+    /// Create a new [LocalJoinHandle] with given `future`.
+    ///
+    #[inline]
+    pub(crate) fn spawn<F>(future: F) -> (LocalJoinHandleFuture<F>, Self)
+    where
+        F: Future<Output = T>,
+    {
+        let handle = Self(Rc::new(RefCell::new(LocalJoinHandleInner::new())));
+        let future = LocalJoinHandleFuture::new(future, handle.clone());
+        (future, handle)
+    }
+
+    /// Store the output value.
+    ///
+    #[inline]
+    fn send(&self, value: T) {
+        self.0.borrow_mut().send(value)
+    }
+}
+
+impl<T> Future for LocalJoinHandle<T> {
+    type Output = T;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        self.0.borrow_mut().poll_unpin(cx)
     }
 }

@@ -163,6 +163,7 @@ impl DynBox {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(debug_assertions)]
     use crate::boxed::BOX_PROFILER;
 
     use super::DynBox;
@@ -188,6 +189,7 @@ mod tests {
         let dst: MyStruct = unsafe { src_box.into_inner() };
         let dst_ptr = dst.bar.as_ptr();
 
+        #[cfg(debug_assertions)]
         BOX_PROFILER.assert_empty();
         assert_eq!(data, dst);
         assert_eq!(src_ptr, dst_ptr);

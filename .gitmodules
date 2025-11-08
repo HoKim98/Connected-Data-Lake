@@ -29,3 +29,7 @@ url = git@github.com:ulagbulag/wasi-sdk.git
 [submodule "3rd/wasmtime"]
 path = 3rd/wasmtime
 url = git@github.com:bytecodealliance/wasmtime.git
+
+[submodule "3rd/xnvme"]
+path = 3rd/xnvme
+url = git@github.com:xnvme/xnvme.git

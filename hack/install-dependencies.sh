@@ -47,6 +47,7 @@ ${_PROMPT} apt-get install -y \
     libz-dev \
     libzstd-dev \
     numactl \
+    nvme-cli \
     protobuf-compiler \
     rustup \
     s3cmd

@@ -1,3 +1,4 @@
+use core::fmt;
 use std::{mem, ops, ptr, slice, sync::atomic};
 
 use bytes::{Bytes, BytesMut};
@@ -450,11 +451,11 @@ impl BufDyn for BytesMut {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Copy, Clone)]
 #[repr(C, align(4096))]
 struct PageBuf([u8; 4096]);
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PagedBytesMut {
     inner: Vec<PageBuf>,
     len: usize,
@@ -518,6 +519,21 @@ impl ops::Deref for PagedBytesMut {
     #[inline]
     fn deref(&self) -> &Self::Target {
         self.as_slice()
+    }
+}
+
+impl ops::DerefMut for PagedBytesMut {
+    #[inline]
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.as_mut_slice()
+    }
+}
+
+impl fmt::Debug for PagedBytesMut {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PagedBytesMut")
+            .field("len", &self.len)
+            .finish()
     }
 }
 
@@ -634,6 +650,16 @@ unsafe impl ::bytes::BufMut for PagedBytesMut {
     fn remaining_mut(&self) -> usize {
         // Unbounded
         isize::MAX as usize - self.len()
+    }
+}
+
+impl PagedBytesMut {
+    /// Create a new [PagedBytesMut] with given dirty heap-allocated space.
+    ///
+    pub fn new(len: usize) -> Self {
+        let capacity = len.div_ceil(fs::PAGE_USIZE);
+        let inner = Vec::with_capacity(capacity);
+        Self { inner, len }
     }
 }
 

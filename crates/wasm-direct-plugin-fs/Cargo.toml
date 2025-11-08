@@ -31,7 +31,7 @@ tracing = [
 ]
 
 [dependencies]
-wasm-direct-async-runtime = { workspace = true }
+wasm-direct-async-runtime = { workspace = true, features = ["io-uring"] }
 wasm-direct-plugin-sdk = { workspace = true, features = [
     "broker",
     "fs",

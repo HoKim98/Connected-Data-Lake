@@ -27,7 +27,7 @@ use crate::{
         DMA, DMATask, DMATaskKind,
         executor::{Executor, get_default_dma, try_get_default_dma},
         rt::Runtime,
-        task::JoinHandle,
+        task::{JoinHandle, LocalJoinHandle},
         worker::Variable,
     },
     signal::{Siginfo, WorkerSignal},
@@ -299,7 +299,6 @@ macro_rules! define_stream {
             }
         }
 
-        // #[allow(clippy::extra_unused_lifetimes)]
         #[cfg(feature = "dma")]
         $vis fn $fn<'a>($($field: $ty),*) -> $op<'a> {
             $op {
@@ -751,6 +750,8 @@ define_opcode! {
 }
 
 mod buf {
+    use crate::buf::PagedBytesMut;
+
     use super::{BytesMut, fd, io};
 
     pub trait BufOpImpl {
@@ -793,6 +794,30 @@ mod buf {
         }
     }
 
+    impl BufOpImpl for PagedBytesMut {
+        #[inline]
+        fn read(
+            &mut self,
+            src: fd::AnyFd,
+            src_offset: i64,
+            len: u64,
+        ) -> impl Future<Output = io::Result<u64>> + Send {
+            let dst = self;
+            super::read_paged(src, src_offset, dst, len)
+        }
+
+        #[inline]
+        fn socket_recv(
+            &mut self,
+            src: fd::AnyFd,
+            len: u64,
+            nonblock: bool,
+        ) -> impl Future<Output = io::Result<u64>> + Send {
+            let dst = self;
+            super::socket_recv_paged(src, dst, len, nonblock)
+        }
+    }
+
     impl BufOpImpl for Vec<u8> {
         #[inline]
         fn read(
@@ -828,7 +853,7 @@ pub fn read<T>(
     src_offset: i64,
     dst: &mut T,
     len: u64,
-) -> impl Future<Output = io::Result<u64>> + Send
+) -> impl Future<Output = io::Result<u64>> + Send + use<'_, T>
 where
     T: BufOp,
 {
@@ -841,7 +866,7 @@ pub fn socket_recv<T>(
     dst: &mut T,
     len: u64,
     nonblock: bool,
-) -> impl Future<Output = io::Result<u64>> + Send
+) -> impl Future<Output = io::Result<u64>> + Send + use<'_, T>
 where
     T: BufOp,
 {
@@ -969,6 +994,21 @@ where
     unsafe { Executor::get_unchecked().offload_anonymous(name, args, future) }
 }
 
+/// Spawn a future into the current thread.
+///
+/// I/O-intensive operations, such as copying files, are performed by
+/// [crate::dma::DMA], so you can expect some concurrent performance
+/// improvement.
+///
+#[cfg(feature = "dma")]
+#[inline]
+pub fn spawn_local<'a, F>(future: F) -> LocalJoinHandle<F::Output>
+where
+    F: Future + 'a,
+{
+    unsafe { Executor::get_unchecked().spawn_local(future) }
+}
+
 /// Spawn a future into the current thread and do not receive the outputs.
 ///
 /// I/O-intensive operations, such as copying files, are performed by
@@ -978,9 +1018,9 @@ where
 #[cfg(feature = "dma")]
 #[inline]
 #[track_caller]
-pub fn spawn_local<F>(future: F)
+pub fn spawn_local_anonymous<'a, F>(future: F)
 where
-    F: Future<Output = ()> + 'static,
+    F: Future<Output = ()> + 'a,
 {
-    unsafe { Executor::get_unchecked().spawn_local(future) }
+    unsafe { Executor::get_unchecked().spawn_local_anonymous(future) }
 }

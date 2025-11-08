@@ -23,6 +23,7 @@ use crate::{
     signal::{self, ControlSignal, SignalRx, SignalTx, WorkerSignal, pipe2},
 };
 
+use futures::future::FusedFuture;
 use pin_project::{pin_project, pinned_drop};
 
 static INITED: AtomicBool = AtomicBool::new(false);
@@ -76,6 +77,13 @@ impl Future for DynJoinHandle {
                 None => Poll::Pending,
             }
         }
+    }
+}
+
+impl FusedFuture for DynJoinHandle {
+    #[inline]
+    fn is_terminated(&self) -> bool {
+        !self.completed
     }
 }
 

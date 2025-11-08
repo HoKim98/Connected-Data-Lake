@@ -179,7 +179,7 @@ impl Runtime {
     #[inline]
     pub fn block_on<F>(&self, future: F) -> F::Output
     where
-        F: Future + Send,
+        F: Future,
     {
         // SAFETY: Executor is initialized by `Runtime::new`
         let executor = unsafe { Executor::get_unchecked() };

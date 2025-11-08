@@ -29,7 +29,7 @@ impl ::rdkafka::util::AsyncRuntime for AsyncRuntime {
     where
         T: Future<Output = ()> + Send + 'static,
     {
-        ops::spawn_local(task)
+        ops::spawn_local_anonymous(task)
     }
 
     #[inline]
@@ -110,7 +110,7 @@ impl ::wasm_direct_plugin_sdk::broker::Broker for Plugin {
             consumer.subscribe(&[&topic]).map_err(io::Error::other)?;
 
             let (tx, rx) = pipe::pipe2(None);
-            ops::spawn_local(async move {
+            ops::spawn_local_anonymous(async move {
                 let mut stream = consumer.stream();
                 while let Some(result) = stream.next().await {
                     let record = match result {
@@ -160,7 +160,7 @@ impl ::wasm_direct_plugin_sdk::broker::Broker for Plugin {
                 })?;
 
             let (tx, rx) = pipe::pipe2(None);
-            ops::spawn_local(async move {
+            ops::spawn_local_anonymous(async move {
                 let mut buf = Vec::with_capacity(rx.capacity() as _);
                 loop {
                     buf.clear();

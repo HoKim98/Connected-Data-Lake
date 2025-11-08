@@ -208,7 +208,7 @@ impl<B> Drop for File<B> {
         {
             // Cleanup
             self.kind = FileKind::Buffer;
-            ops::spawn_local(async move {
+            ops::spawn_local_anonymous(async move {
                 if let Err(error) = ops::close(fd).await {
                     #[cfg(feature = "tracing")]
                     ::tracing::warn!("Failed to close a file: {error}");

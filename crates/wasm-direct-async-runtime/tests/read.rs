@@ -48,7 +48,7 @@ fn test_ops_read_fn_4k() {
         drop(file);
 
         // Reopen the file
-        let options = fs::FileOptions::default().read_only();
+        let options = fs::FileOptions::default().direct().read_only();
         let file = ops::open_file(&path, options).await.unwrap();
 
         // Prepare a buffer
