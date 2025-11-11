@@ -1,4 +1,5 @@
 #![allow(internal_features, reason = "We use atomic_internals")]
+#![feature(allocator_api)]
 #![feature(atomic_internals)]
 #![feature(box_as_ptr)]
 #![feature(const_cmp)]

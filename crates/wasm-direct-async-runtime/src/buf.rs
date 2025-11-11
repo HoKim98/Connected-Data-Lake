@@ -1,5 +1,9 @@
 use core::fmt;
-use std::{mem, ops, ptr, slice, sync::atomic};
+use std::{
+    alloc::{Allocator, Global},
+    mem, ops, ptr, slice,
+    sync::atomic,
+};
 
 use bytes::{Bytes, BytesMut};
 
@@ -146,13 +150,19 @@ where
     }
 }
 
-pub trait BufHeap: BufMut {
-    fn with_capacity(capacity: usize) -> Self
+pub trait BufHeap<A = Global>: BufMut
+where
+    A: Allocator,
+{
+    fn with_capacity_in(capacity: usize, alloc: A) -> Self
     where
         Self: Sized;
 }
 
-pub trait BufDyn: BufHeap {
+pub trait BufDyn<A = Global>: BufHeap<A>
+where
+    A: Allocator,
+{
     fn capacity(&self) -> usize;
 
     fn clear(&mut self);
@@ -181,7 +191,7 @@ pub trait BufDyn: BufHeap {
         unsafe { self.set_len(new_len) }
     }
 
-    fn from_vec(vec: Vec<u8>) -> Self;
+    fn from_vec(vec: Vec<u8, A>) -> Self;
 
     fn put_slice(&mut self, value: &[u8]);
 
@@ -275,7 +285,10 @@ impl<const N: usize> const BufMut for [u8; N] {
     }
 }
 
-impl Buf for Vec<u8> {
+impl<A> const Buf for Vec<u8, A>
+where
+    A: Allocator,
+{
     #[inline]
     fn as_ptr(&self) -> *const u8 {
         Vec::as_ptr(self)
@@ -297,7 +310,10 @@ impl Buf for Vec<u8> {
     }
 }
 
-impl BufMut for Vec<u8> {
+impl<A> BufMut for Vec<u8, A>
+where
+    A: Allocator,
+{
     #[inline]
     fn as_mut_ptr(&mut self) -> *mut u8 {
         Vec::as_mut_ptr(self)
@@ -309,14 +325,21 @@ impl BufMut for Vec<u8> {
     }
 }
 
-impl BufHeap for Vec<u8> {
+impl<A> BufHeap<A> for Vec<u8, A>
+where
+    A: Allocator,
+{
     #[inline]
-    fn with_capacity(capacity: usize) -> Self {
-        Vec::with_capacity(capacity)
+    fn with_capacity_in(capacity: usize, alloc: A) -> Self {
+        Vec::with_capacity_in(capacity, alloc)
     }
 }
 
-impl BufDyn for Vec<u8> {
+impl<A> BufDyn<A> for Vec<u8, A>
+where
+    A: Allocator,
+    Vec<u8, A>: ::bytes::BufMut,
+{
     #[inline]
     fn capacity(&self) -> usize {
         Vec::capacity(self)
@@ -333,7 +356,7 @@ impl BufDyn for Vec<u8> {
     }
 
     #[inline]
-    fn from_vec(vec: Vec<u8>) -> Self {
+    fn from_vec(vec: Vec<u8, A>) -> Self {
         vec
     }
 
@@ -397,14 +420,14 @@ impl BufMut for BytesMut {
     }
 }
 
-impl BufHeap for BytesMut {
+impl BufHeap<Global> for BytesMut {
     #[inline]
-    fn with_capacity(capacity: usize) -> Self {
+    fn with_capacity_in(capacity: usize, _: Global) -> Self {
         BytesMut::with_capacity(capacity)
     }
 }
 
-impl BufDyn for BytesMut {
+impl BufDyn<Global> for BytesMut {
     #[inline]
     fn capacity(&self) -> usize {
         BytesMut::capacity(self)
@@ -456,64 +479,74 @@ impl BufDyn for BytesMut {
 struct PageBuf([u8; 4096]);
 
 #[derive(Clone)]
-pub struct PagedBytesMut {
-    inner: Vec<PageBuf>,
+pub struct PagedBytesMut<A: Allocator = Global> {
+    inner: Vec<PageBuf, A>,
     len: usize,
 }
 
-impl<'a> From<&'a [u8]> for PagedBytesMut {
+impl<'a, A> From<&'a [u8]> for PagedBytesMut<A>
+where
+    A: Allocator + Default,
+{
+    #[inline]
     fn from(value: &'a [u8]) -> Self {
-        let len = value.len();
-        let capacity = len.div_ceil(fs::PAGE_USIZE);
-        let mut inner: Vec<PageBuf> = Vec::with_capacity(capacity);
-
-        let src = value.as_ptr();
-        let dst = inner.as_mut_ptr().cast();
-        unsafe { ptr::copy_nonoverlapping(src, dst, len) };
-
-        Self { inner, len }
+        let alloc = Default::default();
+        Self::from_slice(value, alloc)
     }
 }
 
-impl From<Vec<u8>> for PagedBytesMut {
-    fn from(value: Vec<u8>) -> Self {
+impl<A> From<Vec<u8, A>> for PagedBytesMut<A>
+where
+    A: Allocator + Copy,
+{
+    fn from(value: Vec<u8, A>) -> Self {
         let (prefix, _, suffix) = unsafe { value.align_to::<PageBuf>() };
 
         if prefix.is_empty() && suffix.is_empty() {
-            let len = value.len();
+            let (ptr, len, capacity, alloc) = value.into_raw_parts_with_alloc();
             let inner = {
-                let (ptr, length, capacity) = value.into_raw_parts();
-                let length = length.div_ceil(fs::PAGE_USIZE);
+                let ptr = ptr.cast();
+                let length = len.div_ceil(fs::PAGE_USIZE);
                 let capacity = capacity.div_ceil(fs::PAGE_USIZE);
-                unsafe { Vec::from_raw_parts(ptr.cast(), length, capacity) }
+                unsafe { Vec::from_raw_parts_in(ptr, length, capacity, alloc) }
             };
             Self { inner, len }
         } else {
-            value.as_slice().into()
+            // Alignment
+            let alloc = *value.allocator();
+            Self::from_slice(&value, alloc)
         }
     }
 }
 
-impl From<PagedBytesMut> for Vec<u8> {
-    fn from(value: PagedBytesMut) -> Self {
-        let PagedBytesMut { inner, len } = value;
-        let (ptr, _, capacity) = inner.into_raw_parts();
+impl<A> From<PagedBytesMut<A>> for Vec<u8, A>
+where
+    A: Allocator,
+{
+    fn from(value: PagedBytesMut<A>) -> Self {
+        let PagedBytesMut { inner, len: length } = value;
+        let (ptr, _, capacity, alloc) = inner.into_raw_parts_with_alloc();
         let capacity = capacity * fs::PAGE_USIZE;
-        unsafe { Vec::from_raw_parts(ptr.cast(), len, capacity) }
+        unsafe { Vec::from_raw_parts_in(ptr.cast(), length, capacity, alloc) }
     }
 }
 
-impl Default for PagedBytesMut {
+impl<A> Default for PagedBytesMut<A>
+where
+    A: Allocator + Default,
+{
     #[inline]
     fn default() -> Self {
-        Self {
-            inner: Vec::with_capacity(1),
-            len: 0,
-        }
+        let len = 1;
+        let alloc = Default::default();
+        Self::new_in(len, alloc)
     }
 }
 
-impl ops::Deref for PagedBytesMut {
+impl<A> ops::Deref for PagedBytesMut<A>
+where
+    A: Allocator,
+{
     type Target = [u8];
 
     #[inline]
@@ -522,14 +555,20 @@ impl ops::Deref for PagedBytesMut {
     }
 }
 
-impl ops::DerefMut for PagedBytesMut {
+impl<A> ops::DerefMut for PagedBytesMut<A>
+where
+    A: Allocator,
+{
     #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         self.as_mut_slice()
     }
 }
 
-impl fmt::Debug for PagedBytesMut {
+impl<A> fmt::Debug for PagedBytesMut<A>
+where
+    A: Allocator,
+{
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PagedBytesMut")
             .field("len", &self.len)
@@ -537,7 +576,10 @@ impl fmt::Debug for PagedBytesMut {
     }
 }
 
-impl Buf for PagedBytesMut {
+impl<A> const Buf for PagedBytesMut<A>
+where
+    A: Allocator,
+{
     #[inline]
     fn as_ptr(&self) -> *const u8 {
         Vec::as_ptr(&self.inner).cast()
@@ -549,25 +591,30 @@ impl Buf for PagedBytesMut {
     }
 }
 
-impl BufMut for PagedBytesMut {
+impl<A> BufMut for PagedBytesMut<A>
+where
+    A: Allocator,
+{
     #[inline]
     fn as_mut_ptr(&mut self) -> *mut u8 {
         Vec::as_mut_ptr(&mut self.inner).cast()
     }
 }
 
-impl BufHeap for PagedBytesMut {
+impl<A> BufHeap<A> for PagedBytesMut<A>
+where
+    A: Allocator,
+{
     #[inline]
-    fn with_capacity(capacity: usize) -> Self {
-        let capacity = capacity.div_ceil(fs::PAGE_USIZE);
-        Self {
-            inner: Vec::with_capacity(capacity),
-            len: 0,
-        }
+    fn with_capacity_in(capacity: usize, alloc: A) -> Self {
+        Self::new_in(capacity, alloc)
     }
 }
 
-impl BufDyn for PagedBytesMut {
+impl<A> BufDyn<A> for PagedBytesMut<A>
+where
+    A: Allocator + Copy,
+{
     #[inline]
     fn capacity(&self) -> usize {
         Vec::capacity(&self.inner) * fs::PAGE_USIZE
@@ -580,7 +627,7 @@ impl BufDyn for PagedBytesMut {
     }
 
     #[inline]
-    fn from_vec(vec: Vec<u8>) -> Self {
+    fn from_vec(vec: Vec<u8, A>) -> Self {
         Self::from(vec)
     }
 
@@ -624,7 +671,10 @@ impl BufDyn for PagedBytesMut {
     }
 }
 
-unsafe impl ::bytes::BufMut for PagedBytesMut {
+unsafe impl<A> ::bytes::BufMut for PagedBytesMut<A>
+where
+    A: Allocator + Copy,
+{
     unsafe fn advance_mut(&mut self, cnt: usize) {
         let len = self.len();
         if cfg!(debug_assertions) {
@@ -656,9 +706,34 @@ unsafe impl ::bytes::BufMut for PagedBytesMut {
 impl PagedBytesMut {
     /// Create a new [PagedBytesMut] with given dirty heap-allocated space.
     ///
+    #[inline]
     pub fn new(len: usize) -> Self {
+        let alloc = Global;
+        Self::new_in(len, alloc)
+    }
+}
+
+impl<A> PagedBytesMut<A>
+where
+    A: Allocator,
+{
+    /// Create a new [PagedBytesMut] with given allocator.
+    ///
+    pub fn new_in(len: usize, alloc: A) -> Self {
         let capacity = len.div_ceil(fs::PAGE_USIZE);
-        let inner = Vec::with_capacity(capacity);
+        let inner = Vec::with_capacity_in(capacity, alloc);
+        Self { inner, len }
+    }
+
+    fn from_slice(value: &[u8], alloc: A) -> Self {
+        let len = value.len();
+        let capacity = len.div_ceil(fs::PAGE_USIZE);
+        let mut inner: Vec<PageBuf, A> = Vec::with_capacity_in(capacity, alloc);
+
+        let src = value.as_ptr();
+        let dst = inner.as_mut_ptr().cast();
+        unsafe { ptr::copy_nonoverlapping(src, dst, len) };
+
         Self { inner, len }
     }
 }
