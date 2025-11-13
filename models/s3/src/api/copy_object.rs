@@ -1,6 +1,8 @@
+extern crate alloc;
+
 use alloc::string::String;
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
@@ -16,5 +18,5 @@ pub struct CopyObjectResult {
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
-    pub last_modified: Option<DateTime<Utc>>,
+    pub last_modified: Option<Timestamp>,
 }

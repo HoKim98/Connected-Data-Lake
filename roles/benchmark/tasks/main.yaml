@@ -1,0 +1,55 @@
+---
+# - name: Install build dependencies
+#   ansible.builtin.apt:
+#     pkg:
+#       - build-essential
+#       - coreutils
+#       - just
+#       - rustup
+#     state: present
+#   delegate_to: localhost
+#   run_once: true
+
+# - name: Install dependencies
+#   ansible.builtin.apt:
+#     pkg:
+#       - coreutils
+#       - grep
+#       - curl
+#     state: present
+
+- name: Set artifacts context
+  ansible.builtin.set_fact:
+    _bin_dir: "/tmp/benchmark-{{ now(fmt='%Y%m%dT%H%M%S%f') }}-bin"
+  delegate_to: localhost
+  run_once: true
+
+- name: Build artifacts | scenarios
+  ansible.builtin.shell:
+    cmd: just build-benchmark-artifacts-scenarios
+  environment:
+    BENCHMARK_TARGET_DIR: "{{ benchmark_bin_dir }}"
+  delegate_to: localhost
+  run_once: true
+
+- name: Generate all combinations
+  ansible.builtin.set_fact:
+    _combinations: "{{ benchmark_vars | expand_factors(benchmark_sets) }}"
+
+- name: Install artifacts
+  ansible.builtin.copy:
+    src: "{{ benchmark_bin_dir }}/"
+    dest: "{{ _bin_dir }}"
+    mode: "0755"
+
+- name: Execute benchmark
+  ansible.builtin.include_tasks: combinations.yaml
+  with_sequence: start=1 end={{ benchmark_epochs }}
+  loop_control:
+    label: "{{ _epoch }}"
+    loop_var: _epoch
+
+- name: Cleanup all artifacts
+  ansible.builtin.file:
+    path: "{{ _bin_dir }}"
+    state: absent

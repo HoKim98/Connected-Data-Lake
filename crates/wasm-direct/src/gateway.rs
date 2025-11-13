@@ -1,205 +1,307 @@
-use std::{io, mem, pin::pin, process::exit};
+use std::{mem, pin::Pin};
 
 use clap::Parser;
-use futures::{StreamExt, select};
-use wasm_direct_async_runtime::{fd::AsAnyFd, net, ops, signal::SignalFd};
-use wasm_direct_runtime_wasmtime::{GlobalRuntime, GlobalRuntimeBuilder};
-
-use crate::{
-    plugin::{Plugin, PluginBuilder},
-    proto::http::{HttpEvent, HttpHandler},
-    watcher::WatcherBuilder,
-    worker::WorkerPool,
+use wasm_direct_core::{
+    RuntimeBuilder,
+    dylib::{
+        handle::{GuestWorkHandleExt, TypedGuestWork, TypedGuestWorkCall},
+        native::NativeWorkModule,
+        wasmtime::{WasmtimeEngine, WasmtimeEngineBuilder},
+    },
+    futures::{FutureExt, select},
+    path::PathBuf,
+    result::Result,
+    signal::SignalFd,
+};
+use wasm_direct_http::{
+    HttpHandle, HttpRoutePatternOwned, HttpServerPool, HttpServerPoolBuilder,
+    LazyHttpHandle, StaticHttpRouter,
 };
 
-#[derive(Debug, Parser)]
-#[group(skip)]
-struct HttpServiceArgs {
-    #[arg(long, env = "BACKLOG", default_value_t = 1024)]
-    backlog: i32,
+use crate::watcher::{ModuleType, WatchEvent};
 
-    #[arg(long, env = "BIND_ADDR")]
-    #[cfg_attr(debug_assertions, arg(default_value = "127.0.0.1:9000"))]
-    #[cfg_attr(not(debug_assertions), arg(default_value = "0.0.0.0:9000"))]
-    bind_addr: net::SocketAddr,
+type HttpRouter = StaticHttpRouter<PathBuf>;
+
+const NAMESPACE: &str = "rpc";
+const NAME: &str = "http";
+
+#[inline]
+const unsafe fn erase_lifetime<'a, Params, Results, H>(
+    call: TypedGuestWorkCall<Params, Results, &mut H>,
+) -> TypedGuestWorkCall<Params, Results, &'a mut H> {
+    unsafe {
+        mem::transmute::<
+            TypedGuestWorkCall<Params, Results, &mut H>,
+            TypedGuestWorkCall<Params, Results, &'a mut H>,
+        >(call)
+    }
 }
 
-/// Execute multiple services.
-///
 #[derive(Debug, Parser)]
 #[group(skip)]
-pub(super) struct Args {
+struct EngineSetBuilder {
     #[command(flatten)]
-    http_service: HttpServiceArgs,
-
-    #[command(flatten)]
-    rt: GlobalRuntimeBuilder<PluginBuilder>,
-
-    #[command(flatten)]
-    watcher: WatcherBuilder,
+    wasmtime: WasmtimeEngineBuilder,
 }
 
-impl Args {
-    pub(super) fn handle(self) {
-        // Parse command-line arguments
-        let Args {
-            http_service: args,
-            mut rt,
-            watcher,
-        } = self;
+impl EngineSetBuilder {
+    /// Creates an [`EngineSet`].
+    fn build(self) -> Result<EngineSet> {
+        let Self { wasmtime } = self;
+        Ok(EngineSet {
+            wasmtime: wasmtime.build()?,
+        })
+    }
+}
 
-        // Start catching signals
-        // NOTE: It should be created before spawning worker threads!
-        // SAFETY: It's an unique SIGINT handler.
-        let signalfd = unsafe { SignalFd::new() };
+struct EngineSet {
+    wasmtime: WasmtimeEngine,
+}
 
-        // Infer the number of available workers
-        let mut num_workers = rt.engine.async_rt.pool.get_max_local_threads();
-        if rt.engine.async_rt.pool.get_schedule_current_thread() {
-            num_workers += 1;
+impl EngineSet {
+    async fn build_http_handle_native(
+        &self,
+        server: &HttpServerPool<HttpRouter>,
+        filename: PathBuf,
+    ) -> Result<()> {
+        // load
+        let module = unsafe { NativeWorkModule::new(&filename)? };
+
+        // get a module
+        let namespace = NAMESPACE.into(); // static
+        let name = NAME.into(); // static
+        let template = unsafe { module.get(namespace, name)? };
+
+        // parse the manifest
+        let mut work = template.instantiate();
+        let route: HttpRoutePatternOwned = work.manifest()?;
+
+        // create a handler
+        #[cfg(feature = "tracing")]
+        let key = filename.to_string();
+        let handler = move || {
+            // cast
+            let mut work: TypedGuestWork<(HttpHandle,), (), _> =
+                template.instantiate().typed().ok()?;
+
+            #[cfg(feature = "tracing")]
+            ::tracing::debug!("Created a new handler instance: {key}");
+
+            // delegate
+            Some(move |handle: HttpHandle| {
+                // SAFETY: The work must be captured in this closure.
+                unsafe { erase_lifetime(work(handle)) }
+            })
+        };
+
+        // register
+        let key = filename.clone();
+        if let Err(error) = server.register(key, route, handler).await {
+            #[cfg(feature = "tracing")]
+            ::tracing::error!("Failed to register an HTTP handler: {error}");
+            let _ = error;
         }
 
-        // Build a new runtime
-        let (rt, async_rt) = rt.build().expect("Failed to build a runtime");
+        // complete
+        #[cfg(feature = "tracing")]
+        ::tracing::info!(
+            "Loaded an HTTP handler: {}",
+            filename.to_std().display()
+        );
+        Ok(())
+    }
 
-        // Start handling events
-        let result = async_rt.local().block_on(async move {
-            // Start a service
-            let event_loop = EventLoop {
-                args,
-                num_workers,
-                rt,
-                signalfd,
-                watcher,
-            };
-            event_loop.handle().await
-        });
+    async fn build_http_handle_wasmtime(
+        &self,
+        server: &HttpServerPool<HttpRouter>,
+        filename: PathBuf,
+    ) -> Result<()> {
+        type Arch = u32;
 
-        // Shutdown
-        match result {
-            Ok(()) => (),
-            Err(error) => {
-                #[cfg(feature = "tracing")]
-                ::tracing::error!("{error}");
-                let _ = error;
-                exit(1)
+        // load
+        let module = self.wasmtime.load::<Arch>(&**filename)?;
+
+        // get a module
+        let namespace = NAMESPACE.into(); // static
+        let name = NAME.into(); // static
+        let template = module.get(namespace, name)?;
+
+        // parse the manifest
+        let mut work = template.instantiate()?;
+        let route: HttpRoutePatternOwned = work.manifest()?;
+
+        // create a handler
+        #[cfg(feature = "tracing")]
+        let key = filename.to_string();
+        let handler = move || {
+            // cast
+            let mut work: TypedGuestWork<(Arch,), (), _> =
+                template.instantiate().ok()?.typed().ok()?;
+
+            // allocate
+            let (virt, phy) =
+                work.alloc_uninit::<LazyHttpHandle<Arch>>().ok()?;
+
+            #[cfg(feature = "tracing")]
+            ::tracing::debug!("Created a new handler instance: {key}");
+
+            // delegate
+            Some(move |mut handle: HttpHandle| {
+                // Clone
+                unsafe { phy.as_mut_unchecked().clone_from(&mut handle) };
+
+                // SAFETY: The work must be captured in this closure.
+                unsafe { erase_lifetime(work(virt)) }
+            })
+        };
+
+        // register
+        let key = filename.clone();
+        if let Err(error) = server.register(key, route, handler).await {
+            #[cfg(feature = "tracing")]
+            ::tracing::error!("Failed to register an HTTP handler: {error}");
+            let _ = error;
+        }
+
+        // complete
+        #[cfg(feature = "tracing")]
+        ::tracing::info!(
+            "Loaded an HTTP handler: {}",
+            filename.to_std().display()
+        );
+        Ok(())
+    }
+
+    #[inline]
+    async fn build_http_handle(
+        &self,
+        server: &HttpServerPool<HttpRouter>,
+        filename: PathBuf,
+        ty: ModuleType,
+    ) -> Result<()> {
+        match ty {
+            ModuleType::Native => {
+                self.build_http_handle_native(server, filename).await
+            }
+            ModuleType::Wasm => {
+                self.build_http_handle_wasmtime(server, filename).await
             }
         }
     }
 }
 
-struct EventLoop {
-    args: HttpServiceArgs,
-    num_workers: usize,
-    rt: GlobalRuntime<Plugin>,
-    signalfd: SignalFd,
-    watcher: WatcherBuilder,
+async fn handle_event(
+    engine: &EngineSet,
+    server: &HttpServerPool<HttpRouter>,
+    event: WatchEvent,
+) {
+    match event {
+        WatchEvent::Create(path, ty) => {
+            let path = match path.try_into() {
+                Ok(path) => path,
+                Err(_) => return,
+            };
+            if let Err(error) = engine.build_http_handle(server, path, ty).await
+            {
+                #[cfg(feature = "tracing")]
+                ::tracing::error!("Failed to create an HTTP handler: {error}");
+                let _ = error;
+            }
+        }
+        WatchEvent::Delete(path) => {
+            let path = match path.try_into() {
+                Ok(path) => path,
+                Err(_) => return,
+            };
+            if let Err(error) = server.unregister(path).await {
+                #[cfg(feature = "tracing")]
+                ::tracing::error!("Failed to delete an HTTP handler: {error}");
+                let _ = error;
+            }
+        }
+    }
 }
 
-impl EventLoop {
-    async fn handle(self) -> io::Result<()> {
+/// Execute a standalone HTTP gateway service.
+#[derive(Debug, Parser)]
+#[group(skip)]
+pub(super) struct Builder {
+    #[command(flatten)]
+    engine: EngineSetBuilder,
+
+    #[command(flatten)]
+    server: HttpServerPoolBuilder,
+
+    #[command(flatten)]
+    watcher: crate::watcher::Builder,
+}
+
+impl Builder {
+    pub(super) fn handle(self, rt: RuntimeBuilder) -> Result<()> {
         let Self {
-            args: HttpServiceArgs { backlog, bind_addr },
-            mut rt,
-            num_workers,
-            signalfd,
+            engine,
+            server,
             watcher,
         } = self;
 
-        // Spawn workers
-        let handler = |rt, state| HttpHandler::new(rt, state);
-        let mut pool = WorkerPool::new(num_workers, handler, &mut rt);
+        // start an event loop
+        rt.try_block_on(async move {
+            // start catching signals
+            // NOTE: It should be created before spawning worker threads!
+            let signalfd = SignalFd::new()?;
 
-        // Build a new watcher
-        let watcher = watcher.build(rt)?;
+            // create engines
+            let engine = engine.build()?;
 
-        // Start accepting new connections
-        let stream = net::TcpStream::bind(bind_addr).await?;
-        let listener = stream.listen(backlog).await?;
+            // launch a watcher
+            let (watcher_rx, watcher_handle) = watcher.build().spawn().await?;
 
-        // Get the listener fd
-        let fd = listener.as_any_fd();
+            // bind
+            let server = server.build().await?;
 
-        // Start handling events
-        {
-            // Start subscribing handler events
-            let mut accepts = listener.to_stream();
+            // define a server future
+            let mut server_loop = server.loop_forever().fuse();
 
-            // Start subscribing watcher events
-            let watches = watcher.to_stream();
-            let mut watches = pin!(watches);
-
-            // Poll all
-            let mut accept = accepts.next();
-            let mut signal = signalfd.next();
-            let mut watch = watches.next();
+            // start
+            let mut signal_next = signalfd.next().fuse();
+            let mut watcher_next = watcher_rx.next().fuse();
             loop {
                 select! {
-                    // Delegate a handler event
-                    result = accept => match result {
-                        Some(Ok(event)) => {
-                            let event = HttpEvent::Accept(event);
-                            pool.send(event).await;
-                            accept = accepts.next();
-                        },
-                        Some(Err(error)) => {
-                            #[cfg(feature = "tracing")]
-                            ::tracing::error!("Failed to listen new connections: {error}");
-                            let _ = error;
-                            break;
-                        }
-                        None => break,
+                    // stop
+                    _ = unsafe { Pin::new_unchecked(&mut server_loop) } => {
+                        #[cfg(feature = "tracing")]
+                        ::tracing::error!("Closed server");
+                        break;
                     },
-                    // Handle a signal
-                    result = signal => match result {
-                        Ok(_) => {
-                            #[cfg(feature = "tracing")]
-                            ::tracing::info!("Catched Ctrl+C");
-                            break;
-                        }
-                        Err(error) => {
-                            #[cfg(feature = "tracing")]
-                            ::tracing::error!("Failed to receive a signal: {error}");
-                            let _ = error;
-                            break;
-                        },
+                    _ = unsafe { Pin::new_unchecked(&mut signal_next) } => {
+                        #[cfg(feature = "tracing")]
+                        ::tracing::info!("Caught Ctrl+C");
+                        break;
                     },
-                    // Broadcast a watcher event
-                    result = watch => match result {
-                        Some(Ok(event)) => {
-                            pool.broadcast(event).await;
-                            watch = watches.next();
-                        },
-                        Some(Err(error)) => {
-                            #[cfg(feature = "tracing")]
-                            ::tracing::error!("Failed to receive a watcher events: {error}");
-                            let _ = error;
-                            break;
+                    // handle sidecars
+                    result = unsafe { Pin::new_unchecked(&mut watcher_next) } => {
+                        if let Ok(event) = result {
+                            handle_event(&engine, &server, event).await;
+
+                            // requeue
+                            watcher_next = watcher_rx.next().fuse();
                         }
-                        None => break,
                     },
                 }
             }
-        }
+            drop(server_loop);
+            drop(signal_next);
+            drop(watcher_next);
 
-        #[cfg(feature = "tracing")]
-        ::tracing::info!("Terminating");
+            // terminate
+            let _ = watcher_rx.close().await;
+            watcher_handle.thread().unpark();
+            let _ = watcher_handle.join();
+            let _ = server.close().await;
+            let _ = signalfd.close().await;
 
-        // Close the signalfd
-        drop(signalfd);
-
-        // Close the watchers
-        drop(watcher);
-
-        // Close the handler
-        let how = net::Shutdown::Both;
-        ops::socket_shutdown(fd, how).await.ok();
-        ops::close(fd).await.ok();
-        mem::forget(listener);
-
-        // Close the pool
-        pool.terminate().await;
-
-        Ok(())
+            // complete
+            Ok(())
+        })
     }
 }

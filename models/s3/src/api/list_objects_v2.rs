@@ -1,6 +1,8 @@
+extern crate alloc;
+
 use alloc::{string::String, vec::Vec};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
@@ -43,10 +45,14 @@ pub struct ObjectContent {
         feature = "serde",
         serde(default, skip_serializing_if = "Option::is_none")
     )]
-    pub last_modified: Option<DateTime<Utc>>,
+    pub last_modified: Option<Timestamp>,
     #[cfg_attr(
         feature = "serde",
-        serde(default, rename = "ETag", skip_serializing_if = "Option::is_none")
+        serde(
+            default,
+            rename = "ETag",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
     pub etag: Option<String>,
     pub size: u64,

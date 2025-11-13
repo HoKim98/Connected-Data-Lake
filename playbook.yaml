@@ -1,0 +1,40 @@
+---
+- name: Run benchmark matrix | log_filter | grep
+  hosts: bench_log_filter_grep
+  gather_facts: true
+  roles:
+    - role: benchmark
+  vars:
+    benchmark_results_dir: "{{ benchmark_template_log_filter_grep['benchmark_results_dir'] }}"
+    benchmark_vars: "{{ benchmark_template_log_filter_grep['benchmark_vars'] }}"
+    scenarios: "{{ benchmark_template_log_filter_grep['scenarios'] }}"
+
+- name: Run benchmark matrix | log_filter | local
+  hosts: bench_log_filter_local
+  gather_facts: true
+  roles:
+    - role: benchmark
+  vars:
+    benchmark_results_dir: "{{ benchmark_template_log_filter_local['benchmark_results_dir'] }}"
+    benchmark_vars: "{{ benchmark_template_log_filter_local['benchmark_vars'] }}"
+    scenarios: "{{ benchmark_template_log_filter_local['scenarios'] }}"
+
+- name: Run benchmark matrix | log_filter | lake
+  hosts: bench_log_filter_lake
+  gather_facts: true
+  roles:
+    - role: benchmark
+  vars:
+    benchmark_results_dir: "{{ benchmark_template_log_filter_lake['benchmark_results_dir'] }}"
+    benchmark_vars: "{{ benchmark_template_log_filter_lake['benchmark_vars'] }}"
+    scenarios: "{{ benchmark_template_log_filter_lake['scenarios'] }}"
+
+- name: Run benchmark matrix | log_filter | offload
+  hosts: bench_log_filter_offload
+  gather_facts: true
+  roles:
+    - role: benchmark
+  vars:
+    benchmark_results_dir: "{{ benchmark_template_log_filter_offload['benchmark_results_dir'] }}"
+    benchmark_vars: "{{ benchmark_template_log_filter_offload['benchmark_vars'] }}"
+    scenarios: "{{ benchmark_template_log_filter_offload['scenarios'] }}"

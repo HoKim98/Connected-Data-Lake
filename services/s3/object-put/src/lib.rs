@@ -1,73 +1,52 @@
-use cdl::ConnectedDataLake;
-use cdl_model_s3::api::copy_object::CopyObjectResult;
-use wasm_direct_sdk::{prelude::*, proto::http::*};
+#![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
+#![no_std]
 
-#[rpc(
-    route = r"^/[a-z0-9.-]{3,63}(/[A-Za-z0-9%_.-]+)+/?$",
-    method = "PUT",
-    arch = "CPU",
-    protocol = "L7/http"
+use cdl::prelude::{models::api::copy_object::CopyObjectResult, *};
+use wasm_direct_service_s3_object_post::put_object;
+
+#[cfg_attr(
+    feature = "export",
+    offload(
+        route = r"^/[a-z0-9.-]{3,63}(/[A-Za-z0-9%_.-]+)+/?$",
+        method = "PUT",
+        arch = "CPU",
+        protocol = "L7/http"
+    )
 )]
-fn handle(request: Request, response: Response) -> Result<Response> {
-    let headers = request.headers();
-
-    let cdl = ConnectedDataLake::login(&request)?;
-    let bucket = cdl.target_bucket()?;
-    let object = bucket.target_object();
-
-    // Store data
-    match headers.get_first("X-Amz-Copy-Source") {
+pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
+    match handle.get_header_first("X-Amz-Copy-Source") {
         // CopyObject
-        Some(from) => {
-            let create = false;
-            let from = cdl.bucket(&from, create)?.target_object();
-            {
-                let src = from.get()?;
-                let dst = object.create()?;
-                dst.copy_from(&src)?;
-            }
+        Some(path) => {
+            // Sign in
+            let cdl = ConnectedDataLake::login(&handle).await?;
+            let bucket = cdl.target_bucket().await?;
+            let object = bucket.target_object()?;
 
+            // Find
+            let create = false;
+            let bucket = cdl.bucket(path, create).await?;
+            let key = bucket.target_object()?;
+
+            // Call
+            let src = key.open().await?;
+            let dst = &object;
+            let result = src.copy_to(dst).await;
+
+            // Close
+            let _ = src.close().await;
+            result?;
+
+            // Return
             let body = CopyObjectResult {
                 etag: None,
                 last_modified: None,
             };
-            response.with_body(&body, FileType::Xml)
+            handle.ok().await?.xml(&body).await
         }
         // PutObject
         None => {
-            let body = request.body()?;
-            let from = match headers.get_first("x-amz-content-sha256").as_deref() {
-                Some("STREAMING-AWS4-HMAC-SHA256-PAYLOAD") => {
-                    body.chunked(ChunkMode::TransferEncoding);
-                    // if let Some(len) = headers
-                    //     .get_first("x-amz-decoded-content-length")
-                    //     .as_deref()
-                    //     .and_then(|s| s.parse().ok())
-                    // {
-                    //     body.reserve(len)?;
-                    // }
-                    // body
-                    body
-                }
-                Some("UNSIGNED-PAYLOAD") | None => {
-                    // TODO: To be implemented!
-                    let kind = ErrorKind::Io(IoErrorKind::Unsupported);
-                    let message = Some(format!("Multipart upload is not supported yet"));
-                    return Err(Error { kind, message });
-                }
-                Some(chunked) => {
-                    let kind = ErrorKind::Io(IoErrorKind::InvalidInput);
-                    let message = Some(format!("Unknown content hash: {chunked:?}"));
-                    return Err(Error { kind, message });
-                }
-            };
-            {
-                let src = &from;
-                let dst = object.create()?;
-                dst.copy_from_file(src)?;
-            }
-
-            Ok(response)
+            let api = put_object::Api { handle };
+            api.handle().await
         }
     }
 }

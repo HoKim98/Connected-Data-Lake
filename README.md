@@ -1,5 +1,7 @@
 # Connected Data Lake
 
+![Logo](assets/logo.png)
+
 ## Installation
 
 To build the GStreamer bindings or anything depending on them, you need to have `just` installed.

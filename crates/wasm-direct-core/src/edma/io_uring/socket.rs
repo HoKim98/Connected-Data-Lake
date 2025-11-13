@@ -1,0 +1,205 @@
+use core::{ffi::c_void, ptr};
+
+use io_uring::{opcode, types};
+
+use crate::{
+    builtins::pipe::Pipe,
+    dylib::abi::CURRENT_GUEST,
+    edma::blocking::socket::{SocketAddr, setsockopts},
+    fd, net,
+    result::Result,
+};
+
+impl crate::builtins::socket::Socket for super::LocalIoUring {
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
+    #[inline]
+    async fn accept_raw(&self, fd: fd::RawFd) -> Result<fd::RawFd> {
+        let fd = types::Fd(crate::fd::validate(fd)?);
+        let addr = ptr::null_mut();
+        let addrlen = ptr::null_mut();
+        let entry = opcode::Accept::new(fd, addr, addrlen).build();
+        super::try_block_on(entry).await
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
+    async fn bind_tcp_raw(
+        &self,
+        addr: net::RawSocketAddr,
+    ) -> Result<fd::RawFd> {
+        // Define a protocol
+        let domain = ::libc::AF_INET;
+        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_STREAM;
+        let protocol = ::libc::IPPROTO_IP;
+
+        // Create a new socket
+        let family = domain as u16;
+        let (address, addrlen) = SocketAddr::new(addr.into(), family);
+        let entry = opcode::Socket::new(domain, socket_type, protocol).build();
+        let fd = types::Fd(super::try_block_on(entry).await?);
+
+        let setsockopt = |level: i32, optname: i32, optval: &i32| {
+            let level = level as _;
+            let optname = optname as _;
+            let optlen = size_of_val(optval) as _;
+            let optval = (optval as *const i32).cast();
+            let entry =
+                opcode::SetSockOpt::new(fd, level, optname, optval, optlen)
+                    .build();
+            super::spawn_link(entry)
+        };
+        setsockopts!(setsockopt);
+
+        // Bind the socket
+        let entry = {
+            let address = (&address as *const SocketAddr).cast();
+            let addrlen = addrlen as _;
+            opcode::Bind::new(fd, address, addrlen).build()
+        };
+        if let Err(error) = super::try_block_on(entry).await {
+            // Close
+            let _ = self.close(fd.0).await;
+            return Err(error);
+        }
+
+        // Complete
+        Ok(fd.0)
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
+    async fn connect_tcp_raw(
+        &self,
+        addr: net::RawSocketAddr,
+    ) -> Result<fd::RawFd> {
+        // Define a protocol
+        let domain = ::libc::AF_INET;
+        let socket_type = ::libc::SOCK_CLOEXEC | ::libc::SOCK_STREAM;
+        let protocol = ::libc::PROT_NONE;
+
+        // Create a new socket
+        let family = domain as u16;
+        let (address, addrlen) = SocketAddr::new(addr.into(), family);
+        let entry = opcode::Socket::new(domain, socket_type, protocol).build();
+        let fd = types::Fd(super::try_block_on(entry).await?);
+
+        // Connect
+        let addr = (&address as *const SocketAddr).cast();
+        let addrlen = addrlen as _;
+        let entry = opcode::Connect::new(fd, addr, addrlen).build();
+        if let Err(error) = super::try_block_on(entry).await {
+            // Close
+            let _ = self.close(fd.0).await;
+            return Err(error);
+        }
+
+        // Complete
+        Ok(fd.0)
+    }
+
+    #[inline]
+    async fn listen(&self, fd: fd::RawFd, backlog: i32) -> Result<()> {
+        let fd = types::Fd(crate::fd::validate(fd)?);
+        let entry = opcode::Listen::new(fd, backlog).build();
+        let ret = super::try_block_on(entry).await?;
+        debug_assert_eq!(ret, 0); // SUCCESS
+        Ok(())
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
+    #[inline]
+    async unsafe fn recv_raw(
+        &self,
+        src: fd::RawFd,
+        dst: *mut c_void,
+        count: u64,
+        nonblock: bool,
+    ) -> Result<u64> {
+        // do nothing if the count is zero
+        if count == 0 {
+            return Ok(0);
+        }
+
+        // skip using io-uring for small non-blocking I/O
+        if nonblock && self.force_nonblock() {
+            return unsafe {
+                crate::edma::blocking::socket::recv_raw(
+                    src, dst, count, nonblock,
+                )
+            }
+            .await;
+        }
+
+        // validate the memory boundary
+        // SAFETY: impl u8: Copy
+        unsafe { CURRENT_GUEST.map_slice_with_ptr(dst, count)? };
+
+        let fd = types::Fd(crate::fd::validate(src)?);
+        let handle = move |state: &super::io::AsyncPipeState| {
+            let buf = unsafe { dst.byte_add(state.done()).cast::<u8>() };
+            let len = state.remaining().try_into().unwrap_or(u32::MAX);
+            let flags = 0;
+            opcode::Recv::new(fd, buf, len).flags(flags).build()
+        };
+        super::io::AsyncPipeBuilder::default()
+            .nonblock(nonblock)
+            .total_bytes(count)
+            .repeat(handle)
+            .await
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
+    #[inline]
+    async unsafe fn send_raw(
+        &self,
+        src: *const c_void,
+        dst: fd::RawFd,
+        count: u64,
+        nonblock: bool,
+    ) -> Result<u64> {
+        // do nothing if the count is zero
+        if count == 0 {
+            return Ok(0);
+        }
+
+        // skip using io-uring for small non-blocking I/O
+        if nonblock && self.force_nonblock() {
+            return unsafe {
+                crate::edma::blocking::socket::send_raw(
+                    src, dst, count, nonblock,
+                )
+            }
+            .await;
+        }
+
+        // validate the memory boundary
+        // SAFETY: impl u8: Copy
+        unsafe { CURRENT_GUEST.map_slice_with_ptr(src, count)? };
+
+        let fd = types::Fd(crate::fd::validate(dst)?);
+        let handle = move |state: &super::io::AsyncPipeState| {
+            let buf = unsafe { src.byte_add(state.done()).cast::<u8>() };
+            let len = state.remaining().try_into().unwrap_or(u32::MAX);
+            let flags = ::libc::MSG_NOSIGNAL;
+            opcode::Send::new(fd, buf, len).flags(flags).build()
+        };
+        super::io::AsyncPipeBuilder::default()
+            .nonblock(nonblock)
+            .total_bytes(count)
+            .repeat(handle)
+            .await
+    }
+}

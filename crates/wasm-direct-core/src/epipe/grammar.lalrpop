@@ -1,0 +1,69 @@
+use alloc::vec;
+
+use super::*;
+
+grammar;
+
+pub Seq: Vec<Plan<'input>> = {
+    <item: Plan> => vec![item],
+    <mut list: Seq> "!" <item: Plan> => {
+        list.push(item);
+        list
+    },
+}
+Plan: Plan<'input> = {
+    <kind: Iden> <args: Args?> => Plan {
+        kind,
+        ptr: false,
+        args: args.unwrap_or_default(),
+    },
+    <kind: IdenRef> => Plan {
+        kind,
+        ptr: true,
+        args: Default::default(),
+    },
+};
+
+pub Args: Arguments<'input> = {
+    <item: Arg> => {
+        let mut map = Arguments::default();
+        map.insert(item.key, item.value);
+        map
+    },
+    <mut map: Args> ","? <item: Arg> => {
+        map.insert(item.key, item.value);
+        map
+    },
+}
+Arg: Argument<'input> = <key: Iden> "=" <value: Value> => Argument {
+    key,
+    value,
+};
+
+Value: Value = {
+    // handle arbitrary precision number
+    Number => Value::Number(<>),
+    String => Value::String(<>.into()),
+};
+String: &'input str = {
+    Iden,
+    r"[/\._\-~a-zA-Z0-9]+",
+    <s:r#"'([^'\\]*(?:\\.[^'\\]*)*)'"#> => &s[1..s.len() - 1],
+    <s:r#""([^'\\]*(?:\\.[^'\\]*)*)""#> => &s[1..s.len() - 1],
+}
+Number: Number = {
+    r"-?0|([1-9]+[0-9]*)|([0-9]*\.[0-9]+)|([0-9]+\.[0-9]*)" => Number::Dynamic(<>.into()),
+}
+
+IdenRef: &'input str = <s:r"[a-z][-a-z0-9]*\."> => &s[..s.len() - 1];
+Iden: &'input str = r"[a-z][-a-z0-9]*";
+
+match {
+    r"[a-z][-a-z0-9]*",
+} else {
+    r"[a-z][-a-z0-9]*\.",
+    r"-?0|([1-9]+[0-9]*)|([0-9]*\.[0-9]+)|([0-9]+\.[0-9]*)",
+} else {
+    r"[/\._\-~a-zA-Z0-9]+",
+    _
+}

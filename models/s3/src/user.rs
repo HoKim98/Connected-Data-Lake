@@ -1,3 +1,5 @@
+extern crate alloc;
+
 use alloc::string::String;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

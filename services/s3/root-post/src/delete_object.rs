@@ -1,31 +1,36 @@
-use cdl::ConnectedDataLake;
-use cdl_model_s3::api::delete_object::{Delete, DeleteResult, Deleted, Object};
-use wasm_direct_sdk::{prelude::*, proto::http::*};
+extern crate alloc;
 
-pub struct Api {
-    pub request: Request,
-    pub response: Response,
+use alloc::vec::Vec;
+
+use cdl::prelude::{
+    models::api::delete_object::{Delete, DeleteResult, Deleted, Object},
+    *,
+};
+
+pub(super) struct Api {
+    pub handle: HttpHandle,
 }
 
 impl Api {
-    pub fn handle(self) -> Result<Response> {
-        let Self { request, response } = self;
-        let Delete { quiet, object } = request.parse_body(FileType::Xml)?;
+    pub(super) async fn handle(self) -> Result<HttpResponse> {
+        let Self { mut handle } = self;
+        let Delete { quiet, object } = handle.xml().await?;
 
-        // Login
-        let cdl = ConnectedDataLake::login(&request)?;
-        let bucket = cdl.target_bucket()?;
+        // Sign in
+        let cdl = ConnectedDataLake::login(&handle).await?;
+        let bucket = cdl.target_bucket().await?;
 
         // Delete object(s)
         let mut deleted = Vec::with_capacity(object.len());
         for Object { key } in object {
-            bucket.object(&key).delete(RemoveOptions::All)?;
+            bucket.object(&key)?.delete().await?;
             if !quiet {
                 deleted.push(Deleted { key });
             }
         }
 
+        // Return
         let body = DeleteResult { deleted };
-        response.with_body(&body, FileType::Xml)
+        handle.ok().await?.xml(&body).await
     }
 }

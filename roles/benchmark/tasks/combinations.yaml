@@ -1,0 +1,12 @@
+---
+- name: Set benchmark group
+  ansible.builtin.set_fact:
+    benchmark_group: "{{ now(fmt='%Y%m%dT%H%M%S%f') }}"
+  delegate_to: localhost
+  run_once: true
+
+- name: Execute each combination
+  ansible.builtin.include_tasks: combination.yaml
+  loop: "{{ _combinations }}"
+  loop_control:
+    loop_var: _combo

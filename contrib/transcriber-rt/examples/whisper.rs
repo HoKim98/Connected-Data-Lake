@@ -4,8 +4,8 @@ use std::{fs, mem::transmute};
 
 use string_combiner::{
     msa::{
-        AlignedSequence, AlignedToken, GreedyMultipleSequenceAligner, MultipleSequenceAlignment,
-        Scoring, SequenceMatch,
+        AlignedSequence, AlignedToken, GreedyMultipleSequenceAligner,
+        MultipleSequenceAlignment, Scoring, SequenceMatch,
     },
     token::AlignmentTokenMergeVisitor,
 };
@@ -32,7 +32,8 @@ fn main() {
 
     let mut vad = {
         let params = WhisperVadContextParams::new();
-        WhisperVadContext::new(&path_to_vad, params).expect("failed to create a vad")
+        WhisperVadContext::new(&path_to_vad, params)
+            .expect("failed to create a vad")
     };
 
     // TODO: Add support for real-time streaming simulation
@@ -40,7 +41,8 @@ fn main() {
     // assume we have a buffer of audio data
     // here we'll make a fake one, floating point samples, 32 bit, 16KHz, mono
     // let audio_data = vec![0_f32; 16000 * 2];
-    let audio_data = fs::read(path_to_audio).expect("failed to open a raw audio file");
+    let audio_data =
+        fs::read(path_to_audio).expect("failed to open a raw audio file");
     let audio_data: Vec<f32> =
         unsafe { transmute(audio_data.into_chunks::<{ size_of::<f32>() }>()) };
 
@@ -50,7 +52,7 @@ fn main() {
     // let sample_buffer_size = 4096 * 4;
     // let sample_buffer_size = 16000;
     let mut segments = vec![];
-    let mut commited = vec![AlignedToken {
+    let mut committed = vec![AlignedToken {
         count: 0,
         data: Word {
             t0: 0,
@@ -73,7 +75,7 @@ fn main() {
         for epoch in 0..1 {
             let is_first = epoch == 0;
             let inputs = if is_first {
-                Some(commited.clone())
+                Some(committed.clone())
             } else {
                 None
             };
@@ -84,9 +86,14 @@ fn main() {
                     segments
                         .iter()
                         .filter(|&segment| {
-                            segment.words.first().is_some_and(|w| w.t0 >= sentence_t1)
+                            segment
+                                .words
+                                .first()
+                                .is_some_and(|w| w.t0 >= sentence_t1)
                         })
-                        // .map(|words| words.iter().cloned().map(AlignedToken::new).collect()),
+                        // .map(|words|
+                        // words.iter().cloned().map(AlignedToken::new).
+                        // collect()),
                         .map(|segment| {
                             segment
                                 .words
@@ -113,7 +120,11 @@ fn main() {
             }
 
             let score = |a: &AlignedToken<Word>, b: &AlignedToken<Word>| {
-                if a == b { 2i32 } else { -3i32 }
+                if a == b {
+                    2i32
+                } else {
+                    -3i32
+                }
             };
             let scoring = Scoring::new(-5, -1, score);
 
@@ -173,7 +184,8 @@ fn main() {
                 }
             };
 
-            let aligner = GreedyMultipleSequenceAligner::new(match_fn, score_fn);
+            let aligner =
+                GreedyMultipleSequenceAligner::new(match_fn, score_fn);
             let visitor = AlignmentTokenMergeVisitor::default();
 
             let merged = aligner
@@ -181,23 +193,25 @@ fn main() {
                 .expect("Failed to concat texts");
 
             // Commit the stable words
-            let has_commits = merged.value.first().is_some_and(|t| t.data.text == "[BOS]");
+            let has_commits =
+                merged.value.first().is_some_and(|t| t.data.text == "[BOS]");
             for (token_idx, token) in merged.value.iter().enumerate() {
                 if epoch == 0 && !has_commits && token_idx == 0 {
-                    for token in &commited {
+                    for token in &committed {
                         sentence.push_str(&token.data.text);
                     }
                     sentence.push_str("[EOS]");
                 }
                 sentence.push_str(&token.data.text);
-                if epoch == 0 && has_commits && token_idx + 1 == commited.len() {
+                if epoch == 0 && has_commits && token_idx + 1 == committed.len()
+                {
                     sentence.push_str("[EOS]");
                 }
 
                 // {
                 //     if token.data.t1 <= commit_ts + commit_length * 100 {
                 //         commit_ts = token.data.t1;
-                //         commited.push(token.clone());
+                //         committed.push(token.clone());
                 //     }
                 // }
             }
@@ -213,7 +227,7 @@ fn main() {
             }
         }
 
-        // let commited: Vec<_> = commited
+        // let committed: Vec<_> = committed
         //     .iter()
         //     .flat_map(|token| &token.data.text)
         //     .copied()
@@ -222,7 +236,7 @@ fn main() {
         // Print the segment to stdout.
         println!(
             // "{}{}",
-            // String::from_utf8_lossy(&commited),
+            // String::from_utf8_lossy(&committed),
             "[{:06.03}]{sentence}",
             (current_ts as f32) / 1000.0,
         );
@@ -240,15 +254,16 @@ fn main() {
     //     let start_timestamp = segment.start_timestamp();
     //     let end_timestamp = segment.end_timestamp();
 
-    //     let first_token_dtw_ts = segment.get_token(0).map_or(-1, |t| t.token_data().t_dtw);
-    //     // Print the segment to stdout.
+    //     let first_token_dtw_ts = segment.get_token(0).map_or(-1, |t|
+    // t.token_data().t_dtw);     // Print the segment to stdout.
     //     println!(
     //         "[{} - {} ({})]: {}",
     //         start_timestamp, end_timestamp, first_token_dtw_ts, segment
     //     );
 
     //     // // Format the segment information as a string.
-    //     // let line = format!("[{} - {}]: {}\n", start_timestamp, end_timestamp, segment);
+    //     // let line = format!("[{} - {}]: {}\n", start_timestamp,
+    // end_timestamp, segment);
 
     //     // // Write the segment information to the file.
     //     // file.write_all(line.as_bytes())

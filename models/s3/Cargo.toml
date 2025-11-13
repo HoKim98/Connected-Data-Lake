@@ -21,10 +21,11 @@ workspace = true
 
 [features]
 default = []
-std = ["chrono/std", "serde?/std"]
+std = ["jiff/std", "serde?/std"]
 
-serde = ["chrono/serde", "dep:serde"]
+# Serde
+serde = ["dep:serde", "jiff/serde"]
 
 [dependencies]
-chrono = { workspace = true, features = ["alloc"] }
-serde = { workspace = true, optional = true, features = ["derive"] }
+jiff = { workspace = true, features = ["alloc"] }
+serde = { workspace = true, optional = true, features = ["alloc", "derive"] }

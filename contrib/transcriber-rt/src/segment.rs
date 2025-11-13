@@ -62,7 +62,7 @@ impl fmt::Display for Segment {
 
 #[derive(Debug, Default)]
 struct StagedSegment {
-    commited: Vec<Word>,
+    committed: Vec<Word>,
     current: Option<Word<Vec<u8>>>,
 }
 
@@ -85,12 +85,15 @@ impl StagedSegment {
             if text.starts_with(b" ") {
                 // ([last])([ ][word]) -> ([last][ ])([word])
                 last.text.push(b' ');
-                self.commited.push(last.commit()?);
+                self.committed.push(last.commit()?);
                 self.current = Some(trim(word));
                 Some(())
-            } else if text.ends_with(b" ") || text.ends_with(b".") || text.ends_with(b",") {
+            } else if text.ends_with(b" ")
+                || text.ends_with(b".")
+                || text.ends_with(b",")
+            {
                 // ([last][ ])([word])
-                self.commited.push(last.commit()?);
+                self.committed.push(last.commit()?);
                 self.current = Some(trim(word));
                 Some(())
             } else {
@@ -109,14 +112,17 @@ impl StagedSegment {
 
     fn finish(self) -> Option<Segment> {
         let Self {
-            commited: mut words,
+            committed: mut words,
             current,
         } = self;
 
         if let Some(mut word) = current {
             // ([word] )
             let text = &mut word.text;
-            if !(text.ends_with(b" ") || text.ends_with(b".") || text.ends_with(b",")) {
+            if !(text.ends_with(b" ")
+                || text.ends_with(b".")
+                || text.ends_with(b","))
+            {
                 text.push(b' ');
             }
             words.push(word.commit()?);

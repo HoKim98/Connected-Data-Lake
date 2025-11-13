@@ -1,7 +1,10 @@
-mod put_object;
+#![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
+#![no_std]
 
+pub mod put_object;
+
+use cdl::prelude::*;
 use serde::Deserialize;
-use wasm_direct_sdk::{prelude::*, proto::http::*};
 
 #[derive(Default, Deserialize)]
 enum Uploads {
@@ -17,24 +20,25 @@ struct Query {
     uploads: Option<Uploads>,
 }
 
-#[rpc(
-    route = r"^/[a-z0-9.-]{3,63}(/[A-Za-z0-9%_.-]+)+/?$",
-    method = "POST",
-    arch = "CPU",
-    protocol = "L7/http"
+#[cfg_attr(
+    feature = "export",
+    offload(
+        route = r"^/[a-z0-9.-]{3,63}(/[A-Za-z0-9%_.-]+)+/?$",
+        method = "POST",
+        arch = "CPU",
+        protocol = "L7/http"
+    )
 )]
-fn handle(request: Request, response: Response) -> Result<Response> {
+pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
     // Parse the user query
-    let Query { uploads } = request.query()?;
+    let Query { uploads } = handle.query()?;
 
     // Call API
     if let Some(Uploads::Request) = uploads {
         // PutObject
-        let api = self::put_object::Api { request, response };
-        api.handle()
+        let api = self::put_object::Api { handle };
+        api.handle().await
     } else {
-        let kind = ErrorKind::Http(StatusCode::BadRequest);
-        let message = None;
-        Err(Error { kind, message })
+        bail!(InvalidInput)
     }
 }

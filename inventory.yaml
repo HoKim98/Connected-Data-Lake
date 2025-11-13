@@ -1,0 +1,232 @@
+---
+all:
+  hosts:
+    benchmark_client:
+    benchmark_server:
+    localhost:
+      ansible_connection: local
+      ansible_python_interpreter: "{{ ansible_playbook_python }}"
+  children:
+    # Grep
+    bench_log_filter_grep:
+      hosts:
+        benchmark_client:
+        # benchmark_server:
+        # localhost:
+
+    # Local
+    bench_log_filter_local:
+      hosts:
+        benchmark_client:
+        # benchmark_server:
+        # localhost:
+
+    # Lake
+    bench_log_filter_lake:
+      hosts:
+        benchmark_client:
+        benchmark_server:
+        # localhost:
+
+    # Offload
+    bench_log_filter_offload:
+      hosts:
+        benchmark_client:
+        benchmark_server:
+        # localhost:
+
+  vars:
+    # Benchmark variables
+    benchmark_epochs: 100
+
+    # Default variables
+    backlog: 0
+    dataset_dir: /opt/datasets
+    edma_kind: ""
+    # gateway_address: "{{ hostvars['benchmark_server'].ansible_default_ipv4.address }}"
+    gateway_num_threads: 0
+    input_file: ""
+    object_type: native
+    output_hash: ""
+
+    # Static variables
+    block_size: 65536 # 64Ki
+    grep_pattern: ERROR
+
+    # Set variables
+    benchmark_sets:
+      log_filter:
+        # https://github.com/logpai/loghub/tree/master/Thunderbird
+        - input_file: "{{ dataset_dir }}/Thunderbird.log"
+          output_hash: 256358e3c3faf140412d17fac0ec40981c97301a9a5c54c8a9bc4e238c114aac
+
+    # Benchmark command templates
+    commands:
+      # Common
+      dd:
+        run: dd if='{{ input_file }}' bs={{ block_size }} status=progress
+        # timeout: "{{ bench_timeout }}"
+      sha256sum:
+        run: sha256sum
+      sync:
+        run: sync && echo 3 | sudo tee /proc/sys/vm/drop_caches
+      validate:
+        run: grep -Posq '{{ output_hash }}'
+
+      # for debugging & testing
+      park:
+        run: sleep infinity
+      "true":
+        run: "true"
+
+      # Local
+      grep:
+        run: grep '{{ grep_pattern }}'
+      grep_inline:
+        run: grep '{{ grep_pattern }}' '{{ input_file }}'
+
+      # Lake
+      curl:
+        run: curl "http://{{ gateway_address }}:9000/scenario/get/{{ object_type }}?path={{ input_file }}"
+
+      # wasm-direct | Local
+      wasm_direct_scenario_log_filter_curl:
+        run: curl -X POST "http://{{ gateway_address }}:9000/scenario/log-filter/{{ object_type }}?path={{ input_file }}&pattern={{ grep_pattern }}"
+      wasm_direct_scenario_log_filter_local:
+        run: wasm-direct-scenario-log-filter-local '{{ grep_pattern }}' --kind '{{ object_type }}'
+
+      # wasm-direct | Offload
+      wasm_direct_gateway:
+        run: >-
+          wasm-direct gateway
+          --addr '{{ gateway_address }}:9000'
+          --backlog {{ backlog }}
+          --edma-kind {{ edma_kind }}
+          --max-local-threads {{ gateway_num_threads }}
+          --watcher-dir '.'
+
+    #######################################################
+    # Benchmark template | log_filter | grep
+    #######################################################
+    benchmark_template_log_filter_grep:
+      # Benchmark variables
+      benchmark_results_dir: ./benchmark/grep
+
+      # Independent variables
+      benchmark_vars:
+        edma_kind: [io-uring]
+
+      # Benchmark Scenarios
+      scenarios:
+        - name: log-filter-grep
+          startup:
+            - name: clear_cache
+              steps: [sync]
+          cleanup: []
+          benchmark:
+            - dd
+            - grep
+            - sha256sum
+            - validate
+
+        - name: log-filter-grep-inline
+          startup:
+            - name: clear_cache
+              steps: [sync]
+          cleanup: []
+          benchmark:
+            - grep_inline
+            - sha256sum
+            - validate
+
+    #######################################################
+    # Benchmark template | log_filter | local
+    #######################################################
+    benchmark_template_log_filter_local:
+      # Benchmark variables
+      benchmark_results_dir: ./benchmark/local
+
+      # Independent variables
+      benchmark_vars:
+        edma_kind: [io-uring]
+        object_type: [native, wasm]
+
+      # Benchmark Scenarios
+      scenarios:
+        - name: log-filter-local
+          startup:
+            - name: clear_cache
+              steps: [sync]
+          cleanup: []
+          benchmark:
+            - dd
+            - wasm_direct_scenario_log_filter_local
+            - sha256sum
+            - validate
+
+    #######################################################
+    # Benchmark template | log_filter | lake
+    #######################################################
+    benchmark_template_log_filter_lake:
+      # Benchmark variables
+      benchmark_results_dir: ./benchmark/lake
+
+      # Independent variables
+      benchmark_vars:
+        backlog: [128]
+        edma_kind: [io-uring]
+        gateway_num_threads: 20
+        object_type: [native]
+
+      # Benchmark Scenarios
+      scenarios:
+        - name: log-filter-lake
+          startup:
+            - name: wasm_direct_gateway
+              steps: [wasm_direct_gateway]
+              background: true
+              group: benchmark_server
+              run_once: true
+            - name: clear_cache
+              steps: [sync]
+              group: benchmark_server
+          cleanup: []
+          benchmark:
+            - curl
+            - grep
+            - sha256sum
+            - validate
+          group: benchmark_client
+
+    #######################################################
+    # Benchmark template | log_filter | offload
+    #######################################################
+    benchmark_template_log_filter_offload:
+      # Benchmark variables
+      benchmark_results_dir: ./benchmark/offload
+
+      # Independent variables
+      benchmark_vars:
+        backlog: [128]
+        edma_kind: [io-uring]
+        gateway_num_threads: 20
+        object_type: [native, wasm]
+
+      # Benchmark Scenarios
+      scenarios:
+        - name: log-filter-curl
+          startup:
+            - name: wasm_direct_gateway
+              steps: [wasm_direct_gateway]
+              background: true
+              group: benchmark_server
+              run_once: true
+            - name: clear_cache
+              steps: [sync]
+              group: benchmark_server
+          cleanup: []
+          benchmark:
+            - wasm_direct_scenario_log_filter_curl
+            - sha256sum
+            - validate
+          group: benchmark_client

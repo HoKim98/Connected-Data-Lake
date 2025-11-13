@@ -17,6 +17,14 @@ version = { workspace = true }
 [lints]
 workspace = true
 
+[[bench]]
+name = "hop"
+harness = false
+
+# [[bench]]
+# name = "simple"
+# harness = false
+
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
@@ -26,4 +34,6 @@ default = []
 wasm-direct-async-runtime = { workspace = true, features = ["io-uring"] }
 wasm-direct-utils = { workspace = true }
 
-equivalent = { workspace = true }
+[dev-dependencies]
+criterion = { workspace = true }
+rand = { workspace = true, features = ["std", "thread_rng"] }

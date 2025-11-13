@@ -57,6 +57,10 @@ RUN apt-get update && apt-get install -y \
     libssl-dev \
     libz-dev \
     libzstd-dev \
+    # LLVM / wasmer
+    clang-21 \
+    libpolly-21-dev \
+    llvm-21 \
     # Cleanup
     && apt-get clean all \
     && rm -rf /var/lib/apt/lists/*

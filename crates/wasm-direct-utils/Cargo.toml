@@ -22,11 +22,6 @@ workspace = true
 [features]
 default = []
 alloc = []
-std = ["alloc", "libc/std"]
-
-clap = ["alloc", "dep:clap"]
-file = ["alloc", "dep:libc"]
+std = []
 
 [dependencies]
-clap = { workspace = true, optional = true, features = ["derive"] }
-libc = { workspace = true, optional = true }

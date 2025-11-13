@@ -19,6 +19,7 @@ export AWS_REGION := env('AWS_REGION', 'us-east-1')
 ## Benchmark
 export BENCHMARK_BUCKET := env('BENCHMARK_BUCKET', 'warp-benchmark-bucket')
 export BENCHMARK_PREFIX := env('BENCHMARK_PREFIX', '')
+export BENCHMARK_TARGET_DIR := env('BENCHMARK_TARGET_DIR', './target/experiments')
 export INFLUXDB3_AUTH_TOKEN := env('INFLUXDB3_AUTH_TOKEN', '')
 export INFLUXDB3_BUCKET := env('INFLUXDB3_BUCKET', 'benchmark-test')
 
@@ -56,9 +57,6 @@ export POOL_MAX_PIPE_SIZE := env('POOL_MAX_PIPE_SIZE', '1048576')
 ## Rust
 export CARGO_HOME := env('CARGO_HOME', x"${HOME}/.cargo")
 
-## OpenDAL
-export OPENDAL_FS_ROOT := env('OPENDAL_FS_ROOT', './data')
-
 # Internal functions
 
 _cargo COMMAND *ARGS:
@@ -66,11 +64,14 @@ _cargo COMMAND *ARGS:
     @# just _service_valkey
     @cargo {{ COMMAND }} {{ ARGS }}
 
+_cargo_build_artifact PATH *ARGS: install-dev
+    @just _cargo_run build -Z 'unstable-options' --artifact-dir "{{ PATH }}" --profile production {{ ARGS }}
+
 _cargo_build_wasip2 *ARGS:
     @just _cargo "+nightly build --target 'wasm32-wasip2'" {{ ARGS }}
 
 _cargo_run COMMAND *ARGS:
-    @just _cargo {{ COMMAND }} -- {{ ARGS }}
+    @just _cargo {{ COMMAND }} {{ ARGS }}
 
 _cargo_test_component *ARGS:
     @just _cargo_test_native {{ ARGS }} --features runtime-wasmtime
@@ -124,7 +125,7 @@ _service_minio *ARGS:
 _service_minio_local *ARGS:
     @MINIO_ROOT_USER="${AWS_ACCESS_KEY_ID}" \
      MINIO_ROOT_PASSWORD="${AWS_SECRET_ACCESS_KEY}" \
-        numactl -N 0 ~/Library/minio/minio \
+        numactl -N 0 minio \
             server "$(realpath "${FS_LOCAL_ROOT}")" {{ ARGS }}
 
 _service_influxdb *ARGS:
@@ -167,98 +168,127 @@ _valkey_init:
     @just _valkey_cli set "kms/${AWS_ACCESS_KEY_ID}" "${AWS_SECRET_ACCESS_KEY}" >/dev/null
     @just _valkey_cli set "buckets/${AWS_ACCESS_KEY_ID}" '{\"Bucket\":[{\"Name\":\"foo\",\"CreationDate\":\"2025-07-14T02:36:57+0000\"}]}' >/dev/null
 
-# Functions
+# Core Functions
 
-bench:
-    @killall "minio" "wasm-direct" >/dev/null 2>/dev/null || true
-    @trap 'killall "minio"' EXIT; \
-        just '_service_minio_local' & \
-        sleep 3 && BENCHMARK_STORAGE='minio' ./hack/benchmark.sh
-    @trap 'killall "wasm-direct"' EXIT; \
-        numactl -N 0 just 'dev-opt' gateway & \
-        sleep 3 && BENCHMARK_STORAGE='cdl' ./hack/benchmark.sh
+bench-module *ARGS: install-dev
+    @numactl -N 0 just _cargo_run "run --package 'wasm-direct' --profile 'production'" -- bench \
+        --features 'std' \
+        --target 'x86_64-unknown-linux-gnu' --target 'wasm32-unknown-unknown' \
+        {{ ARGS }}
 
-build-image:
-    @clear
-    tar -czh $(cat './.containerinclude') | "${CONTAINER_RUNTIME}" build \
-        --security-opt 'seccomp=unconfined' \
-        --tag "${IMAGE_NAME}:${IMAGE_TAG}" -
-    "${CONTAINER_RUNTIME}" push "${IMAGE_NAME}:${IMAGE_TAG}"
+bench-s3:
+    @./hack/benchmark.sh
 
-build-python-services GROUP="python":
-    @mkdir -p './target/wasm32-wasip2/release'
-    @rm -rf './python/wasm_direct_bindgen'
-    @componentize-py \
-        --wit-path "wit/wasi/p2/io" \
-        --wit-path "wit/wasi/p2/clocks" \
-        --wit-path "wit/wasi/p2/filesystem" \
-        --wit-path "wit/wasi/p2/random" \
-        --wit-path "wit/wasi/p2/sockets" \
-        --wit-path "wit/wasi/p2/cli" \
-        --wit-path "wit/wasi/p2/http" \
-        --wit-path "wit/core" \
-        --wit-path "wit/proto" \
-        --wit-path "wit" \
-        --world 'wasm-direct:bindgen/abi@0.1.0' \
-        --world-module 'wasm_direct_bindgen' \
-        bindings './python'
-    @for file in $(ls services/{{ GROUP }}/*.py); do \
-        echo -n "* ${file}: " && \
-        componentize-py \
-            --wit-path "wit/wasi/p2/io" \
-            --wit-path "wit/wasi/p2/clocks" \
-            --wit-path "wit/wasi/p2/filesystem" \
-            --wit-path "wit/wasi/p2/random" \
-            --wit-path "wit/wasi/p2/sockets" \
-            --wit-path "wit/wasi/p2/cli" \
-            --wit-path "wit/wasi/p2/http" \
-            --wit-path "wit/core" \
-            --wit-path "wit/proto" \
-            --wit-path "wit" \
-            --world 'wasm-direct:bindgen/abi@0.1.0' \
-            --world-module 'wasm_direct_bindgen' \
-            componentize "$(basename "${file}" | sed 's/\.py$//')" \
-            --output "./target/wasm32-wasip2/release/$(basename "${file}" | sed 's/\.py$//').wasm" \
-            --python-path './python' \
-            --python-path './services/{{ GROUP }}' \
-        ; done
+build-benchmark-artifacts: install-dev
+    # Build an HTTP gateway
+    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct --no-default-features
 
-build-services: install-dev
-    @cargo build --package 'wasm-direct-service-s3-*' --profile 'release' --target 'wasm32-wasip2'
+    # Build `dynstat`
+    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package dynstat
+
+build-benchmark-artifacts-s3-services: build-benchmark-artifacts
+    # Build all S3 modules
+    @find ./services/s3/ -name Cargo.toml -type f -exec \
+        just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --features 'std' --manifest-path '{}' --target wasm32-unknown-unknown \;
+
+build-benchmark-artifacts-scenarios: build-benchmark-artifacts
+    # Build an HTTP server module (get)
+    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-get-http-server --features std
+    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-get-http-server --features std --target wasm32-unknown-unknown
+
+    # Build an HTTP server module (log-filter)
+    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-http-server --features std
+    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-http-server --features std --target wasm32-unknown-unknown
+    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-pipe --features std
+    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-pipe --features std --target wasm32-unknown-unknown
+
+    # Build a local program
+    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-local
+
+
+build-s3-services *ARGS: install-dev
+    @find ./services/s3/ -name Cargo.toml -type f -exec \
+        just _cargo_run build --features 'std' --manifest-path '{}' {{ ARGS }} \;
 
 check:
     @./hack/check.sh
 
-cleanup:
-    @just _valkey_cleanup
-
-dev *ARGS: build-services
-    @ \
-        WASMTIME_DEBUG_BINDGEN=1 \
-        WIT_BINDGEN_DEBUG=1 \
-        just _cargo_run "run --package 'wasm-direct'" {{ ARGS }}
+dev *ARGS: install-dev
+    @just build-s3-services --target 'wasm32-unknown-unknown'
+    @numactl -N 0 just _cargo_run "run --package 'wasm-direct'" {{ ARGS }}
 
 dev-bench *ARGS: install-dev
-    @just _cargo_run "run --quiet --release --package 'wasm-direct-async-runtime-bench'" {{ ARGS }}
+    @clear
+    @just _cargo_run "build --package 'hello-world'"
+    # @just _cargo_run "build --package 'hello-world' --target '$(uname -m)-unknown-none'"
+    @just _cargo_run "build --package 'hello-world' --target '$(uname -m)-unknown-$(uname -s | tr '[:upper:]' '[:lower:]')-musl'"
+    @just _cargo_run "build --package 'hello-world' --target 'wasm32-unknown-unknown'"
+    @just _cargo_run "run --package 'hello-world-runner'"
+    # @just _cargo_run "build --package 'wasm-direct-core' --profile 'bench' --benches --features 'builtins-extra,standalone'"
+    # @numactl --physcpubind=47 --membind=0 just _cargo_run "bench -p wasm-direct-core --features 'builtins-extra,standalone'" {{ ARGS }}
 
-dev-flamegraph *ARGS: build-services
-    @if [ "$(cat '/proc/sys/kernel/kptr_restrict')" != '-1' ]; then \
-        echo 0 | sudo tee '/proc/sys/kernel/kptr_restrict' >/dev/null \
-    ; fi
-    @if [ "$(cat '/proc/sys/kernel/perf_event_paranoid')" != '-1' ]; then \
-        echo -1 | sudo tee '/proc/sys/kernel/perf_event_paranoid' >/dev/null \
-    ; fi
-    @env CARGO_PROFILE_RELEASE_DEBUG=true \
-        just _cargo_run "flamegraph --flamechart --package 'wasm-direct' --profile bench" {{ ARGS }}
+dev-clippy: install-dev
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features alloc"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features builtins-full"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features builtins-fs"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features builtins-pipe"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features builtins-socket"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features builtins-time"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features coroutine"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features dylib-full"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features edma-full"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features fs"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features macros"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features opentelemetry-all"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features panic"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features std"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features std,runtime"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features tracing"
+    just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features --features unwind"
+    just _cargo_run "clippy --package 'wasm-direct-core'"
+    just _cargo_run "clippy --package 'wasm-direct'"
 
-dev-miri *ARGS: install-dev
-    @just _cargo_run "miri run" {{ ARGS }}
+dev-opt *ARGS: install-dev
+    @just build-s3-services --release --target 'wasm32-unknown-unknown'
+    @numactl -N 0 just _cargo_run "run --package 'wasm-direct' --release" {{ ARGS }}
 
-dev-opt *ARGS: build-services
-    @just _cargo_run "run --release --package 'wasm-direct'" {{ ARGS }}
+dev-opt-full *ARGS: install-dev
+    @just build-s3-services --profile production --target 'wasm32-unknown-unknown'
+    @numactl -N 0 just _cargo_run "run --package 'wasm-direct' --profile 'production'" {{ ARGS }}
 
-dev-stress *ARGS: build-services
-    @just _cargo_run "run --release --package 'wasm-direct-stress'" {{ ARGS }}
+dev-pipe *ARGS: install-dev
+    @numactl -N 0 just _cargo_run "run --package 'wasm-direct'" -- pipeline {{ ARGS }}
+
+dev-pipe-opt *ARGS: install-dev
+    @numactl -N 0 just _cargo_run "run --package 'wasm-direct' --release" -- pipeline {{ ARGS }}
+
+dev-pipe-opt-full *ARGS: install-dev
+    @just _cargo_run "build --package 'wasm-direct' --profile 'production'"
+    @numactl -N 0 ./target/production/wasm-direct -- pipeline {{ ARGS }}
+
+dev-test *ARGS: install-dev
+    @just _cargo_run "nextest run --package 'wasm-direct-core' --features 'builtins-extra,standalone'" {{ ARGS }}
+    @just _cargo_run "miri nextest run --package 'wasm-direct-core' --features 'builtins-extra,standalone'" {{ ARGS }}
+
+# Development Environment Functions
+
+install-dependencies:
+    @./hack/install-dependencies.sh
+
+install-dev: install-dependencies
+    @command -v "${CARGO_HOME}/bin/bpf-linker" >/dev/null 2>&1 || cargo install 'bpf-linker'
+    @command -v "${CARGO_HOME}/bin/cargo-flamegraph" >/dev/null 2>&1 || cargo install 'flamegraph'
+    @command -v "${CARGO_HOME}/bin/cargo-valgrind" >/dev/null 2>&1 || cargo install 'cargo-valgrind'
+    @command -v perf >/dev/null 2>&1 || ( \
+        sudo apt-get update && sudo apt-get install -y \
+            "linux-tools-$(uname -r)" \
+    )
+
+# Extended Functions
+
+bench-nvme PCI_ADDR *ARGS: install-dev
+    @./hack/nvme/bench.sh {{ PCI_ADDR }} {{ ARGS }}
 
 gst-inspect *ARGS: install-dev
     @cargo build --release --package 'wasm-direct-gstreamer-plugins'
@@ -267,30 +297,3 @@ gst-inspect *ARGS: install-dev
 gst-launch *ARGS: install-dev
     @cargo build --release --package 'wasm-direct-gstreamer-plugins'
     @GST_PLUGIN_PATH="$(pwd)/target/release/" gst-launch-1.0 {{ ARGS }} <&0
-
-install-demo-ponds: check
-    @./hack/install-demo-pond.sh 'pond-1'
-    @./hack/install-demo-pond.sh 'pond-2'
-    @./hack/install-demo-pond.sh 'pond-3'
-
-install-dependencies: 
-    @./hack/install-dependencies.sh
-
-install-dev: install-dependencies
-    @# just _valkey_init
-    @which "${CARGO_HOME}/bin/cargo-flamegraph" >/dev/null || cargo install 'flamegraph'
-    @which "${CARGO_HOME}/bin/cargo-valgrind" >/dev/null || cargo install 'cargo-valgrind'
-    @which "${CARGO_HOME}/bin/bpf-linker" >/dev/null || cargo install 'bpf-linker'
-    @which perf >/dev/null || ( \
-        sudo apt-get update && sudo apt-get install -y \
-            "linux-tools-$(uname -r)" \
-    )
-
-kafka-src *ARGS:
-    @just _kafka '/opt/kafka/bin/kafka-console-consumer.sh' {{ ARGS }}
-
-kafka-sink *ARGS:
-    @just _kafka '/opt/kafka/bin/kafka-console-producer.sh' {{ ARGS }}
-
-uninstall-demo: check
-    @kubectl delete ns -l org.ulagbulag.io/demo='connected-data-lake'

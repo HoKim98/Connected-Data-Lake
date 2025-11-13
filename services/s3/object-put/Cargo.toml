@@ -18,11 +18,19 @@ version = { workspace = true }
 workspace = true
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = ["export", "unwind"]
+export = []
+std = ["cdl/std", "wasm-direct-service-s3-object-post/std"]
+unwind = ["cdl/unwind"]
+
+# Tracing
+tracing = ["cdl/tracing", "wasm-direct-service-s3-object-post/tracing"]
+
 [dependencies]
-cdl = { workspace = true }
-cdl-model-s3 = { workspace = true, features = ["serde", "std"] }
-wasm-direct-sdk = { workspace = true, features = ["std"] }
+cdl = { workspace = true, features = ["serde-xml"] }
+wasm-direct-service-s3-object-post = { path = "../object-post", default-features = false }

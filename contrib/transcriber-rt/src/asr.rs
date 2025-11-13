@@ -38,8 +38,8 @@ impl FromStr for AutomaticSpeechRecognitionDevice {
         let s = s.trim().to_lowercase();
         if s == PREFIX_CPU {
             Ok(Self::Cpu)
-        } else if s.starts_with(PREFIX_GPU) {
-            match s[PREFIX_GPU.len()..].parse() {
+        } else if let Some(s) = s.strip_prefix(PREFIX_GPU) {
+            match s.parse() {
                 Ok(id) => Ok(Self::Gpu(id)),
                 Err(error) => {
                     let kind = io::ErrorKind::InvalidInput;
@@ -268,9 +268,8 @@ impl AutomaticSpeechRecognitionBuilder {
 
         // Create a state instance
         let state = ctx.create_state().map_err(|error| {
-            let kind = io::ErrorKind::Other;
             let error = format!("failed to create an ASR state: {error}");
-            io::Error::new(kind, error)
+            io::Error::other(error)
         })?;
 
         #[cfg(target_pointer_width = "64")]
@@ -366,7 +365,7 @@ impl AutomaticSpeechRecognition {
         //     let vad_samples = &samples[num_samples - num_vad_samples..num_samples];
         //     let segments = vad
         //         .segments_from_samples(params, samples)
-        //         .expect("failed to detech speech");
+        //         .expect("failed to detach speech");
 
         //     if segments.num_segments() == 0 {
         //         offset += samples.len();
@@ -456,9 +455,8 @@ impl AutomaticSpeechRecognition {
 
         // Detect a voice
         state.full(params, samples).map_err(|error| {
-            let kind = io::ErrorKind::Other;
             let error = format!("failed to run an ASR model: {error}");
-            io::Error::new(kind, error)
+            io::Error::other(error)
         })?;
 
         // Split each segment by words
@@ -473,10 +471,11 @@ impl AutomaticSpeechRecognition {
 
         // Drop the uncertain segments
         while let Some(segment) = segments.last() {
-            if let Some(word) = segment.words.first() {
-                if word.t0 + *min_segment_ms > t1 {
-                    segments.pop();
-                }
+            if let Some(word) = segment.words.first()
+                && word.t0 + *min_segment_ms > t1
+            {
+                segments.pop();
+                continue;
             }
             break;
         }

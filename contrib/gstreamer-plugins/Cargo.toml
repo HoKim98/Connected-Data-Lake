@@ -24,9 +24,10 @@ crate-type = ["cdylib"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["full"]
-# full = ["cuda", "openblas" "vulkan"]
-full = ["cuda", "openblas"]
+default = ["minimal"]
+minimal = ["openblas"]
+# full = ["cuda", "minimal", "openblas" "vulkan"]
+full = ["cuda", "minimal", "openblas"]
 
 # common H/W acceleration
 openblas = ["wasm-direct-transcriber-rt/openblas"]

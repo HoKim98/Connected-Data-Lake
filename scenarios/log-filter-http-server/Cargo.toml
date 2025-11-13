@@ -1,0 +1,57 @@
+[package]
+name = "wasm-direct-scenario-log-filter-http-server"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+std = [
+    "serde/std",
+    "wasm-direct-core/std",
+    "wasm-direct-http/std",
+    "wasm-direct-scenario-log-filter-pipe/std",
+]
+tracing = [
+    "wasm-direct-core/tracing",
+    "wasm-direct-http/tracing",
+    "wasm-direct-scenario-log-filter-pipe/tracing",
+]
+unwind = ["wasm-direct-core/panic"]
+
+# Debugging
+debug-counter = [
+    "wasm-direct-core/debug-counter",
+    "wasm-direct-scenario-log-filter-pipe/debug-counter",
+]
+
+[dependencies]
+wasm-direct-core = { workspace = true }
+wasm-direct-http = { workspace = true, features = [
+    "macros",
+    "serde-urlencoded",
+] }
+
+# Pipes
+wasm-direct-scenario-log-filter-pipe = { path = "../log-filter-pipe" }
+
+# Serde
+serde = { workspace = true, features = ["derive"] }

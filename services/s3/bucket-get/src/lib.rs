@@ -1,11 +1,17 @@
+#![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
+#![no_std]
+
+extern crate alloc;
+
 mod get_bucket_location;
 mod get_bucket_versioning;
 mod get_object_lock_configuration;
 mod list_objects_v2;
 
-use cdl_model_s3::api::list_objects_v2::Delimiter;
+use alloc::string::String;
+
+use cdl::prelude::{models::api::list_objects_v2::Delimiter, *};
 use serde::Deserialize;
-use wasm_direct_sdk::{prelude::*, proto::http::*};
 
 #[derive(Default, Deserialize)]
 enum ListType {
@@ -64,13 +70,16 @@ struct Query {
 //     }
 // }
 
-#[rpc(
-    route = r"^/[a-z0-9.-]{3,63}/?$",
-    method = "GET",
-    arch = "CPU",
-    protocol = "L7/http"
+#[cfg_attr(
+    feature = "export",
+    offload(
+        route = r"^/[a-z0-9.-]{3,63}/?$",
+        method = "GET",
+        arch = "CPU",
+        protocol = "L7/http"
+    )
 )]
-fn handle(request: Request, response: Response) -> Result<Response> {
+pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
     // Parse the user query
     let Query {
         delimiter,
@@ -82,21 +91,21 @@ fn handle(request: Request, response: Response) -> Result<Response> {
         prefix,
         versioning,
         versions,
-    } = request.query()?;
+    } = handle.query()?;
 
     // Call API
     if let Some(Location::Request) = location {
         // GetObjectLocation
-        let api = self::get_bucket_location::Api { request, response };
-        api.handle()
+        let api = self::get_bucket_location::Api { handle };
+        api.handle().await
     } else if let Some(ObjectLock::Request) = object_lock {
         // GetObjectLockConfiguration
-        let api = self::get_object_lock_configuration::Api { request, response };
-        api.handle()
+        let api = self::get_object_lock_configuration::Api { handle };
+        api.handle().await
     } else if let Some(Versioning::Request) = versioning {
         // GetBucketVersioning
-        let api = self::get_bucket_versioning::Api { request, response };
-        api.handle()
+        let api = self::get_bucket_versioning::Api { handle };
+        api.handle().await
     } else {
         match list_type {
             // ListObjectsV2
@@ -104,12 +113,11 @@ fn handle(request: Request, response: Response) -> Result<Response> {
                 let api = self::list_objects_v2::Api {
                     delimiter,
                     encoding_type,
+                    handle,
                     prefix: prefix.unwrap_or_default(),
-                    request,
-                    response,
                     versions,
                 };
-                api.handle()
+                api.handle().await
             }
         }
     }

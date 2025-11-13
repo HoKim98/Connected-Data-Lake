@@ -5,7 +5,6 @@ ebpf
 models
 python
 services
-wit
 
 .containerignore
 bootstrap.toml

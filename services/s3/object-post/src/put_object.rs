@@ -1,25 +1,22 @@
-use cdl::ConnectedDataLake;
-use wasm_direct_sdk::{prelude::*, proto::http::*};
+use cdl::prelude::*;
 
 pub struct Api {
-    pub request: Request,
-    pub response: Response,
+    pub handle: HttpHandle,
 }
 
 impl Api {
-    pub fn handle(self) -> Result<Response> {
-        let Self { request, response } = self;
+    pub async fn handle(self) -> Result<HttpResponse> {
+        let Self { mut handle } = self;
 
-        let cdl = ConnectedDataLake::login(&request)?;
-        let bucket = cdl.target_bucket()?;
-        let object = bucket.target_object();
+        // Sign in
+        let cdl = ConnectedDataLake::login(&handle).await?;
+        let bucket = cdl.target_bucket().await?;
+        let object = bucket.target_object()?.to_owned();
 
-        // Store data
-        let body = request.body()?;
-        let headers = request.headers();
-        let from = match headers.get_first("x-amz-content-sha256").as_deref() {
+        // Decode
+        let src = match handle.get_header_first("x-amz-content-sha256") {
             Some("STREAMING-AWS4-HMAC-SHA256-PAYLOAD") => {
-                body.chunked(ChunkMode::TransferEncoding);
+                handle.chunked();
                 // if let Some(len) = headers
                 //     .get_first("x-amz-decoded-content-length")
                 //     .as_deref()
@@ -27,26 +24,23 @@ impl Api {
                 // {
                 //     body.reserve(len)?;
                 // }
-                body
+                // body
+                &mut handle
             }
             Some("UNSIGNED-PAYLOAD") | None => {
                 // TODO: To be implemented!
-                let kind = ErrorKind::Io(IoErrorKind::Unsupported);
-                let message = Some(format!("Multipart upload is not supported yet"));
-                return Err(Error { kind, message });
+                bail!(Unsupported, "Multipart upload is not supported yet")
             }
             Some(chunked) => {
-                let kind = ErrorKind::Io(IoErrorKind::InvalidInput);
-                let message = Some(format!("Unknown content hash: {chunked:?}"));
-                return Err(Error { kind, message });
+                bail!(InvalidInput, "Unknown content hash: {chunked:?}")
             }
         };
-        {
-            let src = &from;
-            let dst = object.create()?;
-            dst.copy_from_file(src)?;
-        }
 
-        Ok(response)
+        // Call
+        let dst = object;
+        dst.copy_from_handle(src).await?;
+
+        // Return
+        handle.ok().await?.send().await
     }
 }

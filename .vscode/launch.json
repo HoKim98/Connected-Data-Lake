@@ -1,0 +1,50 @@
+{
+  // Use IntelliSense to learn about possible attributes.
+  // Hover to view descriptions of existing attributes.
+  // For more information, visit: https://go.microsoft.com/fwlink/?linkid=830387
+  "version": "0.2.0",
+  "configurations": [
+    {
+      "name": "Debug executable 'wasm-direct' gateway",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": [
+          "run",
+          "--bin=wasm-direct",
+          "--package=wasm-direct",
+          "--",
+          "gateway",
+          "--max-local-threads",
+          "1"
+        ]
+      },
+      "args": []
+    },
+    {
+      "name": "Debug executable 'wasm-direct' bench",
+      "type": "lldb",
+      "request": "launch",
+      "cargo": {
+        "args": [
+          "run",
+          "--bin=wasm-direct",
+          "--package=wasm-direct",
+          //   "--features=tracing-debug",
+          "--",
+          "bench",
+          "--package",
+          "wasm-direct-scenario-hello-epipe",
+          "--profile",
+          "profile",
+          "--target",
+          //   "x86_64-unknown-linux-gnu",
+          "wasm32-unknown-unknown",
+          "--name",
+          "bench-epipe-with-nop"
+        ]
+      },
+      "args": []
+    }
+  ]
+}

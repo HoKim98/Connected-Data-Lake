@@ -1,0 +1,827 @@
+extern crate std;
+
+use core::{fmt, marker::PhantomData, mem, ptr};
+use std::{
+    fs,
+    io::{Read, Seek, SeekFrom},
+    os::{
+        fd::{AsRawFd, IntoRawFd, RawFd},
+        raw::c_void,
+        unix::fs::OpenOptionsExt,
+    },
+};
+
+use bitflags::bitflags;
+
+use crate::{
+    buf::{Buf, BufMut},
+    builtins,
+    error::{Error, bail},
+    fd,
+    page::{PAGE_EXP, PAGE_SIZE},
+    path::PathBuf,
+    primitive::{ShortPrimitive, U64Primitive},
+    result::Result,
+};
+
+bitflags! {
+    #[derive(Copy, Clone, Debug)]
+    struct MmapFlags: i32 {
+        /// Whether to create a mmap without fd.
+        ///
+        /// NOTE: `MAP_ANONYMOUS` flag will wipes the whole bytes with `0`.
+        /// `Uninitialized` flag can disable this behavior, but it may
+        /// causes the critical security flaw. It is only useful for the
+        /// mission-critical provisioned devices such as embedded devices.
+        const Anonymous = ::libc::MAP_ANONYMOUS;
+
+        /// Whether to pin the virtual memory address.
+        const Fixed = ::libc::MAP_FIXED;
+
+        /// Whether to lock the memory region to prevent page-swap.
+        const Lock = ::libc::MAP_LOCKED;
+
+        /// Whether to populate (prefault) page tables for a mapping.
+        const Populate = ::libc::MAP_POPULATE;
+
+        /// Whether to protect the process memory boundary.
+        const Private = ::libc::MAP_PRIVATE;
+
+        /// Whether to share the memory pool across the processes.
+        const Shared = ::libc::MAP_SHARED;
+
+        // /// Whether to create anonymous pages without clearing.
+        // ///
+        // /// NOTE: `MAP_ANONYMOUS` flag will wipes the whole bytes with `0`.
+        // /// `Uninitialized` flag can disable this behavior, but it may
+        // /// causes the critical security flaw. It is only useful for the
+        // /// mission-critical provisioned devices such as embedded devices.
+        // const Uninitialized = Self::Anonymous.bits() | ::libc::MAP_UNINITIALIZED;
+    }
+
+    #[derive(Copy, Clone, Debug)]
+    struct MmapProtocol: i32 {
+        /// Whether to grant READ permission.
+        const Read = ::libc::PROT_READ;
+
+        /// Whether to grant WRITE permission.
+        const Write = ::libc::PROT_WRITE;
+
+        const ReadWrite = Self::Read.bits() | Self::Write.bits();
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[repr(i32)]
+pub enum MmapPaging {
+    #[default]
+    Default = 0,
+    Huge64KB = ::libc::MAP_HUGE_64KB,
+    Huge512KB = ::libc::MAP_HUGE_512KB,
+    Huge1MB = ::libc::MAP_HUGE_1MB,
+    Huge2MB = ::libc::MAP_HUGE_2MB,
+    Huge8MB = ::libc::MAP_HUGE_8MB,
+    Huge16MB = ::libc::MAP_HUGE_16MB,
+    Huge32MB = ::libc::MAP_HUGE_32MB,
+    Huge256MB = ::libc::MAP_HUGE_256MB,
+    Huge512MB = ::libc::MAP_HUGE_512MB,
+    Huge1GB = ::libc::MAP_HUGE_1GB,
+    Huge2GB = ::libc::MAP_HUGE_2GB,
+    Huge16GB = ::libc::MAP_HUGE_16GB,
+    HugeTLB = ::libc::MAP_HUGETLB,
+}
+
+impl MmapPaging {
+    #[inline]
+    const fn bits(self) -> i32 {
+        self as _
+    }
+}
+
+#[derive(Debug)]
+enum MmapFile {
+    Fd(fd::RawFd),
+    Path(PathBuf),
+}
+
+#[derive(Debug)]
+pub struct MmapBuilder {
+    addr: *mut c_void,
+    capacity: usize,
+    file: Option<MmapFile>,
+    flags: MmapFlags,
+    paging: MmapPaging,
+    prot: MmapProtocol,
+    offset: i64,
+}
+
+impl MmapBuilder {
+    /// Creates a new anonymous [MmapBuilder].
+    #[inline]
+    const fn anonymous() -> Self {
+        Self {
+            addr: ptr::null_mut(),
+            capacity: 0,
+            file: None,
+            flags: MmapFlags::Anonymous,
+            paging: MmapPaging::Default,
+            prot: MmapProtocol::ReadWrite,
+            offset: 0,
+        }
+    }
+
+    /// Creates a new [MmapBuilder] with given file path.
+    #[inline]
+    const fn open(path: PathBuf) -> Self {
+        Self {
+            addr: ptr::null_mut(),
+            capacity: 0,
+            file: Some(MmapFile::Path(path)),
+            flags: MmapFlags::empty(),
+            paging: MmapPaging::Default,
+            prot: MmapProtocol::ReadWrite,
+            offset: 0,
+        }
+    }
+
+    /// Creates a new [MmapBuilder] with given capacity.
+    #[inline]
+    const fn with_capacity(capacity: usize) -> Self {
+        Self {
+            addr: ptr::null_mut(),
+            capacity,
+            file: None,
+            flags: MmapFlags::empty(),
+            paging: MmapPaging::Default,
+            prot: MmapProtocol::ReadWrite,
+            offset: 0,
+        }
+    }
+
+    /// Pins the virtual memory address.
+    #[inline]
+    pub const fn addr(mut self, addr: *mut c_void) -> Self {
+        self.addr = addr;
+        self.flags = MmapFlags::from_bits_retain(
+            self.flags.bits() | MmapFlags::Fixed.bits(),
+        );
+        self
+    }
+
+    /// Sets the memory pool size.
+    #[inline]
+    pub const fn capacity(mut self, capacity: usize) -> Self {
+        self.capacity = capacity;
+        self
+    }
+
+    /// Sets the file [fd::RawFd].
+    #[inline]
+    pub fn fd(mut self, fd: fd::RawFd) -> Self {
+        self.file = Some(MmapFile::Fd(fd));
+        self
+    }
+
+    /// Sets the file [PathBuf].
+    #[inline]
+    pub fn file(mut self, path: PathBuf) -> Self {
+        self.file = Some(MmapFile::Path(path));
+        self
+    }
+
+    /// Locks the memory region to prevent page-swap.
+    #[inline]
+    pub const fn lock(mut self) -> Self {
+        self.flags = MmapFlags::from_bits_retain(
+            self.flags.bits() | MmapFlags::Lock.bits(),
+        );
+        self
+    }
+
+    /// Sets the offset.
+    #[inline]
+    pub const fn offset(mut self, offset: i64) -> Self {
+        self.offset = offset;
+        self
+    }
+
+    /// Sets the [MmapPaging].
+    #[inline]
+    pub const fn page(mut self, mode: MmapPaging) -> Self {
+        self.paging = mode;
+        self
+    }
+
+    /// Populates (prefault) page tables for a mapping.
+    #[inline]
+    pub const fn populate(mut self) -> Self {
+        self.flags = MmapFlags::from_bits_retain(
+            self.flags.bits() | MmapFlags::Populate.bits(),
+        );
+        self
+    }
+
+    /// Protects the process memory boundary.
+    #[inline]
+    pub const fn private(mut self) -> Self {
+        self.flags = MmapFlags::from_bits_retain(
+            self.flags.bits() & !MmapFlags::Shared.bits()
+                | MmapFlags::Anonymous.bits()
+                | MmapFlags::Private.bits(),
+        );
+        self
+    }
+
+    /// Does not grant WRITE permission.
+    #[inline]
+    pub const fn read_only(mut self) -> Self {
+        self.prot = MmapProtocol::from_bits_retain(
+            self.prot.bits() & !MmapProtocol::Write.bits()
+                | MmapProtocol::Read.bits(),
+        );
+        self
+    }
+
+    /// Shares the memory pool across the processes.
+    #[inline]
+    pub const fn shared(mut self) -> Self {
+        self.flags = MmapFlags::from_bits_retain(
+            self.flags.bits() & !MmapFlags::Private.bits()
+                | MmapFlags::Shared.bits(),
+        );
+        self
+    }
+
+    /// Does not grant READ permission.
+    #[inline]
+    pub const fn write_only(mut self) -> Self {
+        self.prot = MmapProtocol::from_bits_retain(
+            self.prot.bits() & !MmapProtocol::Read.bits()
+                | MmapProtocol::Write.bits(),
+        );
+        self
+    }
+
+    /// Creates a new [Mmap].
+    #[inline]
+    pub fn build(self) -> Result<Mmap> {
+        let Self {
+            addr,
+            mut capacity,
+            file,
+            flags,
+            paging,
+            prot,
+            offset,
+        } = self;
+
+        // Open the file
+        let (fd, path) = match file {
+            None => (None, None),
+            Some(MmapFile::Fd(fd)) => (Some(fd), None),
+            Some(MmapFile::Path(path)) => {
+                {
+                    let mut options = fs::OpenOptions::new();
+
+                    if flags.contains(MmapFlags::Lock) {
+                        // Mutual-exclusive
+                        if !prot.contains(MmapProtocol::Write) {
+                            bail!(
+                                InvalidInput,
+                                "Locked mmap should be writable"
+                            )
+                        }
+                        options.create_new(true).custom_flags(::libc::O_SYNC);
+                    } else if prot.contains(MmapProtocol::Write) {
+                        options.create(true);
+                    }
+
+                    let file = options
+                        .read(prot.contains(MmapProtocol::Read))
+                        .write(prot.contains(MmapProtocol::Write))
+                        .open(path.to_std())?;
+
+                    // Use the whole file if possible
+                    if capacity == 0 {
+                        capacity = (file.metadata()?.len()).to_usize();
+                    }
+
+                    let fd = file.into_raw_fd();
+                    (Some(fd), Some(path))
+                }
+            }
+        };
+
+        // Apply the paging
+        let page_size = match paging {
+            MmapPaging::Default => PAGE_SIZE,
+            MmapPaging::Huge64KB => 0x10000,
+            MmapPaging::Huge512KB => 0x80000,
+            MmapPaging::Huge1MB => 0x100000,
+            MmapPaging::Huge2MB => 0x200000,
+            MmapPaging::Huge8MB => 0x800000,
+            MmapPaging::Huge16MB => 0x1000000,
+            MmapPaging::Huge32MB => 0x2000000,
+            MmapPaging::Huge256MB => 0x10000000,
+            MmapPaging::Huge512MB => 0x20000000,
+            MmapPaging::Huge1GB => 0x40000000,
+            MmapPaging::Huge2GB => 0x80000000,
+            MmapPaging::Huge16GB => 0x400000000,
+            MmapPaging::HugeTLB => 0x200000,
+        };
+
+        // Validate the length
+        if capacity == 0 {
+            bail!(InvalidInput, "Mmap capacity should be positive")
+        }
+        let len = capacity.next_power_of_two().max(page_size);
+
+        // Validate the flags
+        if flags.contains(MmapFlags::Anonymous) && offset != 0 {
+            bail!(InvalidInput, "Anonymous mmap should start with zero")
+        }
+        if flags.contains(MmapFlags::Shared) && fd.is_none() {
+            bail!(InvalidInput, "Shared mmap should be bound into a file")
+        }
+
+        // Use the raw fd
+        let fd = fd.map(|fd| fd.as_raw_fd()).unwrap_or(-1);
+
+        // SAFETY: Valid `[u8; len]`
+        let ptr = unsafe {
+            let paging = paging.bits();
+            let prot = prot.bits();
+            let flags = flags.bits() | paging;
+            ::libc::mmap64(addr, len, prot, flags, fd, offset)
+        };
+        if ptr as isize == -1 {
+            return Err(Error::last_os_error());
+        }
+
+        // From the next step onwards, if an error occurs,
+        // the memory space must be freed.
+        let unmap = || {
+            // SAFETY: Valid address and length
+            unsafe { ::libc::munmap(addr, len) };
+        };
+
+        // Lock
+        if flags.contains(MmapFlags::Lock) {
+            // SAFETY: Valid address and length
+            let addr = ptr;
+            let ret = unsafe { ::libc::mlock(addr, len) };
+            if ret != 0 {
+                unmap();
+                return Err(Error::last_os_error());
+            }
+
+            // Lock the file
+            if fd != -1 {
+                // SAFETY: Valid address and length
+                let fd = fd.as_raw_fd();
+                let operation = ::libc::LOCK_EX | ::libc::LOCK_NB;
+                let future = builtins::fs::flock(fd, operation);
+                crate::future::block_on(future)?
+            }
+        }
+
+        let phys = if fd != -1
+            && flags.contains(MmapFlags::Lock | MmapFlags::Shared)
+        {
+            const ALIGNMENT_WORD: usize = mem::size_of::<usize>();
+            const ALIGNMENT_WORD_EXP: usize =
+                ALIGNMENT_WORD.lowest_one().unwrap() as _;
+
+            const ALIGNMENT: usize = PAGE_EXP - ALIGNMENT_WORD_EXP;
+            const MASK: usize = 0x007F_FFFF_FFFF_FFFF;
+
+            let mut file = fs::OpenOptions::new()
+                .read(true)
+                .open("/proc/self/pagemap")?;
+
+            let addr = ptr.expose_provenance();
+            file.seek(SeekFrom::Start((addr >> ALIGNMENT).to_u64()))?;
+
+            let mut bytes = [0; ALIGNMENT_WORD];
+            file.read_exact(&mut bytes)?;
+
+            let phys = usize::from_ne_bytes(bytes);
+            let phys = (phys & MASK) * PAGE_SIZE + addr % PAGE_SIZE;
+            crate::mem::PhyAddr::new(phys as _)
+        } else {
+            crate::mem::PhyAddr::null()
+        };
+
+        Ok(Mmap {
+            allocated: len,
+            capacity,
+            fd,
+            flags,
+            path,
+            phys,
+            ptr: ptr.cast(),
+        })
+    }
+}
+
+pub struct Mmap {
+    allocated: usize,
+    capacity: usize,
+    fd: RawFd,
+    flags: MmapFlags,
+    path: Option<PathBuf>,
+    phys: crate::mem::PhyAddr,
+    ptr: *mut mem::MaybeUninit<u8>,
+}
+
+impl fmt::Debug for Mmap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Mmap")
+            .field("ptr", &self.as_ptr())
+            .field("capacity", &self.capacity())
+            .finish()
+    }
+}
+
+impl Mmap {
+    /// Creates a new anonymous [MmapBuilder].
+    #[inline]
+    pub const fn anonymous() -> MmapBuilder {
+        MmapBuilder::anonymous()
+    }
+
+    /// Creates a new [MmapBuilder] with given file path.
+    pub const fn open(path: PathBuf) -> MmapBuilder {
+        MmapBuilder::open(path)
+    }
+
+    /// Creates a new [MmapBuilder] with given size.
+    #[inline]
+    pub const fn with_capacity(capacity: usize) -> MmapBuilder {
+        MmapBuilder::with_capacity(capacity)
+    }
+}
+
+const impl Buf for Mmap {
+    type Item = mem::MaybeUninit<u8>;
+
+    #[inline]
+    fn as_ptr(&self) -> *const Self::Item {
+        self.ptr.cast_const().cast()
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.capacity()
+    }
+}
+
+const impl BufMut for Mmap {
+    #[inline]
+    fn as_mut_ptr(&mut self) -> *mut Self::Item {
+        self.ptr
+    }
+}
+
+impl Mmap {
+    /// Returns the total capacity.
+    pub const fn capacity(&self) -> usize {
+        self.capacity
+    }
+
+    /// Returns the physical memory address.
+    #[inline]
+    pub fn phy_addr(&self) -> crate::mem::PhyAddr {
+        self.phys
+    }
+}
+
+impl Drop for Mmap {
+    fn drop(&mut self) {
+        let &mut Self {
+            allocated: len,
+            capacity: _,
+            fd,
+            flags,
+            ref path,
+            phys: _,
+            ptr,
+        } = self;
+
+        // Unlock
+        if flags.contains(MmapFlags::Lock) {
+            // Unlock the file
+            if fd != -1 {
+                // SAFETY: Valid address and length
+                let operation = ::libc::LOCK_UN;
+                let ret = unsafe { ::libc::flock(fd, operation) };
+                if ret != 0 {
+                    let error = Error::last_os_error();
+                    panic!("Failed to unlock a mmap: {error}")
+                }
+            }
+
+            // SAFETY: Valid address and length
+            let addr = ptr.cast();
+            let ret = unsafe { ::libc::munlock(addr, len) };
+            if ret != 0 {
+                let error = Error::last_os_error();
+                panic!("Failed to unlock a mmap: {error}")
+            }
+        }
+
+        if fd == -1 {
+            // Free the mmap
+            let addr = ptr.cast();
+            let ret = unsafe { ::libc::munmap(addr, len) };
+            if ret < 0 {
+                let error = Error::last_os_error();
+                panic!("Failed to free a mmap: {error}")
+            }
+        } else if let Some(path) = path.as_ref() {
+            // Close the file
+            let _ = unsafe { ::libc::close(fd) };
+
+            // Remove the file
+            let _ = fs::remove_file(path.to_std()); // Ignore errors
+        }
+    }
+}
+
+#[derive(Debug)]
+pub struct TypedMmapBuilder<T, U = usize> {
+    capacity: PhantomData<U>,
+    data: PhantomData<T>,
+    inner: MmapBuilder,
+}
+
+impl<T, U> TypedMmapBuilder<T, U> {
+    /// Creates a new anonymous [TypedMmapBuilder].
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the chunk size is bigger than `U::MAX`.
+    #[inline]
+    const fn anonymous() -> Self
+    where
+        U: [const] ShortPrimitive,
+    {
+        let chunk_size = size_of::<T>();
+        debug_assert!(chunk_size <= U::MAX.to_usize());
+
+        Self {
+            capacity: PhantomData,
+            data: PhantomData,
+            inner: MmapBuilder::anonymous(),
+        }
+    }
+
+    /// Creates a new [TypedMmapBuilder] with given file path.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the chunk size is bigger than `U::MAX`.
+    #[inline]
+    const fn open(path: PathBuf) -> Self
+    where
+        U: [const] ShortPrimitive,
+    {
+        let chunk_size = size_of::<T>();
+        debug_assert!(chunk_size <= U::MAX.to_usize());
+
+        Self {
+            capacity: PhantomData,
+            data: PhantomData,
+            inner: MmapBuilder::open(path),
+        }
+    }
+
+    /// Creates a new [TypedMmapBuilder] with given capacity.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the chunk size is bigger than `U::MAX`.
+    /// - Panics if the total capacity is bigger than `usize::MAX`.
+    #[inline]
+    const fn with_capacity(capacity: U) -> Self
+    where
+        U: [const] ShortPrimitive,
+    {
+        let chunk_size = size_of::<T>();
+        debug_assert!(chunk_size <= U::MAX.to_usize());
+
+        let total_bytes = capacity.to_usize().strict_mul(chunk_size);
+
+        Self {
+            capacity: PhantomData,
+            data: PhantomData,
+            inner: MmapBuilder::with_capacity(total_bytes),
+        }
+    }
+
+    /// Pins the virtual memory address.
+    #[inline]
+    pub fn addr(mut self, addr: *mut c_void) -> Self {
+        self.inner = self.inner.addr(addr);
+        self
+    }
+
+    /// Sets the memory pool size.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the total capacity is bigger than `usize::MAX`.
+    #[inline]
+    pub fn capacity(mut self, capacity: U) -> Self
+    where
+        U: ShortPrimitive,
+    {
+        let total_bytes = capacity.to_usize().strict_mul(self.chunk_size());
+
+        self.inner = self.inner.capacity(total_bytes);
+        self
+    }
+
+    /// Returns the chunk size.
+    const fn chunk_size(&self) -> usize {
+        size_of::<T>()
+    }
+
+    /// Locks the memory region to prevent page-swap.
+    #[inline]
+    pub fn lock(mut self) -> Self {
+        self.inner = self.inner.lock();
+        self
+    }
+
+    /// Sets the [MmapPaging].
+    #[inline]
+    pub fn page(mut self, mode: MmapPaging) -> Self {
+        self.inner = self.inner.page(mode);
+        self
+    }
+
+    /// Populates (prefault) page tables for a mapping.
+    #[inline]
+    pub fn populate(mut self) -> Self {
+        self.inner = self.inner.populate();
+        self
+    }
+
+    /// Protects the process memory boundary.
+    #[inline]
+    pub fn private(mut self) -> Self {
+        self.inner = self.inner.private();
+        self
+    }
+
+    /// Does not grant WRITE permission.
+    #[inline]
+    pub fn read_only(mut self) -> Self {
+        self.inner = self.inner.read_only();
+        self
+    }
+
+    /// Shares the memory pool across the processes.
+    #[inline]
+    pub fn shared(mut self) -> Self {
+        self.inner = self.inner.shared();
+        self
+    }
+
+    /// Does not grant READ permission.
+    #[inline]
+    pub fn write_only(mut self) -> Self {
+        self.inner = self.inner.write_only();
+        self
+    }
+
+    /// Creates a new [TypedMmap].
+    #[inline]
+    pub fn build(self) -> Result<TypedMmap<T, U>>
+    where
+        U: ShortPrimitive,
+    {
+        let chunk_size = self.chunk_size();
+        let Self {
+            capacity: _,
+            data: _,
+            inner,
+        } = self;
+
+        // Create a new mmap
+        let inner = inner.build()?;
+
+        // Parse the capacity
+        let capacity =
+            U::from_usize_or_max(inner.capacity().to_usize() / chunk_size);
+
+        Ok(TypedMmap {
+            capacity,
+            data: PhantomData,
+            inner,
+        })
+    }
+}
+
+pub struct TypedMmap<T, U = usize> {
+    capacity: U,
+    data: PhantomData<T>,
+    inner: Mmap,
+}
+
+impl<T, U> fmt::Debug for TypedMmap<T, U>
+where
+    U: ShortPrimitive,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TypedMmap")
+            .field("ptr", &self.as_ptr())
+            .field("capacity", &self.capacity())
+            .field("total_bytes", &self.inner.capacity())
+            .finish()
+    }
+}
+
+impl<T, U> TypedMmap<T, U> {
+    /// Creates a new anonymous [TypedMmapBuilder].
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the chunk size is bigger than `U::MAX`.
+    #[inline]
+    pub const fn anonymous() -> TypedMmapBuilder<T, U>
+    where
+        U: [const] ShortPrimitive,
+    {
+        TypedMmapBuilder::anonymous()
+    }
+
+    /// Creates a new [TypedMmapBuilder] with given file path.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the chunk size is bigger than `U::MAX`.
+    pub const fn open(path: PathBuf) -> TypedMmapBuilder<T, U>
+    where
+        U: [const] ShortPrimitive,
+    {
+        TypedMmapBuilder::open(path)
+    }
+
+    /// Creates a new [TypedMmapBuilder] with given capacity.
+    ///
+    /// # Panics
+    ///
+    /// - Panics if the chunk size is bigger than `U::MAX`.
+    /// - Panics if the total capacity is bigger than `usize::MAX`.
+    #[inline]
+    pub const fn with_capacity(capacity: U) -> TypedMmapBuilder<T, U>
+    where
+        U: [const] ShortPrimitive,
+    {
+        TypedMmapBuilder::with_capacity(capacity)
+    }
+
+    /// Returns the chunk capacity.
+    #[inline]
+    pub const fn capacity(&self) -> U
+    where
+        U: [const] ShortPrimitive,
+    {
+        self.capacity
+    }
+
+    /// Returns the physical memory address.
+    #[inline]
+    pub fn phy_addr(&self) -> crate::mem::PhyAddr {
+        self.inner.phy_addr()
+    }
+}
+
+const impl<T, U> Buf for TypedMmap<T, U>
+where
+    U: [const] ShortPrimitive,
+{
+    type Item = mem::MaybeUninit<T>;
+
+    #[inline]
+    fn as_ptr(&self) -> *const Self::Item {
+        self.inner.as_ptr().cast()
+    }
+
+    #[inline]
+    fn len(&self) -> usize {
+        self.capacity().to_usize()
+    }
+}
+
+const impl<T, U> BufMut for TypedMmap<T, U>
+where
+    U: [const] ShortPrimitive,
+{
+    #[inline]
+    fn as_mut_ptr(&mut self) -> *mut Self::Item {
+        self.inner.as_mut_ptr().cast()
+    }
+}

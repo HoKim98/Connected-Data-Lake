@@ -1,0 +1,12 @@
+{
+  "benchmark_group": {{ benchmark_group | to_nice_json(indent=2) }},
+  "benchmark_index": {{ benchmark_index | to_nice_json(indent=2) }},
+  "scenario": {{ _scenario | to_nice_json(indent=2) | indent(2) }},
+  "scenario_index": {{ _scenario_index | to_nice_json(indent=2) }},
+  "phase": {{ _phase | to_nice_json(indent=2) }},
+  "pipeline": {{ _pipeline | to_nice_json(indent=2) | indent(2) }},
+  "pipeline_index": {{ _pipeline_index | to_nice_json(indent=2) }},
+  "hostname": {{ inventory_hostname | to_nice_json(indent=2) }},
+  "hostvars": {{ hostvars[inventory_hostname] | to_nice_json(indent=2) | indent(2) }},
+  "result": {{ _pipeline_result | to_nice_json(indent=2) | indent(2) }}
+}

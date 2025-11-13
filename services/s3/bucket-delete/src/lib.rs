@@ -1,18 +1,25 @@
-use cdl::ConnectedDataLake;
-use wasm_direct_sdk::{prelude::*, proto::http::*};
+#![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
+#![no_std]
 
-#[rpc(
-    route = r"^/[a-z0-9.-]{3,63}/?$",
-    method = "DELETE",
-    arch = "CPU",
-    protocol = "L7/http"
+use cdl::prelude::*;
+
+#[cfg_attr(
+    feature = "export",
+    offload(
+        route = r"^/[a-z0-9.-]{3,63}/?$",
+        method = "DELETE",
+        arch = "CPU",
+        protocol = "L7/http"
+    )
 )]
-fn handle(request: Request, response: Response) -> Result<Response> {
-    let cdl = ConnectedDataLake::login(&request)?;
-    let bucket = cdl.target_bucket()?;
+pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
+    // Sign in
+    let cdl = ConnectedDataLake::login(&handle).await?;
+    let bucket = cdl.target_bucket().await?;
 
-    // Delete bucket
-    bucket.delete()?;
-    response.set_status_code(StatusCode::Empty);
-    Ok(response)
+    // Delete an empty bucket
+    bucket.delete().await?;
+
+    // Return
+    handle.empty().await?.send().await
 }

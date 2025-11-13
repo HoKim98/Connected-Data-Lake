@@ -1,26 +1,22 @@
-[submodule "3rd/arrow-rs"]
-path = 3rd/arrow-rs
-url = git@github.com:ulagbulag/arrow-rs.git
-
 [submodule "3rd/aws-sign-v4"]
 path = 3rd/aws-sign-v4
 url = git@github.com:ulagbulag/aws-sign-v4.git
 
-[submodule "3rd/iceberg-rust"]
-path = 3rd/iceberg-rust
-url = git@github.com:ulagbulag/iceberg-rust.git
+[submodule "3rd/fio"]
+path = 3rd/fio
+url = git@github.com:axboe/fio.git
 
 [submodule "3rd/io-uring"]
 path = 3rd/io-uring
 url = git@github.com:ulagbulag/io-uring.git
 
-[submodule "3rd/opendal"]
-path = 3rd/opendal
-url = git@github.com:ulagbulag/opendal.git
-
 [submodule "3rd/rust"]
 path = 3rd/rust
 url = git@github.com:ulagbulag/rust.git
+
+[submodule "3rd/wamr-rust-sdk"]
+path = 3rd/wamr-rust-sdk
+url = git@github.com:bytecodealliance/wamr-rust-sdk.git
 
 [submodule "3rd/wasi-sdk"]
 path = 3rd/wasi-sdk

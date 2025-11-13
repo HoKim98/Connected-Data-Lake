@@ -34,6 +34,7 @@ ${_PROMPT} apt-get install -y \
     build-essential \
     ccache \
     cmake \
+    cpu-checker \
     cuda-toolkit-12-9 \
     jq \
     libclang-dev \
@@ -48,7 +49,11 @@ ${_PROMPT} apt-get install -y \
     libzstd-dev \
     numactl \
     nvme-cli \
+    ovmf \
     protobuf-compiler \
+    "qemu-efi-*" \
+    qemu-system \
+    qemu-utils \
     rustup \
     s3cmd
 

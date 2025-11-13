@@ -12,7 +12,8 @@ use aya_ebpf::{
 const IPPROTO_TCP: u32 = 6;
 
 // #[map(name = "socket_map")]
-// static SOCKET_MAP: ReusePortSockArray = ReusePortSockArray::with_max_entries(10, 0);
+// static SOCKET_MAP: ReusePortSockArray =
+// ReusePortSockArray::with_max_entries(10, 0);
 
 #[sk_reuseport]
 pub fn wasm_direct_ebpf_reuseport(ctx: SkReuseportContext) -> u32 {

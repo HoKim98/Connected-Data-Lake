@@ -7,7 +7,7 @@
 set -e -o pipefail
 
 ###########################################################
-#   Build a LLVM complier                                 #
+#   Build a LLVM compiler                                 #
 ###########################################################
 
 cmake -G Ninja -S './3rd/wasi-sdk' \

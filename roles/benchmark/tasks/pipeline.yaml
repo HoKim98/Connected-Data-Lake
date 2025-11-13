@@ -1,0 +1,48 @@
+---
+- name: Set run context | {{ _scenario.name }} | {{ _phase }} | {{ _pipeline.name }}
+  ansible.builtin.set_fact:
+    _benchmark_id: "{{ _phase }}-{{ ansible_loop.index0 }}-{{ _pipeline.name }}-{{ inventory_hostname }}"
+    _pipeline_group: "{{ _pipeline.group | default(inventory_hostname) }}"
+    _pipeline_index: "{{ ansible_loop.index0 }}"
+
+- name: Build a command | {{ _scenario.name }} | {{ _phase }} | {{ _pipeline.name }}
+  ansible.builtin.set_fact:
+    _cmd: >-
+      {%- set existing_keys = benchmark_builtin_vars | select('in', vars) -%}
+      {%- set builtin_vars = dict( existing_keys | zip(existing_keys | map('extract', vars) ) ) -%}
+      {{ _pipeline | build_pipeline_cmd(_phase, commands, builtin_vars, benchmark_dynstat_bin, _run_dir, _benchmark_id) }}
+  when: _pipeline_group in group_names or _pipeline_group == inventory_hostname
+
+- name: Inspect | {{ _scenario.name }} | {{ _phase }} | {{ _pipeline.name }}
+  ansible.builtin.debug:
+    var: _cmd
+  when: _pipeline_group in group_names or _pipeline_group == inventory_hostname
+
+- name: Execute | {{ _scenario.name }} | {{ _phase }} | {{ _pipeline.name }}
+  ansible.builtin.shell:
+    cmd: "{{ _cmd }}"
+    executable: "{{ _pipeline.executable | default(benchmark_executable) }}"
+  args:
+    chdir: "{{ _bin_dir }}"
+  environment:
+    PATH: "{{ _bin_dir }}:{{ ansible_env.PATH }}"
+  async: "{{ _pipeline.timeout | default(benchmark_timeout) | int }}"
+  poll: "{{ _pipeline.background | default(false) | ternary(0, omit) }}"
+  when: _pipeline_group in group_names or _pipeline_group == inventory_hostname
+  register: _pipeline_result
+  changed_when: true
+
+- name: Create output dir | {{ _scenario.name }} | {{ _phase }} | {{ _pipeline.name }}
+  ansible.builtin.file:
+    path: "{{ _results_dir }}/{{ _benchmark_id }}"
+    state: directory
+    mode: "0700"
+  when: _pipeline_group in group_names or _pipeline_group == inventory_hostname
+  delegate_to: localhost
+
+- name: Store results | {{ _scenario.name }} | {{ _phase }} | {{ _pipeline.name }}
+  template:
+    src: ../templates/metadata.json.j2
+    dest: "{{ _results_dir }}/{{ _benchmark_id }}/results.json"
+  when: _pipeline_group in group_names or _pipeline_group == inventory_hostname
+  delegate_to: localhost

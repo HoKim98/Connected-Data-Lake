@@ -1,23 +1,23 @@
-use cdl::ConnectedDataLake;
-use cdl_model_s3::api::get_bucket_versioning::VersioningConfiguration;
-use wasm_direct_sdk::{prelude::*, proto::http::*};
+use cdl::prelude::{
+    models::api::get_bucket_versioning::VersioningConfiguration, *,
+};
 
-pub struct Api {
-    pub request: Request,
-    pub response: Response,
+pub(super) struct Api {
+    pub(super) handle: HttpHandle,
 }
 
 impl Api {
-    pub fn handle(self) -> Result<Response> {
-        let Self { request, response } = self;
+    pub(super) async fn handle(self) -> Result<HttpResponse> {
+        let Self { handle } = self;
 
-        // Login
-        let _ = ConnectedDataLake::login(&request)?;
+        // Sign in
+        let _ = ConnectedDataLake::login(&handle).await?;
 
+        // Return
         let body = VersioningConfiguration {
             status: None,
             mfa_delete: None,
         };
-        response.with_body(&body, FileType::Xml)
+        handle.ok().await?.xml(&body).await
     }
 }

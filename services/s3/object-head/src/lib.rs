@@ -1,35 +1,33 @@
-use cdl::ConnectedDataLake;
-use wasm_direct_sdk::{prelude::*, proto::http::*};
+#![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
+#![no_std]
 
-#[rpc(
-    route = r"^/[a-z0-9.-]{3,63}(/[A-Za-z0-9%_.-]+)+/?$",
-    method = "HEAD",
-    arch = "CPU",
-    protocol = "L7/http"
+use cdl::prelude::*;
+
+#[cfg_attr(
+    feature = "export",
+    offload(
+        route = r"^/[a-z0-9.-]{3,63}(/[A-Za-z0-9%_.-]+)+/?$",
+        method = "HEAD",
+        arch = "CPU",
+        protocol = "L7/http"
+    )
 )]
-fn handle(request: Request, response: Response) -> Result<Response> {
-    let cdl = ConnectedDataLake::login(&request)?;
+pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
+    // Sign in
+    let cdl = ConnectedDataLake::login(&handle).await?;
+    let bucket = cdl.target_bucket().await?;
+    let object = bucket.target_object()?;
 
-    let bucket = match cdl.target_bucket() {
-        Ok(bucket) => bucket,
-        Err(_) => {
-            response.set_status_code(StatusCode::NotFound);
-            return Ok(response);
-        }
-    };
-    let object = match bucket.target_object().get() {
-        Ok(object) => object,
-        Err(_) => {
-            response.set_status_code(StatusCode::NotFound);
-            return Ok(response);
-        }
-    };
+    // Query
+    let metadata = object.metadata().await?;
 
-    // Attach metadata
-    object.attach_metadata(response)
+    // Filter a file
+    if !metadata.is_file() {
+        return handle.not_found().await?.send().await;
+    }
 
-    // response.insert_header("content-type", "application/octat-stream");
-    // response.insert_header("last-modified", "Thu, 1 Jan 1970 00:00:00 GMT");
-    // response.set_content_length(10485760);
-    // Ok(response)
+    // Return
+    let mut response = handle.ok().await?;
+    metadata.append_to(&mut response)?;
+    response.send().await
 }

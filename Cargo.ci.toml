@@ -1,20 +1,9 @@
 [patch.crates-io]
-arrow-arith = { git = "https://github.com/ulagbulag/arrow-rs", branch = "patch" }
-arrow-array = { git = "https://github.com/ulagbulag/arrow-rs", branch = "patch" }
-arrow-buffer = { git = "https://github.com/ulagbulag/arrow-rs", branch = "patch" }
-arrow-cast = { git = "https://github.com/ulagbulag/arrow-rs", branch = "patch" }
-arrow-ord = { git = "https://github.com/ulagbulag/arrow-rs", branch = "patch" }
-arrow-schema = { git = "https://github.com/ulagbulag/arrow-rs", branch = "patch" }
-arrow-select = { git = "https://github.com/ulagbulag/arrow-rs", branch = "patch" }
-arrow-string = { git = "https://github.com/ulagbulag/arrow-rs", branch = "patch" }
-aws-sign-v4 = { git = "https://github.com/ulagbulag/aws-sign-v4", rev = "f623200e0f901761a3c990cbc364e8e5a7d385c5" }
+aws-sign-v4 = { git = "https://github.com/ulagbulag/aws-sign-v4", rev = "516ed8bb7c4cb51eb2cd22502c057414f35598c9" }
 aya = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 aya-build = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 aya-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 aya-log = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 aya-log-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 darling = { git = "https://github.com/TedDriggs/darling.git", branch = "master" }
-iceberg = { git = "https://github.com/ulagbulag/iceberg-rust", branch = "patch" }
-opendal = { git = "https://github.com/ulagbulag/opendal", branch = "patch" }
-parquet = { git = "https://github.com/ulagbulag/arrow-rs", branch = "patch" }
-wasmtime = { git = "https://github.com/bytecodealliance/wasmtime", rev = "9362e47987363c350a8d9d09aa56677425496fb7" }
+wasmtime = { git = "https://github.com/bytecodealliance/wasmtime", rev = "a7c209dfb4fd584c65b532f82d98a19031cd49ec" }

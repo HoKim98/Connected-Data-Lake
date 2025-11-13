@@ -6,6 +6,7 @@
   "files.associations": {
     "*.conf": "ini",
     "*.css": "tailwindcss",
+    "*.direct": "rust",
     "*.md": "markdown",
     "*.tpl": "jinja-yaml",
     "*.xml": "xml",
@@ -52,6 +53,7 @@
     "**/.hg": true,
     "**/.svn": true,
     "**/Cargo.lock": true,
+    "**/contrib/poolmap/benches/*": true,
     "**/coverage": true,
     "**/dist": true,
     "**/node_modules": true,
@@ -83,10 +85,12 @@
   "rust-analyzer.cargo.extraEnv": {
     "BLAS_INCLUDE_DIRS": "",
     "CUDA_HOME": "/usr/local/cuda",
-    "CUDACXX": "/usr/local/cuda/bin/nvcc"
+    "CUDACXX": "/usr/local/cuda/bin/nvcc",
+    "FIO_SRC": "../../3rd/fio"
   },
   "rust-analyzer.check.command": "clippy",
   "search.exclude": {
+    "**/benches": true,
     "charts/exdns-2/values.yaml": true,
     "charts/template/defaults.yaml": true,
     "images/*/.cargo": true,
@@ -118,14 +122,14 @@
   },
   "[markdown]": {},
   "[nginx]": {},
-  "[proto3]": {
-    "editor.defaultFormatter": "zxh404.vscode-proto3",
-    "editor.tabSize": 2
-  },
   "[python]": {
     "editor.tabSize": 4
   },
-  "[rust]": {},
+  "[rust]": {
+    "editor.defaultFormatter": "rust-lang.rust-analyzer",
+    "editor.formatOnSave": true,
+    "editor.rulers": [80]
+  },
   "[scss]": {
     "editor.defaultFormatter": "esbenp.prettier-vscode",
     "editor.tabSize": 2

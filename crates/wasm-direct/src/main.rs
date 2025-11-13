@@ -1,38 +1,50 @@
-#![feature(unsafe_cell_access)]
+#![feature(option_get_or_try_insert_with)]
 
-mod broker;
+mod bench;
 mod gateway;
-mod launch;
-mod metrics;
-mod plugin;
-mod proto;
+mod pipe;
 mod watcher;
-mod worker;
 
 use clap::{Parser, Subcommand};
+use wasm_direct_core::RuntimeBuilder;
 
+/// A High-Performance WebAssembly-compatible computing runtime.
 #[derive(Debug, Parser)]
 struct Args {
     #[command(subcommand)]
     command: Command,
+
+    #[command(flatten)]
+    rt: RuntimeBuilder,
 }
 
 #[derive(Debug, Subcommand)]
 enum Command {
-    Broker(self::broker::Args),
-    Gateway(self::gateway::Args),
-    Launch(self::launch::Args),
+    Bench(self::bench::Builder),
+    Gateway(self::gateway::Builder),
+    Pipe(self::pipe::Builder),
 }
 
-#[cfg_attr(feature = "clap", group(skip))]
 fn main() {
-    // Parse command-line arguments
-    let Args { command } = Args::parse();
+    // parse command-line arguments
+    let Args { command, rt } = Args::parse();
 
-    // Handle the selected command
-    match command {
-        Command::Broker(args) => args.handle(),
-        Command::Gateway(args) => args.handle(),
-        Command::Launch(args) => args.handle(),
+    // handle the selected command
+    let result = match command {
+        Command::Bench(args) => args.handle(rt),
+        Command::Gateway(args) => args.handle(rt),
+        Command::Pipe(args) => args.handle(rt),
+    };
+
+    // handle an error
+    match result {
+        Ok(()) => (),
+        Err(error) => cfg_select! {
+            feature = "tracing" => {{
+                ::tracing::error!("{error}");
+                ::std::process::exit(101)
+            }},
+            _ => panic!("{error}"),
+        },
     }
 }

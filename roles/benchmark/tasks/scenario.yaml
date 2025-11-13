@@ -1,0 +1,76 @@
+---
+- name: Set run context | {{ _scenario.name }}
+  ansible.builtin.set_fact:
+    _bg_jobs: []
+    _results_dir: "{{ benchmark_results_dir }}/{{ benchmark_group }}/{{ benchmark_index }}-{{ _scenario.name }}"
+    _run_dir: "/tmp/benchmark-{{ benchmark_group }}-{{ benchmark_index }}"
+    _scenario_index: "{{ ansible_loop.index0 }}"
+    benchmark_pipeline:
+      name: benchmark
+      steps: "{{ _scenario.benchmark }}"
+      background: false
+      group: "{{ _scenario.group | default(inventory_hostname) }}"
+    cleanup_pipelines: "{{ _scenario.cleanup | default([]) }}"
+    startup_pipelines: "{{ _scenario.startup | default([]) }}"
+
+- name: Create output dir | {{ _scenario.name }}
+  ansible.builtin.file:
+    path: "{{ _run_dir }}"
+    state: directory
+    mode: "0700"
+
+- name: Run startup pipelines | {{ _scenario.name }}
+  ansible.builtin.include_tasks: pipeline.yaml
+  vars:
+    _phase: startup
+  loop: "{{ startup_pipelines }}"
+  loop_control:
+    extended: true
+    label: "{{ _pipeline.name }}"
+    loop_var: _pipeline
+
+- name: Run benchmark pipeline | {{ _scenario.name }}
+  ansible.builtin.include_tasks: pipeline.yaml
+  vars:
+    _phase: benchmark
+    _pipeline: "{{ benchmark_pipeline }}"
+    ansible_loop:
+      index0: 0
+
+- name: Run cleanup pipelines | {{ _scenario.name }}
+  ansible.builtin.include_tasks: pipeline.yaml
+  vars:
+    _phase: cleanup
+  loop: "{{ cleanup_pipelines }}"
+  loop_control:
+    extended: true
+    label: "{{ _pipeline.name }}"
+    loop_var: _pipeline
+
+- name: Stop all background jobs | {{ _scenario.name }}
+  ansible.builtin.command: killall --signal SIGTERM --verbose --wait "{{ benchmark_dynstat_bin }}"
+  failed_when: false
+
+- name: Find all output files | {{ _scenario.name }}
+  ansible.builtin.find:
+    paths: "{{ _run_dir }}/stats"
+    recurse: true
+    file_type: file
+  failed_when: false
+  register: _output_files
+
+- name: Fetch all output files | {{ _scenario.name }}
+  fetch:
+    src: "{{ _file.path }}"
+    dest: "{{ _results_dir }}/{{ _file.path | dirname | basename }}/{{ _file.path | basename }}"
+    flat: true
+  failed_when: false
+  loop: "{{ _output_files.files }}"
+  loop_control:
+    label: "{{ _file.path | dirname | basename }}/{{ _file.path | basename }}"
+    loop_var: _file
+
+- name: Remove all output files | {{ _scenario.name }}
+  ansible.builtin.file:
+    path: "{{ _run_dir }}"
+    state: absent

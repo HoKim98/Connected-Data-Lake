@@ -1,0 +1,54 @@
+[package]
+name = "wasm-direct-scenario-log-filter-local"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+tracing = [
+    "wasm-direct-core/opentelemetry",
+    "wasm-direct-scenario-log-filter-pipe/tracing",
+]
+
+# Debugging
+debug-counter = [
+    "wasm-direct-core/debug-counter",
+    "wasm-direct-scenario-log-filter-pipe/debug-counter",
+]
+
+[dependencies]
+wasm-direct-core = { workspace = true, features = ["clap", "standalone"] }
+
+# Clap
+clap = { workspace = true, features = [
+    "color",
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "suggestions",
+    "unicode",
+    "usage",
+] }
+
+# Pipes
+wasm-direct-scenario-log-filter-pipe = { path = "../log-filter-pipe", features = [
+    "std",
+] }

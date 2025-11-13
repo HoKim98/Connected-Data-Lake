@@ -1,18 +1,30 @@
-use cdl::ConnectedDataLake;
-use wasm_direct_sdk::{prelude::*, proto::http::*};
+#![cfg_attr(feature = "export", feature(type_alias_impl_trait))]
+#![no_std]
 
-#[rpc(
-    route = r"^/[a-z0-9.-]{3,63}(/[A-Za-z0-9%_.-]+)+/?$",
-    method = "GET",
-    arch = "CPU",
-    protocol = "L7/http"
+use cdl::prelude::*;
+
+#[cfg_attr(
+    feature = "export",
+    offload(
+        route = r"^/[a-z0-9.-]{3,63}(/[A-Za-z0-9%_.-]+)+/?$",
+        method = "GET",
+        arch = "CPU",
+        protocol = "L7/http"
+    )
 )]
-fn handle(request: Request, response: Response) -> Result<Response> {
-    let cdl = ConnectedDataLake::login(&request)?;
-    let bucket = cdl.target_bucket()?;
-    let object = bucket.target_object().get()?;
+pub async fn handle(handle: HttpHandle) -> Result<HttpResponse> {
+    // Sign in
+    let cdl = ConnectedDataLake::login(&handle).await?;
+    let bucket = cdl.target_bucket().await?;
+    let object = bucket.target_object()?;
 
-    // Attach metadata
-    let response = object.attach_metadata(response)?;
-    object.attach_data(response)
+    // Query
+    let object = object.open().await?;
+
+    // Call
+    let response = handle.ok().await?;
+    let result = object.append_to(response).await;
+
+    // Return
+    result
 }

@@ -18,10 +18,18 @@ version = { workspace = true }
 workspace = true
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = ["export", "unwind"]
+export = []
+std = ["cdl/std"]
+unwind = ["cdl/unwind"]
+
+# Tracing
+tracing = ["cdl/tracing"]
+
 [dependencies]
-cdl = { workspace = true }
-wasm-direct-sdk = { workspace = true, features = ["std"] }
+cdl = { workspace = true, features = ["serde-xml"] }

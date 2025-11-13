@@ -1,0 +1,16 @@
+---
+- name: Unpack variables
+  ansible.builtin.set_fact:
+    "{{ _var.key }}": "{{ _var.value }}"
+  loop: "{{ _combo | dict2items }}"
+  loop_control:
+    label: "{{ _var.key }}={{ _var.value }}"
+    loop_var: _var
+
+- name: Run scenario
+  ansible.builtin.include_tasks: scenario.yaml
+  loop: "{{ scenarios }}"
+  loop_control:
+    extended: true
+    label: "{{ _scenario.name }}"
+    loop_var: _scenario

@@ -1,0 +1,35 @@
+---
+# Benchmark variables
+benchmark_bin_dir: ./target/experiments
+benchmark_epochs: "{{ undef(hint='You must specify your epochs') }}"
+benchmark_executable: /bin/bash
+benchmark_dynstat_bin: dynstat
+benchmark_results_dir: ./benchmark
+benchmark_timeout: 7200 # 2 hours
+
+# Independent variables
+benchmark_vars: {}
+
+# Set variables
+benchmark_sets: {}
+
+# Builtin variable names
+benchmark_builtin_vars:
+  # NUMA
+  - all
+  - balancing
+  - interleave
+  - preferred
+  - preferred_many
+  - physcpubind
+  - cpunodebind
+  - membind
+  - localalloc
+  # Stat
+  - interval_ms
+
+# Benchmark command templates
+commands: "{{ undef(hint='You must specify your commands') }}"
+
+# Benchmark Scenarios
+scenarios: "{{ undef(hint='You must specify your scenarios') }}"

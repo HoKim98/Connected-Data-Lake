@@ -1,29 +1,34 @@
+extern crate alloc;
+
 use alloc::{string::String, vec::Vec};
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 use crate::user::BucketOwner;
 
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "PascalCase"))]
-pub struct BucketInfo {
-    pub name: String,
-    pub creation_date: DateTime<Utc>,
+pub struct BucketInfo<Name = String> {
+    pub name: Name,
+    pub creation_date: Timestamp,
 }
 
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "PascalCase"))]
-pub struct BucketContainer {
+pub struct BucketContainer<Name = String> {
     #[cfg_attr(feature = "serde", serde(default))]
-    pub bucket: Vec<BucketInfo>,
+    pub bucket: Vec<BucketInfo<Name>>,
 }
 
 #[derive(Clone, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(::serde::Serialize, ::serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "PascalCase"))]
-pub struct ListAllMyBucketsResult {
+pub struct ListAllMyBucketsResult<Name = String>
+where
+    Name: Default,
+{
     pub owner: BucketOwner,
-    pub buckets: BucketContainer,
+    pub buckets: BucketContainer<Name>,
 }
