@@ -8,7 +8,7 @@ use crate::{
 #[doc(hidden)]
 pub struct Printer<T = RawFd>(T);
 
-impl<T> const AsRawFd for Printer<T>
+const impl<T> AsRawFd for Printer<T>
 where
     T: [const] AsRawFd,
 {

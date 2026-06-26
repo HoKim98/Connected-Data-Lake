@@ -50,7 +50,7 @@ cfg_select! {
         #[global_allocator]
         pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
 
-        impl const Default for GlobalAlloc {
+        const impl Default for GlobalAlloc {
             fn default() -> Self {
                 Self(UnsafeCell::new(Allocator::new()))
             }

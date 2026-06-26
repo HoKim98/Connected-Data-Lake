@@ -13,9 +13,9 @@ use core::{
 };
 use core::{mem, ptr, slice};
 
-use crate::{error::bail, primitive::ShortPrimitive, result::Result};
 #[cfg(feature = "alloc")]
-use crate::{mem::PhyAddr, page};
+use crate::{error::bail, mem::PhyAddr, result::Result};
+use crate::{page, primitive::ShortPrimitive};
 
 pub const trait Buf {
     type Item: ?Sized;

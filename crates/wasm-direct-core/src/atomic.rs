@@ -40,7 +40,7 @@ where
 macro_rules! impl_atomic_primitives {
     [ $( { $ty:ty => $atomic:ty } ),* $(,)? ] => {
         $(
-            impl const FromAtomicPrimitive for $ty {
+            const impl FromAtomicPrimitive for $ty {
                 #[inline]
                 unsafe fn from_ptr<'a>(ptr: *mut Self) -> &'a Self::Atomic {
                     // SAFETY: The safety is handled by the caller.

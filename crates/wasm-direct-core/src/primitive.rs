@@ -275,7 +275,7 @@ macro_rules! impl_primitives {
         $(
             impl self::sealed::Sealed for $ty {}
 
-            impl const Primitive for $ty {
+            const impl Primitive for $ty {
                 const ZERO: Self = 0;
                 const ONE: Self = 1;
                 const TWO: Self = 2;
@@ -399,7 +399,7 @@ macro_rules! impl_primitives {
 macro_rules! impl_short_primitives {
     [ $( $ty:ty ),* $(,)? ] => {
         $(
-            impl const ShortPrimitive for $ty {
+            const impl ShortPrimitive for $ty {
                 #[inline]
                 fn to_isize(self) -> isize {
                     self as isize
@@ -417,7 +417,7 @@ macro_rules! impl_short_primitives {
 macro_rules! impl_big_primitives {
     [ $( $ty:ty ),* $(,)? ] => {
         $(
-            impl const BigPrimitive for $ty {
+            const impl BigPrimitive for $ty {
                 #[inline]
                 fn from_isize(value: isize) -> Self {
                     value as$ty
@@ -435,7 +435,7 @@ macro_rules! impl_big_primitives {
 macro_rules! impl_signed_primitives {
     [ $( $ty:ty as unsigned $unsigned:ty ),* $(,)? ] => {
         $(
-            impl const SignedPrimitive for $ty {
+            const impl SignedPrimitive for $ty {
                 const MINUS_ONE: Self = -1;
 
                 type Unsigned = $unsigned;
@@ -452,7 +452,7 @@ macro_rules! impl_signed_primitives {
 macro_rules! impl_unsigned_primitives {
     [ $( $ty:ty as signed $signed:ty ),* $(,)? ] => {
         $(
-            impl const UnsignedPrimitive for $ty {
+            const impl UnsignedPrimitive for $ty {
                 const MAX_POWER_OF_TWO: Self = (<$ty>::MAX >> 1).next_power_of_two();
                 const MAX_POWER_OF_TWO_SIGNED: Self = (<$ty>::MAX >> 2).next_power_of_two();
 
@@ -480,7 +480,7 @@ macro_rules! impl_unsigned_primitives {
 macro_rules! impl_u64_primitive {
     [ $( $ty:ty ),* $(,)? ] => {
         $(
-            impl const U64Primitive for $ty {
+            const impl U64Primitive for $ty {
                 #[inline]
                 fn to_i64(self) -> i64 {
                     self as i64

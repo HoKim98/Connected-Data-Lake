@@ -195,7 +195,7 @@ cfg_select! {
             }
         }
 
-        impl const From<CString> for PathBuf {
+        const impl From<CString> for PathBuf {
             #[inline]
             fn from(slice: CString) -> Self {
                 Self { slice }

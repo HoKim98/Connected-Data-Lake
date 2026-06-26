@@ -162,7 +162,7 @@ const impl<T: KnownType> KnownTypeTuple<1> for T {
 macro_rules! impl_known_type_tuple {
     [ $({ $size:expr $(, $generic:ident : $index:expr )* $(,)? }),* $(,)? ] => { $(
         const _: () = {
-            impl<$($generic: KnownType),* > const KnownTypeTuple<$size> for ($($generic,)*) {
+            const impl<$($generic: KnownType),* > KnownTypeTuple<$size> for ($($generic,)*) {
                 const GENERIC: [GenericType; $size] = [$($generic::GENERIC),*];
                 const OFFSETS: [usize; $size] = [$(::core::mem::offset_of!(Self, $index)),*];
                 const SIZES: [usize; $size] = [$(size_of::<$generic>()),*];
