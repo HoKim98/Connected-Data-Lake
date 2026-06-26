@@ -200,7 +200,7 @@ impl<S, C> NvmeRing<S, C> {
     }
 }
 
-unsafe impl<S, C> const SubmissionQueueRef for NvmeRing<S, C> {
+const unsafe impl<S, C> SubmissionQueueRef for NvmeRing<S, C> {
     type SQTail = u16;
 
     #[inline]
@@ -214,9 +214,9 @@ unsafe impl<S, C> const SubmissionQueueRef for NvmeRing<S, C> {
     }
 }
 
-unsafe impl<S, C> const SubmissionQueueTxRef for NvmeRing<S, C> {}
+const unsafe impl<S, C> SubmissionQueueTxRef for NvmeRing<S, C> {}
 
-unsafe impl<S, C> const SubmissionQueue for NvmeRing<S, C>
+const unsafe impl<S, C> SubmissionQueue for NvmeRing<S, C>
 where
     S: [const] ChunkedBufMut<
             <Self as SubmissionQueueRef>::SQTail,
@@ -259,7 +259,7 @@ where
     }
 }
 
-unsafe impl<S, C> const CompletionQueueRef for NvmeRing<S, C> {
+const unsafe impl<S, C> CompletionQueueRef for NvmeRing<S, C> {
     type CQHead = u16;
 
     #[inline]
@@ -273,9 +273,9 @@ unsafe impl<S, C> const CompletionQueueRef for NvmeRing<S, C> {
     }
 }
 
-unsafe impl<S, C> const CompletionQueueRxRef for NvmeRing<S, C> {}
+const unsafe impl<S, C> CompletionQueueRxRef for NvmeRing<S, C> {}
 
-unsafe impl<S, C> const CompletionQueue for NvmeRing<S, C>
+const unsafe impl<S, C> CompletionQueue for NvmeRing<S, C>
 where
     C: [const] ChunkedBufMut<
             <Self as CompletionQueueRef>::CQHead,

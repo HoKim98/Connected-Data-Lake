@@ -11,7 +11,6 @@
 #![feature(const_try)]
 #![feature(coroutines)]
 #![feature(derive_const)]
-#![feature(int_format_into)]
 #![feature(int_from_ascii)]
 #![feature(proc_macro_hygiene)]
 #![feature(stmt_expr_attributes)]
