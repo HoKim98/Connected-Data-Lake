@@ -7,6 +7,9 @@ pub mod result;
 #[cfg(feature = "alloc")]
 pub mod stream;
 
+#[cfg(all(feature = "mmap", feature = "runtime", feature = "std", unix))]
+pub mod mmap;
+
 #[cfg(all(feature = "edma-blocking", unix))]
 pub mod blocking;
 #[cfg(all(feature = "edma-io-uring", target_os = "linux"))]

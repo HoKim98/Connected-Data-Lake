@@ -208,7 +208,7 @@ fn map_cxl(
     if size <= HANDOFF_SIZE {
         bail!(InvalidInput, "cxl region too small for handoff + pool");
     }
-    let map = EdmaMmap::cxl(path, offset, size)?;
+    let map = EdmaMmap::from_cxl(path, offset, size)?;
     let base = map.as_mut_ptr();
     // SAFETY: `base` maps `size` bytes; the pool sub-region is in range.
     let pool = unsafe { base.add(HANDOFF_SIZE).cast::<MaybeUninit<u8>>() };

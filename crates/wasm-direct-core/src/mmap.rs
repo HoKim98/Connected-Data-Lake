@@ -38,6 +38,10 @@ bitflags! {
         /// Whether to pin the virtual memory address.
         const Fixed = ::libc::MAP_FIXED;
 
+        /// Like `Fixed`, but FAIL (EEXIST) instead of silently clobbering an
+        /// existing mapping at the requested address.
+        const FixedNoreplace = ::libc::MAP_FIXED_NOREPLACE;
+
         /// Whether to lock the memory region to prevent page-swap.
         const Lock = ::libc::MAP_LOCKED;
 
@@ -164,6 +168,18 @@ impl MmapBuilder {
         self.addr = addr;
         self.flags = MmapFlags::from_bits_retain(
             self.flags.bits() | MmapFlags::Fixed.bits(),
+        );
+        self
+    }
+
+    /// Pins the virtual memory address, but FAILS (EEXIST) instead of
+    /// clobbering any pre-existing mapping at `addr`
+    /// (`MAP_FIXED_NOREPLACE`).
+    #[inline]
+    pub const fn addr_noreplace(mut self, addr: *mut c_void) -> Self {
+        self.addr = addr;
+        self.flags = MmapFlags::from_bits_retain(
+            self.flags.bits() | MmapFlags::FixedNoreplace.bits(),
         );
         self
     }

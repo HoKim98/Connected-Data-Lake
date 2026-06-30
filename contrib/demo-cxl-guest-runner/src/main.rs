@@ -383,7 +383,7 @@ fn maps_contains(addr: usize) -> bool {
 /// `WorkId` → the runtime removes the work → `Mmap::drop` → `munmap`).
 async fn run_abort_unmap() -> Result<()> {
     // Map an 8 MiB region through the eDMA mmap interface (the Linux path).
-    let map = EdmaMmap::linux(
+    let map = EdmaMmap::from_mmap(
         Mmap::anonymous()
             .capacity(8 * 1024 * 1024)
             .private()

@@ -635,6 +635,20 @@ impl<T> SlabAlloc<T> {
         this.raw.get()
     }
 
+    /// Resets the reference-count metadata of every chunk to zero, marking the
+    /// whole pool as free.
+    ///
+    /// This is the formatting step that [`SlabAlloc::new`] runs implicitly; it
+    /// is exposed for callers that attach to an existing [`RawSlabAlloc`] via
+    /// [`SlabAlloc::from_raw`] and want to format a *freshly created* shared
+    /// pool. Do **not** call it on a pool another process is already using — it
+    /// would clear live refcounts.
+    #[cfg_attr(not(feature = "epipe"), allow(dead_code))]
+    #[inline]
+    pub(crate) fn clear_metadata(&mut self) {
+        self.with_inner_mut(|inner| inner.clear_metadata())
+    }
+
     /// Accesses an existing allocated chunk while maintaining the reference
     /// count.
     ///
