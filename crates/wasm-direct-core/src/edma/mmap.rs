@@ -114,17 +114,27 @@ impl EdmaMmap {
         }
         let fd = file.into_raw_fd();
 
-        // Reserve the window at the fixed, already-aligned address. `MAP_FIXED`
-        // (via `addr`) places the reservation exactly there; the round-up below
-        // is a no-op for an aligned `addr` but keeps the device-alignment
-        // invariant explicit.
+        // Reserve the window at the fixed, already-aligned address with
+        // `MAP_FIXED_NOREPLACE`: if anything is already mapped there the call
+        // FAILS (EEXIST) instead of silently clobbering it, so a VA collision
+        // surfaces as a clean error rather than a wrong-pointer hazard (the
+        // shared slab stores absolute pointers that must agree in both peers).
         let mut arena = Mmap::anonymous()
-            .addr(addr as *mut c_void)
+            .addr_noreplace(addr as *mut c_void)
             .capacity(len + CXL_ALIGN)
             .private()
             .build()?;
         let raw = arena.as_mut_ptr().cast::<u8>() as usize;
         let target = (raw + CXL_ALIGN - 1) & !(CXL_ALIGN - 1);
+        // Belt-and-suspenders: the reservation must land exactly at `addr`
+        // (`addr` is already `CXL_ALIGN`-aligned), so both peers agree on the
+        // slab's absolute pointers; bail clean otherwise.
+        if target != addr {
+            bail!(
+                AlreadyExists,
+                "cxl fixed VA {addr:#x} unavailable (reservation landed at {target:#x})"
+            )
+        }
 
         // Overlay the device onto the aligned window. `MAP_FIXED` replaces that
         // sub-range's backing; the reservation (held by `arena`) still spans
