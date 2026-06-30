@@ -54,3 +54,8 @@ clap = { workspace = true, features = [
 
 # ePipe element templates are deserialized from pipeline args.
 serde = { workspace = true, features = ["alloc", "derive", "std"] }
+
+[dev-dependencies]
+# Exhaustive interleaving model-check of the SPSC cross-address-space handoff
+# publish/observe protocol (tests/loom_ordering.rs).
+loom = "0.7"

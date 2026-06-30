@@ -61,6 +61,7 @@ use core::{
     mem::{MaybeUninit, size_of},
     sync::atomic::{AtomicU64, Ordering},
 };
+use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use wasm_direct_core::{
@@ -94,8 +95,11 @@ const MAGIC: u64 = u64::from_le_bytes(*b"CXLPOOL1");
 /// FNV-1a offset basis.
 const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
 
-/// Deadlock backstop while waiting on a stalled peer (counted in spins).
-const SPIN_CAP: u64 = 4_000_000_000;
+/// Wall-clock deadline while waiting on a stalled/absent peer. Bounds
+/// termination: a dead producer, a never-published `MAGIC`, or a corrupted
+/// header yields a `TimedOut` within this bound rather than an unbounded spin
+/// (an iteration count is not a wall-clock bound under cooperative scheduling).
+const WAIT_DEADLINE: Duration = Duration::from_secs(10);
 
 /// Number of descriptor slots in the SPSC ring (power of two).
 const RING_CAP: u64 = 1024;
@@ -382,14 +386,13 @@ impl StaticElement for Cxlfilesrc {
 
         // Wait for a free descriptor slot (SPSC flow control). `alloc()` below
         // additionally waits for a free chunk, so the producer never overruns.
-        let mut spins = 0u64;
+        let deadline = Instant::now() + WAIT_DEADLINE;
         loop {
             let cons = h.cons.v.load(Ordering::Acquire);
             if prod.wrapping_sub(cons) < RING_CAP {
                 break;
             }
-            spins += 1;
-            if spins >= SPIN_CAP {
+            if Instant::now() >= deadline {
                 f.close().await?;
                 bail!(TimedOut, "cxlfilesrc: ring full, consumer stalled");
             }
@@ -498,10 +501,9 @@ impl StaticElement for Cxlsrc {
         // attach. The producer is a separate process, so spinning here does not
         // block it.
         let h = unsafe { header(base) };
-        let mut spins = 0u64;
+        let deadline = Instant::now() + WAIT_DEADLINE;
         while h.magic.v.load(Ordering::Acquire) != MAGIC {
-            spins += 1;
-            if spins >= SPIN_CAP {
+            if Instant::now() >= deadline {
                 bail!(TimedOut, "cxlsrc: producer never formatted the region");
             }
             core::hint::spin_loop();
@@ -554,7 +556,7 @@ impl StaticElement for Cxlsrc {
         let h = unsafe { header(base) };
         let r = unsafe { ring(base) };
 
-        let mut spins = 0u64;
+        let deadline = Instant::now() + WAIT_DEADLINE;
         loop {
             let prod = h.prod.v.load(Ordering::Acquire);
             if prod.wrapping_sub(*cons) > 0 {
@@ -604,8 +606,7 @@ impl StaticElement for Cxlsrc {
                 return Ok(ElementResult::Fuse);
             }
 
-            spins += 1;
-            if spins >= SPIN_CAP {
+            if Instant::now() >= deadline {
                 bail!(TimedOut, "cxlsrc: producer stalled");
             }
             yield_now().await;

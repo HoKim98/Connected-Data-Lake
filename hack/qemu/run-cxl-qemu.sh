@@ -129,7 +129,7 @@ echo "* Launching VM${VM_INDEX} (ssh 127.0.0.1:${VM_SSH_PORT}); console -> ${CON
 echo "* plane=${CXL_PLANE_PATH} RAM@${VM_RAM_OFF}+${VM_RAM} shared@${CXL_SHARED_OFF}+${CXL_SHARED}"
 exec "${QEMU}" \
     -machine "q35,cxl=on,memory-backend=ram0,accel=${VM_ACCEL}" \
-    -cpu host \
+    -cpu "${VM_CPU:-host}" \
     -smp "${VM_SMP}" \
     -m "${VM_RAM},slots=8,maxmem=${VM_MAXMEM_G}G" \
     -object "memory-backend-file,id=ram0,mem-path=${CXL_PLANE_PATH},offset=${VM_RAM_OFF},size=${VM_RAM},share=on" \
