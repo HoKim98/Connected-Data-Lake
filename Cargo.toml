@@ -15,6 +15,7 @@ exclude = [
 ]
 members = [
     "contrib/demo-cxl-guest",
+    "contrib/demo-cxl-guest-runner",
     "contrib/fio-ioengine",
     "contrib/fio-sys",
     "crates/*",

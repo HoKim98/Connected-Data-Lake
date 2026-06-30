@@ -75,10 +75,10 @@ daxctl list || true
 DAXDEV="$(daxctl list | awk -F'"' '/"chardev"/{print $4; exit}')"
 if [[ -n "${DAXDEV:-}" ]]; then
   echo
-  echo "READY: /dev/${DAXDEV}"
-  echo "On VM1:  cxl-ipc init --path /dev/${DAXDEV} --node 1   # once, formats the region"
-  echo "         cxl-ipc echo --path /dev/${DAXDEV} --node 1"
-  echo "On VM2:  cxl-ipc ping --path /dev/${DAXDEV} --node 2 --count 1000"
+  echo "READY: /dev/${DAXDEV}   (G=/opt/cxl/libdemo_cxl_guest.so, R=/opt/cxl/cxl-guest-runner)"
+  echo "On VM1:  \$R init --path /dev/${DAXDEV} --size 1G --guest \$G          # once, formats the region"
+  echo "         \$R echo --path /dev/${DAXDEV} --size 1G --guest \$G --node 1"
+  echo "On VM2:  \$R ping --path /dev/${DAXDEV} --size 1G --guest \$G --node 2 --count 1000"
 else
   echo "WARNING: could not identify a /dev/dax device; inspect 'daxctl list' output above." >&2
 fi

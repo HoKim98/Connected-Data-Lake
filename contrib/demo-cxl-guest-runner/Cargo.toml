@@ -1,0 +1,56 @@
+[package]
+name = "demo-cxl-guest-runner"
+
+authors = { workspace = true }
+description = "Host runner that loads the demo-cxl-guest wasm-direct guest and lets two guests share CXL memory zero-copy"
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[[bin]]
+name = "cxl-guest-runner"
+path = "src/main.rs"
+
+[dependencies]
+# Host side: maps the CXL device (mmap), runs the wasm-direct runtime, and loads
+# the guest via the native backend. (No `hw`/`nvme`, no heavy wasm engines.)
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "builtins-epipe",
+    "dylib-native",
+    "edma-blocking",
+    "epipe-filesink",
+    "epipe-filesrc",
+    "epipe-parser",
+    "epipe-sha256sum",
+    "macros",
+    "mmap",
+    "runtime",
+    "std",
+] }
+
+clap = { workspace = true, features = [
+    "color",
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "suggestions",
+    "unicode",
+    "usage",
+] }
+
+# ePipe element templates are deserialized from pipeline args.
+serde = { workspace = true, features = ["alloc", "derive", "std"] }
