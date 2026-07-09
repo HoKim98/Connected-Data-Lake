@@ -1,0 +1,30 @@
+[package]
+name = "cxl-experiments"
+version = "0.0.0"
+edition = "2021"
+publish = false
+description = "ePipe-over-CXL experiment harness: intra-node statistical suite + distributed (Ethernet/RDMA) CXL-emulation experiments. Emits result data to target/experiments/."
+
+# Rust micro-benchmarks used by the statistical suite (built with the workspace
+# `production` profile = release + fat LTO, per the experiment methodology).
+# Standalone std-only binaries; no dependencies.
+autobins = false
+
+[[bin]]
+name = "exp-fnvfold"
+path = "src/bin/fnvfold.rs"
+
+[[bin]]
+name = "exp-membw"
+path = "src/bin/membw.rs"
+
+[[bin]]
+name = "exp-mmapfold"
+path = "src/bin/mmapfold.rs"
+
+[[bin]]
+name = "exp-localbw"
+path = "src/bin/localbw.rs"
+
+[lints]
+workspace = true

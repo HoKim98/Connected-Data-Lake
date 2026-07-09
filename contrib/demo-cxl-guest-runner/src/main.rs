@@ -346,8 +346,15 @@ async fn run_consume(a: &ConsumeArgs) -> Result<()> {
         a.epipe.path, a.epipe.offset, size, a.epipe.chunk_size,
     );
     run_pipeline(&cmd).await?;
+    // Honest console line: the consumer always reads the slab chunks IN PLACE by
+    // position-independent index and verifies the end-to-end checksum. The
+    // 0-boundary-copy ("zero-copy") property holds only for a LIVE SHARED mapping
+    // (intra-node / real CXL); a region copied/transported to this node (e.g. an
+    // Ethernet-emulated CXL snapshot) is NOT zero-copy across the boundary — so
+    // this line must not assert cross-node zero-copy.
     println!(
-        "[epipe] consume: shared CXL stream verified zero-copy across processes (checksum OK).",
+        "[epipe] consume: verified shared CXL stream by in-place slab-index reads \
+         (checksum OK) — 0 boundary copies for a live shared mapping (intra-node).",
     );
     Ok(())
 }
