@@ -1,8 +1,9 @@
 //! Negative test for the fixed-VA collision guard that `EdmaMmap::from_cxl_at`
-//! relies on: `addr_noreplace` (`MAP_FIXED_NOREPLACE`) must FAIL cleanly when the
-//! target virtual address is already mapped (rather than silently clobbering it),
-//! and must SUCCEED at a free, aligned address. This is the mechanism that turns
-//! a VA collision into a clean error instead of a wrong-absolute-pointer hazard.
+//! relies on: `addr_noreplace` (`MAP_FIXED_NOREPLACE`) must FAIL cleanly when
+//! the target virtual address is already mapped (rather than silently
+//! clobbering it), and must SUCCEED at a free, aligned address. This is the
+//! mechanism that turns a VA collision into a clean error instead of a
+//! wrong-absolute-pointer hazard.
 
 use core::ffi::c_void;
 
@@ -43,5 +44,8 @@ fn addr_noreplace_fails_clean_on_collision_succeeds_when_free() {
         .capacity(ALIGN)
         .private()
         .build();
-    assert!(free.is_ok(), "addr_noreplace must succeed at a free, aligned VA");
+    assert!(
+        free.is_ok(),
+        "addr_noreplace must succeed at a free, aligned VA"
+    );
 }

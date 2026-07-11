@@ -18,6 +18,7 @@
 #![cfg_attr(feature = "epipe-runtime", feature(type_alias_impl_trait))]
 #![cfg_attr(feature = "std", feature(raw_os_error_ty))]
 #![cfg_attr(target_arch = "nvptx64", feature(stdarch_nvptx))]
+#![feature(adt_const_params)]
 #![feature(associated_type_defaults)]
 #![feature(async_fn_traits)]
 #![feature(coerce_unsized)]
@@ -246,6 +247,29 @@ impl RuntimeBuilder {
         edma.boot(&mut rt)?;
 
         // Complete
+        Ok(rt)
+    }
+
+    /// Creates a [`crate::runtime::LocalRuntime`] with a custom `ePipe`
+    /// interpreter.
+    ///
+    /// The supplied interpreter replaces the default `ePipe` module. In
+    /// particular, an [`crate::epipe::EPipeInterpreter::try_empty`] interpreter
+    /// exposes only the element builders that the caller explicitly registers.
+    #[cfg(all(feature = "builtins-epipe", feature = "epipe-parser"))]
+    pub fn build_local_with_epipe(
+        self,
+        interpreter: crate::epipe::EPipeInterpreter<crate::epipe::EPipeSize>,
+    ) -> crate::result::Result<crate::runtime::LocalRuntime> {
+        let Self { edma } = self;
+
+        // Construct a runtime.
+        let mut rt = crate::runtime::LocalRuntime::try_default()?;
+
+        // Link eDMA with only the supplied ePipe interpreter.
+        let module = crate::epipe::EPipeModule::new(interpreter);
+        edma.boot_with_epipe(&mut rt, module)?;
+
         Ok(rt)
     }
 

@@ -19,7 +19,7 @@ use alloc::sync::Arc;
 use byte_unit::Byte;
 use core::fmt;
 #[cfg(feature = "dylib-wasm-wasmtime")]
-use std::path::Path;
+use std::{fs, path::Path};
 
 use wasmtime::{
     Collector, Config, Engine, Inlining, InstanceAllocationStrategy, OptLevel,
@@ -126,6 +126,20 @@ impl TryDefault for WasmtimeEngine {
 }
 
 impl WasmtimeEngine {
+    /// Compiles one WebAssembly module with this exact engine configuration and
+    /// writes the resulting native artifact to `destination`.
+    #[cfg(feature = "dylib-wasm-wasmtime")]
+    pub fn precompile_module_file(
+        &self,
+        source: impl AsRef<Path> + fmt::Debug,
+        destination: impl AsRef<Path> + fmt::Debug,
+    ) -> Result<()> {
+        let bytes = fs::read(source)?;
+        let artifact = self.engine.precompile_module(&bytes)?;
+        fs::write(destination, artifact)?;
+        Ok(())
+    }
+
     /// Creates a new [`self::wasm::WasmWorkModule`] with given file.
     #[cfg(feature = "dylib-wasm-wasmtime")]
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
@@ -142,6 +156,32 @@ impl WasmtimeEngine {
     {
         let Self { engine, linker } = self;
         let module = ::wasmtime::Module::from_file(engine, filename)?;
+        Ok(WasmWorkModule {
+            engine: self.clone(),
+            module,
+            linker: Arc::new(linker.to_wasmtime(engine)?),
+        })
+    }
+
+    /// Loads a trusted artifact created by [`Self::precompile_module_file`]
+    /// under a compatible engine configuration.
+    ///
+    /// # Safety
+    ///
+    /// Wasmtime precompiled modules contain executable native code.  The caller
+    /// must establish the artifact's provenance and integrity before loading
+    /// it.
+    #[cfg(feature = "dylib-wasm-wasmtime")]
+    pub unsafe fn load_precompiled<T>(
+        &self,
+        filename: impl AsRef<Path> + fmt::Debug,
+    ) -> Result<WasmWorkModule<T>>
+    where
+        T: runtime::PointerWidth,
+    {
+        let Self { engine, linker } = self;
+        let module =
+            unsafe { ::wasmtime::Module::deserialize_file(engine, filename)? };
         Ok(WasmWorkModule {
             engine: self.clone(),
             module,

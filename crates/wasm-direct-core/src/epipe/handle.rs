@@ -17,7 +17,7 @@ use crate::{
     result::Result,
     work_queue::{
         FIFOWorkQueue, GuestWorkQueue, LocalWorkQueue, LocalWorkTable,
-        WorkQueue, WorkTable,
+        WorkQueue, WorkTable, local_work_table_bytes,
     },
 };
 
@@ -44,6 +44,59 @@ pub struct EPipeHandle<'a, T = &'a mut [Pin<&'a mut dyn Element<EPipeSize>>]> {
     #[pin]
     wq: LocalWorkTable<FIFOWorkQueue<EPipeSize, EPipeSize>>,
     pending: Option<EPipeEntry>,
+}
+
+/// Completion handle for a graph whose elements and scheduler are all carried
+/// by the linked host ePipe runtime.
+#[pin_project]
+pub struct HostEPipeHandle {
+    #[pin]
+    stream: WorkStream<()>,
+}
+
+impl Future for HostEPipeHandle {
+    type Output = Result<()>;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match self.project().stream.poll_next(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(result)) => Poll::Ready(result),
+            Poll::Ready(None) => Poll::Ready(Ok(())),
+        }
+    }
+}
+
+/// Submits one command to the linked host interpreter without constructing a
+/// guest-side mirror graph.  The command is control metadata; payload-bearing
+/// elements remain in the host runtime.
+#[inline]
+pub fn run_host(command: &str) -> Result<HostEPipeHandle> {
+    let command_len = match EPipeSize::try_from(command.len()) {
+        Ok(len) => len,
+        Err(_) => crate::error::bail!(
+            InvalidInput,
+            "ePipe command length exceeds the guest ABI"
+        ),
+    };
+    let mut ret = crate::edma::stream::StreamReturn::<()>::uninit();
+    // SAFETY: `command` remains borrowed by the returned asynchronous call;
+    // the host copies no payload and parses these bytes before returning the
+    // work identifier.
+    let id = unsafe {
+        crate::builtins::epipe::__run_host_raw(
+            ret.as_ptr(),
+            command.as_ptr(),
+            command_len,
+        )
+    };
+    if id.is_nil() {
+        // SAFETY: a nil identifier means the linked module wrote an error.
+        return unsafe { ret.assume_init_error() };
+    }
+    Ok(HostEPipeHandle {
+        stream: WorkStream::new(id, ret),
+    })
 }
 
 impl<'a, T> Future for EPipeHandle<'a, T>
@@ -369,10 +422,19 @@ impl EPipeCommand {
     /// Creates a new [`EPipeCommand`].
     #[inline]
     pub fn new() -> Result<Self> {
+        Self::new_with_policy(Default::default())
+    }
+
+    /// Creates a new [`EPipeCommand`] with an explicit admission policy.
+    #[inline]
+    pub fn new_with_policy(policy: super::EPipeResourcePolicy) -> Result<Self> {
+        let interpreter: super::runtime::EPipeInterpreter<EPipeSize> =
+            crate::default::TryDefault::try_default()?;
+        let interpreter = interpreter.with_resource_policy(policy);
         Ok(Self {
             elements: Default::default(),
             graph: Default::default(),
-            interpreter: crate::default::TryDefault::try_default()?,
+            interpreter,
             state: Default::default(),
         })
     }
@@ -423,8 +485,8 @@ impl EPipeCommand {
     /// Spawns an `ePipe` with given `command`.
     #[inline]
     pub async fn eval(self, command: &str) -> Result<()> {
-        use alloc::boxed::Box;
-        use core::cell::UnsafeCell;
+        use alloc::{boxed::Box, vec::Vec};
+        use core::{cell::UnsafeCell, mem};
 
         use crate::ring::{GuestRing, RawGuestRing};
 
@@ -432,42 +494,135 @@ impl EPipeCommand {
         let Self {
             elements,
             graph: graph_host,
-            interpreter: _,
+            interpreter,
             state,
         } = self;
+        let policy = *interpreter.resource_policy();
+        policy.admit_command(command.len())?;
 
-        // inspect
-        let num_links = command
-            .as_bytes()
-            .iter()
-            .filter(|&&b| b == b'!')
-            .count()
-            .to_u64();
-        let capacity = (num_links + 1).next_power_of_two();
+        // Size queues from the parsed command and the host graph. Parsing is
+        // intentional: a `!` inside a quoted argument is data, not a link.
+        let command_nodes = match super::parser::SeqParser::new().parse(command)
+        {
+            Ok(plans) => plans.len(),
+            Err(error) => {
+                crate::error::bail!(
+                    InvalidInput,
+                    "invalid ePipe command: {error}"
+                )
+            }
+        };
+        policy.admit_parsed_nodes(command_nodes)?;
+        let graph_nodes = match graph_host.num_nodes().try_to_usize() {
+            Some(capacity) => capacity,
+            None => {
+                crate::error::bail!(
+                    OutOfMemory,
+                    "ePipe graph exceeds the host address space"
+                )
+            }
+        };
+        let graph_edges = match graph_host.num_edges().try_to_usize() {
+            Some(edges) => edges,
+            None => {
+                crate::error::bail!(
+                    InvalidInput,
+                    "ePipe graph edge count exceeds the host address space"
+                )
+            }
+        };
+        policy.admit_graph(graph_nodes, graph_edges)?;
+        policy.admit_buffer_pools(state.num_buffer_pools())?;
+        let queue_capacity =
+            checked_queue_capacity(command_nodes, graph_nodes)?;
+        let capacity = match EPipeSize::try_from(queue_capacity) {
+            Ok(capacity) => capacity,
+            Err(_) => {
+                crate::error::bail!(
+                    OutOfMemory,
+                    "ePipe queue capacity exceeds the ABI size"
+                )
+            }
+        };
+
+        // Admit the aggregate queue and scheduler storage before making the
+        // first large allocation.
+        let table_bytes = match local_work_table_bytes(queue_capacity) {
+            Some(bytes) => bytes,
+            None => {
+                crate::error::bail!(
+                    OutOfMemory,
+                    "ePipe work-table allocation overflow"
+                )
+            }
+        };
+        policy.admit_queue_allocations(&[
+            (queue_capacity, mem::size_of::<EPipeEntry>()),
+            (queue_capacity, mem::size_of::<EPipeEntry>()),
+            (queue_capacity, mem::size_of::<EPipeSize>()),
+            (1, table_bytes),
+            (1, table_bytes),
+        ])?;
 
         // create a queue buffer
-        let mut cq = Box::new_zeroed_slice(4096);
-        let mut sq = Box::new_zeroed_slice(4096);
-        let wq = FIFOWorkQueue::with_capacity(4096);
+        let mut cq =
+            match Box::<[EPipeEntry]>::try_new_zeroed_slice(queue_capacity) {
+                Ok(cq) => cq,
+                Err(_) => {
+                    crate::error::bail!(
+                        OutOfMemory,
+                        "cannot allocate ePipe completion queue"
+                    )
+                }
+            };
+        let mut sq =
+            match Box::<[EPipeEntry]>::try_new_zeroed_slice(queue_capacity) {
+                Ok(sq) => sq,
+                Err(_) => {
+                    crate::error::bail!(
+                        OutOfMemory,
+                        "cannot allocate ePipe submission queue"
+                    )
+                }
+            };
+        let wq = FIFOWorkQueue::try_with_capacity(capacity)?;
 
         // create a queue ring
         let mut cq = unsafe {
-            UnsafeCell::new(RawGuestRing::from_raw_slice(&mut cq).unwrap())
+            let raw = match RawGuestRing::from_raw_slice(&mut cq) {
+                Some(raw) => raw,
+                None => {
+                    crate::error::bail!(
+                        InvalidInput,
+                        "invalid ePipe completion queue"
+                    )
+                }
+            };
+            UnsafeCell::new(raw)
         };
         let mut sq = unsafe {
-            UnsafeCell::new(RawGuestRing::from_raw_slice(&mut sq).unwrap())
+            let raw = match RawGuestRing::from_raw_slice(&mut sq) {
+                Some(raw) => raw,
+                None => {
+                    crate::error::bail!(
+                        InvalidInput,
+                        "invalid ePipe submission queue"
+                    )
+                }
+            };
+            UnsafeCell::new(raw)
         };
 
         // create a queue pair buffers
         let cq = GuestRing::from_host(&mut cq)?;
         let sq = GuestRing::from_host(&mut sq)?;
-        let wq = LocalWorkTable::with_capacity(wq, 4096);
+        let wq = LocalWorkTable::try_with_capacity(wq, capacity)?;
 
         // create a queue pair
         let cq = {
             // create a work completion queue
             let queue = GuestWorkQueue::new(cq);
-            LocalWorkTable::with_capacity(queue, capacity)
+            LocalWorkTable::try_with_capacity(queue, capacity)?
         };
         let sq = {
             // create a work submission queue
@@ -477,10 +632,19 @@ impl EPipeCommand {
 
         // build guest buffers
         let mut bufs_host = state.into_bufs();
-        let mut bufs_guest: Box<[_]> = bufs_host
-            .iter()
-            .map(|buf| buf.as_raw().expose_provenance().to_u64())
-            .collect();
+        let mut bufs_guest = Vec::new();
+        if bufs_guest.try_reserve_exact(bufs_host.len()).is_err() {
+            crate::error::bail!(
+                OutOfMemory,
+                "cannot allocate ePipe guest buffer table"
+            )
+        }
+        bufs_guest.extend(
+            bufs_host
+                .iter()
+                .map(|buf| buf.as_raw().expose_provenance().to_u64()),
+        );
+        let mut bufs_guest: Box<[_]> = bufs_guest.into();
 
         // spawn
         let graph_guest = unsafe { graph_host.to_guest() };
@@ -500,5 +664,82 @@ impl EPipeCommand {
 
         // wait
         epipe.await
+    }
+
+    /// Submits a guest-materialized command to the linked host interpreter.
+    ///
+    /// This path intentionally bypasses the guest mirror graph used by
+    /// [`Self::eval`].  It is appropriate when every admitted element is
+    /// host-carried and the guest's responsibility ends after policy
+    /// materialization.
+    #[inline]
+    pub async fn eval_host(self, command: &str) -> Result<()> {
+        let policy = *self.interpreter.resource_policy();
+        policy.admit_command(command.len())?;
+        run_host(command)?.await
+    }
+}
+
+/// Returns a power-of-two ring length that can hold every active command or
+/// graph node. Upper rings reserve one entry to distinguish full from empty.
+#[cfg(feature = "epipe-parser")]
+fn checked_queue_capacity(
+    command_nodes: usize,
+    graph_nodes: usize,
+) -> Result<usize> {
+    let active_nodes = core::cmp::max(command_nodes, graph_nodes);
+    if active_nodes == 0 {
+        crate::error::bail!(
+            InvalidInput,
+            "ePipe queue requires at least one command or graph node"
+        )
+    }
+
+    match active_nodes
+        .checked_add(1)
+        .and_then(usize::checked_next_power_of_two)
+    {
+        Some(capacity) => Ok(capacity),
+        None => crate::error::bail!(
+            OutOfMemory,
+            "ePipe queue capacity overflow for {active_nodes} nodes"
+        ),
+    }
+}
+
+#[cfg(all(test, feature = "epipe-parser"))]
+mod tests {
+    use crate::error::ErrorKind;
+
+    use super::{EPipeCommand, checked_queue_capacity};
+
+    #[test]
+    fn command_exposes_runtime_configured_policy() {
+        let policy = super::super::EPipeResourcePolicy::default()
+            .with_max_command_bytes(128)
+            .with_max_parsed_nodes(4)
+            .with_max_queue_entries(8);
+        let command = EPipeCommand::new_with_policy(policy).unwrap();
+        assert_eq!(command.resource_policy(), &policy);
+    }
+
+    #[test]
+    fn queue_capacity_reserves_the_full_empty_slot() {
+        assert_eq!(checked_queue_capacity(1, 0).unwrap(), 2);
+        assert_eq!(checked_queue_capacity(2, 0).unwrap(), 4);
+        assert_eq!(checked_queue_capacity(2, 5).unwrap(), 8);
+        assert_eq!(checked_queue_capacity(9, 5).unwrap(), 16);
+    }
+
+    #[test]
+    fn queue_capacity_rejects_zero_and_overflow() {
+        let error = checked_queue_capacity(0, 0).unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::InvalidInput);
+
+        let error = checked_queue_capacity(usize::MAX, 0).unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::OutOfMemory);
+
+        let error = checked_queue_capacity(usize::MAX / 2 + 1, 0).unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::OutOfMemory);
     }
 }

@@ -1,7 +1,8 @@
 // Standalone FNV-1a folder used as the fair "integrity-verifying" baseline and
 // the fold-cost ceiling for V5. Uses the EXACT scalar fnv1a loop from
 // epipe_cxl.rs so the per-byte verification cost matches the transport's.
-// Build: rustc -C opt-level=3 fnvfold.rs -o <out>   (matches the release profile)
+// Build: rustc -C opt-level=3 fnvfold.rs -o <out>   (matches the release
+// profile)
 use std::io::Read;
 
 #[inline]

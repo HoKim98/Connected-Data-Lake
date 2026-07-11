@@ -11,22 +11,58 @@ use crate::{
         RawSlabAlloc, SlabAlloc, SlabDMABuf, SlabGuard,
         get_capacity_for_slab_alloc,
     },
+    atomic::AccessMode,
     buf::{Buf, BufDyn, BufMut},
     error::{Error, bail},
     future::yield_now,
-    primitive::Primitive,
+    primitive::{Primitive, U64Primitive},
 };
+
+/// ePipe buffer pools live in (potentially CXL-shared) memory addressed by more
+/// than one process, so their slab counters use the acquire/release atomic
+/// discipline. This is the ePipe "CXL dependency" area that opts into atomics;
+/// everything else defaults to [`AccessMode::LocalThread`].
+/// The default access discipline for `ePipe` buffer pools: acquire/release
+/// atomics, so a pool published into shared memory can be driven from more than
+/// one address space.
+const DEFAULT_MODE: AccessMode = AccessMode::AtomicAcqRel;
 
 /// Splits a shared `region` into the in-region [`RawSlabAlloc`] header and the
 /// pool bytes, sizing the pool to a **power-of-two** chunk count (as
 /// [`RawSlabAlloc::from_raw`] requires) that fits and is at least `queue_size`.
 ///
-/// The header is placed at the start of `region`, aligned to [`RawSlabAlloc`];
-/// the pool region (metadata + data) follows it. The pool slice length is
-/// trimmed so that `RawSlabAlloc::from_raw` derives exactly the chosen chunk
-/// count. Both processes derive an identical split from identical
-/// `region`/`chunk_size`/`queue_size` inputs (and the same fixed `region`
-/// address), so `create_in` and `attach` agree byte-for-byte.
+/// The header is placed at offset zero of an aligned `region`; the pool region
+/// (metadata + data) follows it. The pool slice length is trimmed so that
+/// `RawSlabAlloc::from_raw` derives exactly the chosen chunk count. The
+/// creator records the resulting pool-base offset in the header, making the
+/// physical layout independent of every process's virtual address.
+fn region_parts(
+    region: *mut mem::MaybeUninit<u8>,
+    region_len: usize,
+) -> Result<(*mut UnsafeCell<RawSlabAlloc>, *mut [mem::MaybeUninit<u8>]), Error>
+{
+    let raw_align = mem::align_of::<RawSlabAlloc>();
+    let raw_size = mem::size_of::<RawSlabAlloc>();
+    let addr = region.expose_provenance();
+    if addr % raw_align != 0 {
+        bail!(
+            InvalidInput,
+            "shared region is not aligned for its pool header"
+        )
+    }
+    if raw_size >= region_len {
+        bail!(InvalidInput, "shared region too small for the pool header")
+    }
+
+    let raw = region.cast::<UnsafeCell<RawSlabAlloc>>();
+    // SAFETY: `raw_size < region_len`, checked above.
+    let pool = unsafe {
+        let ptr = region.byte_add(raw_size);
+        slice::from_raw_parts_mut(ptr, region_len - raw_size)
+    };
+    Ok((raw, ptr::from_mut(pool)))
+}
+
 fn split_region(
     region: *mut mem::MaybeUninit<u8>,
     region_len: usize,
@@ -38,15 +74,9 @@ fn split_region(
         bail!(InvalidInput, "chunk size must be a non-zero power of two")
     }
 
-    // Reserve an aligned header slot at the start of the region.
-    let raw_align = mem::align_of::<RawSlabAlloc>();
-    let raw_size = mem::size_of::<RawSlabAlloc>();
-    let addr = region.expose_provenance();
-    let header_off = addr.next_multiple_of(raw_align) - addr;
-    let pool_off = header_off.saturating_add(raw_size);
-    if pool_off >= region_len {
-        bail!(InvalidInput, "shared region too small for the pool header")
-    }
+    let (raw, full_pool) = region_parts(region, region_len)?;
+    let pool_addr = full_pool.as_mut_ptr().expose_provenance();
+    let avail = full_pool.len();
 
     // `RawSlabAlloc::from_raw` aligns the data base up by `max(metadata,
     // chunk)` and divides the rest into `metadata + chunk`-sized blocks,
@@ -58,10 +88,8 @@ fn split_region(
         None => bail!(InvalidInput, "too large chunk size"),
     };
     let align = Ord::max(block - chunk_size, chunk_size); // max(metadata, chunk)
-    let pool_addr = addr + pool_off;
     let skip = pool_addr.next_multiple_of(align) - pool_addr;
 
-    let avail = region_len - pool_off;
     let usable = avail.saturating_sub(skip);
     let max_chunks = usable / block;
     if max_chunks == 0 {
@@ -74,26 +102,21 @@ fn split_region(
     }
     let pool_len = skip + chunks * block;
 
-    // SAFETY: `header_off`/`pool_off`/`pool_len` are within `region_len`.
-    let raw = unsafe {
-        region
-            .byte_add(header_off)
-            .cast::<UnsafeCell<RawSlabAlloc>>()
-    };
+    // SAFETY: `pool_len <= avail`, established by the arithmetic above.
     let pool = unsafe {
-        let ptr = region.byte_add(pool_off);
+        let ptr = full_pool.as_mut_ptr();
         slice::from_raw_parts_mut(ptr, pool_len)
     };
     Ok((raw, ptr::from_mut(pool)))
 }
 
 /// An immutable `ePipe` buffer entry.
-pub struct EPipeBuf {
-    guard: SlabGuard<Box<dyn Any>>,
+pub struct EPipeBuf<const MODE: AccessMode = DEFAULT_MODE> {
+    guard: SlabGuard<Box<dyn Any>, MODE>,
     len: usize,
 }
 
-impl fmt::Debug for EPipeBuf {
+impl<const MODE: AccessMode> fmt::Debug for EPipeBuf<MODE> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EPipeBuf")
             .field("ptr", &self.as_ptr())
@@ -103,7 +126,7 @@ impl fmt::Debug for EPipeBuf {
     }
 }
 
-impl Buf for EPipeBuf {
+impl<const MODE: AccessMode> Buf for EPipeBuf<MODE> {
     type Item = u8;
 
     #[inline]
@@ -117,9 +140,12 @@ impl Buf for EPipeBuf {
     }
 }
 
-impl EPipeBuf {
+impl<const MODE: AccessMode> EPipeBuf<MODE> {
     #[inline]
-    const fn from_raw(guard: SlabGuard<Box<dyn Any>>, len: usize) -> Self {
+    const fn from_raw(
+        guard: SlabGuard<Box<dyn Any>, MODE>,
+        len: usize,
+    ) -> Self {
         Self { guard, len }
     }
 
@@ -138,7 +164,7 @@ impl EPipeBuf {
 
     /// Returns a modifiable buffer.
     #[inline]
-    pub async fn to_mut(mut self) -> EPipeBufMut {
+    pub async fn to_mut(mut self) -> EPipeBufMut<MODE> {
         // return as-is if there are no other replicas
         if self.guard.refcnt() == 1 {
             return EPipeBufMut(self);
@@ -176,9 +202,9 @@ impl EPipeBuf {
 
 /// An immutable `ePipe` buffer entry.
 #[repr(transparent)]
-pub struct EPipeBufMut(EPipeBuf);
+pub struct EPipeBufMut<const MODE: AccessMode = DEFAULT_MODE>(EPipeBuf<MODE>);
 
-impl fmt::Debug for EPipeBufMut {
+impl<const MODE: AccessMode> fmt::Debug for EPipeBufMut<MODE> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EPipeBufMut")
             .field("ptr", &self.as_ptr())
@@ -188,7 +214,7 @@ impl fmt::Debug for EPipeBufMut {
     }
 }
 
-impl Buf for EPipeBufMut {
+impl<const MODE: AccessMode> Buf for EPipeBufMut<MODE> {
     type Item = u8;
 
     #[inline]
@@ -212,9 +238,9 @@ impl Buf for EPipeBufMut {
     }
 }
 
-impl BufMut for EPipeBufMut {}
+impl<const MODE: AccessMode> BufMut for EPipeBufMut<MODE> {}
 
-impl BufDyn for EPipeBufMut {
+impl<const MODE: AccessMode> BufDyn for EPipeBufMut<MODE> {
     #[inline]
     fn capacity(&self) -> usize {
         self.0.capacity()
@@ -242,16 +268,16 @@ impl BufDyn for EPipeBufMut {
     }
 }
 
-impl EPipeBufMut {
+impl<const MODE: AccessMode> EPipeBufMut<MODE> {
     #[inline]
-    fn new(guard: SlabGuard<Box<dyn Any>>) -> Self {
+    fn new(guard: SlabGuard<Box<dyn Any>, MODE>) -> Self {
         let len = 0;
         Self(EPipeBuf::from_raw(guard, len))
     }
 
     /// Freezes the buffer to make it unmodifiable.
     #[inline]
-    pub fn freeze(self) -> EPipeBuf {
+    pub fn freeze(self) -> EPipeBuf<MODE> {
         self.0
     }
 
@@ -275,16 +301,18 @@ impl fmt::Debug for RawEPipeBufQueue {
 
 /// An unit `ePipe` buffer queue.
 #[derive(Clone)]
-pub struct EPipeBufQueue(SlabAlloc<Box<dyn Any>>);
+pub struct EPipeBufQueue<const MODE: AccessMode = DEFAULT_MODE>(
+    SlabAlloc<Box<dyn Any>, MODE>,
+);
 
-impl fmt::Debug for EPipeBufQueue {
+impl<const MODE: AccessMode> fmt::Debug for EPipeBufQueue<MODE> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(f)
     }
 }
 
-impl EPipeBufQueue {
+impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
     /// Creates a new [`EPipeBufQueue`] with given `capacity`, `chunk_size` and
     /// unique `id`.
     pub(super) fn new(
@@ -372,7 +400,7 @@ impl EPipeBufQueue {
 
     /// Allocates a memory.
     #[inline]
-    pub async fn alloc(&mut self) -> EPipeBufMut {
+    pub async fn alloc(&mut self) -> EPipeBufMut<MODE> {
         poll_fn(|cx| match self.try_alloc() {
             Ok(buf) => Poll::Ready(buf),
             Err(AllocError {}) => {
@@ -396,7 +424,11 @@ impl EPipeBufQueue {
     ///
     /// The corresponding buffer must be alive.
     #[inline]
-    pub unsafe fn get_raw(&self, index: u64, len: u64) -> Option<EPipeBuf> {
+    pub unsafe fn get_raw(
+        &self,
+        index: u64,
+        len: u64,
+    ) -> Option<EPipeBuf<MODE>> {
         let guard = unsafe { self.0.get_raw(index)? };
         let len = guard.len().min(len.to_usize_or_max());
         Some(EPipeBuf::from_raw(guard, len))
@@ -404,19 +436,19 @@ impl EPipeBufQueue {
 
     /// Creates a new [`SlabDMABuf`] with inner data space.
     #[inline]
-    pub fn to_dma_buf(&self) -> SlabDMABuf {
+    pub fn to_dma_buf(&self) -> SlabDMABuf<Box<dyn Any>, MODE> {
         self.0.to_dma_buf()
     }
 
     /// Allocates a memory without waiting.
     #[inline]
-    pub fn try_alloc(&mut self) -> Result<EPipeBufMut, AllocError> {
+    pub fn try_alloc(&mut self) -> Result<EPipeBufMut<MODE>, AllocError> {
         let guard = self.0.alloc()?;
         Ok(EPipeBufMut::new(guard))
     }
 }
 
-impl EPipeBufQueue {
+impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
     /// Builds a shared `ePipe` buffer pool **over a caller-provided region**,
     /// placing the [`RawSlabAlloc`] header (the shared `filled`/`tail` cursors)
     /// and the refcount metadata *inside that region*, then formatting the pool
@@ -429,17 +461,17 @@ impl EPipeBufQueue {
     /// observe the same allocation state, and the chunk data lives in the
     /// shared pages — buffers are exchanged by *index*, never copied.
     ///
-    /// The pool's data `base` is derived from `region`; with a fixed mapping
-    /// address shared by both processes, the absolute pointers are valid in
-    /// each, so no per-process rebase is needed.
+    /// Each process derives the pool's data `base` from its own mapping. The
+    /// creator's absolute address is never required by
+    /// [`attach`](Self::attach).
     ///
     /// # Safety
     ///
     /// `region` must point to `region_len` bytes of memory that lives at least
     /// as long as the returned queue (and any [`EPipeBuf`] derived from it), is
-    /// not aliased by another live pool, and — for the cross-process case — is
-    /// mapped at the same virtual address in every participating process. The
-    /// region is treated as untrusted/shared per [`RawSlabAlloc`]'s contract.
+    /// not aliased by another live pool. Cross-process mappings may use
+    /// different virtual addresses. The region is treated as untrusted/shared
+    /// per [`RawSlabAlloc`]'s contract.
     pub unsafe fn create_in(
         region: *mut mem::MaybeUninit<u8>,
         region_len: usize,
@@ -451,7 +483,14 @@ impl EPipeBufQueue {
 
         // Compute a fresh header over the pool region and publish it into the
         // shared region, then attach to it and format the pool as empty.
-        let header = RawSlabAlloc::from_raw(pool_region, chunk_size)?;
+        let mut header = RawSlabAlloc::from_raw(pool_region, chunk_size)?;
+        let pool_start = pool_region.as_mut_ptr().expose_provenance().to_u64();
+        // The on-medium header stores an in-pool byte offset, never the
+        // creator's process-local VA.
+        header.map_base(|base| match base.checked_sub(pool_start) {
+            Some(offset) => Ok(offset),
+            None => bail!(InvalidData, "shared slab base precedes its pool"),
+        })?;
         // SAFETY: `raw` points at `RawSlabAlloc`-sized, suitably aligned bytes
         // at the start of `region` (checked by `split_region`).
         let raw = unsafe {
@@ -461,7 +500,15 @@ impl EPipeBufQueue {
 
         let pool = Box::new(()) as Box<dyn Any>;
         // SAFETY: `raw` is valid and lives as long as `region`.
-        let mut pool = unsafe { SlabAlloc::from_raw(pool, raw)? };
+        let mut pool = unsafe {
+            SlabAlloc::from_raw_rebased(
+                pool,
+                raw,
+                pool_region,
+                chunk_size,
+                queue_size,
+            )?
+        };
         pool.clear_metadata();
 
         Ok(Self(pool))
@@ -481,24 +528,190 @@ impl EPipeBufQueue {
     /// Same contract as [`create_in`](Self::create_in). In addition, `region`
     /// must already contain a header published by `create_in` (the caller is
     /// responsible for synchronizing with the creator, e.g. via a separate
-    /// ready flag); this method does not validate the header's contents beyond
-    /// [`RawSlabAlloc`]'s own boundary checks.
+    /// ready flag). The shared base offset, chunk size, chunk count, and full
+    /// local extent are validated before any pool pointer is constructed.
     pub unsafe fn attach(
         region: *mut mem::MaybeUninit<u8>,
         region_len: usize,
         chunk_size: usize,
         queue_size: usize,
     ) -> Result<Self, Error> {
-        let (raw, _pool_region) =
-            split_region(region, region_len, chunk_size, queue_size)?;
+        let (raw, pool_region) = region_parts(region, region_len)?;
 
         // SAFETY: `raw` points at a `RawSlabAlloc` published by `create_in`.
         let raw = unsafe { raw.as_ref_unchecked() };
 
         let pool = Box::new(()) as Box<dyn Any>;
         // SAFETY: `raw` is valid and lives as long as `region`; no reformat.
-        let pool = unsafe { SlabAlloc::from_raw(pool, raw)? };
+        // `from_raw_rebased` derives pointers from this local `pool_region` and
+        // accepts the shared header only when its immutable geometry agrees.
+        let pool = unsafe {
+            SlabAlloc::from_raw_rebased(
+                pool,
+                raw,
+                pool_region,
+                chunk_size,
+                queue_size,
+            )?
+        };
 
         Ok(Self(pool))
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "std",
+    feature = "sys",
+    target_os = "linux",
+    not(miri)
+))]
+mod shared_mapping_tests {
+    extern crate std;
+
+    use core::ffi::c_void;
+    use std::os::fd::AsRawFd;
+
+    use super::*;
+
+    type SharedQueue = EPipeBufQueue<{ AccessMode::AtomicAcqRel }>;
+
+    struct Mapping {
+        ptr: *mut mem::MaybeUninit<u8>,
+        len: usize,
+    }
+
+    impl Mapping {
+        fn shared_at(fd: std::os::fd::RawFd, len: usize, addr: usize) -> Self {
+            // SAFETY: MAP_FIXED_NOREPLACE either creates exactly the requested
+            // mapping or fails without replacing an existing mapping.
+            let ptr = unsafe {
+                ::libc::mmap(
+                    addr as *mut c_void,
+                    len,
+                    ::libc::PROT_READ | ::libc::PROT_WRITE,
+                    ::libc::MAP_SHARED | ::libc::MAP_FIXED_NOREPLACE,
+                    fd,
+                    0,
+                )
+            };
+            assert_ne!(ptr, ::libc::MAP_FAILED);
+            assert_eq!(ptr as usize, addr);
+            Self {
+                ptr: ptr.cast(),
+                len,
+            }
+        }
+    }
+
+    impl Drop for Mapping {
+        fn drop(&mut self) {
+            // SAFETY: `ptr..ptr+len` is the live mapping owned by this holder.
+            let result =
+                unsafe { ::libc::munmap(self.ptr.cast::<c_void>(), self.len) };
+            assert_eq!(result, 0);
+        }
+    }
+
+    #[test]
+    fn attach_rebases_same_backing_at_a_different_virtual_address() {
+        const CREATOR_ADDR: usize = 0x0000_5200_0000_0000;
+        const ATTACHER_ADDR: usize = 0x0000_5300_0000_0000;
+        const REGION_LEN: usize = 1 << 20;
+        const CHUNK_SIZE: usize = 4096;
+        const MIN_CHUNKS: usize = 8;
+        const PAYLOAD: &[u8] = b"position-independent ePipe handoff";
+
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(REGION_LEN as u64).unwrap();
+        let creator_map =
+            Mapping::shared_at(file.as_raw_fd(), REGION_LEN, CREATOR_ADDR);
+        let attacher_map =
+            Mapping::shared_at(file.as_raw_fd(), REGION_LEN, ATTACHER_ADDR);
+        assert_ne!(creator_map.ptr, attacher_map.ptr);
+
+        // SAFETY: both mappings cover the same live file region. Creation is
+        // complete before attach, and the queues are dropped before mappings.
+        let mut creator = unsafe {
+            SharedQueue::create_in(
+                creator_map.ptr,
+                REGION_LEN,
+                CHUNK_SIZE,
+                MIN_CHUNKS,
+            )
+        }
+        .unwrap();
+        let attacher = unsafe {
+            SharedQueue::attach(
+                attacher_map.ptr,
+                REGION_LEN,
+                CHUNK_SIZE,
+                MIN_CHUNKS,
+            )
+        }
+        .unwrap();
+
+        let mut sent = creator.try_alloc().unwrap();
+        sent.extend_from_slice(PAYLOAD).unwrap();
+        let expected_index = sent.index();
+        let len = sent.len() as u64;
+        let index = sent.freeze().leak();
+        assert_eq!(index, expected_index);
+
+        // SAFETY: `leak` transferred the one live reference identified by
+        // `index`; the attached view uses the same shared refcount metadata.
+        let received = unsafe { attacher.get_raw(index, len) }.unwrap();
+        assert_eq!(received.as_slice(), PAYLOAD);
+
+        // Cloning increments the shared count. Dropping both attached guards
+        // releases the leaked producer reference exactly once.
+        let clone = received.try_clone().unwrap();
+        drop(received);
+        assert_eq!(clone.as_slice(), PAYLOAD);
+        drop(clone);
+        assert!(unsafe { attacher.get_raw(index, len) }.is_none());
+    }
+
+    #[test]
+    fn attach_rejects_a_mapping_with_incompatible_chunk_alignment() {
+        const CREATOR_ADDR: usize = 0x0000_5400_0000_0000;
+        const ATTACHER_ADDR: usize = 0x0000_5500_0020_0000;
+        const REGION_LEN: usize = 16 * 1024 * 1024;
+        const CHUNK_SIZE: usize = 4 * 1024 * 1024;
+        const MIN_CHUNKS: usize = 1;
+
+        assert_eq!(CREATOR_ADDR % CHUNK_SIZE, 0);
+        assert_ne!(ATTACHER_ADDR % CHUNK_SIZE, 0);
+        let file = tempfile::tempfile().unwrap();
+        file.set_len(REGION_LEN as u64).unwrap();
+        let creator_map =
+            Mapping::shared_at(file.as_raw_fd(), REGION_LEN, CREATOR_ADDR);
+        let attacher_map =
+            Mapping::shared_at(file.as_raw_fd(), REGION_LEN, ATTACHER_ADDR);
+
+        // SAFETY: both mappings are live and cover the same file region. The
+        // second VA intentionally violates the creator's chunk alignment.
+        let creator = unsafe {
+            SharedQueue::create_in(
+                creator_map.ptr,
+                REGION_LEN,
+                CHUNK_SIZE,
+                MIN_CHUNKS,
+            )
+        }
+        .unwrap();
+        let error = match unsafe {
+            SharedQueue::attach(
+                attacher_map.ptr,
+                REGION_LEN,
+                CHUNK_SIZE,
+                MIN_CHUNKS,
+            )
+        } {
+            Ok(_) => panic!("misaligned local slab base was accepted"),
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), &crate::error::ErrorKind::InvalidData);
+        drop(creator);
     }
 }

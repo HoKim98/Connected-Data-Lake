@@ -4,12 +4,16 @@ use alloc::{boxed::Box, rc::Rc};
 use core::{alloc::AllocError, any::Any, cell::UnsafeCell, fmt, mem, ptr};
 
 use crate::{
+    atomic::{self, AccessMode},
     buf::{Buf, BufMut, Bytes, DMABuf},
     error::{Error, bail},
     primitive::{Primitive, U64Primitive},
 };
 
 const METADATA_SIZE: usize = size_of::<Metadata>();
+
+/// The default access discipline: plain, single-threaded access.
+const DEFAULT_MODE: AccessMode = AccessMode::LocalThread;
 
 #[derive(Debug)]
 #[repr(C)]
@@ -29,12 +33,12 @@ pub const fn get_capacity_for_slab_alloc(
 }
 
 /// A lifetime holder for slab allocator.
-pub struct SlabGuard<T = Bytes> {
-    alloc: SlabAlloc<T>,
+pub struct SlabGuard<T = Bytes, const MODE: AccessMode = DEFAULT_MODE> {
+    alloc: SlabAlloc<T, MODE>,
     index: u64,
 }
 
-impl<T> SlabGuard<T> {
+impl<T, const MODE: AccessMode> SlabGuard<T, MODE> {
     /// Returns a corresponding chunk index.
     #[inline]
     pub(crate) const fn chunk_index(&self) -> u64 {
@@ -86,7 +90,7 @@ impl<T> SlabGuard<T> {
     #[inline]
     pub fn with<F, R>(&self, f: F) -> R
     where
-        F: FnOnce(&SlabAlloc<T>) -> R,
+        F: FnOnce(&SlabAlloc<T, MODE>) -> R,
         R: 'static,
     {
         f(&self.alloc)
@@ -96,21 +100,21 @@ impl<T> SlabGuard<T> {
     #[inline]
     pub fn with_mut<F, R>(&mut self, f: F) -> R
     where
-        F: FnOnce(&mut SlabAlloc<T>) -> R,
+        F: FnOnce(&mut SlabAlloc<T, MODE>) -> R,
         R: 'static,
     {
         f(&mut self.alloc)
     }
 }
 
-impl<T> fmt::Debug for SlabGuard<T> {
+impl<T, const MODE: AccessMode> fmt::Debug for SlabGuard<T, MODE> {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.as_slice().fmt(f)
     }
 }
 
-impl<T> Buf for SlabGuard<T> {
+impl<T, const MODE: AccessMode> Buf for SlabGuard<T, MODE> {
     type Item = u8;
 
     #[inline]
@@ -130,9 +134,9 @@ impl<T> Buf for SlabGuard<T> {
     }
 }
 
-impl<T> BufMut for SlabGuard<T> {}
+impl<T, const MODE: AccessMode> BufMut for SlabGuard<T, MODE> {}
 
-impl<T> Drop for SlabGuard<T> {
+impl<T, const MODE: AccessMode> Drop for SlabGuard<T, MODE> {
     #[inline]
     fn drop(&mut self) {
         let &mut Self {
@@ -190,7 +194,9 @@ pub struct RawSlabAlloc {
     // virtual cache line 2
     chunk_size: u64,
     chunk_total: u64,
-    // virtual cache line 3
+    // virtual cache line 3. Ordinary allocators store an absolute address;
+    // EPipeBufQueue::create_in stores the byte offset from its pool slice so
+    // each attaching process can rebase it locally.
     base: u64,
 }
 
@@ -255,7 +261,7 @@ impl RawSlabAlloc {
     }
 }
 
-struct AllocInner<T> {
+struct AllocInner<T, const MODE: AccessMode = DEFAULT_MODE> {
     // virtual cache line 1
     metadata: u64,
     data: u64,
@@ -271,7 +277,7 @@ struct AllocInner<T> {
     pool: T,
 }
 
-impl<T> fmt::Debug for AllocInner<T> {
+impl<T, const MODE: AccessMode> fmt::Debug for AllocInner<T, MODE> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SlabAlloc")
             .field("metadata", &self.metadata_ptr())
@@ -284,7 +290,7 @@ impl<T> fmt::Debug for AllocInner<T> {
     }
 }
 
-impl<T> AllocInner<T> {
+impl<T, const MODE: AccessMode> AllocInner<T, MODE> {
     /// # Safety
     ///
     /// The `raw` must be valid.
@@ -294,12 +300,44 @@ impl<T> AllocInner<T> {
         raw: &'static UnsafeCell<RawSlabAlloc>,
         is_owned: bool,
     ) -> Result<Self, Error> {
-        // define immutable fields
+        // Snapshot the immutable fields. `from_raw` leaves validation to its
+        // unsafe caller, while all safe constructors have just produced this
+        // header with `RawSlabAlloc::from_raw`.
         let alloc = unsafe { raw.as_ref_unchecked() };
         let base = alloc.base;
-        let chunk_scale = alloc.chunk_size.highest_one().unwrap();
-        let chunk_size = alloc.chunk_size.to_u64();
+        let chunk_size = alloc.chunk_size;
         let chunk_total = alloc.chunk_total;
+
+        // SAFETY: upheld by this function's caller.
+        unsafe {
+            Self::new_with_geometry(
+                pool,
+                raw,
+                is_owned,
+                base,
+                chunk_size,
+                chunk_total,
+            )
+        }
+    }
+
+    /// Builds a process-local view over a shared raw header. Only the cursor
+    /// atomics are subsequently reached through `raw`; address-derived fields
+    /// come from the supplied, already-validated local geometry.
+    ///
+    /// # Safety
+    ///
+    /// `raw` and the local pool geometry must remain valid for this handle.
+    #[inline]
+    unsafe fn new_with_geometry(
+        pool: T,
+        raw: &'static UnsafeCell<RawSlabAlloc>,
+        is_owned: bool,
+        base: u64,
+        chunk_size: u64,
+        chunk_total: u64,
+    ) -> Result<Self, Error> {
+        let chunk_scale = chunk_size.highest_one().unwrap();
 
         // split
         let metadata = base;
@@ -347,6 +385,8 @@ impl<T> AllocInner<T> {
     fn clear_metadata(&mut self) {
         let ptr = self.metadata_ptr().cast_mut();
         for index in 0..self.chunk_total() {
+            // SAFETY: `index < chunk_total`; formatting is a plain write done
+            // before the pool is published/shared.
             unsafe { ptr.add(index).write(Metadata { refcnt: 0 }) }
         }
     }
@@ -362,17 +402,31 @@ impl<T> AllocInner<T> {
 
     #[inline]
     fn filled(&self) -> u64 {
-        self.with(|raw| raw.filled & self.chunk_mask)
+        // SAFETY: `filled` is a valid header cell.
+        let filled = unsafe { atomic::load::<MODE, _>(self.filled_ptr()) };
+        filled & self.chunk_mask
+    }
+
+    /// Returns a `*mut u64` to the shared `filled` cursor.
+    #[inline]
+    fn filled_ptr(&self) -> *mut u64 {
+        // SAFETY: `raw` points at a live `UnsafeCell<RawSlabAlloc>`; `filled`
+        // is a field of the mutably-shared header.
+        unsafe { &raw mut (*self.raw.get()).filled }
     }
 
     #[inline]
     fn is_empty(&self) -> bool {
-        self.with(|raw| raw.filled == 0)
+        // SAFETY: `filled` is a valid header cell.
+        let filled = unsafe { atomic::load::<MODE, _>(self.filled_ptr()) };
+        filled == 0
     }
 
     #[inline]
     fn is_full(&self) -> bool {
-        self.with(|raw| raw.filled >= self.chunk_total)
+        // SAFETY: `filled` is a valid header cell.
+        let filled = unsafe { atomic::load::<MODE, _>(self.filled_ptr()) };
+        filled >= self.chunk_total
     }
 
     #[inline]
@@ -384,9 +438,29 @@ impl<T> AllocInner<T> {
         }
     }
 
+    /// Returns a `*mut u64` to the reference count of chunk `index`.
+    #[inline]
+    fn refcnt_ptr(&self, index: u64) -> *mut u64 {
+        // SAFETY: `index` is within the metadata region (masked/checked by the
+        // caller); the metadata pointer addresses the mutable pool region and
+        // `refcnt` is `Metadata`'s only field.
+        unsafe {
+            let meta = self
+                .metadata_ptr()
+                .add(index.to_usize_unchecked())
+                .cast_mut();
+            &raw mut (*meta).refcnt
+        }
+    }
+
     #[inline]
     fn step_head(&mut self) {
-        self.with_mut(|raw| raw.filled = raw.filled.saturating_sub(1))
+        // SAFETY: `filled` is a valid header cell.
+        unsafe {
+            let _ = atomic::update::<MODE, _, _>(self.filled_ptr(), |v| {
+                Some(v.saturating_sub(1))
+            });
+        }
     }
 
     #[inline]
@@ -396,20 +470,22 @@ impl<T> AllocInner<T> {
         // loop
         let mut tail = start;
         loop {
-            // SAFETY: passed the boundary chunk
-            let metadata = unsafe {
-                self.metadata_ptr()
-                    .cast_mut()
-                    .add(tail.to_usize_unchecked())
-                    .as_mut_unchecked()
-            };
-
             // search for empty space
-            if metadata.refcnt == 0 {
-                self.with_mut(|raw| {
-                    raw.filled = raw.filled.saturating_add(1);
-                    raw.tail = tail.wrapping_add(1);
-                });
+            // SAFETY: `tail` is masked within `chunk_total`.
+            let refcnt =
+                unsafe { atomic::load::<MODE, _>(self.refcnt_ptr(tail)) };
+            if refcnt == 0 {
+                // SAFETY: `filled`/`tail` are valid header cells.
+                unsafe {
+                    let _ =
+                        atomic::update::<MODE, _, _>(self.filled_ptr(), |v| {
+                            Some(v.saturating_add(1))
+                        });
+                    atomic::store::<MODE, _>(
+                        self.tail_ptr(),
+                        tail.wrapping_add(1),
+                    );
+                }
                 break Some(tail);
             }
 
@@ -423,33 +499,21 @@ impl<T> AllocInner<T> {
 
     #[inline]
     fn tail(&self) -> u64 {
-        self.with(|raw| raw.tail & self.chunk_mask)
+        // SAFETY: `tail` is a valid header cell.
+        let tail = unsafe { atomic::load::<MODE, _>(self.tail_ptr()) };
+        tail & self.chunk_mask
     }
 
+    /// Returns a `*mut u64` to the shared `tail` cursor.
     #[inline]
-    fn with<'a, F, R>(&'a self, f: F) -> R
-    where
-        F: FnOnce(&RawSlabAlloc) -> R,
-        R: 'a,
-    {
-        // SAFETY: thread-local access
-        let this = unsafe { self.raw.as_ref_unchecked() };
-        f(this)
-    }
-
-    #[inline]
-    fn with_mut<'a, F, R>(&'a mut self, f: F) -> R
-    where
-        F: FnOnce(&mut RawSlabAlloc) -> R,
-        R: 'a,
-    {
-        // SAFETY: thread-local access
-        let this = unsafe { self.raw.as_mut_unchecked() };
-        f(this)
+    fn tail_ptr(&self) -> *mut u64 {
+        // SAFETY: `raw` points at a live `UnsafeCell<RawSlabAlloc>`; `tail` is
+        // a field of the mutably-shared header.
+        unsafe { &raw mut (*self.raw.get()).tail }
     }
 }
 
-impl<T> Drop for AllocInner<T> {
+impl<T, const MODE: AccessMode> Drop for AllocInner<T, MODE> {
     fn drop(&mut self) {
         // free
         if self.is_owned {
@@ -471,6 +535,19 @@ impl<T> Drop for AllocInner<T> {
 /// It uses [Rc] to manage the buffer pool lifecycle. If you need to reduce the
 /// overhead for this, consider using [::slab::Slab] instead.
 ///
+/// # Access discipline
+///
+/// The `MODE` const parameter is an [`AccessMode`] selecting how the pool's
+/// shared counters (`filled`, `tail`, and every chunk's `refcnt`) are touched.
+/// The default is [`AccessMode::LocalThread`] (plain loads/stores); a pool
+/// mapped by more than one address space must instead use an atomic mode. The
+/// choice is compile-time.
+/// [`to_atomic_acqrel`](Self::to_atomic_acqrel) /
+/// [`to_atomic_seqcst`](Self::to_atomic_seqcst) /
+/// [`erase_atomic`](Self::erase_atomic) switch between modes; because the
+/// counters are plain `u64` under every mode the switch never changes a
+/// struct's layout.
+///
 /// # Safety
 ///
 /// Duplicate declarations for the same [`RawSlabAlloc`] can be made within the
@@ -483,16 +560,18 @@ impl<T> Drop for AllocInner<T> {
 /// Therefore, **always consider the worst-case scenario when using this
 /// allocator.**
 #[repr(C)]
-pub struct SlabAlloc<T = Bytes>(Rc<UnsafeCell<AllocInner<T>>>);
+pub struct SlabAlloc<T = Bytes, const MODE: AccessMode = DEFAULT_MODE>(
+    Rc<UnsafeCell<AllocInner<T, MODE>>>,
+);
 
-impl<T> Clone for SlabAlloc<T> {
+impl<T, const MODE: AccessMode> Clone for SlabAlloc<T, MODE> {
     #[inline]
     fn clone(&self) -> Self {
         Self(self.0.clone())
     }
 }
 
-impl<T> fmt::Debug for SlabAlloc<T> {
+impl<T, const MODE: AccessMode> fmt::Debug for SlabAlloc<T, MODE> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // SAFETY: thread-local access
         let this = unsafe { self.0.as_ref_unchecked() };
@@ -524,9 +603,10 @@ impl SlabAlloc<()> {
     }
 }
 
-impl SlabAlloc<Box<dyn Any>> {
+impl<const MODE: AccessMode> SlabAlloc<Box<dyn Any>, MODE> {
     /// Creates a new [`SlabAlloc`] with given base memory pool and chunk size,
-    /// erasing the original pool's type.
+    /// erasing the original pool's type. The [`AccessMode`] is chosen by the
+    /// caller (inferred from the call site).
     #[inline]
     pub fn new_dyn<T>(mut pool: T, chunk_size: usize) -> Result<Self, Error>
     where
@@ -574,7 +654,9 @@ impl<T> SlabAlloc<T> {
         // wrap
         Ok(Self(Rc::new(UnsafeCell::new(inner))))
     }
+}
 
+impl<T, const MODE: AccessMode> SlabAlloc<T, MODE> {
     /// Creates a new [`SlabAlloc`] with given `raw` allocator.
     ///
     /// # Safety
@@ -595,9 +677,134 @@ impl<T> SlabAlloc<T> {
         Ok(Self(Rc::new(UnsafeCell::new(inner))))
     }
 
+    /// Attaches to an in-region ePipe `raw` header while deriving all pool
+    /// pointers from this process's own mapping of `local_pool`.
+    ///
+    /// The shared header remains the source of the `filled` and `tail`
+    /// atomics. Its immutable `chunk_size` and `chunk_total` must exactly match
+    /// the geometry bounded by `local_pool`. For this constructor, `base` is a
+    /// byte offset from the start of `local_pool`, as formatted by
+    /// `EPipeBufQueue::create_in`, rather than an absolute address.
+    ///
+    /// # Safety
+    ///
+    /// `raw` must point to the header paired with `local_pool`, both mappings
+    /// must remain live for the returned allocator and its guards, and the
+    /// creator must have finished publishing the header before this call.
+    #[cfg_attr(not(feature = "epipe"), allow(dead_code))]
+    pub(crate) unsafe fn from_raw_rebased(
+        pool: T,
+        raw: &'static UnsafeCell<RawSlabAlloc>,
+        local_pool: *mut [mem::MaybeUninit<u8>],
+        chunk_size: usize,
+        queue_size: usize,
+    ) -> Result<Self, Error> {
+        if chunk_size == 0 || !chunk_size.is_power_of_two() {
+            bail!(InvalidInput, "chunk size must be a non-zero power of two")
+        }
+
+        // SAFETY: guaranteed by the caller. Copy every shared immutable field
+        // once; `AllocInner` below uses only the validated snapshot, so later
+        // shared-memory corruption cannot redirect its pointers.
+        let shared = unsafe { raw.as_ref_unchecked() };
+        let base_offset = shared.base;
+        let shared_chunk_size = shared.chunk_size;
+        let shared_chunk_total = shared.chunk_total;
+        if shared_chunk_size != chunk_size.to_u64() {
+            bail!(
+                InvalidData,
+                "shared slab chunk size does not match local pool geometry"
+            )
+        }
+        if shared_chunk_total == 0 || !shared_chunk_total.is_power_of_two() {
+            bail!(InvalidData, "shared slab chunk count is invalid")
+        }
+        if shared_chunk_total < queue_size.to_u64() {
+            bail!(
+                InvalidData,
+                "shared slab chunk count is smaller than the requested queue"
+            )
+        }
+
+        let base_offset = match usize::try_from(base_offset) {
+            Ok(v) => v,
+            Err(_) => {
+                bail!(InvalidData, "shared slab base offset is out of range")
+            }
+        };
+        let chunk_total = match usize::try_from(shared_chunk_total) {
+            Ok(v) => v,
+            Err(_) => {
+                bail!(InvalidData, "shared slab chunk count is out of range")
+            }
+        };
+        let block_size = match METADATA_SIZE.checked_add(chunk_size) {
+            Some(v) => v,
+            None => bail!(InvalidData, "shared slab block size overflows"),
+        };
+        let required = match block_size.checked_mul(chunk_total) {
+            Some(v) => v,
+            None => bail!(InvalidData, "shared slab extent overflows"),
+        };
+        let pool_len = local_pool.len();
+        let available = match pool_len.checked_sub(base_offset) {
+            Some(v) if v >= required => v,
+            _ => bail!(
+                InvalidData,
+                "shared slab extent exceeds local pool mapping"
+            ),
+        };
+
+        // `create_in` chooses the largest power-of-two chunk count that fits.
+        // Re-derive that count from physical offsets and lengths only; unlike
+        // re-running `from_raw`, this does not depend on the local VA's residue
+        // modulo `chunk_size`.
+        let max_chunks = available / block_size;
+        if max_chunks == 0 {
+            bail!(InvalidData, "shared slab pool contains no chunks")
+        }
+        let expected_total =
+            1usize << (usize::BITS - 1 - max_chunks.leading_zeros());
+        if expected_total != chunk_total {
+            bail!(
+                InvalidData,
+                "shared slab chunk count does not match local pool geometry"
+            )
+        }
+
+        let pool_base = local_pool.as_mut_ptr().expose_provenance();
+        let local_base = match pool_base.checked_add(base_offset) {
+            Some(v) => v,
+            None => bail!(InvalidData, "shared slab local base overflows"),
+        };
+        let local_alignment = Ord::max(METADATA_SIZE, chunk_size);
+        if local_base % local_alignment != 0 {
+            bail!(
+                InvalidData,
+                "shared slab base is not aligned in the local mapping"
+            )
+        }
+
+        let is_owned = false;
+        // SAFETY: the shared geometry and its locally rebased extent were
+        // validated above.
+        let inner = unsafe {
+            AllocInner::new_with_geometry(
+                pool,
+                raw,
+                is_owned,
+                local_base.to_u64(),
+                shared_chunk_size,
+                shared_chunk_total,
+            )?
+        };
+
+        Ok(Self(Rc::new(UnsafeCell::new(inner))))
+    }
+
     /// Allocates a memory.
     #[inline]
-    pub fn alloc(&mut self) -> Result<SlabGuard<T>, AllocError> {
+    pub fn alloc(&mut self) -> Result<SlabGuard<T, MODE>, AllocError> {
         // do nothing if there is no more space available
         if self.is_full() {
             return Err(AllocError); // out of memory
@@ -609,16 +816,9 @@ impl<T> SlabAlloc<T> {
             None => return Err(AllocError), // out of memory
         };
 
-        // SAFETY: passed the boundary chunk
-        let metadata = unsafe {
-            self.metadata_ptr()
-                .cast_mut()
-                .add(index.to_usize_unchecked())
-                .as_mut_unchecked()
-        };
-
         // set the count
-        metadata.refcnt = 1;
+        // SAFETY: `index` came from `step_tail`, so it is within bounds.
+        unsafe { atomic::store::<MODE, _>(self.refcnt_ptr(index), 1) };
 
         // wrap
         Ok(SlabGuard {
@@ -661,22 +861,16 @@ impl<T> SlabAlloc<T> {
     /// be managed based on the worst-case scenario, and this is entirely
     /// the caller's responsibility.
     #[inline]
-    pub unsafe fn get_raw(&self, index: u64) -> Option<SlabGuard<T>> {
+    pub unsafe fn get_raw(&self, index: u64) -> Option<SlabGuard<T, MODE>> {
         // do nothing if the index is out of memory
         if index >= self.chunk_total().to_u64() {
             return None;
         }
 
-        // SAFETY: passed the boundary chunk
-        let metadata = unsafe {
-            self.metadata_ptr()
-                .cast_mut()
-                .add(index.to_usize_unchecked())
-                .as_mut_unchecked()
-        };
-
         // do nothing if the count is zero
-        if metadata.refcnt == 0 {
+        // SAFETY: `index` is within bounds (checked above).
+        let refcnt = unsafe { atomic::load::<MODE, _>(self.refcnt_ptr(index)) };
+        if refcnt == 0 {
             return None;
         }
 
@@ -689,7 +883,7 @@ impl<T> SlabAlloc<T> {
 
     /// Creates a new [`DMABuf`] with inner data space.
     #[inline]
-    pub fn to_dma_buf(&self) -> SlabDMABuf<T>
+    pub fn to_dma_buf(&self) -> SlabDMABuf<T, MODE>
     where
         T: 'static,
     {
@@ -711,12 +905,90 @@ impl<T> SlabAlloc<T> {
     #[inline]
     fn with_inner_mut<'a, F, R>(&'a mut self, f: F) -> R
     where
-        F: FnOnce(&mut AllocInner<T>) -> R,
+        F: FnOnce(&mut AllocInner<T, MODE>) -> R,
         R: 'a,
     {
         // SAFETY: thread-local access
         let this = unsafe { self.0.as_mut_unchecked() };
         f(this)
+    }
+
+    /// Reinterprets this handle under a different [`AccessMode`] `M2`. Sound
+    /// only because `AllocInner`'s layout is independent of the `MODE`
+    /// parameter (a compile-time value stores nothing and the counters stay
+    /// `u64`): `SlabAlloc<T, MODE>` and `SlabAlloc<T, M2>` are therefore the
+    /// same `#[repr(C)]` single-`Rc` layout, so this is a `const`, zero-copy,
+    /// ownership-preserving retype — a plain pointer (`transmute`) cast that
+    /// moves the sole `Rc` and preserves its strong count.
+    ///
+    /// # Safety
+    ///
+    /// The caller upholds the discipline contract of the `to_atomic_*` /
+    /// [`erase_atomic`](Self::erase_atomic) wrappers.
+    #[inline]
+    const unsafe fn cast_mode<const M2: AccessMode>(self) -> SlabAlloc<T, M2> {
+        // SAFETY: identical layout across `MODE` (see above); the transmute
+        // moves the `Rc` without touching its refcount.
+        unsafe { mem::transmute(self) }
+    }
+
+    /// Switches this pool to the single-threaded discipline
+    /// ([`AccessMode::LocalThread`]), collapsing every counter access to a
+    /// plain load/store — valid once the pool has become single-threaded.
+    /// The inverse of [`to_atomic_acqrel`](Self::to_atomic_acqrel);
+    /// likewise zero-copy and layout-preserving, and the plain accesses
+    /// carry no atomic cost after monomorphization.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure the pool is no longer accessed atomically by any
+    /// live handle or peer address space; a surviving atomic peer would race
+    /// with the now-plain accesses.
+    #[inline]
+    pub const unsafe fn erase_atomic(
+        self,
+    ) -> SlabAlloc<T, { AccessMode::LocalThread }> {
+        // SAFETY: the layout is independent of `MODE`; the caller upholds the
+        // discipline contract.
+        unsafe { self.cast_mode() }
+    }
+
+    /// Switches this pool to the acquire/release atomic discipline
+    /// ([`AccessMode::AtomicAcqRel`]) so its counters can be shared across
+    /// address spaces, without moving a byte: the [`RawSlabAlloc`] header, the
+    /// refcount metadata, and every handle keep an identical layout regardless
+    /// of mode (the counters are plain `u64` and `MODE` is a `const` that
+    /// stores nothing), so this is a zero-copy retype.
+    ///
+    /// # Safety
+    ///
+    /// The caller must ensure no live handle or peer address space accesses the
+    /// same pool under a different discipline concurrently; mixing disciplines
+    /// on a single pool races.
+    #[inline]
+    pub const unsafe fn to_atomic_acqrel(
+        self,
+    ) -> SlabAlloc<T, { AccessMode::AtomicAcqRel }> {
+        // SAFETY: the layout is independent of `MODE`; the caller upholds the
+        // discipline contract.
+        unsafe { self.cast_mode() }
+    }
+
+    /// Switches this pool to the sequentially-consistent atomic discipline
+    /// ([`AccessMode::AtomicSeqCst`]). Like
+    /// [`to_atomic_acqrel`](Self::to_atomic_acqrel) but with the strongest
+    /// ordering; likewise a zero-copy, layout-preserving retype.
+    ///
+    /// # Safety
+    ///
+    /// Same contract as [`to_atomic_acqrel`](Self::to_atomic_acqrel).
+    #[inline]
+    pub const unsafe fn to_atomic_seqcst(
+        self,
+    ) -> SlabAlloc<T, { AccessMode::AtomicSeqCst }> {
+        // SAFETY: the layout is independent of `MODE`; the caller upholds the
+        // discipline contract.
+        unsafe { self.cast_mode() }
     }
 
     /// Decrements the reference count of a chunk. Releases the allocated
@@ -728,20 +1000,19 @@ impl<T> SlabAlloc<T> {
     /// chunk must be alive.
     #[inline]
     unsafe fn decrement_strong_count_unchecked(&mut self, index: u64) {
-        // SAFETY: passed the boundary chunk
-        let metadata = unsafe {
-            self.metadata_ptr()
-                .cast_mut()
-                .add(index.to_usize_unchecked())
-                .as_mut_unchecked()
-        };
-
         // decrement the count
-        debug_assert!(metadata.refcnt > 0, "double free");
-        metadata.refcnt = metadata.refcnt.saturating_sub(1);
+        // SAFETY: `index` is within bounds (guard invariant).
+        let prev = match unsafe {
+            atomic::update::<MODE, _, _>(self.refcnt_ptr(index), |v| {
+                Some(v.saturating_sub(1))
+            })
+        } {
+            Ok(prev) | Err(prev) => prev,
+        };
+        debug_assert!(prev > 0, "double free");
 
         // do nothing if the count is not zero (positive)
-        if metadata.refcnt > 0 {
+        if prev != 1 {
             return;
         }
 
@@ -765,17 +1036,11 @@ impl<T> SlabAlloc<T> {
     #[inline]
     #[must_use]
     fn get_strong_count(&self, index: u64) -> u64 {
-        // SAFETY: passed the boundary chunk
-        let metadata = unsafe {
-            self.metadata_ptr()
-                .cast_mut()
-                .add(index.to_usize_unchecked())
-                .as_mut_unchecked()
-        };
-
-        // increment the count
-        debug_assert!(metadata.refcnt > 0, "use-after-free");
-        metadata.refcnt
+        // read the count
+        // SAFETY: `index` is within bounds (guard invariant).
+        let refcnt = unsafe { atomic::load::<MODE, _>(self.refcnt_ptr(index)) };
+        debug_assert!(refcnt > 0, "use-after-free");
+        refcnt
     }
 
     /// Increments the reference count of a chunk. Returns `true` if the
@@ -804,22 +1069,18 @@ impl<T> SlabAlloc<T> {
     #[inline]
     #[must_use]
     unsafe fn increment_strong_count_unchecked(&self, index: u64) -> bool {
-        // SAFETY: passed the boundary chunk
-        let metadata = unsafe {
-            self.metadata_ptr()
-                .cast_mut()
-                .add(index.to_usize_unchecked())
-                .as_mut_unchecked()
-        };
-
         // increment the count
-        debug_assert!(metadata.refcnt > 0, "use-after-free");
-        match metadata.refcnt.checked_add(1) {
-            Some(refcnt) => {
-                metadata.refcnt = refcnt;
+        // SAFETY: `index` is within bounds (checked by the caller).
+        match unsafe {
+            atomic::update::<MODE, _, _>(self.refcnt_ptr(index), |v| {
+                v.checked_add(1)
+            })
+        } {
+            Ok(prev) => {
+                debug_assert!(prev > 0, "use-after-free");
                 true
             }
-            None => false,
+            Err(_) => false,
         }
     }
 
@@ -871,15 +1132,34 @@ impl<T> SlabAlloc<T> {
         let this = unsafe { self.0.as_ref_unchecked() };
         this.metadata_ptr()
     }
+
+    /// Returns a `*mut u64` to the reference count of chunk `index`.
+    #[inline]
+    fn refcnt_ptr(&self, index: u64) -> *mut u64 {
+        // SAFETY: `index` is validated by the caller; the metadata pointer
+        // addresses the mutable pool region and `refcnt` is `Metadata`'s only
+        // field.
+        unsafe {
+            let meta = self
+                .metadata_ptr()
+                .add(index.to_usize_unchecked())
+                .cast_mut();
+            &raw mut (*meta).refcnt
+        }
+    }
 }
 
 /// A [`DMABuf`] wrapper of slab data space.
-pub type SlabDMABuf<T = Box<dyn Any>> = DMABuf<'static, u8, SlabDMABufInner<T>>;
+pub type SlabDMABuf<T = Box<dyn Any>, const MODE: AccessMode = DEFAULT_MODE> =
+    DMABuf<'static, u8, SlabDMABufInner<T, MODE>>;
 
 /// A raw data space of slab allocator.
-pub struct SlabDMABufInner<T = Box<dyn Any>>(SlabAlloc<T>);
+pub struct SlabDMABufInner<
+    T = Box<dyn Any>,
+    const MODE: AccessMode = DEFAULT_MODE,
+>(SlabAlloc<T, MODE>);
 
-impl<T> Buf for SlabDMABufInner<T> {
+impl<T, const MODE: AccessMode> Buf for SlabDMABufInner<T, MODE> {
     type Item = mem::MaybeUninit<u8>;
 
     #[inline]
@@ -893,7 +1173,7 @@ impl<T> Buf for SlabDMABufInner<T> {
     }
 }
 
-impl<T> BufMut for SlabDMABufInner<T> {}
+impl<T, const MODE: AccessMode> BufMut for SlabDMABufInner<T, MODE> {}
 
 #[cfg(all(test, feature = "std"))]
 mod tests {
@@ -1118,5 +1398,90 @@ mod tests {
         drop(d);
         drop(e);
         assert!(alloc.is_empty());
+    }
+
+    #[test]
+    fn access_mode_layout_is_stable() {
+        // Switching the access mode must not change any layout: `MODE` stores
+        // nothing and the counters stay `u64`.
+        assert_eq!(size_of::<RawSlabAlloc>(), 5 * size_of::<u64>());
+        assert_eq!(size_of::<Metadata>(), size_of::<u64>());
+        assert_eq!(
+            size_of::<SlabAlloc<(), { AccessMode::LocalThread }>>(),
+            size_of::<SlabAlloc<(), { AccessMode::AtomicAcqRel }>>(),
+        );
+        assert_eq!(
+            size_of::<SlabAlloc<(), { AccessMode::AtomicRelaxed }>>(),
+            size_of::<SlabAlloc<(), { AccessMode::AtomicSeqCst }>>(),
+        );
+        assert_eq!(
+            align_of::<SlabAlloc<(), { AccessMode::LocalThread }>>(),
+            align_of::<SlabAlloc<(), { AccessMode::AtomicAcqRel }>>(),
+        );
+        assert_eq!(
+            size_of::<SlabGuard<(), { AccessMode::AtomicSeqCst }>>(),
+            size_of::<SlabGuard<(), { AccessMode::LocalThread }>>(),
+        );
+    }
+
+    #[test]
+    fn default_is_local_thread() {
+        // The default mode is single-threaded; `static_alloc!` builds a
+        // `LocalThread` pool that allocates without atomics.
+        let mut alloc = static_alloc!(64, 2).unwrap();
+        let a = alloc.alloc().unwrap();
+        assert_eq!(a.refcnt(), 1);
+    }
+
+    #[test]
+    fn to_atomic_acqrel_allocates() {
+        let local = static_alloc!(64, 4).unwrap(); // LocalThread
+
+        // SAFETY: single-threaded test; sole handle.
+        let mut atomic = unsafe { local.to_atomic_acqrel() };
+
+        let mut guards = vec![];
+        while let Ok(g) = atomic.alloc() {
+            guards.push(g);
+        }
+        assert_eq!(guards.len(), 4);
+        assert!(atomic.is_full());
+
+        let g = guards.pop().unwrap();
+        assert_eq!(g.refcnt(), 1);
+        let g2 = g.try_clone().unwrap();
+        assert_eq!(g.refcnt(), 2);
+        drop(g2);
+        assert_eq!(g.refcnt(), 1);
+
+        drop(g);
+        guards.clear();
+        assert!(atomic.is_empty());
+    }
+
+    #[test]
+    fn to_atomic_seqcst_allocates() {
+        let local = static_alloc!(64, 2).unwrap();
+
+        // SAFETY: single-threaded test; sole handle.
+        let mut atomic = unsafe { local.to_atomic_seqcst() };
+
+        let a = atomic.alloc();
+        let b = atomic.alloc();
+        assert!(a.is_ok());
+        assert!(b.is_ok());
+        assert!(atomic.alloc().is_err()); // both chunks held
+    }
+
+    #[test]
+    fn switch_mode_round_trip() {
+        let local = static_alloc!(64, 2).unwrap();
+
+        // SAFETY: single-threaded test; sole handle at each step.
+        let atomic = unsafe { local.to_atomic_acqrel() };
+        // SAFETY: single-threaded test; sole handle at each step.
+        let mut back = unsafe { atomic.erase_atomic() };
+
+        assert!(back.alloc().is_ok());
     }
 }

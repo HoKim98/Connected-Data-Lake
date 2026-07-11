@@ -290,7 +290,7 @@ where
     W: io::Write,
 {
     ::serde_json::to_writer(&mut writer, value).expect("cannot write a stat");
-    writer.write(b"\n").expect("cannot write a newline");
+    writer.write_all(b"\n").expect("cannot write a newline");
 }
 
 fn main() {

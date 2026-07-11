@@ -129,8 +129,7 @@ pub struct EDMABuilder {
 
 #[cfg(feature = "runtime")]
 impl EDMABuilder {
-    /// Links an eDMA runtime modules on the current runtime.
-    pub fn boot(
+    fn boot_core(
         self,
         #[allow(unused_variables)] rt: &mut crate::runtime::LocalRuntime,
     ) -> Result<crate::runtime::WorkId> {
@@ -191,14 +190,35 @@ impl EDMABuilder {
             rt.spawn_local_module(module)?;
         }
 
-        // Start an `epipe` module
+        // Complete
+        Ok(work_id)
+    }
+
+    /// Links the eDMA runtime modules on the current runtime.
+    pub fn boot(
+        self,
+        rt: &mut crate::runtime::LocalRuntime,
+    ) -> Result<crate::runtime::WorkId> {
+        let work_id = self.boot_core(rt)?;
+
+        // Start the default `epipe` module.
         #[cfg(all(feature = "builtins-epipe", feature = "epipe-parser"))]
         {
             let module: crate::epipe::EPipeModule = TryDefault::try_default()?;
             rt.spawn_local_module(module)?;
         }
 
-        // Complete
+        Ok(work_id)
+    }
+
+    #[cfg(all(feature = "builtins-epipe", feature = "epipe-parser"))]
+    pub(crate) fn boot_with_epipe(
+        self,
+        rt: &mut crate::runtime::LocalRuntime,
+        module: crate::epipe::EPipeModule,
+    ) -> Result<crate::runtime::WorkId> {
+        let work_id = self.boot_core(rt)?;
+        rt.spawn_local_module(module)?;
         Ok(work_id)
     }
 }

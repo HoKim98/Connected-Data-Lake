@@ -82,11 +82,10 @@ macro_rules! define_error_kind {
             pub fn $kind(msg: __core::fmt::Arguments<'_>) -> Self {
                 #[cfg(feature = "tracing")]
                 ::tracing::warn!(msg);
+
                 let _ = msg;
 
-                Self {
-                    kind: ErrorKind::$kind,
-                }
+                Self::from_kind(ErrorKind::$kind)
             }
         )* }
     };
@@ -418,6 +417,11 @@ impl fmt::Display for Error {
 impl __core::error::Error for Error {}
 
 impl Error {
+    #[inline]
+    pub const fn from_kind(kind: ErrorKind) -> Self {
+        Self { kind }
+    }
+
     #[cfg(feature = "std")]
     #[inline]
     pub fn from_raw_os_error(code: i32) -> Self {
@@ -486,7 +490,7 @@ const impl From<!> for Error {
 const impl From<ErrorKind> for Error {
     #[inline]
     fn from(kind: ErrorKind) -> Self {
-        Self { kind }
+        Self::from_kind(kind)
     }
 }
 
@@ -496,9 +500,7 @@ impl From<::core::alloc::LayoutError> for Error {
         #[cfg(feature = "tracing")]
         ::tracing::warn!("invalid memory layout");
 
-        Self {
-            kind: ErrorKind::InvalidInput,
-        }
+        Self::from_kind(ErrorKind::InvalidInput)
     }
 }
 
@@ -509,9 +511,7 @@ impl From<::core::ffi::FromBytesWithNulError> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::InvalidInput,
-        }
+        Self::from_kind(ErrorKind::InvalidInput)
     }
 }
 
@@ -522,9 +522,7 @@ impl From<::core::net::AddrParseError> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::InvalidInput,
-        }
+        Self::from_kind(ErrorKind::InvalidInput)
     }
 }
 
@@ -535,9 +533,7 @@ impl From<::core::str::Utf8Error> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::InvalidInput,
-        }
+        Self::from_kind(ErrorKind::InvalidInput)
     }
 }
 
@@ -548,9 +544,7 @@ impl From<::jiff::Error> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::InvalidInput,
-        }
+        Self::from_kind(ErrorKind::InvalidInput)
     }
 }
 
@@ -562,9 +556,7 @@ impl From<__alloc::ffi::NulError> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::InvalidInput,
-        }
+        Self::from_kind(ErrorKind::InvalidInput)
     }
 }
 
@@ -576,9 +568,7 @@ impl From<__alloc::string::FromUtf8Error> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::InvalidData,
-        }
+        Self::from_kind(ErrorKind::InvalidData)
     }
 }
 
@@ -590,9 +580,7 @@ impl From<::anyhow::Error> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::Other,
-        }
+        Self::from_kind(ErrorKind::Other)
     }
 }
 
@@ -604,9 +592,7 @@ impl From<::object::Error> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::Other,
-        }
+        Self::from_kind(ErrorKind::Other)
     }
 }
 
@@ -618,9 +604,7 @@ impl From<::regex::Error> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::Other,
-        }
+        Self::from_kind(ErrorKind::Other)
     }
 }
 
@@ -640,7 +624,7 @@ impl From<::serde_json::Error> for Error {
             Category::Eof => ErrorKind::UnexpectedEof,
         };
 
-        Self { kind }
+        Self::from_kind(kind)
     }
 }
 
@@ -651,9 +635,7 @@ impl From<::serde_urlencoded::de::Error> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::InvalidInput,
-        }
+        Self::from_kind(ErrorKind::InvalidInput)
     }
 }
 
@@ -664,9 +646,7 @@ impl From<::serde_urlencoded::ser::Error> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::InvalidData,
-        }
+        Self::from_kind(ErrorKind::InvalidData)
     }
 }
 
@@ -690,7 +670,7 @@ impl From<::quick_xml::DeError> for Error {
             ::quick_xml::DeError::UnexpectedEof => ErrorKind::UnexpectedEof,
         };
 
-        Self { kind }
+        Self::from_kind(kind)
     }
 }
 
@@ -710,7 +690,7 @@ impl From<::quick_xml::SeError> for Error {
             ::quick_xml::SeError::Unsupported(_) => ErrorKind::Unsupported,
         };
 
-        Self { kind }
+        Self::from_kind(kind)
     }
 }
 
@@ -729,9 +709,7 @@ impl From<&std::io::Error> for Error {
         #[cfg(feature = "tracing")]
         ::tracing::warn!("{error}");
 
-        Self {
-            kind: error.kind().into(),
-        }
+        Self::from_kind(error.kind().into())
     }
 }
 
@@ -743,9 +721,7 @@ impl From<::wamr::RuntimeError> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::Other,
-        }
+        Self::from_kind(ErrorKind::Other)
     }
 }
 
@@ -757,9 +733,7 @@ impl From<::wasmer::ExportError> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::Other,
-        }
+        Self::from_kind(ErrorKind::Other)
     }
 }
 
@@ -771,9 +745,7 @@ impl From<::wasmer::InstantiationError> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::Other,
-        }
+        Self::from_kind(ErrorKind::Other)
     }
 }
 
@@ -785,9 +757,7 @@ impl From<::wasmer::IoCompileError> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::Other,
-        }
+        Self::from_kind(ErrorKind::Other)
     }
 }
 
@@ -799,9 +769,7 @@ impl From<::wasmer::MemoryError> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::Other,
-        }
+        Self::from_kind(ErrorKind::Other)
     }
 }
 
@@ -813,9 +781,7 @@ impl From<::wasmer::RuntimeError> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::Other,
-        }
+        Self::from_kind(ErrorKind::Other)
     }
 }
 
@@ -827,9 +793,7 @@ impl From<::wasmtime::Error> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::Other,
-        }
+        Self::from_kind(ErrorKind::Other)
     }
 }
 
@@ -841,18 +805,16 @@ impl From<::tokio::task::JoinError> for Error {
         ::tracing::warn!("{error}");
         let _ = error;
 
-        Self {
-            kind: ErrorKind::Other,
-        }
+        Self::from_kind(ErrorKind::Other)
     }
 }
 
 /// Creates an [`Error`] with given `kind` and `message`.
 pub macro error {
     ($kind:ident $(,)?) => {
-        $crate::error::Error {
-            kind: $crate::error::ErrorKind::$kind,
-        }
+        $crate::error::Error::from_kind(
+            $crate::error::ErrorKind::$kind
+        )
     },
     ($kind:ident, $err:expr $(,)?) => {
         $crate::error::Error::$kind(

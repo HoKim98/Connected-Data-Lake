@@ -37,5 +37,7 @@ unwind = ["wasm-direct-core/unwind"]
 # applies — the same pattern `hello-world` uses.
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
     "alloc",
+    "builtins-epipe",
+    "epipe-parser",
     "macros",
 ] }

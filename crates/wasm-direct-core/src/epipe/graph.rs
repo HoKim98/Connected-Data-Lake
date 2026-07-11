@@ -283,6 +283,14 @@ where
         // remap base
         let guest = guest.to_host()?;
 
+        // Validate every node range before taking a slice. Guest metadata is
+        // untrusted, and malformed offsets must be a typed input error rather
+        // than an indexing panic in the host.
+        validate_node_ranges(
+            guest.nodes.as_slice(),
+            guest.data.as_slice().len(),
+        )?;
+
         // validate graph
         let len = guest.num_nodes().0;
         for index in U::ZERO..len {
@@ -310,12 +318,89 @@ where
         }
 
         // create a new buffer
-        let data = guest.data.as_slice().to_vec();
-        let nodes = guest.nodes.as_slice().to_vec();
+        let data_src = guest.data.as_slice();
+        let mut data = Vec::new();
+        if data.try_reserve_exact(data_src.len()).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe graph edges")
+        }
+        data.extend_from_slice(data_src);
+        let nodes_src = guest.nodes.as_slice();
+        let mut nodes = Vec::new();
+        if nodes.try_reserve_exact(nodes_src.len()).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe graph nodes")
+        }
+        nodes.extend_from_slice(nodes_src);
         let edges = PhantomData;
 
         // return
         Ok(Graph { data, nodes, edges })
+    }
+}
+
+#[cfg(feature = "runtime")]
+fn validate_node_ranges<U>(nodes: &[NodeRef<U>], data_len: usize) -> Result<()>
+where
+    U: Primitive,
+{
+    for node in nodes {
+        let offset = match node.offset.try_to_usize() {
+            Some(offset) => offset,
+            None => bail!(InvalidInput, "guest graph offset is too large"),
+        };
+        let src = match node.src.try_to_usize() {
+            Some(src) => src,
+            None => bail!(InvalidInput, "guest graph source is too large"),
+        };
+        let sink = match node.sink.try_to_usize() {
+            Some(sink) => sink,
+            None => bail!(InvalidInput, "guest graph sink is too large"),
+        };
+        if offset > src || src > sink || sink > data_len {
+            bail!(InvalidInput, "invalid guest graph node range")
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(test, feature = "runtime"))]
+mod validation_tests {
+    use crate::error::ErrorKind;
+
+    use super::{NodeRef, validate_node_ranges};
+
+    #[test]
+    fn graph_range_boundary_and_huge_metadata_are_typed() {
+        validate_node_ranges(
+            &[NodeRef {
+                offset: 0usize,
+                src: 2,
+                sink: 4,
+            }],
+            4,
+        )
+        .unwrap();
+
+        let error = validate_node_ranges(
+            &[NodeRef {
+                offset: 0usize,
+                src: 2,
+                sink: 5,
+            }],
+            4,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::InvalidInput);
+
+        let error = validate_node_ranges(
+            &[NodeRef {
+                offset: 0usize,
+                src: 0,
+                sink: usize::MAX,
+            }],
+            4,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::InvalidInput);
     }
 }
 
@@ -336,6 +421,27 @@ where
         }
     }
 
+    /// Attempts to construct a graph with the requested initial capacity.
+    pub fn try_with_capacity(capacity: U) -> Result<Self>
+    where
+        U: ShortPrimitive,
+    {
+        let capacity = capacity.to_usize();
+        let mut data = Vec::new();
+        if data.try_reserve_exact(capacity).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe graph edges")
+        }
+        let mut nodes = Vec::new();
+        if nodes.try_reserve_exact(capacity).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe graph nodes")
+        }
+        Ok(Self {
+            data,
+            nodes,
+            edges: PhantomData,
+        })
+    }
+
     #[inline]
     fn push_inner(&mut self, node: Node<'_, U, U>) -> Result<()>
     where
@@ -345,14 +451,20 @@ where
 
         // prevent OOM
         let offset = self.data.len();
-        let src = offset + srcs.len();
-        let sink = src + sinks.len();
-        if offset
-            .checked_add(src)
-            .and_then(|src| src.checked_add(sink))
-            .is_none()
-        {
-            bail!(OutOfMemory, "too many nodes")
+        let src = match offset.checked_add(srcs.len()) {
+            Some(src) => src,
+            None => bail!(OutOfMemory, "too many graph edges"),
+        };
+        let sink = match src.checked_add(sinks.len()) {
+            Some(sink) => sink,
+            None => bail!(OutOfMemory, "too many graph edges"),
+        };
+        let additional = sink - offset;
+        if self.data.try_reserve(additional).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe graph edges")
+        }
+        if self.nodes.try_reserve(1).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe graph nodes")
         }
 
         let offset = U::from_usize(offset);

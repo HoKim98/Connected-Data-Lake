@@ -10,7 +10,14 @@ use std::os::raw::c_void;
 use std::os::unix::io::AsRawFd;
 
 extern "C" {
-    fn mmap(addr: *mut c_void, len: usize, prot: i32, flags: i32, fd: i32, off: i64) -> *mut c_void;
+    fn mmap(
+        addr: *mut c_void,
+        len: usize,
+        prot: i32,
+        flags: i32,
+        fd: i32,
+        off: i64,
+    ) -> *mut c_void;
     fn munmap(addr: *mut c_void, len: usize) -> i32;
 }
 const PROT_READ: i32 = 1;
@@ -30,7 +37,16 @@ fn main() {
     let path = std::env::args().nth(1).expect("usage: mmapfold <file>");
     let f = File::open(&path).expect("open");
     let len = f.metadata().expect("stat").len() as usize;
-    let p = unsafe { mmap(std::ptr::null_mut(), len, PROT_READ, MAP_PRIVATE, f.as_raw_fd(), 0) };
+    let p = unsafe {
+        mmap(
+            std::ptr::null_mut(),
+            len,
+            PROT_READ,
+            MAP_PRIVATE,
+            f.as_raw_fd(),
+            0,
+        )
+    };
     assert!(p as isize != MAP_FAILED, "mmap failed");
     let slice = unsafe { std::slice::from_raw_parts(p as *const u8, len) };
     let h = fnv1a(0xcbf2_9ce4_8422_2325, slice); // read in place: 0 boundary copies

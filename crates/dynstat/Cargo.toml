@@ -20,6 +20,8 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [dependencies]
+libc = { workspace = true, features = ["std"] }
+
 # Clap
 clap = { workspace = true, features = [
     "color",

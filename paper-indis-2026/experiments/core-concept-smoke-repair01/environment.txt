@@ -1,0 +1,19 @@
+schema=connectable-connected-placement-v2
+scope=loopback-protocol-validation
+paper_grade=false
+physical_manifest_sha256=none
+fingerprint_consistent=false
+os=linux
+arch=x86_64
+family=unix
+available_parallelism=48
+tcp_nodelay=true
+socket_timeout_seconds=1800
+connect_timeout_seconds=60
+accept_deadline_seconds=300
+wire_definition=length-prefix-plus-payload-plus-zero-length-marker
+kernel=Linux version 6.17.0-35-generic (buildd@lcy02-amd64-079) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #35~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC Tue May 26 19:30:42 UTC 2
+os_release=PRETTY_NAME="Ubuntu 24.04.2 LTS" | NAME="Ubuntu" | VERSION_ID="24.04" | VERSION="24.04.2 LTS (Noble Numbat)" | VERSION_CODENAME=noble | ID=ubuntu | ID_LIKE=debian | HOME_URL="https://www.ubuntu.com/" | SUPPORT_URL="https://help.ubuntu.com/" | BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/" | PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy" | UBUNTU_CODENAME=noble | LOGO=ubuntu-logo
+cpu_online=0-47
+numa_online=0-1
+network_interfaces=bond0:100000Mb/s,bonding_masters:unknownMb/s,ens1f0np0:unknownMb/s,ens1f1np1:unknownMb/s,ens3f1:unknownMb/s,ens9f0np0:unknownMb/s,ens9f1np1:unknownMb/s,enxbe3af2b6059f:unknownMb/s,eth0:100000Mb/s,eth1:1000Mb/s,lo:unknownMb/s

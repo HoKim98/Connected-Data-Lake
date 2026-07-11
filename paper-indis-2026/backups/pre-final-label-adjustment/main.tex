@@ -1,0 +1,319 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xurl}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit}
+\usepackage[hidelinks]{hyperref}
+
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\definecolor{connectable}{RGB}{224,137,61}
+\definecolor{connected}{RGB}{55,125,178}
+\definecolor{storagegray}{RGB}{103,116,128}
+\definecolor{palegray}{RGB}{242,244,246}
+
+\begin{document}
+
+\title{From Connectable to Connected:\\Network Transfer Volume and Storage Placement\\in a Programmable Data Lake}
+
+\author{\IEEEauthorblockN{Ho~Kim and JongWon~Kim}
+\IEEEauthorblockA{\textit{Department of AI Convergence, Gwangju Institute of Science and Technology}\\
+Gwangju 61005, Republic of Korea\\
+Corresponding author: JongWon Kim (jongwon@smartx.kr)}
+\thanks{This work was supported by the IITP(Institute of Information \& Communications Technology Planning \& Evaluation)-ITRC(Information Technology Research Center) grant funded by the Korea government(Ministry of Science and ICT)(IITP-2026-RS-2021-II211835). This work was supported by Institute of Information \& communications Technology Planning \& Evaluation (IITP) grant funded by the Korea government (MSIT) (No.2019-0-01842, Artificial Intelligence Graduate School Program (GIST)). This work was supported by the Technology Innovation Program(RS-2025-25448249, Automotive Industry Technology Development (R\&D) Program) funded by the Ministry of Trade, Industry \& Resources(MOTIR, Korea) (RS-2025-25448249).}}
+
+\maketitle
+
+\begin{abstract}
+The Connectable Data Lake and Connected Data Lake are successive studies of independent but complementary Ops-centric and Dev-centric layers of a programmable data lake.  Connectable provisions object storage as Data Ponds and binds datasets through ModelStorageBinding resources.  Its evaluation measures dataset allocation and synchronization readiness, while Accelerated Data Transfer, Direct Node Access, and a ``Decentralized Page Group'' remain Connected directions.  Connected adds WebAssembly data operation offloading.  Its Group B (Connected Data Lake Environment) log-filtering experiment reports that network transfer volume falls from 29.61 gibibytes (GiB) in B1 (Conventional) to approximately 6.64 mebibytes (MiB) in B3 (Offloading, Wasm), a 99.978\% reduction.  Wasm denotes WebAssembly in the published condition name.  The published topology places the Connected gateway on a server node and the Ceph RBD block device on four separate storage nodes.  The Group B metric does not report its counter or interface boundary or a separate volume for the Ceph-backed input relation.  Neither predecessor record connects one ModelStorageBinding and dataset state to the storage node or replica that supplies one Connected invocation.  This paper separates the cross-paper handoff into network transfer volume and storage placement.  The network analysis retains the B1--B3 result at its reported Group B scope and examines whether a separate volume is reported for the storage--server relation.  The storage analysis follows Connectable's Model, ModelStorage, and ModelStorageBinding records, then Connected's dataset endpoint, data operation, and execution host.  The complete publications and supplied master source tree provide the evidence.  Related storage-function, query-pushdown, and network--storage systems delimit mechanisms already established elsewhere.  The findings preserve the predecessor mechanisms and results.  They relate the unreported network relation to Accelerated Data Transfer and the unreported dataset-to-storage-node relation to Direct Node Access and the ``Decentralized Page Group.''  This bounded separation defines the paper's contribution.
+\end{abstract}
+
+\begin{IEEEkeywords}
+data lakes, data operation offloading, network transfer volume, storage placement, disaggregated storage.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:introduction}
+
+Moving a data operation toward storage can reduce the data returned to a client.  The effect is central to storage functions, query pushdown, and programmable storage \cite{pioli2024edge,zhang2019shredder,chakraborty2022skyhook}.  A distributed storage path nevertheless continues below the execution host.  When a gateway reads a remote block volume, client traffic and storage traffic are different parts of the same operation.  A data placement record is also different from an execution-host record.  These distinctions matter when a programmable data lake connects orchestration, storage, network, and developer-supplied data operations.
+
+Two 2026 predecessor papers expose this boundary.  The Connectable Data Lake defines a Data Pond as an independently deployed and managed object-storage unit.  Model, ModelStorage, and ModelStorageBinding resources describe a dataset, its storage, and their binding \cite{kim2026connectable}.  Dataset Synchronization and Data Pond Synchronization, described in the text as storage synchronization, are distinct.  Pull and Push operations apply the Always, OnCreate, OnDelete, or Never options, whereas Data Pond Synchronization uses continuous one-way, one-to-one storage mirroring.  The paper evaluates dataset allocation and synchronization readiness.  Its Connected roadmap places Accelerated Data Transfer, a ``Decentralized Page Group,'' and Direct Node Access above the Connectable layer.
+
+The Connected Data Lake supplies the complementary Dev-centric layer \cite{kim2026connected}.  It registers and executes WebAssembly data operations through a gateway and evaluates log-filtering offloading in Group B.  B1 transfers the complete 29.61-GiB input for client-side filtering.  B3 filters through the gateway and returns approximately 6.64~MiB.  Figure~11 of that paper reports a 99.978\% reduction in network transfer volume.  Figure~8 also shows that the gateway runs on a server node while a Ceph block device is backed by four other storage nodes over the 100-gigabit-Ethernet fabric.
+
+Connected supplies the premises for both sides of the gap.  Its experimental design states the central hypothesis that executing data operations within the storage node reduces processing time and network transfer volume.  Its architectural comparison defines \emph{in-storage-node} execution as execution on the same node that holds the data without another network hop, and marks Connected Data Lake as providing it.  Group B evaluates the first premise through data operation offloading.  The physical roles in Figure~8 require the second premise to be read separately because the gateway/server node and the four storage nodes are different hosts.
+
+This paper differs from both predecessors in its question and result.  Connectable evaluates whether declared dataset allocation and synchronization become ready.  Connected evaluates the performance of programmable data operations.  This paper examines the boundary between those results: which network paths are represented by Group B network transfer volume, and which storage placement is represented by a ModelStorageBinding followed by a Connected invocation.  It adds no controller, runtime, storage function, or new benchmark.  Section~\ref{sec:lineage} gives the detailed separation.
+
+The paper asks two questions using the predecessors' terms.  First, how far does the Group B network transfer volume evaluate Accelerated Data Transfer across the topology in Connected Figure~8?  Second, how far do ModelStorageBinding and the Connected dataset endpoint relate a data operation to Direct Node Access and the storage placement anticipated by the ``Decentralized Page Group''?  Figure~\ref{fig:handoff} shows the records that answer each question and the handoff between them.
+
+The contribution is a bounded source-record separation rather than an integrated mechanism.  It establishes three results.
+\begin{itemize}
+\item The B1--B3 comparison is retained as the reported Group B network-transfer result.  The publications report no separate transfer volume for the relation between the Ceph storage nodes and gateway/server node.
+\item The published topology identifies a gateway/server node distinct from the four Ceph storage nodes.  The publications and inspected public interfaces do not connect a ModelStorageBinding, selected dataset state, storage node or replica supplying the input, and Connected execution as one invocation record.
+\item The resulting network/storage split continues the three Connected directions already named by Connectable.  Related systems show that per-path transfer records and data-to-storage-node records are established evidence forms rather than mechanism claims introduced here.
+\end{itemize}
+The source-evidence report used for the public-interface comparison accompanies the submission.  The remainder of the paper describes the research lineage, related systems, analysis boundaries, network and storage findings, and their consequences for the Connected directions.
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\footnotesize,
+  box/.style={draw, rounded corners=1.5pt, align=center, minimum height=8mm, inner xsep=5pt},
+  known/.style={-{Latex[length=2.2mm]}, line width=0.9pt},
+  missing/.style={-{Latex[length=2.2mm]}, densely dashed, line width=0.95pt, storagegray},
+  label/.style={font=\scriptsize, align=center, text=black}
+]
+\node[box, fill=connectable!22, minimum width=20mm] (model) at (0,1.8) {Model};
+\node[box, fill=connectable!32, minimum width=34mm, right=5mm of model] (binding) {ModelStorageBinding};
+\node[box, fill=connectable!22, minimum width=27mm, right=5mm of binding] (ms) {ModelStorage};
+\node[box, fill=connectable!22, minimum width=23mm, right=5mm of ms] (pond) {Data Pond};
+\draw[known, connectable!90!black] (model) -- (binding);
+\draw[known, connectable!90!black] (binding) -- node[label, below] {Owned / Cloned} (ms);
+\draw[known, connectable!90!black] (ms) -- node[label, below] {Owned / Borrowed / Cloned} (pond);
+\node[label, above=2mm of binding] {Connectable: allocation and synchronization readiness};
+
+\node[box, fill=storagegray!18, minimum width=34mm, minimum height=16mm] (ceph) at (1.25,-1.2) {Ceph RBD\\four storage nodes\\three replicas; three monitors};
+\node[box, fill=connected!28, minimum width=35mm, minimum height=14mm] (gateway) at (7.0,-1.2) {Connected gateway\\server node};
+\node[box, fill=palegray, minimum width=28mm, minimum height=14mm] (client) at (12.15,-1.2) {client node};
+\draw[missing] (ceph) -- node[label, below] {input relation\\volume not separated} (gateway);
+\draw[known, connected!90!black] (gateway) -- node[label, below] {B1: raw data to client\\B3: filtered results to client} (client);
+\node[label, above=5mm of gateway] {Group B total; boundary unstated\\B1: 29.61 GiB; B3: 6.64 MiB};
+\draw[missing, connectable!90!black] (binding.south) to[out=-90,in=90]
+ node[label, left, pos=0.62] {dataset endpoint\\supplying storage node not reported} (gateway.north);
+
+\node[draw, rounded corners=1.5pt, fit=(model)(pond), inner sep=4mm, label={[label]above left:Data placement record}] {};
+\node[draw, rounded corners=1.5pt, fit=(ceph)(client), inner sep=4mm, label={[label]below right:Group B networked environment}] {};
+\end{tikzpicture}
+\caption{The handoff reconstructed from the predecessor records.  Model, ModelStorage, ModelStorageBinding, Data Pond, Owned, Borrowed, and Cloned retain the Connectable definitions.  Group B is the Connected Data Lake Environment; B1 (Conventional) retrieves raw data for client filtering, and B3 (Offloading, Wasm) filters through the gateway; Wasm means WebAssembly.  GiB and MiB mean gibibytes and mebibytes; RBD retains Connected's Ceph RBD block device label.  Solid arrows are resource relations or data flows described by the predecessors.  Dashed arrows mark cross-paper relations for which a separate transfer volume or the identity of the storage node supplying the input is not reported.}
+\label{fig:handoff}
+\end{figure*}
+
+\section{Research Lineage}
+\label{sec:lineage}
+
+\subsection{Connectable Data Lake}
+
+The Connectable paper is an Ops-centric data-management study \cite{kim2026connectable}.  A Data Pond is an independent object-storage unit deployed and managed through Kubernetes.  A Model defines dataset metadata and schema.  ModelStorage provisions or refers to storage in Owned, Borrowed, or Cloned mode.  ModelStorageBinding binds a dataset to storage in Owned or Cloned mode.  The distinction is important: Borrowed belongs to ModelStorage deployment, not to ModelStorageBinding.
+
+Dataset Synchronization and Data Pond Synchronization, described in the text as storage synchronization, are distinct.  Pull and Push operations in ModelStorageBinding move a dataset through an Amazon Simple Storage Service (S3)-compatible interface with the Always, OnCreate, OnDelete, or Never options.  Data Pond Synchronization configures continuous one-way, one-to-one storage mirroring.  The evaluation measures the elapsed time from immediately before ModelStorageBinding deployment until a bucket is ready or synchronization is ready.  Five hundred allocations take about 110~s, and 500 synchronization configurations take about 67~s.  The experiment does not report the transferred payload, completion of a payload copy, or network-link utilization.
+
+The same paper presents Connected Data Lake as the next stage.  Its architecture names Accelerated Data Transfer, a ``Decentralized Page Group,'' and Direct Node Access.  The accompanying text relates these directions to direct control of each node's Linux kernel and cgroup, Compute Express Link (CXL), data processing units, SmartNICs, Non-Volatile Memory Express devices, topology-aware volume placement, encrypted input/output, and network-interface-card-level preprocessing.  The conclusion proposes data-processing-unit or extended Berkeley Packet Filter (eBPF) acceleration at the network and storage layer for data transfer, compression, encryption, and network-interface-card offload of header and metadata exchange.  These items are future research directions in the Connectable paper, not evaluated properties.
+
+\subsection{Connected Data Lake}
+
+The Connected paper presents a Dev-centric data storage framework \cite{kim2026connected}.  It uses WebAssembly components to express data operations and the eDMA abstraction to connect those modules to high-performance asynchronous input/output through io\_uring.  Group A isolates computation on one node.  Group B compares the conventional compute-pulls-data condition B1 with native and WebAssembly gateway offloading conditions B2 and B3.  Every condition uses the same 29.61-GiB Thunderbird log dataset and selects entries containing ERROR.
+
+Connected reports duration, central processing unit (CPU) usage, memory usage, network transfer volume, and total cumulative CPU cost over 100 trials per condition.  The B1--B3 result central here changes network transfer volume from 29.61~GiB to approximately 6.64~MiB and shortens end-to-end duration by 45.5\%.  The paper describes this as data operation offloading and reports the network result in Figure~11.  It also describes its programmable-storage evaluation as single-node scale and assigns replication, distributed consensus, network partitioning, data locality, and consistency across replicas to multi-node considerations.
+
+The Connected architecture describes the handoff in five steps.  \emph{Storage Provisioning} uses Model and ModelStorage resources to provision physical storage nodes, organized as Data Ponds, and allocate datasets.  \emph{Overlay Configuration} binds datasets to provisioned storage through ModelStorageBinding and applies Cloned mode with Pull or Push rules.  \emph{Logic Deployment} registers the WebAssembly module.  \emph{Application Programming Interface (API) Binding \& Execution} binds that module to the dataset endpoint and dispatches a read to the matching module.  \emph{Result Return} sends only the filtered data to the client.  These are the published handoffs between infrastructure operators and data developers; API Binding \& Execution is explicitly Dev-to-Ops synergy.
+
+\begin{table}[t]
+\caption{Observed endpoints across the research lineage.  CRD means Custom Resource Definition; B1 (Conventional) performs client filtering, B2 (Offloading, native) performs native gateway filtering, and B3 (Offloading, Wasm) performs WebAssembly gateway filtering; Wasm means WebAssembly.}
+\label{tab:lineage}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}P{0.21\columnwidth}YY@{}}
+\toprule
+Record & Observed endpoint & Remaining Connected direction \\
+\midrule
+Connectable & CRD-to-bucket and synchronization readiness & Accelerated Data Transfer; Direct Node Access; ``Decentralized Page Group'' \\
+Connected B1--B3 & Data operation, response, duration, resources, and Group B network transfer volume & Multi-node replication, data locality, and consistency across replicas \\
+Cross-paper handoff & Dataset--storage declaration and gateway execution are separately visible & Storage-path volume and dataset-to-storage-node relation \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Related Work}
+\label{sec:related}
+
+\subsection{Storage Functions and Data Operation Offloading}
+
+Storage-side execution predates Connected.  Shredder runs isolated tenant functions inside an in-memory storage node and includes WebAssembly as a supported function form \cite{zhang2019shredder}.  Skyhook resolves Ceph file-system files to Reliable Autonomic Distributed Object Store objects and invokes Arrow or Parquet processing through object-class methods on the object storage daemons that hold those objects \cite{chakraborty2022skyhook}.  The XRP in-kernel storage-function system places extended Berkeley Packet Filter functions in the Non-Volatile Memory Express driver and propagates selected kernel state to preserve file-system semantics \cite{zhong2022xrp}.  Universal Predicate Pushdown (UPP) extends predicate pushdown to complex and variable-length predicates on SmartSSD devices \cite{jeong2025upp}.  These systems already establish storage functions, predicate pushdown, WebAssembly support, and object-to-storage-daemon dispatch.  This paper therefore does not claim the first storage function or near-data execution.
+
+Recent disaggregated systems move the same boundary onto remote hosts and devices.  BPF-oF executes storage functions at a remote Non-Volatile Memory Express over Fabrics target and coordinates versioned file-to-block mappings with client caches \cite{zarkadas2023bpfof}.  Data-processing-unit-optimized Disaggregated Storage executes eligible reads on a data processing unit in the storage path \cite{zhang2024dds}.  DockerSSD places containerized functions at a computational solid-state-drive front end.  The OffloadFS preprint offloads tasks to a target storage node or an application-selected peer and restricts them to initiator-authorized blocks \cite{kwon2025dockerssd,moon2026offloadfs}.  These systems already cover target, data-processing-unit, device-front-end, and peer execution.
+
+\subsection{Query Pushdown and Data Placement}
+
+Query systems make the connection between a logical input and its physical holder explicit.  AIDE maintains version indexes and physical tuple locators so a computational-storage operation reads the correct database snapshot \cite{lee2023aide}.  Fusion co-designs erasure-code placement with Parquet computation units and dispatches pushed operations to the nodes that hold those units \cite{lu2025fusion}.  Skyhook similarly resolves a file to objects and object storage daemons.  These records distinguish a declared dataset or pathname from the physical unit and node that satisfy an operation.
+
+Disaggregated analytics also show that storage placement and network movement cannot be reduced to one locality label.  Snowflake places ephemeral caches with compute and schedules work around cached files \cite{vuppalapati2020snowflake}.  FlexPushdownDB selects between cache-local work and storage pushdown, whereas AnyBlob uses concurrent asynchronous access to make remote object storage competitive without a cache \cite{yang2021flexpushdown,durner2023anyblob}.  Production experience with an Alluxio local cache likewise shows that cache placement changes network demand \cite{tang2024alluxio}.  These systems bound the paper's storage question: a gateway-local file interface identifies the execution node, not the storage node supplying the input.
+
+\subsection{Network--Storage Coordination}
+
+Network--storage systems expose physical path state directly.  RackBlox lets a software-defined network observe solid-state-drive state and coordinate network and storage scheduling \cite{reidys2023rackblox}.  Hotspot-aware task placement and storage-chunk placement use link telemetry to reduce top-of-rack bottlenecks \cite{bazzaz2025hotspot}.  Scalio couples data-processing-unit network offload with storage-cache consistency, although it reports aggregate input/output performance rather than per-segment bytes \cite{sun2025scalio}.  A 2026 Non-Volatile Memory Express over Fabrics study records submission, switching-hop, target-drive, and completion behavior when comparing switched and switchless storage-area networks \cite{wang2026nvmeof}.  These publications already establish network--storage co-design and named physical-path observation.
+
+Stateful services add the data identity required by placement.  Cloudburst associates mutable caches with function executors and consistency metadata \cite{sreekanti2020cloudburst}.  The transactional stateful-serverless workflow of Zhao et al. assigns and transfers exclusive data leases according to data--function affinity while preserving transactional ordering.  Duhu records ownership and recovery for a shared disaggregated-memory object store \cite{zhao2025rtsfaas,men2026duhu}.  The mechanisms differ from Data Ponds, but they show which state accompanies a placement claim.
+
+\begin{table*}[t]
+\caption{Closest related evidence.  AIDE and XRP are cited system names; BPF-oF denotes the cited remote-storage pushdown system; DDS denotes data-processing-unit-optimized Disaggregated Storage; DPU means data processing unit; OSD means object storage daemon; SSD means solid-state drive.  ``Client'' in the network column means that the publication reports client-observed traffic rather than all physical paths.}
+\label{tab:related}
+\centering
+\scriptsize
+\begin{tabularx}{\textwidth}{@{}P{0.13\textwidth}P{0.16\textwidth}P{0.20\textwidth}P{0.23\textwidth}Y@{}}
+\toprule
+System & Execution placement & Network observation & Data-placement record & Boundary retained here \\
+\midrule
+Shredder; XRP \cite{zhang2019shredder,zhong2022xrp} & Storage node; device driver & Request/result or driver performance & In-memory records; propagated kernel state & Storage functions and driver execution already established \\
+Skyhook \cite{chakraborty2022skyhook} & Ceph OSD & Client-received traffic & File--object--OSD resolution & Physical holder explicitly named \\
+AIDE; Fusion \cite{lee2023aide,lu2025fusion} & Computational device; holder node & Device access; backend/result aggregates & Version--tuple--device; unit--layout--holder & State and placement already joined \\
+BPF-oF; DDS \cite{zarkadas2023bpfof,zhang2024dds} & Remote target; DPU & Host--target aggregate; component performance & Versioned file--block; client--DPU--host--SSD & Remote path and state records already established \\
+DockerSSD; OffloadFS \cite{kwon2025dockerssd,moon2026offloadfs} & SSD front end; target or peer & Device/target performance & Container or authorized task placement & Offload-location novelty excluded \\
+RackBlox; Scalio; Wang et al. \cite{reidys2023rackblox,sun2025scalio,wang2026nvmeof} & Rack, DPU, target drive & Network/storage state or named path segments & Device, cache, queue, and drive state & Network--storage coordination already established \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\section{Analysis Boundaries}
+\label{sec:method}
+
+\subsection{Source Record}
+
+The analysis uses the complete Connectable and Connected publications as the authoritative record \cite{kim2026connectable,kim2026connected}.  Connectable Figure~2 and Sections~3--6 supply the architecture, resource definitions, validation endpoints, and Connected directions.  Connected Figures~7, 8, and 11, Table~VI, and Sections~VI, VII, IX, and XI supply the topology, Group B conditions, measurements, stated scope, and future work.  The entire publications are searched; a result is not inferred from a selected sentence alone.
+
+The supplied public source is inspected only to determine which identities cross four existing interface boundaries: data-operation registration, invocation, data access, and Data Pond deployment.  The main text reports these boundaries academically rather than listing functions, files, or application-programming-interface details.  Exact file and line locators are retained in the source-evidence report accompanying the paper.  No code is changed and no experiment is added.  The source comparison can strengthen a reported correspondence, but it cannot create a measurement absent from the publications.
+
+Every entry in the result tables is classified as \emph{reported} or \emph{not reported in the declared record}.  Reported requires an exact publication or source locator with the same condition, endpoints, quantity, and unit.  A diagram identifies host roles and connectivity but does not supply an unlabelled byte quantity.  A declared replica count identifies eligible copies but not the replica that served a read.  ``Not reported'' describes the record and is never rewritten as ``not implemented.''
+
+\subsection{Network Comparison}
+
+The network question follows the host roles in Connected Figure~8.  The first relation lies between the four Ceph storage nodes and the server node that runs the gateway; the second lies between that server node and the client.  The published environment also configures three replicas and three monitors, but the publications do not report whether the Group B total includes storage-internal traffic.  These are published host roles and storage properties, not software layers introduced by this paper.
+
+The Group B metric is retained exactly as defined by Connected: total data transmitted over the network for the Group B conditions.  Figure~8 assigns the 29.61-GiB B1 raw-data arrow and the 6.64-MiB B2/B3 result arrow to the client--server relation, but the metric definition does not name a counter, interface, or link boundary.  Both conditions obtain their input from the Ceph RBD.  The comparison therefore asks whether a separate same-condition transfer volume is reported for the storage--server relation or storage-internal traffic.  It does not derive either quantity from the logical input size or replica count.
+
+\subsection{Storage Comparison}
+
+The storage question follows the resource names already defined by Connectable.  Model identifies the dataset.  ModelStorage describes storage deployment or reference.  ModelStorageBinding declares the dataset--storage relation and synchronization rule.  Connected then associates a WebAssembly data operation with a provisioned dataset endpoint and executes it through the gateway.  The comparison asks whether the records preserve the same dataset and state through to the physical Ceph storage node or replica used by one invocation.
+
+For this comparison, four source-record elements are followed: the Model and ModelStorageBinding, the dataset endpoint supplied to Connected, the storage node or replica that supplies the input, and the node executing the data operation.  The comparison does not require these locations to be equal.  Direct Node Access and the ``Decentralized Page Group'' remain roadmap terms rather than conformance rules.  The result is limited to whether the published and public-interface record supplies the correspondence.
+
+\subsection{Published Environment}
+
+Table~\ref{tab:environment} reproduces the Group B environment rather than presenting it as a rerun.  The full hardware and software configuration is retained because the network and storage questions depend on physical host roles.  The original experiment drops the server-node operating-system page cache before each trial and compares the SHA-256 hash of the result with a precomputed expected value.  Those controls establish the predecessor condition.  They do not identify the Ceph daemon, replica, or network interface used by an individual trial.
+
+\begin{table*}[t]
+\caption{Published Group B (Connected Data Lake Environment).  B1 (Conventional), B2 (Offloading, native), and B3 (Offloading, Wasm) retain the Connected condition names; Wasm means WebAssembly.  CPU means central processing unit; EXT4 is the fourth extended filesystem; HTTP is Hypertext Transfer Protocol; RBD retains Connected's Ceph RBD block device label; TCP is Transmission Control Protocol; Linux SO and TCP labels are the published socket-option names.  GB, GiB, TB, and TiB are gigabytes, gibibytes, terabytes, and tebibytes; Gb/s is gigabits per second; ms means milliseconds.}
+\label{tab:environment}
+\centering
+\scriptsize
+\begin{tabularx}{\textwidth}{@{}P{0.17\textwidth}P{0.44\textwidth}Y@{}}
+\toprule
+Category & Published configuration & Relevance to this paper \\
+\midrule
+Storage & Four Supermicro SYS-2029BZ-HNR nodes; Intel Xeon Silver 4215R, 32~GB memory, six 5.8-TB Non-Volatile Memory Express drives each; 154-TB Ceph cluster; three replicas and three monitors & Separate physical storage hosts; three-replica configuration \\
+Server node & NVIDIA DGX-2; AMD EPYC 7742 64-core processor; 1~TB memory; non-uniform-memory-access node 0 & Runs the Group B gateway and offloaded filters \\
+Client node & Supermicro SYS-1029U-TN10RT; Intel Xeon Bronze 3204; 64~GB memory; non-uniform-memory-access node 0 & Runs B1 client-side filtering and receives B2/B3 results \\
+Network and volume & Mellanox SN2100 sole layer-2 switch; 100-Gb/s Ethernet; 10-TiB EXT4-formatted Ceph RBD & Publishes storage, server, and client connectivity \\
+Operating system & Ubuntu 24.04.2 long-term support; Linux 6.14.0-29-generic; TuneD 2.21.0 throughput-performance profile & Original execution environment \\
+Cluster software & Ceph 19.2.1, Rook 1.16.6, Kubernetes 1.32.2, Kubespray 2.27.1, containerd 1.7.26, Cilium 1.18.0-pre.2 & Remote block service and cluster networking \\
+Execution software & Rust 1.90.0-nightly; io\_uring 0.7.10; WebAssembly through Wasmtime; runtime version not stated & Original data-operation path \\
+Transport & HTTP/1.1 over TCP; SO\_BINDTODEVICE unset; SO\_KEEPALIVE=1; SO\_REUSEADDR=1; SO\_REUSEPORT=1; SO\_RCVBUF=4,194,304; SO\_SNDBUF=4,194,304; TCP\_CORK=0; TCP\_FASTOPEN=32,768; TCP\_FASTOPEN\_CONNECT=1; TCP\_KEEPCNT=5; TCP\_KEEPIDLE=15; TCP\_KEEPINTVL=15; TCP\_NODELAY=1; TCP\_QUICKACK=1; TCP\_USER\_TIMEOUT=600,000 & Original client--gateway transport \\
+Workload and controls & 29.61-GiB Thunderbird log; ERROR pattern; 100 independent trials; 95\% confidence intervals; CPU and memory sampled every 200~ms; page cache dropped before each trial; result hash compared with a precomputed expected value & Common B1--B3 input, sampling, and correctness conditions \\
+Software licenses & Individual package licenses not reported by Connected & No license claim added to the predecessor environment \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\section{Network Transfer Volume}
+\label{sec:network}
+
+\subsection{Group B Result}
+
+Connected defines B1 as the conventional compute-pulls-data path.  The client retrieves the complete raw dataset through the gateway and performs local grep.  B3 executes the WebAssembly filter through the gateway and returns the selected records.  The paper reports 29.61~GiB for B1 and approximately 6.64~MiB for B3.  Their ratio yields the reported 99.978\% network-transfer reduction.  This result and its 100-trial duration and resource controls are retained without reinterpretation.
+
+The endpoint drawing in Connected Figure~8 locates the reported raw-data and result arrows between the client node and the server node.  The same figure locates the Ceph RBD below the server on four separate storage nodes.  The server therefore has two data movements in B1 and B3: obtaining input from the Ceph-backed volume and communicating with the client.  Figure~11 reports one Group B volume rather than separate quantities for those paths.
+
+\begin{table}[t]
+\caption{Network records in the predecessor experiments.  Group B is the Connected Data Lake Environment; B1 (Conventional) retrieves raw data for client filtering, and B3 (Offloading, Wasm) filters through the gateway; Wasm means WebAssembly.  GiB and MiB mean gibibytes and mebibytes; s means seconds; RBD retains Connected's Ceph RBD block device label.}
+\label{tab:network}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}P{0.29\columnwidth}P{0.18\columnwidth}P{0.20\columnwidth}Y@{}}
+\toprule
+Record or relation & Condition & Published quantity & Evidence boundary \\
+\midrule
+ModelStorageBinding to ready bucket & Connectable allocation & about 110~s for 500 & Readiness reported; payload volume not reported \\
+ModelStorageBinding to ready synchronization & Connectable synchronization & about 67~s for 500 & Readiness reported; transfer volume not reported \\
+Group B network transfer & B1 & 29.61~GiB raw data & Figure~8 shows server--client flow; Figure~11 reports a Group B total; counter, interface, and link boundary unstated \\
+Group B network transfer & B3 & about 6.64~MiB result & Figure~8 shows server--client flow; Figure~11 reports a Group B total; counter, interface, and link boundary unstated \\
+Ceph storage--server relation & B1/B3 & Complete input is read through RBD & Separate transfer volume not reported \\
+Ceph storage configuration & B1/B3 & Three replicas; three monitors & Storage-internal transfer volume not reported \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Accelerated Data Transfer}
+
+Table~\ref{tab:network} places the two predecessor measurements beside the published topology.  Connectable reports elapsed time until dataset allocation or synchronization is ready, but its evaluation does not report bytes moved.  Connected reports total Group B network transfer volume, but does not separate the storage-facing relation or storage-internal transfer volume.  The two measurements therefore stop on opposite sides of Accelerated Data Transfer.  Neither publication reports the transfer volume from a Data Pond or Ceph storage node to the execution gateway under B1 and B3.
+
+This boundary follows the Connectable roadmap itself.  Accelerated Data Transfer proposes data-processing-unit or extended Berkeley Packet Filter acceleration at the network and storage layer for data transfer, compression, encryption, and network-interface-card offload of header and metadata exchange.  Evaluating those operations requires their traffic to be associated with the physical network path on which they execute.  RackBlox and the 2026 Non-Volatile Memory Express over Fabrics study demonstrate named network and storage paths, while Scalio demonstrates network offload coupled to storage-cache state \cite{reidys2023rackblox,sun2025scalio,wang2026nvmeof}.  They are comparison points, not components proposed for the data lake.
+
+Accordingly, the bounded network finding is as follows.  Data operation offloading reduces the reported B1--B3 Group B network transfer from 29.61~GiB to about 6.64~MiB.  The record does not state whether its total is collected at a client or server interface or includes the Ceph-backed relation, and it does not report that relation or storage-internal transfer separately.  No percentage is assigned to those unreported quantities.
+
+\section{Storage Placement}
+\label{sec:storage}
+
+\subsection{ModelStorageBinding and Dataset Endpoint}
+
+Connectable records an Ops-centric relation.  Model names dataset metadata and schema.  ModelStorage names a storage deployment or reference.  ModelStorageBinding joins the dataset to that storage and declares Owned or Cloned behavior.  Pull and Push rules determine how a cloned dataset is synchronized.  The public resources preserve these identities through allocation and synchronization readiness.
+
+Connected records a Dev-centric relation.  A developer registers a WebAssembly data operation, invokes it against a provisioned dataset endpoint, and the gateway resolves its input in the server-node environment.  The inspected public interfaces retain the selected operation and a gateway-local input identity across invocation and data access.  Data Pond deployment requests persistent storage.  The inspected boundaries do not carry a ModelStorageBinding identity into the Connected invocation or return the Ceph storage node, object storage daemon, replica, or device that supplied the input.
+
+\begin{table}[t]
+\caption{Storage-placement records across the handoff.  CRD means Custom Resource Definition; RBD retains Connected's Ceph RBD block device label.}
+\label{tab:storage}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}P{0.36\columnwidth}P{0.23\columnwidth}Y@{}}
+\toprule
+Record & Identity retained & Placement represented \\
+\midrule
+Model CRD & Dataset metadata and schema & Logical dataset \\
+ModelStorage CRD & Owned, Borrowed, or Cloned storage & Declared storage deployment or reference \\
+ModelStorageBinding CRD & Dataset--storage relation; Owned or Cloned & Declared allocation or synchronization \\
+Connected registration and invocation & Data operation and gateway-local input & Execution through gateway/server node \\
+Ceph RBD declaration & Four storage nodes; three replicas & Eligible storage host group \\
+Storage-node record & No storage-node or replica identity retained across invocation & Node or replica supplying input not reported \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Gateway and Storage Nodes}
+
+The published topology resolves one placement fact.  Connected runs the Group B gateway on the NVIDIA DGX-2 server node.  Four storage nodes provide the Ceph cluster and the RBD holding the input.  The gateway and storage host groups are therefore separate in the evaluated topology.  The Connected text describes B2 and B3 as execution on the storage node, and its Table~I marks Connected as in-storage-node.  Figures~7 and 8 instead label the DGX-2 as the server node and the four Ceph holders as storage nodes.  This paper retains both published descriptions and limits the placement finding to those physical roles.
+
+The same topology leaves the storage-node placement open.  A three-replica declaration identifies how many copies are configured, not which object storage daemon or drive satisfies an individual range.  Dropping the server-node page cache establishes the published cache condition but does not identify the replica supplying the input.  The single-node-scope discussion explicitly leaves replication overhead, data locality, and consistency across replicas to multi-node operation.  The record therefore establishes gateway execution on the server node over a Ceph RBD backed by four storage nodes; it does not establish in-storage-node execution under Table~I's definition---the same node holds the data without an additional network hop.
+
+Skyhook, AIDE, and Fusion show the missing relation in established forms.  Skyhook maps a file to objects and their object storage daemons.  AIDE relates a visible version to physical tuple locators.  Fusion relates Parquet units and erasure-code placement to holder nodes \cite{chakraborty2022skyhook,lee2023aide,lu2025fusion}.  These systems prevent a novelty claim for the relation itself.  Their records explain why ModelStorageBinding, a dataset endpoint, and an execution host do not by themselves name the storage node supplying the input.
+
+\subsection{Direct Node Access and Decentralized Pages}
+
+Direct Node Access in Connectable refers to direct control of each node's Linux kernel and cgroup, including compute, network, and storage devices.  The ``Decentralized Page Group'' refers to page management and topology-aware volume placement across nodes and Data Ponds.  Neither term is a formal requirement imposed on the Connected prototype.  They identify the storage-side continuation of the handoff.
+
+A record for examining those directions would follow the same source elements.  ModelStorageBinding supplies the declared dataset--storage relation.  A Connected invocation supplies the data operation and execution host.  Direct node and page placement would connect that record to the dataset state and physical node or device used by the invocation.  The publications and inspected interfaces stop before that final correspondence.  This is the storage gap; it is independent of whether any network-transfer percentage is reported.
+
+\section{Discussion}
+\label{sec:discussion}
+
+The separated findings preserve both predecessor results.  Connectable reports dataset allocation and synchronization readiness for up to 500 datasets.  Connected demonstrates portable data operations and a 99.978\% Group B network-transfer reduction for selective log filtering.  The findings do not replace either result with a new aggregate.  They locate where each record ends in the topology already published by the two papers.
+
+On the network side, Accelerated Data Transfer concerns the physical relations not separated by the reported B1--B3 Group B network-transfer volume.  Its stated preprocessing, compression, encryption, header, and metadata operations act on named network or storage paths.  A following evaluation can retain the existing Group B conditions while reporting transfer volume separately for the client--server and Ceph-storage--server relations.  Connected already identifies replication overhead as a multi-node consideration not captured by its single-node evaluation.  This is a continuation of the Connectable direction and Connected topology, not a fourth direction.
+
+On the storage side, Direct Node Access and the ``Decentralized Page Group'' begin below the declared ModelStorageBinding and dataset endpoint.  Their node and volume placement would connect a Connected invocation to the dataset state and the storage node or replica that supplied it.  The existing public interfaces already retain the operation and gateway-local input.  The missing relation is the Ops-centric binding and storage-node identity across that same invocation.
+
+The two records must remain independent.  Per-path network transfer volume can be reported without claiming that execution and data are co-located.  A dataset-to-storage-node relation can be reported without claiming a reduction in network traffic.  Combining them only after both are observed supports the network-plus-data question: whether a programmable data operation changes traffic on a specific network path while consuming data from a specific storage placement.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+The Connectable-to-Connected handoff divides at the gateway.  Connectable records ModelStorageBinding readiness and names Accelerated Data Transfer, Direct Node Access, and a ``Decentralized Page Group'' as Connected directions.  Connected records programmable data operation offloading and reduces Group B network transfer volume from 29.61~GiB to about 6.64~MiB.  Its topology also places the gateway/server node apart from the four Ceph storage nodes.  No separate storage-path volume or invocation-to-storage-node relation is reported.  The resulting network and storage gaps preserve the predecessor findings and define the two records needed to continue their own roadmap.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

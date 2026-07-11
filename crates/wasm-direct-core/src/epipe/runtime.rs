@@ -9,7 +9,7 @@ use alloc::{
 use core::{
     marker::PhantomData,
     pin::{Pin, pin},
-    task::{Context, Poll},
+    task::{Context, Poll, Waker},
 };
 
 use futures::future::FusedFuture;
@@ -171,6 +171,10 @@ pub struct EPipe<
     // state
     bufs: Vec<EPipeBufQueue>,
     sinks: VecDeque<EPipeSinkEntry<U>>,
+    /// One cached waker per element. Building a waker allocates a work-queue
+    /// entry, and the batch-poll loop is the transport's per-chunk hot path,
+    /// so each element's waker is built once and reused for every poll.
+    wakers: Vec<Option<Waker>>,
     #[pin]
     work_queue: LocalWorkTable<FIFOWorkQueue<U, U>>,
 }
@@ -185,13 +189,28 @@ where
     ///
     /// # Panics
     ///
-    /// Panics if the size of `graph` and `elements` is not equal.
+    /// Panics if runtime-state allocation fails. Guest-controlled construction
+    /// uses [`Self::try_new`], which returns a typed error instead.
     pub fn new(
         graph: G,
         elements: E,
         handler: H,
         state: ElementState<U>,
     ) -> Self {
+        match Self::try_new(graph, elements, handler, state) {
+            Ok(epipe) => epipe,
+            Err(_) => panic!("cannot allocate ePipe runtime state"),
+        }
+    }
+
+    /// Attempts to create a new [`EPipe`] with fallible runtime-state
+    /// allocation.
+    pub fn try_new(
+        graph: G,
+        elements: E,
+        handler: H,
+        state: ElementState<U>,
+    ) -> Result<Self> {
         // validate
         let num_elements = elements.num_elements();
         debug_assert!(
@@ -200,7 +219,7 @@ where
         );
 
         // create a work queue
-        let mut work_queue = FIFOWorkQueue::with_capacity(num_elements);
+        let mut work_queue = FIFOWorkQueue::try_with_capacity(num_elements)?;
 
         // register entrypoints
         for id in U::ZERO..num_elements {
@@ -216,14 +235,23 @@ where
             }
         }
         let work_queue =
-            LocalWorkTable::with_capacity(work_queue, num_elements);
+            LocalWorkTable::try_with_capacity(work_queue, num_elements)?;
 
         // unpack the state
         let bufs = state.into_bufs();
-        let sinks = VecDeque::with_capacity(num_elements.to_usize());
+        let capacity = num_elements.to_usize();
+        let mut sinks = VecDeque::new();
+        if sinks.try_reserve_exact(capacity).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe deferred-sink queue")
+        }
+        let mut wakers = Vec::new();
+        if wakers.try_reserve_exact(capacity).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe waker table")
+        }
+        wakers.resize_with(capacity, || None);
 
         // initialize
-        Self {
+        Ok(Self {
             _lifetime: PhantomData,
             graph,
             elements,
@@ -231,8 +259,9 @@ where
             // state
             bufs,
             sinks,
+            wakers,
             work_queue,
-        }
+        })
     }
 }
 
@@ -250,6 +279,7 @@ where
         ::tracing::debug!("entered");
 
         let this = self.project();
+        let wakers = this.wakers;
 
         // enter
         let wq = this.work_queue.enter();
@@ -340,8 +370,10 @@ where
             // SAFETY: the `id` from the work queue is always valid
             let element = unsafe { elements.as_mut().get_element_mut(id) };
             match {
-                let waker = wq.create_waker(id);
-                let mut cx = Context::from_waker(&waker);
+                // one cached waker per element (see the field docs)
+                let waker = wakers[id.to_usize()]
+                    .get_or_insert_with(|| wq.create_waker(id));
+                let mut cx = Context::from_waker(waker);
                 element.poll(&mut cx)
             } {
                 Poll::Pending => {
@@ -561,7 +593,12 @@ impl<U> EPipeBuilder<U> {
                 // instantiate
                 state.with(|ctx| builder.instantiate(args, ctx))
             }
-            None => bail!(NotFound, "node kind {kind:?} not found"),
+            None => {
+                super::record_epipe_rejection(
+                    super::EPipeRejection::BuilderNotInstalled,
+                );
+                bail!(NotFound, "node kind {kind:?} not found")
+            }
         }
     }
 
@@ -587,6 +624,7 @@ impl<U> EPipeBuilder<U> {
 #[cfg(feature = "epipe-parser")]
 pub struct EPipeInterpreter<U = usize> {
     builder: EPipeBuilder<U>,
+    policy: super::EPipeResourcePolicy,
 
     // parsers
     parser_args: super::parser::ArgsParser,
@@ -600,6 +638,7 @@ where
     fn try_default() -> Result<Self> {
         Ok(Self {
             builder: EPipeBuilder::try_default()?,
+            policy: Default::default(),
             parser_args: Default::default(),
             parser_seq: Default::default(),
         })
@@ -608,6 +647,7 @@ where
     fn try_empty() -> Result<Self> {
         Ok(Self {
             builder: EPipeBuilder::try_empty()?,
+            policy: Default::default(),
             parser_args: Default::default(),
             parser_seq: Default::default(),
         })
@@ -616,6 +656,7 @@ where
     fn try_full() -> Result<Self> {
         Ok(Self {
             builder: EPipeBuilder::try_full()?,
+            policy: Default::default(),
             parser_args: Default::default(),
             parser_seq: Default::default(),
         })
@@ -642,14 +683,63 @@ const impl<U> ::core::ops::DerefMut for EPipeInterpreter<U> {
 
 #[cfg(feature = "epipe-parser")]
 impl<U> EPipeInterpreter<U> {
+    /// Creates an empty [`EPipeInterpreter`].
+    ///
+    /// Unlike [`TryDefault::try_default`], this constructor does not register
+    /// any builtin element builders. Callers can therefore expose only the
+    /// element capabilities that they explicitly [`EPipeBuilder::register`].
+    #[inline]
+    pub fn try_empty() -> Result<Self>
+    where
+        U: BigPrimitive + 'static,
+    {
+        <Self as TryDefault>::try_empty()
+    }
+
     /// Creates a new [`EPipeInterpreter`] with given `builder`.
     pub fn new(builder: EPipeBuilder<U>) -> Self {
         Self {
             builder,
+            policy: Default::default(),
             // parsers
             parser_args: Default::default(),
             parser_seq: Default::default(),
         }
+    }
+
+    /// Creates an interpreter with an explicit resource policy.
+    pub fn new_with_policy(
+        builder: EPipeBuilder<U>,
+        policy: super::EPipeResourcePolicy,
+    ) -> Self {
+        Self {
+            builder,
+            policy,
+            parser_args: Default::default(),
+            parser_seq: Default::default(),
+        }
+    }
+
+    /// Returns the admission policy used for subsequent evaluations.
+    #[inline]
+    pub const fn resource_policy(&self) -> &super::EPipeResourcePolicy {
+        &self.policy
+    }
+
+    /// Replaces the admission policy used for subsequent evaluations.
+    #[inline]
+    pub fn set_resource_policy(&mut self, policy: super::EPipeResourcePolicy) {
+        self.policy = policy;
+    }
+
+    /// Installs an admission policy and returns the interpreter.
+    #[inline]
+    pub fn with_resource_policy(
+        mut self,
+        policy: super::EPipeResourcePolicy,
+    ) -> Self {
+        self.set_resource_policy(policy);
+        self
     }
 
     /// Creates a new [`DynElement`] with given identifier and arguments.
@@ -701,17 +791,28 @@ impl<U> EPipeInterpreter<U> {
     {
         use crate::primitive::Primitive;
 
+        self.policy.admit_command(command.len())?;
+
         // parse the command
         let plans = match self.parser_seq.parse(command) {
             Ok(plans) => plans,
             Err(error) => {
+                super::record_epipe_rejection(
+                    super::EPipeRejection::MalformedCommand,
+                );
                 bail!(InvalidInput, "invalid argument format: {error}")
             }
         };
+        self.policy.admit_parsed_nodes(plans.len())?;
 
         // prepare heap space
-        let mut elements = Vec::with_capacity(plans.len());
+        let mut elements = Vec::new();
+        if elements.try_reserve_exact(plans.len()).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe element table")
+        }
         let mut graph = ElementGraph::default();
+        let mut graph_nodes = 0usize;
+        let mut graph_edges = 0usize;
 
         // build a pipeline
         let mut last_bufs = Vec::with_capacity(1);
@@ -725,13 +826,19 @@ impl<U> EPipeInterpreter<U> {
             }
 
             let element = if ptr {
-                // validate
+                // References are part of the grammar but do not yet have
+                // runtime semantics. Reject them as typed input errors rather
+                // than reaching an unconditional panic in a host process.
                 if !args.is_empty() {
+                    super::record_epipe_rejection(
+                        super::EPipeRejection::ReferenceUnsupported,
+                    );
                     bail!(InvalidInput, "cannot use arguments on a reference")
                 }
-
-                // TODO: 포인터 연산 추가
-                todo!()
+                super::record_epipe_rejection(
+                    super::EPipeRejection::ReferenceUnsupported,
+                );
+                bail!(InvalidInput, "ePipe node references are not supported")
             } else if kind == "call" {
                 #[derive(::serde::Deserialize)]
                 #[serde(rename_all = "kebab-case")]
@@ -754,6 +861,7 @@ impl<U> EPipeInterpreter<U> {
                 let args = args.to_json()?;
                 self.build_node_with(kind, args, &mut state)?
             };
+            self.policy.admit_buffer_pools(state.num_buffer_pools())?;
 
             // get node ID
             let sink = {
@@ -768,6 +876,12 @@ impl<U> EPipeInterpreter<U> {
                     // another entrypoint
                     let srcs = &mut [];
                     let sinks = &[ElementSink::without_buf(sink)];
+                    admit_graph_node(
+                        &self.policy,
+                        &mut graph_nodes,
+                        &mut graph_edges,
+                        srcs.len() + sinks.len(),
+                    )?;
                     graph.push_element(ElementNode { srcs, sinks })?
                 } else {
                     // link
@@ -775,13 +889,23 @@ impl<U> EPipeInterpreter<U> {
                     let srcs: &mut [_] =
                         if last_src { &mut [src] } else { &mut [] };
                     let sinks = &[ElementSink::with_buf(sink, buf_id)];
+                    admit_graph_node(
+                        &self.policy,
+                        &mut graph_nodes,
+                        &mut graph_edges,
+                        srcs.len() + sinks.len(),
+                    )?;
                     graph.push_element(ElementNode { srcs, sinks })?
                 }
             }
 
             // link: src -> [sink]
             last_bufs.clear();
-            last_bufs.extend_from_slice(state.last_buf_sinks());
+            let new_bufs = state.last_buf_sinks();
+            if last_bufs.try_reserve(new_bufs.len()).is_err() {
+                bail!(OutOfMemory, "cannot allocate ePipe link scratch space")
+            }
+            last_bufs.extend_from_slice(new_bufs);
             last_src = last_sink.is_some();
             last_sink = Some(ElementSrc::new(sink));
 
@@ -792,6 +916,12 @@ impl<U> EPipeInterpreter<U> {
         // fuse
         let srcs = last_sink.as_mut_slice();
         let sinks = &[];
+        admit_graph_node(
+            &self.policy,
+            &mut graph_nodes,
+            &mut graph_edges,
+            srcs.len(),
+        )?;
         graph.push_element(ElementNode { srcs, sinks })?;
 
         // build handlers
@@ -799,8 +929,29 @@ impl<U> EPipeInterpreter<U> {
 
         // complete
         let elements = elements.into();
-        Ok(EPipe::new(graph, elements, handler, state))
+        EPipe::try_new(graph, elements, handler, state)
     }
+}
+
+#[cfg(feature = "epipe-parser")]
+fn admit_graph_node(
+    policy: &super::EPipeResourcePolicy,
+    nodes: &mut usize,
+    edges: &mut usize,
+    additional_edges: usize,
+) -> Result<()> {
+    let next_nodes = match nodes.checked_add(1) {
+        Some(nodes) => nodes,
+        None => bail!(OutOfMemory, "ePipe graph node count overflow"),
+    };
+    let next_edges = match edges.checked_add(additional_edges) {
+        Some(edges) => edges,
+        None => bail!(OutOfMemory, "ePipe graph edge count overflow"),
+    };
+    policy.admit_graph(next_nodes, next_edges)?;
+    *nodes = next_nodes;
+    *edges = next_edges;
+    Ok(())
 }
 
 #[cfg(all(test, feature = "runtime"))]
@@ -816,6 +967,7 @@ pub(super) mod tests {
 
     use crate::{
         buf::{Buf, BufDyn},
+        error::ErrorKind,
         primitive::Primitive,
     };
 
@@ -1376,6 +1528,52 @@ pub(super) mod tests {
         assert!(interpreter.eval("").is_err());
         assert!(interpreter.eval("!").is_err());
         assert!(interpreter.eval("count").is_err());
+    }
+
+    #[cfg(feature = "epipe-parser")]
+    #[test]
+    fn interpreter_applies_command_and_node_policy_before_building() {
+        fn eval_error_kind(
+            interpreter: &EPipeInterpreter<usize>,
+            command: &str,
+        ) -> ErrorKind {
+            match interpreter.eval(command) {
+                Ok(_) => panic!("command unexpectedly passed admission"),
+                Err(error) => *error.kind(),
+            }
+        }
+
+        let interpreter = EPipeInterpreter::<usize>::try_empty()
+            .unwrap()
+            .with_resource_policy(
+                super::super::EPipeResourcePolicy::default()
+                    .with_max_command_bytes(4)
+                    .with_max_parsed_nodes(2),
+            );
+
+        // The exact byte boundary passes admission, then fails only because no
+        // such element builder was registered.
+        assert_eq!(eval_error_kind(&interpreter, "none"), ErrorKind::NotFound);
+        assert_eq!(
+            eval_error_kind(&interpreter, "none!"),
+            ErrorKind::InvalidInput
+        );
+
+        let interpreter = interpreter.with_resource_policy(
+            super::super::EPipeResourcePolicy::default()
+                .with_max_command_bytes(usize::MAX)
+                .with_max_parsed_nodes(2),
+        );
+        assert_eq!(eval_error_kind(&interpreter, "x ! y"), ErrorKind::NotFound);
+
+        let interpreter = interpreter.with_resource_policy(
+            super::super::EPipeResourcePolicy::default()
+                .with_max_parsed_nodes(1),
+        );
+        assert_eq!(
+            eval_error_kind(&interpreter, "x ! y"),
+            ErrorKind::InvalidInput
+        );
     }
 
     #[cfg(feature = "epipe-parser")]

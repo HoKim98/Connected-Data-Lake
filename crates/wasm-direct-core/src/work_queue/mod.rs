@@ -9,6 +9,8 @@ pub use self::guest::GuestWorkQueue;
 #[cfg(feature = "alloc")]
 mod local;
 #[cfg(feature = "alloc")]
+pub(crate) use self::local::local_work_table_bytes;
+#[cfg(feature = "alloc")]
 pub use self::local::{LocalWorkQueue, LocalWorkTable, LocalWorkTableContext};
 
 use core::pin::Pin;

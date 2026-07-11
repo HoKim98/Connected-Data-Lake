@@ -1,0 +1,1411 @@
+IEEE TRANSACTIONS ON PARALLEL AND DISTRIBUTED SYSTEMS
+
+1
+
+ePipe over CXL: A Stationary-Stream
+Architecture
+for WebAssembly across Coordination Domains
+Ho Kim, Graduate Student Member, IEEE, and JongWon Kim, Senior Member, IEEE
+Abstract—WebAssembly guests increasingly stand inside high-volume data streams, and fabric-attached memory now lets several
+hosts share one byte-addressable pool. Yet when a stream must cross from one coordination domain to another, systems still reach for
+a channel. Bytes are copied into a pipe, a socket, or a remote-access protocol, and every byte pays for motion. This paper removes the
+channel as a category. It defines a stationary stream, in which payload bytes are written once into a shared extent and never move
+again; only authority and visibility change, carried by single-word atomic transitions inside the same extent. The architecture, ePipe
+over CXL, binds one WebAssembly-originated scalar request to an exact two-vertex graph whose source and sink execute in different
+domains. Its obligations are stated as four substrate axioms, which Compute Express Link 3.0 shared fabric-attached memory
+publishes at specification level. A transport-erased trace contract with seven sufficient and relatively irredundant predicates, together
+with stationarity, progress, and guest non-entailment theorems, forms the foundational contribution. On an axiom-satisfying substrate,
+at a same-socket placement and at a placement whose every consumer observation crosses the inter-socket coherence interconnect,
+the two-domain witness completes 1-GiB streams faster than pipe and TCP in every retained block of every seeded campaign, with the
+weakest block ratio at 1.0568, while guest activation stays within 1.5 percent of the host-plane control in geometric mean. A
+stream-size sweep brackets the crossover: channel transports win below the 64-MiB scale, and the stationary path wins from 256 MiB
+onward. Structural falsifiers bound resident replicas, certify an empty lock-transition set, and reject 13 single-premise perturbations.
+Index Terms—WebAssembly, Wasm, ePipe, Compute Express Link, CXL, shared fabric memory, stationary streams, zero-copy,
+lock-free coordination, trace contract.
+
+✦
+
+1
+
+I NTRODUCTION
+
+A
+
+STREAM that crosses a machine boundary is assumed
+to be a channel. The producer serializes bytes into a
+transport. The transport moves them. The consumer copies
+them back out. This assumption is so old that it is built
+into the vocabulary of distributed systems: streams have
+endpoints, transports have bandwidth, and bytes are in
+flight. Every byte pays for its own motion, and the payment
+recurs at each boundary.
+Two developments make this assumption worth attacking rather than optimizing. First, WebAssembly (Wasm) [1]
+has moved from the browser into servers and edge platforms, where untrusted guest transforms stand directly inside data paths [2], [3]. The predecessor study of this paper’s
+lineage, ePipe [4], showed that on one host the guest’s datapath cost vanishes when the host carries the stream and the
+guest holds no buffer. Second, Compute Express Link (CXL)
+3.0 defines shared fabric-attached memory: several hosts
+observe one hardware-coherent byte-addressable extent [5],
+[6], [7]. Together these developments create a plane on
+which the channel assumption fails to be forced: if two
+
+•
+•
+
+The authors are with the Department of AI Convergence, Gwangju
+Institute of Science and Technology, Gwangju 61005, Republic of Korea.
+Corresponding author: JongWon Kim (e-mail: jongwon@smartx.kr).
+This work was supported by the IITP (Institute of Information &
+Communications Technology Planning & Evaluation)-ITRC (Information
+Technology Research Center) grant funded by the Korea government
+(Ministry of Science and ICT) (IITP-2026-RS-2021-II211835).
+
+isolated domains already observe the same bytes, a stream
+between them does not need to move anything.
+This paper builds the architecture that this plane admits
+and proves what it guarantees. A stationary stream writes
+each payload interval once into a shared extent. The interval then never moves: its object coordinates are constant
+from the moment the producer seals it to the moment the
+consumer releases it. What travels instead are single-word
+atomic transitions — a publication, an adoption, a release —
+inside the same extent. The stream is thereby reduced from
+a channel to a naming discipline over stationary bytes.
+The architecture that realizes this discipline, ePipe over
+CXL, places an actual WebAssembly guest at the consumer
+domain. The guest authors one bounded scalar request. The
+request admits exactly one source vertex in the producer
+domain and one sink vertex in the consumer domain. The
+guest never receives a graph resource, a payload buffer,
+or an address; it receives three scalars back. Coordination
+uses no lock anywhere: the data plane is free even of readmodify-write operations, and the only such operation in the
+control plane is a single-winner tag reservation.
+The paper’s foundational contribution is deliberately
+stronger than a fast implementation. The correctness statement is a transport-erased trace contract: a prefix-closed safety
+language over typed guest and host events whose alphabet contains no domain, placement, or transport symbol.
+Because the alphabet cannot express the boundary, conformance cannot depend on it; the boundary is erased from
+correctness and can reappear only in cost. Four named
+
+IEEE TRANSACTIONS ON PARALLEL AND DISTRIBUTED SYSTEMS
+
+substrate axioms — a shared extent, release-to-acquire visibility, word atomicity, and domain closure — are all the
+architecture asks of any fabric, and CXL 3.0 shared fabricattached memory publishes exactly this interface at specification level [5]. The paper proves the contract sufficient
+and relatively irredundant, proves cross-domain stationarity
+and the progress structure of the protocol, and establishes
+by witness that the guest retains request authority while
+holding neither graph nor payload capability.
+The paper’s integrated contribution is the measured witness. Two placements instantiate the axioms on one cachecoherent host: an adjacent placement on one socket, and a
+fabric placement in which every consumer observation of
+the extent crosses the inter-socket coherence interconnect.
+Against pipe and TCP under identical inputs, chunking,
+credits, folds, and core budgets, the stationary path is
+faster in every retained block of every seeded campaign
+at both placements; the weakest observed block ratio is
+1.0568. Guest activation stays within 1.5 percent of the
+host-plane control in geometric mean, so placing an actual
+WebAssembly guest at the consumer costs almost nothing.
+Structural falsifiers close the remaining attack surfaces: an
+exhaustive interface census, a destructive-mutation probe,
+resident-memory bounds, a blocking-transition census with
+a positive control, a 13-case admission-denial matrix, and
+four exhaustively explored bounded models.
+The contributions are:
+•
+
+•
+
+•
+
+•
+
+a coordination-domain model with four named substrate axioms, and the transport-erased trace contract: seven predicates that bind one WebAssemblyoriginated request to an exact cross-domain graph
+and to every accepted interval’s lifetime, proved sufficient and relatively irredundant (Sections 4 and 5);
+three theorems over the contract — transport erasure,
+cross-domain stationarity, and progress structure —
+and a cross-domain witnessed non-entailment result
+for guest capabilities (Section 5);
+the ePipe-over-CXL witness: a two-domain
+WebAssembly-originated
+realization
+evaluated
+on a placement axis with channel controls under
+identical conditions, decided by complete finite
+schedules and randomization-null sign statements
+(Sections 6 and 7);
+structural falsifiers that turn each attack surface into
+a measured refutation: surface census, destructive
+mutation, residency bounds, blocking-transition census, denial matrix, and bounded models (Sections 6
+and 7).
+
+The predecessor study decomposed a single-host cost;
+this paper defines and proves a cross-domain architecture.
+Section 3 states the separation precisely. Section 2 gives
+background, Sections 4 and 5 develop the model and contract, Sections 6 and 7 present the evaluation, Section 8
+positions related work, and Section 9 concludes.
+
+2
+
+BACKGROUND
+
+2.1
+
+WebAssembly Guests in the Data Path
+
+WebAssembly isolates untrusted code behind a typed scalar
+boundary. Its component interfaces already let a guest name
+
+2
+
+a transfer through typed resources and scalar lengths without carrying the bytes in the call [8], [9]. Stateful serverless
+systems expose shared state to guests [2]; communication
+shims select mechanisms by locality [10]; sidecar mappings
+accelerate delivery into guest memory [3]. These designs
+answer how bytes reach a guest. The ePipe lineage answers
+a different question: what remains of the streaming cost
+when bytes never enter the guest at all. The predecessor
+manuscript showed that a host-carried data path runs at
+native speed while the guest’s own computation stays sandboxed [4]. It never asked what happens when the producer
+and the consumer of that host-carried path are different
+hosts.
+2.2
+
+Shared Fabric Memory
+
+CXL 3.0 defines multi-host shared fabric-attached memory
+with hardware coherence [5]. Research systems have established pooling for cloud platforms [6], transparent tiered
+placement [11], direct-access disaggregation [7], device-level
+characterization [12], and resilient shared-memory management [13]. Software distributed shared memory established
+location transparency decades earlier [14], [15], and RDMA
+systems established remote byte access without remote processor involvement [16]. All of these make shared bytes
+reachable. None of them binds a guest-originated request
+to an exact admitted graph, an affine authority, and a sealto-release interval identity over those bytes. That binding is
+what a stream needs before stationary bytes can replace a
+channel, and it is what this paper constructs.
+
+3
+
+R ELATION TO THE P REDECESSOR S TUDY
+
+The predecessor manuscript [4], supplied as Supplementary
+File S1, is a single-host cost study. It decomposes the WebAssembly streaming tax into a data-path cost and a guestcomputation cost by running one program as native code
+and as WebAssembly over the same log on one engine. Its
+measurement object is the ratio of the two runs, read against
+a no-op control and a chunk sweep. Its architectural object
+is a programmable single-host graph over an asynchronous
+input/output core, and its correctness object is H3, a pagestability invariant for in-flight device writes into guestresident memory. Its evaluation never leaves one addressspace topology, and its contract never mentions request
+provenance, affine authority, or interval lifetime.
+This paper shares with S1 only the lineage claim that
+payloads can stay outside guest memory. Every object above
+that claim is new. The system model introduces coordination
+domains and four substrate axioms; S1 has neither. The
+correctness object is a transport-erased trace contract with
+seven predicates over typed events; S1’s H3 is one invariant
+about one page during one transfer. The graph spans two
+domains and is admitted from a captured immutable plan;
+S1’s graph is host-programmed on one host.
+The remaining separations concern payload and measurement. The payload discipline here is a seal-to-release
+stationarity theorem over object coordinates; S1 pins a guestview mapping during flight. The evaluation axis here is
+placement across coherence distances with channel controls; S1’s axis is native-versus-WebAssembly translation.
+
+IEEE TRANSACTIONS ON PARALLEL AND DISTRIBUTED SYSTEMS
+
+3
+
+The statistical object here is a complete finite schedule
+with randomization-null sign statements; S1 reports runtime ratios. The two studies can be read independently and
+neither subsumes the other: S1 locates a cost on one host;
+this paper defines an architecture between hosts and proves
+what it guarantees.
+
+(a)
+
+DP
+
+copy
+
+kernel
+
+copy
+
+DC
+
+publish de
+
+(b)
+
+DP
+
+DC
+Q
+
+write
+
+read
+
+ΛG (k, ℓ)
+
+4
+
+S YSTEM M ODEL
+
+4.1
+
+Coordination Domains and Substrate Axioms
+
+recycle
+
+Definition 1 (Coordination domain). A coordination domain
+is a set of actors with a private address space and kernel context.
+Domains are mutually isolated: no actor names another domain’s
+private memory.
+A substrate offers a shared extent Q to a declared set
+of domains. The architecture consumes exactly four axioms
+and nothing else.
+Ext
+
+Vis
+
+Atm
+
+Iso
+
+(shared extent). Every participating domain maps
+the same extent Q, addressed by object-relative byte
+offsets. Offsets, not addresses, identify payload and
+coordination words.
+(release visibility). If domain D1 performs plain
+stores to Q and then a release-annotated store to a
+word of Q, and domain D2 performs an acquireannotated load that observes that store, then every
+earlier D1 store to Q is visible to every later D2 load.
+(word atomicity). Naturally aligned single-word
+loads, stores, and read-modify-write operations on
+Q are single-copy atomic across domains.
+(domain closure). Outside pre-execution setup, no
+channel other than Q connects the domains, and no
+guest-reachable value denotes payload memory or
+graph structure.
+
+CXL 3.0 shared fabric-attached memory publishes
+hardware-coherent multi-host access to one extent [5]; a
+substrate built on it supplies Ext, Vis, and Atm at specification level, while Iso is an obligation the embedding
+must enforce. The evaluated substrate realizes the axioms
+with two isolated operating-system processes mapping one
+extent within a single cache-coherent host. Two placements
+are declared: adjacent places the domains on distinct cores
+of one socket, and fabric places them on distinct sockets, so
+every consumer observation of Q crosses the inter-socket
+coherence interconnect. Iso is not assumed but measured,
+by the surface and residency falsifiers of Section 6.3. Every
+quantitative claim in this paper binds to these axioms, to
+these placements, and to the declared schedules.
+4.2
+
+Requests, Authority, and the Exact Graph
+
+Before guest execution, the trusted host of the consumer
+domain installs one available grant entry
+
+G(c) = g = (q, J, W ),
+
+(1)
+
+where q is the extent-resident object, J = [b, b+R) a granted
+object-relative interval, and W > 0 the maximum admitted
+retry horizon. The actual guest authors the bounded request
+C = (c, A, T, χ): an opaque selector c, a grant-relative
+interval A = [a, a + L), a retry horizon T , and a bounded
+
+Fig. 1. Channel and stationary streams. (a) A channel stream copies
+payload bytes (gray blocks) along the dashed arrows, from the producer
+domain DP through kernel staging into the consumer domain DC . (b)
+A stationary stream writes the interval ΛG (k, ℓ) once into the shared
+extent Q and reads it in place; the payload never leaves Q, and only
+single-word transitions (solid arrows) carrying the descriptor de and its
+recycle cross between domains. DP /DC : producer/consumer coordination domains; Q: shared extent; ΛG (k, ℓ): object interval of slot k and
+length ℓ; de : descriptor of generation e.
+
+graph control χ. The guest learns neither q nor b nor any
+address. Resolution is the partial relation
+
+Resolve(G, C) = (q, J ⊕ A),
+
+J ⊕ A = [b + a, b + a + L).
+(2)
+Across a trace, each captured selector appears in at most
+one take, and each installed grant in at most one take and
+one resolution. The available-to-spent transition precedes
+the first fallible resolution step, so success and failure alike
+leave no second attempt. Affinity is per selector; the trusted
+host separately guarantees that no concurrently usable grant
+overlaps a live interval.
+While the single-threaded guest is suspended, the mediator captures the complete request once as the immutable
+b ; admission and execution consume only C
+b and
+host plan C
+never reread guest memory, which forecloses double-fetch
+revision [17]. Every admitted plan realizes exactly the graph
+HCb = ({vs , vt }, {(vs , vt )}, τCb ),
+
+(3)
+
+with τCb (vs ) = objectSource(c, A) executing in the producer
+domain and τCb (vt ) = drainingSink(χ) executing in the consumer domain. The source may access only Resolve(G, C)
+and publishes each matched slot generation at most once.
+The sink drains every publication in order. The control χ
+fixes a positive required total Nχ and the sole integrity
+function Fχ over the publication-ordered byte word; success
+requires exactly that total and fold. Parallel, reverse, self,
+ambient, and nested graph elements are inadmissible. The
+trusted computing base comprises decoder correctness for a
+given snapshot, grant-table and backing-object authenticity,
+and the shared-atomic semantics asserted by Vis and Atm;
+immutable capture, exact admission, affine take, interval
+stability, guest-resource exclusion, and current-run completion are evaluated obligations.
+4.3
+
+Stationary Intervals and Geometry
+
+Let Cr , Cp , S ∈ N>0 be publication capacity, payload
+capacity, and maximum interval length, and let K =
+2⌈log2 max(Cr ,Cp )⌉ . For admitted geometry G = (q, u0 , K, S)
+define
+
+ΛG (k, ℓ) = (q, [u0 + kS, u0 + kS + ℓ))
+
+(4)
+
+IEEE TRANSACTIONS ON PARALLEL AND DISTRIBUTED SYSTEMS
+
+4
+
+TABLE 1
+Premises of accepted-interval stationarity and their enforcement. g :
+installed grant; ΛG (k, ℓ): object interval of slot k and length ℓ; de :
+descriptor of generation e; Vis/Atm: the visibility and atomicity axioms
+of Section 4.1.
+Premise
+
+Obligation and enforcement
+
+Object agreement
+
+Both domains refer to the object bound to
+g ; no concurrent grant overlaps the live
+interval (trusted binding).
+ΛG contained and pairwise disjoint
+(checked admission).
+Adoption and every accepted read derive coordinates from the published (k, ℓ)
+(point-of-use equality).
+Seal precedes publication; adoption follows observation (release/acquire, Vis).
+Only the source writes; no write follows
+sealing (actor premise, state transition).
+One
+reference
+moves
+producer→publication→consumer;
+unique live-to-zero release (Atm).
+Published and adopted generations agree
+(point-of-use revalidation).
+An exhausted generation cannot recur
+(checked advance).
+Every admission owns one atomic tag
+epoch; completion retains it (single-winner
+reservation, Atm).
+
+Geometry injection
+Coordinate fidelity
+Ordered publication
+Write sealing
+Affine live reference
+Generation identity
+Nonrepeating generation
+Invocation identity
+
+over k ∈ {0, . . . , K − 1} and ℓ ∈ {0, . . . , S}; accepted
+descriptors de = (k, ℓ, e) additionally require ℓ > 0. Admission proves representability and containment of KS ;
+full-length images are injective and pairwise disjoint. Publication transfers the producer domain’s sole live reference
+together with the sealed interval; the consumer domain
+adopts the same reference without minting another and
+performs the unique live-to-zero release after its final read.
+Because descriptors carry object coordinates rather than addresses, the same descriptor denotes the same physical bytes
+in both domains. Table 1 lists the premises this discipline
+rests on and their enforcement.
+4.4
+
+Expiry, Tags, and Restart
+
+Monotonic samples lie in T = N0 and durations in Td = N;
+RepT (x) marks host-clock representability. Each capture at
+sample ts defines the deadline Du = ts +T . Retry admission
+follows same-pair reservation and acknowledgement, precedes every terminal of the pair, and carries a sample below
+Du ; expiry carries a sample at least Du and status expired;
+abort carries aborted. Each pair has at most one terminal,
+after which no retry admission or second terminal follows.
+No theorem requires physical completion before wall-clock
+Du .
+Each call identity u uses a finite completion tag ι
+governed by an atomic registry resident in Q with states
+{Free, Reserved, Active, Terminal}. Reservation is the sole
+read-modify-write operation in the protocol; a losing reservation observes a nonfree tag, changes nothing, and terminates its call with an aborted scalar. Success is published
+only after clean producer exhaustion — exactly Nχ bytes in
+publication order with fold Fχ — and after every publication’s drain. A tag is reused only after verified quiescence.
+Retained state, truncation, non-clean exit, or an unqualified
+
+quiesce
+
+(a)
+Free
+
+reserve
+
+ack
+
+Reserved
+
+Active
+
+success
+
+Terminal
+
+expire/abort
+
+(b)
+write∗
+
+seal
+
+publish
+
+adopt
+
+read∗
+
+recycle(e+1)
+
+release
+
+Fig. 2. State disciplines of the witness protocol. (a) The finite completion
+tag registry: reserve is the sole read-modify-write transition; quiesce
+alone republishes Free. (b) The per-slot descriptor lifecycle for generation e: producer-domain transitions (write∗ , seal, publish, recycle)
+and consumer-domain transitions (adopt, read∗ , release) meet only at
+release/acquire word operations on the shared extent.
+
+restart of either domain therefore cannot complete the current invocation. Fig. 2 shows both state disciplines.
+
+5
+
+T HE T RANSPORT-E RASED C ONTRACT
+
+5.1
+
+Events and Observation
+
+A trace is a finite word whose events carry a call identity
+u ∈ U and, where applicable, a completion tag ι ∈ I . The
+guest alphabet and host alphabet are
+
+ΣG = {originateu (C), completeu (ι, z), guestGraphu (rG ),
+guestPayloadu (rP )},
+b ts ), collisionu (ι, z),
+ΣH = {fetchu (C), capture (C, C,
+u
+
+reserveu (ι), admitu (ι, H), takeu (c, g),
+resolveu (v, g, A),
+retryAdmitu (ι, t), acku (ι), expireu (ι, t, z),
+abortu (ι, z), exhaustu (ι, n, h), successu (ι, z),
+quiesceu (ι), writeu (de ),
+sealu (de ), publishu (de , be ), adoptu (de ),
+readu (de ), releaseu (de ), recycleu (de , e+1)},
+
+(5)
+
+b its imwhere C = (c, A, T, χ) is a bounded request, C
+mutable decoded plan, H a finite typed graph, g an installed
+grant, de = (k, ℓ, e) an accepted descriptor, be the sealed
+byte word of length ℓ, z = (s, n, h) a scalar completion with
+terminal status s ∈ {success, expired, aborted}, byte count n,
+and fold h, and rG , rP range over graph resources and direct
+payload resources. Let P = (ΣG ∪ ΣH )∗ with only type and
+range checks. No symbol names a domain, a placement,
+a transport, or an address; this is the syntactic ground of
+transport erasure.
+The observation map is independent of the predicates.
+Call entry emits originateu (C) and one census event per
+reachable graph or direct payload resource, and the census repeats after admission. One logical snapshot emits
+b at ts emits capture. Every listed
+one fetch; committing C
+state change emits its event, with sealed bytes fixed at
+publication; every typed policy rejection after successful
+reservation emits abort. A step is erased exactly when it
+performs no named action, changes no tracked state, and
+has no guest effect; multi-effect operations split at named
+
+IEEE TRANSACTIONS ON PARALLEL AND DISTRIBUTED SYSTEMS
+
+5
+
+linearization points; call identity, parameters, intervals, generations, sealed bytes, and order are preserved. For a word
+ρ, Bu (ρ) concatenates the be of every publication of u in
+publication order, and a publication is drained exactly when
+the same call later adopts, reads at least once, and releases
+its descriptor.
+5.2
+
+The Seven Predicates
+
+The contract is the conjunction of seven prefix-closed predicates over P :
+•
+
+•
+
+•
+
+•
+
+•
+
+•
+
+•
+
+P1 (immutable capture): per call, the request projection is a prefix of originate ≺ fetch ≺ capture for
+b , one ts ; every other host event and
+one C , one C
+every completion follows the complete triple, and no
+request event follows capture.
+P2 (exact realization): every admission follows capb G, G),
+ture, requires the eligibility predicate over (C,
+and admits exactly HCb .
+P3 (affine resolution): each captured selector appears
+in at most one take and each grant in at most one
+take and one resolution; both follow admission, use
+captured values with 0 < T ≤ W and RepT (ts +
+T ), and precede every terminal of their epoch; the
+resolution is the sole one authorized by c and g .
+P4 (observed-expiry terminality): retry admissions
+carry samples below Du ; expiry carries at least Du ;
+each pair has at most one terminal, after which only
+adoption, read, release, or recycle of earlier publications may follow.
+P5 (accepted-interval stability): per (u, k, e) at most
+one descriptor, whose projection is a prefix of
+write∗ ≺ seal ≺ publish ≺ adopt ≺ read∗ ≺ release ≺
+recycle; every accepted read retains the same ΛG (k, ℓ)
+and live reference; generations advance consecutively and an exhausted generation cannot recur.
+P6 (guest-resource exclusion): the mandatory postadmission census and all later events contain no
+guestGraph or guestPayload, and completions remain
+scalar.
+P7 (current-run completion): the tag registry follows exactly the discipline of Fig. 2(a) with singlewinner collisions; exhaustion carries |Bu (ρ)| = Nχ
+and h = Fχ (Bu (ρ)); success follows exhaustion
+and every drain; completion reproduces the retained
+terminal; quiescence ends the epoch.
+
+The contract language is
+n
+o
+V
+Lctr = ρ ∈ P : 7j=1 Pj (ρ) .
+
+(6)
+
+Proposition 1 (Relative irredundancy). For every j ∈
+{1,
+V . . . , 7} there is a word ρj ∈ P with ¬Pj (ρj ) and
+k̸=j Pk (ρj ).
+Proof: By direct substitution of seven counterwords,
+each a legal member of P that stops at its final displayed
+event and violates only its named predicate: a double fetch
+before capture (P1 ); admission of the graph extended by one
+reverse edge (P2 ); a second resolution under the same grant
+(P3 ); an expiry whose sample precedes Du (P4 ); a read after
+recycle (P5 ); a direct payload exposure after publication
+
+(P6 ); and a completion that alters the retained success scalar
+(P7 ). Direct inspection of the remaining six predicates on
+each word completes the proof.
+5.3
+
+Theorems
+
+Theorem 1 (Transport erasure). Membership of an observed
+word in Lctr is independent of the assignment of actors to
+coordination domains. In particular, a realization placing source
+and sink in one domain and a realization placing them in different domains satisfy exactly the same contract whenever their
+observations coincide.
+Proof: The alphabet contains no domain, placement,
+transport, or address symbol, and the observation map preserves only call identity, parameters, intervals, generations,
+sealed bytes, and order, none of which mentions a domain.
+Membership in Lctr is a property of the observed word
+alone, so any two realizations with the same observation
+have the same membership. Under Ext, Vis, and Atm the
+witness protocol’s linearization points — atomic reservation, release publication, acquire adoption, live-to-zero release — remain single well-defined events when the actors
+occupy different domains, so the two-domain realization
+observes into the same alphabet without new event kinds.
+Theorem 2 (Cross-domain stationarity). Under the premises
+of Table 1 together with Ext, Vis, and Atm, every accepted read
+performed in the consumer domain names the producer-sealed
+object interval ΛG (k, ℓ) and a live allocation, from adoption
+until final release; no event between seal and release changes the
+payload’s object coordinates.
+Proof: By Ext, both domains resolve (k, ℓ) to the same
+physical bytes, so coordinate fidelity transfers adoptiontime identity to every read. Ordered publication (Vis) places
+sealing before every consumer observation, and write sealing forbids later writes, so the observed bytes are the
+sealed bytes. The affine live reference (Atm) makes release
+the unique live-to-zero transition, so the allocation is live
+throughout. Generation identity and nonrepeating generations exclude a stale or recurring identity. No protocol transition rewrites (k, ℓ), so the object coordinates are constant.
+Theorem 3 (Progress structure). Every data-plane transition
+of the witness protocol — write, seal, publish, adopt, read, release,
+recycle — is a bounded sequence of plain, release, or acquire word
+operations on Q and completes without waiting on any other
+actor’s step. The sole read-modify-write operation is control-plane
+tag reservation, which is lock-free with single-winner semantics.
+The protocol contains no blocking primitive, so its lock-transition
+set is empty.
+Proof: Each data-plane transition touches a bounded
+set of words it exclusively owns at that state (write sealing;
+single consumer) plus one release or acquire word operation, so it finishes in a bounded number of its own steps;
+credit exhaustion defers a transition’s enabling but never
+suspends an actor inside one. Reservation is one singleword atomic test-and-claim; a loser terminates without
+retry, so some contender always completes, which is lockfreedom [18]. No transition parks, waits, or wakes, so the
+
+IEEE TRANSACTIONS ON PARALLEL AND DISTRIBUTED SYSTEMS
+
+6
+
+blocking-transition set is empty; Section 7 witnesses this
+census on whole invocations.
+Cross-domain witnessed non-entailment. For an admitted trace ρ, let VG (ρ) collect the typed resources, mappings, byte intervals, and scalar operational meanings reachable through guest-visible values after admission. Define
+Authρ (C) (the guest originated C and the mediator capb from it), GraphCap (a vertex or edge capability
+tured C
+ρ
+in VG (ρ)), and PayloadCapρ (payload bytes, a buffer or
+mapping, or a value whose declared operations dereference
+the accepted interval). The evaluated two-domain witness
+satisfies
+
+Authρ (C) ∧ ¬GraphCapρ ∧ ¬PayloadCapρ .
+
+E XPERIMENTAL D ESIGN
+
+6.1
+
+Environment
+
+Table 2 fixes the evaluated environment. The architecture,
+guest, campaigns, and analysis are implemented in Rust
+and the guest executes on Wasmtime; both are named as
+environment, not as contributions. Every number reported
+in Section 7 traces to an immutable archived record; Supplementary File S2 indexes the archive and is identified by
+the SHA-256 digest of its top-level index. The sole timing
+authority is the dynstat instrument: integer nanoseconds on
+the raw monotonic kernel clock, started immediately before
+the first peer of a launch is created and stopped after all
+declared peers complete, so every condition carries its own
+activation, connection, transfer, and folding cost. Immutable
+inputs, the shared extent, and listening endpoints are prepared before the interval.
+6.2
+
+Component
+
+Value
+
+CPU
+
+2 × Intel Xeon Silver 4310 (12 cores/socket, 2
+threads/core, 2.10–3.30 GHz), performance governor
+57,259,236 kB total; extent and inputs on a memorybacked file system
+Ubuntu 24.04.2 LTS, Linux 6.17.0-35-generic
+Rust nightly 1.98.0 (2026-06-25), release profile with
+fat link-time optimization (MIT/Apache-2.0)
+Wasmtime 45.0.2, ahead-of-time compiled guest
+(Apache-2.0 WITH LLVM-exception)
+dynstat: integer nanoseconds, raw monotonic kernel
+clock
+1 GiB per launch (auxiliary: 1 MiB–1 GiB), 64-KiB
+chunks, 16-MiB extent, 16 application credits, 16-slot
+ring
+Loopback TCP with no-delay enabled and 1-MiB
+requested buffers (effectiveness recorded per launch);
+pipe with the same chunking and an explicit credit
+channel
+adjacent: producer core 10, consumer core 11 (one
+socket); fabric: producer core 10, consumer core 22
+(distinct sockets)
+
+Memory
+OS / kernel
+Toolchain
+Guest runtime
+
+(7)
+
+The returned count and fold are information-bearing but
+capability-inert under the closed vocabulary: no guestcallable operation interprets them as an address, handle,
+interval, or source of further byte observations. The result
+refutes the necessity of guest graph or payload capability
+for a cross-domain stream within the stated interface; it
+makes no confidentiality claim and does not characterize
+every embedding.
+
+6
+
+TABLE 2
+Evaluated environment. CPU: central processing unit; OS: operating
+system; TCP: Transmission Control Protocol; FNV/CRC32C: the two
+integrity folds (Fowler–Noll–Vo 1a and the Castagnoli cyclic
+redundancy check).
+
+Timing
+Streams
+TCP / pipe
+
+Placements
+
+The confirmatory design fixes 1-GiB streams and both
+integrity folds — the Fowler–Noll–Vo fold (FNV) and the
+Castagnoli cyclic redundancy check (CRC32C) [19], [20] —
+and runs two independently seeded campaigns at each
+placement — four campaigns, prospectively declared with
+seeds and output identities. Each campaign schedules 12
+blocks; each block runs one warmup and five repetitions
+of every condition in a seeded rotation that balances ordinal position. The block-level decision rule requires every
+retained block ratio guest/pipe and guest/TCP to exceed
+one in every assigned cell of every campaign. Under the
+randomization null that the seeded within-block rotation
+is exchangeable, a sign-complete cell of 12 blocks has exact two-sided probability 2−11 ; no population inference is
+made. Guest/host and guest/window are reported descriptively, and the adjacent/fabric contrast is reported per cell
+as the placement cost of each transport class.
+
+Placement-Axis Comparison
+
+Five conditions run under identical inputs, chunking, credits, folds, core budgets, and process structure. The guest
+condition is the two-domain witness: a producer-domain
+mediator materializes the admitted source, and a consumerdomain mediator hosts the actual WebAssembly guest that
+authored the request and drains the sink. The host condition
+runs the identical data plane with the guest activation
+replaced by a host-plane driver; it isolates the cost of WebAssembly activation. The window condition performs two
+bounded staging copies per chunk in the consumer domain;
+it decomposes the copy tax alone.
+The pipe and TCP conditions are the channel controls:
+the same two domains, the same chunking, and an explicit
+application credit channel, with payload carried through
+kernel staging. Every condition computes the same fold over
+the same bytes and is validated against an independently
+computed input oracle.
+
+6.3
+
+Auxiliary Campaigns and Falsifiers
+
+A stream-size campaign holds chunking, credits, placement,
+folds, and transports fixed while sweeping 1, 16, 64, 256, and
+1,024 MiB. Its declared endpoint criteria require every block
+ratio below one at 1 MiB and above one at 1 GiB, so the fixed
+endpoints admit either outcome and bracket the crossover of
+stationary against channel transport; the three interior sizes
+are reported in full. Slope criteria bound the per-byte drift of
+paired guest-minus-host differences. A three-by-three grid
+over 16/64/256-KiB chunks and 4/16/64 credits runs at
+a declared 256-MiB stream. Cells with 16-KiB or 64-KiB
+chunks — the transfer classes the architecture operates in
+— must show every mean above one; the 256-KiB cells are
+measured and reported without a directional gate, because a
+per-transfer tax can be amortized by enlarging the transfer,
+and the location of that reversal is itself informative.
+
+IEEE TRANSACTIONS ON PARALLEL AND DISTRIBUTED SYSTEMS
+
+7
+
+R ESULTS
+
+7.1
+
+Placement-Axis Performance
+
+All four campaigns completed every scheduled launch
+without failure, retry admission, timeout, signal, or oracle
+mismatch. Table 3 reports the complete finite schedules, and
+Fig. 3 shows every retained confirmatory block. In every
+campaign and every assigned fold/pipe and fold/TCP cell,
+all 12 block ratios exceed one; the weakest observed block
+ratio is 1.0568. Under the randomization null, each signcomplete cell carries exact two-sided probability 2−11 , and
+the direction is unanimous across sixteen confirmatory cells
+spanning two placements and two independent seeds.
+The fabric placement widens the stationary path’s margin rather than narrowing it: against TCP under the CRC32C
+fold, the geometric-mean ratio grows from 1.81 and 1.71 at
+the adjacent placement to 1.98 and 1.94 at the fabric placement. Guest activation remains within 1.5 percent of the
+host-plane control in geometric mean at both placements,
+
+ratio
+
+pipe
+
+TCP
+
+1.2
+
+1.2
+
+1.1
+
+1.1
+
+1
+
+1
+
+A0
+
+ratio
+
+Four falsifiers close the structural attack surfaces. First,
+a surface census prints the complete guest-callable vocabulary, guest-reachable mapping set, and scalar operational
+meanings, and checks exact set equality against the evaluated interface; any graph or payload capability would
+surface as a census event. Second, a destructive-mutation
+probe overwrites post-publication bytes in the extent in a
+separate diagnostic run; the consumer fold must change,
+fixing functional dependence on the published contents.
+Third, a residency falsifier bounds resident memory across
+three declared sizes: aggregate accounted high-water marks
+and largest-member resident-set peaks must stay under a
+0.1N resident-contribution bound for stream size N , with
+positive allocation controls that must recover injected memory; a two-domain stream that secretly staged its payload
+in either domain would fail the bound. Fourth, a blockingtransition census counts waits, successful waits, and wakes
+over whole invocations of the declared atomic-transition set;
+the stationary path must record zero for all three, and a
+deliberately contended control must record nonzero counts,
+proving the counter’s power.
+A separate diagnostic matrix perturbs the captured plan
+or installed authority in 13 single-premise ways after trusted
+decoding — selector, interval, horizon, label, budget, and
+geometry violations — and every perturbation must reject
+before producer start or payload completion. A failureconsumption control verifies that failure after authority take
+leaves no second attempt. These evaluate post-decoding
+admission policy, not an adversarial decoder. Finally, four
+bounded operational models isolate publication ordering,
+generation adoption, two-publication reuse, and uniquereference lifetime under declared actor and state bounds,
+in the tradition of exhaustive bounded exploration [21],
+[22], [23], [24]; independent breadth-first and depth-first
+traversals must agree on every reachable-state set, exact
+ceilings must pass with each ceiling reduced by one failing
+closed, and every premise-weakened relation must expose
+its assigned shortest counterexample. Whole-stream completion is checked independently against the publicationordered byte word required by P7 .
+
+7
+
+A1
+
+F0
+
+F1
+
+2
+
+2
+
+1.5
+
+1.5
+
+1
+
+A0
+
+A1
+
+F0
+
+F1
+
+A0
+
+A1
+
+F0
+
+F1
+
+1
+
+A0
+
+A1
+
+F0
+
+F1
+
+Fig. 3. Per-block throughput ratios of the guest condition against the two
+channel controls, for all sixteen confirmatory cells. Each dot is one of
+the 12 retained blocks; columns are the pipe and TCP (Transmission
+Control Protocol) controls; the top row is the FNV (Fowler–Noll–Vo) fold
+and the bottom row the CRC32C (Castagnoli cyclic redundancy check)
+fold; A0/A1 are the adjacent-placement campaigns and F0/F1 the fabricplacement campaigns; the dashed line marks ratio one. Every dot lies
+above one.
+
+so the actual WebAssembly guest is not a measurable tax on
+the cross-domain stream.
+The two descriptive controls decompose the channel tax.
+At the adjacent placement the staging window sits within
+about two percent of the guest path, so two additional
+cache-local copies are nearly free, and the measured channel
+tax cannot be reduced to copy cost; it is the cost of the
+channel discipline itself. At the fabric placement the same
+two copies stop being free: the window’s geometric-mean
+ratio rises to between 1.06 and 1.21 with block excursions
+beyond 2.5, because every staged byte now crosses the
+socket boundary twice more. Distance amplifies the price
+of motion, and the stationary path is the only condition that
+pays for coherence alone.
+7.2
+
+Stream-Size Endpoints and Geometry
+
+Fig. 4 shows the sweep. At 1 MiB, every assigned block
+ratio is below one, with cell maxima no higher than 0.661;
+at 1 GiB, every assigned block ratio is above one, with
+cell minima no lower than 1.095. The interior sizes locate
+the crossover honestly: channel transports still win every
+16-MiB block, the 64-MiB cells are mixed, and every 256MiB block already favors the stationary path. A stream
+must therefore be long enough to amortize activation before stationarity pays, and the declared endpoints bracket
+that crossover rather than hiding it. Endpoint slopes of
+the paired guest-minus-host differences are 0.00043 ns/B
+for FNV and 0.00064 ns/B for CRC32C, both within the
+declared bands, so the guest and host conditions do not drift
+apart with stream size.
+The geometry grid sharpens the mechanism. Every gated
+mean — all twenty-four cells with 16-KiB or 64-KiB chunks,
+at every credit — exceeds one, spanning [1.037, 2.249], so
+the direction is not an artifact of one operating point. The
+256-KiB cells locate the amortization boundary: at credit 4
+every mean still exceeds one; at credit 16 the TCP control
+edges ahead while pipe still trails the stationary path; at
+credit 64 both channel transports overtake it, down to 0.494
+at the deepest cell. The channel tax is charged per transfer,
+
+IEEE TRANSACTIONS ON PARALLEL AND DISTRIBUTED SYSTEMS
+
+8
+
+TABLE 3
+Primary campaigns: ratio of guest condition throughput to each control, as geometric mean [minimum, maximum] over the 12 retained blocks per
+campaign. Cells guest/pipe and guest/TCP are confirmatory (every block must exceed 1); guest/host and guest/window are descriptive. A0/A1:
+adjacent-placement campaigns; F0/F1: fabric-placement campaigns; FNV/CRC32C: integrity folds; TCP: Transmission Control Protocol.
+Fold
+
+Control
+
+A0
+
+A1
+
+F0
+
+F1
+
+FNV
+FNV
+FNV
+FNV
+CRC32C
+CRC32C
+CRC32C
+CRC32C
+
+host
+window
+pipe
+TCP
+host
+window
+pipe
+TCP
+
+0.9982 [0.9969, 0.9997]
+1.0063 [1.0025, 1.0311]
+1.1171 [1.1142, 1.1208]
+1.1469 [1.1453, 1.1480]
+0.9885 [0.9810, 1.0040]
+1.0213 [1.0110, 1.0314]
+1.6472 [1.6037, 1.6688]
+1.8118 [1.7982, 1.8291]
+
+0.9951 [0.9727, 1.0006]
+0.9965 [0.9745, 1.0016]
+1.0823 [1.0568, 1.0901]
+1.1506 [1.1151, 1.2212]
+0.9939 [0.9906, 1.0067]
+0.9984 [0.9954, 1.0064]
+1.4310 [1.4088, 1.5501]
+1.7127 [1.7072, 1.7209]
+
+0.9986 [0.9879, 1.0115]
+1.0640 [1.0108, 1.5094]
+1.1606 [1.1469, 1.1658]
+1.2240 [1.2096, 1.2367]
+1.0030 [0.9431, 1.0566]
+1.2144 [1.0458, 2.5282]
+1.6907 [1.6189, 1.7296]
+1.9760 [1.8936, 2.0624]
+
+0.9957 [0.9868, 1.0039]
+1.0689 [1.0257, 1.4956]
+1.1649 [1.1530, 1.1741]
+1.2302 [1.2191, 1.2523]
+0.9852 [0.8855, 1.0750]
+1.0971 [1.0391, 1.1572]
+1.6381 [1.5046, 1.7076]
+1.9352 [1.7606, 2.0837]
+
+reject before producer start or payload completion, and the
+failure-consumption control confirms that a failed resolution
+consumes its authority.
+
+FNV/pipe
+FNV/TCP
+CRC32C/pipe
+CRC32C/TCP
+
+ratio
+
+1.5
+
+7.4
+1
+
+0.5
+
+1
+
+16
+
+64
+
+256
+
+1024
+
+stream size (MiB)
+
+Fig. 4. Stream-size sweep: geometric-mean ratio of the guest condition
+to each channel control, with whiskers spanning the block minimum and
+maximum at each size. FNV: Fowler–Noll–Vo fold; CRC32C: Castagnoli cyclic redundancy check; TCP: Transmission Control Protocol;
+the dashed line marks ratio one. Channel transports win below the
+crossover; the stationary path wins above it.
+
+so a large enough transfer unit amortizes it; together with
+the staging-window result, this pins the tax to the channel
+discipline itself, and the stationary advantage concentrates
+in the small-transfer regime that WebAssembly streaming
+occupies.
+7.3
+
+Structural Falsifiers
+
+The surface census matches the evaluated interface exactly:
+one request call, one scalar return, one guest linear-memory
+mapping, one admitted graph vocabulary, and the listed
+producer and consumer payload operations, with an empty
+set difference in both directions. The destructive-mutation
+probe changes the consumer fold, fixing functional dependence on the published extent contents. The residency
+falsifier stays within its bounds at all three declared sizes
+— conservative slope 0.0069 and largest-stream ratio 0.0113
+for the largest-member metric, 0.00013 and 0.0050 for the
+accounted metric — while the positive controls recover 99.99
+percent and 103.09 percent of injected memory. Neither
+domain retains a material resident replica of the stream.
+The blocking-transition census records zero waits, zero
+successful waits, and zero wakes for the stationary path
+over whole invocations, with an empty lock-transition set
+and 22 distinct atomic transitions, while the deliberately
+contended control records two waits, two successful waits,
+and one wake; the protocol’s freedom from blocking is
+measured, not asserted. All 13 single-premise perturbations
+
+Bounded Models
+
+The four bounded models — publication ordering, generation adoption, two-publication reuse, and unique-reference
+lifetime — exhaust 40/142/12, 11/4/6, 14/4/6, and
+19/19/6 reachable states, complete terminal paths, and maximum transition depth respectively, for 84 distinct states
+and 169 terminal paths in total. Independent breadth-first
+and depth-first traversals agree on every reachable-state
+set; every exact ceiling passes and each of the twelve ceilings reduced by one fails closed; every premise-weakened
+relation exposes its assigned shortest counterexample, in
+five to eight transitions. These are per-slot properties under declared bounds; whole-stream completion is checked
+independently against the publication-ordered byte word
+required by P7 .
+
+8
+
+R ELATED W ORK
+
+Table 4 positions the lineages symmetrically: each is credited
+for the property it establishes, paired with the boundary an
+embedding must still supply.
+Three boundaries deserve emphasis. First, a sufficiently
+specialized RPC procedure could validate a request, consume authority atomically, execute the exact graph over a
+host object, drain it, and return a scalar; under the same
+observation it would realize all seven predicates. The paper therefore claims the observationally closed characterization and its witness, not mechanism exclusivity. Second, WebAssembly interface streams already name transfers
+through typed resources without carrying bytes in the call;
+the contribution is not a payload-free call but the binding
+of one call to graph, authority, interval, and terminal across
+domains. Third, thin kernel interfaces and device-level WebAssembly work admit guests to host and device operations
+[37]; the dedicated interface here moves in the opposite
+direction, shrinking the guest’s vocabulary to scalars and
+proving what that vocabulary cannot entail.
+
+9
+
+C ONCLUSION
+
+This paper replaced the channel with a naming discipline. A stream between coordination domains was rebuilt
+
+IEEE TRANSACTIONS ON PARALLEL AND DISTRIBUTED SYSTEMS
+
+9
+
+TABLE 4
+Symmetric lineage comparison. Each lineage is credited for its established property; the third column is the boundary an embedding must still
+supply, not a defect. RPC: remote procedure call; DSM: distributed shared memory; RDMA: remote direct memory access; CXL: Compute
+Express Link; S1: the predecessor ePipe manuscript (Supplementary File S1).
+Lineage
+
+Property established
+
+Boundary left to an embedding
+
+Scalar calls; typed WebAssembly resources [1], [8], [9]
+
+Payload-free endpoints and typed
+resource transfer
+
+RPC [25]
+
+Client-authored request and serverside execution
+
+DSM [14], [15]
+
+Location-transparent shared pages
+across machines
+
+RDMA data planes [16]
+
+Remote byte access without remote
+processor involvement
+
+CXL memory systems [6], [11], [7], [12], [13]
+
+Pooled, tiered, and directly accessed fabric memory
+
+Session and linear types [26]
+
+Single-use endpoint discipline in a
+typed calculus
+Parameter-preserving trace relation
+
+Exact graph admission, affine resolution, object-relative lifetime, terminal binding
+Application-specific graph, authority, interval lifetime, reachability,
+terminal binding
+Request provenance, exact graph,
+affine authority, seal-to-release interval identity
+Guest-facing scalar interface, admission contract, stationary intervals
+A stream contract over the pool;
+guest-resource exclusion; transporterased conformance
+Dynamic host binding, guest reachability, shared-object lifetime
+Dynamically
+admitted
+graph,
+resource reachability, acceptedinterval premises
+Application graph and the payloadvisibility decision
+Host-resident payload exclusion
+and the accepted-interval theorem
+The composed request-to-release
+contract and its two-domain witness
+Coordination domains, substrate
+axioms, transport erasure, placement evidence
+
+Refinement mappings [27]
+Capability systems [28], [29]
+virtio and vhost-user [30], [31]
+Lock-free publication and reclamation [32], [18], [33], [34], [35], [36]
+ePipe companion (S1) [4]
+
+Rights-limited delegation and mediated sharing
+Descriptor protocols over guestvisible buffers
+Single-writer publication, progress
+taxonomy, point-of-use identity, immutable cross-domain buffers
+Single-host cost decomposition and
+H3 page stability
+
+as a stationary object: payload bytes written once into a
+shared extent, authority and visibility moving as singleword atomic transitions, and a WebAssembly guest holding
+request authority with no payload capability in a different domain than the source it commands. The transporterased contract makes the domain boundary inexpressible
+in the correctness statement; four named axioms make the
+architecture’s demands on any fabric explicit, and Compute
+Express Link 3.0 shared fabric-attached memory publishes
+exactly those demands at specification level. The witness
+pays for the theory’s austerity with measured returns: faster
+than pipe and TCP in every retained block at both coherence
+distances, activation within 1.5 percent of the host plane in
+geometric mean, resident replicas bounded, blocking transitions absent, and every single-premise perturbation rejected.
+Streams built on fabric memory need not move bytes; they
+need to name them, admit them, and release them, and the
+contract in this paper is one complete way to do so.
+
+R EFERENCES
+[1]
+
+[2]
+
+A. Haas, A. Rossberg, D. L. Schuff, B. L. Titzer, M. Holman,
+D. Gohman, L. Wagner, A. Zakai, and J. Bastien, “Bringing the
+web up to speed with WebAssembly,” in Proceedings of the 38th
+ACM SIGPLAN Conference on Programming Language Design and
+Implementation (PLDI). ACM, 2017, pp. 185–200.
+S. Shillaker and P. Pietzuch, “Faasm: Lightweight isolation for
+efficient stateful serverless computing,” in 2020 USENIX Annual
+Technical Conference (USENIX ATC). USENIX Association, 2020,
+pp. 419–433. [Online]. Available: https://www.usenix.org/confe
+rence/atc20/presentation/shillaker
+
+[3]
+
+C. Marcelino, T. Pusztai, and S. Nastic, “Roadrunner: Accelerating
+data delivery to WebAssembly-based serverless functions,” in Proceedings of the 26th International Middleware Conference (Middleware).
+ACM, 2025, pp. 354–368.
+[4] H. Kim and J. Kim, “ePipe: Decomposing the WebAssembly
+streaming I/O tax into data-path and guest-computation costs,”
+2026, unpublished companion manuscript, 20 pp., version dated
+June 23, 2026; supplied with the submission as Supplementary File
+S1, urn:sha256:078d2bc8cda0bf67d67672f1bdaaf3d64a9ba34ac4cc
+de4ddd7ed1e5b965bc96.
+[5] CXL Consortium, “Compute express link specification, revision
+3.0,” Specification, Aug. 2022. [Online]. Available: https:
+//www.computeexpresslink.org/
+[6] H. Li, D. S. Berger, L. Hsu, D. Ernst, P. Zardoshti, S. Novakovic,
+M. Shah, S. Rajadnya, S. Lee, I. Agarwal, M. D. Hill, M. Fontoura,
+and R. Bianchini, “Pond: CXL-based memory pooling systems
+for cloud platforms,” in Proceedings of the 28th ACM International
+Conference on Architectural Support for Programming Languages and
+Operating Systems (ASPLOS). ACM, 2023, pp. 574–587.
+[7] D. Gouk, S. Lee, M. Kwon, and M. Jung, “Direct access,
+high-performance memory disaggregation with DirectCXL,”
+in 2022 USENIX Annual Technical Conference (USENIX ATC).
+USENIX Association, 2022, pp. 287–294. [Online]. Available:
+https://www.usenix.org/conference/atc22/presentation/gouk
+[8] WebAssembly Community Group, “WASI I/O 0.2.8: Streams
+interface,” Web Interface Types definition, tag v0.2.8, 2025,
+version 0.2.8; accessed July 15, 2026. [Online]. Available:
+https://github.com/WebAssembly/wasi-io/tree/v0.2.8
+[9] Bytecode Alliance, “WebAssembly component model: Concepts,”
+Component Model documentation, 2026, accessed July 15, 2026.
+[Online]. Available: https://component-model.bytecodealliance.
+org/design/component-model-concepts.html
+[10] C. Marcelino and S. Nastic, “CWASI: A WebAssembly runtime
+shim for inter-function communication in the serverless edgecloud continuum,” in Proceedings of the Eighth ACM/IEEE Symposium on Edge Computing (SEC). ACM, 2023, pp. 158–170.
+
+IEEE TRANSACTIONS ON PARALLEL AND DISTRIBUTED SYSTEMS
+
+[11] H. A. Maruf, H. Wang, A. Dhanotia, J. Weiner, N. Agarwal,
+P. Bhattacharya, C. Petersen, M. Chowdhury, S. Kanaujia, and
+P. Chauhan, “TPP: Transparent page placement for CXL-enabled
+tiered-memory,” in Proceedings of the 28th ACM International Conference on Architectural Support for Programming Languages and
+Operating Systems (ASPLOS). ACM, 2023, pp. 742–755.
+[12] Y. Sun, Y. Yuan, Z. Yu, R. Kuper et al., “Demystifying CXL memory
+with genuine CXL-ready systems and devices,” in Proceedings of
+the 56th Annual IEEE/ACM International Symposium on Microarchitecture (MICRO). ACM, 2023, pp. 105–121.
+[13] M. Zhang, T. Ma, J. Hua, Z. Liu, K. Chen et al., “Partial failure
+resilient memory management system for (CXL-based) distributed
+shared memory,” in Proceedings of the 29th ACM Symposium on
+Operating Systems Principles (SOSP). ACM, 2023, pp. 658–674.
+[14] K. Li and P. Hudak, “Memory coherence in shared virtual memory
+systems,” ACM Trans. Comput. Syst., vol. 7, no. 4, pp. 321–359, 1989.
+[15] C. Amza, A. L. Cox, S. Dwarkadas, P. Keleher, H. Lu, R. Rajamony, W. Yu, and W. Zwaenepoel, “TreadMarks: Shared memory
+computing on networks of workstations,” IEEE Computer, vol. 29,
+no. 2, pp. 18–28, 1996.
+[16] A. Dragojević, D. Narayanan, M. Castro, and O. Hodson, “FaRM:
+Fast remote memory,” in 11th USENIX Symposium on Networked
+Systems Design and Implementation (NSDI). USENIX Association,
+2014, pp. 401–414. [Online]. Available: https://www.usenix.org/c
+onference/nsdi14/technical-sessions/dragojevi%C4%87
+[17] P. Wang, J. Krinke, K. Lu, G. Li, and S. Dodier-Lazaro, “How
+double-fetch situations turn into double-fetch vulnerabilities: A
+study of double fetches in the Linux kernel,” in 26th USENIX
+Security Symposium (USENIX Security). USENIX Association,
+2017, pp. 1–16. [Online]. Available: https://www.usenix.org/con
+ference/usenixsecurity17/technical-sessions/presentation/wan
+g-pengfei
+[18] M. Herlihy, “Wait-free synchronization,” ACM Trans. Program.
+Lang. Syst., vol. 13, no. 1, pp. 124–149, 1991.
+[19] L. C. Noll, K.-P. Vo, D. E. Eastlake 3rd, and T. Hansen, “The FNV
+non-cryptographic hash algorithm,” RFC Editor, RFC 9923, Feb.
+2026. [Online]. Available: https://www.rfc-editor.org/rfc/rfc992
+3.html
+[20] G. Castagnoli, S. Bräuer, and M. Herrmann, “Optimization of
+cyclic redundancy-check codes with 24 and 32 parity bits,” IEEE
+Transactions on Communications, vol. 41, no. 6, pp. 883–892, 1993.
+[21] B. Norris and B. Demsky, “CDSChecker: Checking concurrent
+data structures written with C/C++ atomics,” in Proceedings of
+the 2013 ACM SIGPLAN International Conference on Object Oriented
+Programming Systems Languages and Applications (OOPSLA). ACM,
+2013, pp. 131–150.
+[22] M. Kokologiannakis and V. Vafeiadis, “GenMC: A model checker
+for weak memory models,” in 33rd International Conference on
+Computer Aided Verification (CAV), ser. Lecture Notes in Computer
+Science, vol. 12759. Springer, 2021, pp. 427–440.
+[23] C. Lerche, “loom: A model checker for concurrent Rust code,”
+Open-source software, 2019, version 0.7 series. [Online]. Available:
+https://github.com/tokio-rs/loom
+
+10
+
+[24] J. Oberhauser, R. L. de Lima Chehab, D. Behrens, M. Fu, A. Paolillo, L. Oberhauser, K. Bhat, Y. Wen, H. Chen, J. Kim, and
+V. Vafeiadis, “VSync: Push-button verification and optimization
+for synchronization primitives on weak memory models,” in
+Proceedings of the 26th ACM International Conference on Architectural
+Support for Programming Languages and Operating Systems (ASPLOS). ACM, 2021, pp. 530–545.
+[25] A. D. Birrell and B. J. Nelson, “Implementing remote procedure
+calls,” ACM Trans. Comput. Syst., vol. 2, no. 1, pp. 39–59, Feb. 1984.
+[26] S. J. Gay and V. T. Vasconcelos, “Linear type theory for asynchronous session types,” Journal of Functional Programming, vol. 20,
+no. 1, pp. 19–50, 2010.
+[27] M. Abadi and L. Lamport, “The existence of refinement mappings,” Theoretical Computer Science, vol. 82, no. 2, pp. 253–284,
+1991.
+[28] R. N. M. Watson, J. Anderson, B. Laurie, and K. Kennaway,
+“Capsicum: Practical capabilities for UNIX,” in 19th USENIX
+Security Symposium (USENIX Security). USENIX Association,
+2010, pp. 29–46. [Online]. Available: https://www.usenix.org/leg
+acy/events/sec10/tech/full_papers/Watson.pdf
+[29] V. A. Sartakov, L. Vilanova, D. Eyers, T. Shinagawa, and
+P. Pietzuch, “CAP-VMs: Capability-based isolation and sharing
+in the cloud,” in 16th USENIX Symposium on Operating Systems
+Design and Implementation (OSDI). USENIX Association, 2022,
+pp. 597–612. [Online]. Available: https://www.usenix.org/confe
+rence/osdi22/presentation/sartakov
+[30] R. Russell, “virtio: Towards a de-facto standard for virtual I/O
+devices,” ACM SIGOPS Operating Systems Review, vol. 42, no. 5,
+pp. 95–103, 2008.
+[31] QEMU Project, “Vhost-user protocol specification,” QEMU
+interoperability documentation, 2025, qEMU version 10.0.3;
+accessed July 16, 2026. [Online]. Available: https://qemu.readthe
+docs.io/en/v10.0.3/interop/vhost-user.html
+[32] L. Lamport, “Proving the correctness of multiprocess programs,”
+IEEE Transactions on Software Engineering, vol. SE-3, no. 2, pp. 125–
+143, 1977.
+[33] M. P. Herlihy and J. M. Wing, “Linearizability: A correctness
+condition for concurrent objects,” ACM Trans. Program. Lang. Syst.,
+vol. 12, no. 3, pp. 463–492, 1990.
+[34] M. M. Michael, “Hazard pointers: Safe memory reclamation for
+lock-free objects,” IEEE Transactions on Parallel and Distributed
+Systems, vol. 15, no. 6, pp. 491–504, 2004.
+[35] P. Druschel and L. L. Peterson, “Fbufs: A high-bandwidth crossdomain transfer facility,” ACM SIGOPS Operating Systems Review,
+vol. 27, no. 5, pp. 189–202, 1993.
+[36] V. S. Pai, P. Druschel, and W. Zwaenepoel, “IO-Lite: A unified I/O
+buffering and caching system,” in 3rd Symposium on Operating
+Systems Design and Implementation (OSDI). USENIX Association,
+1999. [Online]. Available: https://www.usenix.org/conference/
+osdi-99/io-lite-unified-io-buffering-and-caching-system
+[37] A. Ramesh, T. Huang, B. L. Titzer, and A. Rowe, “Empowering WebAssembly with thin kernel interfaces,” in Proceedings of
+the Twentieth European Conference on Computer Systems (EuroSys).
+ACM, 2025, pp. 1–20.
+
+

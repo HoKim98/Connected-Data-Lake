@@ -1,0 +1,5 @@
+attempt,phase,block,trial,randomized_position,condition,placement,operation,planned_status
+q00,qualification,0,0,0,gateway-execution--co-located,co-located,gateway-execution,planned
+q01,qualification,0,1,1,gateway-execution--remote,remote,gateway-execution,planned
+q02,qualification,0,2,2,client-execution--co-located,co-located,client-execution,planned
+q03,qualification,0,3,3,client-execution--remote,remote,client-execution,planned

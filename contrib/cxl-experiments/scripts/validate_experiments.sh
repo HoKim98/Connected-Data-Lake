@@ -13,13 +13,14 @@
 #       bounded core set (taskset); aggregate must cap with core count.
 #   V4  "rc0 fault outcomes are harmless, not silent acceptance" <- pair each
 #       rc0 offset with a LIVE data-slot flip; detection must still fire.
-#   +   loom / va_guard run for real and captured (not asserted).
+#   +   authored bounded-state explorer / va_guard run and captured.
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"   # production = release + fat LTO
 OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"
 mkdir -p "$OUT" "$TMP"
+. "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"
 now() { date +%s.%N; }
 elapsed() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.6f", b-a}'; }
 [ -x "$RUN" ] || { echo "FATAL: $RUN missing" >&2; exit 1; }
@@ -52,7 +53,7 @@ sum_bytes() {  # $1=tracefile  $2=comma-list-of-syscalls -> sum payload bytes
     END { print s+0 }' "$1"
 }
 # (a) CONSUME path — the zero-copy claim
-C="$TMP/v1.raw"; truncate -s 16M "$C"
+C=$(region v1 16M)
 "$RUN" produce --path "$C" --input "$D" --size 16M >/dev/null 2>&1 &
 P=$!
 strace -f -qq -e signal=none -e "trace=${RTRACE},${WTRACE}" -o "$TMP/tr_consume" \
@@ -62,7 +63,7 @@ rb=$(sum_bytes "$TMP/tr_consume" "$RTRACE"); wb=$(sum_bytes "$TMP/tr_consume" "$
 echo "consume_zerocopy,$rb,$wb,$V1N" >> "$OUT/validate_v1_syscalls.csv"
 rm -f "$C"
 # (b) PRODUCE path — should show ~1 ingest copy (reads the input file)
-C="$TMP/v1.raw"; truncate -s 16M "$C"
+C=$(region v1 16M)
 strace -f -qq -e signal=none -e "trace=${RTRACE},${WTRACE}" -o "$TMP/tr_produce" \
   "$RUN" produce --path "$C" --input "$D" --size 16M >/dev/null 2>&1 &
 P=$!
@@ -76,15 +77,21 @@ strace -f -qq -e signal=none -e "trace=${RTRACE},${WTRACE}" -o "$TMP/tr_pipe" \
   bash -c "cat '$D' | cat > /dev/null"
 rb=$(sum_bytes "$TMP/tr_pipe" "$RTRACE"); wb=$(sum_bytes "$TMP/tr_pipe" "$WTRACE")
 echo "pipe,$rb,$wb,$V1N" >> "$OUT/validate_v1_syscalls.csv"
-# (d) socket baseline
+# (d) socket baseline — trace BOTH ends so the receive-side copy is OBSERVED, not
+#     inferred: the receiver recv()s the stream into a userspace buffer (the second
+#     per-hop copy) before writing it out; the sender reads the file and send()s it.
 port=35711
-socat -u TCP-LISTEN:$port,reuseaddr - >/dev/null 2>&1 & SL=$!
+strace -f -qq -e signal=none -e "trace=${RTRACE},${WTRACE}" -o "$TMP/tr_sock_recv" \
+  socat -u TCP-LISTEN:$port,reuseaddr - >/dev/null 2>&1 & SL=$!
 for _ in $(seq 1 50); do ss -ltn 2>/dev/null | grep -q ":$port " && break; sleep 0.02; done
 strace -f -qq -e signal=none -e "trace=${RTRACE},${WTRACE}" -o "$TMP/tr_sock" \
   socat -u "FILE:$D" "TCP:127.0.0.1:$port" >/dev/null 2>&1
 wait $SL 2>/dev/null
 rb=$(sum_bytes "$TMP/tr_sock" "$RTRACE"); wb=$(sum_bytes "$TMP/tr_sock" "$WTRACE")
 echo "socket,$rb,$wb,$V1N" >> "$OUT/validate_v1_syscalls.csv"
+# receive-side copy, now DIRECTLY OBSERVED at the consumer end (recv into userspace)
+rbr=$(sum_bytes "$TMP/tr_sock_recv" "$RTRACE"); wbr=$(sum_bytes "$TMP/tr_sock_recv" "$WTRACE")
+echo "socket_recv,$rbr,$wbr,$V1N" >> "$OUT/validate_v1_syscalls.csv"
 rm -f "$D"
 echo "   -> validate_v1_syscalls.csv"
 
@@ -97,7 +104,7 @@ BIG="$TMP/v2big.bin"; TINY="$TMP/v2tiny.bin"
 FULL=268435456; OVH=65536
 head -c "$FULL" /dev/urandom > "$BIG"; head -c "$OVH" /dev/urandom > "$TINY"
 cat "$BIG" "$TINY" >/dev/null
-zc_run() { local in="$1"; local c="$TMP/v2.raw"; truncate -s 16M "$c"
+zc_run() { local in="$1"; local c; c=$(region v2 16M)
   "$RUN" produce --path "$c" --input "$in" --size 16M >/dev/null 2>&1 & local p=$!
   "$RUN" consume --path "$c" --size 16M >/dev/null 2>&1; wait $p; rm -f "$c"; }
 pipe_run() { cat "$1" | cat >/dev/null; }
@@ -141,28 +148,46 @@ for f in "${RC0[@]}"; do
   name="${f%%|*}"; off="${f##*|}"
   for ((t=1; t<=K_V4; t++)); do
     d="$TMP/v4.$name.$t.bin"; c="$TMP/v4.$name.$t.raw"
-    head -c 1048576 /dev/urandom > "$d"; truncate -s 64M "$c"
+    head -c 1048576 /dev/urandom > "$d"; c=$(region "v4.$name.$t" 64M)
     "$RUN" produce --path "$c" --input "$d" --size 64M >/dev/null 2>&1
     # corrupt the (previously harmless) rc0 offset AND a live data byte
-    printf '\xde\xad\xbe\xef\xde\xad\xbe\xef' | dd of="$c" bs=1 seek="$off" conv=notrunc 2>/dev/null
-    printf '\xde\xad\xbe\xef\xde\xad\xbe\xef' | dd of="$c" bs=1 seek="$DATA_SLOT_OFF" conv=notrunc 2>/dev/null
+    printf '\xde\xad\xbe\xef\xde\xad\xbe\xef' | poke "$c" "$off"
+    printf '\xde\xad\xbe\xef\xde\xad\xbe\xef' | poke "$c" "$DATA_SLOT_OFF"
     timeout 30 "$RUN" consume --path "$c" --size 64M >/dev/null 2>&1; rc=$?
     echo "$name,$off,$t,$rc,$(classify $rc)" >> "$OUT/validate_v4_rc0_integrity.csv"
-    rm -f "$d" "$c"
+    region_free "$c"; rm -f "$d" "$c"
   done
   echo "   $name done"
 done
 echo "   -> validate_v4_rc0_integrity.csv"
 
 ############################################################################
-# loom + va_guard: run for real, capture (proof, not assertion)
+# Authored bounded-state explorer + va_guard: run and capture.
 ############################################################################
-echo "== running loom + va_guard tests (captured) =="
+echo "== running bounded-state + va_guard tests (captured) =="
 {
-  echo "### loom_ordering"
-  timeout 600 cargo test -p demo-cxl-guest-runner --release --test loom_ordering -- --nocapture --test-threads=1 2>&1 | tail -25
+  echo "### epipe_state_model"
+  state_test_log="$TMP/state-model-test.txt"
+  if ! timeout 600 cargo test -p epipe-state-model --release --locked --offline -- --nocapture --test-threads=1 > "$state_test_log" 2>&1; then
+    cat "$state_test_log"
+    exit 1
+  fi
+  tail -45 "$state_test_log"
+  state_run_log="$TMP/state-model-run.txt"
+  if ! timeout 60 cargo run -p epipe-state-model --release --locked --offline -- \
+      --model all --mutants --reuse-generations 2 --max-states 100000 \
+      --max-terminal-paths 10000000 --max-depth 128 > "$state_run_log" 2>&1; then
+    cat "$state_run_log"
+    exit 1
+  fi
+  cat "$state_run_log"
   echo "### va_guard"
-  timeout 300 cargo test -p demo-cxl-guest-runner --release --test va_guard -- --nocapture 2>&1 | tail -15
+  va_guard_log="$TMP/va-guard-test.txt"
+  if ! timeout 300 cargo test -p demo-cxl-guest-runner --release --test va_guard -- --nocapture > "$va_guard_log" 2>&1; then
+    cat "$va_guard_log"
+    exit 1
+  fi
+  tail -15 "$va_guard_log"
 } > "$OUT/validate_tests.txt" 2>&1
 echo "   -> validate_tests.txt"
 

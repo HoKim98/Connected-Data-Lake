@@ -618,6 +618,12 @@ impl<U> Default for ElementState<U> {
 }
 
 impl<U> ElementState<U> {
+    /// Returns the number of registered buffer pools.
+    #[inline]
+    pub const fn num_buffer_pools(&self) -> usize {
+        self.ctx.bufs.len()
+    }
+
     /// Creates a fresh buffer pool.
     ///
     /// The `chunk_size` and `queue_size` must be positive.
@@ -696,5 +702,21 @@ impl<U> ElementState<U> {
         Self {
             ctx: ElementContext::with_capacity(capacity),
         }
+    }
+
+    /// Attempts to construct an empty state with the requested buffer-table
+    /// capacity.
+    pub fn try_with_capacity(capacity: usize) -> Result<Self> {
+        let mut bufs = Vec::new();
+        if bufs.try_reserve_exact(capacity).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe buffer table")
+        }
+        Ok(Self {
+            ctx: ElementContext {
+                bufs,
+                prev: Vec::new(),
+                next: Vec::new(),
+            },
+        })
     }
 }

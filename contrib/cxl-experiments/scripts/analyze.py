@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 # Statistical analysis + independent-validation synthesis for the
 # ePipe-over-CXL experiment suite. Every interpretive conclusion is paired with
-# an INDEPENDENT experiment (V1..V5 / loom / va_guard) that re-proves it by a
+# an INDEPENDENT experiment (V1..V5 / bounded-state / va_guard) that checks it by a
 # different mechanism; any claim an independent experiment fails to confirm is
 # not stated. Reads target/experiments/raw/*.csv -> summary.json + REPORT.md.
 import csv
 import json
 import math
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -51,22 +52,39 @@ def analyze_throughput():
     for r in rows:
         by.setdefault(r["condition"], []).append(mibps(float(r["bytes"]), float(r["seconds"])))
     out = {"conditions": {c: desc(v) for c, v in by.items()}, "tests": []}
-    zc = by.get("zerocopy", [])
     comps, pvals = [], []
+    # Matched-verification comparisons (equal conditions): per fold, the
+    # zero-copy transport against the pipe and TCP arms that pay the SAME
+    # chunk-fold + stream-fold discipline and differ only in the boundary
+    # copies. These are the like-for-like transport comparisons.
+    for fold in ("fnv", "crc32c"):
+        zc = by.get(f"zerocopy_{fold}", [])
+        for base in (f"foldpipe_{fold}", f"foldsock_{fold}"):
+            if base in by and zc:
+                w = S.welch_t(zc, by[base])
+                mw = S.mannwhitney_u(zc, by[base])
+                comps.append({
+                    "comparison": f"zerocopy_{fold}_vs_{base}",
+                    "welch_t": w["t"], "welch_df": w["df"], "welch_p": w["p_two"],
+                    "welch_log10_p_twosided": math.log10(2.0) + S.log10_sf_t(abs(w["t"]), w["df"]),
+                    "mannwhitney_p": mw["p_two"], "cohen_d": S.cohen_d(zc, by[base]),
+                    "ratio_zc_over_base": S.mean(zc) / S.mean(base_v := by[base]),
+                    "zerocopy_faster": S.mean(zc) > S.mean(base_v),
+                    "note": "matched verification: same per-side stream fold, "
+                            "same chunk size; arms differ only in boundary copies",
+                })
+                pvals.append(w["p_two"])
+    # Context comparisons against the RAW arms (no verification) are reported
+    # as context only, never as a like-for-like transport claim.
+    zc_fnv = by.get("zerocopy_fnv", by.get("zerocopy", []))
     for base in ("pipe", "socket"):
-        if base in by and zc:
-            w = S.welch_t(zc, by[base])
-            mw = S.mannwhitney_u(zc, by[base])
+        if base in by and zc_fnv:
             comps.append({
-                "comparison": f"zerocopy_vs_{base}",
-                "welch_t": w["t"], "welch_df": w["df"], "welch_p": w["p_two"],
-                "welch_log10_p_twosided": math.log10(2.0) + S.log10_sf_t(abs(w["t"]), w["df"]),
-                "mannwhitney_p": mw["p_two"], "cohen_d": S.cohen_d(zc, by[base]),
-                "ratio_base_over_zc": S.mean(by[base]) / S.mean(zc),
-                "note": "NOT a like-for-like transport comparison: the baseline performs ZERO integrity verification (see V5)",
+                "comparison": f"context_zerocopy_fnv_vs_raw_{base}",
+                "ratio_base_over_zc": S.mean(by[base]) / S.mean(zc_fnv),
+                "note": "NOT a like-for-like transport comparison: the raw baseline performs ZERO integrity verification (see V5)",
             })
-            pvals.append(w["p_two"])
-    for c, h in zip(comps, S.holm_bonferroni(pvals) if pvals else []):
+    for c, h in zip([c for c in comps if "welch_p" in c], S.holm_bonferroni(pvals) if pvals else []):
         c["welch_holm_reject"] = h["reject"]
     out["tests"] = comps
     return out
@@ -337,11 +355,30 @@ def p_fanout():
 
 def parse_tests():
     txt = open(os.path.join(RAW, "validate_tests.txt")).read()
-    loom_pass = "test result: ok. 2 passed" in txt
-    va_pass = "test result: ok. 1 passed" in txt
-    stale = "STALE-PAYLOAD" in txt
-    return {"loom_ordering_pass": loom_pass, "loom_relaxed_negctrl_flagged": stale,
-            "va_guard_pass": va_pass}
+
+    # A suite passes iff its own section reports "test result: ok." with zero
+    # failures, whatever the (growing) test count is — no hardcoded counts.
+    def suite_ok(name):
+        m = re.search(rf"### {name}\n(.*?)(?=\n### |\Z)", txt, re.S)
+        if not m:
+            return False
+        r = re.search(r"test result: ok\. (\d+) passed; (\d+) failed", m.group(1))
+        return bool(r) and int(r.group(1)) > 0 and int(r.group(2)) == 0
+
+    expected_models = {"generation-adoption", "publication",
+                       "reference-lifetime", "reuse-identity"}
+    state_rows = re.findall(r"model=([^ ]+) variant=complete result=pass", txt)
+    mutant_rows = re.findall(
+        r"model=([^ ]+) variant=weakened-premise result=counterexample", txt)
+    state_model_pass = (suite_ok("epipe_state_model")
+                        and len(state_rows) == len(expected_models)
+                        and set(state_rows) == expected_models
+                        and len(mutant_rows) == len(expected_models)
+                        and set(mutant_rows) == expected_models)
+    return {"state_model_pass": state_model_pass,
+            "state_model_relations": state_rows,
+            "state_model_mutants": mutant_rows,
+            "va_guard_pass": suite_ok("va_guard")}
 
 
 # ====================================================================== report
@@ -358,12 +395,13 @@ def write_report(s):
     A = L.append
     V = s["validation"]
     A("# ePipe-over-CXL — Statistical Experiment Report (with independent validation)\n")
-    A("Host-emulated leg: a regular file stands in for `/dev/dax`; both peers "
-      "`MAP_FIXED` at `CXL_FIXED_ADDR` (identical to the host leg of the verified "
-      "real-two-VM pipeline). Statistics use a dependency-free library validated "
+    A("Host leg: both peers map a shared region `MAP_FIXED` at `CXL_FIXED_ADDR` — "
+      "a real Device-DAX namespace when the suite runs with `EXP_DAX` (the campaign "
+      "configuration; kernel-pinned device mappings), else a regular file for a "
+      "local check. Statistics use a dependency-free library validated "
       "against scipy reference values.\n")
     A("**Methodological rule:** every interpretive conclusion below is re-proven "
-      "by an INDEPENDENT experiment (V1–V5 / loom / va_guard) using a different "
+      "by an INDEPENDENT experiment (V1–V5 / bounded-state / va_guard) using a different "
       "mechanism than the original measurement. Conclusions that an independent "
       "experiment did not confirm are not stated.\n")
 
@@ -382,13 +420,24 @@ def write_report(s):
     t = s["throughput"]
     A("## B. Throughput — what is measured, and the proven cause\n")
     A("End-to-end MiB/s for moving a 256 MiB stream through a 16 MiB pool "
-      "(forced overlap), warm-up discarded. The zero-copy path performs **full "
-      "FNV integrity verification on both ends**; the pipe/socket baselines "
-      "perform **no verification**, so these are *not* a like-for-like "
-      "transport-speed comparison.\n")
+      "(forced overlap), warm-up discarded. MATCHED-VERIFICATION arms pay the "
+      "transport's own discipline (one integrity-fold pass per side: the producer "
+      "folds every chunk into a running stream checksum published at end of "
+      "stream; the consumer re-folds what it receives and verifies; same 64 KiB "
+      "chunking, same fold function) and differ "
+      "ONLY in how payload crosses the boundary: shared-slab index (0 copies) "
+      "vs pipe (2 copies) vs loopback TCP (2 copies + protocol). These are "
+      "the like-for-like transport comparisons. The raw pipe/socket arms "
+      "perform no verification and are context floors only.\n")
     A("| condition | n | mean MiB/s | 95% CI | median | verifies integrity? |")
     A("|---|---|---|---|---|---|")
-    verifies = {"zerocopy": "yes (2 passes)", "pipe": "no", "socket": "no"}
+    verifies = {"zerocopy_fnv": "yes (stream fold, FNV)",
+                "foldpipe_fnv": "yes (stream fold, FNV)",
+                "foldsock_fnv": "yes (stream fold, FNV)",
+                "zerocopy_crc32c": "yes (stream fold, CRC32C)",
+                "foldpipe_crc32c": "yes (stream fold, CRC32C)",
+                "foldsock_crc32c": "yes (stream fold, CRC32C)",
+                "zerocopy": "yes (2 passes)", "pipe": "no", "socket": "no"}
     for c, d in t["conditions"].items():
         A(f"| {c} | {d['n']} | {d['mean']:.1f} | {fci(d['ci95'])} | {d['median']:.1f} | {verifies.get(c,'?')} |")
     v5 = V["v5_foldcost"]
@@ -437,12 +486,11 @@ def write_report(s):
       "So we report the power-law exponent and the efficiency η(N) (the "
       "parallel-overhead tail) as the scaling statistics, and claim only "
       "**monotonic, near-(but sub-)linear scaling**, not linearity.\n")
-    A("*Note on the N=1 point vs the single-stream baseline (§B):* the scaling "
-      "experiment uses a **64 MiB** per-stream workload (core-pinned), whereas §B "
-      "measures a **256 MiB** steady-state single stream; the smaller stream pays "
-      "proportionally more startup/ramp, so the N=1 scaling rate (~510 MiB/s) sits "
-      "~8% below the §B baseline (~555 MiB/s) — this is setup overhead of the smaller "
-      "workload, not a regression, and both are integrity-fold-bound.\n")
+    A("*Note on the N=1 point vs the single-stream baseline (§B):* both use a "
+      "**256 MiB** per-stream workload through a 16 MiB pool; residual differences "
+      "between the N=1 scaling rate and the §B zero-copy arm are between-session "
+      "shift (no cross-session comparison carries an interval), and both are "
+      "integrity-fold-bound.\n")
     vp = V["v3_cpuscaling"]["_verdict"]
     A(f"**Independent validation (V3, CPU-utilization scaling):** "
       f"{'CONFIRMED' if vp['confirmed'] else 'NOT CONFIRMED'} — {vp['evidence']}. "
@@ -482,15 +530,24 @@ def write_report(s):
 
     # E
     te = V["tests"]
-    A("## E. Ordering (loom) & fixed-VA guard — executed, not asserted\n")
-    A(f"- **loom model-check** (`tests/loom_ordering.rs`, run this session): "
-      f"{'2 passed' if te['loom_ordering_pass'] else 'FAIL'} — `spsc_acqrel_is_sufficient` "
-      "explores all C11 interleavings with no violation; the Relaxed negative "
-      f"control is {'flagged (STALE-PAYLOAD panic, should_panic)' if te['loom_relaxed_negctrl_flagged'] else 'NOT flagged'}. "
-      "Exhaustive model-checking, so no sampling statistics apply.\n")
-    A(f"- **fixed-VA guard** (`tests/va_guard.rs`, run this session): "
-      f"{'1 passed' if te['va_guard_pass'] else 'FAIL'} — `MAP_FIXED_NOREPLACE` fails "
-      "clean on a colliding VA and succeeds at a free VA. Deterministic.\n")
+    A("## E. Bounded operational relations & fixed-VA guard\n")
+    if te["state_model_pass"]:
+        A("- **authored bounded-state explorer** (run this session): PASS — four "
+          "declared relation-local models pass under the shared-atomic visibility "
+          "premise and each one-premise weakening yields its expected counterexample. "
+          "This result does not derive a language memory model or establish liveness.\n")
+    else:
+        A("- **authored bounded-state explorer** (run this session): FAIL — the exact "
+          "four-model complete set and matching weakened-premise counterexample set "
+          "were not both observed; no ordering, identity, or lifetime conclusion is "
+          "eligible.\n")
+    if te["va_guard_pass"]:
+        A("- **fixed-VA guard** (run this session): PASS — a colliding address is "
+          "rejected and a free address is admitted. Deterministic.\n")
+    else:
+        A("- **fixed-VA guard** (run this session): FAIL — both collision rejection "
+          "and free-address admission were not established; no address-placement "
+          "conclusion is eligible.\n")
 
     # F — practical utility: EARLY-CONTAIN (adversarially verified, survives all 6)
     ec = {r["metric"]: (int(r["events"]), int(r["trials"]))
@@ -548,16 +605,20 @@ def write_report(s):
         ("throughput is fold-bound, not transport-bound", "V5", "fold ceiling + verifying-pipe baseline", V["v5_foldcost"]["_verdict"]["confirmed"]),
         ("scaling is real cross-core parallelism", "V3", "CPU-seconds-vs-N + parallelism factor", V["v3_cpuscaling"]["_verdict"]["confirmed"]),
         ("rc0 corruption never masks live detection", "V4", "paired dead-byte + live-byte mutation", V["v4_rc0"]["_verdict"]["confirmed"]),
-        ("ordering discipline is sufficient/necessary", "loom", "exhaustive C11 interleaving model-check", te["loom_ordering_pass"] and te["loom_relaxed_negctrl_flagged"]),
+        ("bounded publication/identity/lifetime premises", "state", "complete finite operational relations with one-premise mutants", te["state_model_pass"]),
         ("fixed-VA collision fails clean", "va_guard", "MAP_FIXED_NOREPLACE collision test", te["va_guard_pass"]),
         ("recycled-slot replay contained pre-emit (practical, 6-criteria verified)", "F", "in-region epoch point-of-use gate vs trailing FNV", ec["poison_emitted_before_detection_epoch"][0] == 0 and ec["poison_emitted_before_detection_bare"][0] == ec["poison_emitted_before_detection_bare"][1]),
     ]
     for claim, ex, mech, ok in rowsv:
         A(f"| {claim} | {ex} | {mech} | {'CONFIRMED' if ok else 'NOT CONFIRMED'} |")
-    A("\nEvery stated conclusion is backed by an independent experiment above; "
-      "the unfair/unproven framings flagged in adversarial review (a "
-      "transport-speed deficit; a 'linear' scaling law; 'no tampered byte ever "
-      "accepted') have been removed or corrected to what the data proves.\n")
+    if all(ok for _, _, _, ok in rowsv):
+        A("\nEvery stated conclusion is backed by an independent experiment above; "
+          "the unfair/unproven framings flagged in adversarial review (a "
+          "transport-speed deficit; a 'linear' scaling law; 'no tampered byte ever "
+          "accepted') have been removed or corrected to what the data proves.\n")
+    else:
+        A("\nAt least one independent validation is not confirmed. No affected "
+          "conclusion is eligible for inference until the failed validation is rerun.\n")
 
     open(os.path.join(ROOT, "REPORT.md"), "w").write("\n".join(L))
 
@@ -590,11 +651,18 @@ def main():
         v = s["validation"][key]["_verdict"]
         print(f"  [{'CONFIRMED' if v['confirmed'] else 'NOT CONFIRMED'}] {v['claim']}")
     te = s["validation"]["tests"]
-    print(f"  [{'CONFIRMED' if te['loom_ordering_pass'] and te['loom_relaxed_negctrl_flagged'] else 'NOT'}] loom ordering")
+    print(f"  [{'CONFIRMED' if te['state_model_pass'] else 'NOT'}] bounded state relations")
     print(f"  [{'CONFIRMED' if te['va_guard_pass'] else 'NOT'}] va_guard")
     ll = s["scaling"]["loglog_fit"]; lof = s["scaling"]["linearity_lack_of_fit"]
     print(f"  scaling: power-law b={ll['exponent_b']:.3f} (R2={ll['r2']:.4f}); linear lack-of-fit F={lof['F']:.1f} p={pstr(lof['p'])}")
     print("Wrote summary.json + REPORT.md")
+    validations = [
+        s["validation"][key]["_verdict"]["confirmed"]
+        for key in ("v1_syscalls", "v5_foldcost", "v3_cpuscaling", "v4_rc0")
+    ]
+    validations.extend([te["state_model_pass"], te["va_guard_pass"]])
+    if not all(validations):
+        raise SystemExit("one or more independent validations are not confirmed")
 
 
 if __name__ == "__main__":

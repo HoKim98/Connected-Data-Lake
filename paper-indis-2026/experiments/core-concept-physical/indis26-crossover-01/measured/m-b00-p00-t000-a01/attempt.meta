@@ -1,0 +1,13 @@
+schema=connectable-connected-attempt-v1
+session=indis26-crossover-01
+key=m-b00-p00-t000-a01
+original_schedule_key=m-b00-p00-t000
+schedule_sha256=c6b9cffb8dc2d2cdddf47eacbcaef8408a13039a21ab957850553b749aa60962
+schedule_seed_sha256=da41e154295f4663f8911e74803087e771e43ab2155cca78c434a054891ad73a
+block=0
+trial=0
+randomized_position=0
+condition=gateway-execution--remote
+placement=remote
+operation=gateway-execution
+attempt_created_utc=2026-07-22T10:58:01Z

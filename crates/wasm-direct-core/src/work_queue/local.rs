@@ -11,7 +11,9 @@ use core::{
 use pin_project::pin_project;
 
 use crate::{
+    error::bail,
     primitive::{Primitive, ShortPrimitive},
+    result::Result,
     ring::RawGuestRing,
     work_queue::GuestWorkQueue,
 };
@@ -179,6 +181,25 @@ impl<T> LocalWorkTable<T> {
         })))
     }
 
+    /// Attempts to create a work table with the requested capacity.
+    #[inline]
+    pub fn try_with_capacity<E, U>(queue: T, capacity: U) -> Result<Self>
+    where
+        T: super::WorkQueue<E, U>,
+        U: Primitive,
+    {
+        let capacity = queue.capacity().min(capacity).to_usize_or_max();
+        let mut state = alloc::vec::Vec::new();
+        if state.try_reserve_exact(capacity).is_err() {
+            bail!(OutOfMemory, "cannot allocate local work table")
+        }
+        state.resize(capacity, LocalWorkState::Idle);
+        Ok(Self(Rc::new(UnsafeCell::new(LocalWorkTableInner {
+            queue,
+            state: state.into(),
+        }))))
+    }
+
     #[inline]
     fn with<'a, F, R>(&'a self, f: F) -> R
     where
@@ -200,6 +221,12 @@ impl<T> LocalWorkTable<T> {
         let this = unsafe { Pin::new_unchecked(self.0.as_mut_unchecked()) };
         f(this)
     }
+}
+
+/// Returns the requested state-table allocation for `capacity` entries.
+#[inline]
+pub(crate) const fn local_work_table_bytes(capacity: usize) -> Option<usize> {
+    capacity.checked_mul(mem::size_of::<LocalWorkState>())
 }
 
 impl<T, U> LocalWorkTable<GuestWorkQueue<'_, T, U>> {
@@ -503,5 +530,21 @@ impl<T> LocalWorkTableContext<'_, T> {
             let state = inner.state.get(unsafe { id.to_usize_unchecked() });
             matches!(state, Some(LocalWorkState::Enqueued))
         })
+    }
+}
+
+#[cfg(test)]
+mod allocation_tests {
+    use crate::{
+        error::ErrorKind,
+        work_queue::{FIFOWorkQueue, LocalWorkTable},
+    };
+
+    #[test]
+    fn huge_state_table_is_a_typed_error() {
+        let queue = FIFOWorkQueue::<usize, usize>::default();
+        let error =
+            LocalWorkTable::try_with_capacity(queue, usize::MAX).unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::OutOfMemory);
     }
 }

@@ -4,7 +4,7 @@ use alloc::collections::VecDeque;
 use core::{fmt, marker::PhantomData, pin::Pin};
 use pin_project::pin_project;
 
-use crate::primitive::Primitive;
+use crate::{error::bail, primitive::Primitive, result::Result};
 
 /// A single-threaded `First-In-First-Out (FIFO)` work queue.
 #[derive(Default)]
@@ -25,6 +25,19 @@ where
             capacity: PhantomData,
             queue: VecDeque::with_capacity(capacity.to_usize_or_max()),
         }
+    }
+
+    /// Attempts to create a queue with the requested capacity.
+    #[inline]
+    pub fn try_with_capacity(capacity: U) -> Result<Self> {
+        let mut queue = VecDeque::new();
+        if queue.try_reserve_exact(capacity.to_usize_or_max()).is_err() {
+            bail!(OutOfMemory, "cannot allocate FIFO work queue")
+        }
+        Ok(Self {
+            capacity: PhantomData,
+            queue,
+        })
     }
 }
 
@@ -72,5 +85,20 @@ where
     fn len(&self) -> U {
         // SAFETY: valid size
         unsafe { U::from_usize_unchecked(self.queue.len()) }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::error::ErrorKind;
+
+    use super::FIFOWorkQueue;
+
+    #[test]
+    fn huge_capacity_is_a_typed_error() {
+        let error =
+            FIFOWorkQueue::<usize, usize>::try_with_capacity(usize::MAX)
+                .unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::OutOfMemory);
     }
 }

@@ -17,6 +17,7 @@ RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"   # production = release 
 OUT="$REPO/target/experiments/raw"                       # result data only
 BIN="$REPO/target/production"                            # cargo-built exp-* bins
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$TMP" "$OUT"
+. "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"
 K="${K_V5:-30}"; STREAM="${STREAM:-268435456}"   # 256 MiB
 now(){ date +%s.%N; }; elapsed(){ awk -v a="$1" -v b="$2" 'BEGIN{printf "%.6f",b-a}'; }
 
@@ -26,7 +27,7 @@ cargo build -p cxl-experiments --profile production --bin exp-fnvfold 2>&1 | tai
 
 BIG="$TMP/big.bin"; head -c "$STREAM" /dev/urandom > "$BIG"; cat "$BIG" >/dev/null
 echo "trial,condition,seconds,bytes" > "$OUT/validate_v5_foldcost.csv"
-zc(){ local c="$TMP/v5.raw"; truncate -s 16M "$c"
+zc(){ local c; c=$(region v5 16M)
   "$RUN" produce --path "$c" --input "$BIG" --size 16M >/dev/null 2>&1 & local p=$!
   "$RUN" consume --path "$c" --size 16M >/dev/null 2>&1; wait $p; rm -f "$c"; }
 echo "== V5: K=$K trials, stream=$STREAM =="

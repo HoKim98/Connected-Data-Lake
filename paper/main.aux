@@ -1,0 +1,182 @@
+\relax 
+\providecommand\hyper@newdestlabel[2]{}
+\providecommand\HyField@AuxAddToFields[1]{}
+\providecommand\HyField@AuxAddToCoFields[2]{}
+\citation{wasm}
+\citation{faasm}
+\citation{roadrunner}
+\citation{epipe}
+\citation{cxlspec}
+\citation{pond}
+\citation{directcxl}
+\citation{cxlspec}
+\@writefile{toc}{\contentsline {section}{\numberline {1}Introduction}{1}{section.1}\protected@file@percent }
+\newlabel{sec:intro}{{1}{1}{Introduction}{section.1}{}}
+\citation{wasiio}
+\citation{componentmodel}
+\citation{faasm}
+\citation{cwasi}
+\citation{roadrunner}
+\citation{epipe}
+\citation{cxlspec}
+\citation{pond}
+\citation{tpp}
+\citation{directcxl}
+\citation{demystifycxl}
+\citation{cxlshm}
+\citation{ivy}
+\citation{treadmarks}
+\citation{farm}
+\citation{epipe}
+\@writefile{toc}{\contentsline {section}{\numberline {2}Background}{2}{section.2}\protected@file@percent }
+\newlabel{sec:background}{{2}{2}{Background}{section.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1}WebAssembly Guests in the Data Path}{2}{subsection.2.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2}Shared Fabric Memory}{2}{subsection.2.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {3}Relation to the Predecessor Manuscript}{2}{section.3}\protected@file@percent }
+\newlabel{sec:delta}{{3}{2}{Relation to the Predecessor Manuscript}{section.3}{}}
+\citation{cppconcurrency}
+\citation{cxlspec}
+\citation{doublefetch}
+\@writefile{toc}{\contentsline {section}{\numberline {4}System Model}{3}{section.4}\protected@file@percent }
+\newlabel{sec:model}{{4}{3}{System Model}{section.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}Coordination Domains and Substrate Axioms}{3}{subsection.4.1}\protected@file@percent }
+\newlabel{sec:axioms}{{4.1}{3}{Coordination Domains and Substrate Axioms}{subsection.4.1}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Channel and stationary streams. (a) A channel stream copies payload bytes (gray blocks) along the dashed arrows, from the producer domain $D_P$ through kernel staging into the consumer domain $D_C$. (b) A stationary stream writes the interval $\Lambda _{\mathcal  G}(k,\ell )$ once into the shared extent $Q$ and reads it in place; the payload never leaves $Q$, and only single-word transitions (solid arrows) carrying the descriptor $d_e$ and its recycle cross between domains. $D_P$/$D_C$: producer/consumer coordination domains; $Q$: shared extent; $\Lambda _{\mathcal  G}(k,\ell )$: object interval of slot $k$ and length $\ell $; $d_e$: descriptor of generation $e$.}}{3}{figure.1}\protected@file@percent }
+\newlabel{fig:worldline}{{1}{3}{Channel and stationary streams. (a) A channel stream copies payload bytes (gray blocks) along the dashed arrows, from the producer domain $D_P$ through kernel staging into the consumer domain $D_C$. (b) A stationary stream writes the interval $\Lambda _{\mathcal G}(k,\ell )$ once into the shared extent $Q$ and reads it in place; the payload never leaves $Q$, and only single-word transitions (solid arrows) carrying the descriptor $d_e$ and its recycle cross between domains. $D_P$/$D_C$: producer/consumer coordination domains; $Q$: shared extent; $\Lambda _{\mathcal G}(k,\ell )$: object interval of slot $k$ and length $\ell $; $d_e$: descriptor of generation $e$}{figure.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Requests, Authority, and the Exact Graph}{3}{subsection.4.2}\protected@file@percent }
+\newlabel{sec:authority}{{4.2}{3}{Requests, Authority, and the Exact Graph}{subsection.4.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}Stationary Intervals and Geometry}{4}{subsection.4.3}\protected@file@percent }
+\newlabel{sec:geometry}{{4.3}{4}{Stationary Intervals and Geometry}{subsection.4.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.4}Expiry, Tags, and Restart}{4}{subsection.4.4}\protected@file@percent }
+\newlabel{sec:tags}{{4.4}{4}{Expiry, Tags, and Restart}{subsection.4.4}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Premises of accepted-interval stationarity and their enforcement. $g$: installed grant; $\Lambda _{\mathcal  G}(k,\ell )$: object interval of slot $k$ and length $\ell $; $d_e$: descriptor of generation $e$; Vis/Atm: the visibility and atomicity axioms of Section~\ref {sec:axioms}.}}{4}{table.1}\protected@file@percent }
+\newlabel{tab:premises}{{1}{4}{Premises of accepted-interval stationarity and their enforcement. $g$: installed grant; $\Lambda _{\mathcal G}(k,\ell )$: object interval of slot $k$ and length $\ell $; $d_e$: descriptor of generation $e$; Vis/Atm: the visibility and atomicity axioms of Section~\ref {sec:axioms}}{table.1}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces State disciplines of the witness protocol. (a) The finite completion tag registry: $\mathsf  {reserve}$ is the sole read-modify-write transition; $\mathsf  {ack}$ acknowledges the reserved pair; $\mathsf  {quiesce}$ alone republishes $\mathsf  {Free}$. (b) The per-slot descriptor lifecycle for generation $e$: producer-domain transitions ($\mathsf  {write}^{*}$, $\mathsf  {seal}$, $\mathsf  {publish}$, $\mathsf  {recycle}$) and consumer-domain transitions ($\mathsf  {adopt}$, $\mathsf  {read}^{*}$, $\mathsf  {release}$) meet only at release/acquire word operations on the shared extent.}}{4}{figure.2}\protected@file@percent }
+\newlabel{fig:fsm}{{2}{4}{State disciplines of the witness protocol. (a) The finite completion tag registry: $\mathsf {reserve}$ is the sole read-modify-write transition; $\mathsf {ack}$ acknowledges the reserved pair; $\mathsf {quiesce}$ alone republishes $\mathsf {Free}$. (b) The per-slot descriptor lifecycle for generation $e$: producer-domain transitions ($\mathsf {write}^{*}$, $\mathsf {seal}$, $\mathsf {publish}$, $\mathsf {recycle}$) and consumer-domain transitions ($\mathsf {adopt}$, $\mathsf {read}^{*}$, $\mathsf {release}$) meet only at release/acquire word operations on the shared extent}{figure.2}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {5}Contract and Guarantees}{5}{section.5}\protected@file@percent }
+\newlabel{sec:contract}{{5}{5}{Contract and Guarantees}{section.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.1}Events and Observation}{5}{subsection.5.1}\protected@file@percent }
+\newlabel{sec:events}{{5.1}{5}{Events and Observation}{subsection.5.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.2}The Seven Predicates}{5}{subsection.5.2}\protected@file@percent }
+\newlabel{sec:predicates}{{5.2}{5}{The Seven Predicates}{subsection.5.2}{}}
+\newlabel{thm:binding}{{1}{5}{Request-to-release binding}{theorem.1}{}}
+\citation{herlihywaitfree}
+\newlabel{prop:irredundancy}{{1}{6}{Relative irredundancy}{proposition.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {5.3}Theorems}{6}{subsection.5.3}\protected@file@percent }
+\newlabel{sec:theorems}{{5.3}{6}{Theorems}{subsection.5.3}{}}
+\newlabel{thm:erasure}{{2}{6}{Transport erasure}{theorem.2}{}}
+\newlabel{thm:stationarity}{{3}{6}{Cross-domain stationarity}{theorem.3}{}}
+\newlabel{thm:progress}{{4}{6}{Progress structure}{theorem.4}{}}
+\citation{fnv}
+\citation{castagnoli}
+\@writefile{toc}{\contentsline {section}{\numberline {6}Experimental Design}{7}{section.6}\protected@file@percent }
+\newlabel{sec:design}{{6}{7}{Experimental Design}{section.6}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.1}Environment}{7}{subsection.6.1}\protected@file@percent }
+\newlabel{sec:environment}{{6.1}{7}{Environment}{subsection.6.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.2}Placement-Axis Comparison}{7}{subsection.6.2}\protected@file@percent }
+\newlabel{sec:primarydesign}{{6.2}{7}{Placement-Axis Comparison}{subsection.6.2}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {2}{\ignorespaces Evaluated environment. CPU: central processing unit; OS: operating system; TCP: Transmission Control Protocol; FNV/CRC32C: the two integrity folds (Fowler--Noll--Vo 1a and the Castagnoli cyclic redundancy check).}}{7}{table.2}\protected@file@percent }
+\newlabel{tab:environment}{{2}{7}{Evaluated environment. CPU: central processing unit; OS: operating system; TCP: Transmission Control Protocol; FNV/CRC32C: the two integrity folds (Fowler--Noll--Vo 1a and the Castagnoli cyclic redundancy check)}{table.2}{}}
+\citation{cdschecker}
+\citation{genmc}
+\citation{loom}
+\citation{vsync}
+\@writefile{toc}{\contentsline {subsection}{\numberline {6.3}Auxiliary Campaigns and Falsifiers}{8}{subsection.6.3}\protected@file@percent }
+\newlabel{sec:falsifiers}{{6.3}{8}{Auxiliary Campaigns and Falsifiers}{subsection.6.3}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {7}Results}{9}{section.7}\protected@file@percent }
+\newlabel{sec:results}{{7}{9}{Results}{section.7}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.1}Placement-Axis Performance}{9}{subsection.7.1}\protected@file@percent }
+\newlabel{sec:primaryresults}{{7.1}{9}{Placement-Axis Performance}{subsection.7.1}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.2}Stream-Size Endpoints and Geometry}{9}{subsection.7.2}\protected@file@percent }
+\newlabel{sec:sizeresults}{{7.2}{9}{Stream-Size Endpoints and Geometry}{subsection.7.2}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Per-block throughput ratios of the guest condition (the stationary two-domain witness) against the two channel controls, for all sixteen confirmatory cells. Each dot is one of the 12{} retained blocks (scheduled measurement groups); columns are the pipe and TCP (Transmission Control Protocol) controls; the top row is the FNV (Fowler--Noll--Vo) fold and the bottom row the CRC32C (Castagnoli cyclic redundancy check) fold; A0/A1 are the adjacent-placement campaigns and F0/F1 the cross-socket-placement campaigns; the dashed line marks ratio one.}}{9}{figure.3}\protected@file@percent }
+\newlabel{fig:blocks}{{3}{9}{Per-block throughput ratios of the guest condition (the stationary two-domain witness) against the two channel controls, for all sixteen confirmatory cells. Each dot is one of the \signBlocks {} retained blocks (scheduled measurement groups); columns are the pipe and TCP (Transmission Control Protocol) controls; the top row is the FNV (Fowler--Noll--Vo) fold and the bottom row the CRC32C (Castagnoli cyclic redundancy check) fold; A0/A1 are the adjacent-placement campaigns and F0/F1 the cross-socket-placement campaigns; the dashed line marks ratio one}{figure.3}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces Stream-size sweep: geometric-mean ratio of the guest condition (the stationary two-domain witness) to each channel control, with whiskers spanning the minimum and maximum over the twelve blocks (scheduled measurement groups) at each size. FNV: Fowler--Noll--Vo integrity fold; CRC32C: Castagnoli cyclic-redundancy-check integrity fold; TCP: Transmission Control Protocol; the dashed line marks ratio one. All sweep runs use the adjacent placement and the primary transfer class, the 64-KiB chunk with 16 credits.}}{9}{figure.4}\protected@file@percent }
+\newlabel{fig:sizesweep}{{4}{9}{Stream-size sweep: geometric-mean ratio of the guest condition (the stationary two-domain witness) to each channel control, with whiskers spanning the minimum and maximum over the twelve blocks (scheduled measurement groups) at each size. FNV: Fowler--Noll--Vo integrity fold; CRC32C: Castagnoli cyclic-redundancy-check integrity fold; TCP: Transmission Control Protocol; the dashed line marks ratio one. All sweep runs use the adjacent placement and the primary transfer class, the 64-KiB chunk with 16 credits}{figure.4}{}}
+\citation{wasm}
+\citation{wasiio}
+\citation{componentmodel}
+\citation{birrellnelsonrpc}
+\citation{ivy}
+\citation{treadmarks}
+\citation{farm}
+\citation{pond}
+\citation{tpp}
+\citation{directcxl}
+\citation{demystifycxl}
+\citation{cxlshm}
+\citation{gayvasconcelos}
+\citation{abadilamport}
+\citation{capsicum}
+\citation{capvms}
+\citation{xen}
+\citation{virtio}
+\citation{vhostuser}
+\citation{cppconcurrency}
+\citation{lamport}
+\citation{herlihywaitfree}
+\citation{linearizability}
+\citation{hazardpointers}
+\citation{fbufs}
+\citation{iolite}
+\citation{epipe}
+\citation{wali}
+\@writefile{lot}{\contentsline {table}{\numberline {3}{\ignorespaces Primary campaigns: ratio of the guest condition's throughput (the stationary two-domain witness) to each control condition, as geometric mean [minimum, maximum] over the 12{} retained blocks (scheduled measurement groups) of each campaign (one seeded schedule at one placement). Cells guest/pipe and guest/TCP are confirmatory (every block must exceed 1); guest/host and guest/window are descriptive. A0/A1: adjacent-placement campaigns; F0/F1: cross-socket-placement campaigns; FNV: Fowler--Noll--Vo integrity fold; CRC32C: Castagnoli cyclic-redundancy-check integrity fold; TCP: Transmission Control Protocol.}}{10}{table.3}\protected@file@percent }
+\newlabel{tab:primary}{{3}{10}{Primary campaigns: ratio of the guest condition's throughput (the stationary two-domain witness) to each control condition, as geometric mean [minimum, maximum] over the \signBlocks {} retained blocks (scheduled measurement groups) of each campaign (one seeded schedule at one placement). Cells guest/pipe and guest/TCP are confirmatory (every block must exceed 1); guest/host and guest/window are descriptive. A0/A1: adjacent-placement campaigns; F0/F1: cross-socket-placement campaigns; FNV: Fowler--Noll--Vo integrity fold; CRC32C: Castagnoli cyclic-redundancy-check integrity fold; TCP: Transmission Control Protocol}{table.3}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {4}{\ignorespaces Geometry grid at the declared 256-MiB stream (adjacent placement): geometric-mean ratio of the guest condition (the stationary two-domain witness) to each channel control at each grid point (one chunk-size and credit combination). FNV: Fowler--Noll--Vo integrity fold; CRC32C: Castagnoli cyclic-redundancy-check integrity fold; TCP: Transmission Control Protocol. Rows marked $^{\dagger }$ are beyond the directional gate and reported descriptively.}}{10}{table.4}\protected@file@percent }
+\newlabel{tab:grid}{{4}{10}{Geometry grid at the declared 256-MiB stream (adjacent placement): geometric-mean ratio of the guest condition (the stationary two-domain witness) to each channel control at each grid point (one chunk-size and credit combination). FNV: Fowler--Noll--Vo integrity fold; CRC32C: Castagnoli cyclic-redundancy-check integrity fold; TCP: Transmission Control Protocol. Rows marked $^{\dagger }$ are beyond the directional gate and reported descriptively}{table.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.3}Structural Falsifiers}{10}{subsection.7.3}\protected@file@percent }
+\newlabel{sec:falsifierresults}{{7.3}{10}{Structural Falsifiers}{subsection.7.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {7.4}Bounded Models}{10}{subsection.7.4}\protected@file@percent }
+\newlabel{sec:modelresults}{{7.4}{10}{Bounded Models}{subsection.7.4}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {5}{\ignorespaces Falsifier outcomes. Residency slopes are bytes of peak resident growth per stream byte and ratios are peak resident size over the largest stream, each against its declared 0.1 bound; the blocking census counts waits/successful waits/wakes over whole invocations.}}{10}{table.5}\protected@file@percent }
+\newlabel{tab:falsifiers}{{5}{10}{Falsifier outcomes. Residency slopes are bytes of peak resident growth per stream byte and ratios are peak resident size over the largest stream, each against its declared 0.1 bound; the blocking census counts waits/successful waits/wakes over whole invocations}{table.5}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {8}Related Work}{10}{section.8}\protected@file@percent }
+\newlabel{sec:related}{{8}{10}{Related Work}{section.8}{}}
+\bibstyle{IEEEtran}
+\bibdata{refs}
+\bibcite{wasm}{1}
+\bibcite{faasm}{2}
+\bibcite{roadrunner}{3}
+\@writefile{lot}{\contentsline {table}{\numberline {6}{\ignorespaces Symmetric lineage comparison: each lineage's established property and the boundary an embedding must still supply. RPC: remote procedure call; DSM: distributed shared memory; RDMA: remote direct memory access; CXL: Compute Express Link; S1: the predecessor ePipe manuscript (Supplementary File S1); H3: S1's page-stability invariant (Section~\ref {sec:delta}).}}{11}{table.6}\protected@file@percent }
+\newlabel{tab:lineage}{{6}{11}{Symmetric lineage comparison: each lineage's established property and the boundary an embedding must still supply. RPC: remote procedure call; DSM: distributed shared memory; RDMA: remote direct memory access; CXL: Compute Express Link; S1: the predecessor ePipe manuscript (Supplementary File S1); H3: S1's page-stability invariant (Section~\ref {sec:delta})}{table.6}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {9}Conclusion}{11}{section.9}\protected@file@percent }
+\newlabel{sec:conclusion}{{9}{11}{Conclusion}{section.9}{}}
+\@writefile{toc}{\contentsline {section}{References}{11}{section*.1}\protected@file@percent }
+\bibcite{epipe}{4}
+\bibcite{cxlspec}{5}
+\bibcite{pond}{6}
+\bibcite{directcxl}{7}
+\bibcite{wasiio}{8}
+\bibcite{componentmodel}{9}
+\bibcite{cwasi}{10}
+\bibcite{tpp}{11}
+\bibcite{demystifycxl}{12}
+\bibcite{cxlshm}{13}
+\bibcite{ivy}{14}
+\bibcite{treadmarks}{15}
+\bibcite{farm}{16}
+\bibcite{cppconcurrency}{17}
+\bibcite{doublefetch}{18}
+\bibcite{herlihywaitfree}{19}
+\bibcite{fnv}{20}
+\bibcite{castagnoli}{21}
+\bibcite{cdschecker}{22}
+\bibcite{genmc}{23}
+\bibcite{loom}{24}
+\bibcite{vsync}{25}
+\bibcite{birrellnelsonrpc}{26}
+\bibcite{gayvasconcelos}{27}
+\bibcite{abadilamport}{28}
+\bibcite{capsicum}{29}
+\bibcite{capvms}{30}
+\bibcite{xen}{31}
+\bibcite{virtio}{32}
+\bibcite{vhostuser}{33}
+\bibcite{lamport}{34}
+\bibcite{linearizability}{35}
+\bibcite{hazardpointers}{36}
+\bibcite{fbufs}{37}
+\bibcite{iolite}{38}
+\bibcite{wali}{39}
+\gdef \@abspage@last{12}

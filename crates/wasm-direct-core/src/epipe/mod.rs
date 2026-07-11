@@ -27,6 +27,17 @@ pub use self::graph::{
     LazyNode, Node, RawElementGraph, RawGraph, RawLazyGraph,
 };
 
+// Rejection diagnostics
+mod diagnostic;
+pub use self::diagnostic::{
+    EPipeRejection, clear_epipe_rejection, record_epipe_rejection,
+    take_epipe_rejection,
+};
+
+// Resource admission
+mod policy;
+pub use self::policy::EPipeResourcePolicy;
+
 // Handle
 #[cfg(feature = "builtins-epipe")]
 mod handle;

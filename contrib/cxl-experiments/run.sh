@@ -74,8 +74,8 @@ case "$cmd" in
     ;;
   stats)     bash "$S/run_experiments.sh" ;;
   localbw)   bash "$S/measure_localbw.sh" ;;
-  validate)  bash "$S/validate_experiments.sh"; bash "$S/validate_v3b_cpuscaling.sh"; bash "$S/validate_v5_foldcost.sh" ;;
-  report)    python3 "$S/analyze.py"; python3 "$S/analyze_dist.py" ;;
+  validate)  bash "$S/validate_experiments.sh" && bash "$S/validate_v3b_cpuscaling.sh" && bash "$S/validate_v5_foldcost.sh" ;;
+  report)    python3 "$S/analyze.py" && python3 "$S/analyze_dist.py" ;;
   baseline)  need_peer; bash "$S/dist_baseline.sh"; bash "$S/dist_baseline_stats.sh" ;;
   xnode)     need_peer; bash "$S/dist_xnode_transfer.sh" "${arg:-rdma}" ;;
   emu)       need_peer; bash "$S/dist_cxl_emu.sh" "${arg:-rdma}" ;;

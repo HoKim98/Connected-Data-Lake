@@ -1,8 +1,9 @@
 extern crate alloc;
 
-use alloc::{boxed::Box, collections::VecDeque, rc::Rc, vec};
+use alloc::{boxed::Box, collections::VecDeque, rc::Rc, vec::Vec};
 use core::{
     cell::UnsafeCell,
+    mem,
     pin::Pin,
     ptr,
     task::{Context, Poll},
@@ -14,9 +15,9 @@ use crate::{
     dylib::abi::CURRENT_GUEST,
     edma::{link::LinkGuard, result::IntoReturn},
     error::bail,
-    primitive::ShortPrimitive,
+    primitive::{Primitive, ShortPrimitive},
     result::Result,
-    ring::{GuestRing, RawGuestRing},
+    ring::{GuestRing, RawGuestRing, UpperRing},
     runtime::{WorkHandle, WorkId},
     work_queue::{GuestWorkQueue, WorkQueue},
 };
@@ -32,7 +33,7 @@ use super::{
         AsGraph, ElementGraph, ElementSink, ElementSrc, LazyGraph, LazyNode,
         RawLazyGraph,
     },
-    runtime::{EPipeInterpreter, EPipeState},
+    runtime::{DynEPipe, EPipeInterpreter, EPipeState},
 };
 
 type EPipe<'a> = super::runtime::EPipe<
@@ -374,6 +375,33 @@ impl Future for EPipeWorkHandle<'_> {
 
 impl WorkHandle for EPipeWorkHandle<'_> {}
 
+/// A host-carried graph submitted by a guest.  Unlike [`EPipeWorkHandle`],
+/// this handle has no guest-side graph, queue pair, or per-buffer callback.
+#[pin_project]
+struct HostEPipeWorkHandle {
+    ret: &'static IntoReturn<Result<()>>,
+    #[pin]
+    epipe: DynEPipe<EPipeSize>,
+}
+
+impl Future for HostEPipeWorkHandle {
+    type Output = ();
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        let this = self.project();
+        match this.epipe.poll(cx) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(result) => {
+                this.ret.write(result);
+                Poll::Ready(())
+            }
+        }
+    }
+}
+
+impl WorkHandle for HostEPipeWorkHandle {}
+
 /// A standalone [`EPipe`] module.
 #[derive(::wasm_direct_bindgen::TryDefault)]
 pub struct EPipeModule {
@@ -393,6 +421,22 @@ impl Future for EPipeModule {
 impl WorkHandle for EPipeModule {}
 
 impl crate::builtins::epipe::EPipeModule for EPipeModule {
+    #[inline]
+    unsafe fn __run_host_raw(
+        &self,
+        ret: &'static IntoReturn<Result<()>>,
+        command_ptr: *const u8,
+        command_len: EPipeSize,
+    ) -> crate::runtime::WorkId {
+        match unsafe { self.try_run_host_raw(ret, command_ptr, command_len) } {
+            Ok(id) => id,
+            Err(error) => {
+                ret.write(Err(error));
+                crate::runtime::WorkId::NIL
+            }
+        }
+    }
+
     #[inline]
     unsafe fn __spawn_raw(
         &self,
@@ -427,6 +471,73 @@ impl crate::builtins::epipe::EPipeModule for EPipeModule {
 }
 
 impl EPipeModule {
+    /// Creates an [`EPipeModule`] backed by the supplied interpreter.
+    ///
+    /// The module exposes exactly the element builders registered on
+    /// `interpreter`; it does not add the default builtin element set.
+    #[inline]
+    pub fn new(interpreter: EPipeInterpreter<EPipeSize>) -> Self {
+        Self {
+            interpreter,
+            guard: None,
+        }
+    }
+
+    /// Validates guest command bytes, builds the graph with the injected
+    /// interpreter, and schedules the resulting host-only graph.
+    #[inline]
+    unsafe fn try_run_host_raw(
+        &self,
+        ret: &'static IntoReturn<Result<()>>,
+        command_ptr: *const u8,
+        command_len: EPipeSize,
+    ) -> Result<crate::runtime::WorkId> {
+        let command_bytes = match command_len.try_to_usize() {
+            Some(bytes) => bytes,
+            None => bail!(InvalidInput, "ePipe command length is too large"),
+        };
+        self.interpreter
+            .resource_policy()
+            .admit_command(command_bytes)?;
+
+        // SAFETY: the caller promises a guest-memory range.  Parsing and graph
+        // construction finish before this function returns; the host graph
+        // retains no reference to the command bytes.
+        let bytes = unsafe {
+            CURRENT_GUEST.map_slice_with_ptr(command_ptr, command_len)?
+        };
+        let command = match str::from_utf8(bytes) {
+            Ok(command) => command,
+            Err(_) => bail!(InvalidData, "command is not valid UTF-8"),
+        };
+        // The detached path has no guest queue pair, but its host scheduler
+        // still allocates one work queue, one deferred-sink queue, and one
+        // waker slot per parsed element.  Charge a conservative
+        // EPipeEntry-sized unit for each so the same invocation policy
+        // bounds both execution modes before graph construction
+        // allocates them.
+        let parsed_nodes = match super::parser::SeqParser::new().parse(command)
+        {
+            Ok(plans) => plans.len(),
+            Err(error) => {
+                super::record_epipe_rejection(
+                    super::EPipeRejection::MalformedCommand,
+                );
+                bail!(InvalidInput, "invalid ePipe command: {error}")
+            }
+        };
+        self.interpreter
+            .resource_policy()
+            .admit_queue_allocations(&[
+                (parsed_nodes, mem::size_of::<EPipeEntry>()),
+                (parsed_nodes, mem::size_of::<EPipeEntry>()),
+                (parsed_nodes, mem::size_of::<EPipeEntry>()),
+            ])?;
+        let epipe = self.interpreter.eval(command)?;
+        let work = HostEPipeWorkHandle { ret, epipe };
+        Ok(crate::runtime::spawn_local_work(work))
+    }
+
     #[inline]
     unsafe fn try_spawn_raw(
         &self,
@@ -439,8 +550,18 @@ impl EPipeModule {
         cq_ptr: *const UnsafeCell<RawGuestRing<EPipeEntry, EPipeSize>>,
         sq_ptr: *const UnsafeCell<RawGuestRing<EPipeEntry, EPipeSize>>,
     ) -> Result<crate::runtime::WorkId> {
+        let policy = *self.interpreter.resource_policy();
+
         // Validate command
         let command = {
+            let command_bytes = match command_len.try_to_usize() {
+                Some(bytes) => bytes,
+                None => {
+                    bail!(InvalidInput, "ePipe command length is too large")
+                }
+            };
+            policy.admit_command(command_bytes)?;
+
             // validate the slice
             // SAFETY: impl u8: Copy
             let data = command_ptr;
@@ -456,6 +577,12 @@ impl EPipeModule {
 
         // Validate buffers
         let state = {
+            let num_buffers = match bufs_len.try_to_usize() {
+                Some(buffers) => buffers,
+                None => bail!(InvalidInput, "ePipe buffer count is too large"),
+            };
+            policy.admit_buffer_pools(num_buffers)?;
+
             // validate the range
             // SAFETY: impl u8: Copy
             let data = bufs_ptr;
@@ -464,7 +591,7 @@ impl EPipeModule {
 
             // register buffers
             // SAFETY: valid memory range
-            let mut state = ElementState::with_capacity(len.to_usize());
+            let mut state = ElementState::try_with_capacity(num_buffers)?;
             for &ptr in bufs {
                 let data = ptr.to_usize();
                 let raw = ptr::from_ref(unsafe {
@@ -482,6 +609,19 @@ impl EPipeModule {
             // validate memory layout
             let data = graph_ptr;
             let guest = unsafe { *CURRENT_GUEST.map_with_ptr(data)? };
+            let graph_nodes = match guest.num_nodes().try_to_usize() {
+                Some(nodes) => nodes,
+                None => {
+                    bail!(InvalidInput, "ePipe graph node count is too large")
+                }
+            };
+            let graph_edges = match guest.num_edges().try_to_usize() {
+                Some(edges) => edges,
+                None => {
+                    bail!(InvalidInput, "ePipe graph edge count is too large")
+                }
+            };
+            policy.admit_graph(graph_nodes, graph_edges)?;
             LazyGraph::from_guest(guest, bufs_len)?
         };
         let num_handlers = graph.num_nodes().to_usize();
@@ -489,6 +629,29 @@ impl EPipeModule {
         // Validate queue pair
         let cq = unsafe { GuestRing::from_guest(cq_ptr)? };
         let sq = unsafe { GuestRing::from_guest(sq_ptr)? };
+        let cq_capacity = match cq.capacity().try_to_usize() {
+            Some(entries) => entries,
+            None => bail!(InvalidInput, "ePipe completion queue is too large"),
+        };
+        let sq_capacity = match sq.capacity().try_to_usize() {
+            Some(entries) => entries,
+            None => bail!(InvalidInput, "ePipe submission queue is too large"),
+        };
+        policy.admit_queue_allocations(&[
+            (cq_capacity, mem::size_of::<EPipeEntry>()),
+            (sq_capacity, mem::size_of::<EPipeEntry>()),
+            (num_handlers, mem::size_of::<EPipeEntry>()),
+        ])?;
+
+        let mut pending = VecDeque::new();
+        if pending.try_reserve_exact(num_handlers).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe pending queue")
+        }
+        let mut handler_elements = Vec::new();
+        if handler_elements.try_reserve_exact(num_handlers).is_err() {
+            bail!(OutOfMemory, "cannot allocate ePipe handler table")
+        }
+        handler_elements.resize(num_handlers, 0);
 
         // Build work table
         let table = CallTable(Rc::new(UnsafeCell::new(CallTableInner {
@@ -496,8 +659,8 @@ impl EPipeModule {
             cq: GuestWorkQueue::new(cq),
             sq: GuestWorkQueue::new(sq),
             graph,
-            pending: VecDeque::with_capacity(num_handlers),
-            elements: vec![0; num_handlers].into(),
+            pending,
+            elements: handler_elements.into(),
             is_submitted: false,
         })));
 
@@ -531,6 +694,7 @@ mod tests {
     use alloc::boxed::Box;
 
     use crate::{
+        error::ErrorKind,
         primitive::U64Primitive,
         work_queue::{FIFOWorkQueue, LocalWorkQueue, LocalWorkTable},
     };
@@ -539,6 +703,148 @@ mod tests {
         super::runtime::{EPipeInterpreter, tests::*},
         *,
     };
+
+    #[test]
+    fn custom_module_keeps_the_interpreter_capability_only() {
+        let mut interpreter =
+            EPipeInterpreter::<EPipeSize>::try_empty().unwrap();
+        interpreter.register(super::super::builtins::NoopBuilder::default());
+
+        let mut state = ElementState::default();
+        interpreter.build_node("noop", "", &mut state).unwrap();
+        let error = match interpreter.build_node("filesrc", "", &mut state) {
+            Ok(_) => {
+                panic!("an empty interpreter exposed an unregistered builder")
+            }
+            Err(error) => error,
+        };
+        assert_eq!(error.kind(), &ErrorKind::NotFound);
+
+        let module = EPipeModule::new(interpreter);
+        assert!(module.guard.is_none());
+    }
+
+    #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
+    #[test]
+    fn runtime_builder_injects_a_custom_epipe_module() {
+        let interpreter = EPipeInterpreter::<EPipeSize>::try_empty().unwrap();
+        let runtime = crate::RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local_with_epipe(interpreter)
+            .unwrap();
+
+        runtime
+            .block_on(async { Ok::<_, crate::error::Error>(()) })
+            .unwrap();
+    }
+
+    #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
+    #[test]
+    fn eval_host_completes_without_a_guest_mirror_graph() {
+        const COMMAND: &str = "noop";
+
+        let mut host = EPipeInterpreter::<EPipeSize>::try_empty().unwrap();
+        host.register(super::super::builtins::NoopBuilder::default());
+        let runtime = crate::RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local_with_epipe(host)
+            .unwrap();
+
+        // These zero guest-side budgets would make the mirrored `eval` path
+        // reject this one-node graph.  `eval_host` carries only the immutable
+        // command across the ABI; the separately configured host policy owns
+        // graph, pool, and scheduler admission.
+        let guest_policy = super::super::EPipeResourcePolicy::default()
+            .with_max_command_bytes(COMMAND.len())
+            .with_max_parsed_nodes(0)
+            .with_max_graph_nodes(0)
+            .with_max_graph_edges(0)
+            .with_max_buffer_pools(0)
+            .with_max_queue_entries(0)
+            .with_max_queue_allocation_bytes(0);
+
+        runtime
+            .block_on(async move {
+                let command =
+                    super::super::handle::EPipeCommand::new_with_policy(
+                        guest_policy,
+                    )
+                    .expect(
+                        "guest command construction must stay within policy",
+                    );
+                assert_eq!(command.resource_policy(), &guest_policy);
+                command
+                    .eval_host(COMMAND)
+                    .await
+                    .expect("host-carried graph must complete");
+                Ok::<_, crate::error::Error>(())
+            })
+            .unwrap();
+    }
+
+    #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
+    #[test]
+    fn eval_host_enforces_host_queue_policy_before_graph_construction() {
+        const COMMAND: &str = "once ! count";
+        let payload = b"policy probe";
+        let policy = super::super::EPipeResourcePolicy::default()
+            .with_max_queue_entries(1);
+
+        let mut host = EPipeInterpreter::<EPipeSize>::try_empty()
+            .unwrap()
+            .with_resource_policy(policy);
+        host.register(OnceBuilder {
+            data: payload.to_vec(),
+        });
+        host.register(CountBuilder {
+            expected_count: 1,
+            expected_bytes: payload.len(),
+        });
+        let runtime = crate::RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local_with_epipe(host)
+            .unwrap();
+
+        runtime
+            .block_on(async move {
+                let error = match super::super::handle::EPipeCommand::new()?
+                    .eval_host(COMMAND)
+                    .await
+                {
+                    Ok(()) => panic!("host queue policy unexpectedly passed"),
+                    Err(error) => error,
+                };
+                assert_eq!(error.kind(), &ErrorKind::InvalidInput);
+                Ok::<_, crate::error::Error>(())
+            })
+            .unwrap();
+    }
+
+    #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
+    #[test]
+    fn eval_host_does_not_fall_back_to_default_element_builders() {
+        let host = EPipeInterpreter::<EPipeSize>::try_empty().unwrap();
+        let runtime = crate::RuntimeBuilder::try_default()
+            .unwrap()
+            .build_local_with_epipe(host)
+            .unwrap();
+
+        runtime
+            .block_on(async move {
+                let error = match super::super::handle::EPipeCommand::new()?
+                    .eval_host("noop")
+                    .await
+                {
+                    Ok(()) => {
+                        panic!("unregistered host element unexpectedly ran")
+                    }
+                    Err(error) => error,
+                };
+                assert_eq!(error.kind(), &ErrorKind::NotFound);
+                Ok::<_, crate::error::Error>(())
+            })
+            .unwrap();
+    }
 
     #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
     #[test]

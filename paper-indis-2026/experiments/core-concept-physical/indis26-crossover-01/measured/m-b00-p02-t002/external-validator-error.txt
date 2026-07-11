@@ -1,0 +1,11 @@
+original_disposition=validation=output-validation-failure
+stage=post-harvest external placement-row validation
+incorrect_expectation=data_endpoint equals 10.32.249.135:7302 in a co-located trial
+recorded_value=local-file:/opt/datasets/Thunderbird.log
+reference_q02_value=local-file:/opt/datasets/Thunderbird.log
+rust_status=pass-paper-grade
+role_exit_codes=all applicable roles zero
+complete_marker=all_accepted=true
+effect_on_measurement=none
+rerun=false
+correction=validate the co-located local-file endpoint and retain the original validator error

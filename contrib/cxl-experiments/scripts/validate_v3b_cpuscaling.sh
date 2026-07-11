@@ -11,6 +11,7 @@ REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"
 OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$TMP" "$OUT"
+. "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"
 K="${K_V3B:-30}"; SS=67108864   # 64 MiB stream/pair, 16M region (matches Exp C)
 SCL="$TMP/in"; head -c "$SS" /dev/urandom > "$SCL"; cat "$SCL" >/dev/null
 echo "N,trial,wall_s,cpu_user_s,cpu_sys_s,total_bytes,ok_pairs" > "$OUT/validate_v3b_cpuscaling.csv"
@@ -18,7 +19,7 @@ echo "N,trial,wall_s,cpu_user_s,cpu_sys_s,total_bytes,ok_pairs" > "$OUT/validate
 batch() {  # $1 = N ; spawns N isolated pairs, prints ok to $TMP/ok
   local N="$1"; declare -a P=() C=()
   for ((i=1;i<=N;i++)); do
-    local c="$TMP/r$i.raw"; truncate -s 16M "$c"; C+=("$c")
+    local c; c=$(region "r$i" 16M); C+=("$c")
     ( "$RUN" produce --path "$c" --input "$SCL" --size 16M >/dev/null 2>&1 & local pp=$!
       "$RUN" consume --path "$c" --size 16M >/dev/null 2>&1; local cc=$?
       wait $pp; local pr=$?; [ "$cc" = 0 ] && [ "$pr" = 0 ] ) & P+=($!)

@@ -38,7 +38,7 @@
   "chat.agent.enabled": false,
   "chat.checkpoints.enabled": false,
   "chat.commandCenter.enabled": false,
-  "chat.notifyWindowOnConfirmation": false,
+  "chat.notifyWindowOnConfirmation": "off",
   "git.alwaysSignOff": true,
   "git.enableCommitSigning": true,
   "github.copilot.chat.agent.runTasks": false,

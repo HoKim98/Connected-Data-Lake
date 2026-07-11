@@ -9,10 +9,10 @@
 //! explicit, on-demand release; the parent-child invariant is the backstop.
 //!
 //! Two constructors, one each for the two kinds of mapping:
-//! - [`EdmaMmap::linux`] adopts any standard [`Mmap`] (anonymous or
+//! - [`EdmaMmap::from_mmap`] adopts any standard [`Mmap`] (anonymous or
 //!   file-backed) the caller built with the [`Mmap`] builder.
-//! - [`EdmaMmap::cxl`] maps a CXL `/dev/daxN.N` device, which only accepts an
-//!   mmap at a device-aligned address.
+//! - [`EdmaMmap::from_cxl`] maps a CXL `/dev/daxN.N` device at a safe,
+//!   process-local, device-aligned address.
 
 extern crate std;
 
@@ -24,7 +24,10 @@ use core::{
     task::{Context, Poll},
 };
 
-use std::{fs::OpenOptions, os::fd::IntoRawFd, os::unix::fs::FileTypeExt};
+use std::{
+    fs::OpenOptions,
+    os::{fd::AsRawFd, unix::fs::FileTypeExt},
+};
 
 use crate::{
     buf::{Buf, BufMut},
@@ -37,14 +40,9 @@ use crate::{
 /// CXL devdax mappings must be aligned to the device alignment (2 MiB default).
 const CXL_ALIGN: usize = 2 * 1024 * 1024;
 
-/// Default fixed virtual address for the shared CXL window.
-///
-/// A slab pool placed in the shared region stores *absolute* pointers (its data
-/// `base`, metadata, refcounts) inside the region itself. For two processes to
-/// hand off buffers by index zero-copy, the region must live at the **same**
-/// virtual address in both, so those absolute pointers resolve identically. We
-/// map at a fixed, 2 MiB-aligned, canonical, normally-unused VA rather than
-/// letting the kernel pick, so producer and consumer agree without negotiation.
+/// Conventional fixed address retained for callers that explicitly request a
+/// pinned mapping with [`EdmaMmap::from_cxl_at`]. The default
+/// [`EdmaMmap::from_cxl`] path does not use it.
 pub const CXL_FIXED_ADDR: usize = 0x0000_5000_0000_0000;
 
 /// An idle child work that owns a mapping and never completes; it goes away
@@ -70,16 +68,76 @@ pub struct EdmaMmap {
 
 impl EdmaMmap {
     /// Maps `[offset, offset + len)` of a CXL `/dev/daxN.N` device (or a plain
-    /// backing file, for a local check) as an eDMA work, at the agreed fixed
-    /// virtual address [`CXL_FIXED_ADDR`].
+    /// backing file, for a local check) as an eDMA work. An anonymous arena is
+    /// reserved wherever it is safe in this process, then the backing is
+    /// overlaid at a 2 MiB-aligned address inside that arena.
     ///
-    /// Mapping at a fixed VA lets two processes share an index-handoff slab
-    /// pool laid out in the region: the pool's absolute pointers are then
-    /// valid in both (see [`CXL_FIXED_ADDR`]). Use [`cxl_at`](Self::cxl_at)
-    /// to override the address.
+    /// Different processes may receive different virtual addresses. Use
+    /// [`from_cxl_at`](Self::from_cxl_at) only when an unrelated caller still
+    /// requires an explicitly pinned address.
     #[inline]
     pub fn from_cxl(path: &str, offset: u64, len: usize) -> Result<Self> {
-        Self::from_cxl_at(path, offset, len, CXL_FIXED_ADDR)
+        Self::from_cxl_aligned(path, offset, len, CXL_ALIGN)
+    }
+
+    /// Equivalent to [`from_cxl`](Self::from_cxl), but additionally aligns the
+    /// process-local logical base to `alignment`. The effective alignment is
+    /// `max(alignment, 2 MiB)`, so devdax requirements remain satisfied while
+    /// clients with larger address-derived geometry can preserve it across
+    /// independently chosen VAs.
+    pub fn from_cxl_aligned(
+        path: &str,
+        offset: u64,
+        len: usize,
+        alignment: usize,
+    ) -> Result<Self> {
+        if len == 0 {
+            bail!(InvalidInput, "cxl mmap len must be positive")
+        }
+        if alignment == 0 || !alignment.is_power_of_two() {
+            bail!(InvalidInput, "cxl mmap alignment must be a power of two")
+        }
+        let alignment = Ord::max(alignment, CXL_ALIGN);
+        if offset > i64::MAX as u64 {
+            bail!(InvalidInput, "cxl mmap offset is out of range")
+        }
+
+        let file = OpenOptions::new().read(true).write(true).open(path)?;
+        // Never truncate a real dax device; size only a regular backing file.
+        if !file.metadata()?.file_type().is_char_device() {
+            let need = match offset.checked_add(len as u64) {
+                Some(v) => v,
+                None => bail!(InvalidInput, "cxl mmap offset + len overflows"),
+            };
+            if file.metadata()?.len() < need {
+                file.set_len(need)?;
+            }
+        }
+
+        let reserve_len = match len.checked_add(alignment) {
+            Some(v) => v,
+            None => bail!(InvalidInput, "cxl mmap reservation overflows"),
+        };
+        let mut arena =
+            Mmap::anonymous().capacity(reserve_len).private().build()?;
+        let raw = arena.as_mut_ptr().cast::<u8>() as usize;
+        let target = match raw.checked_add(alignment - 1) {
+            Some(v) => v & !(alignment - 1),
+            None => bail!(InvalidInput, "cxl mmap address overflows"),
+        };
+
+        // `arena` reserves the complete window first, so MAP_FIXED replaces
+        // only memory owned by this constructor and cannot clobber an
+        // unrelated mapping.
+        let overlay = Mmap::with_capacity(len)
+            .addr(target as *mut c_void)
+            .fd(file.as_raw_fd())
+            .offset(offset as i64)
+            .shared()
+            .build()?;
+        mem::forget(overlay);
+        let logical_offset = target - raw;
+        Self::from_mmap_region(arena, logical_offset, len)
     }
 
     /// Maps `[offset, offset + len)` of a CXL `/dev/daxN.N` device (or a plain
@@ -100,6 +158,9 @@ impl EdmaMmap {
         if len == 0 {
             bail!(InvalidInput, "cxl mmap len must be positive")
         }
+        if offset > i64::MAX as u64 {
+            bail!(InvalidInput, "cxl mmap offset is out of range")
+        }
         if addr & (CXL_ALIGN - 1) != 0 {
             bail!(InvalidInput, "cxl mmap addr must be 2 MiB-aligned")
         }
@@ -107,18 +168,19 @@ impl EdmaMmap {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         // Never truncate a real dax device; size only a regular backing file.
         if !file.metadata()?.file_type().is_char_device() {
-            let need = offset + len as u64;
+            let need = match offset.checked_add(len as u64) {
+                Some(v) => v,
+                None => bail!(InvalidInput, "cxl mmap offset + len overflows"),
+            };
             if file.metadata()?.len() < need {
                 file.set_len(need)?;
             }
         }
-        let fd = file.into_raw_fd();
 
         // Reserve the window at the fixed, already-aligned address with
         // `MAP_FIXED_NOREPLACE`: if anything is already mapped there the call
         // FAILS (EEXIST) instead of silently clobbering it, so a VA collision
-        // surfaces as a clean error rather than a wrong-pointer hazard (the
-        // shared slab stores absolute pointers that must agree in both peers).
+        // surfaces as a clean error.
         let mut arena = Mmap::anonymous()
             .addr_noreplace(addr as *mut c_void)
             .capacity(len + CXL_ALIGN)
@@ -127,8 +189,7 @@ impl EdmaMmap {
         let raw = arena.as_mut_ptr().cast::<u8>() as usize;
         let target = (raw + CXL_ALIGN - 1) & !(CXL_ALIGN - 1);
         // Belt-and-suspenders: the reservation must land exactly at `addr`
-        // (`addr` is already `CXL_ALIGN`-aligned), so both peers agree on the
-        // slab's absolute pointers; bail clean otherwise.
+        // (`addr` is already `CXL_ALIGN`-aligned); bail clean otherwise.
         if target != addr {
             bail!(
                 AlreadyExists,
@@ -141,18 +202,13 @@ impl EdmaMmap {
         // it.
         let overlay = Mmap::with_capacity(len)
             .addr(target as *mut c_void)
-            .fd(fd)
+            .fd(file.as_raw_fd())
             .offset(offset as i64)
             .shared()
             .build()?;
         mem::forget(overlay);
-
-        let work = spawn_local(Hold(arena));
-        Ok(Self {
-            base: target as *mut u8,
-            len,
-            work,
-        })
+        let logical_offset = target - raw;
+        Self::from_mmap_region(arena, logical_offset, len)
     }
 
     /// Adopts an already-built [`Mmap`] (anonymous or file-backed), parking it
@@ -162,6 +218,35 @@ impl EdmaMmap {
         let len = mmap.len();
         let work = spawn_local(Hold(mmap));
         Self { base, len, work }
+    }
+
+    /// Adopts the logical subregion `offset..offset + len` of an already-built
+    /// [`Mmap`] while retaining ownership of the complete mapping.
+    ///
+    /// This is useful when a device mapping is overlaid at an aligned address
+    /// inside a larger reservation: callers see only the overlay, while drop
+    /// still releases the full reservation (including any alignment prefix).
+    pub fn from_mmap_region(
+        mut mmap: Mmap,
+        offset: usize,
+        len: usize,
+    ) -> Result<Self> {
+        if len == 0 {
+            bail!(InvalidInput, "eDMA mmap region len must be positive")
+        }
+        let end = match offset.checked_add(len) {
+            Some(v) if v <= mmap.len() => v,
+            _ => bail!(
+                InvalidInput,
+                "eDMA mmap region exceeds its owner mapping"
+            ),
+        };
+        debug_assert!(end <= mmap.len());
+
+        // SAFETY: `offset < end <= mmap.len()`, established above.
+        let base = unsafe { mmap.as_mut_ptr().cast::<u8>().byte_add(offset) };
+        let work = spawn_local(Hold(mmap));
+        Ok(Self { base, len, work })
     }
 
     /// The base pointer of the mapping.
@@ -195,5 +280,71 @@ impl Drop for EdmaMmap {
     fn drop(&mut self) {
         // invoke `munmap`
         self.work.abort()
+    }
+}
+
+#[cfg(all(
+    test,
+    feature = "runtime",
+    feature = "std",
+    feature = "sys",
+    target_os = "linux",
+    not(miri)
+))]
+mod tests {
+    use core::ffi::c_void;
+
+    use crate::{
+        default::TryDefault, future::yield_now, runtime::LocalRuntime,
+    };
+
+    use super::*;
+
+    #[test]
+    fn mmap_region_exposes_aligned_overlay_and_releases_full_owner() {
+        const FORCED_UNALIGNED: usize = 0x0000_5100_0000_1000;
+        const LOGICAL_LEN: usize = 64 * 1024;
+        const BYTE: u8 = 0xa5;
+
+        assert_ne!(FORCED_UNALIGNED & (CXL_ALIGN - 1), 0);
+        let reserve_len = LOGICAL_LEN + CXL_ALIGN;
+        let runtime = LocalRuntime::try_default().unwrap();
+        runtime.block_on(async {
+            let mut arena = Mmap::anonymous()
+                .addr_noreplace(FORCED_UNALIGNED as *mut c_void)
+                .capacity(reserve_len)
+                .private()
+                .build()
+                .unwrap();
+            let raw = arena.as_mut_ptr().cast::<u8>() as usize;
+            assert_eq!(raw, FORCED_UNALIGNED);
+            let target = (raw + CXL_ALIGN - 1) & !(CXL_ALIGN - 1);
+            let logical_offset = target - raw;
+            assert!(logical_offset > 0);
+
+            let map =
+                EdmaMmap::from_mmap_region(arena, logical_offset, LOGICAL_LEN)
+                    .unwrap();
+            assert_eq!(map.as_mut_ptr() as usize, target);
+            assert_eq!(map.len(), LOGICAL_LEN);
+            // SAFETY: the logical byte lies inside the owned anonymous arena.
+            unsafe {
+                map.as_mut_ptr().write_volatile(BYTE);
+                assert_eq!(map.as_mut_ptr().read_volatile(), BYTE);
+            }
+            drop(map);
+            yield_now().await;
+        });
+        drop(runtime);
+
+        // The EdmaMmap owned the complete forced-address arena, not merely the
+        // logical suffix. Re-reserving the same address proves drop released
+        // the alignment prefix as well.
+        let remap = Mmap::anonymous()
+            .addr_noreplace(FORCED_UNALIGNED as *mut c_void)
+            .capacity(reserve_len)
+            .private()
+            .build();
+        assert!(remap.is_ok());
     }
 }
