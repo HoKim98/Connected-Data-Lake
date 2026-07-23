@@ -2,13 +2,23 @@
 \providecommand\hyper@newdestlabel[2]{}
 \providecommand\HyField@AuxAddToFields[1]{}
 \providecommand\HyField@AuxAddToCoFields[2]{}
-\citation{pioli2024edge,zhang2019shredder,chakraborty2022skyhook}
+\citation{kim2026connected}
 \citation{kim2026connectable}
+\citation{kim2026connectable,kim2026connected}
 \citation{kim2026connected}
 \@writefile{toc}{\contentsline {section}{\numberline {I}Introduction}{1}{section.1}\protected@file@percent }
 \newlabel{sec:introduction}{{I}{1}{Introduction}{section.1}{}}
 \citation{kim2026connectable}
 \citation{kim2026connected}
+\citation{kim2026connected}
+\citation{kim2026connected}
+\citation{zarkadas2023bpfof}
+\citation{yang2021flexpushdown}
+\citation{lee2023aide}
+\citation{lu2025fusion}
+\citation{reidys2023rackblox}
+\citation{bazzaz2025hotspot}
+\citation{wang2026nvmeof}
 \@writefile{toc}{\contentsline {section}{\numberline {II}Research Lineage}{2}{section.2}\protected@file@percent }
 \newlabel{sec:lineage}{{II}{2}{Research Lineage}{section.2}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-A}}Connectable Data Lake}{2}{subsection.2.1}\protected@file@percent }
@@ -19,88 +29,84 @@
 \citation{jeong2025upp}
 \citation{zarkadas2023bpfof}
 \citation{zhang2024dds}
-\citation{kwon2025dockerssd,moon2026offloadfs}
-\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces The cross-paper comparison reconstructed from the predecessor records; it does not assert an integrated invocation. Model, ModelStorage, ModelStorageBinding, Data Pond, Owned, Borrowed, and Cloned retain the Connectable definitions. Group B is the Connected Data Lake Environment; B1 (Conventional) retrieves raw data for client filtering, and B3 (Offloading, Wasm) filters through the gateway; Wasm means WebAssembly. GiB and MiB mean gibibytes and mebibytes; RBD retains Connected's Ceph RBD block device label. Solid arrows are resource relations or data flows described by the predecessors. Dashed arrows mark cross-paper relations for which a separate transfer volume or the set of storage nodes or replicas supplying input ranges is not reported.}}{3}{figure.1}\protected@file@percent }
-\newlabel{fig:handoff}{{1}{3}{The cross-paper comparison reconstructed from the predecessor records; it does not assert an integrated invocation. Model, ModelStorage, ModelStorageBinding, Data Pond, Owned, Borrowed, and Cloned retain the Connectable definitions. Group B is the Connected Data Lake Environment; B1 (Conventional) retrieves raw data for client filtering, and B3 (Offloading, Wasm) filters through the gateway; Wasm means WebAssembly. GiB and MiB mean gibibytes and mebibytes; RBD retains Connected's Ceph RBD block device label. Solid arrows are resource relations or data flows described by the predecessors. Dashed arrows mark cross-paper relations for which a separate transfer volume or the set of storage nodes or replicas supplying input ranges is not reported}{figure.1}{}}
-\@writefile{toc}{\contentsline {section}{\numberline {III}Related Work}{3}{section.3}\protected@file@percent }
-\newlabel{sec:related}{{III}{3}{Related Work}{section.3}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-A}}Storage Functions and Data Operation Offloading}{3}{subsection.3.1}\protected@file@percent }
-\@writefile{lot}{\contentsline {table}{\numberline {I}{\ignorespaces Group B (Connected Data Lake Environment) endpoints across the research lineage. CRD means Custom Resource Definition; B1 (Conventional) uses client filtering; B2 (Offloading, native) and B3 (Offloading, Wasm) use native and WebAssembly gateway filtering; Wasm means WebAssembly.}}{3}{table.1}\protected@file@percent }
-\newlabel{tab:lineage}{{I}{3}{Group B (Connected Data Lake Environment) endpoints across the research lineage. CRD means Custom Resource Definition; B1 (Conventional) uses client filtering; B2 (Offloading, native) and B3 (Offloading, Wasm) use native and WebAssembly gateway filtering; Wasm means WebAssembly}{table.1}{}}
+\citation{kwon2025dockerssd}
+\citation{moon2026offloadfs}
 \citation{lee2023aide}
 \citation{lu2025fusion}
-\citation{vuppalapati2020snowflake}
-\citation{yang2021flexpushdown,durner2023anyblob}
-\citation{tang2024alluxio}
+\citation{yang2021flexpushdown}
 \citation{reidys2023rackblox}
 \citation{bazzaz2025hotspot}
 \citation{sun2025scalio}
 \citation{wang2026nvmeof}
-\citation{sreekanti2020cloudburst}
-\citation{zhao2025rtsfaas,men2026duhu}
-\citation{zhang2019shredder,zhong2022xrp}
-\citation{chakraborty2022skyhook}
-\citation{lee2023aide,lu2025fusion}
-\citation{zarkadas2023bpfof,zhang2024dds}
-\citation{kwon2025dockerssd,moon2026offloadfs}
-\citation{reidys2023rackblox,sun2025scalio,wang2026nvmeof}
-\citation{kim2026connectable,kim2026connected}
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-B}}Query Pushdown and Data Placement}{4}{subsection.3.2}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-C}}Network--Storage Coordination}{4}{subsection.3.3}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces The observed complete four-condition block. Orange identifies the Data Source selected using Connected Table 6 vocabulary, blue identifies where the fixed line-selection operation executes, and arrow labels give reconciled application data transmitted on the named scheduled connection. The absent storage-node--server-node arrow means that the server-local copy is read and that scheduled connection is not opened. Client filtering follows the \emph  {compute-pulls-data} relation; server-node filtering reproduces the filtered-data behavior described by Result Return. The rounded 31.79-gigabyte (GB) and 6.97-megabyte (MB) labels correspond to the exact 31,788,301,041-byte input and 6,966,888-byte result. They exclude application framing, transport headers, retransmissions, link-layer traffic, and ambient traffic.}}{3}{figure.1}\protected@file@percent }
+\newlabel{fig:handoff}{{1}{3}{The observed complete four-condition block. Orange identifies the Data Source selected using Connected Table 6 vocabulary, blue identifies where the fixed line-selection operation executes, and arrow labels give reconciled application data transmitted on the named scheduled connection. The absent storage-node--server-node arrow means that the server-local copy is read and that scheduled connection is not opened. Client filtering follows the \emph {compute-pulls-data} relation; server-node filtering reproduces the filtered-data behavior described by Result Return. The rounded 31.79-gigabyte (GB) and 6.97-megabyte (MB) labels correspond to the exact 31,788,301,041-byte input and 6,966,888-byte result. They exclude application framing, transport headers, retransmissions, link-layer traffic, and ambient traffic}{figure.1}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {I}{\ignorespaces Research lineage and experimental separation. A Data Pond is an independently deployed and managed object-storage unit. Connected defines data operation offloading as execution within the storage node. In Connected's Group B evaluation, however, its Figure 8 places the gateway on a server node, its Table 6 lists storage-node access as the Data Source, and both server-side operations execute on the server node. Result Return sends only filtered data to the client. This experiment preserves those labels but selects between two fixed Data Source copies; it does not perform storage placement.}}{3}{table.1}\protected@file@percent }
+\newlabel{tab:lineage}{{I}{3}{Research lineage and experimental separation. A Data Pond is an independently deployed and managed object-storage unit. Connected defines data operation offloading as execution within the storage node. In Connected's Group B evaluation, however, its Figure 8 places the gateway on a server node, its Table 6 lists storage-node access as the Data Source, and both server-side operations execute on the server node. Result Return sends only filtered data to the client. This experiment preserves those labels but selects between two fixed Data Source copies; it does not perform storage placement}{table.1}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {III}Related Work}{3}{section.3}\protected@file@percent }
+\newlabel{sec:related}{{III}{3}{Related Work}{section.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-A}}Storage Functions and Data Operation Offloading}{3}{subsection.3.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-B}}Network--Storage Coordination and Data Placement}{3}{subsection.3.2}\protected@file@percent }
+\citation{kim2026connectable}
+\citation{lee2023memtis}
+\citation{maruf2023tpp}
+\citation{sun2023demystifying}
+\citation{xiang2024nomad}
+\citation{liu2025cxl}
+\citation{kim2026connected}
+\citation{oliner2007supercomputers,zhu2023loghub}
+\citation{kim2026connected}
+\@writefile{lot}{\contentsline {table}{\numberline {II}{\ignorespaces Selected related mechanisms and observation boundaries, listed per work. Data Source denotes selection of the server-local or separate storage-node copy. Connected's reported condition-level network transfer volume is non-additive with the present per-connection application-byte observations.}}{4}{table.2}\protected@file@percent }
+\newlabel{tab:related}{{II}{4}{Selected related mechanisms and observation boundaries, listed per work. Data Source denotes selection of the server-local or separate storage-node copy. Connected's reported condition-level network transfer volume is non-additive with the present per-connection application-byte observations}{table.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-C}}Page and Tiered-Memory Systems}{4}{subsection.3.3}\protected@file@percent }
 \@writefile{toc}{\contentsline {section}{\numberline {IV}Analysis Boundaries}{4}{section.4}\protected@file@percent }
 \newlabel{sec:method}{{IV}{4}{Analysis Boundaries}{section.4}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-A}}Source Record}{4}{subsection.4.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-B}}Network Comparison}{4}{subsection.4.2}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-C}}Storage Comparison}{4}{subsection.4.3}\protected@file@percent }
-\citation{reidys2023rackblox,sun2025scalio,wang2026nvmeof}
-\@writefile{lot}{\contentsline {table}{\numberline {II}{\ignorespaces Closest related evidence. AIDE and XRP are cited system names; BPF-oF denotes the cited remote-storage pushdown system; DDS denotes data-processing-unit-optimized Disaggregated Storage; DPU means data processing unit; OSD means object storage daemon; SSD means solid-state drive. ``Client'' in the network column means that the publication reports client-observed traffic rather than all physical paths.}}{5}{table.2}\protected@file@percent }
-\newlabel{tab:related}{{II}{5}{Closest related evidence. AIDE and XRP are cited system names; BPF-oF denotes the cited remote-storage pushdown system; DDS denotes data-processing-unit-optimized Disaggregated Storage; DPU means data processing unit; OSD means object storage daemon; SSD means solid-state drive. ``Client'' in the network column means that the publication reports client-observed traffic rather than all physical paths}{table.2}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-D}}Published Environment}{5}{subsection.4.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-A}}Experimental Question and Factors}{4}{subsection.4.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-B}}Network Observation and Decision Rule}{4}{subsection.4.2}\protected@file@percent }
+\citation{kim2026connected}
+\citation{kim2026connected}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-C}}Physical Environment}{5}{subsection.4.3}\protected@file@percent }
 \@writefile{toc}{\contentsline {section}{\numberline {V}Network Transfer Volume}{5}{section.5}\protected@file@percent }
 \newlabel{sec:network}{{V}{5}{Network Transfer Volume}{section.5}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-A}}Group B Result}{5}{subsection.5.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-B}}Accelerated Data Transfer}{5}{subsection.5.2}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {VI}Storage Placement}{5}{section.6}\protected@file@percent }
-\newlabel{sec:storage}{{VI}{5}{Storage Placement}{section.6}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-A}}ModelStorageBinding and Dataset Endpoint}{5}{subsection.6.1}\protected@file@percent }
-\citation{chakraborty2022skyhook,lee2023aide,lu2025fusion}
-\@writefile{lot}{\contentsline {table}{\numberline {III}{\ignorespaces Published Group B (Connected Data Lake Environment). B1 (Conventional), B2 (Offloading, native), and B3 (Offloading, Wasm) retain the Connected condition names; Wasm means WebAssembly. CPU means central processing unit; EXT4 is the fourth extended filesystem; HTTP is Hypertext Transfer Protocol; RBD retains Connected's Ceph RBD block device label; TCP is Transmission Control Protocol; Linux SO and TCP labels are the published socket-option names. GB, GiB, TB, and TiB are gigabytes, gibibytes, terabytes, and tebibytes; Gb/s is gigabits per second; ms means milliseconds.}}{6}{table.3}\protected@file@percent }
-\newlabel{tab:environment}{{III}{6}{Published Group B (Connected Data Lake Environment). B1 (Conventional), B2 (Offloading, native), and B3 (Offloading, Wasm) retain the Connected condition names; Wasm means WebAssembly. CPU means central processing unit; EXT4 is the fourth extended filesystem; HTTP is Hypertext Transfer Protocol; RBD retains Connected's Ceph RBD block device label; TCP is Transmission Control Protocol; Linux SO and TCP labels are the published socket-option names. GB, GiB, TB, and TiB are gigabytes, gibibytes, terabytes, and tebibytes; Gb/s is gigabits per second; ms means milliseconds}{table.3}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-B}}Gateway and Storage Nodes}{6}{subsection.6.2}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {VI-C}}Direct Node Access and the ``Decentralized Page Group''}{6}{subsection.6.3}\protected@file@percent }
-\@writefile{lot}{\contentsline {table}{\numberline {IV}{\ignorespaces Network records in the predecessor experiments. Group B is the Connected Data Lake Environment; B1 (Conventional) retrieves raw data for client filtering, and B3 (Offloading, Wasm) filters through the gateway; Wasm means WebAssembly. GiB and MiB mean gibibytes and mebibytes; s means seconds; RBD retains Connected's Ceph RBD block device label.}}{7}{table.4}\protected@file@percent }
-\newlabel{tab:network}{{IV}{7}{Network records in the predecessor experiments. Group B is the Connected Data Lake Environment; B1 (Conventional) retrieves raw data for client filtering, and B3 (Offloading, Wasm) filters through the gateway; Wasm means WebAssembly. GiB and MiB mean gibibytes and mebibytes; s means seconds; RBD retains Connected's Ceph RBD block device label}{table.4}{}}
-\@writefile{toc}{\contentsline {section}{\numberline {VII}Discussion}{7}{section.7}\protected@file@percent }
-\newlabel{sec:discussion}{{VII}{7}{Discussion}{section.7}{}}
-\@writefile{lot}{\contentsline {table}{\numberline {V}{\ignorespaces Storage-placement records in the cross-paper comparison. CRD means Custom Resource Definition; RBD retains Connected's Ceph RBD block device label.}}{7}{table.5}\protected@file@percent }
-\newlabel{tab:storage}{{V}{7}{Storage-placement records in the cross-paper comparison. CRD means Custom Resource Definition; RBD retains Connected's Ceph RBD block device label}{table.5}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {III}{\ignorespaces Fixed physical experiment environment. CPU: central processing unit; EXT4: fourth extended filesystem; MTU: maximum transmission unit; NVMe: Non-Volatile Memory Express; SSD: solid-state drive; TCP: Transmission Control Protocol. GNU: GNU's Not Unix; GPL: GNU General Public License; LGPL: GNU Lesser General Public License; MIT: Massachusetts Institute of Technology License. GB, GiB, Mb/s, MiB, B, and s denote decimal gigabytes, gibibytes, megabits per second, mebibytes, bytes, and seconds. CUBIC and BBR denote cubic-function and Bottleneck Bandwidth and Round-trip propagation time congestion control.}}{6}{table.3}\protected@file@percent }
+\newlabel{tab:environment}{{III}{6}{Fixed physical experiment environment. CPU: central processing unit; EXT4: fourth extended filesystem; MTU: maximum transmission unit; NVMe: Non-Volatile Memory Express; SSD: solid-state drive; TCP: Transmission Control Protocol. GNU: GNU's Not Unix; GPL: GNU General Public License; LGPL: GNU Lesser General Public License; MIT: Massachusetts Institute of Technology License. GB, GiB, Mb/s, MiB, B, and s denote decimal gigabytes, gibibytes, megabits per second, mebibytes, bytes, and seconds. CUBIC and BBR denote cubic-function and Bottleneck Bandwidth and Round-trip propagation time congestion control}{table.3}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {IV}{\ignorespaces All scheduled attempts in frozen order. Separate and local denote selection of the separate storage-node and server-local Data Sources; client and server denote operation location. Storage--server and server--client are the two scheduled connections. Sender and receiver give application bytes (B) separately. Input is 31,788,301,041 B and result is 6,966,888 B. Pass means that the received stream reproduced its fixed digest. A dash follows an observed not-opened state and its zero associated counters. No attempt failed, was excluded, or was repeated.}}{6}{table.4}\protected@file@percent }
+\newlabel{tab:network}{{IV}{6}{All scheduled attempts in frozen order. Separate and local denote selection of the separate storage-node and server-local Data Sources; client and server denote operation location. Storage--server and server--client are the two scheduled connections. Sender and receiver give application bytes (B) separately. Input is 31,788,301,041 B and result is 6,966,888 B. Pass means that the received stream reproduced its fixed digest. A dash follows an observed not-opened state and its zero associated counters. No attempt failed, was excluded, or was repeated}{table.4}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {VI}Storage Placement}{6}{section.6}\protected@file@percent }
+\newlabel{sec:storage}{{VI}{6}{Storage Placement}{section.6}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {V}{\ignorespaces Derived matched comparisons from Table~\ref {tab:network}. Data Source is the server-local or separate storage-node copy. Client filtering follows compute-pulls-data; server-node filtering reproduces Result Return behavior. Storage--server and Server--client name the two scheduled connection positions. Absent denotes an unopened connection; complete input and filtered result denote 31,788,301,041 and 6,966,888 application bytes. Each row changes one factor, holds the parenthetical factor fixed, and derives its arrows from the four observations.}}{6}{table.5}\protected@file@percent }
+\newlabel{tab:storage}{{V}{6}{Derived matched comparisons from Table~\ref {tab:network}. Data Source is the server-local or separate storage-node copy. Client filtering follows compute-pulls-data; server-node filtering reproduces Result Return behavior. Storage--server and Server--client name the two scheduled connection positions. Absent denotes an unopened connection; complete input and filtered result denote 31,788,301,041 and 6,966,888 application bytes. Each row changes one factor, holds the parenthetical factor fixed, and derives its arrows from the four observations}{table.5}{}}
+\citation{kim2026connected}
+\citation{kim2026connectable}
+\citation{kim2026connected}
 \bibstyle{IEEEtran}
 \bibdata{refs}
-\bibcite{pioli2024edge}{1}
-\bibcite{zhang2019shredder}{2}
-\bibcite{chakraborty2022skyhook}{3}
-\bibcite{kim2026connectable}{4}
-\bibcite{kim2026connected}{5}
-\bibcite{zhong2022xrp}{6}
-\bibcite{jeong2025upp}{7}
-\bibcite{zarkadas2023bpfof}{8}
-\bibcite{zhang2024dds}{9}
-\bibcite{kwon2025dockerssd}{10}
-\bibcite{moon2026offloadfs}{11}
-\bibcite{lee2023aide}{12}
-\bibcite{lu2025fusion}{13}
-\bibcite{vuppalapati2020snowflake}{14}
-\bibcite{yang2021flexpushdown}{15}
-\bibcite{durner2023anyblob}{16}
-\bibcite{tang2024alluxio}{17}
-\bibcite{reidys2023rackblox}{18}
-\bibcite{bazzaz2025hotspot}{19}
-\bibcite{sun2025scalio}{20}
-\bibcite{wang2026nvmeof}{21}
-\bibcite{sreekanti2020cloudburst}{22}
-\bibcite{zhao2025rtsfaas}{23}
-\bibcite{men2026duhu}{24}
-\@writefile{toc}{\contentsline {section}{\numberline {VIII}Conclusion}{8}{section.8}\protected@file@percent }
-\newlabel{sec:conclusion}{{VIII}{8}{Conclusion}{section.8}{}}
-\@writefile{toc}{\contentsline {section}{References}{8}{section*.1}\protected@file@percent }
+\bibcite{kim2026connected}{1}
+\bibcite{kim2026connectable}{2}
+\bibcite{zarkadas2023bpfof}{3}
+\bibcite{yang2021flexpushdown}{4}
+\bibcite{lee2023aide}{5}
+\bibcite{lu2025fusion}{6}
+\bibcite{reidys2023rackblox}{7}
+\bibcite{bazzaz2025hotspot}{8}
+\bibcite{wang2026nvmeof}{9}
+\@writefile{toc}{\contentsline {section}{\numberline {VII}Discussion}{7}{section.7}\protected@file@percent }
+\newlabel{sec:discussion}{{VII}{7}{Discussion}{section.7}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {VIII}Conclusion}{7}{section.8}\protected@file@percent }
+\newlabel{sec:conclusion}{{VIII}{7}{Conclusion}{section.8}{}}
+\@writefile{toc}{\contentsline {section}{References}{7}{section*.1}\protected@file@percent }
+\bibcite{zhang2019shredder}{10}
+\bibcite{chakraborty2022skyhook}{11}
+\bibcite{zhong2022xrp}{12}
+\bibcite{jeong2025upp}{13}
+\bibcite{zhang2024dds}{14}
+\bibcite{kwon2025dockerssd}{15}
+\bibcite{moon2026offloadfs}{16}
+\bibcite{sun2025scalio}{17}
+\bibcite{lee2023memtis}{18}
+\bibcite{maruf2023tpp}{19}
+\bibcite{sun2023demystifying}{20}
+\bibcite{xiang2024nomad}{21}
+\bibcite{liu2025cxl}{22}
+\bibcite{oliner2007supercomputers}{23}
+\bibcite{zhu2023loghub}{24}
 \gdef \@abspage@last{8}

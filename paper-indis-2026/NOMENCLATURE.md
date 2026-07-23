@@ -1,119 +1,118 @@
 # Nomenclature
 
-This file governs terminology in `main.tex`. Terms are drawn from the two predecessor papers unless marked as a present-paper experimental term, cited system name, or experimental-environment name.
+This file governs every abbreviation, symbol, condition label, and specialized term in `main.tex`. Predecessor terms retain the meanings given by the Connectable Data Lake and Connected Data Lake papers. Present-paper terms describe only the fixed experiment.
 
 ## Predecessor terms permitted throughout the paper
 
 | Term | Meaning and source scope |
 |---|---|
-| Connectable Data Lake | Kubernetes Custom Resource Definition/Operator-based provisioning and synchronization framework for object storage and datasets; Connected frames it as Ops-centric. |
-| Connected Data Lake | Dev-centric programmable data layer that adds WebAssembly data operations to provisioned storage. |
+| Connectable Data Lake | Framework that automates provisioning and inter-regional synchronization of object storage and datasets; the later Connected paper calls it the Ops-centric layer for physical and logical orchestration of storage infrastructure. |
+| Connected Data Lake | Dev-centric programmable storage layer that injects programmable compute capabilities into storage provisioned by Connectable. |
+| independent but complementary | Connected's relation between the two frameworks; the paper does not claim an integrated implementation. |
 | Data Pond | Independently deployed and managed object-storage unit. |
 | Model | Connectable resource defining dataset metadata and schema. |
-| ModelStorage | Connectable resource that creates storage in Owned mode, refers to external storage in Borrowed mode, or replicates existing storage in Cloned mode. |
+| ModelStorage | Connectable resource managing storage in Owned, Borrowed, or Cloned mode. |
 | ModelStorageBinding | Connectable resource binding a dataset to storage in Owned or Cloned mode. |
-| Owned / Borrowed / Cloned | ModelStorage deployment modes; Borrowed is not a ModelStorageBinding mode. |
-| Owned / Cloned | ModelStorageBinding modes for exclusive dataset management and synchronization, respectively. |
-| Pull / Push | Dataset-synchronization actions. |
-| Always / OnCreate / OnDelete / Never | Dataset-synchronization rules applied to Pull and Push. |
-| Dataset Synchronization | Connectable dataset transfer controlled by ModelStorageBinding. |
-| Data Pond Synchronization | Label in the Connectable Data Lake block of Connectable Figure 2. |
-| storage synchronization | Connectable Section 4.2 relation: continuously active, one-to-one storage mirroring that is always one-directional. |
-| Accelerated Data Transfer | Future-work label in the Connected Data Lake block of Connectable Figure 2; not an evaluated property. |
-| Direct Node Access | Future-work label in the Connected Data Lake block of Connectable Figure 2 for direct hardware access; not a conformance rule. |
-| “Decentralized Page Group” | Future-work label in the Connected Data Lake block of Connectable Figure 2 for decentralized page management and topology-aware placement; not an implemented protocol in the predecessor record. |
-| Ops-centric / Dev-centric | Connected paper’s names for the Connectable orchestration axis and Connected programmable-compute axis. |
-| compute-pulls-data | Connected name for the conventional relation in which computation retrieves data for processing. |
-| data operation offloading | Connected's name for executing user-defined data operations within the storage node. In its evaluated log-filtering path, the gateway dispatches the operation, the filter reads the paper-labeled local block device through eDMA/io_uring, and only filtered data return to the client. |
-| in-storage-node | Connected comparison-table property: execution on the same node that holds the data without an additional network hop. |
-| Storage Provisioning | First step in Connected's five-step process. |
-| Overlay Configuration | Second step in Connected's five-step process. |
-| Logic Deployment | Third step in Connected's five-step process. |
-| API Binding & Execution | Fourth step in Connected's five-step process. |
-| Result Return | Fifth step in Connected's five-step process. |
+| Owned / Borrowed / Cloned | ModelStorage modes; Borrowed is not a ModelStorageBinding mode. |
+| Pull / Push | Connectable dataset-synchronization operations. |
+| Always / OnCreate / OnDelete / Never | Connectable rules applied to Pull and Push. |
+| storage synchronization | Continuous one-directional, one-to-one storage mirroring from source to target. |
+| Direct Node Access | Connectable future direction for direct control of node resources. |
+| “Decentralized Page Group” | Connectable future direction for decentralized page management and topology-aware volume placement. |
+| Accelerated Data Transfer | Connectable future direction for processing or offload at network and storage layers. |
+| Ops-centric / Dev-centric | Connected's names for the Connectable orchestration layer and Connected programmable-compute layer. |
+| dataset provisioning | Allocation of appropriate virtual or logical storage space. |
+| storage provisioning | Allocation of appropriate physical storage space. |
+| physical location of the data | Connected's physical-storage consequence of dataset migration. |
+| Data Source | Connected Table 6 column; the experiment adopts that vocabulary and defines its levels by selection of a fixed server-local copy or a fixed copy on a separate storage node. The selection is not provisioning, migration, or storage-placement change. |
+| compute-pulls-data | Connected's conventional relation in which computation retrieves data for processing. |
+| data operation offloading | Connected's relation in which data operations execute within the storage node. The experiment does not classify server-node filtering as predecessor conformance; it reproduces only the filtered-data behavior at Result Return. |
+| in-storage-node | Connected property: user code executes on the same node that holds the data without an additional network hop. The experiment does not reclassify predecessor conformance. |
+| Storage Provisioning | First step in Connected's five-step workflow. |
+| Overlay Configuration | Second step in Connected's five-step workflow. |
+| Logic Deployment | Third step in Connected's five-step workflow. |
+| API Binding & Execution | Fourth step in Connected's five-step workflow. |
+| Result Return | Fifth step in Connected's five-step workflow; only filtered data are sent back across the network to the client. |
+| Group B | Connected experiment group that compares client-side filtering with native and WebAssembly data operations through the gateway over the same Ceph-backed block device. |
+| network transfer volume | Connected Group B metric: total volume of data transmitted over the network. |
 
 ## Present-paper experimental terms
 
-| Term or symbol | Meaning | Scope |
+| Term | Meaning | Scope |
 |---|---|---|
-| selected input supplier / selected input-supplying node | The physical machine whose assigned local copy supplies the operation input for one trial. This paper's operational term; it does not assert exclusive ownership because byte-identical copies remain on H and G. | General after first definition; every visual repeats the definition. |
-| operation executes on C / operation executes on G | Present-paper assignments for the operation-execution machine. They are not Connected implementation modes. | General after first definition; every visual repeats the assignment. |
-| G-supplied input | Input-source level in which G's local instance supplies the operation input; H retains a byte-identical copy. | General after first definition; every visual repeats the definition. |
-| H-supplied input | Input-source level in which H's local instance supplies the operation input through H-to-G; G retains a byte-identical copy. | General after first definition; every visual repeats the definition. |
-| H | Physical input-copy node; selected input supplier only in H-supplied trials. The private address is retained only in the experiment record. | General after first definition; every visual repeats it. |
-| G | Fixed gateway, operation-execution node in G-executed trials, and selected supplier in G-supplied trials. The private address is retained only in the experiment record. | General after first definition; every visual repeats it. |
-| C | Physically distinct client and operation-execution node in C-executed trials. The private address is retained only in the experiment record. | General after first definition; every visual repeats it. |
-| I | Frozen complete input length: 31,788,301,041 bytes. | Experiment and results after definition; every visual repeats it. |
-| O | Frozen independently computed correct-result length: 6,966,888 bytes. | Experiment and results after definition; every visual repeats it. |
-| `V(H→G)` | Paper-defined reconciled application payload sent by H and received by G for a trial. It excludes framing and lower-layer headers. | General after first definition; every visual repeats it. |
-| `V(G→C)` | Paper-defined reconciled application payload sent by G and received by C for a trial. It excludes framing and lower-layer headers. | General after first definition; every visual repeats it. |
-| client-facing Result Return payload | In G-executed trials only, `V(G→C)` carrying the correct operation result toward C. This phrase combines Connected's Result Return boundary with the present-paper application-payload ledger; it is not full network transfer volume. | Research question, results, discussion, and conclusion only. |
-| two-check reference classification | Present-paper selected-instance mapping motivated by Connected's two *in-storage-node* conditions: selected-supplier/executor identity equality and zero H-to-G operation-input payload. Both H and G retain copies, so it is not a Connected conformance judgment. Correctness and complete ledgers are eligibility checks. | General after definition; do not call it Connected's predicate, a source rule, or a new metric. |
-| both checks hold / one or more checks fail / indeterminate | Manuscript labels for the present-paper reference outcomes. The first requires both checks; the second records a verified failure of either; the third records incomplete correctness or identity evidence. The raw experiment record may retain boolean classification fields. | General after the classification definition; every visual using a label repeats all three meanings. |
-| preceding H-to-G operation-input transfer | Positive `V(H→G)` carrying the selected input from its source toward execution. It operationalizes the additional-network-hop phrase for this fixed topology and is not an Internet Protocol hop count. | Experiment, results, and discussion after first definition. |
-| physical-machine identity / protocol fingerprint | Campaign-boundary identity tuple for the underlying physical machine, reconciled with the protocol fingerprint derived from machine and boot identifiers. Per-trial protocol fingerprints and endpoints identify participating machines; the fuller tuple is not claimed as independent per-trial evidence. | General after first definition; captions use the shorter physical-machine identity. |
-| endpoint payload ledger | Reconciled sender/receiver application-payload observations for one named endpoint transfer. | General after first definition; every visual repeats it. |
-| operation-input payload | Application payload carrying the complete selected input toward its execution machine. | General after first definition. |
-| correctness oracle | Frozen correct-result byte length and digest computed independently before measurement. | Experiment and results after definition. |
-| complete crossover block | One occurrence of all four selected-input-supplier/execution conditions. | Experiment and results after definition. |
-| application framing | Bytes added by the experiment protocol and reported separately from application payload. | General after first definition; every visual repeats it. |
-| `ERROR` / `Thunderbird.log` | Frozen literal selection sequence and dataset identifier used by the experiment. | Experiment and results only. |
-| `op` | Figure-only abbreviation for the fixed operation. | Figure 1 only; its caption repeats the definition. |
+| Data Source selection | Selection of which of the two fixed node copies supplies the input; both copies remain available and no placement or migration operation occurs. | General after first definition; every visual defines the levels. |
+| server-local Data Source | Selection of the fixed input copy on the server node; an identical copy remains on the separate storage node. | Abstract and general prose after contextual definition; every visual defines the level. |
+| separate storage-node Data Source | Selection of the fixed input copy on the separate storage node; an identical copy remains on the server node. | Abstract and general prose after contextual definition; every visual defines the level. |
+| client filtering | The fixed `ERROR` line-selection operation executed at the client, following the compute-pulls-data relation. | General after first definition; every visual defines it. |
+| server-node filtering | The same fixed operation executed at the server node; it reproduces only the filtered-data behavior described by Result Return. | General after first definition; every visual defines it. |
+| application data transmitted | Reconciled sender and receiver application-byte count on one named experiment connection. It excludes framing, transport headers, retransmissions, link-layer traffic, switch traffic, storage-internal traffic, and ambient traffic. | Abstract and general prose after contextual definition; every visual repeats the boundary. |
+| storage-node--server-node connection | First named experiment connection. It is absent when the Data Source is server-local. | Abstract and general prose after contextual definition; every visual defines it. |
+| server-node--client-node connection | Second named experiment connection. It carries the complete input for client filtering or the filtered result for server-node filtering. | Abstract and general prose after contextual definition; every visual defines it. |
+| absent connection | Condition state in which the named scheduled connection is not opened and all associated counters remain zero; it is not a host-wide traffic observation. | General after contextual definition; every visual defines it. |
+| complete input / input | The fixed 31,788,301,041-byte Thunderbird log; Table IV uses “input” after defining the exact value in its caption. | Abstract and general prose after contextual definition; every visual gives the exact length. |
+| filtered result / result | The fixed correct 6,966,888-byte output for records containing `ERROR`; Table IV uses “result” after defining the exact value in its caption. | Abstract and general prose after contextual definition; every visual gives the exact length. |
+| four-condition block | One occurrence of both Data Source levels crossed with both operation locations. | Introduction and general prose after contextual definition. |
+| endpoint-accounting protocol | Predeclared connection-state, sender/receiver application-byte, fixed-digest, and rejection rules for the two scheduled connection positions. Endpoint reconciliation is its integrity procedure, not a claimed tracing advance. | Introduction, Analysis, Discussion, and Conclusion after definition. |
+| identification test | Role-level test of whether the correct Result Return payload, fixed by byte count and digest, identifies the preceding scheduled connection state; one verified matched pair with the same payload and different preceding states rejects identification. It is not a claim about timing, another client-visible observable, or either predecessor implementation. | Introduction, Analysis, Discussion, and Conclusion after definition. |
+| role-level counterexample | The complete matched pair that rejects the identification tested by the paper within the disclosed roles, workload, block, and topology. | Introduction and Discussion after the identification test is defined. |
+| pass | Table IV state showing that an opened connection's received stream reproduced the applicable fixed digest. | Table IV only; defined in its caption. |
+| frozen executable | Byte-identical Rust experiment program used by all three roles and identified by its Secure Hash Algorithm 256-bit digest. | Analysis only. |
+| four-condition schedule | Order of the four factor combinations fixed before the first result and identified by its digest. | Analysis only. |
+| physical-role manifest | Fixed physical identities, interfaces, routes, data identities, and role assignments identified by its digest. | Analysis only. |
+| C locale | Locale used by the pre-campaign literal-byte evaluator that produced the result oracle independently of the frozen experiment executable. | Analysis only. |
+| Supplementary Artifact 1 / companion archive | Submitted archive accompanying the paper with the frozen executable, schedule, physical-role manifest, all four attempt records, separate endpoint records, completion markers, and portable per-condition checksums. | Analysis only. |
+| `ERROR` | Fixed literal byte sequence used for line selection. | Research Lineage, Analysis, results, and their captions. |
 
 ## Abbreviations and cited system names
 
 | Form | Expansion or role | Scope |
 |---|---|---|
-| API | Application Programming Interface. | General after first expansion. |
-| Ops-to-Dev | Connected's name for the interaction workflow from infrastructure orchestration to programmable data operations. | Lineage after first definition. |
-| BPF-oF | Cited remote-storage pushdown system name. | Related work only. |
-| cgroup | Connectable's Linux control-group interface label for node-level control. | Research lineage and Direct Node Access discussion only. |
-| CRD | Custom Resource Definition. | General after first expansion; captions repeat it. |
-| CXL | Compute Express Link. | Research lineage only. |
-| DDS | Cited data-processing-unit-optimized Disaggregated Storage system name. | Related work only. |
-| DPU | Data processing unit. | Related work/captions after expansion. |
-| eBPF | Extended Berkeley Packet Filter. | General after first expansion. |
-| eDMA | Connected's name for an abstracted input/output instruction-set interface that connects WebAssembly modules to asynchronous input/output; the predecessor does not expand it as an acronym. | General after this source-defined role is stated. |
-| EXT4 | Fourth extended filesystem. | Experimental analysis, environment, and results after first expansion; captions repeat it. |
-| HTTP | Hypertext Transfer Protocol. | Published environment only. |
-| I/O | Input/output. | Experimental environment and predecessor descriptions after first expansion; captions repeat it. |
-| OSD | Object storage daemon. | Related-work table only; caption expands it. |
-| RBD | `Ceph RBD block device`, the label used by Connected. | General after first identification; captions repeat the source label. |
-| S3 | Amazon Simple Storage Service. | Lineage only after first expansion. |
-| SHA-256 | Secure Hash Algorithm 256-bit digest used for the frozen input, independently computed result oracle, artifact, manifest, and schedule identities. | Experiment and results after first expansion; captions repeat it when used. |
-| SSD | Solid-state drive. | Related-work table only; caption expands it. |
-| TCP | Transmission Control Protocol. | Published environment only. |
-| CPU | Central processing unit. | Connected measurement name and published environment. |
-| GNU | GNU's Not Unix project name, used in the C library name. | Published environment only. |
-| GPL | GNU General Public License. | Published environment only; the exact license identifier remains verbatim. |
-| MTU | Maximum transmission unit. | Published environment only; its table caption expands it. |
-| CUBIC | Cubic-function Transmission Control Protocol congestion-control algorithm. | Published environment only; its table caption defines it. |
-| BBR | Bottleneck Bandwidth and Round-trip propagation time congestion control. | Published environment only; its table caption expands it. |
-| Wasm | Connected's abbreviation for WebAssembly. | Only when reproducing predecessor terminology; prefer WebAssembly in prose. |
-| AIDE, Alluxio, AnyBlob, Arrow, Borg, Cloudburst, Colossus, DockerSSD, Duhu, FlexPushdownDB, Fusion, OffloadFS, Parquet, RackBlox, Scalio, Shredder, Skyhook, Snowflake, UPP, XRP | Cited system or project names, not coins introduced by this paper. | Related work and evidence comparisons only. |
-| SmartSSD | Cited smart-storage device name. | Related work only. |
+| AIDE | Cited system name. | Related work and its table only. |
+| API | Application programming interface; it appears in the exact Connected step label API Binding & Execution and is expanded at first use. | Predecessor workflow only. |
+| BBR | Bottleneck Bandwidth and Round-trip propagation time congestion control. | Experimental environment table only. |
+| BPF-oF | Cited remote-storage pushdown system name. | Related work and its table only. |
+| CPU | Central processing unit. | Experimental environment table only. |
+| CUBIC | Cubic-function Transmission Control Protocol congestion control. | Experimental environment table only. |
+| CXL | Compute Express Link; it occurs only in cited titles in the rendered bibliography because the prose uses the expanded form. | Bibliography only. |
+| DDS | Cited data-processing-unit-optimized Disaggregated Storage system name. | Related work and its table only. |
+| EXT4 | Fourth extended filesystem. | Experimental analysis and environment table only. |
+| GNU | GNU's Not Unix. | Experimental environment table only. |
+| GPL | GNU General Public License. | Experimental environment table only. |
+| LGPL | GNU Lesser General Public License. | Experimental environment table only. |
+| MEMTIS | Cited system name. | Related work and its table only. |
+| MIT | Massachusetts Institute of Technology License name. | Experimental environment table only. |
+| MTU | Maximum transmission unit. | Experimental environment table only. |
+| NVMe | Non-Volatile Memory Express. | Experimental environment table only after caption definition. |
+| SSD | Solid-state drive. | Experimental environment table only after caption definition. |
+| TCP | Transmission Control Protocol. | Experimental environment table only. |
+| TPP | Transparent Page Placement cited system name. | Related work and its table only. |
+| UPP | Universal Predicate Pushdown cited system name. | Related work and its table only. |
+| XRP | Cited system name. | Related work and its table only. |
+| Alluxio, AnyBlob, Cloudburst, DockerSSD, Duhu, FlexPushdownDB, Fusion, Nomad, OffloadFS, RackBlox, Scalio, Shredder, Skyhook, SmartSSD, Snowflake | Cited system, device, or project names, not terms introduced by this paper. | Related work and its table only. |
+| Loghub | Cited log collection containing the fixed Thunderbird dataset. | Analysis after source definition. |
+| Thunderbird | Fixed supercomputer-log dataset used by the predecessor and present experiment. | Abstract and general prose after contextual definition. |
+| Parquet | Cited columnar data format used by Fusion. | Related work only. |
 
 ## Units
 
 | Unit | Meaning |
 |---|---|
-| s | seconds |
-| ms | milliseconds |
-| ns | nanoseconds |
 | B | bytes |
-| GB / TB | decimal gigabytes / terabytes |
-| GiB / MiB / TiB | gibibytes / mebibytes / tebibytes |
-| Gb/s | gigabits per second |
+| s | seconds |
+| GB | decimal gigabytes |
+| MB | decimal megabytes |
+| GiB | gibibytes |
+| MiB | mebibytes |
 | Mb/s | megabits per second |
 
-## Environment-only product and software names
+## Environment-only names
 
-Supermicro SYS-220BT-DNTR, Supermicro SYS-1029U-TN10RT, QuantaGrid D52G-4U, Intel Xeon Silver 4310, Intel Xeon Bronze 3204, Intel Xeon Gold 5118, Rust, Ubuntu, Linux, and EXT4 are limited to the experimental environment and reproducibility record. Ceph, WebAssembly, eDMA, Kubernetes, Non-Volatile Memory Express, and the remaining cited product names may appear outside the environment only when reproducing a predecessor or cited-system role. None may imply that the present experiment instantiated those mechanisms.
+Supermicro SYS-220BT-DNTR, Supermicro SYS-1029U-TN10RT, QuantaGrid D52G-4U, Intel Xeon Silver 4310, Intel Xeon Bronze 3204, Intel Xeon Gold 5118, Ubuntu, Linux, Rust, GNU C Library, CUBIC, BBR, EXT4, and the disclosed license identifiers are restricted to the experimental environment. Ceph, Kubernetes, WebAssembly, and Non-Volatile Memory Express may appear elsewhere only when reproducing a predecessor or cited-system role.
 
 ## Fixed author and funding text
 
-IITP, ITRC, MSIT, MOTIR, GIST, AI, ICT, grant identifiers, and the exact punctuation in the author/funding block are immutable under `PAPER-GUIDELINE.md` item 40. Their occurrence is not editable for first-use expansion.
+IITP, ITRC, MSIT, MOTIR, GIST, AI, ICT, and every grant identifier occur only in the immutable author and funding block required by `PAPER-GUIDELINE.md` item 40. They are exempt from editable first-use rules.
 
-## Prohibited terms and coins
+## Prohibited terms and claims
 
-The manuscript must not introduce a new audit-framework name, holdout label, identifiability symbol, logical path-sum metric, or percentage derived by summing link layers. In particular, the retired Group A, Group B, B1, B2, B3, `H_A`, `H_N`, `H_S`, `B(c)`, `X/Y/Z`, and `49.99%` constructs are prohibited as present-paper experimental terms. Campaign prose must not claim an only or sole physical holder; source quotation may retain Connected's exact phrase “the same node that holds the data.” The H-supplied/G-executed condition must not be called Connected data operation offloading, storage-side execution, or *in-storage-node* execution.
+The manuscript must not use H/G/C machine coins, I/O byte symbols, `selected storage source`, `selected instance`, `selected supplier`, `supplying set`, `two-check reference classification`, `both checks hold`, logical path-sum metrics, or a percentage computed by summing the two connections. It must not classify the predecessor's in-storage-node conformance. It must not equate the two application-data observations with hop count, packet traffic, link-layer traffic, or complete network transfer volume. It must not claim first storage-side execution, first query pushdown, first physical co-location, first network--storage co-design, first path telemetry, or first page/tier placement.

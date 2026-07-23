@@ -1,88 +1,24 @@
-# Round 05 — Reviewer A
+# Round 05 — PDF-only reviewer A
 
-Verified SHA-256: `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9`
+- SHA-256 before review: `b8c70ce0d98ca768a6e38e377302a4093dfad1c8066b9e8f86c307026353ebce`
+- SHA-256 after review: `b8c70ce0d98ca768a6e38e377302a4093dfad1c8066b9e8f86c307026353ebce`
 
-## 51 numbered statuses
-
-| # | Reproducibility check | Status | Finding |
-|---:|---|---|---|
-| 1 | Candidate hash | Accept | — |
-| 2 | Eight-page visual pass | Accept | — |
-| 3 | Title identifies domain | Accept | — |
-| 4 | Author provenance | Accept | — |
-| 5 | Abstract question coverage | Accept | — |
-| 6 | Abstract reproducibility detail balance | Minor Revision | P1 |
-| 7 | Abstract result scope | Accept | — |
-| 8 | Introduction terminology | Accept | — |
-| 9 | Predecessor citations | Accept | — |
-| 10 | Same-node predicate | Accept | — |
-| 11 | Binary network question | Accept | — |
-| 12 | Binary storage question | Accept | — |
-| 13 | Co-reference falsifier | Accept | — |
-| 14 | Metric-boundary rule | Accept | — |
-| 15 | Contribution boundaries | Accept | — |
-| 16 | No new experiment disclosed | Accept | — |
-| 17 | Source record sections cited | Accept | — |
-| 18 | Corpus cardinality | Accept | — |
-| 19 | Corpus filenames | Major Revision | P2 |
-| 20 | Corpus digests printed/linked | Major Revision | P2 |
-| 21 | Supplement persistent locator | Major Revision | P2 |
-| 22 | Search labels printed | Accept | — |
-| 23 | Search commands/tool/case rules | Major Revision | P3 |
-| 24 | Visual-search procedure | Major Revision | P3 |
-| 25 | Search alias recall | Major Revision | P4 |
-| 26 | Context inspection | Accept | — |
-| 27 | Producer/consumer tracing | Accept | — |
-| 28 | Negative-entry double pass | Accept | — |
-| 29 | Independent reviewer/adjudication | Minor Revision | P5 |
-| 30 | Excluded evidence classes | Accept | — |
-| 31 | Network predicate reproducible | Accept | — |
-| 32 | Storage predicate reproducible | Accept | — |
-| 33 | Reported/partial/absent classes | Accept | — |
-| 34 | End-to-end audit replay | Major Revision | P2–P4 |
-| 35 | Workload identity | Accept | — |
-| 36 | Trial count | Accept | — |
-| 37 | Correctness hash control | Accept | — |
-| 38 | Cache-control disclosure | Accept | — |
-| 39 | Physical topology | Accept | — |
-| 40 | Runtime dependency version | Minor Revision | P6 |
-| 41 | Capacity units | Minor Revision | P7 |
-| 42 | Socket configuration | Accept | — |
-| 43 | Figure 1 relation legend | Accept | — |
-| 44 | Table I record categories | Accept | — |
-| 45 | Table II source-selection replay | Minor Revision | P8 |
-| 46 | Table III environment replay | Minor Revision | P6, P7 |
-| 47 | Table IV evidence replay | Major Revision | P2 |
-| 48 | Table V evidence replay | Major Revision | P2 |
-| 49 | Discussion limitations | Accept | — |
-| 50 | Conclusion traceability | Accept | — |
-| 51 | Visual scan burden | Minor Revision | P9 |
-
-## 12-element matrix
-
-| Element | Status | Finding |
-|---|---|---|
-| Title | Accept | — |
-| Abstract | Minor Revision | P1 |
-| Core claim | Major Revision | P2–P4 |
-| Contributions | Accept | — |
-| Hypotheses/questions | Accept | — |
-| Method/evidence design | Major Revision | P2–P5 |
-| Controls/statistical judgment | Minor Revision | P6, P7 |
-| Results | Major Revision | P2 |
-| Related work | Minor Revision | P8 |
-| Conclusion | Accept | — |
-| Format | Accept | — |
-| Readability | Minor Revision | P1, P9 |
-
-## Non-Accept findings
-
-- **P1 — Reproducibility detail overwhelms the abstract.** Locator: PDF p.1 Abstract. **Premise:** the abstract should summarize the evidence protocol rather than enumerate most of its schema. **Failure chain:** the long lists of required relation fields, hashes, topology gaps, and related mechanisms make the research question harder to recover, yet still do not provide the manifest needed to replay the audit.
-- **P2 — The evidence package has no recoverable identifier in the PDF.** Locator: PDF p.1 Abstract; p.2 supplement paragraph; p.4 §IV.A source-corpus paragraphs; p.8 references. **Premise:** every input to a reproducibility-critical audit must be uniquely retrievable. **Counterexample:** an investigator can assemble any 18 plausible interface files and claim conformance because the PDF gives neither filenames, hashes, artifact URL, nor supplement reference; differing assemblies may contain or omit the co-referenced relation.
-- **P3 — The search cannot be executed from the method description.** Locator: PDF p.4 §IV.A, opening right-column paragraph. **Premise:** a reproducible source search must state tool or manual procedure, case/substring rules, treatment of hyphenation, and how text inside visuals was examined. **Failure chain:** searching extracted text, source text, OCR, and manual renderings produces different match sets; the PDF says all text and visuals were searched but does not specify which process generated its negatives.
-- **P4 — Search recall is not tested against aliases.** Locator: PDF p.4 §IV.A, same paragraph and the following two-pass description. **Premise:** negative retrieval requires evidence that synonymous fields are recognized. **Counterexample:** `ifHCOutOctets`, `txq`, `acting`, `up_set`, or `extent_to_osd` can encode the target relation without any enumerated word; both passes may share this blind spot.
-- **P5 — Repeated passes do not establish reviewer reliability.** Locator: PDF p.4 §IV.A paragraph beginning “Two passes”; p.1 author block and p.8 references [4]–[5]. **Premise:** a self-audit with contextual judgments should report an independent reclassification or adjudication. **Failure chain:** the same person can reproduce the same mistaken interpretation through two evidence channels; no independent assessor or disagreement statistic is reported.
-- **P6 — Wasmtime is unversioned.** Locator: PDF p.6 Table III Execution software row. **Premise:** an environment inventory should version the runtime that executes the evaluated module. **Failure chain:** two Wasmtime releases can differ in component behavior while matching every printed OS, Rust, and io_uring value; the row explicitly says the runtime version is not stated.
-- **P7 — Capacity units do not reproduce the cluster total.** Locator: PDF p.6 Table III Storage row. **Premise:** hardware arithmetic must identify decimal versus binary capacity. **Reproduction:** 24 × 5.8 TB = 139.2 TB, not 154 TB; a result near 154 TB requires treating 5.8 as TiB, contrary to the printed unit.
-- **P8 — Related-evidence selection cannot be replayed.** Locator: PDF p.3 §III opening; p.5 Table II. **Premise:** a novelty-boundary table needs a reproducible candidate-selection method. **Failure chain:** no database, date, query, or rejected-candidate record is given, so another investigator cannot reproduce why these systems are “closest.”
-- **P9 — Dense evidence tables impede manual checking.** Locator: PDF p.5 Table II; p.6 Table III; p.7 Tables IV–V. **Premise:** the rendered submission should permit row-by-row verification without extreme zoom. **Reproduction:** long capitalized captions and small wrapped cells make it difficult to track a system or record across all columns at full-page view.
+1. **Title — Minor Revision.** Locator: p. 1 title; p. 4, Sections IV-A–B; p. 5, Section V; pp. 6–7, Section VI. Premise: a title should identify the quantities whose relationship the experiment actually resolves. Failure chain: the title says network transfer volume is separated from storage placement; Sections IV-B and V state that the observed per-connection application bytes are a different, non-additive metric supporting no inference about Connected's network-transfer total; Sections IV-A and VI state that both copies stay fixed and no placement operation occurs. Thus neither side of the titled relationship is tested directly.
+2. **Abstract — Accept.**
+3. **Core claim — Accept.**
+4. **Contributions — Accept.**
+5. **Experimental question — Accept.**
+6. **Design — Accept.**
+7. **Controls — Accept.**
+8. **Decision rule — Accept.**
+9. **Result evidence — Accept.**
+10. **Related work — Minor Revision.** Locator: p. 2, Section II-B, first paragraph; p. 6, Section VI, first paragraph. Premise: the conclusion introduced by “therefore” must be entailed by the preceding provisioning distinction. Failure chain: the paper first defines dataset provisioning as virtual/logical allocation and storage provisioning as physical allocation, then says dataset provisioning “must therefore” provide physical migration. A metadata rebind from one logical dataset name to an already-existing fixed physical copy satisfies logical reallocation without moving data, reproducing a counterexample to the claimed necessity; the PDF gives no premise excluding it.
+11. **Conclusion — Accept.**
+12. **Figure 1 — Accept.**
+13. **Table I — Accept.**
+14. **Table II — Accept.**
+15. **Table III — Accept.**
+16. **Table IV — Accept.**
+17. **Table V — Accept.**
+18. **Format — Minor Revision.** Locator: p. 1 funding footnote beneath Abstract/Index Terms. Premise: parenthetical expansions in camera-ready front matter require normal separation. Reproducible counterexamples: `IITP(Institute`, `ITRC(Information`, `government(Ministry`, `Program(RS-2025-25448249`, and `Resources(MOTIR` visibly omit spaces.
+19. **Readability — Minor Revision.** Locator: p. 1 Abstract and Section I; p. 2, Section I contribution discussion; p. 5, Section V; p. 7, Sections VII–VIII. Premise: each recurrence of the scope statement should advance a distinct step. Failure chain: these locations repeatedly present the same two byte counts, fixed-copy/no-placement limitation, non-additivity disclaimer, and prohibition on predecessor inference. Reading them sequentially shows that Sections V and VII devote substantial space to material already established, obscuring their new content.

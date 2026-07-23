@@ -21,49 +21,15 @@
 \providecommand{\BIBdecl}{\relax}
 \BIBdecl
 
-\bibitem{pioli2024edge}
-L.~Pioli, D.~D.~J. de~Macedo, D.~G. Costa, and M.~A.~R. Dantas, ``Intelligent
-  edge-powered data reduction: A systematic literature review,'' \emph{ACM
-  Computing Surveys}, vol.~56, no.~9, pp. 1--39, 2024, art. no. 234.
-
-\bibitem{zhang2019shredder}
-T.~Zhang, D.~Xie, F.~Li, and R.~Stutsman, ``Narrowing the gap between
-  serverless and its state with storage functions,'' in \emph{Proceedings of
-  the ACM Symposium on Cloud Computing}.\hskip 1em plus 0.5em minus 0.4em\relax
-  ACM, 2019, pp. 1--12.
-
-\bibitem{chakraborty2022skyhook}
-J.~Chakraborty, I.~Jimenez, S.~A. Rodriguez, A.~Uta, J.~LeFevre, and
-  C.~Maltzahn, ``Skyhook: Towards an {Arrow-Native} storage system,'' in
-  \emph{2022 22nd IEEE International Symposium on Cluster, Cloud and Internet
-  Computing (CCGrid)}.\hskip 1em plus 0.5em minus 0.4em\relax IEEE, 2022, pp.
-  81--88.
-
-\bibitem{kim2026connectable}
-H.~Kim and J.~Kim, ``Design and validation of {K8S-Orchestrated} connectable
-  data lake,'' \emph{KIISE Transactions on Computing Practices}, vol.~32,
-  no.~5, pp. 183--196, 2026.
-
 \bibitem{kim2026connected}
-------, ``From ops to dev: A dual-layer programmable data lake with
+H.~Kim and J.~Kim, ``From ops to dev: A dual-layer programmable data lake with
   {Kubernetes} and {WebAssembly}-based offloading,'' \emph{IEEE Access},
   vol.~14, pp. 97\,193--97\,219, 2026.
 
-\bibitem{zhong2022xrp}
-\BIBentryALTinterwordspacing
-Y.~Zhong, H.~Li, Y.~J. Wu, I.~Zarkadas, J.~Tao, E.~Mesterhazy, M.~Makris,
-  J.~Yang, A.~Tai, R.~Stutsman, and A.~Cidon, ``{XRP}: {In-Kernel} storage
-  functions with {eBPF},'' in \emph{16th USENIX Symposium on Operating Systems
-  Design and Implementation (OSDI 22)}.\hskip 1em plus 0.5em minus 0.4em\relax
-  USENIX Association, 2022, pp. 375--393. [Online]. Available:
-  \url{https://www.usenix.org/conference/osdi22/presentation/zhong}
-\BIBentrySTDinterwordspacing
-
-\bibitem{jeong2025upp}
-I.~Jeong, J.~Huang, C.~Hu, D.~Park, J.~Kang, N.~S. Kim, and Y.~Park, ``{UPP}:
-  Universal predicate pushdown to smart storage,'' in \emph{Proceedings of the
-  52nd Annual International Symposium on Computer Architecture}.\hskip 1em plus
-  0.5em minus 0.4em\relax ACM, 2025, pp. 419--433.
+\bibitem{kim2026connectable}
+------, ``Design and validation of {K8S-Orchestrated} connectable data lake,''
+  \emph{KIISE Transactions on Computing Practices}, vol.~32, no.~5, pp.
+  183--196, 2026.
 
 \bibitem{zarkadas2023bpfof}
 \BIBentryALTinterwordspacing
@@ -73,23 +39,11 @@ I.~Zarkadas, T.~Zussman, J.~Carin, S.~Jiang, Y.~Zhong, J.~Pfefferle, H.~Franke,
   \url{https://arxiv.org/abs/2312.06808}
 \BIBentrySTDinterwordspacing
 
-\bibitem{zhang2024dds}
-Q.~Zhang, P.~A. Bernstein, B.~Chandramouli, J.~Hu, and Y.~Zheng, ``{DDS}:
-  {DPU-Optimized} disaggregated storage,'' \emph{Proceedings of the VLDB
-  Endowment}, vol.~17, no.~11, pp. 3304--3317, 2024.
-
-\bibitem{kwon2025dockerssd}
-M.~Kwon, D.~Gouk, E.~Na, J.~Kim, J.~Kim, H.~Woo, E.~Ryu, H.~Choi, J.~Baek,
-  H.~Bae, M.~Kandemir, and M.~Jung, ``Containerized in-storage processing and
-  computing-enabled solid-state drive disaggregation,'' \emph{IEEE Micro},
-  vol.~45, no.~6, pp. 24--35, 2025.
-
-\bibitem{moon2026offloadfs}
-\BIBentryALTinterwordspacing
-S.~Moon, D.~Han, H.~Koo, S.~Chae, D.-H. Bae, E.~Seo, and B.~Nam, ``{OffloadFS}:
-  Leveraging disaggregated storage for computation offloading,'' 2026,
-  preprint. [Online]. Available: \url{https://arxiv.org/abs/2604.13743}
-\BIBentrySTDinterwordspacing
+\bibitem{yang2021flexpushdown}
+Y.~Yang, M.~Youill, M.~Woicik, Y.~Liu, X.~Yu, M.~Serafini, A.~Aboulnaga, and
+  M.~Stonebraker, ``{FlexPushdownDB}: Hybrid pushdown and caching in a cloud
+  {DBMS},'' \emph{Proceedings of the VLDB Endowment}, vol.~14, no.~11, pp.
+  2101--2113, 2021.
 
 \bibitem{lee2023aide}
 K.~Lee, I.~Jo, J.~Ahn, H.~Lee, H.~Lee, W.~Sul, and H.~Jung, ``Deploying
@@ -103,38 +57,6 @@ J.~Lu, A.~Raina, A.~Cidon, and M.~J. Freedman, ``Fusion: An analytics object
   International Conference on Architectural Support for Programming Languages
   and Operating Systems, Volume 1}.\hskip 1em plus 0.5em minus 0.4em\relax ACM,
   2025, pp. 540--556.
-
-\bibitem{vuppalapati2020snowflake}
-\BIBentryALTinterwordspacing
-M.~Vuppalapati, J.~Miron, R.~Agarwal, D.~Truong, A.~Motivala, and T.~Cruanes,
-  ``Building an elastic query engine on disaggregated storage,'' in \emph{17th
-  USENIX Symposium on Networked Systems Design and Implementation (NSDI
-  20)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association, 2020, pp.
-  449--462. [Online]. Available:
-  \url{https://www.usenix.org/conference/nsdi20/presentation/vuppalapati}
-\BIBentrySTDinterwordspacing
-
-\bibitem{yang2021flexpushdown}
-Y.~Yang, M.~Youill, M.~Woicik, Y.~Liu, X.~Yu, M.~Serafini, A.~Aboulnaga, and
-  M.~Stonebraker, ``{FlexPushdownDB}: Hybrid pushdown and caching in a cloud
-  {DBMS},'' \emph{Proceedings of the VLDB Endowment}, vol.~14, no.~11, pp.
-  2101--2113, 2021.
-
-\bibitem{durner2023anyblob}
-D.~Durner, V.~Leis, and T.~Neumann, ``Exploiting cloud object storage for
-  high-performance analytics,'' \emph{Proceedings of the VLDB Endowment},
-  vol.~16, no.~11, pp. 2769--2782, 2023.
-
-\bibitem{tang2024alluxio}
-\BIBentryALTinterwordspacing
-C.~Tang, B.~Fan, J.~Zhao, C.~Liang, Y.~Wang, B.~Wang, Z.~Qiu, L.~Qiu, B.~Ding,
-  S.~Sun, S.~Che, J.~Mai, S.~Chen, Y.~Zhu, J.~Xie, Y.~Sun, Y.~Li, Y.~Zhang,
-  K.~Wang, and M.~Chen, ``Data caching for {Enterprise-Grade} {Petabyte-Scale}
-  {OLAP},'' in \emph{2024 USENIX Annual Technical Conference (USENIX ATC
-  24)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association, 2024, pp.
-  901--915. [Online]. Available:
-  \url{https://www.usenix.org/conference/atc24/presentation/tang}
-\BIBentrySTDinterwordspacing
 
 \bibitem{reidys2023rackblox}
 B.~Reidys, Y.~Xue, D.~Li, B.~Sukhwani, W.-M. Hwu, D.~Chen, S.~Asaad, and
@@ -155,16 +77,6 @@ H.~H. Bazzaz, Y.~Bi, W.~Pang, M.~Yu, R.~Govindan, N.~Cardwell, N.~Dukkipati,
   \url{https://www.usenix.org/conference/nsdi25/presentation/bazzaz}
 \BIBentrySTDinterwordspacing
 
-\bibitem{sun2025scalio}
-\BIBentryALTinterwordspacing
-X.~Sun, M.~Zhang, Y.~Shan, K.~Chen, J.~Jiang, and Y.~Wu, ``{Scalio}: Scaling up
-  {DPU-based} {JBOF} key-value store with {NVMe-oF} target offload,'' in
-  \emph{19th USENIX Symposium on Operating Systems Design and Implementation
-  (OSDI 25)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association, 2025,
-  pp. 449--464. [Online]. Available:
-  \url{https://www.usenix.org/conference/osdi25/presentation/sun}
-\BIBentrySTDinterwordspacing
-
 \bibitem{wang2026nvmeof}
 \BIBentryALTinterwordspacing
 C.~Wang, J.~Oh, and M.~Liu, ``Co-designing traffic control with {NVMe-oF} for
@@ -175,30 +87,111 @@ C.~Wang, J.~Oh, and M.~Liu, ``Co-designing traffic control with {NVMe-oF} for
   \url{https://www.usenix.org/conference/nsdi26/presentation/wang-chendong}
 \BIBentrySTDinterwordspacing
 
-\bibitem{sreekanti2020cloudburst}
-V.~Sreekanti, C.~Wu, X.~C. Lin, J.~Schleier-Smith, J.~M. Faleiro, J.~E.
-  Gonzalez, J.~M. Hellerstein, and A.~Tumanov, ``Cloudburst: Stateful
-  functions-as-a-service,'' \emph{Proceedings of the VLDB Endowment}, vol.~13,
-  no.~11, pp. 2438--2452, 2020.
+\bibitem{zhang2019shredder}
+T.~Zhang, D.~Xie, F.~Li, and R.~Stutsman, ``Narrowing the gap between
+  serverless and its state with storage functions,'' in \emph{Proceedings of
+  the ACM Symposium on Cloud Computing}.\hskip 1em plus 0.5em minus 0.4em\relax
+  ACM, 2019, pp. 1--12.
 
-\bibitem{zhao2025rtsfaas}
+\bibitem{chakraborty2022skyhook}
+J.~Chakraborty, I.~Jimenez, S.~A. Rodriguez, A.~Uta, J.~LeFevre, and
+  C.~Maltzahn, ``Skyhook: Towards an {Arrow-Native} storage system,'' in
+  \emph{2022 22nd IEEE International Symposium on Cluster, Cloud and Internet
+  Computing (CCGrid)}.\hskip 1em plus 0.5em minus 0.4em\relax IEEE, 2022, pp.
+  81--88.
+
+\bibitem{zhong2022xrp}
 \BIBentryALTinterwordspacing
-J.~Zhao, H.~Liu, S.~Zhang, H.~Lu, Y.~Mao, Z.~Duan, X.~Liao, and H.~Jin,
-  ``Towards {High-Performance} transactional stateful serverless workflows with
-  {Affinity-Aware} leasing,'' in \emph{2025 USENIX Annual Technical Conference
-  (USENIX ATC 25)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association,
-  2025, pp. 1535--1551. [Online]. Available:
-  \url{https://www.usenix.org/conference/atc25/presentation/zhao-jianjun}
+Y.~Zhong, H.~Li, Y.~J. Wu, I.~Zarkadas, J.~Tao, E.~Mesterhazy, M.~Makris,
+  J.~Yang, A.~Tai, R.~Stutsman, and A.~Cidon, ``{XRP}: {In-Kernel} storage
+  functions with {eBPF},'' in \emph{16th USENIX Symposium on Operating Systems
+  Design and Implementation (OSDI 22)}.\hskip 1em plus 0.5em minus 0.4em\relax
+  USENIX Association, 2022, pp. 375--393. [Online]. Available:
+  \url{https://www.usenix.org/conference/osdi22/presentation/zhong}
 \BIBentrySTDinterwordspacing
 
-\bibitem{men2026duhu}
+\bibitem{jeong2025upp}
+I.~Jeong, J.~Huang, C.~Hu, D.~Park, J.~Kang, N.~S. Kim, and Y.~Park, ``{UPP}:
+  Universal predicate pushdown to smart storage,'' in \emph{Proceedings of the
+  52nd Annual International Symposium on Computer Architecture}.\hskip 1em plus
+  0.5em minus 0.4em\relax ACM, 2025, pp. 419--433.
+
+\bibitem{zhang2024dds}
+Q.~Zhang, P.~A. Bernstein, B.~Chandramouli, J.~Hu, and Y.~Zheng, ``{DDS}:
+  {DPU-Optimized} disaggregated storage,'' \emph{Proceedings of the VLDB
+  Endowment}, vol.~17, no.~11, pp. 3304--3317, 2024.
+
+\bibitem{kwon2025dockerssd}
+M.~Kwon, D.~Gouk, E.~Na, J.~Kim, J.~Kim, H.~Woo, E.~Ryu, H.~Choi, J.~Baek,
+  H.~Bae, M.~Kandemir, and M.~Jung, ``Containerized in-storage processing and
+  computing-enabled solid-state drive disaggregation,'' \emph{IEEE Micro},
+  vol.~45, no.~6, pp. 24--35, 2025.
+
+\bibitem{moon2026offloadfs}
 \BIBentryALTinterwordspacing
-Q.~Men, T.~Wang, J.~Kim, H.~Yie, E.~Amaro, M.~K. Aguilera, and A.~Panda,
-  ``Duhu: Shared disaggregated memory for distributed data processing
-  frameworks,'' in \emph{20th USENIX Symposium on Operating Systems Design and
-  Implementation (OSDI 26)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX
-  Association, 2026, pp. 921--938. [Online]. Available:
-  \url{https://www.usenix.org/conference/osdi26/presentation/men}
+S.~Moon, D.~Han, H.~Koo, S.~Chae, D.-H. Bae, E.~Seo, and B.~Nam, ``{OffloadFS}:
+  Leveraging disaggregated storage for computation offloading,'' 2026,
+  preprint. [Online]. Available: \url{https://arxiv.org/abs/2604.13743}
 \BIBentrySTDinterwordspacing
+
+\bibitem{sun2025scalio}
+\BIBentryALTinterwordspacing
+X.~Sun, M.~Zhang, Y.~Shan, K.~Chen, J.~Jiang, and Y.~Wu, ``{Scalio}: Scaling up
+  {DPU-based} {JBOF} key-value store with {NVMe-oF} target offload,'' in
+  \emph{19th USENIX Symposium on Operating Systems Design and Implementation
+  (OSDI 25)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association, 2025,
+  pp. 449--464. [Online]. Available:
+  \url{https://www.usenix.org/conference/osdi25/presentation/sun}
+\BIBentrySTDinterwordspacing
+
+\bibitem{lee2023memtis}
+T.~Lee, S.~K. Monga, C.~Min, and Y.~I. Eom, ``{MEMTIS}: Efficient memory
+  tiering with dynamic page classification and page size determination,'' in
+  \emph{Proceedings of the 29th Symposium on Operating Systems
+  Principles}.\hskip 1em plus 0.5em minus 0.4em\relax ACM, 2023, pp. 17--34.
+
+\bibitem{maruf2023tpp}
+H.~A. Maruf, H.~Wang, A.~Dhanotia, J.~Weiner, N.~Agarwal, P.~Bhattacharya,
+  C.~Petersen, M.~Chowdhury, S.~Kanaujia, and P.~Chauhan, ``{TPP}: Transparent
+  page placement for {CXL-Enabled} tiered-memory,'' in \emph{Proceedings of the
+  28th ACM International Conference on Architectural Support for Programming
+  Languages and Operating Systems, Volume 3}.\hskip 1em plus 0.5em minus
+  0.4em\relax ACM, 2023, pp. 742--755.
+
+\bibitem{sun2023demystifying}
+Y.~Sun, Y.~Yuan, Z.~Yu, R.~Kuper, C.~Song, J.~Huang, H.~Ji, S.~Agarwal, J.~Lou,
+  I.~Jeong, R.~Wang, J.~H. Ahn, T.~Xu, and N.~S. Kim, ``Demystifying {CXL}
+  memory with genuine {CXL-Ready} systems and devices,'' in \emph{56th Annual
+  IEEE/ACM International Symposium on Microarchitecture}.\hskip 1em plus 0.5em
+  minus 0.4em\relax ACM, 2023, pp. 105--121.
+
+\bibitem{xiang2024nomad}
+\BIBentryALTinterwordspacing
+L.~Xiang, Z.~Lin, W.~Deng, H.~Lu, J.~Rao, Y.~Yuan, and R.~Wang, ``Nomad:
+  {Non-Exclusive} memory tiering via transactional page migration,'' in
+  \emph{18th USENIX Symposium on Operating Systems Design and Implementation
+  (OSDI 24)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association, 2024,
+  pp. 19--35. [Online]. Available:
+  \url{https://www.usenix.org/conference/osdi24/presentation/xiang}
+\BIBentrySTDinterwordspacing
+
+\bibitem{liu2025cxl}
+J.~Liu, H.~Hadian, Y.~Wang, D.~S. Berger, M.~Nguyen, X.~Jian, S.~H. Noh, and
+  H.~Li, ``Systematic {CXL} memory characterization and performance analysis at
+  scale,'' in \emph{Proceedings of the 30th ACM International Conference on
+  Architectural Support for Programming Languages and Operating Systems, Volume
+  2}.\hskip 1em plus 0.5em minus 0.4em\relax ACM, 2025, pp. 1203--1217.
+
+\bibitem{oliner2007supercomputers}
+A.~J. Oliner and J.~Stearley, ``What supercomputers say: A study of five system
+  logs,'' in \emph{37th Annual IEEE/IFIP International Conference on Dependable
+  Systems and Networks (DSN 2007)}.\hskip 1em plus 0.5em minus 0.4em\relax
+  IEEE, 2007, pp. 575--584.
+
+\bibitem{zhu2023loghub}
+J.~Zhu, S.~He, P.~He, J.~Liu, and M.~R. Lyu, ``Loghub: A large collection of
+  system log datasets for {AI-Driven} log analytics,'' in \emph{2023 IEEE 34th
+  International Symposium on Software Reliability Engineering (ISSRE)}.\hskip
+  1em plus 0.5em minus 0.4em\relax IEEE, 2023, pp. 355--366.
 
 \end{thebibliography}

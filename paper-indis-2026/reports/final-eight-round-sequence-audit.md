@@ -1,90 +1,42 @@
-# Final Eight-Round Sequence Audit
+# Final eight-round same-PDF sequence audit
 
-Audit time: 2026-07-22T08:08:40Z  
-Result: **PASS**
+## Frozen identity
 
-This independent audit read `PAPER-GUIDELINE.md` in full and recomputed the sequence checks from the current files. It did not use Git or access `.git`, and it did not modify or rebuild the PDF, manuscript sources, code, `contrib`, experiments, reviewer reports, adjudications, backups, milestone audits, or code-time ledgers.
+- Immutable PDF: `paper-indis-2026/main.pdf`
+- SHA-256 before the sequence, before and after every review, after every backup, and at final audit: `b8c70ce0d98ca768a6e38e377302a4093dfad1c8066b9e8f86c307026353ebce`
+- TeX SHA-256 throughout all backups: `c521e678a3db5974063d0a2772f120c7d7e2f28f30ebcfb2928c43a46c45bf61`
+- Bibliography SHA-256 throughout all backups: `ad0baca59c6e8767e8a439b1b7e13bb6a0ec7750ba192929abdf1f2ac92e64b0`
+- Nomenclature SHA-256 throughout all backups: `a7b6ce6b1ec71dbd8ff19ad057238fcead01165b1cdcf151ccf4ba16c5d213d0`
+- Supplementary Artifact 1 SHA-256: `15f5d54ea62344c3e631778341369f4665b0bf139a2e9ddadd7e09aa5a45459e`
+- Format recheck: eight letter-size pages; embedded Type 1 fonts.
 
-## Frozen PDF identity and inventory
+## Consecutive rounds
 
-The first entry in `reports/frozen-pdf.sha256` records:
+| Round | Reviewer A Major / Reject | Reviewer B Major / Reject | Valid adjudicated Minor / Major / Reject | Reviewer labels | Milestone labels | Code / experiment | Backup PDF SHA |
+|---:|---:|---:|---:|---:|---:|---:|---|
+| 01 | 0 / 0 | 0 / 0 | 5 / 0 / 0 | 19 + 19 | 75 | 0 s / 0 s | `b8c70ce0...353ebce` |
+| 02 | 0 / 0 | 0 / 0 | 5 / 0 / 0 | 19 + 19 | 75 | 0 s / 0 s | `b8c70ce0...353ebce` |
+| 03 | 0 / 0 | 0 / 0 | 7 / 0 / 0 | 19 + 19 | 75 | 0 s / 0 s | `b8c70ce0...353ebce` |
+| 04 | 0 / 0 | 0 / 0 | 8 / 0 / 0 | 19 + 19 | 75 | 0 s / 0 s | `b8c70ce0...353ebce` |
+| 05 | 0 / 0 | 0 / 0 | 8 / 0 / 0 | 19 + 19 | 75 | 0 s / 0 s | `b8c70ce0...353ebce` |
+| 06 | 0 / 0 | 0 / 0 | 8 / 0 / 0 | 19 + 19 | 75 | 0 s / 0 s | `b8c70ce0...353ebce` |
+| 07 | 0 / 0 | 0 / 0 | 8 / 0 / 0 | 19 + 19 | 75 | 0 s / 0 s | `b8c70ce0...353ebce` |
+| 08 | 0 / 0 | 0 / 0 | 8 / 0 / 0 | 19 + 19 | 75 | 0 s / 0 s | `b8c70ce0...353ebce` |
 
-`f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9  main.pdf`
+Each row was independently checked from its saved reports. Every round has exactly five round Markdown files: reviewer A, reviewer B, adjudication, 75-item milestone audit, and code-time ledger. Every reviewer report has exactly 19 required element labels. No reviewer supplied an overall verdict or score. Every non-`Accept` status is `Minor Revision` and contains a PDF locator, premise, and reproducible counterexample or failure chain. Every adjudication records valid `Major Revision: 0` and valid `Reject: 0`.
 
-Independent `sha256sum` recomputation produced that exact digest for `main.pdf` and for every round backup PDF:
+## Backup audit
 
-| PDF | Recomputed SHA-256 | Result |
-|---|---|---|
-| `main.pdf` | `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9` | Match |
-| `backups/round-01/main.pdf` | `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9` | Match |
-| `backups/round-02/main.pdf` | `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9` | Match |
-| `backups/round-03/main.pdf` | `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9` | Match |
-| `backups/round-04/main.pdf` | `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9` | Match |
-| `backups/round-05/main.pdf` | `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9` | Match |
-| `backups/round-06/main.pdf` | `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9` | Match |
-| `backups/round-07/main.pdf` | `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9` | Match |
-| `backups/round-08/main.pdf` | `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9` | Match |
+- Backups `round-01` through `round-08` all exist; each contains five top-level frozen paper records and seven report records.
+- Every backup includes the exact PDF, TeX source, bibliography, nomenclature, milestone snapshot, frozen evidence, frozen-PDF checksum, both reviews, adjudication, milestone audit, and zero-time ledger.
+- All eight backup PDF hashes equal the frozen live PDF hash.
+- All eight backup TeX, bibliography, and nomenclature hashes equal their frozen identities.
 
-`pdfinfo` independently reports 8 pages. The round-sequence inventory is exact and gap-free:
+## Termination audit
 
-- 16 reviewer reports: Reviewer A and Reviewer B for each of rounds 01–08.
-- 8 adjudications: rounds 01–08.
-- 8 round backup PDFs: `backups/round-01/main.pdf` through `backups/round-08/main.pdf`.
-- 8 milestone-audit reports: rounds 01–08.
-- 8 code-time reports: rounds 01–08.
-
-## Reviewer-report recomputation
-
-Every one of the 16 reviewer reports records the frozen SHA-256 and a fresh full inspection of all eight rendered pages. For each report, the numbered matrix contains exactly 51 entries in sequence 1–51, with no missing or duplicate number, and the required-element matrix contains exactly these 12 entries: Title, Abstract, Core claim, Contributions, Hypotheses/questions, Method/evidence design, Controls/statistical judgment, Results, Related work, Conclusion, Format, and Readability. Every matrix status is one of `Accept`, `Minor Revision`, `Major Revision`, or `Reject`.
-
-The non-`Accept` evidence was checked finding by finding. All 147 distinct finding labels have a precise PDF page plus section/table/figure locator, an explicit premise, and a reproducible counterexample or logical failure chain. Reviewer A's fields titled `Reproduction` give directly repeatable PDF observations or arithmetic contradictions and therefore supply reproducible counterexamples rather than unsupported assertions. Every non-`Accept` matrix row refers to at least one defined finding label.
-
-| Round | Reviewer A labels | Reviewer B labels | Labels found in adjudication mapping |
-|---:|---:|---:|---:|
-| 01 | 9 | 8 | 17/17 |
-| 02 | 9 | 8 | 17/17 |
-| 03 | 9 | 8 | 17/17 |
-| 04 | 9 | 9 | 18/18 |
-| 05 | 9 | 10 | 19/19 |
-| 06 | 9 | 11 | 20/20 |
-| 07 | 9 | 10 | 19/19 |
-| 08 | 10 | 10 | 20/20 |
-| **Total** | **73** | **74** | **147/147** |
-
-## Adjudication recomputation
-
-Each adjudication explicitly maps every non-`Accept` finding label from both reviewers. Each also contains a complete post-adjudication 51-item matrix and a complete post-adjudication 12-element matrix. The 51-item matrices independently parse to the numbers 1–51 exactly once each. Recomputed status totals are:
-
-| Round | Post-51 A / Minor / Major / Reject | Post-12 A / Minor / Major / Reject | Explicit zero surviving Valid/Partly Valid Major and Reject before count | Disposition |
-|---:|---:|---:|---|---|
-| 01 | 26 / 25 / 0 / 0 | 3 / 9 / 0 / 0 | Yes | Count |
-| 02 | 24 / 27 / 0 / 0 | 1 / 11 / 0 / 0 | Yes | Count |
-| 03 | 26 / 25 / 0 / 0 | 3 / 9 / 0 / 0 | Yes | Count |
-| 04 | 25 / 26 / 0 / 0 | 3 / 9 / 0 / 0 | Yes | Count |
-| 05 | 26 / 25 / 0 / 0 | 2 / 10 / 0 / 0 | Yes | Count |
-| 06 | 15 / 36 / 0 / 0 | 1 / 11 / 0 / 0 | Yes | Count |
-| 07 | 13 / 38 / 0 / 0 | 1 / 11 / 0 / 0 | Yes | Count |
-| 08 | 8 / 43 / 0 / 0 | 1 / 11 / 0 / 0 | Yes | Count |
-
-Rounds 01–05 state in one sentence, before counting, that no `Valid` or `Partly Valid` finding survives at `Major Revision` or `Reject`. Rounds 06–08 separately state surviving `Major: 0` and `Reject: 0` for `Valid` or `Partly Valid` findings before their `Count` line. The worst surviving status in every round is Minor Revision.
-
-## Milestone and code-time recomputation
-
-Each of the eight milestone-audit reports lists G01 through G51 individually and in order, with no gap or duplicate; all 51 entries in every round are `Satisfied`. Each milestone audit records code time as `0 s`. Each corresponding code-time ledger independently records accumulated code time as `0 s` and states that no source-code, experiment, benchmark, `contrib`, debugging, Git, branch, staging, or `.git` activity occurred.
-
-| Round | G01–G51 entries | Satisfied | Milestone code time | Code-time ledger |
-|---:|---:|---:|---:|---:|
-| 01 | 51 | 51 | 0 s | 0 s |
-| 02 | 51 | 51 | 0 s | 0 s |
-| 03 | 51 | 51 | 0 s | 0 s |
-| 04 | 51 | 51 | 0 s | 0 s |
-| 05 | 51 | 51 | 0 s | 0 s |
-| 06 | 51 | 51 | 0 s | 0 s |
-| 07 | 51 | 51 | 0 s | 0 s |
-| 08 | 51 | 51 | 0 s | 0 s |
-
-## Terminal sequence finding
-
-Rounds 01, 02, 03, 04, 05, 06, 07, and 08 are consecutive, each explicitly counts, and every associated live/backup/reviewer/adjudication hash is the same frozen SHA-256. No PDF byte change occurred anywhere in the sequence.
-
-**Exactly eight consecutive same-SHA rounds count, and no Valid or Partly Valid Major Revision or Reject survives.**
+- Exactly eight consecutive rounds qualify on one SHA-256.
+- No PDF byte changed during the sequence.
+- No `round-09` report or backup exists.
+- No code or experiment ran during any review round.
+- No Git command, staging action, branch action, or `.git` access occurred.
+- The formal sequence therefore terminates at exactly `8/8`; a ninth round is prohibited and was not started.

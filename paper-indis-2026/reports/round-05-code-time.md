@@ -1,9 +1,7 @@
-# Round 05 — Code-Time Ledger
+# Round 05 — code and experiment time
 
-- Repository source-code work: none
-- Experiment, benchmark, or `contrib/` work: none
-- Debugging: none
-- Git/branch/staging/`.git` activity: none
-- Accumulated code time: **0 s**
-- The round consisted only of immutable-PDF reading, review reporting, adjudication, and read-only static verification.
-
+- Coding: `0 s`
+- Experiment: `0 s`
+- Combined: `0 s`
+- Limit: `3600 s`
+- No frozen paper, source, nomenclature, bibliography, evidence, or artifact input changed.

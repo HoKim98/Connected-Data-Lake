@@ -1,90 +1,24 @@
-# Round 07 — Reviewer A
+# Round 07 — PDF-only reviewer A
 
-Verified SHA-256: `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9`
+- SHA-256 before review: `b8c70ce0d98ca768a6e38e377302a4093dfad1c8066b9e8f86c307026353ebce`
+- SHA-256 after review: `b8c70ce0d98ca768a6e38e377302a4093dfad1c8066b9e8f86c307026353ebce`
 
-All eight PDF pages were freshly rendered and inspected top-to-bottom in this round.
-
-## 51 numbered statuses
-
-| # | Visual/internal-consistency check | Status | Finding |
-|---:|---|---|---|
-| 1 | Hash | Accept | — |
-| 2 | Eight pages in order | Accept | — |
-| 3 | Title rendering | Accept | — |
-| 4 | Author rendering | Accept | — |
-| 5 | Abstract visual balance | Minor Revision | V1 |
-| 6 | Abstract terms defined | Accept | — |
-| 7 | Funding-note copy quality | Minor Revision | V2 |
-| 8 | Introduction reading flow | Accept | — |
-| 9 | Section hierarchy | Accept | — |
-| 10 | Binary questions visible | Accept | — |
-| 11 | Co-referenced falsifier | Accept | — |
-| 12 | Contribution bullets | Accept | — |
-| 13 | Lineage subsection balance | Accept | — |
-| 14 | Figure 1 boxes legible | Accept | — |
-| 15 | Figure 1 solid/dashed legend | Accept | — |
-| 16 | Figure 1 metric-label placement | Minor Revision | V3 |
-| 17 | Figure 1 caption scope | Accept | — |
-| 18 | Table I column labels | Accept | — |
-| 19 | Table I caption/body consistency | Minor Revision | V4 |
-| 20 | Related-work headings | Accept | — |
-| 21 | Table II row alignment | Accept | — |
-| 22 | Table II caption density | Minor Revision | V5 |
-| 23 | Analysis-boundary heading | Accept | — |
-| 24 | Source corpus statement | Accept | — |
-| 25 | Corpus artifact locator | Major Revision | V6 |
-| 26 | Search recall support | Major Revision | V7 |
-| 27 | Metric-boundary sentence | Accept | — |
-| 28 | Network/storage comparison symmetry | Accept | — |
-| 29 | Table III column alignment | Accept | — |
-| 30 | Table III capacity consistency | Minor Revision | V8 |
-| 31 | Table III text size | Minor Revision | V5 |
-| 32 | Storage-placement subsections | Accept | — |
-| 33 | Exact roadmap term | Accept | — |
-| 34 | Table IV column headings | Accept | — |
-| 35 | Table IV denominator clarity | Minor Revision | V9 |
-| 36 | Table IV boundary statements | Accept | — |
-| 37 | Table V column headings | Accept | — |
-| 38 | Table V missing-record row | Accept | — |
-| 39 | Client/storage logical split | Accept | — |
-| 40 | Placement/traffic independence | Accept | — |
-| 41 | Discussion paragraph order | Accept | — |
-| 42 | Discussion qualifiers | Accept | — |
-| 43 | Conclusion legibility | Accept | — |
-| 44 | Conclusion matches tables | Accept | — |
-| 45 | Reference-column balance | Accept | — |
-| 46 | Reference text legibility | Accept | — |
-| 47 | No clipping/overlap | Accept | — |
-| 48 | No broken figure/table continuation | Accept | — |
-| 49 | Terminology consistency | Accept | — |
-| 50 | Format | Minor Revision | V2–V5 |
-| 51 | Readability | Minor Revision | V1, V5 |
-
-## 12-element matrix
-
-| Element | Status | Finding |
-|---|---|---|
-| Title | Accept | — |
-| Abstract | Minor Revision | V1 |
-| Core claim | Major Revision | V6, V7 |
-| Contributions | Accept | — |
-| Hypotheses/questions | Accept | — |
-| Method/evidence design | Major Revision | V6, V7 |
-| Controls/statistical judgment | Minor Revision | V8 |
-| Results | Major Revision | V6 |
-| Related work | Accept | — |
-| Conclusion | Accept | — |
-| Format | Minor Revision | V2–V5 |
-| Readability | Minor Revision | V1, V5 |
-
-## Non-Accept findings
-
-- **V1 — Abstract creates a visually dominant text wall.** Locator: PDF p.1 Abstract. **Premise:** first-page hierarchy should let readers separate inherited result, new method, and new finding. **Failure chain:** a long bold block fills almost the complete left column and continues at the top of the right, so individual claims have no visual hierarchy and the introduction begins mid-page beside the abstract continuation.
-- **V2 — Funding note contains visible spacing defects.** Locator: PDF p.1 bottom-left funding note. **Premise:** final submission typography should preserve word boundaries around parenthetical expansions. **Reproduction:** strings such as `IITP(Institute`, `government(Ministry`, and `Resources(MOTIR` visibly omit spaces, producing avoidable copy-editing noise.
-- **V3 — Figure 1 spatially associates an explicitly unbounded metric.** Locator: PDF p.3 Figure 1, label “Group B total; boundary unstated” above the gateway–client region; compare p.4 §IV.A metric-boundary sentence. **Premise:** figure proximity should not imply a relation the text says is unreported. **Failure chain:** readers can naturally attach the nearby total to the client–server arrow even though the declared rule says a logical arrow does not associate that quantity with endpoints; an unanchored note or explicit “not tied to either arrow” marker would avoid the inference.
-- **V4 — Table I caption still says endpoints while the table contains records.** Locator: PDF p.3 Table I caption and “Published record” column. **Premise:** captions should describe the table’s semantic unit. **Reproduction:** readiness, duration, resources, network volume, and a cross-paper comparison are not endpoints; the body’s record-oriented heading conflicts with the endpoint-oriented caption.
-- **V5 — Captions and tables are overcompressed.** Locator: PDF p.5 Table II; p.6 Table III. **Premise:** tables central to evidence synthesis should be scannable at full-page view. **Reproduction:** four-to-five-line capitalized captions and small wrapped cells make row tracking and label decoding substantially harder than the body text.
-- **V6 — Core evidence is visually and bibliographically absent from the PDF.** Locator: PDF p.2 final §I paragraph; p.4 §IV.A corpus description; p.8 references. **Premise:** a corpus-wide negative claim needs a visible persistent locator to its manifest and audit. **Failure chain:** the supplement is named but has no URL, artifact identifier, reference entry, filenames, or printed hashes, so a reader cannot determine which 18 files produced the tables.
-- **V7 — Search completeness is asserted without a visible recall check.** Locator: PDF p.4 §IV.A paragraphs listing terms and passes. **Premise:** negative retrieval should show how aliases outside the displayed word list were handled. **Counterexample:** `octets`, `acting`, `primary`, or `pg_map` can encode the sought values without matching “volume, replica, device, counter, interface, link, path”; the rendered method contains no synonym or seed test.
-- **V8 — Table III capacity figures do not share an explicit unit basis.** Locator: PDF p.6 Table III Storage row. **Premise:** internally tabulated quantities must arithmetically cohere. **Reproduction:** 4 × 6 × 5.8 TB = 139.2 TB, while the same row states 154 TB; treating 5.8 as TiB nearly reconciles the values, but the printed unit is TB.
-- **V9 — Table IV leaves “500” grammatically unbound.** Locator: PDF p.7 Table IV, first two “Published record” cells. **Premise:** a table value should state its denominator/entity without requiring prose lookup. **Failure chain:** “about 110 s for 500” and “about 67 s for 500” do not identify 500 allocations, bindings, datasets, or configurations inside the cells; different readers can assign different units.
+1. **Title — Minor Revision.** Locator: p. 1, title block; p. 4, Section IV-A, second paragraph; pp. 4–5, Section IV-B, first paragraph; p. 5, Section V, first paragraph; p. 6, Section VI, first paragraph and continuation. Premise: a title should name quantities or factors the paper actually measures, manipulates, or analytically identifies. Reproducible failure chain: the title promises separation of network transfer volume from storage placement. The paper instead measures connection-specific application bytes, expressly excludes headers, retransmissions, link-layer and ambient traffic, declares its quantities non-additive with the predecessor's transfer-volume total, and says they support no inference about that total. It also keeps both copies fixed and performs no placement, provisioning, or migration change. Two runs can therefore reproduce the same application-byte rows while having different total transmitted volume because of excluded traffic, all while placement remains unchanged. The body establishes a measurement boundary, not the title's apparent separation of two measured axes.
+2. **Abstract — Accept.** It reports the factor crossing, exact byte identities, matched-pair observation, one-attempt scope, non-decomposition boundary, and absence of placement manipulation consistently with the body.
+3. **Core claim — Accept.** Within the disclosed fixed operation and topology, the same verified 6,966,888-byte Result Return accompanies both an absent and a complete-input first connection, which is a valid counterexample to identifying that preceding state from the payload alone.
+4. **Contributions — Accept.** The three contributions are bounded to measurement-domain separation, endpoint accounting, and reporting of a four-attempt validation record; none claims implementation tracing or performance generality.
+5. **Experimental question — Accept.** The PDF states both the four-condition integrity question and the decisive same-payload/different-first-state question in falsifiable terms.
+6. **Design — Accept.** The 2×2 crossing and derived matched pairs change one declared factor at a time, which is sufficient for the paper's scoped protocol/existence claim.
+7. **Controls — Accept.** Byte-identical inputs, a precomputed result oracle, fixed digests, endpoint reconciliation, frozen ordering, stable identities/routes/timeouts/cache policy, and a no-replacement rule control the stated comparison.
+8. **Decision rule — Accept.** Expected connection state, endpoint byte agreement, digest reproduction, rejection on any mismatch, and treatment of every scheduled attempt are explicitly specified.
+9. **Result evidence — Accept.** Every condition is represented with per-connection state, digest outcome, sender identity, receiver identity, and a traceable one-factor derived comparison; no failure, exclusion, or repeat is hidden.
+10. **Related work — Minor Revision.** Locator: p. 2, Section II-B, first paragraph, sentence beginning “It distinguishes dataset provisioning…” through “must therefore provide migration…”; p. 6, Section VI, first paragraph. Premise: a necessary implication attributed to predecessor concepts must follow from the definitions stated in the PDF or be narrowed to a specifically supported implementation claim. Reproducible counterexample/failure chain: construct a dataset name `D`, two already-existing physical copies `A` and `B`, and a metadata binding initially `D→A`; rebinding it to `D→B` changes the logical allocation while moving no bytes and changing neither copy's physical location. The PDF's definitions do not exclude this model, so logical provisioning does not entail migration. “Must therefore” needs qualification or a predecessor-specific basis.
+11. **Conclusion — Accept.** It restates the verified matched-pair observation and explicitly disclaims decomposition of the predecessor total, implementation inference, and evaluation of provisioning, migration, or placement change.
+12. **Figure 1 — Accept.** The four panels consistently encode source selection, operation location, opened versus absent connections, and rounded byte quantities; the caption supplies exact values and exclusions.
+13. **Table I — Accept.** It clearly separates the two predecessor evaluation boundaries from this paper's scheduled-connection/application-byte boundary.
+14. **Table II — Accept.** It maps each selected prior mechanism or observation to a specific boundary relative to the present experiment, and the entries agree with the surrounding prose.
+15. **Table III — Accept.** It provides node hardware, operating systems, storage, network interfaces and rates, transport settings, routes, cache policy, execution environment, and licenses without visible contradiction.
+16. **Table IV — Accept.** It reports all four attempts in frozen order and distinguishes connection state, digest result, and the two endpoint observations for each scheduled position.
+17. **Table V — Accept.** All four derived comparisons are recoverable from the raw record, and each row correctly identifies its changed and held factor.
+18. **Format — Minor Revision.** Locator: p. 1, bottom-left funding footnote. Premise: a parenthetical expansion or identifier in publication prose must be separated from the preceding word by a space. Reproducible failure chain: literal inspection finds `IITP(Institute`, `ITRC(Information`, `government(Ministry`, `Program(RS-2025-25448249`, and `Resources(MOTIR`. In every case the opening parenthesis is fused to the preceding token; inserting one space before each repairs the same mechanical defect.
+19. **Readability — Minor Revision.** Locator: p. 1, Abstract, from “The input contains…” to its final sentence; p. 2, Section I, third contribution bullet; p. 5, Section V, first through third paragraphs; p. 7, Section VII, first and third paragraphs; p. 7, Section VIII. Premise: repetition should not make several sections perform the same explanatory function. Reproducible failure chain: reading those passages in order reproduces the same 31,788,301,041/6,966,888-byte contrast, absent-versus-complete first connection, non-additivity caveat, fixed-copy/no-placement limitation, and no-predecessor-inference boundary multiple times. Removing duplicate numerical/caveat blocks outside the results and one synthesis passage would preserve every claim while making each section's role distinct.

@@ -1,93 +1,85 @@
-# Round 05 — Milestone Audit
+# Round 05 — independent milestone audit
 
-## Frozen-candidate invariants
+- Reverified frozen PDF SHA-256: `b8c70ce0d98ca768a6e38e377302a4093dfad1c8066b9e8f86c307026353ebce`.
+- The PDF was reread for visible criteria; frozen evidence was rechecked for source, static, provenance, and time criteria.
 
-- Live PDF SHA-256: `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9`
-- Round-backup PDF SHA-256: `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9`
-- Identity result: exact match
-- Rendered pages: 8
-- Abstract: 291 words
-- Bibliography/citation audit: 24 cited keys out of 24 entries
-- Source-evidence audit: 18 listed files, 18 matching SHA-256 digests, 0 mismatches
-- Author/affiliation/funding block: preserved
-- Visual inspection: all eight pages, including Figure 1 and Tables I–V
-- Code time: 0 s
-- Evidence: `round-05-reviewer-a.md`, `round-05-reviewer-b.md`, `round-05-adjudication.md`, and `../backups/round-05/main.pdf`
+## G01–G51
+- **G01 — Accept.** Expert networked-storage readership remains appropriately addressed.
+- **G02 — Accept.** The exact payload-identification claim remains scientifically testable and bounded.
+- **G03 — Accept.** Expected attacks on source, metric, topology, oracle, novelty, and scope remain answered.
+- **G04 — Accept.** Another full reading confirms intuitive progression and usable visuals.
+- **G05 — Accept.** No claim exceeds one workload, block, topology, or the two scheduled connections.
+- **G06 — Accept.** The manuscript remains academic argument rather than technical documentation.
+- **G07 — Accept.** Predecessor facts and current observations remain explicitly distinguished.
+- **G08 — Accept.** Abbreviations remain restrained and locally defined.
+- **G09 — Accept.** Figure 1 and Tables I–V alone recover lineage, setup, values, and matched comparisons.
+- **G10 — Accept.** Figure 1 remains a compact visual encoding without prose blocks.
+- **G11 — Accept.** Abstract remains one 291-word paragraph.
+- **G12 — Accept.** No instructions telling the reader how to read appear.
+- **G13 — Accept.** Paragraph units remain coherent and the listed structural exceptions remain justified.
+- **G14 — Accept.** Abstract stays inside the recommended word range and matches the body.
+- **G15 — Accept.** Fresh sequential reading found no materially unwieldy sentence.
+- **G16 — Accept.** Boundary language continues to define the metric and decision.
+- **G17 — Accept.** Style remains plain and venue-appropriate.
+- **G18 — Accept.** Research Lineage preserves independence from both prior studies.
+- **G19 — Accept.** All eight section names remain short academic terms.
+- **G20 — Accept.** Foundational status remains explicit in the Introduction.
+- **G21 — Accept.** No unused implementation features appear.
+- **G22 — Accept.** Unnecessary abbreviations remain avoided.
+- **G23 — Accept.** Frozen evidence continues to substantiate all-page visual inspection.
+- **G24 — Accept.** Self-reference remains unified as “paper.”
+- **G25 — Accept.** Table III retains detailed physical and software environment disclosure.
+- **G26 — Accept.** IEEE layout, letter size, and exactly eight pages remain intact.
+- **G27 — Accept.** Terminology stays consistent across prose, figure, and tables.
+- **G28 — Accept.** Fresh full reading through references found no difficult ambiguity.
+- **G29 — Accept.** All one- and two-column tables visibly use their full widths.
+- **G30 — Accept.** Specialist identifiers appear only where academically necessary.
+- **G31 — Accept.** No implementation function, file, crate, command, or procedure appears.
+- **G32 — Accept.** No open-source URL or release claim is made.
+- **G33 — Accept.** Frozen nomenclature hash and visible-term coverage remain verified.
+- **G34 — Accept.** First-use and caption expansion of nonstandard abbreviations remains complete.
+- **G35 — Accept.** Each visual defines its own terms and units.
+- **G36 — Accept.** Abstract remains ordered from prior relation/gap to test/result/contribution.
+- **G37 — Accept.** The three Introduction contributions remain proven and bounded.
+- **G38 — Accept.** Predecessor distinction remains within one Introduction paragraph.
+- **G39 — Accept.** Summary claims remain inside exact evidence scope.
+- **G40 — Accept.** Frozen evidence verifies unchanged authorship and funding material.
+- **G41 — Accept.** No generic limitation section or unrelated defense appears.
+- **G42 — Accept.** Evaluation remains a clear two-factor, two-connection identification test.
+- **G43 — Accept.** Question, predictions, controls, rejection rules, results, and scope remain sufficient.
+- **G44 — Accept.** Result Return is deconstructed from preceding Data Source movement.
+- **G45 — Accept.** No complex component combination is introduced.
+- **G46 — Accept.** The pre-outcome protocol question retains independent scientific value.
+- **G47 — Accept.** Rust/dependency compliance remains frozen and this round used no code.
+- **G48 — Accept.** Exact observation identities entail the narrow conclusion.
+- **G49 — Accept.** No practical-experiment claim is made.
+- **G50 — Accept.** The core result attacks identification rather than composing existing ideas.
+- **G51 — Accept.** Reproducibility remains expressed through scientific abstractions, not code detail.
 
-## G01–G51 individual results
+## U01–U10
+- **U01 — Accept.** Git, staging, branches, and `.git` remained unused.
+- **U02 — Accept.** Master-source basis remains recorded without operations.
+- **U03 — Accept.** The later core-experiment instruction remains controlling.
+- **U04 — Accept.** The preserved large structure and immutable front matter remain exact.
+- **U05 — Accept.** Two-predecessor terminology remains backed by the final zero-finding source gate.
+- **U06 — Accept.** Twenty-four references and selected novelty boundaries remain visible.
+- **U07 — Accept.** INDIS eight-page network-plus-data target remains met.
+- **U08 — Accept.** Immutable author/funding digest remains matched.
+- **U09 — Accept.** The replacement four-condition experiment remains the active core evidence.
+- **U10 — Accept for Round 05; sequence in progress.** Round 05 qualifies and advances the same-PDF sequence to 5/8.
 
-A milestone marked Satisfied may retain an adjudicated Minor Revision presentation or documentation note; no Valid or Partly Valid Major Revision or Reject survives in this round.
-
-| Milestone | Status | Round-03 verification |
-|---|---|---|
-| G01 | Satisfied | Expert terminology and predecessor architecture remain legible to the target readership. |
-| G02 | Satisfied | The core claim is a falsifiable reported/unreported record claim. |
-| G03 | Satisfied | Topology, metric-boundary, scope, and novelty attacks are answered in the PDF. |
-| G04 | Satisfied | Figure 1 and Tables I–V support an ordered eight-page reading. |
-| G05 | Satisfied | No unreported byte count, percentage, supplier set, or physical path is inferred. |
-| G06 | Satisfied | The PDF is academic prose and contains no source-code procedure. |
-| G07 | Satisfied | Architecture, published topology, measured result, and public record are distinguished. |
-| G08 | Satisfied | Abbreviations are restrained and governed by the nomenclature audit. |
-| G09 | Satisfied | The figure and five tables expose lineage, boundary, environment, and both result classes. |
-| G10 | Satisfied | The rendered figure uses short relation labels without clipping or overlap. |
-| G11 | Satisfied | The frozen abstract is one paragraph and 291 words. |
-| G12 | Satisfied | Only the conventional section roadmap remains; no meta reading instruction appears. |
-| G13 | Satisfied | Paragraph units remain coherent in the top-to-bottom reading. |
-| G14 | Satisfied | The 291-word abstract is within 250–300 words and consistent with the body. |
-| G15 | Satisfied | The rendered prose was checked for sentence length and punctuation. |
-| G16 | Satisfied | Scope boundaries defend the record claim without a generic limitations section. |
-| G17 | Satisfied | The language remains plain academic prose. |
-| G18 | Satisfied | Section II separates Connectable readiness, Connected execution, and the cross-paper gap. |
-| G19 | Satisfied | All major section titles remain short and academically general. |
-| G20 | Satisfied | The introduction identifies the contribution as foundational, not an integrated mechanism. |
-| G21 | Satisfied | Only predecessor interfaces needed for the handoff analysis appear. |
-| G22 | Satisfied | No unnecessary abbreviation was introduced. |
-| G23 | Satisfied | Both reviewers and the adjudicator freshly inspected all eight rendered pages. |
-| G24 | Satisfied | Self-reference is consistently “paper” where it denotes this manuscript. |
-| G25 | Satisfied | Table III preserves the published hardware, software, transport, workload, and controls. |
-| G26 | Satisfied | The frozen PDF uses IEEE conference form and exactly eight pages. |
-| G27 | Satisfied | B1–B3 and predecessor terms remain consistent across prose and visuals. |
-| G28 | Satisfied | No material readability failure survived adjudication. |
-| G29 | Satisfied | Every table fills its declared column or text width. |
-| G30 | Satisfied | Technical labels are limited to cited predecessor/system roles and environment facts. |
-| G31 | Satisfied | No function, file, crate, route, CLI, or implementation procedure appears. |
-| G32 | Satisfied | No public repository URL claim appears in the paper. |
-| G33 | Satisfied | All paper abbreviations and experimental coins remain covered by NOMENCLATURE.md. |
-| G34 | Satisfied | Nonstandard terms are expanded or identified as source-defined at first use. |
-| G35 | Satisfied | Every visual caption redefines its abbreviations, coins, and units. |
-| G36 | Satisfied | The abstract follows problem, predecessor limit, approach, result, contribution. |
-| G37 | Satisfied | The introduction lists three evidence-bounded contributions. |
-| G38 | Satisfied | The introduction distinguishes the two predecessors in one paragraph and points to Section II. |
-| G39 | Satisfied | Abstract, introduction, discussion, and conclusion remain within the documentary guarantee. |
-| G40 | Satisfied | The preserved author, affiliation, corresponding-author, and funding block remains unchanged. |
-| G41 | Satisfied | No generic Limitations section appears. |
-| G42 | Satisfied | The evaluation cleanly separates network transfer volume from storage placement without a new benchmark. |
-| G43 | Satisfied | The source-defined hypothesis, definition, controls, result, and falsifier are explicit. |
-| G44 | Satisfied | The two evidence dimensions are decomposed rather than recombined into an invented aggregate. |
-| G45 | Satisfied | No new protocol or sprawling component combination is proposed. |
-| G46 | Satisfied | The approach is evaluated from the two predecessor records without requiring new code. |
-| G47 | Satisfied | No code was written or modified; the round ledger records 0 s. |
-| G48 | Satisfied | The guarantee remains restricted to the published Group B handoff. |
-| G49 | Satisfied | No new practicality experiment or unsupported practical claim is introduced. |
-| G50 | Satisfied | The paper tests the assumption that execution locality determines transfer and placement evidence. |
-| G51 | Satisfied | The manuscript contains no code or implementation detail. |
-
-## User requirements and terminal conditions
-
-| Milestone | Status | Round-03 verification |
-|---|---|---|
-| U01 | Satisfied | No Git command, staging action, branch operation, or `.git` access occurred. |
-| U02 | Satisfied | The Connectable master basis remains a user-supplied fact; no branch operation occurred. |
-| U03 | Satisfied | No source, `contrib`, benchmark, or experiment was changed or run. |
-| U04 | Satisfied | The eight-section structure, figure role, and five-table structure are unchanged after freeze. |
-| U05 | Satisfied | Connectable and Connected terminology controls the title, questions, results, and conclusion. |
-| U06 | Satisfied | The frozen bibliography contains 24 primary references across the declared related-work boundary. |
-| U07 | Satisfied | The PDF is eight pages and centers the INDIS network-plus-data question. |
-| U08 | Satisfied | The supplied author and funding block remains preserved. |
-| T01 | Satisfied | The final PDF remains frozen at `f22d97fc990e4e396f22c4a986582ab99dbdb4192ef151c957d4f92e915718b9`. |
-| T02 | Satisfied for round 05 | Independent adjudication found no surviving Valid/Partly Valid Major Revision or Reject; round 05 counts in the same-SHA sequence. |
-
-## Round disposition
-
-Worst surviving status after independent adjudication: **Minor Revision**. Round 05 counts. No manuscript or PDF byte changed.
-
+## T01–T14
+- **T01 — Accept.** Final PDF freeze and identity remain exact.
+- **T02 — Accept for Round 05; in progress.** Consecutive count is 5/8 on the same SHA.
+- **T03 — Accept.** Round 05 coding and experiment are each 0 s; the physical campaign remains within 3600 s.
+- **T04 — Accept for Round 05; in progress.** Two independent PDF-only rereads used identical fixed prompts.
+- **T05 — Accept for Round 05; in progress.** Both reports label all 19 elements and contain no overall score/verdict.
+- **T06 — Accept for Round 05; in progress.** Every non-Accept includes exact locator, premise, and failure chain.
+- **T07 — Accept for Round 05; in progress.** Separate adjudication checked artifact discoverability and all other findings under the strict invalidation rule.
+- **T08 — Accept for Round 05; in progress.** Valid Major and Reject counts are zero; exact stop remains three rounds away.
+- **T09 — Accept for Round 05; in progress.** Required Round 05 reports are Markdown.
+- **T10 — Accept for Round 05; in progress.** The numbered backup contains every required record and its PDF SHA matches the live frozen PDF.
+- **T11 — Accept.** No applicable task-specific skill was omitted.
+- **T12 — Accept for Round 05; in progress.** This report separately audits all 75 milestones.
+- **T13 — Accept.** H2 milestone governance remains and a numbered history item is appended.
+- **T14 — Accept.** All subsequent user requirements remain individually recorded.
