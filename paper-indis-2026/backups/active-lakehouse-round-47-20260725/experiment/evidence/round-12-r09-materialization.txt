@@ -1,0 +1,24 @@
+# Revision r09 materialization capture
+
+- Collection round: Round 12, after its pre-action backup.
+- Namespace: `indis26-lakehouse-q6-20260724-r09`.
+- Namespace UID: `cca12136-fd44-4d1f-8dc4-fb7215f9eda2`.
+- Materializer pod: `lakehouse-materialize-a100-r09`.
+- Materializer pod UID: `add25540-13c7-41f4-b628-12456082d6a5`.
+- Exact node: `2faafb35-ff5c-03d8-1000-cb99fc9dfac0`.
+- Final phase: `Succeeded`.
+- All three init containers and the main materializer: exit code zero and
+  restart count zero.
+- PersistentVolumeClaim: `iceberg-q6-sf100-r09`.
+- PersistentVolumeClaim UID: `b9e1994c-7d88-49b2-986e-9eb3a229bc8c`.
+- PersistentVolume: `pvc-b9e1994c-7d88-49b2-986e-9eb3a229bc8c`.
+- PersistentVolume UID: `3038e728-4214-4625-a31c-14bebfda6268`.
+- Storage class: `ceph-filesystem`.
+- Access and capacity: `ReadWriteMany`, 256 gibibytes.
+- Credential values: not collected and not printed.
+- Warm-up or timed record: none.
+- Performance value: none.
+
+The terminal state was captured before removal of the one-shot pod. The next
+phase mounts the same new claim read-only on the exact A100; the exact Control
+Plane client has no volume.

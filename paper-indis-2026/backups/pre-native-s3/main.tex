@@ -1,0 +1,303 @@
+% Archived before the source-locked native-Rust S3 revision.
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xurl}
+\usepackage{tikz}
+\usepackage{placeins}
+\usetikzlibrary{arrows.meta,positioning,fit}
+\usepackage[hidelinks]{hyperref}
+\hypersetup{
+  pdftitle={From Connectable to Connected: Separating Network Transfer Volume from Storage Placement in a Programmable Data Lake},
+  pdfauthor={Ho Kim and JongWon Kim}
+}
+
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\definecolor{connectable}{RGB}{224,137,61}
+\definecolor{connected}{RGB}{55,125,178}
+\definecolor{storagegray}{RGB}{103,116,128}
+\definecolor{palegray}{RGB}{242,244,246}
+
+\begin{document}
+
+\title{From Connectable to Connected: Separating Network Transfer Volume from Storage Placement in a Programmable Data Lake}
+
+\author{\IEEEauthorblockN{Ho~Kim and JongWon~Kim}
+\IEEEauthorblockA{\textit{Department of AI Convergence, Gwangju Institute of Science and Technology}\\
+Gwangju 61005, Republic of Korea\\
+Corresponding author: JongWon Kim (jongwon@smartx.kr)}
+\thanks{This work was supported by the IITP(Institute of Information \& Communications Technology Planning \& Evaluation)-ITRC(Information Technology Research Center) grant funded by the Korea government(Ministry of Science and ICT)(IITP-2026-RS-2021-II211835). This work was supported by Institute of Information \& communications Technology Planning \& Evaluation (IITP) grant funded by the Korea government (MSIT) (No.2019-0-01842, Artificial Intelligence Graduate School Program (GIST)). This work was supported by the Technology Innovation Program(RS-2025-25448249, Automotive Industry Technology Development (R\&D) Program) funded by the Ministry of Trade, Industry \& Resources(MOTIR, Korea) (RS-2025-25448249).}}
+
+\maketitle
+
+\begin{abstract}
+Connectable Data Lake and Connected Data Lake operate independently but form a complementary relationship.  Connectable evaluates allocation and synchronization readiness.  Connected evaluates programmable data operations, reports one network transfer volume per Group B condition, and sends filtered data through Result Return.  The Connected publication does not map that total to the source-node--server-node and server-node--client-node positions or target input presence; this paper does not reconstruct it.  Instead, this paper tests whether a Result Return data projection determines whether the complete input crossed the preceding operation connection.  The projection contains payload bytes, framed-stream bytes, frame count, and digest; it excludes record, condition, input-copy, and target-state metadata.  A four-condition block crosses server-local or separate storage-node input-copy selection with client or server-node filtering while both copies remain fixed.  An ordered block reads the original source while the target input is absent, materializes and validates one exact target copy in a one-shot stage, and then reads that copy locally.  Every condition or stage executes once in a frozen no-replacement schedule.  In the fixed-copy server-filtering pair, both conditions produce the same projection, including a 6,966,888-byte payload.  The source--server connection carries the 31,788,301,041-byte input for the separate-node copy; for the local copy, its endpoint is inapplicable and its counters are zero.  This pair rejects projection determinacy.  In the ordered block, the earlier operation carries the complete input, the intervening stage transfers the full object, and the later operation selects the materialized copy without opening the source--server connection and reproduces the same projection.  Operation locality thus follows target materialization and copy selection while full-object transfer remains separate.  This foundational counterexample uses the one-shot mode stated for the Connectable synchronization requirement and Connected's Result Return expression without decomposing the predecessor total or claiming either implementation.
+\end{abstract}
+
+\begin{IEEEkeywords}
+data lakes, data operation offloading, network transfer volume, storage placement, disaggregated storage.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:introduction}
+
+Connected contrasts \emph{compute-pulls-data} with data operation offloading \cite{kim2026connected}.  Connected Figure 8 places the Group B gateway on a server node and its Ceph block device behind four storage nodes.  The native and WebAssembly conditions execute on the server node, while Connected Table 6 records \emph{eDMA/io\_uring on storage node} as their Data Source; eDMA is its abstracted input/output instruction-set interface over the Linux asynchronous input/output interface io\_uring.  Before every trial, Connected invalidates the operating-system page cache so that all input/output operations are served from the physical storage device.  Result Return sends only the filtered data to the client.  Connected defines network transfer volume as the total volume transmitted over the network and reports 29.61 gibibytes for client filtering and approximately 6.64 mebibytes for each server-side operation.  Those condition totals do not report application data at the storage-node--server-node and server-node--client-node positions separately.
+
+Connectable supplies the complementary storage-infrastructure relation \cite{kim2026connectable}.  A Data Pond is an independently deployed and managed object-storage unit.  Connectable automates provisioning and inter-regional synchronization of object storage and datasets.  Across Data Ponds, it coordinates dataset-space allocation, reference, synchronization, and movement.  Its path toward Connected names Direct Node Access, a ``Decentralized Page Group,'' and Accelerated Data Transfer.  Taken together with Connected's programmable data operations, those directions place physical location beside the network and storage path \cite{kim2026connectable,kim2026connected}.
+
+Connected describes the two frameworks as independent but complementary \cite{kim2026connected}; Connectable handles physical and logical orchestration of the storage infrastructure, whereas Connected injects programmable compute capabilities into provisioned storage.  The five-step interaction proceeds through Storage Provisioning, Overlay Configuration, Logic Deployment, API Binding \& Execution (API means application programming interface), and Result Return.  The final step sends the filtered data to the client.  Connected Table 6 uses \emph{HTTP GET from gateway (cURL)} and \emph{eDMA/io\_uring on storage node} as Data Source entries.  This paper retains those access expressions as predecessor scope rather than redefining them as replica locations.  Its fixed-copy block separately identifies which byte-identical input copy is read: server-local or separate storage-node.  The experiment observes two connection positions absent from the published condition-level report; it neither reconstructs that total nor tests whether the total identifies either position.
+
+This paper examines that gap with two blocks.  The fixed-copy block crosses selection of a server-local or separate storage-node input copy with client or server-node filtering.  The transition block holds server-node filtering and the target and client nodes fixed.  It first reads the input from the original source node while the target input is absent, then materializes one exact target copy in a separately recorded one-shot stage, and finally reads that target-local copy.  Both blocks use the same 31,788,301,041-byte Thunderbird log and 6,966,888-byte filtered result.  Separate endpoint records establish connection state and reconcile payload, framed-stream bytes, frame counts, and digest independently at sender and receiver.
+
+Connectable evaluates allocation and synchronization readiness, while Connected evaluates programmable data operations and one network transfer volume per condition.  The contribution is foundational rather than integrated: it separates those predecessor evaluation domains from application-data observations at two named physical connections and from the target's input-presence state.  The tested Result Return data projection contains only payload bytes, framed-stream bytes, frame count, and result digest; it excludes the condition label, input-copy designation, and target state.  With the input byte value, operation, and correct output fixed, one verified pair with the same projection and different source--server states is a counterexample.  The transition then records full-object target materialization between two operations, so a later not-opened connection cannot be read as elimination of lifecycle data transfer.  Figure~\ref{fig:handoff} summarizes the fixed-copy block, and Section~\ref{sec:lineage} states the separation from the predecessors.
+
+The paper makes three bounded contributions.
+\begin{itemize}
+\item It identifies an observation boundary between Connectable's readiness, Connected's condition total, two fixed operation connections, and target input presence; the published total is not reassigned to unreported positions.
+\item It defines a data-only Result Return projection and constructs a fixed-storage-state counterexample to projection determinacy with predeclared connection, byte, frame, digest, and rejection rules.
+\item It records an ordered absent-to-present target materialization in the digest-identified transition artifact, alongside the digest-identified fixed-copy artifact.\footnote{The INDIS supplementary-material bundle co-submitted with this paper contains \nolinkurl{indis26-core-oneblock-02.tar.gz} and \nolinkurl{indis26-sync-transition-03.tar.gz}.}  The later local operation follows the full-object transfer rather than erasing it from the lifecycle.
+\end{itemize}
+
+\begin{figure*}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize,
+  host/.style={draw, rounded corners=1.5pt, align=center, minimum width=17mm, minimum height=9mm},
+  flow/.style={-{Latex[length=2mm]}, line width=1.0pt},
+  input/.style={flow, connectable!90!black},
+  result/.style={flow, connected!90!black},
+  byte/.style={font=\fontsize{6}{6.5}\selectfont, fill=white, inner sep=0.35pt},
+  operation/.style={draw=connected!90!black, fill=connected!24, circle, minimum size=4.6mm, inner sep=0pt},
+  panel/.style={draw=storagegray!70, rounded corners=2pt, minimum width=76mm, minimum height=22mm}
+]
+\node[font=\footnotesize] at (4.0,3.25) {client filtering};
+\node[font=\footnotesize] at (12.4,3.25) {server-node filtering};
+\node[rotate=90,font=\scriptsize] at (-0.45,2.1) {server-local input copy};
+\node[rotate=90,font=\scriptsize] at (-0.45,-1.55) {separate-node input copy};
+
+\foreach \x/\y/\tag in {4.0/1.8/a,12.4/1.8/b,4.0/-1.3/c,12.4/-1.3/d} {
+  \node[panel] at (\x,\y) {};
+  \node[host,fill=palegray] (s\tag) at (\x-2.7,\y) {storage\\node};
+  \node[host,fill=palegray] (g\tag) at (\x,\y) {server\\node};
+  \node[host,fill=palegray] (c\tag) at (\x+2.7,\y) {client\\node};
+}
+\node[host,fill=connectable!22] at (ga.center) {server\\node};
+\node[host,fill=connectable!22] at (gb.center) {server\\node};
+\node[host,fill=connectable!22] at (sc.center) {storage\\node};
+\node[host,fill=connectable!22] at (sd.center) {storage\\node};
+\node[operation] at ([yshift=3.5mm]ca.north) {};
+\node[operation] at ([yshift=3.5mm]gb.north) {};
+\node[operation] at ([yshift=3.5mm]cc.north) {};
+\node[operation] at ([yshift=3.5mm]gd.north) {};
+\draw[result] (ga) -- node[byte,above] {31.79 GB} (ca);
+\draw[result] (gb) -- node[byte,above] {6.97 MB} (cb);
+\draw[input] (sc) -- node[byte,above] {31.79 GB} (gc);
+\draw[result] (gc) -- node[byte,above] {31.79 GB} (cc);
+\draw[input] (sd) -- node[byte,above] {31.79 GB} (gd);
+\draw[result] (gd) -- node[byte,above] {6.97 MB} (cd);
+\node[fill=connectable!22,draw,minimum width=8mm,minimum height=4mm] at (6.8,-2.75) {};
+\node[anchor=west] at (7.3,-2.75) {input copy};
+\node[operation] at (9.15,-2.75) {};
+\node[anchor=west] at (9.48,-2.75) {operation};
+\end{tikzpicture}
+\caption{The observed fixed-copy block.  Orange identifies the server-local or separate storage-node input copy read in the condition.  Blue identifies where the fixed line-selection operation executes, and arrow labels give reconciled application data on the named connection.  An absent source--server arrow means its predeclared endpoint is inapplicable, neither role records an open or accept event, and its counters are zero.  Client filtering follows \emph{compute-pulls-data}; server-node filtering retains the Result Return payload pattern.  The rounded 31.79-gigabyte (GB) input and 6.97-megabyte (MB) result are exactly 31,788,301,041 and 6,966,888 bytes.  They exclude framing, transport headers, retransmissions, link-layer traffic, and ambient traffic.  Table~\ref{tab:network} adds the absent-to-present target sequence.}
+\label{fig:handoff}
+\end{figure*}
+
+\section{Research Lineage}
+\label{sec:lineage}
+
+\subsection{Connectable Data Lake}
+
+The Connectable Data Lake was introduced to automate the provisioning and inter-regional synchronization of object storage and datasets in Kubernetes \cite{kim2026connectable}.  A Data Pond is an independent object-storage unit deployed and managed through Kubernetes.  Connectable coordinates dataset-space allocation, reference, synchronization, and movement across Data Ponds.  Model defines dataset metadata and schema, ModelStorage manages storage, and ModelStorageBinding binds a dataset to storage.  Dataset synchronization uses Pull and Push with Always, OnCreate, OnDelete, and Never rules.  Storage synchronization is continuous one-directional, one-to-one mirroring from source to target.  The later Connected paper assigns this provisioning and synchronization framework to its Ops-centric layer \cite{kim2026connected}.
+
+Connectable's evaluation endpoint is readiness.  The elapsed interval begins immediately before ModelStorageBinding deployment and ends when a bucket allocation or synchronization is ready.  Five hundred allocations require about 110~s, and 500 synchronization configurations require about 67~s.  In that paper, Connected Data Lake names the next stage of active dataset orchestration, synchronization, and relocation.  Direct Node Access, a ``Decentralized Page Group,'' and Accelerated Data Transfer appear as future directions concerning direct device access, topology-aware volume placement, and processing or offload at the network and storage layers.
+
+\subsection{Connected Data Lake}
+
+The later Connected paper refines that research line into two layers that operate independently but form a complementary relationship \cite{kim2026connected}; Connectable handles the physical and logical orchestration of the storage infrastructure.  Connected is the Dev-centric layer that injects programmable compute capabilities directly into provisioned storage.  It distinguishes dataset provisioning, which allocates virtual or logical storage space, from storage provisioning, which allocates physical storage space.  Because dataset provisioning deals with logical storage space, it should provide a migration function that changes the physical location of the data.  For compatibility, Connected also presupposes synchronization that maintains data consistency by sharing state between two points.  Its Connectable requirements permit one-shot or continuous modes, and the paper states that synchronization can be achieved through Connectable.  These meanings differ from the earlier use of Connected for active synchronization and relocation while retaining Connectable as the orchestration basis.
+
+The Connected workflow has five named steps: Storage Provisioning, Overlay Configuration, Logic Deployment, API Binding \& Execution, and Result Return.  It contrasts \emph{compute-pulls-data} with data operation offloading and defines \emph{in-storage-node} as user code executing on the same node that holds the data without an additional network hop.  The evaluation filters the same Thunderbird log for entries containing \texttt{ERROR}.  Connected Figure 8 places the Group B gateway on the server node and the Ceph-backed block device behind four storage nodes.  Before every trial, the operating-system page cache is invalidated so that all input/output operations are served from the physical storage device.
+
+Connected Table 6 records \emph{HTTP GET from gateway (cURL)} for the conventional Data Source and \emph{eDMA/io\_uring on storage node} for the native and WebAssembly Data Sources.  HTTP means Hypertext Transfer Protocol.  GET is its retrieval method, and cURL is the source paper's tool name.  The text states that the latter operations execute on the server node.  Result Return sends only the filtered data to the client.  Across 100 trials per condition, Connected reports one network transfer volume per condition: 29.61 gibibytes for client filtering and approximately 6.64 mebibytes for each server-side operation.  Table~\ref{tab:lineage} places that condition-level metric beside Connectable readiness and the present per-connection observations without reconstructing it.
+
+\begin{table}[t]
+\caption{Research lineage and experimental separation.  A Data Pond is an independently deployed and managed object-storage unit.  Connected's Group B compares client filtering with server-side operations.  Its gateway and operations run on a server node, while Table 6 records ``eDMA/io\_uring on storage node'' as the latter Data Source; eDMA is Connected's input/output abstraction over the Linux io\_uring interface.  Result Return sends filtered data to the client.  The present blocks keep these source labels in predecessor scope, record an exact one-shot copy separately from operation, and make no predecessor-implementation claim.}
+\label{tab:lineage}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}P{0.22\columnwidth}YY@{}}
+\toprule
+Paper & Source expression & Evaluated boundary \\
+\midrule
+Connectable & Data Pond orchestration; allocation, reference, synchronization, movement & Dataset-space allocation and dataset-synchronization readiness \\
+Connected & Server-node gateway and execution; \emph{eDMA/io\_uring on storage node} Data Source; Result Return & One reported network transfer volume per Group B condition \\
+This paper & Published Data Source and Result Return boundary; ordered exact-copy stage & Target input presence and application data at two fixed physical connections; predecessor total not reconstructed \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Related Work}
+\label{sec:related}
+
+Table~\ref{tab:related} compares the closest observation boundaries before the broader mechanism review.
+
+\begin{table*}[t]
+\caption{Selected related mechanisms and observation boundaries, listed per work.  BPF-oF and AIDE are cited system names.  Group B is Connected's client-versus-server-operation evaluation.  ``eDMA/io\_uring on storage node'' is Connected's Data Source expression; eDMA is its input/output abstraction over the Linux io\_uring interface.  The fixed-copy block selects a server-local or separate storage-node input copy; the transition block changes target input presence once before local execution.  Connected's condition-level network transfer volume remains a predecessor boundary and is not reconstructed from the present per-connection application-byte observations.}
+\label{tab:related}
+\centering
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}P{0.18\textwidth}P{0.40\textwidth}Y@{}}
+\toprule
+Work & Established mechanism or observation & Boundary relative to this experiment \\
+\midrule
+Connected \cite{kim2026connected} & Server-node gateway and operations, \emph{eDMA/io\_uring on storage node} Data Source, Result Return, and one network transfer volume per Group B condition & Reported condition-level volume; does not report application data separately at the two scheduled connections \\
+BPF-oF \cite{zarkadas2023bpfof} & Remote-target storage-function pushdown and versioned inode-extent metadata synchronization & Remote execution mechanism rather than the two-position application-data observation \\
+FlexPushdownDB \cite{yang2021flexpushdown} & Selection between cache-local processing and storage pushdown & Execution-path decision rather than application data at both named connections \\
+AIDE \cite{lee2023aide} & Resolution from snapshot-visible tuple identifiers to canonical tuple locators & Tuple access location rather than the two physical connection observations \\
+Fusion \cite{lu2025fusion} & Threshold-bounded Parquet pushdown and a default fallback path & Pushdown eligibility and fallback rather than endpoint-reconciled application data \\
+RackBlox \cite{reidys2023rackblox} & Rack-scale coordination through shared network and storage state & Coordination scope rather than the two scheduled connection values \\
+Hotspot-aware placement \cite{bazzaz2025hotspot} & Separate compute-task and storage-chunk placement controls for network bottlenecks & Placement controls rather than a connection-position measurement boundary \\
+Wang et al. \cite{wang2026nvmeof} & Per-hop switch identifiers, timestamps, congestion notification, target-device latency, and headroom & Path telemetry rather than endpoint-reconciled application bytes \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\subsection{Storage Functions and Data Operation Offloading}
+
+The Connected paper contrasts the conventional \emph{compute-pulls-data} model with data operation offloading, while storage-side execution predates that framework.  Shredder executes isolated tenant functions in an in-memory storage node \cite{zhang2019shredder}.  Skyhook invokes processing through object-class methods on Ceph object storage daemons \cite{chakraborty2022skyhook}.  XRP executes extended Berkeley Packet Filter storage functions in the Non-Volatile Memory Express driver \cite{zhong2022xrp}.  Universal Predicate Pushdown supports complex and variable-length predicates on SmartSSD devices \cite{jeong2025upp}.  BPF-oF pushes storage functions over Non-Volatile Memory Express over Fabrics and synchronizes versioned inode-extent metadata; its cache sampling and query splitting are separate mechanisms \cite{zarkadas2023bpfof}.
+
+Data-processing-unit-optimized Disaggregated Storage offloads predicate-selected reads to the data processing unit and leaves writes on the host \cite{zhang2024dds}.  DockerSSD uses operating-system virtualization and virtual firmware for containerized processing inside a computing-enabled solid-state drive \cite{kwon2025dockerssd}.  OffloadFS confines offloaded tasks to initiator-authorized block ranges \cite{moon2026offloadfs}.  AIDE resolves snapshot-visible tuple identifiers to canonical tuple locators \cite{lee2023aide}.  Fusion applies query pushdown to threshold-bounded Parquet chunks and uses its default fallback path when the bound is not met \cite{lu2025fusion}.  These systems establish execution, protection, and pushdown mechanisms; the present experiment instead fixes one operation and result while crossing operation location with the node holding the fixed input copy.
+
+\subsection{Network--Storage Coordination and Data Placement}
+
+FlexPushdownDB selects between cache-local processing and storage pushdown \cite{yang2021flexpushdown}.  RackBlox shares network and storage state for rack-scale coordination \cite{reidys2023rackblox}.  Hotspot-aware placement treats compute-task and storage-chunk placement as separate controls for network bottlenecks \cite{bazzaz2025hotspot}.  Scalio combines data-processing-unit-based Non-Volatile Memory Express over Fabrics target offload with storage-cache consistency \cite{sun2025scalio}.  Wang et al. compare switched and switchless storage-area networks using per-hop switch identifiers, timestamps, Explicit Congestion Notification, target-solid-state-drive latency, and headroom \cite{wang2026nvmeof}.  These systems establish execution-path, coordination, placement, consistency, and telemetry controls; the present observation is endpoint-reconciled application data on the source-node--server-node and server-node--client-node connections.  Endpoint reconciliation is an integrity control here, not a claimed new tracing mechanism.
+
+\subsection{Page and Tiered-Memory Systems}
+
+Connectable identifies the ``Decentralized Page Group'' and topology-aware volume placement as future directions, while recent Compute Express Link work addresses memory pages, memory tiers, and memory-device paths \cite{kim2026connectable}.  MEMTIS uses access distributions for dynamic page classification and page-size determination in tiered memory \cite{lee2023memtis}.  Transparent Page Placement identifies hot and cold pages and places them between local and Compute Express Link memory without application-specific knowledge \cite{maruf2023tpp}.  Demystifying Compute Express Link Memory characterizes genuine Compute Express Link-ready systems and devices rather than treating remote non-uniform memory access as an equivalent substrate \cite{sun2023demystifying}.  Nomad provides non-exclusive memory tiering through transactional page migration and page shadowing \cite{xiang2024nomad}.  The systematic Compute Express Link study characterizes devices, latency regimes, processor platforms, and workloads at scale \cite{liu2025cxl}.  These papers establish an adjacent page-, tier-, and memory-path scope rather than a physical storage holder or application data on the two connections measured here.
+
+\section{Analysis Boundaries}
+\label{sec:method}
+
+\subsection{Experimental Question and Factors}
+
+The experiment follows Connected's Thunderbird log-filtering workload and retains complete records containing the literal byte sequence \texttt{ERROR} \cite{kim2026connected}.  It instantiates source-node, server-node, and client-node roles rather than either predecessor software stack or either published Table 6 access expression.  The observed Result Return data projection contains server--client payload bytes, framed-stream bytes, frame count, and result digest.  It excludes the record identifier, condition label, input-copy designation, and target state.  The determinacy proposition states that, with the input byte value, server-node filtering, and correct output fixed, this projection identifies whether the preceding source--server operation connection opened.  The fixed-copy server-filtering pair is a counterexample if its projections are identical while one source--server record is not opened and the other carries the complete input.
+
+In the fixed-copy block, byte-identical server-local and separate-storage-node copies remain available; their byte value is fixed while copy identity and location vary.  Selection is not a placement operation.  The transition block then orders target materialization and copy selection.  The target path is absent during remote-before; an exact one-shot copy then materializes the only target copy, after which local-after selects that copy.  The remote-before operation node does not hold the data.  During local-after, the exact object resides on the target/server node's local fourth extended filesystem (EXT4) storage and the operation executes there, so its input read adds no network hop under Connected's stated \emph{in-storage-node} predicate.  Buffered cache is permitted, and neither stage executes a predecessor implementation.
+
+Both blocks use the Loghub Thunderbird supercomputer log introduced by Oliner and Stearley \cite{oliner2007supercomputers,zhu2023loghub}.  Its fixed state is 31,788,301,041 bytes with Secure Hash Algorithm 256-bit digest \nolinkurl{3e8659d6efdf048bca6d682d376c74cf742a43cac66cb2a514241a103284f289}.  An independent C locale literal evaluation produced the 6,966,888-byte result oracle with digest \nolinkurl{256358e3c3faf140412d17fac0ec40981c97301a9a5c54c8a9bc4e238c114aac}.  Every receiver recomputes the applicable digest.  Both schedules and all rejection rules were frozen before their first results.
+
+\subsection{Network Observation and Decision Rule}
+
+Connected defines network transfer volume as the total volume transmitted over the network for its Group B conditions \cite{kim2026connected}; that condition total is the predecessor observation boundary, not the dependent variable of the present counterexample.  It is neither reconstructed nor tested for upstream-state determinacy.  The present operation records instead cover the source-node-to-server-node and server-node-to-client-node positions.  Each endpoint records application payload bytes, framed-stream bytes, and application-frame count.  Protocol headers, acknowledgments, retransmissions, switch traffic, replication, and ambient traffic are excluded.  The one-shot copy has a source, target, transfer interval, target-object size, and target digest, but no operation-connection record.  The target-object size is a storage-validation field, not a synchronization-traffic measurement, and is not used to reconstruct or decompose Connected's reported metric.
+
+A present operation connection satisfies the integrity criterion when both endpoints report equal payload bytes, framed-stream bytes, and frame counts, and the received payload reproduces the fixed digest.  A not-opened state requires the frozen role specification to assign neither listener nor dial target, the endpoint to be inapplicable, no open or accept event at either role, and zero values for all three counters.  The transition additionally requires target absence immediately before and after remote-before, exact target size and digest only after the one-shot copy, and unchanged target identity after local-after.  Each schedule contains one attempt per condition or stage and no replacement rule.  Any endpoint disagreement, state error, or digest mismatch rejects its complete comparison and is neither excluded nor rerun.
+
+Both decisive comparisons hold server-node filtering and the Result Return data projection fixed.  Fixed-copy selection changes the source--server connection between not opened and complete input while storage state remains unchanged.  The transition begins with an absent target, complete input on that connection, and the filtered result on the server--client connection.  One exact copy then materializes the target object, and local-after selects it; the source--server operation connection is not opened and the server--client connection still carries the same projection.  The copy stage remains separate from both operation pairs, and the fixed-copy pair rejects projection determinacy if both complete records pass.  This is a counterexample decision rather than a population estimate: one accepted pair suffices, and no latency, throughput, variance, or significance claim is defined.  The transition is an ordered relation, not a single-factor effect, because target presence and the input copy read change together.
+
+\subsection{Physical Environment}
+
+Table~\ref{tab:environment} gives the four physical nodes used across the two blocks; the original source node and client are shared.  The transition target begins without the experiment input and receives its copy only at the declared middle stage.  All operation roles use the same frozen Rust executable and one-mebibyte data units over Transmission Control Protocol connections; these physical roles are distinct from Connected's Ceph-backed Group B stack.  The executable digest is \nolinkurl{9aca3359c962a5bf71e3360e260c1558e8e0fa3b38de5f5898052321f0fb5311}.  The two archives co-submitted in the INDIS supplementary-material bundle have digests \nolinkurl{15f5d54ea62344c3e631778341369f4665b0bf139a2e9ddadd7e09aa5a45459e} and \nolinkurl{987c9bd4ab9b5d8b7371db9faad2775397045cd2319723cc1f9255eaa936a0ed}; they contain the frozen experiment specification, physical manifest, complete role records, checksum index, executable, validation decisions, and inspection instructions.  Physical identities, routes, timeouts, data identities, order, and state predicates were frozen before measurement.
+
+\begin{table*}[t]
+\caption{Physical environments for the fixed-copy and transition blocks.  CPU: central processing unit; EXT4: fourth extended filesystem; MTU: maximum transmission unit; NVMe: Non-Volatile Memory Express; TCP: Transmission Control Protocol.  GB, GiB, Mb/s, MiB, B, and s denote decimal gigabytes, gibibytes, megabits per second, mebibytes, bytes, and seconds.  CUBIC and BBR denote cubic-function and Bottleneck Bandwidth and Round-trip propagation time congestion control; Nagle denotes TCP small-packet coalescing.  GNU means GNU's Not Unix; GPL and LGPL mean GNU General and Lesser General Public License; MIT names the Massachusetts Institute of Technology License.  AMD and NVIDIA are vendor names; other alphanumeric strings are model or interface identifiers.  /12 is the network-prefix length, and WITH joins a license to its exception.}
+\label{tab:environment}
+\centering
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}P{0.14\textwidth}P{0.26\textwidth}P{0.30\textwidth}Y@{}}
+\toprule
+Role & System; CPU; memory & Operating system; data storage & Data-plane network \\
+\midrule
+Original source node & Supermicro SYS-220BT-DNTR; 2 $\times$ Xeon Silver 4310; 48 logical CPUs; 54.6~GiB & Ubuntu 24.04; Linux 6.17.0-35; local EXT4 input on Micron 2200 476.9-GB NVMe device & \texttt{bond0}; 10.38.36.88/12; 100,000~Mb/s; 9000-B MTU; CUBIC \\
+Fixed-copy server & Supermicro SYS-1029U-TN10RT; 2 $\times$ Xeon Bronze 3204; 12 logical CPUs; 62.5~GiB & Ubuntu 24.04; Linux 6.14.0-35; local EXT4 input on Intel 931.5-GB NVMe device & \texttt{enp216s0f0np0}; 10.32.249.135/12; 100,000~Mb/s; 1500-B MTU; BBR \\
+Transition target and server & NVIDIA DGX A100; 2 $\times$ AMD EPYC 7742; 256 logical CPUs; 1007.6~GiB & Ubuntu 24.04; Linux 6.17.0-35; local EXT4 on Samsung MZ1LB1T9HALS NVMe device; target absent then present & \texttt{master}; 10.32.233.8/12; 100,000~Mb/s; 1500-B MTU; BBR \\
+Client & QuantaGrid D52G-4U; 2 $\times$ Xeon Gold 5118; 48 logical CPUs; 125.5~GiB & Ubuntu 24.04; Linux 6.17.0-29; no experiment input & \texttt{enp94s0f0}; 10.32.180.167/12; 1,000~Mb/s; 1500-B MTU; BBR \\
+\midrule
+Execution and transport & \multicolumn{3}{>{\raggedright\arraybackslash}p{0.82\textwidth}@{}}{Rust 1.98.0-nightly; GNU C Library 2.39; standard library only; TCP with Nagle small-packet coalescing disabled; 1-MiB data unit; 60-s connection, 300-s acceptance, and 1,800-s input/output deadlines} \\
+Bindings and routes & \multicolumn{3}{>{\raggedright\arraybackslash}p{0.82\textwidth}@{}}{Role-specific data-plane addresses shown above; routes from the original source node through the applicable server to the client; effective MTU 1500 B} \\
+Ordered copy & \multicolumn{3}{>{\raggedright\arraybackslash}p{0.82\textwidth}@{}}{One exact object transfer from the original source node to the transition target over the displayed data-plane route; target materialized only after full-object size and 256-bit digest validation; no operation endpoint active during the stage} \\
+Cache and licenses & \multicolumn{3}{>{\raggedright\arraybackslash}p{0.82\textwidth}@{}}{Buffered cache; no host-wide invalidation; Linux GPL-2.0-only; Rust MIT or Apache-2.0; GNU C Library LGPL-2.1-or-later; experiment GPL-3.0-or-later WITH Classpath-exception-2.0} \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\section{Network Transfer Volume}
+\label{sec:network}
+
+Connected reports one total network transfer volume for each Group B condition rather than application data at its two physical connection positions \cite{kim2026connected}.  That total remains a predecessor observation boundary.  It is not reconstructed, compared across the present conditions, held equal, or tested for upstream-state determinacy.  The present records instead cover source-node-to-server-node and server-node-to-client-node application data.  The fixed-copy block contains one attempt for each input-copy and operation-location combination.  The transition sequence contains remote-before, one-shot copy, and local-after stages.  Every condition and stage is reported; none failed, was excluded, repeated, or replaced.
+
+\begin{table}[t]
+\caption{Record matrix for the frozen no-replacement schedules.  F1--F4 denote separate/server, separate/client, local/client, and local/server fixed-copy conditions; T1--T3 denote remote-before, one-shot copy, and local-after.  Paired input/input and result/result entries are equal sender/receiver payload bytes: 31,788,301,041/31,788,301,041 and 6,966,888/6,966,888.  Their equal framed-stream bytes and frame counts are 31,788,422,309/31,788,422,309 with 30,316/30,316 frames and 6,966,920/6,966,920 with 7/7 frames.  Pass includes the applicable digest.  Not opened means endpoint inapplicability, no open/accept event, and zero counters.  T2 materializes the exact 31,788,301,041-byte target copy while the source remains present.  The 78/127-second intervals denote transfer completion and validated presence after copy start; neither the object-size field nor these intervals is a synchronization-traffic measurement.}
+\label{tab:network}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}P{0.09\columnwidth}P{0.22\columnwidth}P{0.16\columnwidth}YY@{}}
+\toprule
+Record & Condition or stage & Target input & Source--server & Server--client \\
+\midrule
+F1 & Separate; server & fixed copies & input/input; pass & result/result; pass \\
+F2 & Separate; client & fixed copies & input/input; pass & input/input; pass \\
+F3 & Local; client & fixed copies & not opened & input/input; pass \\
+F4 & Local; server & fixed copies & not opened & result/result; pass \\
+\midrule
+T1 & Remote before & absent $\rightarrow$ absent & input/input; pass & result/result; pass \\
+T2 & One-shot copy & absent $\rightarrow$ present; exact-object pass; 78/127 s & operation not applicable & operation not applicable \\
+T3 & Local after & present $\rightarrow$ present & not opened & result/result; pass \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+F1 and F4 have the same Result Return data projection: payload bytes, framed-stream bytes, frame count, and digest.  This equality is the semantic control expected from the fixed deterministic operation.  Their source--server records differ between the complete input and not opened, so both upstream states map to the same data-only projection and reject the determinacy proposition.  The transition provides the ordered target-materialization record.  T1 leaves the target absent, carries the complete input from the original source node, and returns the result.  T2 alone materializes the exact target object after the full-object transfer and validation intervals.  T3 selects that object, opens no operation connection to the original source node, and reproduces the same projection.
+
+\section{Storage Placement}
+\label{sec:storage}
+
+Connected distinguishes dataset provisioning from storage provisioning \cite{kim2026connected}.  Dataset provisioning allocates appropriate virtual or logical storage space, whereas storage provisioning allocates appropriate physical storage space.  Because dataset provisioning deals with logical storage space, it should provide a migration function that changes the physical location of the data.  Connectable provides the Ops-centric provisioning and synchronization of Data Ponds and datasets, while Connected injects programmable compute capabilities into that provisioned storage.  The two frameworks operate independently but form a complementary relationship.  The fixed-copy block selects only which unchanged input copy is read; the transition block records one exact absent-to-present target materialization while the source remains present.  Predecessor provisioning and migration remain separate evaluation scopes.
+
+The fixed-copy block retains the same server and client nodes and both byte-identical copies throughout.  Only the input copy read changes between the server-local and separate storage-node copies.  Holding client filtering fixed changes the source--server connection from not opened to complete input, while the server--client connection still carries complete input.  Holding server-node filtering fixed makes the same source--server change, while the Result Return data projection remains fixed.  Table~\ref{tab:storage} places these comparisons beside the two comparisons that change only operation location and the ordered transition comparison.
+
+\begin{table}[t]
+\caption{Matched comparisons with left-to-right operands.  F1--F4 denote separate/server, separate/client, local/client, and local/server fixed-copy records; T1 and T3 denote remote-before and local-after, with one-shot copy T2 between them.  An arrow means the left record followed by the right record.  Source--server and server--client are fixed physical connections.  Input copy denotes the server-local or separate storage-node copy read.  Complete input and filtered result denote 31,788,301,041 and 6,966,888 application payload bytes.  Not opened combines endpoint inapplicability, no open/accept event, and zero counters.  The first four rows compare one fixed-copy factor.  T1$\rightarrow$T3 jointly changes target presence and the input copy read through T2 while operation, target node, client, input byte value, and result remain fixed.}
+\label{tab:storage}
+\centering
+\footnotesize
+\begin{tabularx}{\columnwidth}{@{}P{0.35\columnwidth}YY@{}}
+\toprule
+Comparison (fixed elements) & Source--server & Server--client \\
+\midrule
+F3$\rightarrow$F2: input copy (client filtering) & not opened $\rightarrow$ complete input & complete input $\rightarrow$ complete input \\
+F4$\rightarrow$F1: input copy (server filtering) & not opened $\rightarrow$ complete input & filtered result $\rightarrow$ filtered result \\
+F3$\rightarrow$F4: operation (server-local input) & not opened $\rightarrow$ not opened & complete input $\rightarrow$ filtered result \\
+F2$\rightarrow$F1: operation (separate-node input) & complete input $\rightarrow$ complete input & complete input $\rightarrow$ filtered result \\
+T1$\rightarrow$T3 through T2: ordered transition & complete input $\rightarrow$ not opened & filtered result $\rightarrow$ filtered result \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Connected defines \emph{in-storage-node} as user code executing on the same node that holds the data without an additional network hop.  In the transition block, the original source node remains present while T2 materializes one exact target object.  T1 reads across the source--server connection.  T2 transfers the full object before the later operation and validates target presence.  T3 then selects and reads the exact object from the target/server node's local EXT4 storage, so its input read adds no network hop.  Its not-opened source--server record does not erase the preceding full-object transfer.  Because T2 changes target presence and T3 changes the input copy read, the sequence is an ordered target-materialization record rather than a single-factor placement effect.
+
+\section{Discussion}
+\label{sec:discussion}
+
+Connected's Group B places its gateway and server-side operations on the server node, records \emph{eDMA/io\_uring on storage node} as their Data Source, and returns only filtered data to the client.  Its evaluation reports one network transfer volume per condition.  F1 and F4 instead hold server-node filtering and the Result Return data projection fixed, including its 6,966,888-byte payload.  F1 carries the complete input on source--server, whereas F4 makes that operation endpoint inapplicable.  Their equality is a semantic control for the deterministic operation; the counterexample is the many-to-one relation from those upstream states to the data-only projection.  Condition, input-copy, or record identifiers would distinguish the records and are outside that projection; target state is also outside the projection but remains fixed in this pair.  Because both input copies remain present, the counterexample does not depend on a placement change.
+
+The transition explains what the fixed-copy counterexample deliberately holds constant: T1 carries the complete input while the target is absent.  T2 then transfers and validates the 31,788,301,041-byte object before T3 selects it locally.  T3's not-opened operation connection does not mean that lifecycle data transfer disappeared; the full-object transfer occurred in the preceding target-materialization stage.  The target-object byte count is a storage-validation field, not a network-transfer measurement; no Connected condition total is reconstructed from it.  The operation records remain separate per-connection application-data observations.  Connected's condition total is neither decomposed nor tested for determinacy.  Separating the stages prevents Result Return size from being treated as either input locality or lifecycle transfer.
+
+This separation follows the two complementary layers described by Connected \cite{kim2026connected}.  That paper assigns physical and logical orchestration of storage infrastructure, including provisioning and synchronization of Data Ponds and datasets, to Connectable.  Connected executes a user-defined operation through a provisioned dataset endpoint and returns the result.  The transition follows the one-shot mode stated for Connected's Connectable synchronization requirement, while the present exact copy is not an execution of that framework.  Connectable's readiness, Connected's condition-level network transfer volume, the two operation-connection records, and exact target presence therefore remain distinct evaluation boundaries.  The cited execution, placement, and telemetry systems establish their own mechanisms; the counterexample concerns the measurement boundary between the two supplied predecessors.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+Connectable presents Connected Data Lake as the next stage of active dataset synchronization and relocation, while the later Connected paper defines independent but complementary Ops-centric Connectable and Dev-centric Connected layers.  The fixed-copy server-filtering pair has the same Result Return data projection, including a 6,966,888-byte payload, although its preceding source--server connection is either not opened or carries the complete 31,788,301,041-byte input.  This counterexample rejects identification of that connection by the data-only projection, not by a record containing condition or input-copy metadata.  The ordered block then materializes an exact target copy between the remote and local operations.  Local-after opens no source--server operation connection after selecting that target-local copy; the full-object transfer remains recorded in the preceding stage.  Connected's condition total is not decomposed or tested for determinacy.  Network transfer volume, operation-connection records, and target materialization therefore remain distinct observation boundaries across the two predecessor roles.
+
+\IEEEtriggeratref{21}
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

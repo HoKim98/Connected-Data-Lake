@@ -1,0 +1,4 @@
+schema,session,sequence_position,stage,target_presence_before,target_presence_after,replacement_allowed
+connectable-connected-bandwidth-v1,indis26-bandwidth-01,0,remote-before,absent,absent,false
+connectable-connected-bandwidth-v1,indis26-bandwidth-01,1,one-shot-target-copy,absent,present,false
+connectable-connected-bandwidth-v1,indis26-bandwidth-01,2,local-after,present,present,false

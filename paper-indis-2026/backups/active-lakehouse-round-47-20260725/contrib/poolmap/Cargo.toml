@@ -1,0 +1,39 @@
+[package]
+name = "poolmap"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[[bench]]
+name = "hop"
+harness = false
+
+# [[bench]]
+# name = "simple"
+# harness = false
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+
+[dependencies]
+wasm-direct-async-runtime = { workspace = true, features = ["io-uring"] }
+wasm-direct-utils = { workspace = true }
+
+[dev-dependencies]
+criterion = { workspace = true }
+rand = { workspace = true, features = ["std", "thread_rng"] }

@@ -1,0 +1,52 @@
+# Pre-Freeze Charged Work-Session Register
+
+This register distinguishes charged pre-freeze work from post-freeze PDF review
+attempts. Rows through Round 07 retain their contemporaneous combined-work
+accounting. Beginning with Round 08, each round receives an independent
+`3600 s` code-only allocation: code writing, modification, and debugging are
+charged, while experiment execution elapsed time is exempt. A background
+workload may continue without polling after a recorded handoff, while result
+access is deferred to the next round. These sessions do not evaluate or count
+a frozen PDF. Every round remains visible even when its scientific result was
+discarded.
+
+| Session | Charged seconds | Disposition | Governing ledger |
+|---|---:|---|---|
+| `indis26-core-oneblock-02` | 2551 | Discarded from active paper | `experiments/core-concept-physical/indis26-core-oneblock-02/TIME-LEDGER.md` |
+| `indis26-sync-transition-03` | 1764 | Discarded from active paper | `experiments/core-concept-physical/indis26-sync-transition-03/TIME-LEDGER.md` |
+| `indis26-bandwidth-01` | 1093 | Failed frozen predicate; discarded | `experiments/core-concept-physical/indis26-bandwidth-01/TIME-LEDGER.md` |
+| `indis26-bandwidth-02` | 855 | Failed record schema; discarded | `experiments/core-concept-physical/indis26-bandwidth-02/TIME-LEDGER.md` |
+| `indis26-bandwidth-03` | 622 | Stopped by superseding user instruction; discarded | `experiments/core-concept-physical/indis26-bandwidth-03/TIME-LEDGER.md` |
+| `indis26-native-s3-preflight-01` | 77.81 | Build feasibility only; no result | `experiments/indis26-native-s3-preflight-01/TIME-LEDGER.md` |
+| `indis26-native-s3-build-repair-01` | 260 | Rust build repair only; no workload | `experiments/indis26-native-s3-build-repair-01/TIME-LEDGER.md` |
+| `indis26-native-s3-source-parity-01` | 100 | Same-source build validation only; no workload | `experiments/indis26-native-s3-source-parity-01/TIME-LEDGER.md` |
+| `indis26-native-s3-access-discovery-02` | 281 | Read-only access discovery; no legitimate kubeconfig | `experiments/indis26-native-s3-access-discovery-02/TIME-LEDGER.md` |
+| `indis26-native-s3-analysis-tool-01` | 1077 | Dependency-free Rust analysis tool; no workload | `experiments/indis26-native-s3-analysis-tool-01/TIME-LEDGER.md` |
+| `indis26-native-s3-analysis-contract-repair-01` | 173 | Rust decision-token repair; no workload | `experiments/indis26-native-s3-analysis-contract-repair-01/TIME-LEDGER.md` |
+| `indis26-native-s3-parser-contract-repair-01` | 47 | Rust trailing-row contract repair; no workload | `experiments/indis26-native-s3-parser-contract-repair-01/TIME-LEDGER.md` |
+| `indis26-native-s3-edma-01` | 0 | Retired before start; no result | `experiments/indis26-native-s3-edma-01/TIME-LEDGER.md` |
+| `indis26-lakehouse-q6-edma-01-round-01` | 2751.42 | Source and local functional validation only; no performance result | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER.md` |
+| `indis26-lakehouse-q6-edma-01-round-02` | 2377.32 | Background materialization launched; result deferred | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER-ROUND-02.md` |
+| `indis26-lakehouse-q6-edma-01-round-03` | 3297.00 | Prior background rejected; replacement launched; no result | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER-ROUND-03.md` |
+| `indis26-lakehouse-q6-edma-01-round-04` | 3054.41 | Empty-volume false positive rejected; replacement launched; source synchronization carried forward | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER-ROUND-04.md` |
+| `indis26-lakehouse-q6-edma-01-round-05` | 1455.25 | Prior background rejected; new r05 claim and materialization launched; source, contract, and client image gates passed; result deferred | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER-ROUND-05.md` |
+| `indis26-lakehouse-q6-edma-01-round-06` | 2102.92 | Materialization, final deployment, opening, oracle, and immutable freeze admitted; no warm-up or timed record | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER-ROUND-06.md` |
+| `indis26-lakehouse-q6-edma-01-round-07` | 2059.56 | Complete r05 campaign rejected by W003 packet-capture guard; all values preserved but ineligible; r08 new-volume materialization launched and result deferred | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER-ROUND-07.md` |
+| `indis26-lakehouse-q6-edma-01-round-08` | 872.00 | Code-only charge; complete r08 campaign rejected by W010 hidden unclassified flow; R001--R009 ineligible; diagnostic outputs deferred | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER-ROUND-08.md` |
+| `indis26-lakehouse-q6-edma-01-round-09` | 0.00 | No code work; taxonomy-only paper revision; paired control diagnostic launched and output deferred | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER-ROUND-09.md` |
+| `indis26-lakehouse-q6-edma-01-round-10` | 0.00 | No code work; predecessor expressions and rendered taxonomy order repaired; network-namespace diagnostic output deferred | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER-ROUND-10.md` |
+| `indis26-lakehouse-q6-edma-01-round-11` | 1570.29 | Strict flow v3 integrated and tested; r09 isolated resources created; A100 materialization launched with all output deferred | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER-ROUND-11.md` |
+| `indis26-lakehouse-q6-edma-01-round-12` | 2323.74 | r09 materialization and final topology admitted; prefreeze oracle launched with all output deferred | `experiments/indis26-lakehouse-q6-edma-01/TIME-LEDGER-ROUND-12.md` |
+
+Every closed session is below its applicable `3600 s` ceiling. The active
+manuscript admits no result from any discarded experiment or from any build,
+access, or analysis-tool session. Only a successful complete
+`indis26-lakehouse-q6-edma-01` matrix may create manuscript result bindings.
+
+The independent charged-work-session auditor named in the mechanical pre-freeze
+gate must verify every governing ledger, its corresponding numbered
+modification-history entries, the absence of hidden coding, build, deployment,
+workload, or analysis time, and the stated disposition. The completed audit must
+be stored as `paper-indis-2026/reports/pre-freeze-work-session-audit.md`; its
+SHA-256 and `Pass` result are mandatory freeze-gate inputs. That audit remains
+pending while the active campaign has no admissible measured record.

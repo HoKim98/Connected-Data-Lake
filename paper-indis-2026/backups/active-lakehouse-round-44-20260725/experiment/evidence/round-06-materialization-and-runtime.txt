@@ -1,0 +1,53 @@
+Round 06 materialization and runtime evidence
+
+Materialization pod
+- name: lakehouse-materialize-a100-r05
+- UID: e6b3feeb-97a4-46ba-8874-dfe6c6cfb7b7
+- exact node: 2faafb35-ff5c-03d8-1000-cb99fc9dfac0
+- created and started: 2026-07-24T13:51:10Z
+- final phase: Succeeded
+- prepare-new-volume: exit 0, restart 0
+- versitygw-writer: exit 0, restart 0
+- generate-sf100-lineitem: exit 0, restart 0
+- materializer: exit 0, restart 0
+
+Materialized table
+- final metadata URI: s3a://indis26/warehouse/tpch/lineitem/metadata/00001-cc0a89db-6712-414c-b277-d9d1e0250ced.metadata.json
+- snapshot ID: 2424770343272137034
+- Parquet file count: 50
+- aggregate row count: 600037902
+- completion marker: present
+- data tree writable through runtime mount: no
+- warehouse tree writable through runtime mount: no
+
+Persistent storage
+- PVC: iceberg-q6-sf100-r05
+- PVC UID: e7a450b4-c6ab-4039-86cd-4aa90c8e6cc4
+- PV: pvc-e7a450b4-c6ab-4039-86cd-4aa90c8e6cc4
+- class: ceph-filesystem
+- access mode: ReadWriteMany
+- request: 256Gi
+- phase: Bound
+- rejected prior PVC: iceberg-q6-sf100-r03
+
+Admitted runtime pod
+- name: lakehouse-runtime-a100
+- UID: 50486e9c-f46c-4d32-b51b-6b1929dda0b4
+- exact node: 2faafb35-ff5c-03d8-1000-cb99fc9dfac0
+- direct PodIP: 10.48.87.148
+- phase: Running and Ready
+- verify-frozen-materialization: exit 0, restart 0
+- versitygw-readonly: ready, restart 0
+- wasm-result-return: ready, restart 0
+- storage mount: read-only in every runtime container
+
+The first runtime attempt UID ac1f3cd8-d187-4ad4-b6e6-24dfa1aa5340 was
+rejected before any warm-up because its Result Return container could not
+initialize eDMA under the inherited syscall profile. It had three restarts and
+was deleted. The admitted runtime uses a container-local syscall-profile
+override only for Result Return while retaining non-root execution, no added
+capabilities, no privilege escalation, exact-node placement, and a read-only
+storage mount.
+
+No warm-up, timed query, performance analysis, manuscript result binding, or
+final-PDF review had occurred when this evidence was recorded.

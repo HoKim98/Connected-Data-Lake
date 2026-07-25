@@ -1,0 +1,7 @@
+record_id=prefreeze-oracle-r09-v10-a01
+client_ip=10.48.27.118
+storage_ip=10.48.87.40
+metadata_uri=s3a://indis26/warehouse/tpch/lineitem/metadata/00001-f2a4b576-c53f-47bb-b4a0-ae48e147deb9.metadata.json
+output=/tmp/indis26-r09-v10lineage/evidence/final/frozen/prefreeze-oracle-r09-v10-a01.json
+launched_utc=2026-07-25T01:40:10Z
+launched_uptime=21761076.80

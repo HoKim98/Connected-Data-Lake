@@ -1,0 +1,19 @@
+schema=connectable-connected-placement-v2
+scope=physical-role-run
+paper_grade=true
+physical_manifest_sha256=6541c158ba76f09aefd7da8cfde91eb8cdc42c00309adf598768199323034429
+fingerprint_consistent=true
+os=linux
+arch=x86_64
+family=unix
+available_parallelism=40
+tcp_nodelay=true
+socket_timeout_seconds=1800
+connect_timeout_seconds=60
+accept_deadline_seconds=300
+wire_definition=length-prefix-plus-payload-plus-zero-length-marker
+kernel=Linux version 6.17.0-29-generic (buildd@lcy02-amd64-048) (x86_64-linux-gnu-gcc-13 (Ubuntu 13.3.0-6ubuntu2~24.04.1) 13.3.0, GNU ld (GNU Binutils for Ubuntu) 2.42) #29~24.04.1-Ubuntu SMP PREEMPT_DYNAMIC Mon May 11 10:30:58 UTC 2
+os_release=PRETTY_NAME="Ubuntu 24.04 LTS" | NAME="Ubuntu" | VERSION_ID="24.04" | VERSION="24.04 LTS (Noble Numbat)" | VERSION_CODENAME=noble | ID=ubuntu | ID_LIKE=debian | HOME_URL="https://www.ubuntu.com/" | SUPPORT_URL="https://help.ubuntu.com/" | BUG_REPORT_URL="https://bugs.launchpad.net/ubuntu/" | PRIVACY_POLICY_URL="https://www.ubuntu.com/legal/terms-and-policies/privacy-policy" | UBUNTU_CODENAME=noble | LOGO=ubuntu-logo
+cpu_online=0-47
+numa_online=0-1
+network_interfaces=bonding_masters:unknownMb/s,cilium_host:10000Mb/s,cilium_net:10000Mb/s,cilium_vxlan:-1Mb/s,enp94s0f0:1000Mb/s,enp94s0f1:-1Mb/s,lo:unknownMb/s,lxc0820b93ef86f:unknownMb/s,lxc12cb98b9dc5a:unknownMb/s,lxc13768df6f37b:unknownMb/s,lxc174aa98f45a7:unknownMb/s,lxc23db3ce3f55a:unknownMb/s,lxc317c3440f3d4:unknownMb/s,lxc362b6b28d143:unknownMb/s,lxc56539a3024a6:unknownMb/s,lxc6cf793a98862:unknownMb/s,lxc6f643bcee088:unknownMb/s,lxc70f5261cfe7d:unknownMb/s,lxc852f196bc197:unknownMb/s,lxc8fe06b7c8736:unknownMb/s,lxc9225da930b62:unknownMb/s,lxc93173140db44:unknownMb/s,lxc9537165aedd8:unknownMb/s,lxc96ce15392da2:unknownMb/s,lxc_health:unknownMb/s,lxca7b2947ac6f0:unknownMb/s,lxca83e630972fd:unknownMb/s,lxcb0a7b78c1072:unknownMb/s,lxcb0b12b7db8db:unknownMb/s,lxcb97157b99877:unknownMb/s,lxcb9c6d5d54048:unknownMb/s,lxcb9e3d7940c05:unknownMb/s,lxcccc0cf00bd06:unknownMb/s,lxccebab263a3de:unknownMb/s,lxcd3e40c5e7540:unknownMb/s,lxce7680bc36f2e:unknownMb/s,lxcefa22d3137f8:unknownMb/s,lxcf4ed7a0c3dc4:unknownMb/s,master:1000Mb/s

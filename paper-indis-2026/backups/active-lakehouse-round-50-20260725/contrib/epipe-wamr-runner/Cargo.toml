@@ -1,0 +1,17 @@
+[package]
+name = "epipe-wamr-runner"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Direct WAMR scalar activation runner for ePipe"
+
+[[bin]]
+name = "epipe-wamr-runner"
+path = "src/main.rs"
+
+[dependencies]
+libc = { workspace = true }
+wamr-sys = { path = "../../3rd/wamr-rust-sdk/crates/epipe-wamr-sys" }
+
+[lints]
+workspace = true

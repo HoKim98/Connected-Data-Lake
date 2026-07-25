@@ -1,0 +1,78 @@
+Round 06 final deployment and pre-freeze evidence
+
+Source gate
+- oracle phase: explicit non-measured literal oracle
+- normal measured phases: warmup or timed only
+- formatting: passed
+- workspace all-target compilation: passed
+- focused tests: 18 passed, 0 failed
+- optimized client, evidence runner, server, and Wasm guest: built successfully
+
+Exact-node images
+- client local image ID: sha256:d60731928a93533a88e77106a2a02c7a30348f7f5096f9f044bc1a3e7dead92f
+- client node manifest digest: sha256:8e0227756316fb11c360a7aaafe4efa362c0268a6c5f225db5d3d5dd68e1c5a5
+- client node: 00000000-0000-0000-0000-ac1f6bc7c432 only
+- storage local image ID: sha256:ff21fca9a63c6702888a8055e11683b85810ed1e7e45ce8462f44d541a999ca7
+- storage node manifest digest: sha256:15dc749d13ae575a51218bb63b3a504965ad77734ea9bb2ac2133b04e7978ee2
+- storage node: 2faafb35-ff5c-03d8-1000-cb99fc9dfac0 only
+
+Final runtime
+- pod: lakehouse-runtime-a100
+- UID: a4973b30-eda6-4e12-9d9b-8f9a0c92dde9
+- exact node: 2faafb35-ff5c-03d8-1000-cb99fc9dfac0
+- PodIP: 10.48.87.115
+- S3 endpoint: http://10.48.87.115:7070
+- Result Return endpoint: http://10.48.87.115:9000
+- peer observer: 10.48.87.115:7071
+- phase: Running and Ready
+- S3 and Result Return restarts: 0 and 0
+- active PVC: iceberg-q6-sf100-r05
+- runtime mount: read-only in both containers
+
+Final client
+- pod: lakehouse-client-control-plane
+- UID: 69354d15-3b90-4266-802d-a03d186f16c7
+- exact node: 00000000-0000-0000-0000-ac1f6bc7c432
+- PodIP: 10.48.27.223
+- phase: Running and Ready
+- restarts: 0
+- volume mounts: none
+- counter interface: eth0
+- counter ifindex: 292
+- pod route: 10.48.87.115 via 10.48.27.237 dev eth0 src 10.48.27.223
+- cached route MTU: 1450
+- pod interface MTU: 1500
+- S3 health: OK
+
+Host route
+- Control Plane host route: 10.32.233.8 dev master src 10.32.249.135
+- host route output interface: master
+- host master interface: master
+- host master link speed: 100000000000 bit/s
+- host master MTU: 1500
+- Kubernetes Service used: no
+
+Pre-freeze oracle
+- schema: indis26.prefreeze-oracle.v1
+- phase: oracle
+- complete and admitted: true
+- planned Iceberg files: 50
+- ordered storage input ranges: 1300
+- snapshot ID: 2424770343272137034
+- schema ID: 0
+- partition specification ID: 0
+- DataFusion partitions: 16
+- Iceberg scan-task granularity: whole-data-file
+- DataFusion and Result Return signed scale-4 scalar equality: true
+- direct client and server peer equality: true
+- warm-up created: no
+- timed query created: no
+
+Frozen publication
+- file: evidence/final/FROZEN-CONFIG.json
+- published UTC: 2026-07-24T14:45:47Z
+- published client-node monotonic ns: 21721813080000000
+- SHA-256: eb5ab99b359db3703ab4b532574bf9dbe115eaefc13647d1aa5254653e22d3c0
+- expected-plan lines: 50
+- evidence-runner validation: 30 schedule rows and 0 admitted records
+- first warm-up after publication: not yet started

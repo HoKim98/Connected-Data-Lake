@@ -1,0 +1,85 @@
+# Round 06 — independent milestone audit
+
+- Immutable PDF SHA-256 reverified: `b8c70ce0d98ca768a6e38e377302a4093dfad1c8066b9e8f86c307026353ebce`.
+- Visible criteria were reread in the PDF; source/static/provenance/time criteria were rechecked in frozen evidence.
+
+## G01–G51
+- **G01 — Accept.** Expert technical audience remains properly served.
+- **G02 — Accept.** The core role-level payload-identification proposition remains exact and falsifiable.
+- **G03 — Accept.** Reviewer attack surfaces remain explicitly bounded in the PDF.
+- **G04 — Accept.** Fresh all-page inspection confirms readable organization and visual support.
+- **G05 — Accept.** Evidence scope remains one workload, one block, one topology, and two connections.
+- **G06 — Accept.** The text remains scientific exposition, not technical documentation.
+- **G07 — Accept.** Attributions, definitions, and measurements remain non-deceptively separated.
+- **G08 — Accept.** Abbreviations remain controlled and defined.
+- **G09 — Accept.** Visuals alone continue to recover lineage, setup, observations, and comparisons.
+- **G10 — Accept.** Figure 1 remains a compact diagram rather than laid-out prose.
+- **G11 — Accept.** Abstract remains a single 291-word paragraph.
+- **G12 — Accept.** No reader-instruction meta prose appears.
+- **G13 — Accept.** Paragraph units remain coherent.
+- **G14 — Accept.** Abstract word count and body consistency remain verified.
+- **G15 — Accept.** Fresh reading reveals no blocking sentence.
+- **G16 — Accept.** Scope statements remain tied to the tested claim.
+- **G17 — Accept.** Writing remains plain and academic.
+- **G18 — Accept.** Predecessor distinctions remain explicit in Section II.
+- **G19 — Accept.** Eight major titles remain concise.
+- **G20 — Accept.** Foundational classification remains in the Introduction.
+- **G21 — Accept.** No unused implementation feature appears.
+- **G22 — Accept.** Unnecessary abbreviation remains absent.
+- **G23 — Accept.** Frozen rendered-review evidence remains valid.
+- **G24 — Accept.** Self-reference remains consistently “paper.”
+- **G25 — Accept.** Table III retains sufficient hardware/software/network disclosure.
+- **G26 — Accept.** Format remains an exact eight-page IEEE letter paper.
+- **G27 — Accept.** Terminology remains consistent without numbered experimental coins.
+- **G28 — Accept.** Full sequential reading found no material ambiguity.
+- **G29 — Accept.** All tables remain full-width within their columns.
+- **G30 — Accept.** Academic wording predominates over technical jargon.
+- **G31 — Accept.** No code-level procedure or identifier appears.
+- **G32 — Accept.** No repository link or open-source release claim appears.
+- **G33 — Accept.** Frozen nomenclature remains complete for visible terms.
+- **G34 — Accept.** Nonstandard abbreviations remain expanded at first use.
+- **G35 — Accept.** Every visual remains caption-self-contained.
+- **G36 — Accept.** Abstract retains required logical order.
+- **G37 — Accept.** Three proven contributions remain listed.
+- **G38 — Accept.** One Introduction paragraph retains predecessor differentiation.
+- **G39 — Accept.** All contribution claims remain within guarantee scope.
+- **G40 — Accept.** Immutable author/funding material remains hash-verified.
+- **G41 — Accept.** No generic Limitations section appears.
+- **G42 — Accept.** Evaluation remains clear, simple, and factorized.
+- **G43 — Accept.** Experimental purpose, identities, controls, result, and scope remain sufficient.
+- **G44 — Accept.** The analysis deconstructs payload identity from preceding transfer.
+- **G45 — Accept.** No sprawling component combination appears.
+- **G46 — Accept.** The predeclared question retains value before results.
+- **G47 — Accept.** Rust/dependency evidence remains verified and Round 06 code time is zero.
+- **G48 — Accept.** Conclusions follow exact observations without generalization.
+- **G49 — Accept.** No separate practicality claim is made.
+- **G50 — Accept.** The core matched pair attacks an identification assumption.
+- **G51 — Accept.** Reproducibility remains scientifically abstracted without implementation detail.
+
+## U01–U10
+- **U01 — Accept.** No Git or `.git` use occurred.
+- **U02 — Accept.** Master-branch source basis remains recorded without operations.
+- **U03 — Accept.** Later core-experiment request remains governing.
+- **U04 — Accept.** Large structure and immutable front matter remain preserved.
+- **U05 — Accept.** Predecessor terminology remains backed by the exact-SHA source gate.
+- **U06 — Accept.** Twenty-four references and novelty boundaries remain present.
+- **U07 — Accept.** Eight-page INDIS network-plus-data target remains satisfied.
+- **U08 — Accept.** Author/funding hash remains matched.
+- **U09 — Accept.** Replacement core experiment remains the active evidence.
+- **U10 — Accept for Round 06; sequence in progress.** Round 06 qualifies and advances the sequence to 6/8.
+
+## T01–T14
+- **T01 — Accept.** Frozen identity remains unchanged.
+- **T02 — Accept for Round 06; in progress.** Consecutive same-SHA count is 6/8.
+- **T03 — Accept.** Round 06 code and experiment time are 0 s; original campaign remains under the cap.
+- **T04 — Accept for Round 06; in progress.** Two PDF-only agents independently reread all eight pages.
+- **T05 — Accept for Round 06; in progress.** Every fixed element was labeled with no overall score or verdict.
+- **T06 — Accept for Round 06; in progress.** Every non-Accept contains exact locator, premise, and failure chain.
+- **T07 — Accept for Round 06; in progress.** Separate adjudication checked all adverse findings and identified inaccurate non-adverse Table I/II rationales.
+- **T08 — Accept for Round 06; in progress.** Valid Major and Reject remain zero; exactly two qualifying rounds remain.
+- **T09 — Accept for Round 06; in progress.** All required reports are Markdown.
+- **T10 — Accept for Round 06; in progress.** The numbered backup contains all required records and its PDF SHA matches the live frozen PDF.
+- **T11 — Accept.** No applicable task-specific skill was bypassed.
+- **T12 — Accept for Round 06; in progress.** All 75 milestones receive separate fresh labels here.
+- **T13 — Accept.** H2 governance and numbered history remain intact.
+- **T14 — Accept.** All later user requirements remain separately recorded.

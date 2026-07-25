@@ -1,0 +1,25 @@
+[package]
+name = "indis26-lakehouse-q6-runner"
+edition.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+clap = { version = "=4.5.49", features = [
+    "color",
+    "derive",
+    "env",
+    "error-context",
+    "help",
+    "std",
+    "suggestions",
+    "unicode",
+    "usage",
+] }
+wasm-direct-core = { path = "../../../crates/wasm-direct-core", default-features = false, features = [
+    "builtins-fs",
+    "builtins-socket",
+    "clap",
+    "dylib-wasm-wasmtime",
+    "edma-io-uring",
+] }

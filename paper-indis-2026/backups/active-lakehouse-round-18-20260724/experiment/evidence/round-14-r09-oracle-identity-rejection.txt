@@ -1,0 +1,23 @@
+campaign: indis26-lakehouse-q6-edma-01
+revision: r09
+attempt_record_id: prefreeze-oracle-r09
+collection_round: 14
+collection_prerequisite: Round 14 pre-action backup complete
+process_state_at_collection: not running
+oracle_output_artifact: absent
+log: empty peer-observation response
+existing_trace_file: oracle-prefreeze-oracle-r09.json
+existing_trace_bytes: 162494
+existing_trace_schema: indis26.result-return-trace.v1
+existing_trace_record_id: prefreeze-oracle-r09
+existing_trace_phase: oracle
+existing_trace_submission_count: 1300
+existing_trace_completion_count: 1300
+disposition: rejected; duplicate immutable observer identity; cannot freeze configuration or authorize measurement
+timed_record_created: no
+performance_value_read: no
+
+The existing trace belongs to the first rejected oracle and remains immutable.
+The observer refuses another BEGIN for the same trace identity before executing
+the workload. The next non-measured oracle uses a new globally unique record
+identity; no trace or observer state is deleted, renamed, or overwritten.

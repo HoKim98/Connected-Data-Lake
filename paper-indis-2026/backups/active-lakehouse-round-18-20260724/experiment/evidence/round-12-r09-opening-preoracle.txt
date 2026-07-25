@@ -1,0 +1,39 @@
+# Revision r09 opening evidence before the oracle
+
+- Collection round: Round 12.
+- Namespace: `indis26-lakehouse-q6-20260724-r09`.
+- Runtime pod UID: `b0f12ce9-eace-4f37-8146-1ba5098689a4`.
+- Runtime PodIP and exact node: `10.48.87.148`,
+  `2faafb35-ff5c-03d8-1000-cb99fc9dfac0`.
+- Client pod UID: `e40abb3a-9789-4c17-a839-96caf53915b4`.
+- Client PodIP and exact node: `10.48.27.65`,
+  `00000000-0000-0000-0000-ac1f6bc7c432`.
+- Both pods: Ready, every container restart count zero.
+- Client volume mounts: none.
+- Runtime claim: `iceberg-q6-sf100-r09`, read-only in both runtime
+  containers.
+- Client counter interface and ifindex: `eth0`, `300`.
+- Client route: destination `10.48.87.148`, gateway `10.48.27.237`, interface
+  `eth0`, source `10.48.27.65`, effective path MTU 1450.
+- Control Plane host route: destination `10.48.87.148`, gateway
+  `10.32.233.8`, output interface `master`, source `10.32.249.135`.
+- Host master interface: up, 100,000,000,000 bits per second, MTU 1500.
+- Direct S3 endpoint: `http://10.48.87.148:7070`.
+- Direct Result Return endpoint: `http://10.48.87.148:9000`.
+- Kubernetes Service on the measured route: none.
+- Materialization marker: present.
+- Iceberg metadata URI:
+  `s3a://indis26/warehouse/tpch/lineitem/metadata/00001-f2a4b576-c53f-47bb-b4a0-ae48e147deb9.metadata.json`.
+- Iceberg snapshot: `3572343198775291092`.
+- Registered Parquet files and rows: 50 and 600037902.
+- Credential values: not collected and not printed.
+- Warm-up or timed record: none.
+
+The first r09 client object was rejected before container start because the
+already rejected, volume-free r08 client still reserved four CPUs on the same
+permitted node. Its exact UID was verified; it contained only `sleep infinity`
+and mounted no volume. That disposable rejected client and the failed r09 pod
+object were removed. The unchanged r09 manifest then passed server-side dry
+run and the replacement reached Ready with the same four-CPU request and
+eight-CPU limit. This was a scheduling-admission repair, not a workload or
+measurement change.

@@ -1,0 +1,27 @@
+Captured before background launch in Round 02.
+
+Local image identities:
+- lakehouse-q6-client:r02: sha256:8c242fdb15ea782b2a06d03fdfd2d407e8a5d10db69f4522212930f7ecbeb55e
+- lakehouse-q6-storage:r02: sha256:c7baad09202c6951fd273ce265b3e4e12b38c0a9e2de518db654d52d70ad0b9d
+- tpchgen-cli:3.0.0-r02: sha256:d7f67189ec84c4816cb5de9f228186cb6fb93f9f2c5e7cc65acf762316e7d291
+
+Node-local imported manifest identities:
+- Control Plane client: sha256:b40f2621d65bdb1b57a5e24494e3a49b93fa194204181c79392826300b10efa0
+- A100 storage: sha256:b2a7bd5014a112976c4e350f2db4964c4fa6459353f0f3431e861264abf09dad
+- A100 generator: sha256:30e9fdf08bbb42de7b982b4df1abc8943163742a7b74d2c87ec9a307db5b878e
+
+Pinned Versity identity on A100:
+- index: sha256:0400cb59f59da0f1cf9f7fd49505191abc348dfadf54509bf1988caaff4eb96f
+- amd64 manifest: sha256:ce219220afa631b77d60a6f9edcb1e94febb16a8c6450991986bff8508423138
+- config: sha256:e37f948bfe9bba1f29f757c36f93feed2276fe34a0158420353327f48866d5d1
+
+Exact placement:
+- client image: 00000000-0000-0000-0000-ac1f6bc7c432
+- storage, generator, and Versity images: 2faafb35-ff5c-03d8-1000-cb99fc9dfac0
+
+Remote entry-point inspection:
+- client: /usr/bin/tini -- ; sleep infinity
+- storage: /usr/bin/tini -- ; result-return-server with the frozen Wasm module
+- generator: /opt/indis26/generate-lineitem.sh
+
+These identities are deployment evidence, not performance observations.

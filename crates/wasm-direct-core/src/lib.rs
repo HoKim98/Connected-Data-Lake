@@ -47,11 +47,7 @@
 #![feature(unsize)]
 #![no_std]
 
-#[cfg(all(
-    feature = "std",
-    any(all(debug_assertions, not(miri)), feature = "clap")
-))]
-#[cfg_attr(all(debug_assertions, not(miri)), macro_use)]
+#[cfg(feature = "std")]
 extern crate std;
 
 pub extern crate futures;

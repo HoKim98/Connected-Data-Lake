@@ -7051,9 +7051,7 @@ fn run_pipe_arm(
             .arg("--ack-read")
             .arg(&acknowledgements);
     } else {
-        stamp
-            .arg("--buffer-chunks")
-            .arg(config.credits.to_string());
+        stamp.arg("--buffer-chunks").arg(config.credits.to_string());
     }
     stamp.arg("--run-tag").arg(run_tag.to_string());
     let stamp = prepare_record(

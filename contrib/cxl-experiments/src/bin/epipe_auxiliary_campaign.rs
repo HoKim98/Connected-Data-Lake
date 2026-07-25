@@ -16761,8 +16761,7 @@ fn evaluate_geometry_robustness(
                         .copied();
                     let direction_gated =
                         chunk <= config.geometry_direction_scope_chunk_bytes;
-                    let direction_ok =
-                        ratio.is_some_and(|value| value > 1.0);
+                    let direction_ok = ratio.is_some_and(|value| value > 1.0);
                     let passed = complete
                         && ratio.is_some()
                         && (direction_ok || !direction_gated);

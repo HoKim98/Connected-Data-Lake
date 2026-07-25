@@ -1,0 +1,25 @@
+{
+  "schema_version": "indis26.capture-rounds-template.v1",
+  "capture_rounds": [
+    {
+      "round_id": "round-40",
+      "phase": "deployment",
+      "ledger_path": "TIME-LEDGER-ROUND-40.md"
+    },
+    {
+      "round_id": "round-41",
+      "phase": "freeze",
+      "ledger_path": "TIME-LEDGER-ROUND-41.md"
+    },
+    {
+      "round_id": "round-42",
+      "phase": "measurement",
+      "ledger_path": "TIME-LEDGER-ROUND-42.md"
+    },
+    {
+      "round_id": "round-46",
+      "phase": "final-capture-closure",
+      "ledger_path": "TIME-LEDGER-ROUND-46.md"
+    }
+  ]
+}

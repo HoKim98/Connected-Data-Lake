@@ -1,0 +1,4 @@
+schema,session,sequence_position,stage,operation_data_source,target_presence_before,target_presence_after,replacement_allowed
+connectable-connected-sync-transition-v1,indis26-sync-transition-03,0,remote-before,separate-storage-node,absent,absent,false
+connectable-connected-sync-transition-v1,indis26-sync-transition-03,1,one-shot-role-level-copy,separate-storage-node,absent,present,false
+connectable-connected-sync-transition-v1,indis26-sync-transition-03,2,local-after,target-node-local,present,present,false

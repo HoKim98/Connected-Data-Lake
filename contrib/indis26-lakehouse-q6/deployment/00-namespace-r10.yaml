@@ -1,0 +1,7 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: indis26-lakehouse-q6-20260725-r10
+  labels:
+    indis26.openai/experiment: lakehouse-q6
+    indis26.openai/round: r10

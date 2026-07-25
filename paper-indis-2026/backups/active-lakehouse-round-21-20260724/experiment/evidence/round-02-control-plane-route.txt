@@ -1,0 +1,23 @@
+Observed UTC: 2026-07-24T08:29:14Z
+Source host: 00000000-0000-0000-0000-ac1f6bc7c432
+Source address: 10.32.249.135
+Destination A100 host: 2faafb35-ff5c-03d8-1000-cb99fc9dfac0
+Destination address: 10.32.233.8
+
+Command:
+ip -o route get 10.32.233.8
+
+Output:
+10.32.233.8 dev master src 10.32.249.135 uid 2001 cache
+
+Command:
+cat /sys/class/net/master/speed
+
+Output:
+100000
+
+Command:
+cat /sys/class/net/master/mtu
+
+Output:
+1500

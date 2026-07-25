@@ -1,0 +1,59 @@
+[package]
+name = "wasm-direct-jit"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = ["bench", "unwind"]
+std = [
+    "backtrace/std",
+    "cranelift-codegen/std",
+    "cranelift-frontend/std",
+    "dep:memmap2",
+    "gimli?/std",
+    "target-lexicon/std",
+    "wasm-direct-core/std",
+    "wasm-direct-utils?/std",
+]
+bench = ["dep:wasm-direct-utils", "std"]
+unwind = ["cranelift-codegen/unwind", "dep:gimli"]
+
+[dependencies]
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-tests",
+    "compiler",
+    "macros",
+    "sys",
+    "unwind-dwarf",
+] }
+wasm-direct-utils = { workspace = true, optional = true }
+
+backtrace = { version = "=0.3", default-features = false }
+cranelift-codegen = { workspace = true, features = ["core"] }
+cranelift-frontend = { workspace = true, features = ["core"] }
+gimli = { version = "=0.33", optional = true, default-features = false }
+memmap2 = { version = "=0.9", default-features = false, optional = true }
+object = { version = "=0.38", default-features = false, features = ["write"] }
+target-lexicon = { version = "=0.13", default-features = false }
+
+pin-project = { workspace = true }

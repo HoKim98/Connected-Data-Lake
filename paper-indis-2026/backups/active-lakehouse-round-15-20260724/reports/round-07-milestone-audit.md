@@ -1,0 +1,85 @@
+# Round 07 — independent milestone audit
+
+- Live PDF SHA-256 reverified: `b8c70ce0d98ca768a6e38e377302a4093dfad1c8066b9e8f86c307026353ebce`.
+- The immutable PDF and frozen evidence were independently rechecked for this round.
+
+## G01–G51
+- **G01 — Accept.** Expert readers remain the target and primary systems work remains integrated.
+- **G02 — Accept.** Core claim remains the exact same-payload/different-first-state counterexample.
+- **G03 — Accept.** Metric, topology, source, oracle, novelty, and scope attacks remain answered.
+- **G04 — Accept.** Fresh top-to-bottom review confirms coherent prose and usable visuals.
+- **G05 — Accept.** No evidence-bound claim exceeds the frozen construction.
+- **G06 — Accept.** The PDF remains scholarly argument rather than a technical manual.
+- **G07 — Accept.** Attributions and present observations remain clearly separated.
+- **G08 — Accept.** Abbreviations remain restrained and fully defined.
+- **G09 — Accept.** Figure 1 and five tables remain independently informative.
+- **G10 — Accept.** Figure 1 remains visual rather than prose-heavy.
+- **G11 — Accept.** Abstract remains one 291-word paragraph.
+- **G12 — Accept.** No reader-direction instruction appears.
+- **G13 — Accept.** Paragraph organization remains coherent.
+- **G14 — Accept.** Abstract remains within target and consistent.
+- **G15 — Accept.** Fresh reading found no materially difficult sentence.
+- **G16 — Accept.** Scope language serves the exact measurement/test.
+- **G17 — Accept.** Style remains plain and academic.
+- **G18 — Accept.** Section II preserves predecessor independence and distinction.
+- **G19 — Accept.** Section titles remain short and general.
+- **G20 — Accept.** Foundational status remains explicit.
+- **G21 — Accept.** No unused implementation feature appears.
+- **G22 — Accept.** No avoidable abbreviation proliferation appears.
+- **G23 — Accept.** Frozen rendered-review evidence remains verified.
+- **G24 — Accept.** Self-reference remains unified as “paper.”
+- **G25 — Accept.** Table III retains detailed physical/software/network context.
+- **G26 — Accept.** The eight-page IEEE workshop format remains exact.
+- **G27 — Accept.** Terms and factor names remain consistent.
+- **G28 — Accept.** A full read through references found no material ambiguity.
+- **G29 — Accept.** Tables remain full-width and unclipped.
+- **G30 — Accept.** Technical jargon remains confined to necessary context.
+- **G31 — Accept.** No implementation detail appears.
+- **G32 — Accept.** No open-source link or release assertion appears.
+- **G33 — Accept.** Frozen nomenclature coverage remains complete.
+- **G34 — Accept.** First-use expansion remains complete.
+- **G35 — Accept.** Every figure/table caption remains self-contained.
+- **G36 — Accept.** Abstract maintains required rhetorical order.
+- **G37 — Accept.** Three bounded contributions remain explicit.
+- **G38 — Accept.** Introduction retains compact predecessor distinction.
+- **G39 — Accept.** All contribution summaries remain within evidence scope.
+- **G40 — Accept.** Immutable front matter remains hash-identical.
+- **G41 — Accept.** No generic Limitations section appears.
+- **G42 — Accept.** Evaluation remains a clear 2×2 core test.
+- **G43 — Accept.** Purpose, factors, controls, rule, results, and scope remain sufficient.
+- **G44 — Accept.** The paper separates payload identity from preceding data movement.
+- **G45 — Accept.** No sprawling system combination is proposed.
+- **G46 — Accept.** Predeclared identification test remains valuable before results.
+- **G47 — Accept.** Rust/dependency compliance remains evidenced and no code was used.
+- **G48 — Accept.** Exact observations directly support the narrow conclusion.
+- **G49 — Accept.** No practicality experiment or claim appears.
+- **G50 — Accept.** The core work attacks an assumption rather than combining ideas.
+- **G51 — Accept.** Reproducibility remains expressed without code/procedure detail.
+
+## U01–U10
+- **U01 — Accept.** Git and `.git` remained unused.
+- **U02 — Accept.** Master source basis remains recorded without branch action.
+- **U03 — Accept.** Later core-experiment instruction remains controlling.
+- **U04 — Accept.** Large structure and immutable material remain preserved.
+- **U05 — Accept.** Both 2026 predecessor vocabularies remain source-gate verified.
+- **U06 — Accept.** Twenty-four references and selected mechanism boundaries remain present.
+- **U07 — Accept.** Exactly eight INDIS network-plus-data pages remain.
+- **U08 — Accept.** Author/funding digest remains matched.
+- **U09 — Accept.** Replacement four-condition experiment remains active.
+- **U10 — Accept for Round 07; sequence in progress.** Round 07 qualifies and moves the same-SHA sequence to 7/8.
+
+## T01–T14
+- **T01 — Accept.** Freeze SHA and time remain exact.
+- **T02 — Accept for Round 07; in progress.** Consecutive count is 7/8.
+- **T03 — Accept.** Round 07 coding and experiment are 0 s; physical campaign remains under limit.
+- **T04 — Accept for Round 07; in progress.** Two independent agents reread only the same PDF under fixed prompts.
+- **T05 — Accept for Round 07; in progress.** All 19 elements were labeled with no overall verdict or score.
+- **T06 — Accept for Round 07; in progress.** All non-Accepts contain locator, premise, and failure chain.
+- **T07 — Accept for Round 07; in progress.** Separate adjudication validated adverse findings and recorded a nonexistent-equation auxiliary Accept rationale.
+- **T08 — Accept for Round 07; in progress.** Valid Major/Reject are zero; one final qualifying round remains.
+- **T09 — Accept for Round 07; in progress.** Required Round 07 Markdown reports exist.
+- **T10 — Accept for Round 07; in progress.** Round 07 backup contains all required records and its PDF SHA matches the immutable live PDF.
+- **T11 — Accept.** No applicable skill was bypassed.
+- **T12 — Accept for Round 07; in progress.** All 75 milestones are separately rechecked here.
+- **T13 — Accept.** H2 governance and numbered history remain intact.
+- **T14 — Accept.** All later user requirements remain separate.

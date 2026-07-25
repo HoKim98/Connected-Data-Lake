@@ -1,0 +1,4045 @@
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    fs::{self, File, OpenOptions},
+    io::{self, Read, Write},
+    net::{IpAddr, SocketAddr},
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    thread,
+    time::Duration,
+};
+
+use anyhow::{Context, Result, anyhow, bail};
+use chrono::{SecondsFormat, Utc};
+use clap::{Args, Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+
+const CLIENT_NODE: &str = "00000000-0000-0000-0000-ac1f6bc7c432";
+const STORAGE_NODE: &str = "2faafb35-ff5c-03d8-1000-cb99fc9dfac0";
+const SAMPLE_TARGET_PERIOD_NS: u64 = 100_000_000;
+const MAX_SAMPLE_GAP_NS: u64 = 250_000_000;
+const MASTER_LINK_SPEED_BPS: u64 = 100_000_000_000;
+
+#[derive(Debug, Parser)]
+#[command(about = "Fail-closed INDIS26 Q6 evidence runner and validator")]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Validate the immutable thirty-row schedule.
+    ValidateRunSheet {
+        #[arg(long)]
+        run_sheet: PathBuf,
+    },
+    /// Run a contiguous schedule prefix using distinct warm-up/timed processes.
+    Run(RunArgs),
+    /// Revalidate every immutable artifact currently present in an evidence
+    /// dir.
+    ValidateEvidence {
+        #[arg(long)]
+        run_sheet: PathBuf,
+        #[arg(long)]
+        config: PathBuf,
+        #[arg(long)]
+        evidence_dir: PathBuf,
+    },
+}
+
+#[derive(Debug, Args)]
+struct RunArgs {
+    #[arg(long)]
+    run_sheet: PathBuf,
+
+    #[arg(long)]
+    config: PathBuf,
+
+    /// Immutable evidence for the current one-hour invocation round.
+    #[arg(long)]
+    round_evidence: PathBuf,
+
+    #[arg(long)]
+    evidence_dir: PathBuf,
+
+    #[arg(long)]
+    client: PathBuf,
+
+    /// A constant client argument. Identity/path/output arguments are
+    /// injected.
+    #[arg(long, action = clap::ArgAction::Append, allow_hyphen_values = true)]
+    client_arg: Vec<String>,
+
+    /// Maximum number of new timed records in this invocation.
+    #[arg(long, default_value_t = 30)]
+    max_records: usize,
+
+    /// Per-process fail-closed deadline.
+    #[arg(long, default_value_t = 900)]
+    process_timeout_seconds: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct RunRow {
+    global_order: u32,
+    record_id: String,
+    experiment: String,
+    cycle: u32,
+    position: u32,
+    path: String,
+    max_in_flight_depth: Option<u32>,
+    warmup_id: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct RangeEntry {
+    ordinal: u64,
+    file: String,
+    offset_bytes: u64,
+    length_bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+struct FrozenPlan {
+    snapshot_id: String,
+    schema_id: i32,
+    partition_spec_id: i32,
+    planned_files: Vec<String>,
+    projected_columns: Vec<String>,
+    query_parameters: serde_json::Value,
+    expected_storage_input_sequence: Vec<RangeEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+struct FrozenOperation {
+    logical_operation_id: String,
+    query_parameters: serde_json::Value,
+    projection: Vec<String>,
+    predicate: serde_json::Value,
+    aggregate: String,
+    result_type: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct FrozenEngine {
+    datafusion_partitions: u32,
+    iceberg_scan_task_granularity: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct FrozenPlacement {
+    client_node: String,
+    storage_node: String,
+    client_pod_name: String,
+    client_pod_uid: String,
+    storage_pod_name: String,
+    storage_pod_uid: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct FrozenNetwork {
+    client_pod_ip: String,
+    storage_pod_ip: String,
+    s3_endpoint: String,
+    result_return_endpoint: String,
+    counter_interface: String,
+    counter_ifindex: u32,
+    host_route_output_interface: String,
+    host_master_interface: String,
+    host_master_link_speed_bps: u64,
+    route_mapping_evidence: String,
+    service_used: bool,
+    snat_observed: bool,
+    dnat_observed: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct FrozenRoundPolicy {
+    max_total_seconds: f64,
+    stop_new_work_margin_seconds: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct InvocationRoundEvidence {
+    schema_version: String,
+    complete: bool,
+    admitted: bool,
+    admission_failures: Vec<String>,
+    round_id: String,
+    ledger_path: String,
+    ledger_opened_before_actions: bool,
+    round_start_monotonic_seconds: f64,
+    stop_new_work_monotonic_seconds: f64,
+    hard_stop_monotonic_seconds: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct FrozenResourceIsolation {
+    namespace: String,
+    namespace_uid: String,
+    persistent_volume_claim: String,
+    pvc_uid: String,
+    pv_name: String,
+    pv_uid: String,
+    storage_class: String,
+    access_mode: String,
+    requested_capacity_bytes: u64,
+    namespace_created_new: bool,
+    pvc_created_new: bool,
+    secret_created_new: bool,
+    only_storage_pod_mounts_pvc: bool,
+    client_has_no_volume_mount: bool,
+    rejected_prior_resources_not_reused: bool,
+    rejected_prior_resources: Vec<String>,
+    evidence_file: String,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct FrozenEnvironment {
+    frozen_before_first_warmup: bool,
+    evidence_file: String,
+    identities: BTreeMap<String, String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct FrozenOpeningGate {
+    resolved_before_first_warmup: bool,
+    observed_monotonic_ns: u64,
+    evidence_file: String,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct OpeningGateEvidence {
+    schema_version: String,
+    complete: bool,
+    admitted: bool,
+    admission_failures: Vec<String>,
+    resolved_before_first_warmup: bool,
+    observed_monotonic_ns: u64,
+    client_pod_ip: String,
+    storage_pod_ip: String,
+    s3_endpoint: String,
+    result_return_endpoint: String,
+    counter_interface: String,
+    counter_ifindex: u32,
+    host_route_output_interface: String,
+    host_master_interface: String,
+    host_master_link_speed_bps: u64,
+    service_used: bool,
+    snat_observed: bool,
+    dnat_observed: bool,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+struct FrozenConfig {
+    schema_version: String,
+    complete: bool,
+    admitted: bool,
+    admission_failures: Vec<String>,
+    published_at_utc: String,
+    published_monotonic_ns: u64,
+    frozen_before_first_warmup: bool,
+    expected_canonical_scaled_integer: String,
+    placement: FrozenPlacement,
+    network: FrozenNetwork,
+    engine: FrozenEngine,
+    plan: FrozenPlan,
+    operation: FrozenOperation,
+    round_policy: FrozenRoundPolicy,
+    resource_isolation: FrozenResourceIsolation,
+    environment: FrozenEnvironment,
+    opening_gate: FrozenOpeningGate,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+struct PrimitiveCounter {
+    #[serde(default)]
+    sequence: Option<u64>,
+    rx_bytes: u64,
+    tx_bytes: u64,
+    monotonic_ns: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PrimitiveBoundary {
+    start: PrimitiveCounter,
+    end: PrimitiveCounter,
+    elapsed_ns: u64,
+    #[serde(default)]
+    rx_delta_bytes: Option<u64>,
+    #[serde(default)]
+    tx_delta_bytes: Option<u64>,
+    traffic_bytes: u64,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PrimitiveScalar {
+    signed_scale_4_i64: i64,
+    scale: i8,
+}
+
+impl PrimitiveScalar {
+    fn canonical_string(&self) -> Result<String> {
+        if self.scale != 4 {
+            bail!("client scalar scale is not four");
+        }
+        Ok(self.signed_scale_4_i64.to_string())
+    }
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct PrimitivePlan {
+    verified: bool,
+    snapshot_id: String,
+    schema_id: i32,
+    partition_spec_id: i32,
+    planned_files: Vec<String>,
+    projected_columns: Vec<String>,
+    query_parameters: serde_json::Value,
+    expected_storage_input_sequence: Vec<RangeEntry>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+struct ClientObservation {
+    #[serde(default)]
+    schema_version: Option<String>,
+    record_id: String,
+    experiment: String,
+    cycle: u32,
+    position: u32,
+    path: String,
+    #[serde(alias = "depth")]
+    max_in_flight_depth: Option<u32>,
+    #[serde(default)]
+    process_instance_id: Option<String>,
+    #[serde(default)]
+    planning_started_monotonic_ns: Option<u64>,
+    #[serde(default)]
+    plan_verification_completed_monotonic_ns: Option<u64>,
+    #[serde(default)]
+    action_started_monotonic_ns: Option<u64>,
+    #[serde(default)]
+    plan: Option<PrimitivePlan>,
+    #[serde(default)]
+    planned_files: Vec<String>,
+    endpoint: String,
+    interface: String,
+    #[serde(default)]
+    counter_ifindex: Option<u32>,
+    partitions: u32,
+    iceberg_scan_task_granularity: String,
+    boundary: PrimitiveBoundary,
+    samples: Vec<PrimitiveCounter>,
+    canonical_scalar: PrimitiveScalar,
+    #[serde(default)]
+    client_socket_peer_ip: Option<String>,
+    #[serde(default)]
+    server_observed_peer_ip: Option<String>,
+    #[serde(default)]
+    client_socket_peer_observation_scope: Option<String>,
+    #[serde(default)]
+    server_observed_peer_observation_scope: Option<String>,
+    #[serde(default)]
+    submission_sequence: Vec<RangeEntry>,
+    #[serde(default)]
+    completion_order: Vec<u64>,
+    #[serde(default)]
+    flow_guard: Option<FlowGuard>,
+    #[serde(default)]
+    result_return_scalar_only: Option<bool>,
+    #[serde(default)]
+    trace_collected_after_boundary: Option<bool>,
+    #[serde(default)]
+    trace_collection_started_monotonic_ns: Option<u64>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct ObservedFlow {
+    transport: String,
+    peer_ip: String,
+    peer_port: u16,
+    packet_count: u64,
+    first_monotonic_ns: u64,
+    last_monotonic_ns: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct PacketCountBreakdown {
+    kind: String,
+    count: u64,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct PacketClassification {
+    allowed_ipv4_tcp_transport_packets: u64,
+    non_application_control_packets: u64,
+    rejected_packets: u64,
+    non_application_control_by_type: Vec<PacketCountBreakdown>,
+    rejected_by_reason: Vec<PacketCountBreakdown>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+struct AllowedPeer {
+    role: String,
+    peer_ip: String,
+    peer_port: u16,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct FlowGuard {
+    schema_version: String,
+    record_id: String,
+    phase: String,
+    interface: String,
+    ifindex: u32,
+    start_monotonic_ns: u64,
+    end_monotonic_ns: u64,
+    allowed_peers: Vec<AllowedPeer>,
+    observed_flows: Vec<ObservedFlow>,
+    packet_classification: PacketClassification,
+    capture_source: String,
+    capture_complete: bool,
+    capture_drops: u64,
+    captured_packets: u64,
+    processed_packets: u64,
+    no_unrelated_flow: bool,
+    complete: bool,
+    admitted: bool,
+    admission_failures: Vec<String>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct EvidencePlan {
+    verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification_completed_monotonic_ns: Option<u64>,
+    snapshot_id: String,
+    schema_id: i32,
+    partition_spec_id: i32,
+    planned_files: Vec<String>,
+    projected_columns: Vec<String>,
+    query_parameters: serde_json::Value,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    expected_storage_input_sequence: Option<Vec<RangeEntry>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct WarmupEvidence {
+    schema_version: String,
+    warmup_id: String,
+    record_id: String,
+    path: String,
+    process_instance_id: String,
+    started_monotonic_ns: u64,
+    plan: EvidencePlan,
+    operation: RecordOperation,
+    client_node: String,
+    storage_node: String,
+    client_pod_ip: String,
+    storage_pod_ip: String,
+    s3_endpoint: String,
+    result_return_endpoint: String,
+    counter_interface: String,
+    counter_ifindex: u32,
+    engine: FrozenEngine,
+    measurement_start_monotonic_ns: u64,
+    planning_started_monotonic_ns: u64,
+    plan_verification_completed_monotonic_ns: u64,
+    action_started_monotonic_ns: u64,
+    measurement_end_monotonic_ns: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result_return_scalar_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_collected_after_boundary: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_collection_started_monotonic_ns: Option<u64>,
+    canonical_scaled_integer: String,
+    exit_code: i32,
+    completed_monotonic_ns: u64,
+    complete: bool,
+    admitted: bool,
+    admission_failures: Vec<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+struct Sample {
+    sequence: u64,
+    monotonic_ns: u64,
+    rx_bytes: u64,
+    tx_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Measurement {
+    clock: String,
+    sample_target_period_ns: u64,
+    max_sample_gap_ns: u64,
+    start_before_planning: bool,
+    plan_verified_before_action: bool,
+    end_at_scalar_arrival: bool,
+    start: Sample,
+    end: Sample,
+    samples: Vec<Sample>,
+    elapsed_ns: u64,
+    rx_delta_bytes: u64,
+    tx_delta_bytes: u64,
+    traffic_bytes: u64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RecordRound {
+    round_id: String,
+    ledger_path: String,
+    evidence_file: String,
+    ledger_opened_before_actions: bool,
+    round_start_monotonic_seconds: f64,
+    stop_new_work_monotonic_seconds: f64,
+    hard_stop_monotonic_seconds: f64,
+    record_completed_monotonic_ns: u64,
+    charged_seconds_at_record_completion: f64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RecordPlacement {
+    client_node: String,
+    storage_node: String,
+    client_pod_name: String,
+    client_pod_uid: String,
+    storage_pod_name: String,
+    storage_pod_uid: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RecordNetwork {
+    client_pod_ip: String,
+    storage_pod_ip: String,
+    s3_endpoint: String,
+    result_return_endpoint: String,
+    active_endpoint: String,
+    client_socket_peer_ip: String,
+    server_observed_peer_ip: String,
+    service_used: bool,
+    snat_observed: bool,
+    dnat_observed: bool,
+    counter_namespace: String,
+    counter_interface: String,
+    counter_ifindex: u32,
+    host_route_output_interface: String,
+    host_master_interface: String,
+    host_master_link_speed_bps: u64,
+    route_mapping_evidence: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RecordWarmup {
+    warmup_id: String,
+    evidence_file: String,
+    complete: bool,
+    admitted: bool,
+    path: String,
+    process_instance_id: String,
+    completed_monotonic_ns: u64,
+    timed_process_started_monotonic_ns: u64,
+    same_endpoints: bool,
+    no_intervening_workload: bool,
+    scalar_equal: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RecordOperation {
+    logical_operation_id: String,
+    query_parameters: serde_json::Value,
+    projection: Vec<String>,
+    predicate: serde_json::Value,
+    aggregate: String,
+    result_type: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    submission_sequence: Vec<RangeEntry>,
+    max_in_flight_depth: Option<u32>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct Observation {
+    process_instance_id: String,
+    planning_started_monotonic_ns: u64,
+    plan_verification_completed_monotonic_ns: u64,
+    action_started_monotonic_ns: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    completion_order: Vec<u64>,
+    client_socket_peer_observation_scope: String,
+    server_observed_peer_observation_scope: String,
+    no_unrelated_flow: bool,
+    unrelated_flow_evidence: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    result_return_scalar_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_collected_after_boundary: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    trace_collection_started_monotonic_ns: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RecordResult {
+    canonical_scaled_integer: String,
+    canonical_scalar: CanonicalScalarEvidence,
+    scalar_arrival_monotonic_ns: u64,
+    matches_expected: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct CanonicalScalarEvidence {
+    signed_scale_4_i64: i64,
+    scale: i8,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct RawRecord {
+    schema_version: String,
+    record_id: String,
+    global_order: u32,
+    experiment: String,
+    cycle: u32,
+    position: u32,
+    path: String,
+    record_state: String,
+    complete: bool,
+    completed_at_utc: String,
+    admitted: bool,
+    admission_failures: Vec<String>,
+    round: RecordRound,
+    placement: RecordPlacement,
+    network: RecordNetwork,
+    engine: FrozenEngine,
+    warmup: RecordWarmup,
+    plan: EvidencePlan,
+    operation: RecordOperation,
+    observation: Observation,
+    measurement: Measurement,
+    result: RecordResult,
+    admission_checks: BTreeMap<String, bool>,
+}
+
+struct ProcessOutput {
+    status: ExitStatus,
+    process_instance_id: String,
+    spawned_monotonic_ns: u64,
+    completed_monotonic_ns: u64,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+struct RunnerLock {
+    path: PathBuf,
+}
+
+impl Drop for RunnerLock {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn acquire_runner_lock(evidence_dir: &Path) -> Result<RunnerLock> {
+    let path = evidence_dir.join(".runner.lock");
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .with_context(|| {
+            format!("acquire exclusive evidence runner lock {}", path.display())
+        })?;
+    writeln!(
+        file,
+        "pid={} monotonic_ns={}",
+        std::process::id(),
+        monotonic_ns()?
+    )?;
+    file.sync_all()?;
+    Ok(RunnerLock { path })
+}
+
+fn monotonic_ns() -> Result<u64> {
+    let mut value = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    let status =
+        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut value) };
+    if status != 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    let seconds =
+        u64::try_from(value.tv_sec).context("negative monotonic seconds")?;
+    let nanoseconds = u64::try_from(value.tv_nsec)
+        .context("negative monotonic nanoseconds")?;
+    seconds
+        .checked_mul(1_000_000_000)
+        .and_then(|base| base.checked_add(nanoseconds))
+        .context("monotonic clock overflow")
+}
+
+fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
+    let file =
+        File::open(path).with_context(|| format!("open {}", path.display()))?;
+    serde_json::from_reader(file)
+        .with_context(|| format!("parse {}", path.display()))
+}
+
+fn load_run_sheet(path: &Path) -> Result<Vec<RunRow>> {
+    let mut reader = csv::ReaderBuilder::new()
+        .has_headers(true)
+        .from_path(path)
+        .with_context(|| format!("open run sheet {}", path.display()))?;
+    let rows = reader
+        .deserialize()
+        .collect::<std::result::Result<Vec<RunRow>, _>>()
+        .with_context(|| format!("parse run sheet {}", path.display()))?;
+    validate_run_sheet(&rows)?;
+    Ok(rows)
+}
+
+fn validate_run_sheet(rows: &[RunRow]) -> Result<()> {
+    if rows.len() != 30 {
+        bail!("run sheet has {} rows, expected exactly 30", rows.len());
+    }
+    let core_paths = [
+        "B-wasm-serial",
+        "C-wasm-batch",
+        "C-wasm-batch",
+        "B-wasm-serial",
+        "B-wasm-serial",
+        "C-wasm-batch",
+        "C-wasm-batch",
+        "B-wasm-serial",
+        "B-wasm-serial",
+        "C-wasm-batch",
+        "C-wasm-batch",
+        "B-wasm-serial",
+    ];
+    let practical_paths = [
+        "A-compute-pulls-data",
+        "B-wasm-serial",
+        "C-wasm-batch",
+        "B-wasm-serial",
+        "C-wasm-batch",
+        "A-compute-pulls-data",
+        "C-wasm-batch",
+        "A-compute-pulls-data",
+        "B-wasm-serial",
+        "C-wasm-batch",
+        "B-wasm-serial",
+        "A-compute-pulls-data",
+        "A-compute-pulls-data",
+        "C-wasm-batch",
+        "B-wasm-serial",
+        "B-wasm-serial",
+        "A-compute-pulls-data",
+        "C-wasm-batch",
+    ];
+    let mut record_ids = HashSet::new();
+    let mut warmup_ids = HashSet::new();
+    for (index, row) in rows.iter().enumerate() {
+        let order = u32::try_from(index + 1)?;
+        if row.global_order != order {
+            bail!("run sheet global_order is not contiguous at row {order}");
+        }
+        if !record_ids.insert(&row.record_id) {
+            bail!("duplicate record_id {}", row.record_id);
+        }
+        if !warmup_ids.insert(&row.warmup_id) {
+            bail!("duplicate warmup_id {}", row.warmup_id);
+        }
+        let (experiment, cycle, position, path) = if index < 12 {
+            (
+                "core",
+                u32::try_from(index / 2 + 1)?,
+                u32::try_from(index % 2 + 1)?,
+                core_paths[index],
+            )
+        } else {
+            let practical_index = index - 12;
+            (
+                "practical",
+                u32::try_from(practical_index / 3 + 1)?,
+                u32::try_from(practical_index % 3 + 1)?,
+                practical_paths[practical_index],
+            )
+        };
+        if row.experiment != experiment
+            || row.cycle != cycle
+            || row.position != position
+            || row.path != path
+        {
+            bail!("run sheet schedule mismatch at global_order {order}");
+        }
+        let expected_depth = match path {
+            "A-compute-pulls-data" => None,
+            "B-wasm-serial" => Some(1),
+            "C-wasm-batch" => Some(8),
+            _ => unreachable!(),
+        };
+        if row.max_in_flight_depth != expected_depth {
+            bail!("run sheet depth mismatch at global_order {order}");
+        }
+        let path_code = match path {
+            "A-compute-pulls-data" => "A",
+            "B-wasm-serial" => "B",
+            "C-wasm-batch" => "C",
+            _ => unreachable!(),
+        };
+        let suffix =
+            format!("{experiment}-c{cycle:02}-p{position}-{path_code}");
+        if row.record_id != format!("R{order:03}-{suffix}")
+            || row.warmup_id != format!("W{order:03}-{suffix}")
+        {
+            bail!("run sheet immutable identifier mismatch at order {order}");
+        }
+    }
+    Ok(())
+}
+
+fn validate_config(config: &FrozenConfig) -> Result<()> {
+    if config.schema_version != "indis26.evidence-config.v1" {
+        bail!("unsupported frozen config schema");
+    }
+    if !config.complete
+        || !config.admitted
+        || !config.admission_failures.is_empty()
+        || config.published_monotonic_ns == 0
+        || !config.published_at_utc.ends_with('Z')
+        || chrono::DateTime::parse_from_rfc3339(&config.published_at_utc)
+            .is_err()
+    {
+        bail!("frozen config publication/admission metadata is invalid");
+    }
+    if !config.frozen_before_first_warmup
+        || !config.environment.frozen_before_first_warmup
+    {
+        bail!("config/environment was not frozen before the first warm-up");
+    }
+    config
+        .expected_canonical_scaled_integer
+        .parse::<i64>()
+        .context("expected scalar is not a signed scale-4 i64")?;
+    if config.placement.client_node != CLIENT_NODE
+        || config.placement.storage_node != STORAGE_NODE
+    {
+        bail!("frozen config contains the wrong fixed hosts");
+    }
+    for (name, value) in [
+        ("client pod name", config.placement.client_pod_name.as_str()),
+        ("client pod UID", config.placement.client_pod_uid.as_str()),
+        (
+            "storage pod name",
+            config.placement.storage_pod_name.as_str(),
+        ),
+        ("storage pod UID", config.placement.storage_pod_uid.as_str()),
+        (
+            "route evidence path",
+            config.network.route_mapping_evidence.as_str(),
+        ),
+    ] {
+        reject_placeholder(name, value)?;
+    }
+    let client_ip: IpAddr = config
+        .network
+        .client_pod_ip
+        .parse()
+        .context("client PodIP is not a literal IP")?;
+    let storage_ip: IpAddr = config
+        .network
+        .storage_pod_ip
+        .parse()
+        .context("storage PodIP is not a literal IP")?;
+    if client_ip == storage_ip {
+        bail!("client and storage PodIPs are equal");
+    }
+    validate_direct_endpoint(&config.network.s3_endpoint, storage_ip)?;
+    validate_direct_endpoint(
+        &config.network.result_return_endpoint,
+        storage_ip,
+    )?;
+    if config.network.counter_interface != "eth0"
+        || config.network.counter_ifindex == 0
+    {
+        bail!("frozen client-pod counter identity is invalid");
+    }
+    if config.network.service_used
+        || config.network.snat_observed
+        || config.network.dnat_observed
+    {
+        bail!("frozen network reports a forbidden network intermediary");
+    }
+    reject_placeholder(
+        "host route output interface",
+        &config.network.host_route_output_interface,
+    )?;
+    reject_placeholder(
+        "host master interface",
+        &config.network.host_master_interface,
+    )?;
+    if config.network.host_master_link_speed_bps != MASTER_LINK_SPEED_BPS {
+        bail!("frozen host master link is not exactly 100 Gbit/s");
+    }
+    if config.engine.datafusion_partitions != 16
+        || config.engine.iceberg_scan_task_granularity != "whole-data-file"
+    {
+        bail!("frozen engine controls are not exact");
+    }
+    if config.round_policy.max_total_seconds != 3600.0
+        || config.round_policy.stop_new_work_margin_seconds != 120.0
+    {
+        bail!("frozen round policy is not the registered one-hour policy");
+    }
+    let isolation = &config.resource_isolation;
+    if isolation.namespace != "indis26-lakehouse-q6-20260724-r09"
+        || isolation.persistent_volume_claim != "iceberg-q6-sf100-r09"
+        || isolation.storage_class != "ceph-filesystem"
+        || isolation.access_mode != "ReadWriteMany"
+        || isolation.requested_capacity_bytes != 274_877_906_944
+        || !isolation.namespace_created_new
+        || !isolation.pvc_created_new
+        || !isolation.secret_created_new
+        || !isolation.only_storage_pod_mounts_pvc
+        || !isolation.client_has_no_volume_mount
+        || !isolation.rejected_prior_resources_not_reused
+        || isolation.rejected_prior_resources
+            != [
+                "iceberg-q6-sf100-r03",
+                "iceberg-q6-sf100-r05",
+                "iceberg-q6-sf100-r08",
+            ]
+    {
+        bail!(
+            "resource-isolation oracle is absent or differs from registration"
+        );
+    }
+    reject_placeholder(
+        "resource-isolation namespace UID",
+        &isolation.namespace_uid,
+    )?;
+    reject_placeholder("resource-isolation PVC UID", &isolation.pvc_uid)?;
+    reject_placeholder("resource-isolation PV name", &isolation.pv_name)?;
+    reject_placeholder("resource-isolation PV UID", &isolation.pv_uid)?;
+    reject_placeholder(
+        "resource-isolation evidence",
+        &isolation.evidence_file,
+    )?;
+    reject_placeholder(
+        "frozen-environment evidence",
+        &config.environment.evidence_file,
+    )?;
+    if !config.opening_gate.resolved_before_first_warmup
+        || config.opening_gate.observed_monotonic_ns == 0
+        || config.opening_gate.observed_monotonic_ns
+            > config.published_monotonic_ns
+    {
+        bail!("opening gate was not resolved before frozen publication");
+    }
+    reject_placeholder(
+        "opening-gate evidence",
+        &config.opening_gate.evidence_file,
+    )?;
+    let expected_environment: BTreeMap<_, _> = [
+        ("iceberg_rust", "0.10.0"),
+        ("iceberg_datafusion", "0.10.0"),
+        ("datafusion", "53.1.0"),
+        ("arrow", "58.1.0"),
+        ("parquet", "58.1.0"),
+        ("wasmtime", "45.0.3"),
+        ("versitygw", "1.4.1"),
+        ("kubernetes", "1.34.3"),
+        ("rook", "1.19.0"),
+        ("ceph", "19.2.1"),
+        ("rust", "1.98.0-nightly (2026-06-25)"),
+        ("client_os", "Ubuntu 24.04"),
+        ("client_kernel", "6.14.0-35"),
+        ("storage_os", "Ubuntu 24.04.4"),
+        ("storage_kernel", "6.17.0-35"),
+    ]
+    .into_iter()
+    .map(|(key, value)| (key.to_owned(), value.to_owned()))
+    .collect();
+    if config.environment.identities != expected_environment {
+        bail!("frozen environment identity map is not exact");
+    }
+    validate_frozen_plan(&config.plan)?;
+    validate_frozen_operation(&config.operation)?;
+    Ok(())
+}
+
+fn reject_placeholder(name: &str, value: &str) -> Result<()> {
+    if value.trim().is_empty()
+        || value.contains('<')
+        || value.contains('>')
+        || value.to_ascii_lowercase().contains("pending")
+        || value.to_ascii_lowercase().contains("placeholder")
+    {
+        bail!("{name} is empty or a placeholder");
+    }
+    Ok(())
+}
+
+fn validate_frozen_evidence_files(
+    config: &FrozenConfig,
+    evidence_dir: &Path,
+) -> Result<()> {
+    let canonical_root = fs::canonicalize(evidence_dir).context(
+        "canonicalize evidence root before frozen-evidence validation",
+    )?;
+    for (name, relative) in [
+        ("route", config.network.route_mapping_evidence.as_str()),
+        (
+            "resource-isolation",
+            config.resource_isolation.evidence_file.as_str(),
+        ),
+        ("environment", config.environment.evidence_file.as_str()),
+    ] {
+        let path = Path::new(relative);
+        if path.is_absolute()
+            || path.components().any(|component| {
+                !matches!(component, std::path::Component::Normal(_))
+            })
+        {
+            bail!(
+                "{name} evidence path is not a safe evidence-root-relative path"
+            );
+        }
+        let joined = evidence_dir.join(path);
+        let canonical_file = fs::canonicalize(&joined).with_context(|| {
+            format!("{name} evidence file is absent under evidence root")
+        })?;
+        if !canonical_file.starts_with(&canonical_root) {
+            bail!("{name} evidence resolves outside evidence root");
+        }
+        let metadata = fs::metadata(&canonical_file).with_context(|| {
+            format!("{name} evidence file is absent under evidence root")
+        })?;
+        if !metadata.is_file() || metadata.len() == 0 {
+            bail!("{name} evidence file is empty or not a regular file");
+        }
+        let text = fs::read_to_string(&canonical_file)
+            .with_context(|| format!("{name} evidence is not UTF-8 text"))?;
+        let required: Vec<&str> = if name == "route" {
+            vec![
+                config.network.client_pod_ip.as_str(),
+                config.network.storage_pod_ip.as_str(),
+                config.network.s3_endpoint.as_str(),
+                config.network.result_return_endpoint.as_str(),
+                config.network.counter_interface.as_str(),
+                config.network.host_route_output_interface.as_str(),
+                config.network.host_master_interface.as_str(),
+                "100000000000",
+            ]
+        } else if name == "resource-isolation" {
+            vec![
+                "indis26-lakehouse-q6-20260724-r09",
+                "iceberg-q6-sf100-r09",
+                "iceberg-q6-sf100-r03",
+                "iceberg-q6-sf100-r05",
+                "iceberg-q6-sf100-r08",
+                "ceph-filesystem",
+                STORAGE_NODE,
+                config.resource_isolation.namespace_uid.as_str(),
+                config.resource_isolation.pvc_uid.as_str(),
+                config.resource_isolation.pv_name.as_str(),
+                config.resource_isolation.pv_uid.as_str(),
+            ]
+        } else {
+            config
+                .environment
+                .identities
+                .values()
+                .map(String::as_str)
+                .collect()
+        };
+        if required.iter().any(|value| !text.contains(value)) {
+            bail!("{name} evidence omits a frozen identity");
+        }
+    }
+    validate_opening_gate_evidence(config, evidence_dir)?;
+    Ok(())
+}
+
+fn validate_opening_gate_evidence(
+    config: &FrozenConfig,
+    evidence_dir: &Path,
+) -> Result<()> {
+    let relative = Path::new(&config.opening_gate.evidence_file);
+    if relative.is_absolute()
+        || relative.components().any(|component| {
+            !matches!(component, std::path::Component::Normal(_))
+        })
+    {
+        bail!("opening-gate evidence path is not evidence-root-relative");
+    }
+    let root = fs::canonicalize(evidence_dir)?;
+    let path = evidence_dir.join(relative);
+    let canonical = fs::canonicalize(&path)
+        .context("opening-gate evidence is absent under evidence root")?;
+    let metadata = fs::symlink_metadata(&path)?;
+    if !canonical.starts_with(&root)
+        || !metadata.file_type().is_file()
+        || metadata.file_type().is_symlink()
+    {
+        bail!("opening-gate evidence is not a direct confined file");
+    }
+    let value: OpeningGateEvidence = read_json(&path)?;
+    if value.schema_version != "indis26.opening-gate.v1"
+        || !value.complete
+        || !value.admitted
+        || !value.admission_failures.is_empty()
+        || !value.resolved_before_first_warmup
+        || value.observed_monotonic_ns
+            != config.opening_gate.observed_monotonic_ns
+        || value.observed_monotonic_ns > config.published_monotonic_ns
+        || value.client_pod_ip != config.network.client_pod_ip
+        || value.storage_pod_ip != config.network.storage_pod_ip
+        || value.s3_endpoint != config.network.s3_endpoint
+        || value.result_return_endpoint != config.network.result_return_endpoint
+        || value.counter_interface != config.network.counter_interface
+        || value.counter_ifindex != config.network.counter_ifindex
+        || value.host_route_output_interface
+            != config.network.host_route_output_interface
+        || value.host_master_interface != config.network.host_master_interface
+        || value.host_master_link_speed_bps
+            != config.network.host_master_link_speed_bps
+        || value.service_used != config.network.service_used
+        || value.snat_observed != config.network.snat_observed
+        || value.dnat_observed != config.network.dnat_observed
+    {
+        bail!("opening-gate evidence differs from frozen network controls");
+    }
+    Ok(())
+}
+
+fn validate_frozen_config_path(
+    config_path: &Path,
+    evidence_dir: &Path,
+) -> Result<()> {
+    let actual = fs::canonicalize(config_path)
+        .context("canonicalize frozen config path")?;
+    let expected = fs::canonicalize(evidence_dir.join("FROZEN-CONFIG.json"))
+        .context("canonicalize evidence-root/FROZEN-CONFIG.json")?;
+    if actual != expected {
+        bail!("frozen config is not exact evidence-root/FROZEN-CONFIG.json");
+    }
+    Ok(())
+}
+
+fn round_evidence_relative(round_id: &str) -> String {
+    format!("rounds/{round_id}.json")
+}
+
+fn validate_invocation_round(
+    value: &InvocationRoundEvidence,
+    policy: &FrozenRoundPolicy,
+) -> Result<()> {
+    if value.schema_version != "indis26.invocation-round.v1"
+        || !value.complete
+        || !value.admitted
+        || !value.admission_failures.is_empty()
+        || !value.ledger_opened_before_actions
+    {
+        bail!("invocation round is incomplete or inadmissible");
+    }
+    reject_placeholder("invocation round id", &value.round_id)?;
+    reject_placeholder("invocation ledger path", &value.ledger_path)?;
+    for time in [
+        value.round_start_monotonic_seconds,
+        value.stop_new_work_monotonic_seconds,
+        value.hard_stop_monotonic_seconds,
+    ] {
+        if !time.is_finite() || time <= 0.0 {
+            bail!("invocation round has an invalid monotonic boundary");
+        }
+    }
+    let expected_hard =
+        value.round_start_monotonic_seconds + policy.max_total_seconds;
+    let expected_stop = expected_hard - policy.stop_new_work_margin_seconds;
+    if (value.hard_stop_monotonic_seconds - expected_hard).abs() > 1e-6
+        || (value.stop_new_work_monotonic_seconds - expected_stop).abs() > 1e-6
+        || value.stop_new_work_monotonic_seconds
+            >= value.hard_stop_monotonic_seconds
+    {
+        bail!("invocation round boundaries differ from frozen policy");
+    }
+    Ok(())
+}
+
+fn validate_invocation_round_path(
+    path: &Path,
+    evidence_dir: &Path,
+    value: &InvocationRoundEvidence,
+) -> Result<()> {
+    let actual = fs::canonicalize(path)
+        .context("canonicalize invocation-round evidence")?;
+    let expected = fs::canonicalize(
+        evidence_dir.join(round_evidence_relative(&value.round_id)),
+    )
+    .context("canonicalize fixed invocation-round evidence")?;
+    let metadata = fs::symlink_metadata(path)?;
+    if actual != expected
+        || !metadata.file_type().is_file()
+        || metadata.file_type().is_symlink()
+    {
+        bail!("invocation round is not its exact direct evidence-root file");
+    }
+    Ok(())
+}
+
+fn validate_direct_endpoint(endpoint: &str, expected_ip: IpAddr) -> Result<()> {
+    reject_placeholder("endpoint", endpoint)?;
+    let authority = endpoint
+        .strip_prefix("http://")
+        .or_else(|| endpoint.strip_prefix("https://"))
+        .unwrap_or(endpoint)
+        .split('/')
+        .next()
+        .context("endpoint has no authority")?;
+    let socket: SocketAddr = authority.parse().with_context(|| {
+        format!("endpoint {endpoint:?} is not literal IP:port")
+    })?;
+    if socket.ip() != expected_ip {
+        bail!("endpoint {endpoint:?} does not directly address storage PodIP");
+    }
+    Ok(())
+}
+
+fn validate_frozen_plan(plan: &FrozenPlan) -> Result<()> {
+    reject_placeholder("snapshot id", &plan.snapshot_id)?;
+    if plan.planned_files.is_empty()
+        || plan.projected_columns.is_empty()
+        || plan.expected_storage_input_sequence.is_empty()
+    {
+        bail!("frozen plan contains an empty required sequence");
+    }
+    let parameters = serde_json::json!({
+        "shipdate_lower_inclusive": "1994-01-01",
+        "shipdate_upper_exclusive": "1995-01-01",
+        "discount_lower_inclusive": "0.05",
+        "discount_upper_inclusive": "0.07",
+        "quantity_upper_exclusive": "24"
+    });
+    if plan.projected_columns
+        != ["l_shipdate", "l_discount", "l_quantity", "l_extendedprice"]
+        || plan.query_parameters != parameters
+    {
+        bail!("frozen plan is not the registered projection/parameter set");
+    }
+    if !plan.planned_files.windows(2).all(|pair| pair[0] < pair[1]) {
+        bail!("frozen planned files are not strictly ordered and unique");
+    }
+    let file_set: BTreeSet<_> = plan.planned_files.iter().collect();
+    for (index, range) in
+        plan.expected_storage_input_sequence.iter().enumerate()
+    {
+        if range.ordinal != u64::try_from(index)? {
+            bail!("frozen range ordinals are not contiguous");
+        }
+        if range.length_bytes == 0 || !file_set.contains(&range.file) {
+            bail!("frozen range is empty or names an unplanned file");
+        }
+        range
+            .offset_bytes
+            .checked_add(range.length_bytes)
+            .context("frozen range overflows")?;
+    }
+    Ok(())
+}
+
+fn validate_frozen_operation(operation: &FrozenOperation) -> Result<()> {
+    let parameters = serde_json::json!({
+        "shipdate_lower_inclusive": "1994-01-01",
+        "shipdate_upper_exclusive": "1995-01-01",
+        "discount_lower_inclusive": "0.05",
+        "discount_upper_inclusive": "0.07",
+        "quantity_upper_exclusive": "24"
+    });
+    if operation.logical_operation_id != "tpch-q6-derived"
+        || operation.query_parameters != parameters
+        || operation.predicate != parameters
+        || operation.projection != ["l_extendedprice", "l_discount"]
+        || operation.aggregate != "sum(l_extendedprice * l_discount)"
+        || operation.result_type != "DECIMAL(38,4) canonical scaled integer"
+    {
+        bail!(
+            "frozen operation is not the exact registered Q6-derived operation"
+        );
+    }
+    Ok(())
+}
+
+fn checked_client_args(args: &[String]) -> Result<()> {
+    let forbidden = [
+        "--record-id",
+        "--experiment",
+        "--cycle",
+        "--position",
+        "--path",
+        "--output",
+        "--evidence-config",
+        "--partitions",
+    ];
+    for value in args {
+        if forbidden
+            .iter()
+            .any(|flag| value == flag || value.starts_with(&format!("{flag}=")))
+        {
+            bail!("runner-owned client argument {value:?} was supplied");
+        }
+    }
+    Ok(())
+}
+
+fn process_deadline_ns(
+    args: &RunArgs,
+    round: &InvocationRoundEvidence,
+) -> Result<u64> {
+    let timeout = args
+        .process_timeout_seconds
+        .checked_mul(1_000_000_000)
+        .context("process timeout overflow")?;
+    let relative = monotonic_ns()?
+        .checked_add(timeout)
+        .context("process deadline overflow")?;
+    let hard = seconds_to_ns(round.hard_stop_monotonic_seconds)?;
+    Ok(relative.min(hard))
+}
+
+fn seconds_to_ns(value: f64) -> Result<u64> {
+    if !value.is_finite() || value <= 0.0 {
+        bail!("invalid monotonic seconds");
+    }
+    let nanos = value * 1_000_000_000.0;
+    if nanos > u64::MAX as f64 {
+        bail!("monotonic seconds overflow");
+    }
+    Ok(nanos.floor() as u64)
+}
+
+fn run_client(
+    args: &RunArgs,
+    row: &RunRow,
+    phase: &str,
+    round: &InvocationRoundEvidence,
+) -> Result<ProcessOutput> {
+    let hard_stop_ns = seconds_to_ns(round.hard_stop_monotonic_seconds)?;
+    if monotonic_ns()? >= hard_stop_ns {
+        bail!("round hard-stop boundary reached before {phase}");
+    }
+    let deadline_ns = process_deadline_ns(args, round)?;
+    let mut command = Command::new(&args.client);
+    command
+        .args(&args.client_arg)
+        .arg("--record-id")
+        .arg(&row.record_id)
+        .arg("--experiment")
+        .arg(&row.experiment)
+        .arg("--cycle")
+        .arg(row.cycle.to_string())
+        .arg("--position")
+        .arg(row.position.to_string())
+        .arg("--path")
+        .arg(&row.path)
+        .arg("--evidence-config")
+        .arg(&args.config)
+        .arg("--output")
+        .arg("-")
+        .env("INDIS26_PHASE", phase)
+        .env("INDIS26_GLOBAL_ORDER", row.global_order.to_string())
+        .env("INDIS26_WARMUP_ID", &row.warmup_id)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let spawned_monotonic_ns = monotonic_ns()?;
+    let mut child = command.spawn().with_context(|| {
+        format!("spawn client for {} {phase}", row.record_id)
+    })?;
+    let pid = child.id();
+    let stdout = child.stdout.take().context("client stdout was not piped")?;
+    let stderr = child.stderr.take().context("client stderr was not piped")?;
+    let stdout_reader = thread::spawn(move || read_all(stdout));
+    let stderr_reader = thread::spawn(move || read_all(stderr));
+    let status = wait_child_until(&mut child, deadline_ns)?;
+    let completed_monotonic_ns = monotonic_ns()?;
+    let stdout = stdout_reader
+        .join()
+        .map_err(|_| anyhow!("client stdout reader panicked"))??;
+    let stderr = stderr_reader
+        .join()
+        .map_err(|_| anyhow!("client stderr reader panicked"))??;
+    Ok(ProcessOutput {
+        status,
+        process_instance_id: format!(
+            "pid-{pid}-spawn-monotonic-{spawned_monotonic_ns}"
+        ),
+        spawned_monotonic_ns,
+        completed_monotonic_ns,
+        stdout,
+        stderr,
+    })
+}
+
+fn read_all(mut reader: impl Read) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn wait_child_until(child: &mut Child, deadline_ns: u64) -> Result<ExitStatus> {
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if monotonic_ns()? >= deadline_ns {
+            child
+                .kill()
+                .context("kill client at fail-closed deadline")?;
+            let status = child.wait().context("reap killed client")?;
+            bail!("client exceeded fail-closed deadline with status {status}");
+        }
+        thread::sleep(Duration::from_millis(20));
+    }
+}
+
+fn parse_observation(output: &ProcessOutput) -> Result<ClientObservation> {
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        bail!(
+            "client exited {}: {}",
+            output.status,
+            stderr.trim().chars().take(1000).collect::<String>()
+        );
+    }
+    let mut deserializer = serde_json::Deserializer::from_slice(&output.stdout);
+    let observation = ClientObservation::deserialize(&mut deserializer)
+        .context("client stdout is not one observation JSON object")?;
+    deserializer
+        .end()
+        .context("client stdout contains trailing non-whitespace data")?;
+    Ok(observation)
+}
+
+fn primitive_plan_matches(
+    observation: &ClientObservation,
+    config: &FrozenConfig,
+) -> bool {
+    let Some(plan) = &observation.plan else {
+        return false;
+    };
+    plan.verified
+        && plan.snapshot_id == config.plan.snapshot_id
+        && plan.schema_id == config.plan.schema_id
+        && plan.partition_spec_id == config.plan.partition_spec_id
+        && plan.planned_files == config.plan.planned_files
+        && plan.projected_columns == config.plan.projected_columns
+        && plan.query_parameters == config.plan.query_parameters
+        && plan.expected_storage_input_sequence
+            == config.plan.expected_storage_input_sequence
+        && (observation.planned_files.is_empty()
+            || observation.planned_files == config.plan.planned_files)
+}
+
+fn observation_identity_matches(
+    observation: &ClientObservation,
+    row: &RunRow,
+) -> bool {
+    observation.schema_version.as_deref()
+        == Some("indis26.client-observation.v2")
+        && observation.record_id == row.record_id
+        && observation.experiment == row.experiment
+        && observation.cycle == row.cycle
+        && observation.position == row.position
+        && observation.path == row.path
+        && observation.max_in_flight_depth == row.max_in_flight_depth
+}
+
+fn evidence_plan(
+    observation: Option<&ClientObservation>,
+    config: &FrozenConfig,
+    include_ranges: bool,
+) -> EvidencePlan {
+    EvidencePlan {
+        verified: observation
+            .is_some_and(|value| primitive_plan_matches(value, config)),
+        verification_completed_monotonic_ns: observation
+            .and_then(|value| value.plan_verification_completed_monotonic_ns),
+        snapshot_id: config.plan.snapshot_id.clone(),
+        schema_id: config.plan.schema_id,
+        partition_spec_id: config.plan.partition_spec_id,
+        planned_files: config.plan.planned_files.clone(),
+        projected_columns: config.plan.projected_columns.clone(),
+        query_parameters: config.plan.query_parameters.clone(),
+        expected_storage_input_sequence: include_ranges
+            .then(|| config.plan.expected_storage_input_sequence.clone()),
+    }
+}
+
+fn build_warmup(
+    row: &RunRow,
+    config: &FrozenConfig,
+    output: &ProcessOutput,
+    observation: Option<&ClientObservation>,
+    flow_guard_admitted: bool,
+) -> WarmupEvidence {
+    let mut failures = Vec::new();
+    let success = output.status.success();
+    if !success {
+        failures.push("process_success".to_owned());
+    }
+    if !observation
+        .is_some_and(|value| observation_identity_matches(value, row))
+    {
+        failures.push("run_sheet_match".to_owned());
+    }
+    if !observation.is_some_and(|value| primitive_plan_matches(value, config)) {
+        failures.push("plan_verified".to_owned());
+    }
+    if !observation.is_some_and(|value| {
+        value.partitions == config.engine.datafusion_partitions
+            && value.iceberg_scan_task_granularity
+                == config.engine.iceberg_scan_task_granularity
+    }) {
+        failures.push("engine_controls".to_owned());
+    }
+    if !observation.is_some_and(|value| {
+        matches!(
+            (
+                value.planning_started_monotonic_ns,
+                value.plan_verification_completed_monotonic_ns,
+                value.action_started_monotonic_ns,
+            ),
+            (Some(planning), Some(verified), Some(action))
+                if value.boundary.start.monotonic_ns < planning
+                    && planning <= verified
+                    && verified < action
+                    && action < value.boundary.end.monotonic_ns
+        )
+    }) {
+        failures.push("end_to_end_boundary_order".to_owned());
+    }
+    let operation_trace_valid = observation.is_some_and(|value| {
+        if row.path == "A-compute-pulls-data" {
+            value.submission_sequence.is_empty()
+                && value.completion_order.is_empty()
+        } else {
+            value.submission_sequence
+                == config.plan.expected_storage_input_sequence
+                && completion_is_permutation(
+                    &value.submission_sequence,
+                    &value.completion_order,
+                )
+        }
+    });
+    if !operation_trace_valid {
+        failures.push("operation_trace".to_owned());
+    }
+    if !observation
+        .is_some_and(|value| result_return_trace_contract_matches(row, value))
+    {
+        failures.push("result_return_boundary".to_owned());
+    }
+    let scalar = observation
+        .and_then(|value| value.canonical_scalar.canonical_string().ok())
+        .unwrap_or_default();
+    if scalar != config.expected_canonical_scaled_integer {
+        failures.push("scalar_equal".to_owned());
+    }
+    if !flow_guard_admitted {
+        failures.push("flow_guard".to_owned());
+    }
+    let process_instance_id = observation
+        .and_then(|value| value.process_instance_id.clone())
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| output.process_instance_id.clone());
+    let admitted = failures.is_empty();
+    WarmupEvidence {
+        schema_version: "indis26.warmup.v3".to_owned(),
+        warmup_id: row.warmup_id.clone(),
+        record_id: row.record_id.clone(),
+        path: row.path.clone(),
+        process_instance_id,
+        started_monotonic_ns: output.spawned_monotonic_ns,
+        plan: evidence_plan(observation, config, true),
+        operation: RecordOperation {
+            logical_operation_id: config.operation.logical_operation_id.clone(),
+            query_parameters: config.operation.query_parameters.clone(),
+            projection: config.operation.projection.clone(),
+            predicate: config.operation.predicate.clone(),
+            aggregate: config.operation.aggregate.clone(),
+            result_type: config.operation.result_type.clone(),
+            submission_sequence: if row.path == "A-compute-pulls-data" {
+                Vec::new()
+            } else {
+                config.plan.expected_storage_input_sequence.clone()
+            },
+            max_in_flight_depth: row.max_in_flight_depth,
+        },
+        client_node: config.placement.client_node.clone(),
+        storage_node: config.placement.storage_node.clone(),
+        client_pod_ip: config.network.client_pod_ip.clone(),
+        storage_pod_ip: config.network.storage_pod_ip.clone(),
+        s3_endpoint: config.network.s3_endpoint.clone(),
+        result_return_endpoint: config.network.result_return_endpoint.clone(),
+        counter_interface: observation
+            .map(|value| value.interface.clone())
+            .unwrap_or_default(),
+        counter_ifindex: observation
+            .and_then(|value| value.counter_ifindex)
+            .unwrap_or(0),
+        engine: observation.map_or_else(
+            || FrozenEngine {
+                datafusion_partitions: 0,
+                iceberg_scan_task_granularity: String::new(),
+            },
+            |value| FrozenEngine {
+                datafusion_partitions: value.partitions,
+                iceberg_scan_task_granularity: value
+                    .iceberg_scan_task_granularity
+                    .clone(),
+            },
+        ),
+        measurement_start_monotonic_ns: observation
+            .map(|value| value.boundary.start.monotonic_ns)
+            .unwrap_or(0),
+        planning_started_monotonic_ns: observation
+            .and_then(|value| value.planning_started_monotonic_ns)
+            .unwrap_or(0),
+        plan_verification_completed_monotonic_ns: observation
+            .and_then(|value| value.plan_verification_completed_monotonic_ns)
+            .unwrap_or(0),
+        action_started_monotonic_ns: observation
+            .and_then(|value| value.action_started_monotonic_ns)
+            .unwrap_or(0),
+        measurement_end_monotonic_ns: observation
+            .map(|value| value.boundary.end.monotonic_ns)
+            .unwrap_or(0),
+        result_return_scalar_only: observation
+            .and_then(|value| value.result_return_scalar_only),
+        trace_collected_after_boundary: observation
+            .and_then(|value| value.trace_collected_after_boundary),
+        trace_collection_started_monotonic_ns: observation
+            .and_then(|value| value.trace_collection_started_monotonic_ns),
+        canonical_scaled_integer: scalar,
+        exit_code: output.status.code().unwrap_or(-1),
+        completed_monotonic_ns: output.completed_monotonic_ns,
+        complete: true,
+        admitted,
+        admission_failures: failures,
+    }
+}
+
+fn samples_from_primitive(observation: &ClientObservation) -> Vec<Sample> {
+    observation
+        .samples
+        .iter()
+        .enumerate()
+        .map(|(index, sample)| Sample {
+            sequence: u64::try_from(index).unwrap_or(u64::MAX),
+            monotonic_ns: sample.monotonic_ns,
+            rx_bytes: sample.rx_bytes,
+            tx_bytes: sample.tx_bytes,
+        })
+        .collect()
+}
+
+fn validate_samples(
+    observation: &ClientObservation,
+) -> (Measurement, bool, bool, bool) {
+    let samples = samples_from_primitive(observation);
+    let fallback = Sample {
+        sequence: 0,
+        monotonic_ns: 0,
+        rx_bytes: 0,
+        tx_bytes: 0,
+    };
+    let start = samples.first().copied().unwrap_or(fallback);
+    let end = samples.last().copied().unwrap_or(fallback);
+    let sequence_valid = samples.len() >= 2
+        && samples.iter().enumerate().all(|(index, sample)| {
+            sample.sequence == u64::try_from(index).unwrap_or(u64::MAX)
+                && observation.samples[index]
+                    .sequence
+                    .is_none_or(|value| value == sample.sequence)
+        })
+        && start.monotonic_ns == observation.boundary.start.monotonic_ns
+        && start.rx_bytes == observation.boundary.start.rx_bytes
+        && start.tx_bytes == observation.boundary.start.tx_bytes
+        && end.monotonic_ns == observation.boundary.end.monotonic_ns
+        && end.rx_bytes == observation.boundary.end.rx_bytes
+        && end.tx_bytes == observation.boundary.end.tx_bytes;
+    let gap_valid = samples.windows(2).all(|pair| {
+        pair[1].monotonic_ns > pair[0].monotonic_ns
+            && pair[1].monotonic_ns - pair[0].monotonic_ns <= MAX_SAMPLE_GAP_NS
+    });
+    let counters_valid = samples.windows(2).all(|pair| {
+        pair[1].rx_bytes >= pair[0].rx_bytes
+            && pair[1].tx_bytes >= pair[0].tx_bytes
+    });
+    let elapsed_ns = end.monotonic_ns.saturating_sub(start.monotonic_ns);
+    let rx_delta_bytes = end.rx_bytes.saturating_sub(start.rx_bytes);
+    let tx_delta_bytes = end.tx_bytes.saturating_sub(start.tx_bytes);
+    let traffic_bytes = rx_delta_bytes.saturating_add(tx_delta_bytes);
+    let derived_valid = observation.boundary.elapsed_ns == elapsed_ns
+        && observation.boundary.traffic_bytes == traffic_bytes
+        && observation
+            .boundary
+            .rx_delta_bytes
+            .is_none_or(|value| value == rx_delta_bytes)
+        && observation
+            .boundary
+            .tx_delta_bytes
+            .is_none_or(|value| value == tx_delta_bytes);
+    (
+        Measurement {
+            clock: "CLOCK_MONOTONIC".to_owned(),
+            sample_target_period_ns: SAMPLE_TARGET_PERIOD_NS,
+            max_sample_gap_ns: MAX_SAMPLE_GAP_NS,
+            start_before_planning: observation
+                .planning_started_monotonic_ns
+                .is_some_and(|value| start.monotonic_ns < value),
+            plan_verified_before_action: matches!(
+                (
+                    observation.plan_verification_completed_monotonic_ns,
+                    observation.action_started_monotonic_ns,
+                ),
+                (Some(verified), Some(action)) if verified < action
+            ),
+            end_at_scalar_arrival: true,
+            start,
+            end,
+            samples,
+            elapsed_ns,
+            rx_delta_bytes,
+            tx_delta_bytes,
+            traffic_bytes,
+        },
+        sequence_valid,
+        gap_valid,
+        counters_valid && derived_valid,
+    )
+}
+
+fn completion_is_permutation(
+    submission: &[RangeEntry],
+    completion: &[u64],
+) -> bool {
+    if submission.len() != completion.len() {
+        return false;
+    }
+    let submitted: BTreeSet<_> =
+        submission.iter().map(|entry| entry.ordinal).collect();
+    let completed: BTreeSet<_> = completion.iter().copied().collect();
+    submitted.len() == submission.len()
+        && completed.len() == completion.len()
+        && submitted == completed
+}
+
+fn result_return_trace_contract_matches(
+    row: &RunRow,
+    observation: &ClientObservation,
+) -> bool {
+    if row.path == "A-compute-pulls-data" {
+        observation.result_return_scalar_only.is_none()
+            && observation.trace_collected_after_boundary.is_none()
+            && observation.trace_collection_started_monotonic_ns.is_none()
+    } else {
+        observation.result_return_scalar_only == Some(true)
+            && observation.trace_collected_after_boundary == Some(true)
+            && observation
+                .trace_collection_started_monotonic_ns
+                .is_some_and(|value| {
+                    value > observation.boundary.end.monotonic_ns
+                })
+    }
+}
+
+fn endpoint_ip(endpoint: &str) -> Option<IpAddr> {
+    let authority = endpoint
+        .strip_prefix("http://")
+        .or_else(|| endpoint.strip_prefix("https://"))
+        .unwrap_or(endpoint)
+        .split('/')
+        .next()?;
+    authority.parse::<SocketAddr>().ok().map(|value| value.ip())
+}
+
+fn endpoint_socket_addr(endpoint: &str) -> Option<SocketAddr> {
+    let authority = endpoint
+        .strip_prefix("http://")
+        .or_else(|| endpoint.strip_prefix("https://"))
+        .unwrap_or(endpoint)
+        .split('/')
+        .next()?;
+    authority.parse().ok()
+}
+
+fn expected_allowed_peers(
+    row: &RunRow,
+    config: &FrozenConfig,
+) -> Option<Vec<AllowedPeer>> {
+    let s3 = endpoint_socket_addr(&config.network.s3_endpoint)?;
+    let result_return =
+        endpoint_socket_addr(&config.network.result_return_endpoint)?;
+    let peer = |role: &str, socket: SocketAddr| AllowedPeer {
+        role: role.to_owned(),
+        peer_ip: socket.ip().to_string(),
+        peer_port: socket.port(),
+    };
+    Some(if row.path == "A-compute-pulls-data" {
+        vec![peer("s3", s3)]
+    } else {
+        vec![
+            peer("s3-planning", s3),
+            peer("result-return", result_return),
+        ]
+    })
+}
+
+fn sorted_unique_positive_breakdown(entries: &[PacketCountBreakdown]) -> bool {
+    entries.iter().all(|entry| {
+        entry.count > 0
+            && !entry.kind.is_empty()
+            && entry.kind.trim() == entry.kind
+    }) && entries.windows(2).all(|pair| pair[0].kind < pair[1].kind)
+}
+
+fn checked_breakdown_sum(entries: &[PacketCountBreakdown]) -> Option<u64> {
+    entries
+        .iter()
+        .try_fold(0_u64, |sum, entry| sum.checked_add(entry.count))
+}
+
+fn observed_flow_breakdown_is_sorted_unique(flows: &[ObservedFlow]) -> bool {
+    flows.windows(2).all(|pair| {
+        (
+            pair[0].transport.as_str(),
+            pair[0].peer_ip.as_str(),
+            pair[0].peer_port,
+        ) < (
+            pair[1].transport.as_str(),
+            pair[1].peer_ip.as_str(),
+            pair[1].peer_port,
+        )
+    })
+}
+
+fn packet_classification_is_valid(value: &FlowGuard) -> bool {
+    let classification = &value.packet_classification;
+    let allowed = value
+        .observed_flows
+        .iter()
+        .try_fold(0_u64, |sum, flow| sum.checked_add(flow.packet_count));
+    let control =
+        checked_breakdown_sum(&classification.non_application_control_by_type);
+    let rejected = checked_breakdown_sum(&classification.rejected_by_reason);
+    let total = classification
+        .allowed_ipv4_tcp_transport_packets
+        .checked_add(classification.non_application_control_packets)
+        .and_then(|sum| sum.checked_add(classification.rejected_packets));
+
+    allowed == Some(classification.allowed_ipv4_tcp_transport_packets)
+        && classification.allowed_ipv4_tcp_transport_packets > 0
+        && control == Some(classification.non_application_control_packets)
+        && rejected == Some(classification.rejected_packets)
+        && sorted_unique_positive_breakdown(
+            &classification.non_application_control_by_type,
+        )
+        && sorted_unique_positive_breakdown(
+            &classification.rejected_by_reason,
+        )
+        // The r09 campaign's packet capture found no non-application control
+        // class to permit, so its allowlist is deliberately empty.
+        && classification.non_application_control_packets == 0
+        && classification.non_application_control_by_type.is_empty()
+        && classification.rejected_packets == 0
+        && classification.rejected_by_reason.is_empty()
+        && value.observed_flows.iter().all(|flow| flow.packet_count > 0)
+        && observed_flow_breakdown_is_sorted_unique(&value.observed_flows)
+        && total == Some(value.processed_packets)
+        && value.processed_packets == value.captured_packets
+}
+
+fn allowed_peer_shape_is_valid(peers: &[AllowedPeer]) -> bool {
+    let roles: Vec<_> = peers.iter().map(|peer| peer.role.as_str()).collect();
+    let roles_are_exact =
+        roles == ["s3"] || roles == ["s3-planning", "result-return"];
+    roles_are_exact
+        && peers.iter().all(|peer| {
+            peer.peer_port > 0
+                && peer
+                    .peer_ip
+                    .parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|ip| ip.to_string() == peer.peer_ip)
+        })
+        && peers.windows(2).all(|pair| {
+            (pair[0].peer_ip.as_str(), pair[0].peer_port)
+                != (pair[1].peer_ip.as_str(), pair[1].peer_port)
+        })
+}
+
+fn observed_flows_are_exact(
+    candidate: &FlowGuard,
+    expected: &[AllowedPeer],
+) -> bool {
+    !candidate.observed_flows.is_empty()
+        && candidate.observed_flows.len() == expected.len()
+        && observed_flow_breakdown_is_sorted_unique(&candidate.observed_flows)
+        && candidate.observed_flows.iter().all(|flow| {
+            flow.transport == "tcp"
+                && flow.packet_count > 0
+                && flow
+                    .peer_ip
+                    .parse::<std::net::Ipv4Addr>()
+                    .is_ok_and(|ip| ip.to_string() == flow.peer_ip)
+                && expected.iter().any(|peer| {
+                    flow.peer_ip == peer.peer_ip
+                        && flow.peer_port == peer.peer_port
+                })
+                && flow.first_monotonic_ns <= flow.last_monotonic_ns
+                && flow.first_monotonic_ns <= candidate.end_monotonic_ns
+                && flow.last_monotonic_ns >= candidate.start_monotonic_ns
+        })
+        && expected.iter().all(|peer| {
+            candidate.observed_flows.iter().any(|flow| {
+                flow.peer_ip == peer.peer_ip && flow.peer_port == peer.peer_port
+            })
+        })
+}
+
+fn finalize_flow_guard(
+    candidate: &FlowGuard,
+    row: &RunRow,
+    phase: &str,
+    observation: &ClientObservation,
+    config: &FrozenConfig,
+) -> FlowGuard {
+    let expected_peers = expected_allowed_peers(row, config);
+    let checks = BTreeMap::from([
+        (
+            "identity".to_owned(),
+            candidate.schema_version == "indis26.flow-guard.v3"
+                && candidate.record_id == row.record_id
+                && candidate.phase == phase,
+        ),
+        (
+            "boundary".to_owned(),
+            candidate.start_monotonic_ns
+                == observation.boundary.start.monotonic_ns
+                && candidate.end_monotonic_ns
+                    == observation.boundary.end.monotonic_ns
+                && candidate.start_monotonic_ns < candidate.end_monotonic_ns,
+        ),
+        (
+            "interface".to_owned(),
+            candidate.interface == "eth0"
+                && observation.interface == "eth0"
+                && candidate.ifindex > 0
+                && Some(candidate.ifindex) == observation.counter_ifindex
+                && candidate.interface == config.network.counter_interface
+                && candidate.ifindex == config.network.counter_ifindex,
+        ),
+        (
+            "capture".to_owned(),
+            candidate.capture_complete
+                && candidate.capture_drops == 0
+                && candidate.captured_packets > 0
+                && candidate.processed_packets == candidate.captured_packets
+                && candidate.capture_source == "linux-af-packet-sock-raw-eth0",
+        ),
+        (
+            "allowed_peers".to_owned(),
+            expected_peers.as_ref().is_some_and(|expected| {
+                candidate.allowed_peers == *expected
+                    && allowed_peer_shape_is_valid(expected)
+            }),
+        ),
+        (
+            "observed_flows".to_owned(),
+            expected_peers.as_ref().is_some_and(|expected| {
+                observed_flows_are_exact(candidate, expected)
+            }),
+        ),
+        (
+            "packet_classification".to_owned(),
+            packet_classification_is_valid(candidate),
+        ),
+        ("no_unrelated_flow".to_owned(), candidate.no_unrelated_flow),
+    ]);
+    let failures: Vec<_> = checks
+        .iter()
+        .filter_map(|(name, pass)| (!*pass).then_some(name.clone()))
+        .collect();
+    let mut value = candidate.clone();
+    value.complete = true;
+    value.admitted = failures.is_empty();
+    value.admission_failures = failures;
+    value
+}
+
+fn validate_flow_guard(value: &FlowGuard) -> Result<()> {
+    if value.schema_version != "indis26.flow-guard.v3" {
+        bail!("unsupported flow-guard schema");
+    }
+    if !value.complete {
+        bail!("final flow guard is not complete");
+    }
+    if value.admitted != value.admission_failures.is_empty() {
+        bail!("flow-guard admitted/failure invariant is invalid");
+    }
+    if value.admitted {
+        if value.interface != "eth0"
+            || value.ifindex == 0
+            || value.start_monotonic_ns >= value.end_monotonic_ns
+            || value.capture_source != "linux-af-packet-sock-raw-eth0"
+            || !value.capture_complete
+            || value.capture_drops != 0
+            || value.captured_packets == 0
+            || value.processed_packets != value.captured_packets
+            || !value.no_unrelated_flow
+            || !allowed_peer_shape_is_valid(&value.allowed_peers)
+            || !observed_flows_are_exact(value, &value.allowed_peers)
+            || !packet_classification_is_valid(value)
+        {
+            bail!("admitted flow guard does not reproduce its capture gates");
+        }
+    }
+    Ok(())
+}
+
+fn validate_bound_flow_guard(
+    value: &FlowGuard,
+    row: &RunRow,
+    phase: &str,
+    start_monotonic_ns: u64,
+    end_monotonic_ns: u64,
+    interface: &str,
+    ifindex: u32,
+    config: &FrozenConfig,
+) -> Result<()> {
+    validate_flow_guard(value)?;
+    let expected = expected_allowed_peers(row, config)
+        .context("frozen allowed endpoints are not socket addresses")?;
+    let storage_ip = config
+        .network
+        .storage_pod_ip
+        .parse::<std::net::Ipv4Addr>()
+        .context("frozen storage PodIP is not IPv4")?;
+    if expected.iter().any(|peer| {
+        peer.peer_ip.parse::<std::net::Ipv4Addr>().ok() != Some(storage_ip)
+    }) || !value.admitted
+        || !value.admission_failures.is_empty()
+        || value.record_id != row.record_id
+        || value.phase != phase
+        || value.start_monotonic_ns != start_monotonic_ns
+        || value.end_monotonic_ns != end_monotonic_ns
+        || value.interface != interface
+        || value.ifindex != ifindex
+        || interface != config.network.counter_interface
+        || ifindex != config.network.counter_ifindex
+        || value.allowed_peers != expected
+        || !observed_flows_are_exact(value, &expected)
+        || !packet_classification_is_valid(value)
+    {
+        bail!("flow artifact is not rebound to the frozen active endpoint");
+    }
+    Ok(())
+}
+
+fn build_raw(
+    row: &RunRow,
+    config: &FrozenConfig,
+    round: &InvocationRoundEvidence,
+    warmup: &WarmupEvidence,
+    output: &ProcessOutput,
+    observation: &ClientObservation,
+    flow_guard: &FlowGuard,
+    flow_evidence_file: &str,
+) -> RawRecord {
+    let (measurement, sequence_valid, gap_valid, counters_valid) =
+        validate_samples(observation);
+    let scalar = observation
+        .canonical_scalar
+        .canonical_string()
+        .unwrap_or_default();
+    let storage_ip = config.network.storage_pod_ip.parse::<IpAddr>().ok();
+    let client_ip = config.network.client_pod_ip.parse::<IpAddr>().ok();
+    let expected_active = if row.path == "A-compute-pulls-data" {
+        &config.network.s3_endpoint
+    } else {
+        &config.network.result_return_endpoint
+    };
+    let process_instance_id = observation
+        .process_instance_id
+        .clone()
+        .filter(|value| !value.trim().is_empty())
+        .unwrap_or_else(|| output.process_instance_id.clone());
+    let plan_verified = primitive_plan_matches(observation, config);
+    let plan_time = observation.plan_verification_completed_monotonic_ns;
+    let bc = row.path != "A-compute-pulls-data";
+    let bc_contract = if bc {
+        observation.submission_sequence
+            == config.plan.expected_storage_input_sequence
+            && completion_is_permutation(
+                &observation.submission_sequence,
+                &observation.completion_order,
+            )
+            && observation.max_in_flight_depth == row.max_in_flight_depth
+            && result_return_trace_contract_matches(row, observation)
+    } else {
+        observation.submission_sequence.is_empty()
+            && observation.completion_order.is_empty()
+            && observation.max_in_flight_depth.is_none()
+            && result_return_trace_contract_matches(row, observation)
+    };
+    let client_peer = observation
+        .client_socket_peer_ip
+        .clone()
+        .unwrap_or_default();
+    let server_peer = observation
+        .server_observed_peer_ip
+        .clone()
+        .unwrap_or_default();
+    let endpoint_is_direct = storage_ip.is_some()
+        && endpoint_ip(expected_active) == storage_ip
+        && endpoint_ip(&observation.endpoint) == storage_ip
+        && client_peer.parse::<IpAddr>().ok() == storage_ip;
+    let server_peer_valid = server_peer.parse::<IpAddr>().ok() == client_ip;
+    let active_peer_provenance =
+        observation.client_socket_peer_observation_scope.as_deref()
+            == Some("timed-active-flow")
+            && observation
+                .server_observed_peer_observation_scope
+                .as_deref()
+                == Some("timed-active-flow");
+    let unrelated_flow_evidence = flow_guard.admitted
+        && reject_placeholder("unrelated-flow evidence", flow_evidence_file)
+            .is_ok();
+    let ifindex = observation.counter_ifindex.unwrap_or(0);
+    let scalar_equal = scalar == config.expected_canonical_scaled_integer;
+    let charged_seconds = output.completed_monotonic_ns as f64
+        / 1_000_000_000.0
+        - round.round_start_monotonic_seconds;
+    let warmup_immediate =
+        warmup.completed_monotonic_ns < output.spawned_monotonic_ns;
+    let separate_process = warmup.process_instance_id != process_instance_id;
+
+    let checks = BTreeMap::from([
+        (
+            "run_sheet_match".to_owned(),
+            observation_identity_matches(observation, row),
+        ),
+        (
+            "fixed_hosts".to_owned(),
+            config.placement.client_node == CLIENT_NODE
+                && config.placement.storage_node == STORAGE_NODE,
+        ),
+        (
+            "direct_pod_ip".to_owned(),
+            endpoint_is_direct && server_peer_valid && active_peer_provenance,
+        ),
+        ("no_service".to_owned(), !config.network.service_used),
+        (
+            "no_snat".to_owned(),
+            !config.network.snat_observed
+                && server_peer_valid
+                && active_peer_provenance,
+        ),
+        (
+            "no_dnat".to_owned(),
+            !config.network.dnat_observed
+                && endpoint_is_direct
+                && active_peer_provenance,
+        ),
+        (
+            "eth0_counter".to_owned(),
+            observation.interface == "eth0" && ifindex > 0,
+        ),
+        (
+            "route_to_100g_master".to_owned(),
+            config.network.host_master_link_speed_bps == MASTER_LINK_SPEED_BPS
+                && !config.network.route_mapping_evidence.trim().is_empty(),
+        ),
+        (
+            "warmup_atomic_complete".to_owned(),
+            warmup.complete && warmup.admitted,
+        ),
+        ("warmup_immediate".to_owned(), warmup_immediate),
+        ("warmup_separate_process".to_owned(), separate_process),
+        ("warmup_same_path".to_owned(), warmup.path == row.path),
+        (
+            "end_to_end_boundary_order".to_owned(),
+            plan_verified
+                && matches!(
+                    (
+                        observation.planning_started_monotonic_ns,
+                        plan_time,
+                        observation.action_started_monotonic_ns,
+                    ),
+                    (Some(planning), Some(verified), Some(action))
+                        if measurement.start.monotonic_ns < planning
+                            && planning <= verified
+                            && verified < action
+                            && action < measurement.end.monotonic_ns
+                )
+                && observation.partitions
+                    == config.engine.datafusion_partitions
+                && observation.iceberg_scan_task_granularity
+                    == config.engine.iceberg_scan_task_granularity,
+        ),
+        ("sample_sequence_valid".to_owned(), sequence_valid),
+        ("sample_gap_valid".to_owned(), gap_valid),
+        ("counters_valid".to_owned(), counters_valid),
+        (
+            "no_unrelated_flow".to_owned(),
+            flow_guard.no_unrelated_flow && unrelated_flow_evidence,
+        ),
+        (
+            "packet_classification".to_owned(),
+            packet_classification_is_valid(flow_guard),
+        ),
+        ("scalar_equal".to_owned(), scalar_equal),
+        ("bc_operation_contract_valid".to_owned(), bc_contract),
+        ("process_success".to_owned(), output.status.success()),
+        (
+            "round_ledger_opened".to_owned(),
+            round.ledger_opened_before_actions
+                && (0.0..=config.round_policy.max_total_seconds)
+                    .contains(&charged_seconds)
+                && output.completed_monotonic_ns
+                    <= seconds_to_ns(round.hard_stop_monotonic_seconds)
+                        .unwrap_or(0),
+        ),
+    ]);
+    // Keep the set closed: a source edit cannot silently add or remove a gate.
+    debug_assert_eq!(checks.len(), 22);
+    let failures: Vec<_> = checks
+        .iter()
+        .filter_map(|(name, value)| (!*value).then_some(name.clone()))
+        .collect();
+    let admitted = failures.is_empty();
+    RawRecord {
+        schema_version: "indis26.raw-record.v2".to_owned(),
+        record_id: row.record_id.clone(),
+        global_order: row.global_order,
+        experiment: row.experiment.clone(),
+        cycle: row.cycle,
+        position: row.position,
+        path: row.path.clone(),
+        record_state: "complete".to_owned(),
+        complete: true,
+        completed_at_utc: Utc::now()
+            .to_rfc3339_opts(SecondsFormat::Nanos, true),
+        admitted,
+        admission_failures: failures,
+        round: RecordRound {
+            round_id: round.round_id.clone(),
+            ledger_path: round.ledger_path.clone(),
+            evidence_file: round_evidence_relative(&round.round_id),
+            ledger_opened_before_actions: round.ledger_opened_before_actions,
+            round_start_monotonic_seconds: round.round_start_monotonic_seconds,
+            stop_new_work_monotonic_seconds: round
+                .stop_new_work_monotonic_seconds,
+            hard_stop_monotonic_seconds: round.hard_stop_monotonic_seconds,
+            record_completed_monotonic_ns: output.completed_monotonic_ns,
+            charged_seconds_at_record_completion: charged_seconds,
+        },
+        placement: RecordPlacement {
+            client_node: config.placement.client_node.clone(),
+            storage_node: config.placement.storage_node.clone(),
+            client_pod_name: config.placement.client_pod_name.clone(),
+            client_pod_uid: config.placement.client_pod_uid.clone(),
+            storage_pod_name: config.placement.storage_pod_name.clone(),
+            storage_pod_uid: config.placement.storage_pod_uid.clone(),
+        },
+        network: RecordNetwork {
+            client_pod_ip: config.network.client_pod_ip.clone(),
+            storage_pod_ip: config.network.storage_pod_ip.clone(),
+            s3_endpoint: config.network.s3_endpoint.clone(),
+            result_return_endpoint: config
+                .network
+                .result_return_endpoint
+                .clone(),
+            active_endpoint: expected_active.clone(),
+            client_socket_peer_ip: client_peer,
+            server_observed_peer_ip: server_peer,
+            service_used: config.network.service_used,
+            snat_observed: config.network.snat_observed,
+            dnat_observed: config.network.dnat_observed,
+            counter_namespace: "client-pod".to_owned(),
+            counter_interface: observation.interface.clone(),
+            counter_ifindex: ifindex,
+            host_route_output_interface: config
+                .network
+                .host_route_output_interface
+                .clone(),
+            host_master_interface: config.network.host_master_interface.clone(),
+            host_master_link_speed_bps: config
+                .network
+                .host_master_link_speed_bps,
+            route_mapping_evidence: config
+                .network
+                .route_mapping_evidence
+                .clone(),
+        },
+        engine: FrozenEngine {
+            datafusion_partitions: observation.partitions,
+            iceberg_scan_task_granularity: observation
+                .iceberg_scan_task_granularity
+                .clone(),
+        },
+        warmup: RecordWarmup {
+            warmup_id: warmup.warmup_id.clone(),
+            evidence_file: format!("warmup/{}.json", warmup.warmup_id),
+            complete: warmup.complete,
+            admitted: warmup.admitted,
+            path: warmup.path.clone(),
+            process_instance_id: warmup.process_instance_id.clone(),
+            completed_monotonic_ns: warmup.completed_monotonic_ns,
+            timed_process_started_monotonic_ns: output.spawned_monotonic_ns,
+            same_endpoints: true,
+            no_intervening_workload: true,
+            scalar_equal: warmup.canonical_scaled_integer
+                == config.expected_canonical_scaled_integer,
+        },
+        plan: evidence_plan(Some(observation), config, true),
+        operation: RecordOperation {
+            logical_operation_id: config.operation.logical_operation_id.clone(),
+            query_parameters: config.operation.query_parameters.clone(),
+            projection: config.operation.projection.clone(),
+            predicate: config.operation.predicate.clone(),
+            aggregate: config.operation.aggregate.clone(),
+            result_type: config.operation.result_type.clone(),
+            submission_sequence: observation.submission_sequence.clone(),
+            max_in_flight_depth: row.max_in_flight_depth,
+        },
+        observation: Observation {
+            process_instance_id,
+            planning_started_monotonic_ns: observation
+                .planning_started_monotonic_ns
+                .unwrap_or(0),
+            plan_verification_completed_monotonic_ns: observation
+                .plan_verification_completed_monotonic_ns
+                .unwrap_or(0),
+            action_started_monotonic_ns: observation
+                .action_started_monotonic_ns
+                .unwrap_or(0),
+            completion_order: observation.completion_order.clone(),
+            client_socket_peer_observation_scope: observation
+                .client_socket_peer_observation_scope
+                .clone()
+                .unwrap_or_default(),
+            server_observed_peer_observation_scope: observation
+                .server_observed_peer_observation_scope
+                .clone()
+                .unwrap_or_default(),
+            no_unrelated_flow: flow_guard.no_unrelated_flow,
+            unrelated_flow_evidence: flow_evidence_file.to_owned(),
+            result_return_scalar_only: observation.result_return_scalar_only,
+            trace_collected_after_boundary: observation
+                .trace_collected_after_boundary,
+            trace_collection_started_monotonic_ns: observation
+                .trace_collection_started_monotonic_ns,
+        },
+        measurement: measurement.clone(),
+        result: RecordResult {
+            canonical_scaled_integer: scalar.clone(),
+            canonical_scalar: CanonicalScalarEvidence {
+                signed_scale_4_i64: scalar.parse::<i64>().unwrap_or_default(),
+                scale: 4,
+            },
+            scalar_arrival_monotonic_ns: measurement.end.monotonic_ns,
+            matches_expected: scalar_equal,
+        },
+        admission_checks: checks,
+    }
+}
+
+fn validate_warmup_object(
+    value: &WarmupEvidence,
+    row: &RunRow,
+    config: &FrozenConfig,
+) -> Result<()> {
+    if value.schema_version != "indis26.warmup.v3"
+        || value.warmup_id != row.warmup_id
+        || value.record_id != row.record_id
+        || value.path != row.path
+        || value.client_node != CLIENT_NODE
+        || value.storage_node != STORAGE_NODE
+        || value.client_pod_ip != config.network.client_pod_ip
+        || value.storage_pod_ip != config.network.storage_pod_ip
+        || value.s3_endpoint != config.network.s3_endpoint
+        || value.result_return_endpoint != config.network.result_return_endpoint
+        || value.counter_interface != config.network.counter_interface
+        || value.counter_ifindex != config.network.counter_ifindex
+        || value.started_monotonic_ns <= config.published_monotonic_ns
+        || value.started_monotonic_ns > value.measurement_start_monotonic_ns
+        || value.measurement_start_monotonic_ns
+            >= value.planning_started_monotonic_ns
+        || value.planning_started_monotonic_ns
+            > value.plan_verification_completed_monotonic_ns
+        || value.plan_verification_completed_monotonic_ns
+            >= value.action_started_monotonic_ns
+        || value.action_started_monotonic_ns
+            >= value.measurement_end_monotonic_ns
+        || value.measurement_end_monotonic_ns >= value.completed_monotonic_ns
+        || value.started_monotonic_ns >= value.completed_monotonic_ns
+        || !value.complete
+    {
+        bail!("warm-up identity or fixed placement is invalid");
+    }
+    if value.admitted != value.admission_failures.is_empty() {
+        bail!("warm-up admitted/failure invariant is invalid");
+    }
+    if value.admitted
+        && (!value.plan.verified
+            || value.plan.verification_completed_monotonic_ns
+                != Some(value.plan_verification_completed_monotonic_ns)
+            || value.engine.datafusion_partitions != 16
+            || value.engine != config.engine
+            || value.exit_code != 0
+            || value.canonical_scaled_integer
+                != config.expected_canonical_scaled_integer)
+    {
+        bail!("admitted warm-up fails a mandatory condition");
+    }
+    let expected_submission = if row.path == "A-compute-pulls-data" {
+        Vec::new()
+    } else {
+        config.plan.expected_storage_input_sequence.clone()
+    };
+    if value.plan.expected_storage_input_sequence.as_ref()
+        != Some(&config.plan.expected_storage_input_sequence)
+        || value.operation.logical_operation_id
+            != config.operation.logical_operation_id
+        || value.operation.query_parameters != config.operation.query_parameters
+        || value.operation.projection != config.operation.projection
+        || value.operation.predicate != config.operation.predicate
+        || value.operation.aggregate != config.operation.aggregate
+        || value.operation.result_type != config.operation.result_type
+        || value.operation.submission_sequence != expected_submission
+        || value.operation.max_in_flight_depth != row.max_in_flight_depth
+    {
+        bail!("warm-up plan range or operation differs from frozen control");
+    }
+    let result_return_valid = if row.path == "A-compute-pulls-data" {
+        value.result_return_scalar_only.is_none()
+            && value.trace_collected_after_boundary.is_none()
+            && value.trace_collection_started_monotonic_ns.is_none()
+    } else {
+        value.result_return_scalar_only == Some(true)
+            && value.trace_collected_after_boundary == Some(true)
+            && value
+                .trace_collection_started_monotonic_ns
+                .is_some_and(|time| time > value.measurement_end_monotonic_ns)
+    };
+    if !result_return_valid {
+        bail!("warm-up Result Return or post-boundary trace is invalid");
+    }
+    Ok(())
+}
+
+fn required_check_names() -> BTreeSet<&'static str> {
+    [
+        "run_sheet_match",
+        "fixed_hosts",
+        "direct_pod_ip",
+        "no_service",
+        "no_snat",
+        "no_dnat",
+        "eth0_counter",
+        "route_to_100g_master",
+        "warmup_atomic_complete",
+        "warmup_immediate",
+        "warmup_separate_process",
+        "warmup_same_path",
+        "end_to_end_boundary_order",
+        "sample_sequence_valid",
+        "sample_gap_valid",
+        "counters_valid",
+        "no_unrelated_flow",
+        "packet_classification",
+        "scalar_equal",
+        "bc_operation_contract_valid",
+        "process_success",
+        "round_ledger_opened",
+    ]
+    .into_iter()
+    .collect()
+}
+
+fn validate_raw_object(
+    value: &RawRecord,
+    row: &RunRow,
+    config: &FrozenConfig,
+    round: &InvocationRoundEvidence,
+    warmup: &WarmupEvidence,
+) -> Result<()> {
+    if value.schema_version != "indis26.raw-record.v2"
+        || value.record_id != row.record_id
+        || value.global_order != row.global_order
+        || value.experiment != row.experiment
+        || value.cycle != row.cycle
+        || value.position != row.position
+        || value.path != row.path
+        || value.record_state != "complete"
+        || !value.complete
+    {
+        bail!("raw record identity/state does not match run sheet");
+    }
+    chrono::DateTime::parse_from_rfc3339(&value.completed_at_utc)
+        .context("raw completion time is not RFC3339")?;
+    if value.result.canonical_scalar.scale != 4
+        || value.result.canonical_scalar.signed_scale_4_i64.to_string()
+            != value.result.canonical_scaled_integer
+    {
+        bail!("raw canonical scalar type, scale, or value is invalid");
+    }
+    if !value.completed_at_utc.ends_with('Z') {
+        bail!("raw completion time is not expressed as UTC Z");
+    }
+    validate_warmup_object(warmup, row, config)?;
+    if value.warmup.warmup_id != warmup.warmup_id
+        || value.warmup.process_instance_id != warmup.process_instance_id
+        || value.observation.process_instance_id == warmup.process_instance_id
+    {
+        bail!("raw record warm-up/process identity is invalid");
+    }
+    if value
+        .admission_checks
+        .keys()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>()
+        != required_check_names()
+    {
+        bail!("raw record admission-check key set is not exact");
+    }
+    let failures: Vec<_> = value
+        .admission_checks
+        .iter()
+        .filter_map(|(name, pass)| (!*pass).then_some(name.clone()))
+        .collect();
+    if value.admission_failures != failures
+        || value.admitted != failures.is_empty()
+    {
+        bail!("raw admitted/failure invariant is invalid");
+    }
+    if value.placement.client_node != CLIENT_NODE
+        || value.placement.storage_node != STORAGE_NODE
+        || value.placement.client_pod_name != config.placement.client_pod_name
+        || value.placement.client_pod_uid != config.placement.client_pod_uid
+        || value.placement.storage_pod_name != config.placement.storage_pod_name
+        || value.placement.storage_pod_uid != config.placement.storage_pod_uid
+    {
+        bail!("raw placement differs from frozen placement");
+    }
+    let storage_ip = config.network.storage_pod_ip.parse::<IpAddr>()?;
+    let client_ip = config.network.client_pod_ip.parse::<IpAddr>()?;
+    let expected_active = if row.path == "A-compute-pulls-data" {
+        &config.network.s3_endpoint
+    } else {
+        &config.network.result_return_endpoint
+    };
+    if value.network.client_pod_ip != config.network.client_pod_ip
+        || value.network.storage_pod_ip != config.network.storage_pod_ip
+        || value.network.s3_endpoint != config.network.s3_endpoint
+        || value.network.result_return_endpoint
+            != config.network.result_return_endpoint
+        || value.network.active_endpoint != *expected_active
+        || value.network.client_socket_peer_ip.parse::<IpAddr>().ok()
+            != Some(storage_ip)
+        || value.network.server_observed_peer_ip.parse::<IpAddr>().ok()
+            != Some(client_ip)
+        || value.network.service_used
+        || value.network.snat_observed
+        || value.network.dnat_observed
+        || value.network.counter_namespace != "client-pod"
+        || value.network.counter_interface != config.network.counter_interface
+        || value.network.counter_ifindex != config.network.counter_ifindex
+        || value.network.host_route_output_interface
+            != config.network.host_route_output_interface
+        || value.network.host_master_interface
+            != config.network.host_master_interface
+        || value.network.host_master_link_speed_bps != MASTER_LINK_SPEED_BPS
+        || value.network.route_mapping_evidence
+            != config.network.route_mapping_evidence
+    {
+        bail!("raw network evidence differs from the frozen direct route");
+    }
+    validate_direct_endpoint(&value.network.active_endpoint, storage_ip)?;
+    if !value.warmup.complete
+        || !value.warmup.admitted
+        || value.warmup.path != row.path
+        || !value.warmup.same_endpoints
+        || !value.warmup.no_intervening_workload
+        || !value.warmup.scalar_equal
+        || value.warmup.completed_monotonic_ns
+            >= value.warmup.timed_process_started_monotonic_ns
+    {
+        bail!("raw warm-up linkage is invalid");
+    }
+    if !value.plan.verified
+        || value.plan.snapshot_id != config.plan.snapshot_id
+        || value.plan.schema_id != config.plan.schema_id
+        || value.plan.partition_spec_id != config.plan.partition_spec_id
+        || value.plan.planned_files != config.plan.planned_files
+        || value.plan.projected_columns != config.plan.projected_columns
+        || value.plan.query_parameters != config.plan.query_parameters
+        || value.plan.expected_storage_input_sequence.as_ref()
+            != Some(&config.plan.expected_storage_input_sequence)
+    {
+        bail!("raw plan differs from frozen verified plan");
+    }
+    if value.operation.logical_operation_id
+        != config.operation.logical_operation_id
+        || value.operation.query_parameters != config.operation.query_parameters
+        || value.operation.projection != config.operation.projection
+        || value.operation.predicate != config.operation.predicate
+        || value.operation.aggregate != config.operation.aggregate
+        || value.operation.result_type != config.operation.result_type
+    {
+        bail!("raw operation differs from frozen operation");
+    }
+    if serde_json::to_value(&value.operation)?
+        != serde_json::to_value(&warmup.operation)?
+    {
+        bail!("timed raw operation differs from its warm-up operation");
+    }
+    let completed_seconds =
+        value.round.record_completed_monotonic_ns as f64 / 1_000_000_000.0;
+    let recomputed_charge =
+        completed_seconds - round.round_start_monotonic_seconds;
+    if value.round.round_id != round.round_id
+        || value.round.ledger_path != round.ledger_path
+        || value.round.evidence_file != round_evidence_relative(&round.round_id)
+        || value.round.ledger_opened_before_actions
+            != round.ledger_opened_before_actions
+        || value.round.round_start_monotonic_seconds
+            != round.round_start_monotonic_seconds
+        || value.round.stop_new_work_monotonic_seconds
+            != round.stop_new_work_monotonic_seconds
+        || value.round.hard_stop_monotonic_seconds
+            != round.hard_stop_monotonic_seconds
+        || value.round.record_completed_monotonic_ns
+            > seconds_to_ns(round.hard_stop_monotonic_seconds)?
+        || !(0.0..=config.round_policy.max_total_seconds)
+            .contains(&value.round.charged_seconds_at_record_completion)
+        || (value.round.charged_seconds_at_record_completion
+            - recomputed_charge)
+            .abs()
+            > 1e-6
+    {
+        bail!("raw record differs from its invocation-round evidence");
+    }
+    if value.measurement.clock != "CLOCK_MONOTONIC"
+        || value.measurement.sample_target_period_ns != SAMPLE_TARGET_PERIOD_NS
+        || value.measurement.max_sample_gap_ns != MAX_SAMPLE_GAP_NS
+        || !value.measurement.start_before_planning
+        || !value.measurement.plan_verified_before_action
+        || !value.measurement.end_at_scalar_arrival
+        || value.plan.verification_completed_monotonic_ns
+            != Some(value.observation.plan_verification_completed_monotonic_ns)
+        || value.measurement.start.monotonic_ns
+            >= value.observation.planning_started_monotonic_ns
+        || value.observation.planning_started_monotonic_ns
+            > value.observation.plan_verification_completed_monotonic_ns
+        || value.observation.plan_verification_completed_monotonic_ns
+            >= value.observation.action_started_monotonic_ns
+        || value.observation.action_started_monotonic_ns
+            >= value.measurement.end.monotonic_ns
+        || value.engine != config.engine
+    {
+        bail!("raw measurement boundary controls are invalid");
+    }
+    let samples = &value.measurement.samples;
+    if samples.len() < 2
+        || samples
+            .iter()
+            .enumerate()
+            .any(|(index, sample)| sample.sequence != index as u64)
+        || samples.first() != Some(&value.measurement.start)
+        || samples.last() != Some(&value.measurement.end)
+    {
+        bail!("raw sample boundary/sequence is invalid");
+    }
+    for pair in samples.windows(2) {
+        let gap = pair[1]
+            .monotonic_ns
+            .checked_sub(pair[0].monotonic_ns)
+            .context("raw sample timestamp did not increase")?;
+        if gap > MAX_SAMPLE_GAP_NS
+            || pair[1].rx_bytes < pair[0].rx_bytes
+            || pair[1].tx_bytes < pair[0].tx_bytes
+        {
+            bail!("raw sample gap/counter invariant is invalid");
+        }
+    }
+    let elapsed = value
+        .measurement
+        .end
+        .monotonic_ns
+        .checked_sub(value.measurement.start.monotonic_ns)
+        .context("raw measurement time moved backward")?;
+    let rx = value
+        .measurement
+        .end
+        .rx_bytes
+        .checked_sub(value.measurement.start.rx_bytes)
+        .context("raw rx counter moved backward")?;
+    let tx = value
+        .measurement
+        .end
+        .tx_bytes
+        .checked_sub(value.measurement.start.tx_bytes)
+        .context("raw tx counter moved backward")?;
+    if value.measurement.elapsed_ns != elapsed
+        || value.measurement.rx_delta_bytes != rx
+        || value.measurement.tx_delta_bytes != tx
+        || value.measurement.traffic_bytes != rx + tx
+    {
+        bail!("raw derived measurement is not exactly reconstructible");
+    }
+    if value.result.scalar_arrival_monotonic_ns
+        != value.measurement.end.monotonic_ns
+        || value.result.matches_expected
+            != (value.result.canonical_scaled_integer
+                == config.expected_canonical_scaled_integer)
+    {
+        bail!("raw scalar boundary/equality is invalid");
+    }
+    if value.observation.client_socket_peer_observation_scope
+        != "timed-active-flow"
+        || value.observation.server_observed_peer_observation_scope
+            != "timed-active-flow"
+        || !value.observation.no_unrelated_flow
+        || reject_placeholder(
+            "raw unrelated-flow evidence",
+            &value.observation.unrelated_flow_evidence,
+        )
+        .is_err()
+    {
+        bail!("raw active-flow provenance or traffic guard is invalid");
+    }
+    if row.path == "A-compute-pulls-data" {
+        if !value.operation.submission_sequence.is_empty()
+            || !value.observation.completion_order.is_empty()
+            || value.operation.max_in_flight_depth.is_some()
+            || value.observation.result_return_scalar_only.is_some()
+            || value.observation.trace_collected_after_boundary.is_some()
+            || value
+                .observation
+                .trace_collection_started_monotonic_ns
+                .is_some()
+        {
+            bail!("path A contains B/C operation observations");
+        }
+    } else if value.operation.submission_sequence
+        != config.plan.expected_storage_input_sequence
+        || !completion_is_permutation(
+            &value.operation.submission_sequence,
+            &value.observation.completion_order,
+        )
+        || value.operation.max_in_flight_depth != row.max_in_flight_depth
+        || value.observation.result_return_scalar_only != Some(true)
+        || value.observation.trace_collected_after_boundary != Some(true)
+        || value
+            .observation
+            .trace_collection_started_monotonic_ns
+            .is_none_or(|time| time <= value.measurement.end.monotonic_ns)
+    {
+        bail!("B/C operation sequence or completion permutation is invalid");
+    }
+    let recomputed = BTreeMap::from([
+        ("run_sheet_match", true),
+        ("fixed_hosts", true),
+        ("direct_pod_ip", true),
+        ("no_service", true),
+        ("no_snat", true),
+        ("no_dnat", true),
+        ("eth0_counter", true),
+        ("route_to_100g_master", true),
+        ("warmup_atomic_complete", true),
+        ("warmup_immediate", true),
+        ("warmup_separate_process", true),
+        ("warmup_same_path", true),
+        ("end_to_end_boundary_order", true),
+        ("sample_sequence_valid", true),
+        ("sample_gap_valid", true),
+        ("counters_valid", true),
+        (
+            "no_unrelated_flow",
+            value.observation.no_unrelated_flow
+                && reject_placeholder(
+                    "raw unrelated-flow evidence",
+                    &value.observation.unrelated_flow_evidence,
+                )
+                .is_ok(),
+        ),
+        ("packet_classification", true),
+        (
+            "scalar_equal",
+            value.result.canonical_scaled_integer
+                == config.expected_canonical_scaled_integer,
+        ),
+        ("bc_operation_contract_valid", true),
+        (
+            "process_success",
+            value
+                .admission_checks
+                .get("process_success")
+                .copied()
+                .unwrap_or(false),
+        ),
+        ("round_ledger_opened", true),
+    ]);
+    for (name, expected) in recomputed {
+        if value.admission_checks.get(name) != Some(&expected) {
+            bail!("raw admission check {name} is inconsistent with evidence");
+        }
+    }
+    Ok(())
+}
+
+fn validate_raw_invariants(value: &RawRecord, row: &RunRow) -> Result<()> {
+    if value.schema_version != "indis26.raw-record.v2"
+        || value.record_id != row.record_id
+        || value.global_order != row.global_order
+        || value.experiment != row.experiment
+        || value.cycle != row.cycle
+        || value.position != row.position
+        || value.path != row.path
+        || value.record_state != "complete"
+        || !value.complete
+    {
+        bail!("raw record minimum identity/state invariant is invalid");
+    }
+    if value
+        .admission_checks
+        .keys()
+        .map(String::as_str)
+        .collect::<BTreeSet<_>>()
+        != required_check_names()
+    {
+        bail!("raw record admission-check key set is not exact");
+    }
+    let failures: Vec<_> = value
+        .admission_checks
+        .iter()
+        .filter_map(|(name, pass)| (!*pass).then_some(name.clone()))
+        .collect();
+    if value.admission_failures != failures
+        || value.admitted != failures.is_empty()
+    {
+        bail!("raw admitted/failure invariant is invalid");
+    }
+    Ok(())
+}
+
+fn atomic_publish<T: Serialize>(final_path: &Path, value: &T) -> Result<()> {
+    if final_path.exists() {
+        bail!("immutable final already exists: {}", final_path.display());
+    }
+    let file_name = final_path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .context("final evidence filename is not UTF-8")?;
+    let partial_path =
+        final_path.with_file_name(format!("{file_name}.partial"));
+    let mut file = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&partial_path)
+        .with_context(|| format!("create {}", partial_path.display()))?;
+    serde_json::to_writer(&mut file, value)?;
+    file.write_all(b"\n")?;
+    file.sync_all()?;
+    drop(file);
+    fs::rename(&partial_path, final_path).with_context(|| {
+        format!(
+            "atomic rename {} to {}",
+            partial_path.display(),
+            final_path.display()
+        )
+    })?;
+    File::open(
+        final_path
+            .parent()
+            .context("final evidence path has no parent")?,
+    )?
+    .sync_all()?;
+    Ok(())
+}
+
+fn validate_linked_flows(
+    evidence_dir: &Path,
+    row: &RunRow,
+    raw: &RawRecord,
+    warmup_evidence: &WarmupEvidence,
+    config: &FrozenConfig,
+) -> Result<()> {
+    let expected_timed = format!("flow/timed-{}.json", row.record_id);
+    if raw.observation.unrelated_flow_evidence != expected_timed {
+        bail!("raw record does not name its exact immutable flow artifact");
+    }
+    let warmup_path = evidence_dir
+        .join("flow")
+        .join(format!("warmup-{}.json", row.warmup_id));
+    let timed_path = evidence_dir.join(&expected_timed);
+    let warmup: FlowGuard = read_json(&warmup_path)?;
+    let timed: FlowGuard = read_json(&timed_path)?;
+    validate_bound_flow_guard(
+        &warmup,
+        row,
+        "warmup",
+        warmup_evidence.measurement_start_monotonic_ns,
+        warmup_evidence.measurement_end_monotonic_ns,
+        &warmup_evidence.counter_interface,
+        warmup_evidence.counter_ifindex,
+        config,
+    )?;
+    validate_bound_flow_guard(
+        &timed,
+        row,
+        "timed",
+        raw.measurement.start.monotonic_ns,
+        raw.measurement.end.monotonic_ns,
+        &raw.network.counter_interface,
+        raw.network.counter_ifindex,
+        config,
+    )?;
+    Ok(())
+}
+
+fn load_record_round(
+    evidence_dir: &Path,
+    raw: &RawRecord,
+    config: &FrozenConfig,
+) -> Result<InvocationRoundEvidence> {
+    let expected_relative = round_evidence_relative(&raw.round.round_id);
+    if raw.round.evidence_file != expected_relative {
+        bail!("raw record names a noncanonical invocation-round artifact");
+    }
+    let path = evidence_dir.join(&expected_relative);
+    let round: InvocationRoundEvidence = read_json(&path)?;
+    validate_invocation_round(&round, &config.round_policy)?;
+    validate_invocation_round_path(&path, evidence_dir, &round)?;
+    if round.round_id != raw.round.round_id {
+        bail!("raw record and invocation-round identity differ");
+    }
+    Ok(round)
+}
+
+fn existing_prefix(
+    rows: &[RunRow],
+    config: &FrozenConfig,
+    evidence_dir: &Path,
+) -> Result<usize> {
+    let mut prefix = 0;
+    let mut found_gap = false;
+    for row in rows {
+        let warmup_path = evidence_dir
+            .join("warmup")
+            .join(format!("{}.json", row.warmup_id));
+        let raw_path = evidence_dir
+            .join("raw")
+            .join(format!("{}.json", row.record_id));
+        match (warmup_path.exists(), raw_path.exists()) {
+            (false, false) => found_gap = true,
+            (true, true) if !found_gap => {
+                let warmup: WarmupEvidence = read_json(&warmup_path)?;
+                let raw: RawRecord = read_json(&raw_path)?;
+                validate_raw_invariants(&raw, row)?;
+                if !warmup.admitted || !raw.admitted {
+                    bail!(
+                        "completed inadmissible row {} rejects capture",
+                        row.record_id
+                    );
+                }
+                let round = load_record_round(evidence_dir, &raw, config)?;
+                validate_linked_flows(
+                    evidence_dir,
+                    row,
+                    &raw,
+                    &warmup,
+                    config,
+                )?;
+                validate_raw_object(&raw, row, config, &round, &warmup)?;
+                prefix += 1;
+            }
+            (true, false) => {
+                bail!(
+                    "orphan warm-up {} forbids a delayed timed process",
+                    row.warmup_id
+                );
+            }
+            (false, true) => {
+                bail!("raw record {} has no warm-up", row.record_id);
+            }
+            (true, true) => {
+                bail!("completed artifact appears after a schedule gap");
+            }
+        }
+    }
+    Ok(prefix)
+}
+
+fn validate_bc_identity(rows: &[RunRow], evidence_dir: &Path) -> Result<()> {
+    let mut baseline: Option<(String, serde_json::Value)> = None;
+    for row in rows {
+        let path = evidence_dir
+            .join("raw")
+            .join(format!("{}.json", row.record_id));
+        if !path.exists() {
+            continue;
+        }
+        let record: RawRecord = read_json(&path)?;
+        if record.path == "B-wasm-serial" || record.path == "C-wasm-batch" {
+            let mut operation = serde_json::to_value(&record.operation)?;
+            operation
+                .as_object_mut()
+                .context("B/C operation is not an object")?
+                .remove("max_in_flight_depth");
+            if let Some((baseline_id, baseline_operation)) = &baseline {
+                if &operation != baseline_operation {
+                    bail!(
+                        "B/C operation identity differs between {baseline_id} and {}",
+                        record.record_id
+                    );
+                }
+            } else {
+                baseline = Some((record.record_id.clone(), operation));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_practical_scalar_triplets(
+    rows: &[RunRow],
+    evidence_dir: &Path,
+    config: &FrozenConfig,
+) -> Result<()> {
+    let expected = config
+        .expected_canonical_scaled_integer
+        .parse::<i64>()
+        .context("frozen scalar is not a signed scale-4 i64")?;
+    let mut cycles = BTreeMap::<u32, (BTreeSet<String>, BTreeSet<i64>)>::new();
+    for row in rows {
+        let record: RawRecord = read_json(
+            &evidence_dir
+                .join("raw")
+                .join(format!("{}.json", row.record_id)),
+        )?;
+        if record.result.canonical_scalar.scale != 4
+            || record.result.canonical_scalar.signed_scale_4_i64 != expected
+            || record.result.canonical_scaled_integer != expected.to_string()
+        {
+            bail!("record typed scalar differs from the frozen scalar");
+        }
+        if row.experiment == "practical" {
+            let entry = cycles.entry(row.cycle).or_default();
+            entry.0.insert(row.path.clone());
+            entry
+                .1
+                .insert(record.result.canonical_scalar.signed_scale_4_i64);
+        }
+    }
+    let expected_paths: BTreeSet<_> = [
+        "A-compute-pulls-data".to_owned(),
+        "B-wasm-serial".to_owned(),
+        "C-wasm-batch".to_owned(),
+    ]
+    .into_iter()
+    .collect();
+    if cycles.len() != 6
+        || cycles.values().any(|(paths, scalars)| {
+            paths != &expected_paths || scalars.len() != 1
+        })
+    {
+        bail!("six practical A/B/C typed-scalar triplets are not equal");
+    }
+    Ok(())
+}
+
+fn run(args: RunArgs) -> Result<()> {
+    checked_client_args(&args.client_arg)?;
+    if args.max_records == 0 {
+        bail!("max-records must be positive");
+    }
+    let rows = load_run_sheet(&args.run_sheet)?;
+    validate_frozen_config_path(&args.config, &args.evidence_dir)?;
+    let config: FrozenConfig = read_json(&args.config)?;
+    validate_config(&config)?;
+    validate_frozen_evidence_files(&config, &args.evidence_dir)?;
+    let round: InvocationRoundEvidence = read_json(&args.round_evidence)?;
+    validate_invocation_round(&round, &config.round_policy)?;
+    validate_invocation_round_path(
+        &args.round_evidence,
+        &args.evidence_dir,
+        &round,
+    )?;
+    fs::create_dir_all(args.evidence_dir.join("warmup"))?;
+    fs::create_dir_all(args.evidence_dir.join("raw"))?;
+    fs::create_dir_all(args.evidence_dir.join("flow"))?;
+    let _runner_lock = acquire_runner_lock(&args.evidence_dir)?;
+    let prefix = existing_prefix(&rows, &config, &args.evidence_dir)?;
+    let upper = (prefix + args.max_records).min(rows.len());
+    for row in &rows[prefix..upper] {
+        if monotonic_ns()?
+            >= seconds_to_ns(round.stop_new_work_monotonic_seconds)?
+        {
+            bail!("round stop-new-work boundary reached before next row");
+        }
+        let warmup_output = run_client(&args, row, "warmup", &round)?;
+        let warmup_observation = parse_observation(&warmup_output).ok();
+        let warmup_flow = warmup_observation.as_ref().and_then(|observation| {
+            observation.flow_guard.as_ref().map(|candidate| {
+                finalize_flow_guard(
+                    candidate,
+                    row,
+                    "warmup",
+                    observation,
+                    &config,
+                )
+            })
+        });
+        if let Some(flow) = &warmup_flow {
+            validate_flow_guard(flow)?;
+            let path = args
+                .evidence_dir
+                .join("flow")
+                .join(format!("warmup-{}.json", row.warmup_id));
+            atomic_publish(&path, flow)?;
+        }
+        let warmup = build_warmup(
+            row,
+            &config,
+            &warmup_output,
+            warmup_observation.as_ref(),
+            warmup_flow.as_ref().is_some_and(|flow| flow.admitted),
+        );
+        validate_warmup_object(&warmup, row, &config)?;
+        let warmup_path = args
+            .evidence_dir
+            .join("warmup")
+            .join(format!("{}.json", row.warmup_id));
+        atomic_publish(&warmup_path, &warmup)?;
+        if !warmup.admitted {
+            bail!(
+                "warm-up {} is inadmissible: {:?}; timed process not started",
+                row.warmup_id,
+                warmup.admission_failures
+            );
+        }
+
+        let timed_output = run_client(&args, row, "timed", &round)?;
+        let observation = parse_observation(&timed_output)?;
+        let flow = observation
+            .flow_guard
+            .as_ref()
+            .map(|candidate| {
+                finalize_flow_guard(
+                    candidate,
+                    row,
+                    "timed",
+                    &observation,
+                    &config,
+                )
+            })
+            .context("timed client observation has no structured flow guard")?;
+        validate_flow_guard(&flow)?;
+        let flow_relative = format!("flow/timed-{}.json", row.record_id);
+        atomic_publish(&args.evidence_dir.join(&flow_relative), &flow)?;
+        let raw = build_raw(
+            row,
+            &config,
+            &round,
+            &warmup,
+            &timed_output,
+            &observation,
+            &flow,
+            &flow_relative,
+        );
+        validate_raw_invariants(&raw, row)?;
+        if raw.admitted {
+            validate_raw_object(&raw, row, &config, &round, &warmup)?;
+        }
+        let raw_path = args
+            .evidence_dir
+            .join("raw")
+            .join(format!("{}.json", row.record_id));
+        atomic_publish(&raw_path, &raw)?;
+        if !raw.admitted {
+            bail!(
+                "timed record {} is inadmissible: {:?}; capture rejected",
+                row.record_id,
+                raw.admission_failures
+            );
+        }
+    }
+    validate_bc_identity(&rows, &args.evidence_dir)?;
+    if upper == rows.len() {
+        validate_practical_scalar_triplets(&rows, &args.evidence_dir, &config)?;
+    }
+    Ok(())
+}
+
+fn validate_evidence(
+    run_sheet: &Path,
+    config_path: &Path,
+    evidence_dir: &Path,
+) -> Result<()> {
+    let rows = load_run_sheet(run_sheet)?;
+    validate_frozen_config_path(config_path, evidence_dir)?;
+    let config: FrozenConfig = read_json(config_path)?;
+    validate_config(&config)?;
+    validate_frozen_evidence_files(&config, evidence_dir)?;
+    let prefix = existing_prefix(&rows, &config, evidence_dir)?;
+    validate_bc_identity(&rows, evidence_dir)?;
+    if prefix == rows.len() {
+        validate_practical_scalar_triplets(&rows, evidence_dir, &config)?;
+    }
+    println!("validated_contiguous_admitted_records={prefix}");
+    Ok(())
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match cli.command {
+        Commands::ValidateRunSheet { run_sheet } => {
+            let rows = load_run_sheet(&run_sheet)?;
+            println!("validated_run_sheet_rows={}", rows.len());
+            Ok(())
+        }
+        Commands::Run(args) => run(args),
+        Commands::ValidateEvidence {
+            run_sheet,
+            config,
+            evidence_dir,
+        } => validate_evidence(&run_sheet, &config, &evidence_dir),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rows() -> Vec<RunRow> {
+        let paths = [
+            "B-wasm-serial",
+            "C-wasm-batch",
+            "C-wasm-batch",
+            "B-wasm-serial",
+            "B-wasm-serial",
+            "C-wasm-batch",
+            "C-wasm-batch",
+            "B-wasm-serial",
+            "B-wasm-serial",
+            "C-wasm-batch",
+            "C-wasm-batch",
+            "B-wasm-serial",
+            "A-compute-pulls-data",
+            "B-wasm-serial",
+            "C-wasm-batch",
+            "B-wasm-serial",
+            "C-wasm-batch",
+            "A-compute-pulls-data",
+            "C-wasm-batch",
+            "A-compute-pulls-data",
+            "B-wasm-serial",
+            "C-wasm-batch",
+            "B-wasm-serial",
+            "A-compute-pulls-data",
+            "A-compute-pulls-data",
+            "C-wasm-batch",
+            "B-wasm-serial",
+            "B-wasm-serial",
+            "A-compute-pulls-data",
+            "C-wasm-batch",
+        ];
+        paths
+            .iter()
+            .enumerate()
+            .map(|(index, path)| {
+                let global_order = u32::try_from(index + 1).unwrap();
+                let (experiment, cycle, position) = if index < 12 {
+                    (
+                        "core",
+                        u32::try_from(index / 2 + 1).unwrap(),
+                        u32::try_from(index % 2 + 1).unwrap(),
+                    )
+                } else {
+                    let practical = index - 12;
+                    (
+                        "practical",
+                        u32::try_from(practical / 3 + 1).unwrap(),
+                        u32::try_from(practical % 3 + 1).unwrap(),
+                    )
+                };
+                RunRow {
+                    global_order,
+                    record_id: format!(
+                        "R{global_order:03}-{experiment}-c{cycle:02}-p{position}-{}",
+                        path.chars().next().unwrap()
+                    ),
+                    experiment: experiment.to_owned(),
+                    cycle,
+                    position,
+                    path: (*path).to_owned(),
+                    max_in_flight_depth: match *path {
+                        "A-compute-pulls-data" => None,
+                        "B-wasm-serial" => Some(1),
+                        "C-wasm-batch" => Some(8),
+                        _ => unreachable!(),
+                    },
+                    warmup_id: format!(
+                        "W{global_order:03}-{experiment}-c{cycle:02}-p{position}-{}",
+                        path.chars().next().unwrap()
+                    ),
+                }
+            })
+            .collect()
+    }
+
+    fn config() -> FrozenConfig {
+        let file = "s3://indis26/data/part-000.parquet".to_owned();
+        FrozenConfig {
+            schema_version: "indis26.evidence-config.v1".to_owned(),
+            complete: true,
+            admitted: true,
+            admission_failures: Vec::new(),
+            published_at_utc: "2026-07-24T00:00:00Z".to_owned(),
+            published_monotonic_ns: 1,
+            frozen_before_first_warmup: true,
+            expected_canonical_scaled_integer: "170000".to_owned(),
+            placement: FrozenPlacement {
+                client_node: CLIENT_NODE.to_owned(),
+                storage_node: STORAGE_NODE.to_owned(),
+                client_pod_name: "client-pod".to_owned(),
+                client_pod_uid: "client-uid".to_owned(),
+                storage_pod_name: "storage-pod".to_owned(),
+                storage_pod_uid: "storage-uid".to_owned(),
+            },
+            network: FrozenNetwork {
+                client_pod_ip: "10.1.0.1".to_owned(),
+                storage_pod_ip: "10.1.0.2".to_owned(),
+                s3_endpoint: "http://10.1.0.2:7070".to_owned(),
+                result_return_endpoint: "http://10.1.0.2:9000".to_owned(),
+                counter_interface: "eth0".to_owned(),
+                counter_ifindex: 2,
+                host_route_output_interface: "master".to_owned(),
+                host_master_interface: "master".to_owned(),
+                host_master_link_speed_bps: MASTER_LINK_SPEED_BPS,
+                route_mapping_evidence: "evidence/route.json".to_owned(),
+                service_used: false,
+                snat_observed: false,
+                dnat_observed: false,
+            },
+            engine: FrozenEngine {
+                datafusion_partitions: 16,
+                iceberg_scan_task_granularity: "whole-data-file".to_owned(),
+            },
+            plan: FrozenPlan {
+                snapshot_id: "123".to_owned(),
+                schema_id: 0,
+                partition_spec_id: 0,
+                planned_files: vec![file.clone()],
+                projected_columns: vec![
+                    "l_shipdate".to_owned(),
+                    "l_discount".to_owned(),
+                    "l_quantity".to_owned(),
+                    "l_extendedprice".to_owned(),
+                ],
+                query_parameters: serde_json::json!({
+                    "shipdate_lower_inclusive": "1994-01-01",
+                    "shipdate_upper_exclusive": "1995-01-01",
+                    "discount_lower_inclusive": "0.05",
+                    "discount_upper_inclusive": "0.07",
+                    "quantity_upper_exclusive": "24"
+                }),
+                expected_storage_input_sequence: vec![RangeEntry {
+                    ordinal: 0,
+                    file,
+                    offset_bytes: 0,
+                    length_bytes: 4096,
+                }],
+            },
+            operation: FrozenOperation {
+                logical_operation_id: "tpch-q6-derived".to_owned(),
+                query_parameters: serde_json::json!({
+                    "shipdate_lower_inclusive": "1994-01-01",
+                    "shipdate_upper_exclusive": "1995-01-01",
+                    "discount_lower_inclusive": "0.05",
+                    "discount_upper_inclusive": "0.07",
+                    "quantity_upper_exclusive": "24"
+                }),
+                projection: vec![
+                    "l_extendedprice".to_owned(),
+                    "l_discount".to_owned(),
+                ],
+                predicate: serde_json::json!({
+                    "shipdate_lower_inclusive": "1994-01-01",
+                    "shipdate_upper_exclusive": "1995-01-01",
+                    "discount_lower_inclusive": "0.05",
+                    "discount_upper_inclusive": "0.07",
+                    "quantity_upper_exclusive": "24"
+                }),
+                aggregate: "sum(l_extendedprice * l_discount)".to_owned(),
+                result_type: "DECIMAL(38,4) canonical scaled integer"
+                    .to_owned(),
+            },
+            round_policy: FrozenRoundPolicy {
+                max_total_seconds: 3600.0,
+                stop_new_work_margin_seconds: 120.0,
+            },
+            resource_isolation: FrozenResourceIsolation {
+                namespace: "indis26-lakehouse-q6-20260724-r09".to_owned(),
+                namespace_uid: "namespace-uid".to_owned(),
+                persistent_volume_claim: "iceberg-q6-sf100-r09".to_owned(),
+                pvc_uid: "pvc-uid".to_owned(),
+                pv_name: "pv-name".to_owned(),
+                pv_uid: "pv-uid".to_owned(),
+                storage_class: "ceph-filesystem".to_owned(),
+                access_mode: "ReadWriteMany".to_owned(),
+                requested_capacity_bytes: 274_877_906_944,
+                namespace_created_new: true,
+                pvc_created_new: true,
+                secret_created_new: true,
+                only_storage_pod_mounts_pvc: true,
+                client_has_no_volume_mount: true,
+                rejected_prior_resources_not_reused: true,
+                rejected_prior_resources: vec![
+                    "iceberg-q6-sf100-r03".to_owned(),
+                    "iceberg-q6-sf100-r05".to_owned(),
+                    "iceberg-q6-sf100-r08".to_owned(),
+                ],
+                evidence_file: "frozen/resource.json".to_owned(),
+            },
+            environment: FrozenEnvironment {
+                frozen_before_first_warmup: true,
+                evidence_file: "frozen/environment.json".to_owned(),
+                identities: [
+                    ("iceberg_rust", "0.10.0"),
+                    ("iceberg_datafusion", "0.10.0"),
+                    ("datafusion", "53.1.0"),
+                    ("arrow", "58.1.0"),
+                    ("parquet", "58.1.0"),
+                    ("wasmtime", "45.0.3"),
+                    ("versitygw", "1.4.1"),
+                    ("kubernetes", "1.34.3"),
+                    ("rook", "1.19.0"),
+                    ("ceph", "19.2.1"),
+                    ("rust", "1.98.0-nightly (2026-06-25)"),
+                    ("client_os", "Ubuntu 24.04"),
+                    ("client_kernel", "6.14.0-35"),
+                    ("storage_os", "Ubuntu 24.04.4"),
+                    ("storage_kernel", "6.17.0-35"),
+                ]
+                .into_iter()
+                .map(|(key, value)| (key.to_owned(), value.to_owned()))
+                .collect(),
+            },
+            opening_gate: FrozenOpeningGate {
+                resolved_before_first_warmup: true,
+                observed_monotonic_ns: 1,
+                evidence_file: "frozen/opening-gate.json".to_owned(),
+            },
+        }
+    }
+
+    fn observation(row: &RunRow, config: &FrozenConfig) -> ClientObservation {
+        ClientObservation {
+            schema_version: Some("indis26.client-observation.v2".to_owned()),
+            record_id: row.record_id.clone(),
+            experiment: row.experiment.clone(),
+            cycle: row.cycle,
+            position: row.position,
+            path: row.path.clone(),
+            max_in_flight_depth: row.max_in_flight_depth,
+            process_instance_id: Some("process-1".to_owned()),
+            planning_started_monotonic_ns: Some(110),
+            plan_verification_completed_monotonic_ns: Some(150),
+            action_started_monotonic_ns: Some(180),
+            plan: Some(PrimitivePlan {
+                verified: true,
+                snapshot_id: config.plan.snapshot_id.clone(),
+                schema_id: config.plan.schema_id,
+                partition_spec_id: config.plan.partition_spec_id,
+                planned_files: config.plan.planned_files.clone(),
+                projected_columns: config.plan.projected_columns.clone(),
+                query_parameters: config.plan.query_parameters.clone(),
+                expected_storage_input_sequence: config
+                    .plan
+                    .expected_storage_input_sequence
+                    .clone(),
+            }),
+            planned_files: config.plan.planned_files.clone(),
+            endpoint: config.network.result_return_endpoint.clone(),
+            interface: "eth0".to_owned(),
+            counter_ifindex: Some(2),
+            partitions: 16,
+            iceberg_scan_task_granularity: "whole-data-file".to_owned(),
+            boundary: PrimitiveBoundary {
+                start: PrimitiveCounter {
+                    sequence: Some(0),
+                    rx_bytes: 10,
+                    tx_bytes: 20,
+                    monotonic_ns: 100,
+                },
+                end: PrimitiveCounter {
+                    sequence: Some(1),
+                    rx_bytes: 30,
+                    tx_bytes: 40,
+                    monotonic_ns: 200,
+                },
+                elapsed_ns: 100,
+                rx_delta_bytes: Some(20),
+                tx_delta_bytes: Some(20),
+                traffic_bytes: 40,
+            },
+            samples: vec![
+                PrimitiveCounter {
+                    sequence: Some(0),
+                    rx_bytes: 10,
+                    tx_bytes: 20,
+                    monotonic_ns: 100,
+                },
+                PrimitiveCounter {
+                    sequence: Some(1),
+                    rx_bytes: 30,
+                    tx_bytes: 40,
+                    monotonic_ns: 200,
+                },
+            ],
+            canonical_scalar: PrimitiveScalar {
+                signed_scale_4_i64: 170000,
+                scale: 4,
+            },
+            client_socket_peer_ip: Some("10.1.0.2".to_owned()),
+            server_observed_peer_ip: Some("10.1.0.1".to_owned()),
+            client_socket_peer_observation_scope: Some(
+                "timed-active-flow".to_owned(),
+            ),
+            server_observed_peer_observation_scope: Some(
+                "timed-active-flow".to_owned(),
+            ),
+            submission_sequence: config
+                .plan
+                .expected_storage_input_sequence
+                .clone(),
+            completion_order: vec![0],
+            flow_guard: None,
+            result_return_scalar_only: Some(true),
+            trace_collected_after_boundary: Some(true),
+            trace_collection_started_monotonic_ns: Some(201),
+        }
+    }
+
+    fn flow(row: &RunRow, config: &FrozenConfig) -> FlowGuard {
+        let allowed_peers = expected_allowed_peers(row, config).unwrap();
+        let observed_flows = allowed_peers
+            .iter()
+            .map(|peer| ObservedFlow {
+                transport: "tcp".to_owned(),
+                peer_ip: peer.peer_ip.clone(),
+                peer_port: peer.peer_port,
+                packet_count: 1,
+                first_monotonic_ns: 100,
+                last_monotonic_ns: 200,
+            })
+            .collect::<Vec<_>>();
+        let allowed_packet_count = u64::try_from(observed_flows.len()).unwrap();
+        FlowGuard {
+            schema_version: "indis26.flow-guard.v3".to_owned(),
+            record_id: row.record_id.clone(),
+            phase: "timed".to_owned(),
+            interface: "eth0".to_owned(),
+            ifindex: 2,
+            start_monotonic_ns: 100,
+            end_monotonic_ns: 200,
+            allowed_peers,
+            observed_flows,
+            packet_classification: PacketClassification {
+                allowed_ipv4_tcp_transport_packets: allowed_packet_count,
+                non_application_control_packets: 0,
+                rejected_packets: 0,
+                non_application_control_by_type: Vec::new(),
+                rejected_by_reason: Vec::new(),
+            },
+            capture_source: "linux-af-packet-sock-raw-eth0".to_owned(),
+            capture_complete: true,
+            capture_drops: 0,
+            captured_packets: allowed_packet_count,
+            processed_packets: allowed_packet_count,
+            no_unrelated_flow: true,
+            complete: false,
+            admitted: false,
+            admission_failures: Vec::new(),
+        }
+    }
+
+    fn invocation_round(id: &str, start: f64) -> InvocationRoundEvidence {
+        InvocationRoundEvidence {
+            schema_version: "indis26.invocation-round.v1".to_owned(),
+            complete: true,
+            admitted: true,
+            admission_failures: Vec::new(),
+            round_id: id.to_owned(),
+            ledger_path: format!("TIME-LEDGER-{id}.md"),
+            ledger_opened_before_actions: true,
+            round_start_monotonic_seconds: start,
+            stop_new_work_monotonic_seconds: start + 3480.0,
+            hard_stop_monotonic_seconds: start + 3600.0,
+        }
+    }
+
+    #[test]
+    fn exact_schedule_is_accepted() {
+        validate_run_sheet(&rows()).unwrap();
+    }
+
+    #[test]
+    fn schedule_mutation_is_rejected() {
+        let mut rows = rows();
+        rows.swap(0, 1);
+        assert!(validate_run_sheet(&rows).is_err());
+    }
+
+    #[test]
+    fn placeholder_route_is_rejected() {
+        let mut config = config();
+        config.network.route_mapping_evidence = "<PENDING>".to_owned();
+        assert!(validate_config(&config).is_err());
+    }
+
+    #[test]
+    fn frozen_config_accepts_only_registered_r09_resources() {
+        let config = config();
+        validate_config(&config).unwrap();
+
+        let mut prior_campaign = config;
+        prior_campaign.resource_isolation.namespace =
+            "indis26-lakehouse-q6-20260724-r08".to_owned();
+        prior_campaign.resource_isolation.persistent_volume_claim =
+            "iceberg-q6-sf100-r08".to_owned();
+        assert!(validate_config(&prior_campaign).is_err());
+    }
+
+    #[test]
+    fn runner_owned_client_arg_is_rejected() {
+        assert!(
+            checked_client_args(&["--evidence-config=forged.json".to_owned()])
+                .is_err()
+        );
+        assert!(checked_client_args(&["--partitions=8".to_owned()]).is_err());
+    }
+
+    #[test]
+    fn duplicate_completion_is_rejected() {
+        let submission = vec![
+            RangeEntry {
+                ordinal: 0,
+                file: "a".to_owned(),
+                offset_bytes: 0,
+                length_bytes: 1,
+            },
+            RangeEntry {
+                ordinal: 1,
+                file: "a".to_owned(),
+                offset_bytes: 1,
+                length_bytes: 1,
+            },
+        ];
+        assert!(!completion_is_permutation(&submission, &[0, 0]));
+    }
+
+    #[test]
+    fn non_proxy_flow_guard_is_accepted() {
+        let row = &rows()[0];
+        let config = config();
+        let observation = observation(row, &config);
+        let value = finalize_flow_guard(
+            &flow(row, &config),
+            row,
+            "timed",
+            &observation,
+            &config,
+        );
+        assert!(value.admitted, "{:?}", value.admission_failures);
+    }
+
+    #[test]
+    fn flow_guard_v2_is_rejected() {
+        let row = &rows()[0];
+        let config = config();
+        let observation = observation(row, &config);
+        let mut candidate = flow(row, &config);
+        candidate.schema_version = "indis26.flow-guard.v2".to_owned();
+        let value = finalize_flow_guard(
+            &candidate,
+            row,
+            "timed",
+            &observation,
+            &config,
+        );
+        assert!(!value.admitted);
+        assert!(value.admission_failures.contains(&"identity".to_owned()));
+        assert!(validate_flow_guard(&value).is_err());
+
+        let mut legacy_json = serde_json::to_value(flow(row, &config)).unwrap();
+        let object = legacy_json.as_object_mut().unwrap();
+        object.insert(
+            "schema_version".to_owned(),
+            serde_json::json!("indis26.flow-guard.v2"),
+        );
+        object.remove("packet_classification");
+        for observed in object
+            .get_mut("observed_flows")
+            .unwrap()
+            .as_array_mut()
+            .unwrap()
+        {
+            observed.as_object_mut().unwrap().remove("packet_count");
+        }
+        assert!(serde_json::from_value::<FlowGuard>(legacy_json).is_err());
+
+        let mut hidden_field =
+            serde_json::to_value(flow(row, &config)).unwrap();
+        hidden_field
+            .as_object_mut()
+            .unwrap()
+            .insert("unclassified_packets".to_owned(), serde_json::json!(0));
+        assert!(serde_json::from_value::<FlowGuard>(hidden_field).is_err());
+    }
+
+    #[test]
+    fn packet_classification_tampering_is_rejected_independently() {
+        let row = &rows()[0];
+        let config = config();
+        let observation = observation(row, &config);
+
+        let mut wrong_flow_sum = flow(row, &config);
+        wrong_flow_sum.observed_flows[0].packet_count += 1;
+        let rejected = finalize_flow_guard(
+            &wrong_flow_sum,
+            row,
+            "timed",
+            &observation,
+            &config,
+        );
+        assert!(!rejected.admitted);
+        assert!(
+            rejected
+                .admission_failures
+                .contains(&"packet_classification".to_owned())
+        );
+        assert!(
+            !rejected
+                .admission_failures
+                .contains(&"observed_flows".to_owned())
+        );
+
+        let mut hidden_control = flow(row, &config);
+        hidden_control
+            .packet_classification
+            .non_application_control_packets = 1;
+        hidden_control
+            .packet_classification
+            .non_application_control_by_type = vec![PacketCountBreakdown {
+            kind: "arp".to_owned(),
+            count: 1,
+        }];
+        hidden_control.captured_packets += 1;
+        hidden_control.processed_packets += 1;
+        let rejected = finalize_flow_guard(
+            &hidden_control,
+            row,
+            "timed",
+            &observation,
+            &config,
+        );
+        assert!(!rejected.admitted);
+        assert!(
+            rejected
+                .admission_failures
+                .contains(&"packet_classification".to_owned())
+        );
+
+        let mut rejected_packet = flow(row, &config);
+        rejected_packet.packet_classification.rejected_packets = 1;
+        rejected_packet.packet_classification.rejected_by_reason =
+            vec![PacketCountBreakdown {
+                kind: "unrelated-ipv4-tcp-endpoint".to_owned(),
+                count: 1,
+            }];
+        rejected_packet.captured_packets += 1;
+        rejected_packet.processed_packets += 1;
+        let rejected = finalize_flow_guard(
+            &rejected_packet,
+            row,
+            "timed",
+            &observation,
+            &config,
+        );
+        assert!(!rejected.admitted);
+        assert!(
+            rejected
+                .admission_failures
+                .contains(&"packet_classification".to_owned())
+        );
+
+        let mut published = finalize_flow_guard(
+            &flow(row, &config),
+            row,
+            "timed",
+            &observation,
+            &config,
+        );
+        published
+            .packet_classification
+            .allowed_ipv4_tcp_transport_packets += 1;
+        assert!(validate_flow_guard(&published).is_err());
+    }
+
+    #[test]
+    fn packet_breakdowns_must_be_sorted_unique_and_positive() {
+        let valid = vec![
+            PacketCountBreakdown {
+                kind: "arp".to_owned(),
+                count: 1,
+            },
+            PacketCountBreakdown {
+                kind: "icmp".to_owned(),
+                count: 2,
+            },
+        ];
+        assert!(sorted_unique_positive_breakdown(&valid));
+
+        let mut reversed = valid.clone();
+        reversed.reverse();
+        assert!(!sorted_unique_positive_breakdown(&reversed));
+
+        let duplicate = vec![valid[0].clone(), valid[0].clone()];
+        assert!(!sorted_unique_positive_breakdown(&duplicate));
+
+        let mut zero = valid;
+        zero[0].count = 0;
+        assert!(!sorted_unique_positive_breakdown(&zero));
+    }
+
+    #[test]
+    fn flow_guard_requires_every_path_specific_endpoint() {
+        let config = config();
+        let rows = rows();
+        let b = &rows[0];
+        let b_observation = observation(b, &config);
+        let mut missing_s3 = flow(b, &config);
+        missing_s3
+            .observed_flows
+            .retain(|flow| flow.peer_port != 7070);
+        let rejected = finalize_flow_guard(
+            &missing_s3,
+            b,
+            "timed",
+            &b_observation,
+            &config,
+        );
+        assert!(!rejected.admitted);
+        assert!(
+            rejected
+                .admission_failures
+                .contains(&"observed_flows".to_owned())
+        );
+
+        let a = rows
+            .iter()
+            .find(|row| row.path == "A-compute-pulls-data")
+            .unwrap();
+        let accepted = finalize_flow_guard(
+            &flow(a, &config),
+            a,
+            "timed",
+            &observation(a, &config),
+            &config,
+        );
+        assert!(accepted.admitted, "{:?}", accepted.admission_failures);
+        assert_eq!(accepted.allowed_peers.len(), 1);
+        assert_eq!(accepted.allowed_peers[0].role, "s3");
+    }
+
+    #[test]
+    fn invalid_capture_provenance_or_accounting_is_rejected() {
+        let row = &rows()[0];
+        let config = config();
+        let observation = observation(row, &config);
+        let mut candidate = flow(row, &config);
+        candidate.capture_source = "ingress-proxy".to_owned();
+        let value = finalize_flow_guard(
+            &candidate,
+            row,
+            "timed",
+            &observation,
+            &config,
+        );
+        assert!(!value.admitted);
+        assert!(value.admission_failures.contains(&"capture".to_owned()));
+
+        let mut candidate = flow(row, &config);
+        candidate.processed_packets = 0;
+        let value = finalize_flow_guard(
+            &candidate,
+            row,
+            "timed",
+            &observation,
+            &config,
+        );
+        assert!(!value.admitted);
+        assert!(value.admission_failures.contains(&"capture".to_owned()));
+    }
+
+    #[test]
+    fn resumed_flow_is_rebound_to_frozen_endpoint() {
+        let rows = rows();
+        let row = rows
+            .iter()
+            .find(|row| row.path == "A-compute-pulls-data")
+            .unwrap();
+        let config = config();
+        let observation = observation(row, &config);
+        let mut value = finalize_flow_guard(
+            &flow(row, &config),
+            row,
+            "timed",
+            &observation,
+            &config,
+        );
+        validate_bound_flow_guard(
+            &value, row, "timed", 100, 200, "eth0", 2, &config,
+        )
+        .unwrap();
+
+        value.allowed_peers[0].peer_ip = "10.1.0.99".to_owned();
+        value.observed_flows[0].peer_ip = "10.1.0.99".to_owned();
+        validate_flow_guard(&value).unwrap();
+        assert!(
+            validate_bound_flow_guard(
+                &value, row, "timed", 100, 200, "eth0", 2, &config,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn bc_warmup_preserves_and_revalidates_result_return_boundary() {
+        let row = &rows()[0];
+        let config = config();
+        let observation = observation(row, &config);
+        let output = ProcessOutput {
+            status: Command::new("true").status().unwrap(),
+            process_instance_id: "runner-process".to_owned(),
+            spawned_monotonic_ns: 10,
+            completed_monotonic_ns: 300,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        let mut warmup =
+            build_warmup(row, &config, &output, Some(&observation), true);
+        assert!(warmup.admitted, "{:?}", warmup.admission_failures);
+        assert_eq!(warmup.result_return_scalar_only, Some(true));
+        assert_eq!(warmup.trace_collected_after_boundary, Some(true));
+        assert_eq!(warmup.trace_collection_started_monotonic_ns, Some(201));
+        validate_warmup_object(&warmup, row, &config).unwrap();
+
+        warmup.trace_collection_started_monotonic_ns = Some(200);
+        assert!(validate_warmup_object(&warmup, row, &config).is_err());
+    }
+
+    #[test]
+    fn warmup_rejects_preboundary_planning_or_engine_drift() {
+        let row = &rows()[0];
+        let config = config();
+        let output = ProcessOutput {
+            status: Command::new("true").status().unwrap(),
+            process_instance_id: "runner-process".to_owned(),
+            spawned_monotonic_ns: 10,
+            completed_monotonic_ns: 300,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+        };
+        let mut preplanned = observation(row, &config);
+        preplanned.planning_started_monotonic_ns = Some(100);
+        let warmup =
+            build_warmup(row, &config, &output, Some(&preplanned), true);
+        assert!(!warmup.admitted);
+        assert!(
+            warmup
+                .admission_failures
+                .contains(&"end_to_end_boundary_order".to_owned())
+        );
+
+        let mut drifted = observation(row, &config);
+        drifted.partitions = 8;
+        let warmup = build_warmup(row, &config, &output, Some(&drifted), true);
+        assert!(!warmup.admitted);
+        assert!(
+            warmup
+                .admission_failures
+                .contains(&"engine_controls".to_owned())
+        );
+    }
+
+    #[test]
+    fn frozen_config_and_artifact_directories_share_one_root() {
+        let directory = tempfile::tempdir().unwrap();
+        let root = directory.path();
+        let config_path = root.join("FROZEN-CONFIG.json");
+        fs::write(&config_path, b"{}\n").unwrap();
+        fs::create_dir(root.join("warmup")).unwrap();
+        fs::create_dir(root.join("raw")).unwrap();
+        fs::create_dir(root.join("flow")).unwrap();
+        fs::create_dir(root.join("rounds")).unwrap();
+        validate_frozen_config_path(&config_path, root).unwrap();
+
+        let nested = root.join("final");
+        fs::create_dir(&nested).unwrap();
+        let nested_config = nested.join("FROZEN-CONFIG.json");
+        fs::write(&nested_config, b"{}\n").unwrap();
+        assert!(validate_frozen_config_path(&nested_config, root).is_err());
+    }
+
+    #[test]
+    fn immutable_capture_policy_accepts_distinct_invocation_rounds() {
+        let config = config();
+        let first = invocation_round("round-04", 1000.0);
+        let second = invocation_round("round-05", 5000.0);
+        validate_invocation_round(&first, &config.round_policy).unwrap();
+        validate_invocation_round(&second, &config.round_policy).unwrap();
+        assert_ne!(first.round_id, second.round_id);
+        assert_ne!(
+            first.round_start_monotonic_seconds,
+            second.round_start_monotonic_seconds
+        );
+
+        let mut invalid = second;
+        invalid.hard_stop_monotonic_seconds += 0.001;
+        assert!(
+            validate_invocation_round(&invalid, &config.round_policy).is_err()
+        );
+    }
+
+    #[test]
+    fn atomic_final_cannot_be_replaced() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("evidence.json");
+        atomic_publish(&path, &serde_json::json!({"complete": true})).unwrap();
+        assert!(
+            atomic_publish(&path, &serde_json::json!({"complete": true}))
+                .is_err()
+        );
+    }
+}

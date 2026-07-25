@@ -1,0 +1,106 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lakehouse-client-control-plane-r10
+  namespace: indis26-lakehouse-q6-20260725-r10
+  labels:
+    app.kubernetes.io/name: indis26-lakehouse-client
+    indis26.openai/role: analytical-client
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  nodeName: 00000000-0000-0000-0000-ac1f6bc7c432
+  restartPolicy: Always
+  securityContext:
+    runAsGroup: 10001
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  terminationGracePeriodSeconds: 5
+  initContainers:
+    - name: disable-ipv6
+      image: harbor.mobilex.kr/docker.io/indis26/lakehouse-q6-client:r09-v10-ipv6-isolated
+      imagePullPolicy: Never
+      command:
+        - /bin/sh
+        - -ec
+        - >-
+          for scope in all default eth0; do
+            path="/proc/sys/net/ipv6/conf/$scope/disable_ipv6";
+            printf '1\n' > "$path";
+            test "$(cat "$path")" = 1;
+          done;
+          ! grep -Eq '[[:space:]]eth0$' /proc/net/if_inet6
+      resources:
+        requests:
+          cpu: 10m
+          memory: 16Mi
+        limits:
+          cpu: 100m
+          memory: 64Mi
+      securityContext:
+        privileged: true
+        readOnlyRootFilesystem: true
+        runAsGroup: 0
+        runAsNonRoot: false
+        runAsUser: 0
+  containers:
+    - name: client
+      image: harbor.mobilex.kr/docker.io/indis26/lakehouse-q6-client:r09-v10-ipv6-isolated
+      imagePullPolicy: Never
+      command:
+        - /usr/bin/tini
+        - --
+        - sleep
+        - infinity
+      env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+        - name: POD_UID
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.uid
+        - name: MEASURE_INTERFACE
+          value: eth0
+        - name: AWS_ACCESS_KEY_ID
+          valueFrom:
+            secretKeyRef:
+              name: lakehouse-s3-credentials
+              key: access-key-id
+        - name: AWS_SECRET_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              name: lakehouse-s3-credentials
+              key: secret-access-key
+      readinessProbe:
+        exec:
+          command:
+            - /bin/sh
+            - -ec
+            - >-
+              test "$NODE_NAME" =
+              00000000-0000-0000-0000-ac1f6bc7c432 &&
+              test "$(cat /proc/sys/net/ipv6/conf/all/disable_ipv6)" = 1 &&
+              test "$(cat /proc/sys/net/ipv6/conf/default/disable_ipv6)" = 1 &&
+              test "$(cat /proc/sys/net/ipv6/conf/eth0/disable_ipv6)" = 1 &&
+              ! grep -Eq '[[:space:]]eth0$' /proc/net/if_inet6 &&
+              test -r /sys/class/net/eth0/statistics/rx_bytes &&
+              test -r /sys/class/net/eth0/statistics/tx_bytes
+        periodSeconds: 2
+      resources:
+        requests:
+          cpu: "4"
+          memory: 12Gi
+        limits:
+          cpu: "8"
+          memory: 24Gi
+      securityContext:
+        # The non-root measured executable carries only cap_net_raw=ep so it
+        # can open the registered AF_PACKET capture socket.
+        allowPrivilegeEscalation: true
+        capabilities:
+          add: ["NET_RAW"]
+          drop: ["ALL"]

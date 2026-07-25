@@ -1,0 +1,109 @@
+schema=connectable-connected-sync-transition-physical-manifest-v1
+session=indis26-sync-transition-03
+manifest_frozen_utc=2026-07-23T04:21:00Z
+purpose=one three-stage target-presence sequence joining the predecessor synchronization and Result Return boundaries
+
+round_start_utc=2026-07-23T04:11:05Z
+operational_stop_utc=2026-07-23T05:06:05Z
+hard_stop_utc=2026-07-23T05:11:05Z
+coding_elapsed_seconds=0
+replacement_policy=no repetition, replacement, or exclusion
+
+input_path_source=/opt/datasets/Thunderbird.log
+input_path_target=/home/kiss/.local/tmp/indis26-sync-transition-03/data/Thunderbird.log
+input_target_preexistence=absent
+input_bytes=31788301041
+input_sha256=3e8659d6efdf048bca6d682d376c74cf742a43cac66cb2a514241a103284f289
+result_bytes=6966888
+result_sha256=256358e3c3faf140412d17fac0ec40981c97301a9a5c54c8a9bc4e238c114aac
+operation_literal=ERROR
+chunk_bytes=1048576
+cache_regime=buffered cache; no host-wide cache drop; no timing or performance claim
+
+artifact_sha256=9aca3359c962a5bf71e3360e260c1558e8e0fa3b38de5f5898052321f0fb5311
+artifact_source_path=/home/h/.local/tmp/indis26-crossover-01/bin/connectable-connected-experiment
+artifact_target_path=/home/kiss/.local/tmp/indis26-sync-transition-03/bin/connectable-connected-experiment
+artifact_client_path=/home/user/.local/tmp/indis26-crossover-01/bin/connectable-connected-experiment
+artifact_reuse_policy=invoke byte-identical frozen Rust executable; no source or binary modification
+runtime=GNU C Library 2.39 on x86-64
+program_license=MIT
+runtime_and_os_license=GNU Lesser General Public License 2.1 or later for GNU C Library; GNU General Public License 2.0 only for Linux kernel
+
+schedule_path=manifest/schedule.csv
+schedule_sha256=df1f5d6accbb419cf411ce995487da96f5c6501b4088d1205916a84a8171bc0c
+decision_path=PREDECLARED-DECISION.md
+decision_sha256=d7935ae72a9cb99dba0ce0b29819f4766b1ca658f3496d6721a080430176639a
+schedule_stages=3
+
+original_data_source_role=separate Data Source for remote-before
+original_data_source_hostname=datax-u2-1-b
+original_data_source_address=10.38.36.88/12
+original_data_source_listener=10.38.36.88:7311
+original_data_source_machine_id=c996f3df8f1b478692bbfe382fafb3c6
+original_data_source_boot_id=58775ca7-f6cb-4e9b-a487-b43ffba80a1a
+original_data_source_os=Ubuntu 24.04
+original_data_source_kernel=6.17.0-35-generic
+original_data_source_cpu_logical=48
+original_data_source_memory_kib=57259236
+original_data_source_interface=bond0; 100000 Mbps; MTU 9000
+original_data_source_tcp_congestion=cubic
+original_data_source_tcp_rmem=4096 87380 16777216
+original_data_source_tcp_wmem=4096 65536 16777216
+original_data_source_dataset_bytes=31788301041
+original_data_source_dataset_mtime_epoch=1414572236
+original_data_source_dataset_sha256_revalidated_utc=2026-07-23T04:20:50Z
+
+target_node_role=fixed server node and synchronization target; target-local Data Source for local-after
+target_node_hostname=2faafb35-ff5c-03d8-1000-cb99fc9dfac0
+target_node_address=10.32.233.8/12
+target_node_listener=10.32.233.8:7312
+target_node_machine_id=dba0dbc22cb74ba5892e8f286d919df0
+target_node_boot_id=edcf1d69-cdab-447d-b973-39e544eccd22
+target_node_virtualization=none
+target_node_os=Ubuntu 24.04
+target_node_kernel=6.17.0-35-generic
+target_node_cpu_logical=256
+target_node_memory_kib=1056574208
+target_node_interface=master; 100000 Mbps; MTU 1500
+target_node_tcp_congestion=bbr
+target_node_tcp_rmem=4096 131072 1073741824
+target_node_tcp_wmem=4096 16384 1073741824
+target_node_filesystem=/dev/nvme0n1p2; ext4
+target_node_available_kib_preflight=444403896
+target_node_target_path_absent_utc=2026-07-23T04:17:44Z
+
+client_node_role=fixed client and Result Return receiver
+client_node_hostname=05e576df-7d12-1000-a4cc-d8c497a2b87d
+client_node_address=10.32.180.167/12
+client_node_machine_id=15e938d4db9c4f66929d4932b7f4bc2a
+client_node_boot_id=ff7d36c2-4085-4670-b584-a6eba5800fbb
+client_node_virtualization=docker
+client_node_os=Ubuntu 24.04
+client_node_kernel=6.17.0-29-generic
+client_node_cpu_logical=48
+client_node_memory_kib=131624932
+client_node_interface=master; 1000 Mbps; MTU 1500
+client_node_tcp_congestion=bbr
+client_node_tcp_rmem=4096 131072 1073741824
+client_node_tcp_wmem=4096 16384 1073741824
+
+source_to_target_route=10.38.36.88 to 10.32.233.8
+target_to_client_route=10.32.233.8 to 10.32.180.167
+effective_path_mtu=1500
+effective_target_to_client_link_mbps=1000
+
+stage_0=remote-before; target absent before and after; input on source-to-target operation connection; result on target-to-client connection
+stage_1=one-shot-role-level-copy; target changes absent to present; exact input object identity required; copy traffic excluded from Connected metric inference
+stage_2=local-after; source-to-target operation connection not opened; result on target-to-client connection
+result_return_boundary=fixed result byte count and digest on target-to-client connection
+synchronization_boundary=role-level one-shot copy and target-presence transition only; not a Connectable implementation or readiness evaluation
+network_boundary=application data on named operation connections; no packet, header, retransmission, switch, link-layer, ambient-traffic, or predecessor-total claim
+storage_boundary=one exact target-presence transition; no Data Pond, ModelStorageBinding, Cloned, Pull, Push, or KubeUnity claim
+
+connect_timeout_seconds=60
+accept_deadline_seconds=300
+per_io_timeout_seconds=1800
+external_stage_timeout_seconds=1500
+role_bind_policy=exact data-plane IP listeners only; no wildcard listener
+acceptance=all predeclared target-presence, byte-count, digest, endpoint-reconciliation, physical-identity, route, order, and no-replacement predicates pass
+git_activity=prohibited and absent
