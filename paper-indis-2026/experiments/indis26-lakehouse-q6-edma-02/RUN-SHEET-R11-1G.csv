@@ -1,0 +1,16 @@
+global_order,record_id,experiment,cycle,position,path,max_in_flight_depth,warmup_id
+1,R001-r11-1g-c01-p1-A,practical,1,1,A-compute-pulls-data,,W001-r11-1g-c01-p1-A
+2,R002-r11-1g-c01-p2-C,practical,1,2,C-wasm-edma,8,W002-r11-1g-c01-p2-C
+3,R003-r11-1g-c02-p1-C,practical,2,1,C-wasm-edma,8,W003-r11-1g-c02-p1-C
+4,R004-r11-1g-c02-p2-A,practical,2,2,A-compute-pulls-data,,W004-r11-1g-c02-p2-A
+5,R005-r11-1g-c03-p1-A,practical,3,1,A-compute-pulls-data,,W005-r11-1g-c03-p1-A
+6,R006-r11-1g-c03-p2-C,practical,3,2,C-wasm-edma,8,W006-r11-1g-c03-p2-C
+7,R007-r11-1g-c04-p1-C,practical,4,1,C-wasm-edma,8,W007-r11-1g-c04-p1-C
+8,R008-r11-1g-c04-p2-A,practical,4,2,A-compute-pulls-data,,W008-r11-1g-c04-p2-A
+9,R009-r11-1g-c05-p1-A,practical,5,1,A-compute-pulls-data,,W009-r11-1g-c05-p1-A
+10,R010-r11-1g-c05-p2-C,practical,5,2,C-wasm-edma,8,W010-r11-1g-c05-p2-C
+11,R011-r11-1g-c06-p1-C,practical,6,1,C-wasm-edma,8,W011-r11-1g-c06-p1-C
+12,R012-r11-1g-c06-p2-A,practical,6,2,A-compute-pulls-data,,W012-r11-1g-c06-p2-A
+13,R013-r11-1g-c07-p1-D,practical,7,1,D-sync-query,,W013-r11-1g-c07-p1-D
+14,R014-r11-1g-c08-p1-D,practical,8,1,D-sync-query,,W014-r11-1g-c08-p1-D
+15,R015-r11-1g-c09-p1-D,practical,9,1,D-sync-query,,W015-r11-1g-c09-p1-D

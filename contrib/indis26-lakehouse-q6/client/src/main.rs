@@ -70,15 +70,22 @@ enum ExecutionPath {
     #[value(name = "C-wasm-edma")]
     #[serde(rename = "C-wasm-edma")]
     WasmEdma,
+    #[value(name = "D-sync-query")]
+    #[serde(rename = "D-sync-query")]
+    SyncQuery,
 }
 
 impl ExecutionPath {
     const fn depth(self) -> Option<u32> {
         match self {
-            Self::ComputePullsData => None,
+            Self::ComputePullsData | Self::SyncQuery => None,
             Self::WasmSerial => Some(1),
             Self::WasmBatch | Self::WasmEdma => Some(8),
         }
+    }
+
+    const fn is_offload(self) -> bool {
+        matches!(self, Self::WasmSerial | Self::WasmBatch | Self::WasmEdma)
     }
 }
 
@@ -149,6 +156,11 @@ struct Args {
 
     #[arg(long, default_value_t = 16)]
     partitions: usize,
+
+    /// Local directory receiving the full-table synchronization of the
+    /// D-sync-query path. Required for that path and unused otherwise.
+    #[arg(long)]
+    sync_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize)]
@@ -315,6 +327,14 @@ struct Record {
     trace_collected_after_boundary: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     trace_collection_started_monotonic_ns: Option<u64>,
+    /// D-sync-query only: monotonic instant at which the full-table
+    /// synchronization into client-local storage completed, splitting the
+    /// record into its one-time transfer segment and its local-query segment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync_completed_monotonic_ns: Option<u64>,
+    /// D-sync-query only: total bytes written by the synchronization.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    sync_bytes_written: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1585,7 +1605,7 @@ fn start_flow_guard(
             libc::socklen_t::try_from(size_of::<libc::timeval>())?,
         )
     };
-    let receive_buffer: libc::c_int = 256 * 1024 * 1024;
+    let receive_buffer: libc::c_int = 1024 * 1024 * 1024;
     let buffer_status = unsafe {
         libc::setsockopt(
             fd,
@@ -1644,8 +1664,20 @@ fn start_flow_guard(
         // The capture thread is the sole writer until join.  Retain compact
         // timestamp/classification events until both clock brackets are fixed,
         // then publish one final state without a per-frame mutex.
+        // Real-time capture priority guards the accounting invariant against
+        // scheduler starvation while the measured workload saturates every
+        // processor; capture correctness may cost the workload, never the
+        // reverse. Best-effort: without cap_sys_nice the sched call is a no-op.
+        let realtime = libc::sched_param { sched_priority: 1 };
+        unsafe {
+            libc::pthread_setschedparam(
+                libc::pthread_self(),
+                libc::SCHED_FIFO,
+                &raw const realtime,
+            );
+        }
         let mut local_state = FlowGuardState::default();
-        let mut captured = Vec::new();
+        let mut captured = Vec::with_capacity(2_000_000);
         let mut packet = vec![0_u8; 65_536];
         while !thread_stop.load(Ordering::Acquire) {
             match receive_captured_packet(
@@ -1675,7 +1707,7 @@ fn start_flow_guard(
         // reconcile every kernel-counted frame with one recvmsg observation.
         // The rebind barrier completed before stop became visible, so the two
         // final zero snapshots cannot race an old ETH_P_ALL packet callback.
-        let drain_deadline = Instant::now() + Duration::from_secs(2);
+        let drain_deadline = Instant::now() + Duration::from_secs(15);
         let mut consecutive_zero_snapshots = 0_u8;
         while consecutive_zero_snapshots < 2 {
             let mut statistics: libc::tpacket_stats = unsafe { mem::zeroed() };
@@ -2254,7 +2286,7 @@ async fn prepare_action(
     table: &Table,
     args: &Args,
     validated: &ValidatedPlan,
-) -> Result<PreparedAction> {
+) -> Result<(PreparedAction, Option<u64>, Option<u64>)> {
     match args.path {
         ExecutionPath::ComputePullsData => {
             let schema = projected_arrow_schema(&validated.tasks)?;
@@ -2273,7 +2305,59 @@ async fn prepare_action(
             let dataframe = context.sql(Q6).await?;
             let task_context = context.task_ctx();
             let plan = dataframe.create_physical_plan().await?;
-            Ok(PreparedAction::DataFusion { plan, task_context })
+            Ok((PreparedAction::DataFusion { plan, task_context }, None, None))
+        }
+        ExecutionPath::SyncQuery => {
+            let sync_dir = args
+                .sync_dir
+                .as_ref()
+                .context("--sync-dir is required for D-sync-query")?;
+            std::fs::create_dir_all(sync_dir)?;
+            let file_io = table.file_io().clone();
+            let written: Vec<u64> = stream::iter(
+                validated.files.iter().cloned().map(|uri| {
+                    let file_io = file_io.clone();
+                    let sync_dir = sync_dir.clone();
+                    async move {
+                        let name = uri
+                            .rsplit('/')
+                            .next()
+                            .context("planned file has no basename")?
+                            .to_owned();
+                        let bytes =
+                            file_io.new_input(&uri)?.read().await?;
+                        let len = bytes.len() as u64;
+                        std::fs::write(sync_dir.join(name), &bytes)?;
+                        Ok::<u64, anyhow::Error>(len)
+                    }
+                }),
+            )
+            .buffer_unordered(args.partitions.max(1))
+            .try_collect()
+            .await?;
+            let sync_bytes: u64 = written.iter().sum();
+            let sync_completed = monotonic_ns()?;
+            let config =
+                SessionConfig::new().with_target_partitions(args.partitions);
+            let context = SessionContext::new_with_config(config);
+            context
+                .register_parquet(
+                    "lineitem",
+                    sync_dir
+                        .to_str()
+                        .context("sync directory path is not valid text")?,
+                    datafusion::execution::options::ParquetReadOptions::default(
+                    ),
+                )
+                .await?;
+            let dataframe = context.sql(Q6).await?;
+            let task_context = context.task_ctx();
+            let plan = dataframe.create_physical_plan().await?;
+            Ok((
+                PreparedAction::DataFusion { plan, task_context },
+                Some(sync_completed),
+                Some(sync_bytes),
+            ))
         }
         path => {
             let depth =
@@ -2283,7 +2367,7 @@ async fn prepare_action(
                 args.offload_endpoint.trim_end_matches('/')
             );
             let client = reqwest::Client::builder().build()?;
-            Ok(PreparedAction::Offload { client, url })
+            Ok((PreparedAction::Offload { client, url }, None, None))
         }
     }
 }
@@ -2292,12 +2376,13 @@ async fn validate_plan_and_prepare(
     table: &Table,
     args: &Args,
     config: &EvidenceConfig,
-) -> Result<(ValidatedPlan, PreparedAction)> {
+) -> Result<(ValidatedPlan, PreparedAction, Option<u64>, Option<u64>)> {
     let validated = validate_plan(table, args, config).await?;
     // Binding the validated tasks into path A's DataFusion physical plan is
     // the last part of validation. Execution cannot invoke Iceberg planning.
-    let action = prepare_action(table, args, &validated).await?;
-    Ok((validated, action))
+    let (action, sync_completed_monotonic_ns, sync_bytes_written) =
+        prepare_action(table, args, &validated).await?;
+    Ok((validated, action, sync_completed_monotonic_ns, sync_bytes_written))
 }
 
 fn datafusion_scalar(
@@ -2921,7 +3006,7 @@ async fn execute(args: Args) -> Result<Record> {
     let s3_socket = endpoint_socket(&args.endpoint)?;
     let result_return_socket = endpoint_socket(&args.offload_endpoint)?;
     let (allowed_endpoints, observed_socket) =
-        if matches!(args.path, ExecutionPath::ComputePullsData) {
+        if !args.path.is_offload() {
             (
                 vec![AllowedEndpoint {
                     role: "s3",
@@ -2991,7 +3076,7 @@ async fn execute(args: Args) -> Result<Record> {
         StaticTable::from_metadata_file(&args.metadata, identifier, file_io)
             .await?
             .into_table();
-    let (plan, action) =
+    let (plan, action, sync_completed_monotonic_ns, sync_bytes_written) =
         validate_plan_and_prepare(&table, &args, &config).await?;
     drop(table);
     let plan_verification_completed_monotonic_ns = monotonic_ns()?;
@@ -3028,10 +3113,11 @@ async fn execute(args: Args) -> Result<Record> {
         .and_then(|result| result.map_err(Into::into));
     flow_finish?;
     sampler_finish?;
-    let trace_collection_started_monotonic_ns =
-        (!matches!(args.path, ExecutionPath::ComputePullsData))
-            .then(monotonic_ns)
-            .transpose()?;
+    let trace_collection_started_monotonic_ns = args
+        .path
+        .is_offload()
+        .then(monotonic_ns)
+        .transpose()?;
     let server_observation = server_observation.finish()?;
     if action_started_monotonic_ns >= end.monotonic_ns {
         bail!("action start is not strictly before the measured end");
@@ -3130,17 +3216,14 @@ async fn execute(args: Args) -> Result<Record> {
         },
         server_observed_peer_observation_scope: "timed-active-flow",
         flow_guard,
-        result_return_scalar_only: (!matches!(
-            args.path,
-            ExecutionPath::ComputePullsData
-        ))
-        .then_some(true),
-        trace_collected_after_boundary: (!matches!(
-            args.path,
-            ExecutionPath::ComputePullsData
-        ))
-        .then_some(true),
+        result_return_scalar_only: args.path.is_offload().then_some(true),
+        trace_collected_after_boundary: args
+            .path
+            .is_offload()
+            .then_some(true),
         trace_collection_started_monotonic_ns,
+        sync_completed_monotonic_ns,
+        sync_bytes_written,
     })
 }
 

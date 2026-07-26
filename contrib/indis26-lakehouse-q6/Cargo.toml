@@ -21,3 +21,6 @@ codegen-units = 1
 lto = "thin"
 opt-level = 3
 strip = true
+
+[patch.crates-io]
+iceberg-storage-opendal = { path = "vendor-iceberg-storage-opendal" }

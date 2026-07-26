@@ -1,0 +1,7 @@
+tier=250m
+probe_url=http://10.48.87.25:7070/indis26/data/lineitem/lineitem.1.parquet
+probe_bytes=104857600
+achieved_bytes_per_second=29822497
+admitted_low=21875000
+admitted_high=32812500
+probed_utc=2026-07-26T09:07:18Z

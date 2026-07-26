@@ -1,0 +1,106 @@
+{
+ "schema_version": "indis26.evidence-config.v1",
+ "frozen_before_first_warmup": true,
+ "placement": {
+  "client_node": "00000000-0000-0000-0000-ac1f6bc7c432",
+  "storage_node": "2faafb35-ff5c-03d8-1000-cb99fc9dfac0",
+  "client_pod_name": "lakehouse-client-cp-r11-fabric",
+  "client_pod_uid": "08b3c491-ae36-4ff0-9a79-3a7da74a1697",
+  "storage_pod_name": "lakehouse-runtime-a100-r11v2",
+  "storage_pod_uid": "0c268b4c-27ce-431d-9923-7dd2e0b76008"
+ },
+ "network": {
+  "client_pod_ip": "10.48.27.124",
+  "storage_pod_ip": "10.48.87.181",
+  "s3_endpoint": "http://10.48.87.181:7070",
+  "result_return_endpoint": "http://10.48.87.181:9000",
+  "counter_interface": "eth0",
+  "counter_ifindex": 338,
+  "host_route_output_interface": "master",
+  "host_master_interface": "master",
+  "host_master_link_speed_bps": 100000000000,
+  "route_mapping_evidence": "frozen/route.txt",
+  "service_used": false,
+  "snat_observed": false,
+  "dnat_observed": false
+ },
+ "operation": {
+  "logical_operation_id": "tpch-q6-derived",
+  "query_parameters": {
+   "discount_lower_inclusive": "0.05",
+   "discount_upper_inclusive": "0.07",
+   "quantity_upper_exclusive": "24",
+   "shipdate_lower_inclusive": "1994-01-01",
+   "shipdate_upper_exclusive": "1995-01-01"
+  },
+  "projection": [
+   "l_extendedprice",
+   "l_discount"
+  ],
+  "predicate": {
+   "discount_lower_inclusive": "0.05",
+   "discount_upper_inclusive": "0.07",
+   "quantity_upper_exclusive": "24",
+   "shipdate_lower_inclusive": "1994-01-01",
+   "shipdate_upper_exclusive": "1995-01-01"
+  },
+  "aggregate": "sum(l_extendedprice * l_discount)",
+  "result_type": "DECIMAL(38,4) canonical scaled integer"
+ },
+ "round_policy": {
+  "max_total_seconds": 3600.0,
+  "stop_new_work_margin_seconds": 120.0
+ },
+ "resource_isolation": {
+  "namespace": "indis26-lakehouse-q6-20260725-r10",
+  "namespace_uid": "ee39f00f-c9de-4ff3-8bc9-2bb1213b58f9",
+  "persistent_volume_claim": "iceberg-q6-sf100-r10",
+  "pvc_uid": "04bee91f-8631-4969-962f-874604de4161",
+  "pv_name": "pvc-04bee91f-8631-4969-962f-874604de4161",
+  "pv_uid": "a29f27b8-b592-47eb-a7a7-67f35860480c",
+  "storage_class": "ceph-filesystem",
+  "access_mode": "ReadWriteMany",
+  "requested_capacity_bytes": 274877906944,
+  "namespace_created_new": true,
+  "pvc_created_new": true,
+  "secret_created_new": true,
+  "only_storage_pod_mounts_pvc": true,
+  "client_has_no_volume_mount": true,
+  "rejected_prior_resources_not_reused": true,
+  "rejected_prior_resources": [
+   "iceberg-q6-sf100-r03",
+   "iceberg-q6-sf100-r05",
+   "iceberg-q6-sf100-r08",
+   "iceberg-q6-sf100-r09"
+  ],
+  "evidence_file": "frozen/resource-isolation.txt"
+ },
+ "environment": {
+  "frozen_before_first_warmup": true,
+  "evidence_file": "frozen/environment.txt",
+  "identities": {
+   "iceberg_rust": "0.10.0",
+   "iceberg_datafusion": "0.10.0",
+   "datafusion": "53.1.0",
+   "arrow": "58.1.0",
+   "parquet": "58.1.0",
+   "wasmtime": "45.0.3",
+   "versitygw": "1.4.1",
+   "kubernetes": "1.34.3",
+   "rook": "1.19.0",
+   "ceph": "19.2.1",
+   "rust": "1.98.0-nightly (2026-06-25)",
+   "client_os": "Ubuntu 24.04",
+   "client_kernel": "6.14.0-35",
+   "storage_os": "Ubuntu 24.04.4",
+   "storage_kernel": "6.17.0-35",
+   "client_image": "harbor.mobilex.kr/docker.io/indis26/lakehouse-q6-client:r11c-net-bb5eed37-a9f38cf5",
+   "client_image_id": "sha256:7c43c6c5178928ee1b0ab77053d3cf1e215e7b5109c011f3b33af66acfa1bd87"
+  }
+ },
+ "opening_gate": {
+  "resolved_before_first_warmup": true,
+  "observed_monotonic_ns": 21767875810000000,
+  "evidence_file": "frozen/opening-gate.json"
+ }
+}

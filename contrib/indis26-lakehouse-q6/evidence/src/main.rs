@@ -1176,9 +1176,144 @@ fn load_run_sheet(path: &Path) -> Result<Vec<RunRow>> {
 fn validate_run_sheet(rows: &[RunRow]) -> Result<()> {
     match rows.len() {
         30 => validate_run_sheet_r09(rows),
-        12 => validate_run_sheet_r10(rows),
-        count => bail!("run sheet has {count} rows, expected exactly 12 or 30"),
+        12 => {
+            if rows
+                .first()
+                .and_then(|row| row.record_id.split('-').nth(1))
+                == Some("r11")
+            {
+                validate_run_sheet_r11_tier(rows)
+            } else {
+                validate_run_sheet_r10(rows)
+            }
+        }
+        15 => validate_run_sheet_r11_tier(rows),
+        3 => validate_run_sheet_r11_native_sync(rows),
+        count => bail!(
+            "run sheet has {count} rows, expected exactly 3, 12, 15, or 30"
+        ),
     }
+}
+
+/// The r11 native fabric-class cell: three D-sync-query records in cycles
+/// seven through nine on the unshaped anchor path (tier token "native").
+fn validate_run_sheet_r11_native_sync(rows: &[RunRow]) -> Result<()> {
+    let mut record_ids = HashSet::new();
+    let mut warmup_ids = HashSet::new();
+    for (index, row) in rows.iter().enumerate() {
+        let order = u32::try_from(index + 1)?;
+        let cycle = order + 6;
+        if row.global_order != order
+            || row.experiment != "practical"
+            || row.cycle != cycle
+            || row.position != 1
+            || row.path != "D-sync-query"
+            || row.max_in_flight_depth.is_some()
+        {
+            bail!(
+                "r11 native sync sheet schedule mismatch at global_order {order}"
+            );
+        }
+        if !record_ids.insert(&row.record_id)
+            || !warmup_ids.insert(&row.warmup_id)
+        {
+            bail!("r11 native sync sheet contains a duplicate identity");
+        }
+        let suffix = format!("r11-native-c{cycle:02}-p1-D");
+        if row.record_id != format!("R{order:03}-{suffix}")
+            || row.warmup_id != format!("W{order:03}-{suffix}")
+        {
+            bail!(
+                "r11 native sync sheet immutable identifier mismatch at order {order}"
+            );
+        }
+    }
+    Ok(())
+}
+
+/// One r11 shaped-tier schedule: the six r10-style alternating paired cycles
+/// (twelve rows) followed by three D-sync-query records in cycles seven
+/// through nine. The tier token is fixed across the sheet and embedded in
+/// every immutable identifier.
+fn validate_run_sheet_r11_tier(rows: &[RunRow]) -> Result<()> {
+    let tier = rows
+        .first()
+        .and_then(|row| row.record_id.split('-').nth(2))
+        .context("r11 run sheet is missing a tier token")?
+        .to_owned();
+    if !matches!(
+        tier.as_str(),
+        "1g" | "250m" | "100m" | "fabric" | "loaded"
+    ) {
+        bail!("r11 run sheet has unknown tier token {tier}");
+    }
+    // The loaded-fabric contention cell is paired-only: the synchronization
+    // arm's crossover question is answered on the idle fabric, so the loaded
+    // sheet carries exactly the six saturated paired cycles.
+    let expected_rows = if tier == "loaded" { 12 } else { 15 };
+    if rows.len() != expected_rows {
+        bail!("r11 {tier} run sheet must carry {expected_rows} rows");
+    }
+    let paired_paths = [
+        "A-compute-pulls-data",
+        "C-wasm-edma",
+        "C-wasm-edma",
+        "A-compute-pulls-data",
+        "A-compute-pulls-data",
+        "C-wasm-edma",
+        "C-wasm-edma",
+        "A-compute-pulls-data",
+        "A-compute-pulls-data",
+        "C-wasm-edma",
+        "C-wasm-edma",
+        "A-compute-pulls-data",
+    ];
+    let mut record_ids = HashSet::new();
+    let mut warmup_ids = HashSet::new();
+    for (index, row) in rows.iter().enumerate() {
+        let order = u32::try_from(index + 1)?;
+        let (cycle, position, path) = if index < 12 {
+            (
+                u32::try_from(index / 2 + 1)?,
+                u32::try_from(index % 2 + 1)?,
+                paired_paths[index],
+            )
+        } else {
+            (u32::try_from(index - 5)?, 1, "D-sync-query")
+        };
+        if row.global_order != order
+            || row.experiment != "practical"
+            || row.cycle != cycle
+            || row.position != position
+            || row.path != path
+        {
+            bail!("r11 run sheet schedule mismatch at global_order {order}");
+        }
+        if !record_ids.insert(&row.record_id)
+            || !warmup_ids.insert(&row.warmup_id)
+        {
+            bail!("r11 run sheet contains a duplicate identity");
+        }
+        let expected_depth = if path == "C-wasm-edma" { Some(8) } else { None };
+        if row.max_in_flight_depth != expected_depth {
+            bail!("r11 run sheet depth mismatch at global_order {order}");
+        }
+        let path_code = match path {
+            "C-wasm-edma" => "C",
+            "D-sync-query" => "D",
+            _ => "A",
+        };
+        let suffix =
+            format!("r11-{tier}-c{cycle:02}-p{position}-{path_code}");
+        if row.record_id != format!("R{order:03}-{suffix}")
+            || row.warmup_id != format!("W{order:03}-{suffix}")
+        {
+            bail!(
+                "r11 run sheet immutable identifier mismatch at order {order}"
+            );
+        }
+    }
+    Ok(())
 }
 
 fn validate_run_sheet_r10(rows: &[RunRow]) -> Result<()> {
@@ -1387,7 +1522,9 @@ fn validate_config_for_run_sheet(
     let profile = resource_campaign(&config.resource_isolation)?;
     match (profile, rows.len()) {
         (CampaignProfile::LegacyR09, 30)
-        | (CampaignProfile::NetworkR10, 12) => Ok(()),
+        | (CampaignProfile::NetworkR10, 3)
+        | (CampaignProfile::NetworkR10, 12)
+        | (CampaignProfile::NetworkR10, 15) => Ok(()),
         _ => bail!("frozen resource campaign and run sheet do not match"),
     }
 }
@@ -2533,7 +2670,7 @@ fn build_warmup(
         failures.push("end_to_end_boundary_order".to_owned());
     }
     let operation_trace_valid = observation.is_some_and(|value| {
-        if row.path == "A-compute-pulls-data" {
+        if client_side_path(&row.path) {
             value.submission_sequence.is_empty()
                 && value.completion_order.is_empty()
         } else {
@@ -2582,7 +2719,7 @@ fn build_warmup(
             predicate: config.operation.predicate.clone(),
             aggregate: config.operation.aggregate.clone(),
             result_type: config.operation.result_type.clone(),
-            submission_sequence: if row.path == "A-compute-pulls-data" {
+            submission_sequence: if client_side_path(&row.path) {
                 Vec::new()
             } else {
                 config.plan.expected_storage_input_sequence.clone()
@@ -2749,11 +2886,18 @@ fn completion_is_permutation(
         && submitted == completed
 }
 
+/// Paths whose execution completes inside the analytical client with no
+/// Result Return flow: the compute-pulls-data reference and the r11
+/// synchronize-then-query arm. Every other path is a storage-side offload.
+fn client_side_path(path: &str) -> bool {
+    matches!(path, "A-compute-pulls-data" | "D-sync-query")
+}
+
 fn result_return_trace_contract_matches(
     row: &RunRow,
     observation: &ClientObservation,
 ) -> bool {
-    if row.path == "A-compute-pulls-data" {
+    if client_side_path(&row.path) {
         observation.result_return_scalar_only.is_none()
             && observation.trace_collected_after_boundary.is_none()
             && observation.trace_collection_started_monotonic_ns.is_none()
@@ -2800,7 +2944,7 @@ fn expected_allowed_peers(
         peer_ip: socket.ip().to_string(),
         peer_port: socket.port(),
     };
-    Some(if row.path == "A-compute-pulls-data" {
+    Some(if client_side_path(&row.path) {
         vec![peer("s3", s3)]
     } else {
         vec![
@@ -3146,7 +3290,7 @@ fn build_raw(
         .unwrap_or_default();
     let storage_ip = config.network.storage_pod_ip.parse::<IpAddr>().ok();
     let client_ip = config.network.client_pod_ip.parse::<IpAddr>().ok();
-    let expected_active = if row.path == "A-compute-pulls-data" {
+    let expected_active = if client_side_path(&row.path) {
         &config.network.s3_endpoint
     } else {
         &config.network.result_return_endpoint
@@ -3158,7 +3302,7 @@ fn build_raw(
         .unwrap_or_else(|| output.process_instance_id.clone());
     let plan_verified = primitive_plan_matches(observation, config);
     let plan_time = observation.plan_verification_completed_monotonic_ns;
-    let bc = row.path != "A-compute-pulls-data";
+    let bc = !client_side_path(&row.path);
     let bc_contract = if bc {
         observation.submission_sequence
             == config.plan.expected_storage_input_sequence
@@ -3501,7 +3645,7 @@ fn validate_warmup_object(
     {
         bail!("admitted warm-up fails a mandatory condition");
     }
-    let expected_submission = if row.path == "A-compute-pulls-data" {
+    let expected_submission = if client_side_path(&row.path) {
         Vec::new()
     } else {
         config.plan.expected_storage_input_sequence.clone()
@@ -3520,7 +3664,7 @@ fn validate_warmup_object(
     {
         bail!("warm-up plan range or operation differs from frozen control");
     }
-    let result_return_valid = if row.path == "A-compute-pulls-data" {
+    let result_return_valid = if client_side_path(&row.path) {
         value.result_return_scalar_only.is_none()
             && value.trace_collected_after_boundary.is_none()
             && value.trace_collection_started_monotonic_ns.is_none()
@@ -3635,7 +3779,7 @@ fn validate_raw_object(
     }
     let storage_ip = config.network.storage_pod_ip.parse::<IpAddr>()?;
     let client_ip = config.network.client_pod_ip.parse::<IpAddr>()?;
-    let expected_active = if row.path == "A-compute-pulls-data" {
+    let expected_active = if client_side_path(&row.path) {
         &config.network.s3_endpoint
     } else {
         &config.network.result_return_endpoint
@@ -3824,7 +3968,7 @@ fn validate_raw_object(
     {
         bail!("raw active-flow provenance or traffic guard is invalid");
     }
-    if row.path == "A-compute-pulls-data" {
+    if client_side_path(&row.path) {
         if !value.operation.submission_sequence.is_empty()
             || !value.observation.completion_order.is_empty()
             || value.operation.max_in_flight_depth.is_some()
@@ -6580,28 +6724,61 @@ fn validate_scalar_cycle_groups(
             entry.2.insert(*scalar);
         }
     }
-    let expected_paths: BTreeSet<_> = match rows.len() {
-        30 => [
-            "A-compute-pulls-data".to_owned(),
-            "B-wasm-serial".to_owned(),
-            "C-wasm-batch".to_owned(),
-        ]
-        .into_iter()
-        .collect(),
-        12 => ["A-compute-pulls-data".to_owned(), "C-wasm-edma".to_owned()]
-            .into_iter()
-            .collect(),
-        count => bail!("unsupported scalar-equivalence row count {count}"),
-    };
-    let expected_cycle_size = expected_paths.len();
-    if cycles.len() != 6
-        || cycles.values().any(|(count, paths, scalars)| {
-            *count != expected_cycle_size
-                || paths != &expected_paths
-                || scalars.len() != 1
-        })
-    {
-        bail!("six practical typed-scalar path groups are absent or unequal");
+    let (paired_expected, has_paired, has_sync): (BTreeSet<String>, bool, bool) =
+        match rows.len() {
+            30 => (
+                [
+                    "A-compute-pulls-data".to_owned(),
+                    "B-wasm-serial".to_owned(),
+                    "C-wasm-batch".to_owned(),
+                ]
+                .into_iter()
+                .collect(),
+                true,
+                false,
+            ),
+            12 => (
+                ["A-compute-pulls-data".to_owned(), "C-wasm-edma".to_owned()]
+                    .into_iter()
+                    .collect(),
+                true,
+                false,
+            ),
+            15 => (
+                ["A-compute-pulls-data".to_owned(), "C-wasm-edma".to_owned()]
+                    .into_iter()
+                    .collect(),
+                true,
+                true,
+            ),
+            3 => (BTreeSet::new(), false, true),
+            count => {
+                bail!("unsupported scalar-equivalence row count {count}")
+            }
+        };
+    let sync_expected: BTreeSet<String> =
+        ["D-sync-query".to_owned()].into_iter().collect();
+    let expected_cycles = usize::from(has_paired) * 6
+        + usize::from(has_sync) * 3;
+    if cycles.len() != expected_cycles {
+        bail!("practical typed-scalar cycle groups are absent or unequal");
+    }
+    for (cycle, (count, paths, scalars)) in &cycles {
+        let expected = if (1..=6).contains(cycle) && has_paired {
+            &paired_expected
+        } else if (7..=9).contains(cycle) && has_sync {
+            &sync_expected
+        } else {
+            bail!("practical cycle {cycle} is outside the registered schedule");
+        };
+        if *count != expected.len()
+            || paths != expected
+            || scalars.len() != 1
+        {
+            bail!(
+                "practical typed-scalar path group {cycle} is absent or unequal"
+            );
+        }
     }
     Ok(())
 }
@@ -6790,6 +6967,115 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn r11_tier_rows(tier: &str) -> Vec<RunRow> {
+        let paired = [
+            "A-compute-pulls-data",
+            "C-wasm-edma",
+            "C-wasm-edma",
+            "A-compute-pulls-data",
+            "A-compute-pulls-data",
+            "C-wasm-edma",
+            "C-wasm-edma",
+            "A-compute-pulls-data",
+            "A-compute-pulls-data",
+            "C-wasm-edma",
+            "C-wasm-edma",
+            "A-compute-pulls-data",
+        ];
+        (0..15u32)
+            .map(|index| {
+                let order = index + 1;
+                let (cycle, position, path) = if index < 12 {
+                    (index / 2 + 1, index % 2 + 1, paired[index as usize])
+                } else {
+                    (index - 5, 1, "D-sync-query")
+                };
+                let code = match path {
+                    "C-wasm-edma" => "C",
+                    "D-sync-query" => "D",
+                    _ => "A",
+                };
+                let suffix =
+                    format!("r11-{tier}-c{cycle:02}-p{position}-{code}");
+                RunRow {
+                    global_order: order,
+                    record_id: format!("R{order:03}-{suffix}"),
+                    experiment: "practical".to_owned(),
+                    cycle,
+                    position,
+                    path: path.to_owned(),
+                    max_in_flight_depth: (path == "C-wasm-edma").then_some(8),
+                    warmup_id: format!("W{order:03}-{suffix}"),
+                }
+            })
+            .collect()
+    }
+
+    #[test]
+    fn r11_tier_run_sheets_validate_for_every_registered_tier() {
+        for tier in ["1g", "250m", "100m"] {
+            validate_run_sheet(&r11_tier_rows(tier)).unwrap();
+        }
+    }
+
+    #[test]
+    fn r11_run_sheet_rejects_an_unregistered_tier_token() {
+        let rows = r11_tier_rows("10g");
+        assert!(validate_run_sheet(&rows).is_err());
+    }
+
+    #[test]
+    fn r11_loaded_sheet_validates_paired_only_and_rejects_other_shapes() {
+        let mut rows = r11_tier_rows("loaded");
+        rows.truncate(12);
+        validate_run_sheet(&rows).unwrap();
+        assert!(validate_run_sheet(&r11_tier_rows("loaded")).is_err());
+        let mut short = r11_tier_rows("fabric");
+        short.truncate(12);
+        assert!(validate_run_sheet(&short).is_err());
+    }
+
+    #[test]
+    fn r11_run_sheet_rejects_a_sync_row_inside_the_paired_block() {
+        let mut rows = r11_tier_rows("1g");
+        rows[3].path = "D-sync-query".to_owned();
+        rows[3].max_in_flight_depth = None;
+        assert!(validate_run_sheet(&rows).is_err());
+    }
+
+    #[test]
+    fn r11_native_sync_sheet_validates_and_rejects_shaped_tokens() {
+        let rows: Vec<RunRow> = (0..3u32)
+            .map(|index| {
+                let order = index + 1;
+                let cycle = order + 6;
+                let suffix = format!("r11-native-c{cycle:02}-p1-D");
+                RunRow {
+                    global_order: order,
+                    record_id: format!("R{order:03}-{suffix}"),
+                    experiment: "practical".to_owned(),
+                    cycle,
+                    position: 1,
+                    path: "D-sync-query".to_owned(),
+                    max_in_flight_depth: None,
+                    warmup_id: format!("W{order:03}-{suffix}"),
+                }
+            })
+            .collect();
+        validate_run_sheet(&rows).unwrap();
+        let mut wrong = rows.clone();
+        wrong[0].record_id = "R001-r11-1g-c07-p1-D".to_owned();
+        assert!(validate_run_sheet(&wrong).is_err());
+    }
+
+    #[test]
+    fn r11_sync_rows_are_client_side_for_every_record_contract() {
+        assert!(client_side_path("D-sync-query"));
+        assert!(client_side_path("A-compute-pulls-data"));
+        assert!(!client_side_path("C-wasm-edma"));
+        assert!(!client_side_path("B-wasm-serial"));
+    }
 
     fn rows() -> Vec<RunRow> {
         let paths = [

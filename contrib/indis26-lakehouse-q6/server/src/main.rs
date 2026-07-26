@@ -53,6 +53,12 @@ struct Args {
     #[arg(long, default_value_t = 9000)]
     observed_result_return_port: u16,
 
+    /// Registered background-load sources for a contention cell. The
+    /// endpoint-exclusivity attestation then admits exactly the measurement
+    /// client plus these declared peers, and still refuses any other source.
+    #[arg(long)]
+    declared_load_peer: Vec<IpAddr>,
+
     #[command(flatten)]
     engine: WasmtimeEngineBuilder,
 
@@ -77,6 +83,7 @@ struct ObserverState {
 #[derive(Default)]
 struct EndpointObserver {
     state: Mutex<ObserverState>,
+    declared_load_peers: BTreeSet<IpAddr>,
 }
 
 impl EndpointObserver {
@@ -170,8 +177,10 @@ impl EndpointObserver {
         if active.record_id != record_id
             || active.client_ip != client_ip
             || active.capture_drops != 0
-            || active.peers.len() != 1
             || !active.peers.contains(&client_ip)
+            || !active.peers.iter().all(|peer| {
+                *peer == client_ip || self.declared_load_peers.contains(peer)
+            })
         {
             return Err(invalid_data("active endpoint observation failed"));
         }
@@ -381,10 +390,14 @@ fn handle_observer_control(
 fn start_endpoint_observer(
     address: SocketAddr,
     result_return_port: u16,
+    declared_load_peers: BTreeSet<IpAddr>,
 ) -> std::io::Result<Arc<EndpointObserver>> {
     create_dir_all("/tmp/indis26-trace")?;
     let listener = TcpListener::bind(address)?;
-    let observer = Arc::new(EndpointObserver::default());
+    let observer = Arc::new(EndpointObserver {
+        state: Mutex::default(),
+        declared_load_peers,
+    });
     start_socket_monitor(Arc::clone(&observer));
     let control_observer = Arc::clone(&observer);
     thread::Builder::new()
@@ -464,6 +477,7 @@ fn main() -> Result<()> {
         peer_probe_addr,
         observer_only,
         observed_result_return_port,
+        declared_load_peer,
         engine,
         server,
     } = Args::parse();
@@ -472,7 +486,11 @@ fn main() -> Result<()> {
     } else {
         server.addr.port()
     };
-    let observer = start_endpoint_observer(peer_probe_addr, result_return_port)?;
+    let observer = start_endpoint_observer(
+        peer_probe_addr,
+        result_return_port,
+        declared_load_peer.into_iter().collect(),
+    )?;
     if observer_only {
         loop {
             thread::park();
