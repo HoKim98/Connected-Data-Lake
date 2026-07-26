@@ -1,24 +1,28 @@
 # Final PDF freeze
 
-The final-review candidate was frozen at `2026-07-25T05:26:01Z`.
+The final-review candidate was frozen at `2026-07-25T07:11:24Z`, superseding
+the withdrawn `b74589b8…` candidate after the attempt-002 advisory batch.
 
 | Artifact | Frozen value |
 |---|---|
-| PDF | `frozen/indis26-final-77221a6c/main.pdf` |
-| PDF SHA-256 | `77221a6cc4dfe99dcdf749cf0e70df05eb86c36079b30511b7920167a8462ccc` |
-| PDF size | `205165` bytes |
+| PDF | `frozen/indis26-final-df665476/main.pdf` |
+| PDF SHA-256 | `df665476f955054efe5c7b728248ccb7490cf13ce6bbc237318e7de0ac1a954f` |
+| PDF size | `205679` bytes |
 | Format | 8 US Letter pages |
-| Source SHA-256 | `e714ac765956a5ee7d56df497a1c145306b7192c6d14e89eeba3d6e9bae67aca` |
-| Bibliography SHA-256 | `08b0021b3303710b480f2b43452791fcfc279bf6df9974ab163bf1ba6803d8e3` |
+| Source SHA-256 | `5920ffaf3c13f8daa4450a64784cfb0f446172d1bbeee15962d0251c2bbdd950` |
+| Bibliography SHA-256 | `eb3564d47c3b246b8a0aba719c9b6db479ae97554f5e6fb90e714b98fbe7c9a9` |
 | Bound-result SHA-256 | `6c93563439b5a224b78a7a06b382cd84f227cd576fef8c05db219d8704ee88a5` |
-| Nomenclature SHA-256 | `a47ea44709220ccc9c958aba6faebe71381a9b02ef75ce248769d9860dd0d448` |
+| Nomenclature SHA-256 | `618601390f6fb977904ea481da91daedf9ca8d6a3a5944509e8fe2d1bde35b1f` |
 
 The pre-freeze build has no compilation error, undefined citation, undefined
-reference, or overfull box. Two moderate underfull vertical-box diagnostics
-were inspected in the rendered fifth and sixth pages and produce no visible
-blank region, collision, clipping, or readability defect. The complete
-eight-page visual inspection and independent pre-count audits found no
-Major Revision or Reject issue. These pre-count audits do not count toward the
-required final sequence.
+reference, or overfull box. All eight rendered pages were visually inspected
+with no blank region, collision, clipping, or readability defect. Text
+extraction confirms the 283-word abstract, the environment specification, the
+printed expected scalar, unified record-boundary vocabulary, matched Scalio
+spelling, sentence-cased bibliography titles, and the exclusion-only causal
+sentence. Attempt-002 advisory findings were repaired or held with documented
+basis in MILESTONES.md entries 746–747.
 
 Final consecutive PDF-only review count at freeze: `0/8`.
+
+Final consecutive PDF-only review count: `8/8` — sequence complete (attempts 003-010); no further attempt may be run.

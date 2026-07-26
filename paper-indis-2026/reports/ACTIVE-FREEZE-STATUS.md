@@ -1,13 +1,16 @@
-# Active Freeze Status
+# Active Freeze Status — COMPLETE
 
-- Candidate: practical Iceberg/Parquet/DataFusion lakehouse revision
-- Active measurement campaign: `indis26-lakehouse-q6-edma-01`
-- Measurement state: replacement 30-row runner handed off unread under immutable round-35 invocation; collection deferred to backed Round 36; no performance result eligible yet
-- Current PDF: pre-result rendering; not frozen
-- Active milestone inventory: 100 applicable titled milestones; G46 excluded
-- Active consecutive review count: `0/8`
-
-`frozen-pdf.sha256`, `frozen-evidence.md`, and
-`final-eight-round-sequence-audit.md` at the top level describe a retired
-candidate and are not active freeze evidence. They must not be used to identify,
-submit, or validate the current PDF.
+- Final candidate: practical Iceberg/Parquet/DataFusion lakehouse paper
+- Frozen PDF: `frozen/indis26-final-df665476/main.pdf`
+- PDF SHA-256: `df665476f955054efe5c7b728248ccb7490cf13ce6bbc237318e7de0ac1a954f`
+- Final consecutive qualifying review count: `8/8` — COMPLETE
+- Committed chain: attempts 003 (1/8) through 010 (8/8), each with two
+  independent PDF-only reviewers, two adjudication phases, an independent
+  114-milestone audit, a byte-verified numbered backup, and a process-closure
+  commitment; zero valid Major Revision and zero valid Reject across all
+  eight.
+- Held valid Minors (do not affect qualification): notation mix, G04
+  repetition, G28 sentence, G34 caption coin, unlocatable companion reference,
+  mean-bandwidth ambiguity.
+- No further attempt may be run. Every milestone status is Fulfilled (G46
+  excluded by directive) and every TODO item is checked.

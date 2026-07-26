@@ -1,0 +1,334 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{xurl}
+\usepackage{pgfplots}
+\usepackage{placeins}
+\usepackage{stfloats}
+\usepackage{cuted}
+\usepackage{capt-of}
+\usepackage[hidelinks]{hyperref}
+\pgfplotsset{compat=1.18}
+\hypersetup{
+  pdftitle={Programmable Data Operation Offloading for Network Acceleration in an Iceberg/Parquet Data Lake},
+  pdfauthor={Ho Kim and JongWon Kim}
+}
+
+\newcolumntype{P}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+\definecolor{connectable}{RGB}{224,137,61}
+\definecolor{connected}{RGB}{55,125,178}
+\definecolor{wasmpath}{RGB}{86,86,86}
+\definecolor{conventional}{RGB}{194,79,74}
+\definecolor{gridgray}{RGB}{222,226,230}
+
+\input{experiment-results.tex}
+
+\begin{document}
+
+\title{Programmable Data Operation Offloading for Network Acceleration in an Iceberg/Parquet Data Lake}
+
+\author{\IEEEauthorblockN{Ho~Kim and JongWon~Kim}
+\IEEEauthorblockA{\textit{Department of AI Convergence, Gwangju Institute of Science and Technology}\\
+Gwangju 61005, Republic of Korea\\
+Corresponding author: JongWon Kim (jongwon@smartx.kr)}
+\thanks{This work was supported by the IITP(Institute of Information \& Communications Technology Planning \& Evaluation)-ITRC(Information Technology Research Center) grant funded by the Korea government(Ministry of Science and ICT)(IITP-2026-RS-2021-II211835). This work was supported by Institute of Information \& communications Technology Planning \& Evaluation (IITP) grant funded by the Korea government (MSIT) (No.2019-0-01842, Artificial Intelligence Graduate School Program (GIST)). This work was supported by the Technology Innovation Program(RS-2025-25448249, Automotive Industry Technology Development (R\&D) Program) funded by the Ministry of Trade, Industry \& Resources(MOTIR, Korea) (RS-2025-25448249).}}
+
+\maketitle
+
+\begin{abstract}
+Analytical data-lake queries use table metadata and columnar statistics to reduce a scan, yet the remaining bytes commonly travel from storage to a separate compute client. When a query reduces those bytes to a compact result, execution placement controls both client-link traffic and completion time. Connectable Data Lake provisions and synchronizes object storage and datasets. Connected Data Lake assigns this responsibility to infrastructure operators (Ops) and calls it the Ops-centric infrastructure-provisioning layer. It assigns storage applications to data developers (Dev) and calls this responsibility the Dev-centric programmable layer. Dev supplies WebAssembly (Wasm) storage applications that execute within storage nodes, while Ops provisions the storage infrastructure, datasets, and physical storage space on those nodes. Connected's eDMA is an abstracted input/output instruction-set interface that exposes common asynchronous read, write, send, and receive tasks to Wasm storage applications independently of the selected host implementation. Result Return sends the completed operation result to the client. The experiment uses one Apache Iceberg table backed by Parquet and a filter, projection, and scalar aggregate derived from TPC-H decision-support Query~6. The Apache DataFusion compute-pulls-data path plans the scan from Iceberg metadata and applies column projection and predicate-based Parquet pruning before client execution. The Wasm+eDMA path performs filtering and aggregation beside the Parquet files, then Result Return carries the scalar. Six paired cycles record client-link bandwidth, transferred traffic, end-to-end elapsed time, and scalar equivalence across both paths. \AbstractResultSentence{} Together, the measurements establish programmable data operation offloading as a high-performance Iceberg/Parquet Query~6 network path.
+\end{abstract}
+
+\begin{IEEEkeywords}
+data lakes, lakehouses, network bandwidth, data operation offloading, Parquet, WebAssembly.
+\end{IEEEkeywords}
+
+\section{Introduction}
+\label{sec:introduction}
+
+Apache Iceberg identifies table snapshots and candidate files, while Parquet supports column projection and predicate-based data skipping \cite{apacheiceberg2026spec,apacheparquet2026format}. Apache DataFusion combines these facilities in an open-source analytical engine \cite{lamb2024datafusion,apacheicebergrust2026datafusion}. Iceberg planning, column projection, and Parquet pruning define the scan presented to query execution. Operation placement determines how that scan traverses the client link. In the DataFusion compute-pulls-data path, the Iceberg/Parquet scan crosses the link before DataFusion applies the final filter and aggregate. A scalar aggregate transforms the selected records into a compact result.
+
+Connectable automates the provisioning and inter-regional synchronization of object storage and datasets across distributed object-storage units called Data Ponds \cite{kim2026connectable}. Connected positions Connectable as the Ops-centric base and infrastructure-provisioning layer, and defines a Dev-centric programmable layer \cite{kim2026connected}. This operational model separates infrastructure management by operators (Ops) from data processing logic supplied by data developers (Dev). Ops provisions physical nodes, storage volumes, network endpoints, and datasets. Dev deploys data operations as WebAssembly (Wasm) storage applications within storage nodes. The two frameworks operate independently but form a complementary relationship: Connectable handles the physical and logical orchestration of storage infrastructure, while Connected injects programmable compute capabilities directly into that provisioned storage. eDMA is an abstracted input/output instruction-set interface that exposes common asynchronous read, write, send, and receive tasks to Wasm storage applications independently of the selected host implementation.
+
+The experiment comprises two Apache Iceberg/Parquet Query~6 execution paths \cite{tpch2022}. DataFusion executes after its remote scan reaches the client. The Wasm application executes within the storage node through eDMA, and Result Return sends the final scalar. Client-link bandwidth, transferred traffic, and end-to-end elapsed time provide the joint performance result. Both paths return the same typed scalar.
+
+The paper presents a measured Iceberg/Parquet network path with an open table, columnar files, a Dev-supplied storage application, and Ops-provisioned physical storage space. Its evidence combines client-link bandwidth, transferred traffic, elapsed time, and the scalar result. The contribution is foundational: these measurements characterize the network performance of operation placement.
+\begin{itemize}
+\item It measures one cross-node client link as the Query~6 operation executes at the client or storage node.
+\item It quantifies the reductions in client-link traffic and end-to-end elapsed time delivered by storage-node Wasm against a pruning-enabled DataFusion compute-pulls-data path.
+\item It reports the bandwidth trace over query time together with transferred traffic, elapsed time, and the scalar result.
+\end{itemize}
+
+\section{Background}
+\label{sec:lineage}
+
+\subsection{Dual-Layer Data Lake}
+
+Distributed object storage in Connectable is organized around Data Ponds \cite{kim2026connectable}. A Data Pond is an independently deployed and managed object-storage unit. Connectable integrates Data Ponds across regions, clusters, and namespaces. The framework identifies three functions: provisioning Data Ponds, transferring and synchronizing datasets among them, and using Kubernetes orchestration to support those functions within a cluster. Dataset-space allocation, reference, synchronization, and movement operate over the provisioned units. These functions establish the storage and dataset locations across which data-lake traffic moves.
+
+Data Pond provisioning covers the creation, movement, and deletion of object-storage units. Provisioning can create independent storage for a project, refer to an existing external store, or clone an existing store for inter-regional replication. The required storage type, size, and location are declared as part of provisioning. Each Data Pond remains independently deployed and managed while supplying the deployment mode and data-transfer compatibility required by its environment. Dataset management begins by allocating dataset space in a Data Pond and continues through reference, modification, and deletion. The same declared lifecycle coordinates synchronization and movement between the provisioned units \cite{kim2026connectable}.
+
+Connectable expresses remote dataset movement through Pull and Push directions. Synchronization can run once when a dataset is created, once when it is deleted, or continuously as the dataset changes. Pull and Push can be combined so that object stores under the same ownership share a dataset in both directions. A Data Pond in another region can hold a synchronized copy and serve the dataset when one regional object store fails. One-shot and continuous synchronization therefore describe distinct network-transfer patterns between independently managed Data Ponds. Inter-regional synchronization supplies data mobility, availability, and accessibility over those paths \cite{kim2026connectable}.
+
+Connected places Connectable on the Ops axis of a dual-layer framework \cite{kim2026connected}. Infrastructure operators (Ops) manage physical nodes, storage volumes, network endpoints, and the physical and logical orchestration of storage infrastructure. Dataset provisioning allocates virtual storage space under capacity, bandwidth, and latency requirements. Storage provisioning allocates the corresponding physical storage space. Connected assigns executable data processing to data developers (Dev) as the Dev-centric programmable layer. The two frameworks operate independently but form a complementary relationship: Connectable supplies provisioned storage, and Connected injects programmable compute capabilities into it.
+
+\subsection{Storage Applications, eDMA, and Result Return}
+
+Connected packages a data operation as a WebAssembly (Wasm) storage application and executes it within the storage node \cite{kim2026connected}. Dev supplies filtering, aggregation, transformation, and other data operations in this form. Wasm supplies a language-neutral and architecture-independent execution form for those applications. Connected organizes the handoff from provisioned storage to executable logic into five stages: Storage Provisioning, Overlay Configuration, Logic Deployment, API Binding and Execution, and Result Return. The stages retain the Ops responsibility for provisioned infrastructure and the Dev responsibility for the data operation.
+
+During Storage Provisioning, Ops provisions physical storage nodes organized as Data Ponds and allocates datasets on them. Overlay Configuration binds a dataset to that provisioned storage and applies infrastructure-level policies. Logic Deployment registers the Dev-defined Wasm storage application. API Binding and Execution associates the application with the provisioned dataset endpoint. When a request arrives, the corresponding operation executes within the storage node. Result Return completes the workflow by sending the processed output across the network to the client \cite{kim2026connected}.
+
+Connected calls remote retrieval of raw data followed by processing at an external compute engine the compute-pulls-data model. In this model, input crosses the network before filtering or aggregation reduces it. Data operation offloading changes the operation site to the storage node. Result Return then replaces transfer of the raw input with transfer of the completed output. Connected evaluates this network path with a Wasm log-filtering application and reports a 99.978 percent reduction in transferred traffic. The same path completes the end-to-end pipeline 45.5 percent faster than client-side filtering \cite{kim2026connected}.
+
+eDMA connects a Wasm storage application to storage and network input/output. Connected defines it as an abstracted input/output instruction-set interface that exposes common asynchronous read, write, send, and receive tasks. The storage application addresses those stable operations rather than a selected host mechanism. A host backend realizes the operations according to the storage node's environment. The backend remains hidden from Dev, so the Wasm application does not change when the host implementation changes. eDMA thereby supplies the same data-operation interface across storage nodes while retaining asynchronous input/output \cite{kim2026connected}.
+
+Connected describes Delta Lake and Apache Iceberg as data lakes that place a separate metadata layer above underlying storage space. It serves Apache Iceberg with SQL support through dataset provisioning as its interface for advanced analysis \cite{kim2026connected}. The Query~6 storage application supplies a Dev-side filter and aggregate over an Ops-side Iceberg dataset. DataFusion prepares its pruned columnar scan at the client. Storage-node execution uses eDMA, and Result Return sends the Query~6 scalar. Table~\ref{tab:lineage} summarizes the dual-layer roles that organize these network paths.
+
+\begin{table}[t]
+\caption{Dual-layer roles. Ops denotes infrastructure operators; Dev denotes data developers; eDMA denotes Connected's abstracted input/output instruction-set interface.}
+\label{tab:lineage}
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.00}
+\begin{tabularx}{\columnwidth}{@{}P{0.20\columnwidth}YY@{}}
+\toprule
+Layer & Responsibility & Data-lake role \\
+\midrule
+Connectable \cite{kim2026connectable,kim2026connected} & Ops-centric provisioning; physical and logical orchestration & Provisions independently deployed and managed object-storage units (Data Ponds) and allocates, synchronizes, and moves datasets \\
+Connected \cite{kim2026connected} & Dev-centric WebAssembly storage applications and eDMA & Executes data operations in provisioned storage; Result Return sends output to the client \\
+Relationship & Independent but complementary layers & Connects provisioned storage to Dev-supplied operations \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Related Work}
+\label{sec:related}
+
+Lakehouse systems place transaction and table metadata above open data files, allowing multiple engines to address the same data \cite{jain2023lakehouse}. Delta Lake, Apache Hudi, and Iceberg exemplify this model, and Iceberg supplies an open table specification with scan planning \cite{jain2023lakehouse,apacheiceberg2026spec}. Parquet supplies column-oriented storage, projection, and data skipping \cite{apacheparquet2026format}. Spark SQL and DataFusion provide extensible optimization and columnar execution \cite{armbrust2015sparksql,lamb2024datafusion}. Ritter et al.'s HANA native query engine combines open-table-format access, Parquet scanning, optimization, and caching for data-lake queries \cite{ritter2025hana}.
+
+Disaggregated analytical systems expose the network path between query execution and stored data. Vuppalapati et al. build an elastic query engine over disaggregated storage, while F3 defines an open-source data-file format for analytical systems \cite{vuppalapati2020snowflake,zeng2025f3}. The mdx~II study reports cloud-platform performance for cross-disciplinary data-science workloads \cite{takahashi2025mdxii}. AIDE studies computational-storage deployment for hybrid transactional and analytical database management systems and treats storage integration as a system concern beyond operator execution alone \cite{lee2023aide}. These systems make execution elasticity, file representation, storage integration, and the remote data path part of analytical performance.
+
+Query and storage-function systems move selected work toward data. Fusion co-designs erasure coding and file placement for Parquet pushdown, while Universal Predicate Pushdown maps predicates to smart storage \cite{lu2025fusion,jeong2025upp}. FlexPushdownDB combines caching and pushdown for separable operators, and Skyhook embeds Apache Arrow data-access libraries in Ceph \cite{yang2021flexpushdown,chakraborty2022skyhook}. Ryu et al. integrate Presto with object-based computational storage for Parquet filters, projections, aggregates, and ranking operators \cite{ryu2025objectsql}. Active Data Lakes virtualize file access while retaining engine-native projection and pruning \cite{ginter2026activedatalakes}. Shredder, XRP, BPF-oF, OffloadFS, and containerized in-storage processing expose programmable functions across serverless, kernel, network, and disaggregated-storage boundaries \cite{zhang2019shredder,zhong2022xrp,zarkadas2023bpfof,moon2026offloadfs,kwon2025dockerssd}.
+
+Wasm systems establish a portable and isolated execution boundary. Connected applies that boundary to storage applications and defines eDMA as an abstracted input/output instruction-set interface with flexible asynchronous backends \cite{kim2026connected}. WAF applies Wasm to database user-defined functions, WIO places uploadable actors in computational storage, and ePipe decomposes Wasm streaming input/output \cite{huang2025waf,yang2026wio,kim2026epipe}. Wasm-IO and thin kernel interfaces expose lower-level host interaction \cite{seidler2025wasmio,ramesh2025wali}. Roadrunner maps function memory into a sidecar data hose to accelerate delivery between Wasm serverless functions \cite{marcelino2025roadrunner}. These systems report local execution, data-delivery, throughput, and end-to-end responses.
+
+Serverless systems organize another programmable network boundary. Cloudburst supplies stateful functions, and affinity-aware leasing targets high-performance transactional stateful workflows \cite{sreekanti2020cloudburst,zhao2025rtsfaas}. WasABI uses hierarchical WebAssembly integration for serverless efficiency and interoperability \cite{baqershahi2026wasabi}. ePipe separates the WebAssembly streaming input/output path from guest computation, while Roadrunner accelerates the data hose between functions \cite{kim2026epipe,marcelino2025roadrunner}. Their reported responses connect function placement and state access to data-delivery and end-to-end performance.
+
+Network--storage research coordinates transport state, storage state, and placement. RackBlox coordinates network and storage scheduling, while hotspot-aware placement separates compute tasks from storage chunks \cite{reidys2023rackblox,bazzaz2025hotspot}. NVM Express over Fabrics traffic control changes congestion behavior for remote storage \cite{wang2026nvmeof}. DoCeph offloads storage messaging, while StreamBus gives the network a storage-like semantic role \cite{park2025doceph,lu2026streambus}. AnyBlob and Alluxio show how object retrieval and caching shape analytical performance \cite{durner2023anyblob,tang2024alluxio}.
+
+Storage-path research also studies host access and device offload. Ren and Trivedi compare POSIX, asynchronous kernel access, user-space polling, and ring-based interfaces \cite{ren2023storage}. Longhorn research optimizes a cloud-native software-defined storage engine \cite{kampadais2025longhorn}. Jasny et al. study ring-based interfaces for database management systems, while kSFS repurposes a microkernel-like interface for in-kernel file systems \cite{jasny2025iouring,peng2026ksfs}. Scalio moves a key-value-store target to a data-processing unit, and DoCeph moves Ceph messaging to that class of device \cite{sun2025scalio,park2025doceph}. These studies quantify throughput, latency, congestion, or host-resource effects along storage data paths.
+
+\subsection{Network and Storage Taxonomy}
+
+The taxonomy in Table~\ref{tab:related} separates the network data path from storage and computation placement. The data-lake access axis records how a query reaches files and metadata. The computation axis records where the data operation completes. The programmability axis records which layer controls provisioning and executable logic, and the network-response axis records the traffic or latency quantity each system exposes. Connected identifies hardware acceleration through eDMA expansion in disaggregated environments as future work \cite{kim2026connected}. The final three rows use Connectable's Data Pond, provisioning, and synchronization terms together with Connected's Ops, Dev, eDMA, and Result Return terms. These axes locate client-link traffic at the intersection of data access, operation placement, and storage control.
+
+\begin{strip}
+\centering
+\captionof{table}{Data-lake execution taxonomy. Ops denotes infrastructure operators; Dev denotes data developers; eDMA denotes Connected's abstracted input/output instruction-set interface; Query~6 denotes the TPC-H decision-support query used here; compute-pulls-data denotes the remote scan to the client.}
+\label{tab:related}
+\footnotesize
+\renewcommand{\arraystretch}{0.88}
+\begin{tabularx}{\textwidth}{@{}P{0.14\textwidth}P{0.20\textwidth}P{0.16\textwidth}P{0.25\textwidth}Y@{}}
+\toprule
+System & Data-lake access path & Computation placement & Programmability and storage control & Network response \\
+\midrule
+Active Data Lakes \cite{ginter2026activedatalakes} & Virtualized file access between engines and object storage & Active Data Lake server & Storage-managed translation, indexing, and buffering & Transferred data and execution time \\
+HANA native data-lake query engine \cite{ritter2025hana} & Direct Parquet and open-table-format access & Elastic compute nodes & Database-integrated file access, optimizer, and cache & Data-lake accesses, network hops, and query time \\
+Presto with computational storage \cite{ryu2025objectsql} & Presto connector over Parquet objects & Selected operators in computational storage & Connector-generated Substrait plans for an embedded query engine & Data movement and query time \\
+Roadrunner \cite{marcelino2025roadrunner} & No table or storage access path; WebAssembly function-to-function data hose & WebAssembly function and sidecar & Function-memory mapping without storage-provisioning control & Inter-function latency and throughput \\
+Connectable \cite{kim2026connectable,kim2026connected} & Independently managed object-storage units (Data Ponds) & Ops-centric provisioning and synchronization of Data Ponds & Ops-centric base layer; physical and logical orchestration & Dataset synchronization application time \\
+Connected \cite{kim2026connected} & Raw data to client (compute-pulls-data); processed output from storage (Result Return) & Developer-supplied WebAssembly application at storage & Independent, complementary Ops-centric and Dev-centric layers; eDMA & Transferred traffic and elapsed time \\
+This paper & Iceberg-planned, Parquet-pruned line-item Query~6 paths & DataFusion client or WebAssembly storage application & Fixed Ops-provisioned physical storage space; Dev operation through eDMA & Client-link bandwidth, traffic, and elapsed time \\
+\bottomrule
+\end{tabularx}
+\end{strip}
+
+\FloatBarrier
+
+\section{Experimental Design}
+\label{sec:method}
+
+\subsection{Experimental Question}
+
+Connected's closing analysis separates data operations whose bottleneck is input/output from those bound by computing and calls for detailed follow-up experiments that decide that boundary \cite{kim2026connected}. The experiment instantiates this follow-up for one practical lakehouse operation over the client link. It quantifies the client-link traffic and end-to-end elapsed-time reductions delivered by Wasm+eDMA data operation offloading. The DataFusion path pulls its pruned Iceberg/Parquet scan across the client link. The storage-node path executes the Query~6 operation through eDMA and sends its scalar through Result Return. Network acceleration requires simultaneous reductions in traffic and elapsed time with scalar equality.
+
+\subsection{Network Path Model}
+
+The experiment treats query execution as two complete data paths over the same client link. Both paths begin before Iceberg scan planning and end when the same typed scalar becomes available at the client. In compute-pulls-data, the plan produces remote Parquet reads, and the projected data crosses the link before DataFusion applies the final filter and aggregate. In data operation offloading, the ordered byte ranges remain beside the provisioned data and enter the Wasm storage application through eDMA. The client link carries Iceberg planning traffic, the operation request, and the scalar Result Return. Operation placement therefore changes the network payload while the snapshot, Query~6 parameters, projected columns, predicates, ordered byte ranges, scalar definition, and client--storage route remain fixed. Placement also selects the execution site, so each path runs with the resources of its own host by design.
+
+For path $p\in\{\mathrm{pull},\mathrm{offload}\}$ and record $i$, $b_{p,i}(t)$ denotes client-link bandwidth at record-relative time $t$, $T_{p,i}$ denotes bidirectional transferred traffic, and $E_{p,i}$ denotes end-to-end elapsed time. The pull path is DataFusion compute-pulls-data, and the offload path is Wasm+eDMA data operation offloading. Six records supply each path mean:
+\begin{equation}
+\begin{aligned}
+\bar b_p(t)&=\frac{1}{6}\sum_{i=1}^{6}b_{p,i}(t),\\
+\bar T_p&=\frac{1}{6}\sum_{i=1}^{6}T_{p,i},\qquad
+\bar E_p=\frac{1}{6}\sum_{i=1}^{6}E_{p,i}.
+\end{aligned}
+\label{eq:responses}
+\end{equation}
+Each bandwidth record is mapped to the same 100-millisecond grid, and zero-padding after completion preserves one common time axis. Traffic reduction is $1-\bar T_{\mathrm{offload}}/\bar T_{\mathrm{pull}}$, and elapsed-time reduction is $1-\bar E_{\mathrm{offload}}/\bar E_{\mathrm{pull}}$. The bandwidth curve supplies the temporal distribution, the counter difference supplies the complete traffic volume, and the registered record boundaries define elapsed time.
+
+\begin{table*}[!t]
+\caption{Experimental environment. eDMA denotes Connected's abstracted input/output instruction-set interface; Query~6 denotes the TPC-H decision-support query used here.}
+\label{tab:environment}
+\centering
+\small
+\renewcommand{\arraystretch}{1.08}
+\begin{tabularx}{\textwidth}{@{}P{0.16\textwidth}Y@{}}
+\toprule
+Component & Configuration \\
+\midrule
+Client host & Intel Xeon Bronze 3204 at 1.90\,GHz, 12 logical processors, 64\,GiB memory; Ubuntu 24.04.1 LTS with Linux kernel 6.14.0-35; analytical container limited to 8 processors and 24\,GiB; no data volume mounted \\
+Storage host & AMD EPYC 7742, 256 logical processors, 1\,TiB memory; Ubuntu 24.04.4 LTS with Linux kernel 6.17.0-35; WebAssembly container limited to 10 processors and 24\,GiB beside a read-only S3 gateway container limited to 4 processors and 4\,GiB \\
+Network path & Same-rack 100\,Gbit/s fabric; direct container addressing without service indirection or address translation; effective path MTU 1450 bytes; IPv4 TCP with BBR congestion control at both endpoints; HTTP without TLS for the S3 scan and Result Return; bidirectional client-link counters sampled every 100\,ms \\
+Analytical engine & Apache DataFusion 53.1.0 with Apache Iceberg integration 0.10.0 and Apache Arrow and Parquet 58.1.0, all Apache-2.0 licensed, at 16 target partitions \\
+Storage application & wasmtime 45.0.3 WebAssembly runtime, Apache-2.0 licensed; asynchronous eDMA input/output at in-flight depth 8; scalar-only Result Return \\
+Provisioned storage & versitygw 1.4.1 read-only S3 gateway, Apache-2.0 licensed, over one CephFS-backed 256\,GiB volume; Rook 1.19.0, Apache-2.0 licensed, with Ceph 19.2.1, LGPL licensed; Kubernetes 1.34.3 orchestration, Apache-2.0 licensed \\
+Dataset & TPC-H line-item table at scale factor 100; one immutable Iceberg snapshot with 50 Parquet files and whole-data-file scan granularity; fixed Query~6 parameters returning one DECIMAL(38,4) scalar \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\begin{table*}[!t]
+\caption{Controlled query paths. eDMA denotes Connected's abstracted input/output instruction-set interface; Query~6 is the TPC-H decision-support query used here; compute-pulls-data denotes the remote scan to the client.}
+\label{tab:design}
+\centering
+\small
+\renewcommand{\arraystretch}{1.08}
+\begin{tabularx}{\textwidth}{@{}P{0.20\textwidth}P{0.38\textwidth}Y@{}}
+\toprule
+Dimension & DataFusion compute-pulls-data & WebAssembly data operation offloading \\
+\midrule
+Dataset & \multicolumn{2}{>{\centering\arraybackslash}p{0.76\textwidth}@{}}{One Iceberg snapshot, Query~6, Parquet files, projected columns, predicates, and ordered byte ranges} \\
+Operation site & DataFusion client & Storage node \\
+Input/output path & Remote Iceberg/Parquet scan & Asynchronous reads through eDMA \\
+Client-link payload & Iceberg metadata and remote Parquet scan & Iceberg metadata, operation request, and final scalar \\
+Measured responses & \multicolumn{2}{>{\centering\arraybackslash}p{0.76\textwidth}@{}}{Client-link bandwidth over query time; transferred traffic; end-to-end elapsed time; scalar result} \\
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+\subsection{Workload and Decision Rule}
+
+The workload instantiates the scan-oriented selection and aggregation structure of TPC-H Query~6 over the line-item table at scale factor 100 \cite{tpch2022}. It selects ship dates from 1994, discounts from 0.05 through 0.07, and quantities below 24. It returns the sum of extended price multiplied by discount as one exact decimal scalar, with registered expected value 12{,}330{,}426{,}888.4637. Every measurement uses one immutable unpartitioned Iceberg snapshot, its 50 Parquet files at whole-data-file scan-task granularity, registered query parameters, ordered byte ranges with offsets and lengths, and one scalar definition. Table~\ref{tab:environment} reports the measured platform, and Table~\ref{tab:design} summarizes the controlled query paths. The DataFusion path plans the scan from Iceberg metadata and applies column projection and predicate-based Parquet row-group pruning before client execution. The storage-node path executes the registered Wasm application over the ordered byte ranges, and both paths produce the typed scalar.
+
+The network-performance experiment uses twelve records in six paired cycles. Compute-pulls-data precedes offloading in cycles one, three, and five; offloading precedes compute-pulls-data in cycles two, four, and six. Each path therefore appears three times in each ordinal position. One unrecorded same-path warm-up immediately precedes each recorded query, and a fresh analytical client begins the measured record. The end-to-end interval includes plan preparation: it starts before construction of the Iceberg scan plan and ends when the complete scalar becomes available at the client.
+
+The primary responses are bidirectional client-link traffic and end-to-end elapsed time. Interface-counter differences at the record boundaries supply total traffic. Bidirectional accounting includes client-to-storage requests and storage-to-client transfers. The DataFusion condition contains the client--storage S3 flow; the Wasm+eDMA condition contains its S3 planning flows, operation request, and Result Return flows. Interface-counter sample rates are mapped to record-relative 100-millisecond bins by overlap-duration weighting. Records are zero-padded after completion before each path's arithmetic-mean trace is computed. The paired contrast reports both network-performance responses for data operation offloading.
+
+Each condition and paired difference is summarized across six records with a mean and a two-sided 95\% Student confidence interval. One record is the condition-summary unit, and one complete cycle is the paired-test unit. Exact paired sign-flip tests enumerate all 64 sign assignments and include ties. Network acceleration is established when Wasm+eDMA storage-node execution yields both lower traffic and lower elapsed time than DataFusion compute-pulls-data. Each response must reach a one-sided probability below $0.025$.
+
+\FloatBarrier
+
+\section{Network Acceleration}
+\label{sec:network}
+
+\ifdefined\MeasuredResultBindings
+\NetworkResultParagraph
+
+The bandwidth traces locate the traffic reduction within the complete query interval. Compute-pulls-data begins with metadata and scan traffic, produces repeated Parquet-read bursts, and continues transferring data until its mean completion line. Its largest mean burst exceeds 10 gigabits per second, and scan bursts recur across the interval. These bursts expose remote-scan demand over the measured client link. The Wasm+eDMA trace remains adjacent to the horizontal axis at the main scale because the complete mean client-link transfer is 26.3~KiB. Its mean completion line occurs at 19.113 seconds, before the compute-pulls-data trace has completed its remote scan. Every completed record contributes zero bandwidth through the common time-axis endpoint, while record-boundary counters retain the exact total transferred traffic.
+
+The paired result connects this temporal shape to complete query performance. Compute-pulls-data transfers 4.547~GiB over 59.491 seconds on average. Wasm+eDMA transfers Iceberg planning traffic, the operation request, and scalar Result Return and completes in 19.113 seconds on average. The two paths return the same exact decimal scalar, 12{,}330{,}426{,}888.4637, in every record. The paired difference is 4.547~GiB of client-link traffic and 40.378 seconds of elapsed time.
+
+\begin{figure*}[!t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  width=0.92\textwidth,
+  height=0.285\textwidth,
+  xmin=0,
+  xmax=\BandwidthTimeMax,
+  xlabel={Elapsed time from record start (seconds)},
+  ylabel={Client-link bandwidth (gigabits per second)},
+  ymin=0,
+  ymax=\BandwidthYMax,
+  grid=major,
+  grid style={gridgray},
+  tick label style={font=\footnotesize},
+  label style={font=\footnotesize},
+  legend style={font=\footnotesize,draw=none,at={(0.5,1.02)},anchor=south,legend columns=2}
+]
+\addplot+[conventional,no marks,line width=1.2pt,const plot] coordinates {\ConventionalBandwidthCoordinates};
+\addlegendentry{Compute-pulls-data}
+\addplot+[connected,no marks,line width=1.4pt,const plot] coordinates {\OffloadBandwidthCoordinates};
+\addlegendentry{WebAssembly data operation offloading}
+\addplot+[conventional,no marks,densely dotted,line width=0.9pt,forget plot] coordinates {(\ConventionalMeanCompletion,0) (\ConventionalMeanCompletion,\BandwidthYMax)};
+\addplot+[connected,no marks,densely dotted,line width=0.9pt,forget plot] coordinates {(\OffloadMeanCompletion,0) (\OffloadMeanCompletion,\BandwidthYMax)};
+\end{axis}
+\begin{axis}[
+  width=0.29\textwidth,
+  height=0.12\textwidth,
+  at={(0.59\textwidth,0.165\textwidth)},
+  anchor=north west,
+  xmin=-0.05,
+  xmax=1.05,
+  ymin=0,
+  ymax=0.0023,
+  xtick={0,0.5,1.0},
+  ytick={0,0.001,0.002},
+  yticklabels={0,1,2},
+  scaled y ticks=false,
+  xlabel={Elapsed time (seconds)},
+  axis background/.style={fill=white},
+  grid=major,
+  grid style={gridgray},
+  tick label style={font=\scriptsize},
+  label style={font=\scriptsize},
+  title={Wasm+eDMA detail},
+  title style={font=\scriptsize}
+]
+\addplot+[connected,no marks,line width=1.1pt,const plot] coordinates {\OffloadBandwidthCoordinates};
+\end{axis}
+\end{tikzpicture}
+\caption{Client-link bandwidth over query time. Compute-pulls-data denotes the remote scan to the client. Curves are arithmetic means over six records in 100-millisecond bins with zero-padding after completion; vertical lines indicate mean completion time. The inset magnifies the first second of offload bandwidth in megabits per second. Wasm: WebAssembly; eDMA: Connected's abstracted input/output instruction-set interface. \FigureResultCaption}
+\label{fig:bandwidth}
+\end{figure*}
+
+\begin{table*}[!t]
+\caption{Network performance. Wasm: WebAssembly; eDMA: Connected's abstracted input/output instruction-set interface; compute-pulls-data: the remote scan to the client.}
+\label{tab:results}
+\centering
+\small
+\renewcommand{\arraystretch}{1.08}
+\setlength{\tabcolsep}{3pt}
+\begin{tabularx}{\textwidth}{@{}P{0.20\textwidth}P{0.24\textwidth}P{0.24\textwidth}Y@{}}
+\toprule
+Entry & Client-link traffic & End-to-end elapsed time & Scalar and decision \\
+\midrule
+\PracticalResultRows
+\bottomrule
+\end{tabularx}
+\end{table*}
+
+Figure~\ref{fig:bandwidth} places network-performance bandwidth and completion on one time axis. The DataFusion trace contains Iceberg metadata and the remote Parquet scan crossing the client link. The storage-node trace contains Iceberg metadata, the operation request, and Result Return carrying the final scalar. Record-boundary interface counters supply the traffic totals in Table~\ref{tab:results}. Wasm+eDMA storage-node execution transforms the client data path from a remote columnar scan into an operation request and compact Result Return.
+\fi
+
+\section{Storage Execution}
+\label{sec:storage}
+
+One Ops-provisioned physical storage space hosts the immutable Iceberg snapshot and its Parquet file set. Iceberg metadata identifies the snapshot, projected columns, predicates, and ordered byte ranges presented to every execution path. The cross-node route connects the DataFusion client to this provisioned storage node. Dev-side operation placement determines whether the remote scan or Result Return traverses that route. DataFusion evaluates Query~6 after the remote scan reaches the client. Storage-node Wasm performs its filter and aggregate beside the provisioned data through eDMA, and Result Return sends the scalar. \StorageResultSentence
+
+The Ops--Dev separation maps the provisioned data to the measured client-link path. Ops fixes the physical storage space, Iceberg snapshot, and storage-node route. In compute-pulls-data, the Iceberg/Parquet scan crosses that route before filtering and aggregation complete. In data operation offloading, the Dev-supplied Wasm application completes the same operation within the storage node through eDMA. Result Return sends the completed scalar across the client link. The network payload therefore follows operation placement over one provisioned storage route.
+
+\section{Discussion}
+\label{sec:discussion}
+
+\DiscussionResultParagraph
+
+The Ops--Dev separation places the provisioned dataset on the Ops side and the Query~6 storage application on the Dev side. Iceberg planning and Parquet pruning produce the DataFusion scan across the client link. The Wasm application completes the operation beside the provisioned data. Result Return carries the scalar from the storage node to the client. Client-link bandwidth shows the temporal shape of each network path, while record-boundary counters provide total traffic. End-to-end elapsed time connects those network paths to query completion.
+
+The two payload forms explain the measured client-link traffic contrast. Iceberg planning, column projection, predicate-based Parquet pruning, filtering, and aggregation are present in the compute-pulls-data path, but its selected Parquet data still crosses the client link before the final scalar is formed. The Wasm storage application forms that scalar beside the provisioned files. Both reductions arise while the mean compute-pulls-data bandwidth remains below one percent of the 100~Gbit/s link rate, so neither reduction reflects relief of a saturated link. The bandwidth plot exposes this traffic change over time, and the paired measurements establish the accompanying elapsed-time reduction. For this Query~6 path, Dev-controlled operation placement converts the Ops-provisioned storage route into a faster data-lake network path without changing the provisioned dataset.
+
+\section{Conclusion}
+\label{sec:conclusion}
+
+The cross-node experiment executes Query~6 over an Ops-provisioned Iceberg/Parquet dataset. The DataFusion path pulls the pruned Iceberg/Parquet scan to the client. The Dev-side Wasm storage application performs filtering and aggregation beside the Parquet files through eDMA, and Result Return sends the scalar. \ConclusionResultSentence{} Client-link bandwidth, transferred traffic, and end-to-end elapsed time establish the performance gain of programmable data operation offloading. The measured path provides high-performance network execution for Iceberg/Parquet Query~6.
+
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+
+\end{document}

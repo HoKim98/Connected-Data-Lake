@@ -1,0 +1,22 @@
+# Final review attempt 003 — PDF-only reviewer A (verbatim)
+
+- Frozen input: SHA-256 `df665476f955054efe5c7b728248ccb7490cf13ce6bbc237318e7de0ac1a954f`
+- Input available to reviewer: the frozen PDF only, with the neutral rubric.
+
+PDF read: pages 1-8
+
+Milestone labels: all 114 applicable milestones `Accept` except G04 `Minor Revision`.
+
+Element labels: all 24 elements `Accept` except citations `Minor Revision`.
+
+Verification notes supporting the Accept labels (adversarial checks performed): traffic reduction 1 − 26.3 KiB/4.547 GiB = 99.99945% rounds to the printed 99.999%; elapsed reduction 1 − 19.113/59.491 = 67.87% rounds to 67.9%; paired difference 59.491 − 19.113 = 40.378 s as printed; 2^6 = 64 sign assignments and 1/64 = 0.0156 < 0.025 as printed; mean pull bandwidth 4.547 GiB/59.491 s ≈ 0.66 Gbit/s, consistent with the "below one percent of the 100 Gbit/s link rate" statement; the inset's ~2 Mbit/s first-second burst is consistent with 26.3 KiB total transferring early; abstract is one paragraph of ~295 words (within the 250–300 band, problem → prior limit → approach → key result → contribution order, no inferential statistics); all numbers agree across abstract, Sections V–VIII, Figure 1 caption, and Table V; all five table captions and the figure caption redefine Ops/Dev/eDMA/Query 6/compute-pulls-data as used; all tables span their declared widths; exactly eight sections, one figure, five tables, eight pages; no limitations section, no version-control or driver/firmware identifiers, no code/command/hash-level detail; Figure 1 with its caption alone conveys the core result. The figure's burst pattern exceeding 10 Gbit/s itself rebuts a gateway-ceiling attack on the pull baseline, and container resource limits (8 vs 10 processors, 24 GiB each) with the explicit "each path runs with the resources of its own host by design" statement keep the placement treatment well defined.
+
+## Non-Accept findings
+
+1. **G04 — Minor Revision.** Location: page 6, Section VI ("Storage Execution"), second paragraph, "The Ops–Dev separation maps the provisioned data to the measured client-link path. ... Result Return sends the completed scalar across the client link."; and page 7, Section VII ("Discussion"), second paragraph, "The Ops–Dev separation places the provisioned dataset on the Ops side ... Result Return carries the scalar from the storage node to the client." Requirement violated: G04 — the paper must be easy to read without wasting expert time. Failure chain: read the two paragraphs in sequence → they map sentence-for-sentence onto the same four propositions (Ops–Dev separation over the fixed route → scan crosses the link in compute-pulls-data → the Wasm application completes the operation beside the provisioned data → Result Return carries the scalar) → the second telling adds no new proposition; additionally, the identical percentage pair "99.999% / 67.9%" is printed in the body four separate times (Section V first paragraph, Section VI first paragraph, Section VII, Section VIII) beyond the abstract, figure caption, and Table V, so a top-to-bottom expert reading repeatedly re-encounters already-delivered content with zero information gain.
+
+2. **Citations element — Minor Revision.** Location: page 8, reference [28]: "H. Kim and J. Kim, 'ePipe: Decomposing the WebAssembly streaming I/O tax into data-path and guest-computation costs,' 2026, manuscript." Requirement violated: references must allow an expert reader to locate and verify the cited source; every other preprint/web entry in the list carries a venue, archive number, or URL, and IEEE style expects at least an "unpublished" designation with retrievable identification where available. Failure chain: Section III (page 3) attributes two positioning claims to [28] ("ePipe decomposes Wasm streaming input/output" and "ePipe separates the WebAssembly streaming input/output path from guest computation") → a reader consulting [28] finds no journal, conference, archive identifier, or URL → the source cannot be retrieved → the two attributed related-work claims are unverifiable from the reference list as printed.
+
+Process-tagged ([process]) labels reflect only what the frozen PDF itself shows or contradicts; they do not certify external process compliance (version-control abstinence, resource/cluster usage, round timing, review cadence, record keeping, or artifact governance cannot be verified from the PDF).
+
+Label counts: Accept 136; Minor Revision 2; Major Revision 0; Reject 0.

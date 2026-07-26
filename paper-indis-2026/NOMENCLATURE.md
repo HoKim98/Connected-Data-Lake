@@ -37,7 +37,7 @@ present paper.
 | Storage Provisioning | Connected's first cross-layer handoff stage, in which Ops provisions physical storage nodes organized as Data Ponds and allocates datasets on them. | Background only as part of the source-attributed five-stage sequence. |
 | Overlay Configuration | Connected's second cross-layer handoff stage, in which Ops binds datasets to provisioned storage and applies infrastructure policies. | Background only as part of the source-attributed five-stage sequence. |
 | Logic Deployment | Connected's third cross-layer handoff stage, in which Dev supplies the data operation as a WebAssembly module. | Background only as part of the source-attributed five-stage sequence. |
-| API Binding and Execution | Connected's fourth cross-layer handoff stage, in which Dev binds the WebAssembly operation to the provisioned dataset endpoint and the storage node executes it. API denotes application programming interface at first use. | Background only as a source-defined stage name. |
+| API Binding and Execution | Connected's fourth cross-layer handoff stage, in which Dev binds the WebAssembly operation to the provisioned dataset endpoint and the storage node executes it. API is a standard form carrying no expansion, like S3, GET, HTTP, TCP, and TLS. | Background only as a source-defined stage name. |
 | Result Return | Connected's final cross-layer step that sends the processed result across the network to the client. | Abstract onward after the returned result is stated. |
 | eDMA | Connected's source-paper name for an abstracted input/output instruction-set interface that exposes common asynchronous read, write, send, and receive tasks to WebAssembly storage applications independently of the selected host implementation. The Connected paper uses eDMA as an unexpanded name. | Abstract onward after this source-attributed definition; every visual that uses eDMA defines it in its caption. |
 | WebAssembly (Wasm) | Connected's portable execution form for storage applications. | Abstract onward after “WebAssembly (Wasm)” is defined. |
@@ -60,6 +60,7 @@ present paper.
 | open-source lakehouse stack | Apache Iceberg table metadata, Parquet data files, and Apache DataFusion in the compute-pulls-data reference. | Abstract onward after all three components and their roles are stated. |
 | S3 | Standard object-storage interface term. It is not expanded in the manuscript. | Experimental Design and the evaluated data path. |
 | SQL | Standard query-language term. It is not expanded in the manuscript. | Background and Related Work. |
+| API | Standard interface term inside Connected's source-defined stage name. It is not expanded in the manuscript. | Background within the five-stage handoff names. |
 
 ## Present-paper performance vocabulary
 
@@ -162,20 +163,22 @@ appear in the abstract.
 
 Full unit names are preferred in the abstract. Abbreviated units are permitted
 in compact quantitative displays and result sentences after their meanings are
-registered here.
+registered here. GiB, KiB, and s are standard unit symbols known to the
+workshop readership; like S3, GET, HTTP, TCP, and TLS, they carry no caption
+gloss anywhere in the paper.
 
 | Unit or symbol | Meaning and scope |
 |---|---|
 | Gbit/s | Gigabits per second for client-link bandwidth in the bandwidth figure or results table. |
-| GiB | Gibibytes for compact transferred-traffic results in Network Acceleration and its visuals. |
-| KiB | Kibibytes for compact transferred-traffic results in Network Acceleration and its visuals. |
+| GiB | Gibibytes for compact transferred-traffic results in Network Acceleration and its visuals. Standard symbol; no caption definition. |
+| KiB | Kibibytes for compact transferred-traffic results in Network Acceleration and its visuals. Standard symbol; no caption definition. |
 | ms | Milliseconds for the bandwidth sampling interval in Experimental Design or a quantitative display. |
-| s | Seconds for end-to-end elapsed time in Network Acceleration result prose and quantitative displays. |
+| s | Seconds for end-to-end elapsed time in Network Acceleration result prose and quantitative displays. Standard symbol; no caption definition. |
 | % | Percent for reductions and confidence levels in Experimental Design or result-dependent sections. |
 | $p$ | Query-path index with values $\mathrm{pull}$ and $\mathrm{offload}$ in the Network Path Model. |
 | $i$ | Record index from one through six within a query path in the Network Path Model. |
-| $t$ | Boundary-relative query time in the Network Path Model. |
-| $b_{p,i}(t)$ | Client-link bandwidth for path $p$, record $i$, at boundary-relative time $t$. |
+| $t$ | Record-relative query time in the Network Path Model, measured from the registered record start. |
+| $b_{p,i}(t)$ | Client-link bandwidth for path $p$, record $i$, at record-relative time $t$. |
 | $T_{p,i}$ | Bidirectional transferred traffic for path $p$ and record $i$. |
 | $E_{p,i}$ | End-to-end elapsed time for path $p$ and record $i$. |
 | $\bar b_p(t)$, $\bar T_p$, $\bar E_p$ | Six-record arithmetic means of client-link bandwidth, transferred traffic, and end-to-end elapsed time for path $p$. |
@@ -184,24 +187,36 @@ registered here.
 
 | Name | Meaning | Permitted scope |
 |---|---|---|
-| Kubernetes | Orchestration system named by Connectable. | Background with predecessor citation. |
-| Ceph | Storage system named by the cited Skyhook and DoCeph work. | Related Work only. |
+| Kubernetes | Orchestration system named by Connectable. | Background with predecessor citation; environment table with version. |
+| Ceph | Storage system named by the cited Skyhook and DoCeph work. | Related Work; environment table with version. |
 
-Hardware models, operating-system and library versions, firmware identifiers,
-driver identifiers, runtime identities, and licenses have no permitted
-manuscript scope. “Storage node” is used consistently for the evaluated
-execution endpoint.
+Driver and firmware identifiers have no permitted manuscript scope. Processor
+models, memory capacities, operating-system and kernel versions, open-source
+package versions, licenses, and transport parameters appear in the
+experimental-environment table as guideline-25 environment facts. “Storage
+node” is used consistently for the evaluated execution endpoint.
+
+| Environment name or symbol | Meaning and scope |
+|---|---|
+| Intel Xeon Bronze 3204 / AMD EPYC 7742 | Processor product names of the client and storage hosts. Environment table only. |
+| GHz / TiB / LTS | Standard frequency, binary-capacity, and long-term-support forms. No gloss anywhere; environment table only. |
+| MTU / IPv4 / BBR | Standard network forms for maximum transmission unit, Internet Protocol version 4, and the BBR congestion-control algorithm. Expert-known; no gloss; environment table only. |
+| Apache-2.0 / LGPL | Standard open-source license identifiers. No gloss; environment table only. |
+| DECIMAL(38,4) | Standard SQL exact-decimal type notation for the Query 6 scalar. Experimental Design and environment table. |
+| wasmtime | WebAssembly runtime product name with version. Environment table only. |
+| versitygw | Read-only S3 gateway product name with version. Environment table only. |
+| CephFS / Rook | Storage-platform product names backing the provisioned volume. Environment table only (Ceph also remains registered for Related Work). |
 
 ## Visual self-containment register
 
 | Visual | Caption-local definitions and registered compact forms |
 |---|---|
 | Dual-layer roles table | The caption defines Ops, Dev, and eDMA. |
-| Data-lake execution taxonomy | The caption defines Ops, Dev, eDMA, and TPC-H Query 6. The table uses the self-contained “Presto with computational storage” label and spells out WebAssembly where the full term is needed. |
-| Experimental-environment table | The caption defines Ops, Dev, and eDMA. The workload row uses a plain-language decision-support operation; S3 retains its registered standard form. |
-| Controlled-query-paths table | The caption defines eDMA and TPC-H Query 6; the table spells out WebAssembly. |
-| Client-link-bandwidth figure | The caption defines Wasm, eDMA, GiB, KiB, and s; both axis units are written as full unit names. |
-| Network-performance table | The caption defines Wasm, eDMA, GiB, KiB, and s. Bound result rows use only those registered forms and compact quantitative symbols. |
+| Data-lake execution taxonomy | The caption defines Ops, Dev, eDMA, TPC-H Query 6, and compute-pulls-data. The table uses the self-contained “Presto with computational storage” label and spells out WebAssembly where the full term is needed. |
+| Experimental-environment table | The caption defines eDMA and Query 6. Rows carry guideline-25 environment facts; standard forms and product names carry no gloss. |
+| Controlled-query-paths table | The caption defines eDMA, TPC-H Query 6, and compute-pulls-data; the table spells out WebAssembly. |
+| Client-link-bandwidth figure | The caption defines Wasm and eDMA; both axis units are written as full unit names; standard unit symbols carry no gloss. |
+| Network-performance table | The caption defines Wasm, eDMA, and compute-pulls-data. Bound result rows use only registered standard unit symbols and compact quantitative symbols. |
 
 ## Fixed author and funding text
 

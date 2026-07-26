@@ -194,7 +194,7 @@ M.~Kwon, D.~Gouk, E.~Na, J.~Kim, J.~Kim, H.~Woo, E.~Ryu, H.~Choi, J.~Baek,
 
 \bibitem{huang2025waf}
 Z.~Huang, H.~Fan, J.~Peng, Q.~Wu, S.~Wu, C.~Yu, H.~Jin, Q.~Liu, W.~Yang, and
-  S.~Yu, ``{WAF}: An efficient {WebAssembly-Based} execution environment for
+  S.~Yu, ``{WAF}: An efficient {WebAssembly}-based execution environment for
   user-defined functions,'' in \emph{2025 IEEE 41st International Conference on
   Data Engineering}.\hskip 1em plus 0.5em minus 0.4em\relax IEEE, 2025, pp.
   1966--1980.
@@ -225,7 +225,7 @@ A.~Ramesh, T.~Huang, B.~L. Titzer, and A.~Rowe, ``Empowering {WebAssembly} with
 
 \bibitem{marcelino2025roadrunner}
 C.~Marcelino, T.~Pusztai, and S.~Nastic, ``Roadrunner: Accelerating data
-  delivery to {WebAssembly-Based} serverless functions,'' in \emph{Proceedings
+  delivery to {WebAssembly}-based serverless functions,'' in \emph{Proceedings
   of the 26th International Middleware Conference}.\hskip 1em plus 0.5em minus
   0.4em\relax ACM, 2025, pp. 354--368.
 
@@ -238,8 +238,8 @@ V.~Sreekanti, C.~Wu, X.~C. Lin, J.~Schleier-Smith, J.~M. Faleiro, J.~E.
 \bibitem{zhao2025rtsfaas}
 \BIBentryALTinterwordspacing
 J.~Zhao, H.~Liu, S.~Zhang, H.~Lu, Y.~Mao, Z.~Duan, X.~Liao, and H.~Jin,
-  ``Towards {High-Performance} transactional stateful serverless workflows with
-  {Affinity-Aware} leasing,'' in \emph{2025 USENIX Annual Technical Conference
+  ``Towards high-performance transactional stateful serverless workflows with
+  affinity-aware leasing,'' in \emph{2025 USENIX Annual Technical Conference
   (USENIX ATC 25)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association,
   2025, pp. 1535--1551. [Online]. Available:
   \url{https://www.usenix.org/conference/atc25/presentation/zhao-jianjun}
@@ -267,10 +267,10 @@ B.~Reidys, Y.~Xue, D.~Li, B.~Sukhwani, W.-M. Hwu, D.~Chen, S.~Asaad, and
 H.~H. Bazzaz, Y.~Bi, W.~Pang, M.~Yu, R.~Govindan, N.~Cardwell, N.~Dukkipati,
   M.-J. Tsai, C.~DeForeest, Y.~Jin, C.~Carver, J.~Kopa{\'n}ski, L.~Cheng, and
   A.~Vahdat, ``Preventing network bottlenecks: Accelerating datacenter services
-  with {Hotspot-Aware} placement for compute and storage,'' in \emph{22nd
-  USENIX Symposium on Networked Systems Design and Implementation (NSDI
-  25)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association, 2025, pp.
-  317--333. [Online]. Available:
+  with hotspot-aware placement for compute and storage,'' in \emph{22nd USENIX
+  Symposium on Networked Systems Design and Implementation (NSDI 25)}.\hskip
+  1em plus 0.5em minus 0.4em\relax USENIX Association, 2025, pp. 317--333.
+  [Online]. Available:
   \url{https://www.usenix.org/conference/nsdi25/presentation/bazzaz}
 \BIBentrySTDinterwordspacing
 
@@ -311,7 +311,7 @@ D.~Durner, V.~Leis, and T.~Neumann, ``Exploiting cloud object storage for
 \BIBentryALTinterwordspacing
 C.~Tang, B.~Fan, J.~Zhao, C.~Liang, Y.~Wang, B.~Wang, Z.~Qiu, L.~Qiu, B.~Ding,
   S.~Sun, S.~Che, J.~Mai, S.~Chen, Y.~Zhu, J.~Xie, Y.~Sun, Y.~Li, Y.~Zhang,
-  K.~Wang, and M.~Chen, ``Data caching for {Enterprise-Grade} {Petabyte-Scale}
+  K.~Wang, and M.~Chen, ``Data caching for enterprise-grade petabyte-scale
   {OLAP},'' in \emph{2024 USENIX Annual Technical Conference (USENIX ATC
   24)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association, 2024, pp.
   901--915. [Online]. Available:
