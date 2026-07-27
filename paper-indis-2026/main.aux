@@ -2,3 +2,146 @@
 \providecommand\hyper@newdestlabel[2]{}
 \providecommand\HyField@AuxAddToFields[1]{}
 \providecommand\HyField@AuxAddToCoFields[2]{}
+\citation{kim2026connected}
+\citation{kim2026connectable}
+\citation{kim2026connected}
+\citation{apacheiceberg2026spec,apacheparquet2026format,lamb2024datafusion,apacheicebergrust2026datafusion}
+\@writefile{toc}{\contentsline {section}{\numberline {I}Introduction}{1}{section.1}\protected@file@percent }
+\newlabel{sec:introduction}{{I}{1}{Introduction}{section.1}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces The connected, jointly used data lake and its three network uses.}}{1}{figure.1}\protected@file@percent }
+\newlabel{fig:architecture}{{1}{1}{The connected, jointly used data lake and its three network uses}{figure.1}{}}
+\citation{tpch2022}
+\citation{kim2026connectable}
+\citation{kim2026connectable}
+\citation{kim2026connected}
+\citation{kim2026connected}
+\citation{kim2026connected}
+\citation{kim2026connected}
+\citation{kim2026connected}
+\@writefile{toc}{\contentsline {section}{\numberline {II}Background}{2}{section.2}\protected@file@percent }
+\newlabel{sec:lineage}{{II}{2}{Background}{section.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-A}}Dual-Layer Data Lake}{2}{subsection.2.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-B}}Storage Applications, eDMA, and Result Return}{2}{subsection.2.2}\protected@file@percent }
+\citation{kim2026connectable,kim2026connected}
+\citation{kim2026connected}
+\citation{jain2023lakehouse}
+\citation{jain2023lakehouse,apacheiceberg2026spec}
+\citation{apacheparquet2026format}
+\citation{armbrust2015sparksql,lamb2024datafusion}
+\citation{ritter2025hana}
+\citation{vuppalapati2020snowflake,zeng2025f3}
+\citation{takahashi2025mdxii}
+\citation{lee2023aide}
+\citation{lu2025fusion,jeong2025upp}
+\citation{yang2021flexpushdown,chakraborty2022skyhook}
+\citation{ryu2025objectsql}
+\citation{ginter2026activedatalakes}
+\citation{zhang2019shredder,zhong2022xrp,zarkadas2023bpfof,moon2026offloadfs,kwon2025dockerssd}
+\citation{kim2026connected}
+\citation{huang2025waf,yang2026wio,kim2026epipe}
+\citation{seidler2025wasmio,ramesh2025wali}
+\citation{marcelino2025roadrunner}
+\citation{sreekanti2020cloudburst,zhao2025rtsfaas}
+\citation{baqershahi2026wasabi}
+\citation{kim2026epipe,marcelino2025roadrunner}
+\citation{reidys2023rackblox,bazzaz2025hotspot}
+\citation{wang2026nvmeof}
+\citation{park2025doceph,lu2026streambus}
+\citation{durner2023anyblob,tang2024alluxio}
+\citation{ren2023storage}
+\citation{kampadais2025longhorn}
+\citation{jasny2025iouring,peng2026ksfs}
+\citation{sun2025scalio,park2025doceph}
+\citation{kim2026connected}
+\@writefile{lot}{\contentsline {table}{\numberline {I}{\ignorespaces Dual-layer roles.}}{3}{table.1}\protected@file@percent }
+\newlabel{tab:lineage}{{I}{3}{Dual-layer roles}{table.1}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {III}Related Work}{3}{section.3}\protected@file@percent }
+\newlabel{sec:related}{{III}{3}{Related Work}{section.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-A}}Network and Storage Taxonomy}{3}{subsection.3.1}\protected@file@percent }
+\citation{ginter2026activedatalakes}
+\citation{ritter2025hana}
+\citation{ryu2025objectsql}
+\citation{marcelino2025roadrunner}
+\citation{kim2026connectable,kim2026connected}
+\citation{kim2026connected}
+\@writefile{lot}{\contentsline {table}{\numberline {II}{\ignorespaces Data-lake execution taxonomy.}}{4}{table.2}\protected@file@percent }
+\newlabel{tab:related}{{II}{4}{Data-lake execution taxonomy}{table.2}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {IV}Experimental Design}{4}{section.4}\protected@file@percent }
+\newlabel{sec:method}{{IV}{4}{Experimental Design}{section.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-A}}The Core Scenario and the Hypothesis}{4}{subsection.4.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-B}}Network Path Model}{4}{subsection.4.2}\protected@file@percent }
+\newlabel{eq:crossover}{{1}{4}{Network Path Model}{equation.4.1}{}}
+\citation{tpch2022}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; supporting cells instead constrain the client link to the wide-area shares.}}{5}{figure.2}\protected@file@percent }
+\newlabel{fig:overview}{{2}{5}{Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; supporting cells instead constrain the client link to the wide-area shares}{figure.2}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {III}{\ignorespaces Experimental environment.}}{5}{table.3}\protected@file@percent }
+\newlabel{tab:environment}{{III}{5}{Experimental environment}{table.3}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {IV}{\ignorespaces Measurement cells.}}{5}{table.4}\protected@file@percent }
+\newlabel{tab:design}{{IV}{5}{Measurement cells}{table.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-C}}Workload and Decision Rule}{5}{subsection.4.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {V}Network Acceleration}{6}{section.5}\protected@file@percent }
+\newlabel{sec:network}{{V}{6}{Network Acceleration}{section.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-A}}The Core Scenario: Peak Joint Use at the Line Rate}{6}{subsection.5.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-B}}Supporting: the Idle Fabric}{6}{subsection.5.2}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-C}}Supporting: Wide-Area Floors and Rate Invariance}{6}{subsection.5.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-D}}Supporting: the Synchronization--Offloading Crossover}{6}{subsection.5.4}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {VI}Storage Execution}{6}{section.6}\protected@file@percent }
+\newlabel{sec:storage}{{VI}{6}{Storage Execution}{section.6}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {VII}Discussion}{6}{section.7}\protected@file@percent }
+\newlabel{sec:discussion}{{VII}{6}{Discussion}{section.7}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {VIII}Conclusion}{6}{section.8}\protected@file@percent }
+\newlabel{sec:conclusion}{{VIII}{6}{Conclusion}{section.8}{}}
+\bibstyle{IEEEtran}
+\bibdata{refs}
+\bibcite{kim2026connected}{1}
+\bibcite{kim2026connectable}{2}
+\bibcite{apacheiceberg2026spec}{3}
+\bibcite{apacheparquet2026format}{4}
+\bibcite{lamb2024datafusion}{5}
+\bibcite{apacheicebergrust2026datafusion}{6}
+\bibcite{tpch2022}{7}
+\bibcite{jain2023lakehouse}{8}
+\bibcite{armbrust2015sparksql}{9}
+\bibcite{ritter2025hana}{10}
+\bibcite{vuppalapati2020snowflake}{11}
+\bibcite{zeng2025f3}{12}
+\bibcite{takahashi2025mdxii}{13}
+\bibcite{lee2023aide}{14}
+\bibcite{lu2025fusion}{15}
+\bibcite{jeong2025upp}{16}
+\bibcite{yang2021flexpushdown}{17}
+\bibcite{chakraborty2022skyhook}{18}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Median end-to-end elapsed time across the four cells (left) and the measured synchronization--offloading crossover $N^{*}(R)$ (right).}}{7}{figure.3}\protected@file@percent }
+\newlabel{fig:results}{{3}{7}{Median end-to-end elapsed time across the four cells (left) and the measured synchronization--offloading crossover $N^{*}(R)$ (right)}{figure.3}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {V}{\ignorespaces Measured grid across the four cells.}}{7}{table.5}\protected@file@percent }
+\newlabel{tab:results}{{V}{7}{Measured grid across the four cells}{table.5}{}}
+\@writefile{toc}{\contentsline {section}{References}{7}{section*.1}\protected@file@percent }
+\bibcite{ryu2025objectsql}{19}
+\bibcite{ginter2026activedatalakes}{20}
+\bibcite{zhang2019shredder}{21}
+\bibcite{zhong2022xrp}{22}
+\bibcite{zarkadas2023bpfof}{23}
+\bibcite{moon2026offloadfs}{24}
+\bibcite{kwon2025dockerssd}{25}
+\bibcite{huang2025waf}{26}
+\bibcite{yang2026wio}{27}
+\bibcite{kim2026epipe}{28}
+\bibcite{seidler2025wasmio}{29}
+\bibcite{ramesh2025wali}{30}
+\bibcite{marcelino2025roadrunner}{31}
+\bibcite{sreekanti2020cloudburst}{32}
+\bibcite{zhao2025rtsfaas}{33}
+\bibcite{baqershahi2026wasabi}{34}
+\bibcite{reidys2023rackblox}{35}
+\bibcite{bazzaz2025hotspot}{36}
+\bibcite{wang2026nvmeof}{37}
+\bibcite{park2025doceph}{38}
+\bibcite{lu2026streambus}{39}
+\bibcite{durner2023anyblob}{40}
+\bibcite{tang2024alluxio}{41}
+\bibcite{ren2023storage}{42}
+\bibcite{kampadais2025longhorn}{43}
+\bibcite{jasny2025iouring}{44}
+\bibcite{peng2026ksfs}{45}
+\bibcite{sun2025scalio}{46}
+\gdef \@abspage@last{8}

@@ -21,6 +21,18 @@ struct Args {
     /// loaded) and loaded/host-load-evidence.
     #[arg(long)]
     campaign_root: PathBuf,
+    /// Collected r12 core-scenario root (12 records under the held
+    /// line-rate peak, with host-load-evidence). When given, the core
+    /// scenario's three registered responses, the H verdict, and the
+    /// line-rate gates are computed and lead the output.
+    #[arg(long)]
+    r12_root: Option<PathBuf>,
+    /// Compute and emit only the r12 core-scenario analysis (H verdict and
+    /// line-rate/service gates) from --r12-root, without reading the
+    /// supporting bandwidth-sweep cells. Used to bind the core result while a
+    /// supporting cell is still being (re)collected.
+    #[arg(long)]
+    core_only: bool,
     #[arg(long)]
     analysis_json: PathBuf,
     #[arg(long)]
@@ -53,6 +65,23 @@ fn main() -> Result<()> {
             "refusing to overwrite {}",
             output.display()
         );
+    }
+    if args.core_only {
+        let root = args
+            .r12_root
+            .as_ref()
+            .context("--core-only requires --r12-root")?;
+        let core = core_scenario_analysis(root)?;
+        let mut m = Map::new();
+        m.insert("schema_version".into(), json!("indis26.r11-analysis.v1"));
+        m.insert("core_scenario".into(), core);
+        let analysis = Value::Object(m);
+        publish(
+            &args.analysis_json,
+            canonical_json(&analysis).as_bytes(),
+        )?;
+        println!("core-only analysis written to {}", args.analysis_json.display());
+        return Ok(());
     }
     let mut cells: BTreeMap<String, Vec<Rec>> = BTreeMap::new();
     for (tier, expected) in CELLS {
@@ -213,16 +242,30 @@ fn main() -> Result<()> {
         );
     }
 
-    let analysis = json!({
-        "schema_version": "indis26.r11-analysis.v1",
-        "expected_canonical_scaled_integer": EXPECTED_SCALAR,
-        "grids": Value::Object(grids),
-        "q1_idle_fabric": q1,
-        "q2_loaded": q2,
-        "q3_wide_area": Value::Object(q3),
-        "q4_crossover": Value::Object(q4),
-        "gate_all_floors": floor_all,
-    });
+    let core_scenario = match &args.r12_root {
+        Some(root) => Some(core_scenario_analysis(root)?),
+        None => None,
+    };
+
+    let mut analysis_map = Map::new();
+    analysis_map.insert(
+        "schema_version".into(),
+        json!("indis26.r11-analysis.v1"),
+    );
+    analysis_map.insert(
+        "expected_canonical_scaled_integer".into(),
+        json!(EXPECTED_SCALAR),
+    );
+    if let Some(core) = core_scenario {
+        analysis_map.insert("core_scenario".into(), core);
+    }
+    analysis_map.insert("grids".into(), Value::Object(grids));
+    analysis_map.insert("q1_idle_fabric".into(), q1);
+    analysis_map.insert("q2_loaded".into(), q2);
+    analysis_map.insert("q3_wide_area".into(), Value::Object(q3));
+    analysis_map.insert("q4_crossover".into(), Value::Object(q4));
+    analysis_map.insert("gate_all_floors".into(), json!(floor_all));
+    let analysis = Value::Object(analysis_map);
 
     let canonical = canonical_json(&analysis);
     let tex = render_tex(&analysis)?;
@@ -232,6 +275,149 @@ fn main() -> Result<()> {
     publish(&args.grid_csv, csv.as_bytes())?;
     println!("r11_analysis_complete=true");
     Ok(())
+}
+
+const LINE_RATE_GATE_BPS: f64 = 11_250_000_000.0;
+const SERVICE_SHARE_GATE_BPS: f64 = CEILING_BPS * 0.85;
+
+fn relative_verdict(a_over_c: f64) -> &'static str {
+    if a_over_c >= 1.05 {
+        "superior"
+    } else if a_over_c > 0.95 {
+        "equal"
+    } else {
+        "inferior"
+    }
+}
+
+fn median_log_bps(
+    path: &Path,
+    field: &str,
+    window: (u128, u128),
+) -> Result<u64> {
+    let text = fs::read_to_string(path)
+        .with_context(|| format!("read sampler log {}", path.display()))?;
+    let prefix = format!("{field}=");
+    let mut values = Vec::new();
+    for line in text.lines() {
+        let Some(rest) = line.strip_prefix("utc=") else { continue };
+        let mut parts = rest.split_whitespace();
+        let Some(stamp) = parts.next() else { continue };
+        let Some(value) = parts
+            .clone()
+            .find_map(|part| part.strip_prefix(prefix.as_str()))
+        else {
+            continue;
+        };
+        let Ok(epoch) = parse_rfc3339_ns(stamp) else { continue };
+        if epoch >= window.0 && epoch <= window.1 {
+            values.push(value.parse::<u64>()?);
+        }
+    }
+    ensure!(
+        !values.is_empty(),
+        "no {field} samples inside the record window in {}",
+        path.display()
+    );
+    values.sort_unstable();
+    Ok(median_x2(&values) / 2)
+}
+
+fn core_scenario_analysis(root: &Path) -> Result<Value> {
+    let records = read_cell(root, "loaded", 12)?;
+    let window = loaded_window(&records)?;
+    let arm = |code: char| -> (Vec<u64>, Vec<u64>) {
+        let subset: Vec<&Rec> =
+            records.iter().filter(|r| r.path_code == code).collect();
+        (
+            subset.iter().map(|r| r.elapsed_ns).collect(),
+            subset.iter().map(|r| r.traffic_bytes).collect(),
+        )
+    };
+    let (a_elapsed, a_traffic) = arm('A');
+    let (c_elapsed, c_traffic) = arm('C');
+    ensure!(
+        a_elapsed.len() == 6 && c_elapsed.len() == 6,
+        "core scenario expects six records per arm"
+    );
+
+    let bandwidth_a = median_x2(&a_traffic) as f64 / 2.0;
+    let bandwidth_c = median_x2(&c_traffic) as f64 / 2.0;
+    let latency_a = median_x2(&a_elapsed) as f64 / 2.0;
+    let latency_c = median_x2(&c_elapsed) as f64 / 2.0;
+    let total_a: u64 = a_elapsed.iter().sum();
+    let total_c: u64 = c_elapsed.iter().sum();
+
+    let responses = [
+        ("bandwidth_bytes_per_query", bandwidth_a, bandwidth_c),
+        ("latency_ns", latency_a, latency_c),
+        ("total_elapsed_ns", total_a as f64, total_c as f64),
+    ];
+    let mut response_map = Map::new();
+    let mut superior = 0u32;
+    let mut equal = 0u32;
+    for (name, a, c) in responses {
+        let ratio = a / c;
+        let verdict = relative_verdict(ratio);
+        match verdict {
+            "superior" => superior += 1,
+            "equal" => equal += 1,
+            _ => {}
+        }
+        response_map.insert(
+            name.to_owned(),
+            json!({
+                "pull": fixed4(a),
+                "offload": fixed4(c),
+                "pull_over_offload": fixed4(ratio),
+                "offload_verdict": verdict,
+            }),
+        );
+    }
+    let hypothesis_holds = superior >= 2 && superior + equal == 3;
+
+    let host_dir = root.join("host-load-evidence");
+    let egress_median =
+        median_log_bps(&host_dir.join("pain-a100.log"), "tx_bps", window)?;
+    let total_rx_median =
+        median_log_bps(&host_dir.join("load-rx.log"), "rx_bps", window)?;
+    let filler_rx_median = median_log_bps(
+        &host_dir.join("filler-rx.log"),
+        "filler_rx_bps",
+        window,
+    )?;
+    // The load host's aggregate receive counter carries both the gateway
+    // pulls and the filler; the service-path share is the difference of the
+    // two window medians.
+    let service_share =
+        total_rx_median.saturating_sub(filler_rx_median) as f64;
+    let storage_pod_cpu = median_log_bps(
+        &host_dir.join("pain-a100.log"),
+        "pod_cpu_cores_x1000",
+        window,
+    )?;
+    let client_pod_cpu = median_log_bps(
+        &host_dir.join("client-c432.log"),
+        "pod_cpu_cores_x1000",
+        window,
+    )?;
+
+    Ok(json!({
+        "responses": Value::Object(response_map),
+        "superior_count": superior,
+        "equal_count": equal,
+        "hypothesis_holds": hypothesis_holds,
+        "gate_line_rate_egress": egress_median as f64 >= LINE_RATE_GATE_BPS,
+        "egress_median_bps": egress_median,
+        "gate_service_share": service_share >= SERVICE_SHARE_GATE_BPS,
+        "service_share_median_bps": service_share as u64,
+        "load_host_total_rx_median_bps": total_rx_median,
+        "filler_median_bps": filler_rx_median,
+        "utilization": {
+            "storage_pod_cpu_cores_x1000_median": storage_pod_cpu,
+            "client_pod_cpu_cores_x1000_median": client_pod_cpu,
+        },
+    }))
 }
 
 fn read_cell(root: &Path, tier: &str, expected: usize) -> Result<Vec<Rec>> {
@@ -538,8 +724,8 @@ fn render_tex(analysis: &Value) -> Result<String> {
 
     // Figure coordinates over the five-cell grid.
     let cells = [
+        ("loaded", "Line-rate peak"),
         ("fabric", "100G idle"),
-        ("loaded", "100G saturated"),
         ("1g", "1G"),
         ("250m", "250M"),
         ("100m", "100M"),
@@ -582,13 +768,36 @@ fn render_tex(analysis: &Value) -> Result<String> {
     }
     bind("rElevenNStarCoords", n_star_coords.trim_end().to_owned());
 
-    // Results-table body.
+    // Results-table body: every gate cell carries the registered bound and
+    // the measured value so the table reads as pass/fail evidence on its own.
+    let floor_1g = num("/q3_wide_area/floor_1g/ratio_a_over_c")?;
+    let floor_250m = num("/q3_wide_area/floor_250m/ratio_a_over_c")?;
+    let floor_100m = num("/q3_wide_area/floor_100m/ratio_a_over_c")?;
+    let collapse = num("/q3_wide_area/a_collapse_100m_over_fabric")?;
+    let loaded_ratio = num("/q2_loaded/loaded_elapsed_ratio_a_over_c")?;
+    let n_star_fabric = analysis
+        .pointer("/q4_crossover/fabric/n_star")
+        .and_then(Value::as_f64);
     let gate_notes = [
-        ("fabric", "Crossover baseline"),
-        ("loaded", "Two-of-three; pain gates held"),
-        ("1g", "Floor 2.5$\\times$"),
-        ("250m", "Floor 6$\\times$"),
-        ("100m", "Floor 15$\\times$; collapse"),
+        (
+            "fabric",
+            match n_star_fabric {
+                Some(n) => format!("$N^{{*}}={n:.1}$ queries"),
+                None => "$N^{*}$: never".to_owned(),
+            },
+        ),
+        (
+            "loaded",
+            format!("2-of-3: {loaded_ratio:.1}$\\times$ under held load"),
+        ),
+        ("1g", format!("floor 2.5$\\times$ $\\to$ {floor_1g:.1}$\\times$")),
+        ("250m", format!("floor 6$\\times$ $\\to$ {floor_250m:.1}$\\times$")),
+        (
+            "100m",
+            format!(
+                "floor 15$\\times$ $\\to$ {floor_100m:.1}$\\times$; collapse {collapse:.1}$\\times$"
+            ),
+        ),
     ];
     let mut rows = String::new();
     for ((tier, label), (_, note)) in cells.iter().zip(gate_notes.iter()) {
@@ -615,9 +824,82 @@ fn render_tex(analysis: &Value) -> Result<String> {
             human_traffic(med_traffic(tier, "A")?),
             seconds1(med_seconds(tier, "C")?),
             human_traffic(med_traffic(tier, "C")?),
+            note = note,
         ));
     }
     bind("rElevenGridRows", rows.trim_end().to_owned());
+
+    // Core-scenario bindings, present when the r12 root was analyzed.
+    if analysis.pointer("/core_scenario").is_some() {
+        let core = |pointer: &str| -> Result<f64> {
+            num(&format!("/core_scenario{pointer}"))
+        };
+        bind(
+            "rTwelveEgressGbits",
+            format!("{:.1}", core("/egress_median_bps")? * 8.0 / 1e9),
+        );
+        bind(
+            "rTwelveServiceGbits",
+            format!("{:.1}", core("/service_share_median_bps")? * 8.0 / 1e9),
+        );
+        bind(
+            "rTwelveBandwidthPull",
+            human_traffic(core("/responses/bandwidth_bytes_per_query/pull")?),
+        );
+        bind(
+            "rTwelveBandwidthOffload",
+            human_traffic(core(
+                "/responses/bandwidth_bytes_per_query/offload",
+            )?),
+        );
+        bind(
+            "rTwelveLatencyPull",
+            seconds1(core("/responses/latency_ns/pull")? / 1e9),
+        );
+        bind(
+            "rTwelveLatencyOffload",
+            seconds1(core("/responses/latency_ns/offload")? / 1e9),
+        );
+        bind(
+            "rTwelveTotalPull",
+            seconds1(core("/responses/total_elapsed_ns/pull")? / 1e9),
+        );
+        bind(
+            "rTwelveTotalOffload",
+            seconds1(core("/responses/total_elapsed_ns/offload")? / 1e9),
+        );
+        bind(
+            "rTwelveLatencyRatio",
+            format!(
+                "{:.1}",
+                core("/responses/latency_ns/pull_over_offload")?
+            ),
+        );
+        bind(
+            "rTwelveStorageCores",
+            format!(
+                "{:.1}",
+                core("/utilization/storage_pod_cpu_cores_x1000_median")?
+                    / 1000.0
+            ),
+        );
+        bind(
+            "rTwelveClientCores",
+            format!(
+                "{:.1}",
+                core("/utilization/client_pod_cpu_cores_x1000_median")?
+                    / 1000.0
+            ),
+        );
+        let holds = analysis
+            .pointer("/core_scenario/hypothesis_holds")
+            .and_then(Value::as_bool)
+            .ok_or_else(|| anyhow!("missing hypothesis verdict"))?;
+        bind(
+            "rTwelveHypothesisVerdict",
+            if holds { "holds" } else { "fails" }.to_owned(),
+        );
+    }
     Ok(tex)
 }
 

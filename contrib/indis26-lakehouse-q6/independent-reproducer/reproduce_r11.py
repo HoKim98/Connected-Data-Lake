@@ -257,14 +257,131 @@ def pain_summary(path, lo, hi):
     return median, above_fabric, above_storage
 
 
+LINE_RATE_GATE_BPS = 11_250_000_000.0
+SERVICE_SHARE_GATE_BPS = CEILING_BPS * 0.85
+
+
+def relative_verdict(a_over_c):
+    if a_over_c >= 1.05:
+        return "superior"
+    if a_over_c > 0.95:
+        return "equal"
+    return "inferior"
+
+
+def median_log_bps(path, field, lo, hi):
+    prefix = field + "="
+    values = []
+    with open(path) as handle:
+        for line in handle:
+            if not line.startswith("utc="):
+                continue
+            parts = line.split()
+            stamp = parts[0][4:]
+            value = next(
+                (p[len(prefix):] for p in parts[1:] if p.startswith(prefix)),
+                None,
+            )
+            if value is None:
+                continue
+            epoch = parse_rfc3339_ns(stamp)
+            if lo <= epoch <= hi:
+                values.append(int(value))
+    if not values:
+        fail(f"no {field} samples inside the record window in {path}")
+    return median_x2(values) // 2
+
+
+def core_scenario(root):
+    records = read_cell(root, "loaded", 12)
+    lo = min(r["completed_epoch_ns"] - r["elapsed_ns"] for r in records)
+    hi = max(r["completed_epoch_ns"] for r in records)
+    if lo >= hi:
+        fail("core scenario record window is empty")
+
+    def arm(code):
+        subset = [r for r in records if r["code"] == code]
+        return (
+            [r["elapsed_ns"] for r in subset],
+            [r["traffic_bytes"] for r in subset],
+        )
+
+    a_elapsed, a_traffic = arm("A")
+    c_elapsed, c_traffic = arm("C")
+    if len(a_elapsed) != 6 or len(c_elapsed) != 6:
+        fail("core scenario expects six records per arm")
+
+    responses_input = [
+        (
+            "bandwidth_bytes_per_query",
+            median_x2(a_traffic) / 2.0,
+            median_x2(c_traffic) / 2.0,
+        ),
+        ("latency_ns", median_x2(a_elapsed) / 2.0, median_x2(c_elapsed) / 2.0),
+        ("total_elapsed_ns", float(sum(a_elapsed)), float(sum(c_elapsed))),
+    ]
+    responses = {}
+    superior = 0
+    equal = 0
+    for name, a, c in responses_input:
+        ratio = a / c
+        verdict = relative_verdict(ratio)
+        if verdict == "superior":
+            superior += 1
+        elif verdict == "equal":
+            equal += 1
+        responses[name] = {
+            "pull": fixed4(a),
+            "offload": fixed4(c),
+            "pull_over_offload": fixed4(ratio),
+            "offload_verdict": verdict,
+        }
+    host = os.path.join(root, "host-load-evidence")
+    egress_median = median_log_bps(
+        os.path.join(host, "pain-a100.log"), "tx_bps", lo, hi
+    )
+    total_rx_median = median_log_bps(
+        os.path.join(host, "load-rx.log"), "rx_bps", lo, hi
+    )
+    filler_rx_median = median_log_bps(
+        os.path.join(host, "filler-rx.log"), "filler_rx_bps", lo, hi
+    )
+    service_share = max(total_rx_median - filler_rx_median, 0)
+    storage_pod_cpu = median_log_bps(
+        os.path.join(host, "pain-a100.log"), "pod_cpu_cores_x1000", lo, hi
+    )
+    client_pod_cpu = median_log_bps(
+        os.path.join(host, "client-c432.log"), "pod_cpu_cores_x1000", lo, hi
+    )
+    return {
+        "responses": responses,
+        "superior_count": superior,
+        "equal_count": equal,
+        "hypothesis_holds": superior >= 2 and superior + equal == 3,
+        "gate_line_rate_egress": egress_median >= LINE_RATE_GATE_BPS,
+        "egress_median_bps": egress_median,
+        "gate_service_share": service_share >= SERVICE_SHARE_GATE_BPS,
+        "service_share_median_bps": service_share,
+        "load_host_total_rx_median_bps": total_rx_median,
+        "filler_median_bps": filler_rx_median,
+        "utilization": {
+            "storage_pod_cpu_cores_x1000_median": storage_pod_cpu,
+            "client_pod_cpu_cores_x1000_median": client_pod_cpu,
+        },
+    }
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--campaign-root", required=True)
+    parser.add_argument("--r12-root")
     parser.add_argument("--analysis-json", required=True)
     args = parser.parse_args()
     if os.path.exists(args.analysis_json):
         fail(f"refusing to overwrite {args.analysis_json}")
     analysis = build(args.campaign_root)
+    if args.r12_root:
+        analysis["core_scenario"] = core_scenario(args.r12_root)
     with open(args.analysis_json, "x") as handle:
         json.dump(analysis, handle, indent=2, sort_keys=True)
         handle.write("\n")

@@ -96,3 +96,15 @@
 - [x] Do not ask the user to choose the research question or experimental direction.
 - [x] Do not fabricate measurements or decisions.
 - [x] Keep every active milestone and TODO item unchecked until the completed candidate satisfies all active milestones.
+
+## Live status (update every round)
+
+- Current frozen PDF: `frozen/indis26-final-acc1380a/main.pdf`, SHA-256 `acc1380aea85b35d7b0738eaed5bf7d8b764d471c3ccf1bd7a01b3a4b5054334`, exactly 8 pages.
+- **COMPLETE: 8/8 consecutive qualifying reviews** on the unchanged frozen PDF
+  `frozen/indis26-final-acc1380a/main.pdf`, SHA-256
+  `acc1380aea85b35d7b0738eaed5bf7d8b764d471c3ccf1bd7a01b3a4b5054334`.
+  Rounds 1–8 each: element A Accept 0M/0R, element B Accept 0M/0R, INDIS-PC
+  Accept 0 accept-blocking (24/24 clean verdicts). Reports at
+  `reports/round-acc1380a-r{1..8}.md`. Final backup at
+  `backups/FINAL-8of8-acc1380a-*/`. The sole termination condition is MET;
+  this PDF is the submission candidate.

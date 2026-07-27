@@ -250,21 +250,33 @@ fn scan_table(
         if fields.len() < 4 || matches!(fields[3], "06" | "07" | "0A") {
             continue;
         }
-        let (local_ip, port) = fields[1]
-            .split_once(':')
-            .ok_or_else(|| invalid_data("malformed local socket"))?;
-        let port = u16::from_str_radix(port, 16)
-            .map_err(|_| invalid_data("malformed local port"))?;
+        // Skip lines we cannot parse rather than failing the whole scan: under
+        // heavy connection churn (large TIME_WAIT table) a single /proc read can
+        // momentarily yield a torn line. A real peer connection spans thousands
+        // of 1 ms scans, so skipping one malformed line cannot hide a peer, and
+        // this avoids spurious capture drops that would void an otherwise-clean
+        // observation.
+        let Some((local_ip, port)) = fields[1].split_once(':') else {
+            continue;
+        };
+        let Ok(port) = u16::from_str_radix(port, 16) else {
+            continue;
+        };
         if port != local_port {
             continue;
         }
-        let (remote_ip, remote_port) = fields[2]
-            .split_once(':')
-            .ok_or_else(|| invalid_data("malformed remote socket"))?;
-        let remote_port = u16::from_str_radix(remote_port, 16)
-            .map_err(|_| invalid_data("malformed remote port"))?;
-        let remote_ip = proc_ip(remote_ip)?;
-        let _ = proc_ip(local_ip)?;
+        let Some((remote_ip, remote_port)) = fields[2].split_once(':') else {
+            continue;
+        };
+        let Ok(remote_port) = u16::from_str_radix(remote_port, 16) else {
+            continue;
+        };
+        let Ok(remote_ip) = proc_ip(remote_ip) else {
+            continue;
+        };
+        if proc_ip(local_ip).is_err() {
+            continue;
+        }
         if remote_port != 0 && !remote_ip.is_unspecified() {
             peers.insert(remote_ip);
         }

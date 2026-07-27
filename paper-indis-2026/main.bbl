@@ -21,6 +21,16 @@
 \providecommand{\BIBdecl}{\relax}
 \BIBdecl
 
+\bibitem{kim2026connected}
+H.~Kim and J.~Kim, ``From ops to dev: A dual-layer programmable data lake with
+  {Kubernetes} and {WebAssembly}-based offloading,'' \emph{IEEE Access},
+  vol.~14, pp. 97\,193--97\,219, 2026.
+
+\bibitem{kim2026connectable}
+------, ``Design and validation of {K8S-Orchestrated} connectable data lake,''
+  \emph{KIISE Transactions on Computing Practices}, vol.~32, no.~5, pp.
+  183--196, 2026.
+
 \bibitem{apacheiceberg2026spec}
 \BIBentryALTinterwordspacing
 {Apache Iceberg Project}, ``Apache iceberg table specification,'' 2026,
@@ -49,16 +59,6 @@ A.~Lamb, Y.~Shen, D.~Heres, J.~Chakraborty, M.~O. Kabak, L.-C. Hsieh, and
   \url{https://rust.iceberg.apache.org/api/iceberg_datafusion/}
 \BIBentrySTDinterwordspacing
 
-\bibitem{kim2026connectable}
-H.~Kim and J.~Kim, ``Design and validation of {K8S-Orchestrated} connectable
-  data lake,'' \emph{KIISE Transactions on Computing Practices}, vol.~32,
-  no.~5, pp. 183--196, 2026.
-
-\bibitem{kim2026connected}
-------, ``From ops to dev: A dual-layer programmable data lake with
-  {Kubernetes} and {WebAssembly}-based offloading,'' \emph{IEEE Access},
-  vol.~14, pp. 97\,193--97\,219, 2026.
-
 \bibitem{tpch2022}
 \BIBentryALTinterwordspacing
 {Transaction Processing Performance Council}, ``{TPC Benchmark H} (decision
@@ -68,12 +68,9 @@ H.~Kim and J.~Kim, ``Design and validation of {K8S-Orchestrated} connectable
 \BIBentrySTDinterwordspacing
 
 \bibitem{jain2023lakehouse}
-\BIBentryALTinterwordspacing
 P.~Jain, P.~Kraft, C.~Power, T.~Das, I.~Stoica, and M.~Zaharia, ``Analyzing and
   comparing lakehouse storage systems,'' in \emph{13th Annual Conference on
-  Innovative Data Systems Research}, 2023. [Online]. Available:
-  \url{https://www.vldb.org/cidrdb/papers/2023/p92-jain.pdf}
-\BIBentrySTDinterwordspacing
+  Innovative Data Systems Research}, 2023.
 
 \bibitem{armbrust2015sparksql}
 M.~Armbrust, R.~S. Xin, C.~Lian, Y.~Huai, D.~Liu, J.~K. Bradley, X.~Meng,
@@ -89,14 +86,11 @@ D.~Ritter, M.~Andrei, S.~Cho, M.~G{\"o}rgens, T.~Lee, N.~May, A.~Pathak, and
   2025.
 
 \bibitem{vuppalapati2020snowflake}
-\BIBentryALTinterwordspacing
 M.~Vuppalapati, J.~Miron, R.~Agarwal, D.~Truong, A.~Motivala, and T.~Cruanes,
   ``Building an elastic query engine on disaggregated storage,'' in \emph{17th
   USENIX Symposium on Networked Systems Design and Implementation (NSDI
   20)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association, 2020, pp.
-  449--462. [Online]. Available:
-  \url{https://www.usenix.org/conference/nsdi20/presentation/vuppalapati}
-\BIBentrySTDinterwordspacing
+  449--462.
 
 \bibitem{zeng2025f3}
 X.~Zeng, R.~Meng, M.~Prammer, W.~McKinney, J.~M. Patel, A.~Pavlo, and H.~Zhang,
@@ -162,29 +156,20 @@ T.~Zhang, D.~Xie, F.~Li, and R.~Stutsman, ``Narrowing the gap between
   ACM, 2019, pp. 1--12.
 
 \bibitem{zhong2022xrp}
-\BIBentryALTinterwordspacing
 Y.~Zhong, H.~Li, Y.~J. Wu, I.~Zarkadas, J.~Tao, E.~Mesterhazy, M.~Makris,
   J.~Yang, A.~Tai, R.~Stutsman, and A.~Cidon, ``{XRP}: {In-Kernel} storage
   functions with {eBPF},'' in \emph{16th USENIX Symposium on Operating Systems
   Design and Implementation (OSDI 22)}.\hskip 1em plus 0.5em minus 0.4em\relax
-  USENIX Association, 2022, pp. 375--393. [Online]. Available:
-  \url{https://www.usenix.org/conference/osdi22/presentation/zhong}
-\BIBentrySTDinterwordspacing
+  USENIX Association, 2022, pp. 375--393.
 
 \bibitem{zarkadas2023bpfof}
-\BIBentryALTinterwordspacing
 I.~Zarkadas, T.~Zussman, J.~Carin, S.~Jiang, Y.~Zhong, J.~Pfefferle, H.~Franke,
   J.~Yang, K.~Kaffes, R.~Stutsman, and A.~Cidon, ``{BPF-oF}: Storage function
-  pushdown over the network,'' 2023, preprint. [Online]. Available:
-  \url{https://arxiv.org/abs/2312.06808}
-\BIBentrySTDinterwordspacing
+  pushdown over the network,'' 2023.
 
 \bibitem{moon2026offloadfs}
-\BIBentryALTinterwordspacing
 S.~Moon, D.~Han, H.~Koo, S.~Chae, D.-H. Bae, E.~Seo, and B.~Nam, ``{OffloadFS}:
-  Leveraging disaggregated storage for computation offloading,'' 2026,
-  preprint. [Online]. Available: \url{https://arxiv.org/abs/2604.13743}
-\BIBentrySTDinterwordspacing
+  Leveraging disaggregated storage for computation offloading,'' 2026.
 
 \bibitem{kwon2025dockerssd}
 M.~Kwon, D.~Gouk, E.~Na, J.~Kim, J.~Kim, H.~Woo, E.~Ryu, H.~Choi, J.~Baek,
@@ -200,12 +185,9 @@ Z.~Huang, H.~Fan, J.~Peng, Q.~Wu, S.~Wu, C.~Yu, H.~Jin, Q.~Liu, W.~Yang, and
   1966--1980.
 
 \bibitem{yang2026wio}
-\BIBentryALTinterwordspacing
 Y.~Yang, Y.~Hu, Y.~Zheng, E.~Ramos, J.~Su, A.~Quinn, and W.~Zhang, ``{WIO}:
   Upload-enabled computational storage on {CXL} {SSDs},'' \emph{arXiv preprint
-  arXiv:2604.02442}, 2026. [Online]. Available:
-  \url{https://arxiv.org/abs/2604.02442}
-\BIBentrySTDinterwordspacing
+  arXiv:2604.02442}, 2026.
 
 \bibitem{kim2026epipe}
 H.~Kim and J.~Kim, ``{ePipe}: Decomposing the {WebAssembly} streaming {I/O} tax
@@ -236,24 +218,18 @@ V.~Sreekanti, C.~Wu, X.~C. Lin, J.~Schleier-Smith, J.~M. Faleiro, J.~E.
   no.~11, pp. 2438--2452, 2020.
 
 \bibitem{zhao2025rtsfaas}
-\BIBentryALTinterwordspacing
 J.~Zhao, H.~Liu, S.~Zhang, H.~Lu, Y.~Mao, Z.~Duan, X.~Liao, and H.~Jin,
   ``Towards high-performance transactional stateful serverless workflows with
   affinity-aware leasing,'' in \emph{2025 USENIX Annual Technical Conference
   (USENIX ATC 25)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association,
-  2025, pp. 1535--1551. [Online]. Available:
-  \url{https://www.usenix.org/conference/atc25/presentation/zhao-jianjun}
-\BIBentrySTDinterwordspacing
+  2025, pp. 1535--1551.
 
 \bibitem{baqershahi2026wasabi}
-\BIBentryALTinterwordspacing
 M.~Baqershahi, C.~Lin, V.~Saosuo, P.~Chen, and M.~Shahrad, ``Hierarchical
   integration of {WebAssembly} in serverless for efficiency and
   interoperability,'' in \emph{23rd USENIX Symposium on Networked Systems
   Design and Implementation (NSDI 26)}.\hskip 1em plus 0.5em minus 0.4em\relax
-  USENIX Association, 2026, pp. 2481--2498. [Online]. Available:
-  \url{https://www.usenix.org/conference/nsdi26/presentation/baqershahi}
-\BIBentrySTDinterwordspacing
+  USENIX Association, 2026, pp. 2481--2498.
 
 \bibitem{reidys2023rackblox}
 B.~Reidys, Y.~Xue, D.~Li, B.~Sukhwani, W.-M. Hwu, D.~Chen, S.~Asaad, and
@@ -263,26 +239,19 @@ B.~Reidys, Y.~Xue, D.~Li, B.~Sukhwani, W.-M. Hwu, D.~Chen, S.~Asaad, and
   2023, pp. 182--199.
 
 \bibitem{bazzaz2025hotspot}
-\BIBentryALTinterwordspacing
 H.~H. Bazzaz, Y.~Bi, W.~Pang, M.~Yu, R.~Govindan, N.~Cardwell, N.~Dukkipati,
   M.-J. Tsai, C.~DeForeest, Y.~Jin, C.~Carver, J.~Kopa{\'n}ski, L.~Cheng, and
   A.~Vahdat, ``Preventing network bottlenecks: Accelerating datacenter services
   with hotspot-aware placement for compute and storage,'' in \emph{22nd USENIX
   Symposium on Networked Systems Design and Implementation (NSDI 25)}.\hskip
   1em plus 0.5em minus 0.4em\relax USENIX Association, 2025, pp. 317--333.
-  [Online]. Available:
-  \url{https://www.usenix.org/conference/nsdi25/presentation/bazzaz}
-\BIBentrySTDinterwordspacing
 
 \bibitem{wang2026nvmeof}
-\BIBentryALTinterwordspacing
 C.~Wang, J.~Oh, and M.~Liu, ``Co-designing traffic control with {NVMe-oF} for
   disaggregated storage: A comparative study of switched and switchless {SAN}
   architectures,'' in \emph{23rd USENIX Symposium on Networked Systems Design
   and Implementation (NSDI 26)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX
-  Association, 2026, pp. 2651--2669. [Online]. Available:
-  \url{https://www.usenix.org/conference/nsdi26/presentation/wang-chendong}
-\BIBentrySTDinterwordspacing
+  Association, 2026, pp. 2651--2669.
 
 \bibitem{park2025doceph}
 K.~Park, S.~Yoon, F.~Talibli, S.~Park, J.-H. Kwak, K.~Jeong, A.~Khan, and
@@ -293,14 +262,11 @@ K.~Park, S.~Yoon, F.~Talibli, S.~Park, J.-H. Kwak, K.~Jeong, A.~Khan, and
   1658--1666.
 
 \bibitem{lu2026streambus}
-\BIBentryALTinterwordspacing
 J.~Lu, J.~Li, Y.~Zhang, and J.~Ren, ``Bridging storage and execution: A
   semantic virtual bus for {On-Demand} application streaming,'' in \emph{23rd
   USENIX Symposium on Networked Systems Design and Implementation (NSDI
   26)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association, 2026, pp.
-  1707--1720. [Online]. Available:
-  \url{https://www.usenix.org/conference/nsdi26/presentation/lu-jun}
-\BIBentrySTDinterwordspacing
+  1707--1720.
 
 \bibitem{durner2023anyblob}
 D.~Durner, V.~Leis, and T.~Neumann, ``Exploiting cloud object storage for
@@ -308,15 +274,12 @@ D.~Durner, V.~Leis, and T.~Neumann, ``Exploiting cloud object storage for
   vol.~16, no.~11, pp. 2769--2782, 2023.
 
 \bibitem{tang2024alluxio}
-\BIBentryALTinterwordspacing
 C.~Tang, B.~Fan, J.~Zhao, C.~Liang, Y.~Wang, B.~Wang, Z.~Qiu, L.~Qiu, B.~Ding,
   S.~Sun, S.~Che, J.~Mai, S.~Chen, Y.~Zhu, J.~Xie, Y.~Sun, Y.~Li, Y.~Zhang,
   K.~Wang, and M.~Chen, ``Data caching for enterprise-grade petabyte-scale
   {OLAP},'' in \emph{2024 USENIX Annual Technical Conference (USENIX ATC
   24)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association, 2024, pp.
-  901--915. [Online]. Available:
-  \url{https://www.usenix.org/conference/atc24/presentation/tang}
-\BIBentrySTDinterwordspacing
+  901--915.
 
 \bibitem{ren2023storage}
 Z.~Ren and A.~Trivedi, ``Performance characterization of modern storage stacks:
@@ -331,30 +294,21 @@ K.~Kampadais, A.~Chazapis, and A.~Bilas, ``Optimizing the {Longhorn}
   \emph{arXiv preprint arXiv:2502.14419}, 2025.
 
 \bibitem{jasny2025iouring}
-\BIBentryALTinterwordspacing
 M.~Jasny, M.~El-Hindi, T.~Ziegler, V.~Leis, and C.~Binnig, ``High-performance
   {DBMSs} with io\_uring: When and how to use it,'' \emph{arXiv preprint
-  arXiv:2512.04859}, 2025. [Online]. Available:
-  \url{https://arxiv.org/abs/2512.04859}
-\BIBentrySTDinterwordspacing
+  arXiv:2512.04859}, 2025.
 
 \bibitem{peng2026ksfs}
-\BIBentryALTinterwordspacing
 D.~Peng and P.~Fonseca, ``{kSFS}: Repurposing a microkernel-like interface for
   fast and secure {In-Kernel} {Linux} file systems,'' in \emph{35th USENIX
   Security Symposium}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX
-  Association, 2026. [Online]. Available:
-  \url{https://www.usenix.org/conference/usenixsecurity26/presentation/peng-dinglan}
-\BIBentrySTDinterwordspacing
+  Association, 2026.
 
 \bibitem{sun2025scalio}
-\BIBentryALTinterwordspacing
 X.~Sun, M.~Zhang, Y.~Shan, K.~Chen, J.~Jiang, and Y.~Wu, ``{Scalio}: Scaling up
   {DPU-based} {JBOF} key-value store with {NVMe-oF} target offload,'' in
   \emph{19th USENIX Symposium on Operating Systems Design and Implementation
   (OSDI 25)}.\hskip 1em plus 0.5em minus 0.4em\relax USENIX Association, 2025,
-  pp. 449--464. [Online]. Available:
-  \url{https://www.usenix.org/conference/osdi25/presentation/sun}
-\BIBentrySTDinterwordspacing
+  pp. 449--464.
 
 \end{thebibliography}

@@ -105,7 +105,7 @@ spec:
         - --module
         - /opt/indis26/q6.wasm
         - --peer-probe-addr
-        - 0.0.0.0:7071
+        - 0.0.0.0:7072
         - --addr
         - 0.0.0.0:9000
         - --backlog
@@ -116,6 +116,8 @@ spec:
         - io-uring
         - --io-uring-capacity
         - "1024"
+        - --declared-load-peer
+        - 10.32.73.92
       workingDir: /data/indis26
       ports:
         - {name: result-return, containerPort: 9000, protocol: TCP}
@@ -150,7 +152,12 @@ spec:
           type: Unconfined
       volumeMounts:
         - {name: lake, mountPath: /data, readOnly: true}
+        - {name: fixed-observer, mountPath: /opt/indis26/result-return-server, readOnly: true}
   volumes:
     - name: lake
       persistentVolumeClaim:
         claimName: iceberg-q6-sf100-r10
+    - name: fixed-observer
+      hostPath:
+        path: /tmp/rrs-patched
+        type: File
