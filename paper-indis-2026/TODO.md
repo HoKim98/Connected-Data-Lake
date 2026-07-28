@@ -100,11 +100,7 @@
 ## Live status (update every round)
 
 - Current frozen PDF: `frozen/indis26-final-acc1380a/main.pdf`, SHA-256 `acc1380aea85b35d7b0738eaed5bf7d8b764d471c3ccf1bd7a01b3a4b5054334`, exactly 8 pages.
-- **COMPLETE: 8/8 consecutive qualifying reviews** on the unchanged frozen PDF
-  `frozen/indis26-final-acc1380a/main.pdf`, SHA-256
-  `acc1380aea85b35d7b0738eaed5bf7d8b764d471c3ccf1bd7a01b3a4b5054334`.
-  Rounds 1–8 each: element A Accept 0M/0R, element B Accept 0M/0R, INDIS-PC
-  Accept 0 accept-blocking (24/24 clean verdicts). Reports at
-  `reports/round-acc1380a-r{1..8}.md`. Final backup at
-  `backups/FINAL-8of8-acc1380a-*/`. The sole termination condition is MET;
-  this PDF is the submission candidate.
+- Prior sequence: 8/8 completed on acc1380a (reports `reports/round-acc1380a-r{1..8}.md`), then SUPERSEDED by the user's figure-quality directive (milestone 874).
+- Figures redesigned (milestone 875): margin protrusions eliminated (0 overfull), Fig 1 drawn shared-network band, Fig 2 full-width fabric band + Table III term harmony, Fig 3 core/supporting separation + restored peak tick + sync-registration caption. No measured value changed.
+- Current frozen PDF: `frozen/indis26-final-520853e2/main.pdf`, SHA-256 `520853e2b314b5a7b893b1956773a006bdf3d27e22b747ec7f3ca5667976a01b`, exactly 8 pages.
+- **COMPLETE: 8/8 consecutive qualifying reviews** on the unchanged, figure-redesigned frozen PDF `frozen/indis26-final-520853e2/main.pdf`, SHA-256 `520853e2b314b5a7b893b1956773a006bdf3d27e22b747ec7f3ca5667976a01b`. Rounds 1–8 each: element A Accept 0M/0R, element B Accept 0M/0R, INDIS-PC Accept 0 accept-blocking (24/24 clean verdicts; all 24 reviewers endorsed the redesigned figures under explicit craftsmanship scrutiny). Reports at `reports/round-520853e2-r{1..8}.md`. Final backup at `backups/FINAL-8of8-520853e2-*/`. The sole termination condition is MET; this PDF is the submission candidate.

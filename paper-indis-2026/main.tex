@@ -51,24 +51,28 @@ data lakes, lakehouses, network bandwidth, data operation offloading, Parquet, W
 
 \begin{figure}[!t]
 \centering
+\resizebox{\columnwidth}{!}{%
 \begin{tikzpicture}[
   font=\scriptsize,
   box/.style={draw, rounded corners=1pt, align=center, inner sep=3pt},
   lane/.style={-{Stealth[length=5pt]}, line width=1.1pt},
 ]
-\node[box, minimum width=2.45cm, minimum height=2.55cm, label={[font=\scriptsize]above:{Storage node (Ops-provisioned)}}] (storage) at (0,0) {};
+\fill[gridgray!20] (2.55,-1.42) rectangle (3.85,1.42);
+\draw[gridgray!70] (2.55,-1.42) rectangle (3.85,1.42);
+\node[font=\scriptsize\bfseries] at (3.20,1.62) {Shared network};
+\node[font=\scriptsize, align=center] at (3.20,-1.80) {100\,Gbit/s fabric at peak load $\cdot$ wide-area\\shares of 1\,Gbit/s and 250\,Mbit/s};
+\node[box, fill=white, minimum width=2.45cm, minimum height=2.55cm, label={[font=\scriptsize]above:{Storage node (Ops-provisioned)}}] (storage) at (0,0) {};
 \node[box, fill=gridgray!40, minimum width=2.1cm] (table) at (0,0.82) {Iceberg/Parquet\\table};
-\node[box, connected, minimum width=2.1cm] (wasm) at (0,-0.02) {Wasm operation\\(Dev) over eDMA};
-\node[box, minimum width=2.1cm] (gw) at (0,-0.86) {Read-only\\S3 gateway};
-\node[box, minimum width=2.3cm, minimum height=2.55cm, label={[font=\scriptsize]above:{Analytical client}}] (client) at (6.3,0) {};
-\node[box, minimum width=1.95cm] (df) at (6.3,0.62) {DataFusion\\execution};
-\node[box, minimum width=1.95cm] (local) at (6.3,-0.62) {Synchronized\\local copy};
-\node[align=center] (net) at (3.15,1.95) {Shared network: 100\,Gbit/s fabric $\cdot$ peak load to the line rate $\cdot$ 1\,G/250\,M shares};
-\draw[lane, connectable] ([yshift=0.62cm]storage.east) -- node[above, align=center]{\textbf{Synchronize}: copy the table once} ([yshift=0.62cm]client.west);
-\draw[lane, conventional] ([yshift=-0.05cm]storage.east) -- node[above, align=center]{\textbf{Pull}: move each query's scan} ([yshift=-0.05cm]client.west);
-\draw[lane, connected, {Stealth[length=5pt]}-{Stealth[length=5pt]}] ([yshift=-0.85cm]storage.east) -- node[above, align=center]{\textbf{Offload}: send a request,} node[below]{receive one result} ([yshift=-0.85cm]client.west);
-\end{tikzpicture}
-\caption{The connected, jointly used data lake and its three network uses.}
+\node[box, connected, fill=white, minimum width=2.1cm] (wasm) at (0,-0.02) {Wasm operation\\(Dev) over eDMA};
+\node[box, fill=white, minimum width=2.1cm] (gw) at (0,-0.86) {Read-only\\S3 gateway};
+\node[box, fill=white, minimum width=2.3cm, minimum height=2.55cm, label={[font=\scriptsize]above:{Analytical client}}] (client) at (6.3,0) {};
+\node[box, minimum width=1.95cm] (df) at (6.3,0.55) {DataFusion\\execution};
+\node[box, minimum width=1.95cm] (local) at (6.3,-0.55) {Synchronized\\local copy};
+\draw[lane, connectable] ([yshift=0.78cm]storage.east) -- node[above=1pt, align=center]{\textbf{Synchronize}: copy the table once} ([yshift=0.78cm]client.west);
+\draw[lane, conventional] ([yshift=-0.10cm]storage.east) -- node[above=1pt, align=center]{\textbf{Pull}: move each query's scan} ([yshift=-0.10cm]client.west);
+\draw[lane, connected, {Stealth[length=5pt]}-{Stealth[length=5pt]}] ([yshift=-1.00cm]storage.east) -- node[above=1pt, align=center]{\textbf{Offload}: send a request,\\receive one result} ([yshift=-1.00cm]client.west);
+\end{tikzpicture}}
+\caption{The connected, jointly used data lake and its three network uses, all crossing one shared network.}
 \label{fig:architecture}
 \end{figure}
 
@@ -182,27 +186,27 @@ The paper's single claim — the Connected Data Lake is practical because offloa
 
 \begin{figure*}[!t]
 \centering
+\resizebox{\textwidth}{!}{%
 \begin{tikzpicture}[font=\footnotesize,
   h/.style={draw, rounded corners=2pt, align=center, inner sep=3pt},
   s/.style={draw, rounded corners=1.4pt, align=center, inner sep=2.4pt, font=\scriptsize},
   a/.style={-{Stealth[length=5pt]}, line width=1pt}]
 \node[h, fill=connected!10, minimum width=4.9cm, minimum height=2.55cm,
-  label={[font=\footnotesize\bfseries]above:{Data lake storage node --- Ops-provisioned, 256-core host}}] (st) at (0,0) {};
+  label={[font=\footnotesize\bfseries]above:{Data lake storage node --- Ops-provisioned, 256-processor host}}] (st) at (0,0) {};
 \node[s, fill=gridgray!45, minimum width=4.4cm] (t) at (0,0.68) {Iceberg/Parquet table (SF100, 23\,GB)};
 \node[s, fill=connected!25, minimum width=4.4cm] (o) at (0,0.04) {Wasm operation over eDMA (Dev)};
-\node[s, minimum width=4.4cm] (g) at (0,-0.60) {Read-only service gateway};
-\node[h, minimum width=4.5cm, minimum height=2.55cm,
-  label={[font=\footnotesize\bfseries]above:{Analytical client --- 10-core}}] (cl) at (13.2,0) {};
-\node[s, minimum width=4.0cm] (df) at (13.2,0.68) {DataFusion (pull execution)};
-\node[s, minimum width=4.0cm] (lc) at (13.2,0.04) {Synchronized local copy};
+\node[s, fill=white, minimum width=4.4cm] (g) at (0,-0.60) {Read-only service gateway};
+\node[h, fill=gridgray!8, minimum width=4.5cm, minimum height=2.55cm,
+  label={[font=\footnotesize\bfseries]above:{Analytical client --- 10-processor}}] (cl) at (13.2,0) {};
+\node[s, fill=white, minimum width=4.0cm] (df) at (13.2,0.68) {DataFusion (pull execution)};
+\node[s, fill=white, minimum width=4.0cm] (lc) at (13.2,0.04) {Synchronized local copy};
 \node[s, fill=connected!12, minimum width=4.0cm] (an) at (13.2,-0.60) {Analyst: paired $6\times$(pull, offload)};
-\node[s, fill=conventional!16, minimum width=6.2cm] (co) at (6.6,-1.35) {Collaborators (separate 100\,Gbit/s host): service pulls $+$ bulk replication $\rightarrow$ line-rate ceiling};
-\node[draw, dashed, fill=gridgray!22, minimum width=13.4cm, minimum height=0.5cm] (f) at (6.6,-2.15) {Same-rack 100\,Gbit/s fabric $\cdot$ wide-area token-bucket shares: 1\,Gbit/s, 250\,Mbit/s};
-\draw[a, conventional] ([yshift=0.55cm]st.east) -- node[above, font=\scriptsize]{\textbf{Pull}: pruned scan, 4.9\,GB/query} ([yshift=0.55cm]cl.west);
-\draw[a, connected, {Stealth[length=5pt]}-{Stealth[length=5pt]}] (st.east) -- node[above, font=\scriptsize]{\textbf{Offload}: request $+$ one result, 27\,kB/query} (cl.west);
-\draw[a, connectable] ([yshift=-0.55cm]st.east) -- node[below, font=\scriptsize]{\textbf{Sync}: whole table, 23\,GB once, then local} ([yshift=-0.55cm]cl.west);
-\node[align=center, font=\scriptsize] at (6.6,-2.62) {Measured per path: bandwidth $\cdot$ latency $\cdot$ total elapsed time};
-\end{tikzpicture}
+\node[s, fill=conventional!16, minimum width=7.0cm] (co) at (6.6,-1.35) {Collaborators (separate 100\,Gbit/s host): service pulls $+$ bulk replication $\rightarrow$ line-rate ceiling};
+\node[draw, dashed, fill=gridgray!22, minimum width=17.9cm, minimum height=0.55cm] (f) at (6.5,-2.15) {Same-rack 100\,Gbit/s fabric $\cdot$ wide-area token-bucket shares: 1\,Gbit/s, 250\,Mbit/s $\cdot$ measured per path: bandwidth, latency, total elapsed time};
+\draw[a, conventional] ([yshift=0.55cm]st.east) -- node[above=1pt, font=\scriptsize]{\textbf{Pull}: pruned scan, 4.9\,GB/query} ([yshift=0.55cm]cl.west);
+\draw[a, connected, {Stealth[length=5pt]}-{Stealth[length=5pt]}] (st.east) -- node[above=1pt, font=\scriptsize]{\textbf{Offload}: request $+$ one result, 27\,kB/query} (cl.west);
+\draw[a, connectable] ([yshift=-0.55cm]st.east) -- node[below=1pt, font=\scriptsize]{\textbf{Sync}: whole table, 23\,GB once, then local} ([yshift=-0.55cm]cl.west);
+\end{tikzpicture}}
 \caption{Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; supporting cells instead constrain the client link to the wide-area shares.}
 \label{fig:overview}
 \end{figure*}
@@ -295,7 +299,7 @@ The sync records decompose into a synchronization interval $S(R)$ and a local ex
   height=0.30\textwidth,
   ymode=log,
   symbolic x coords={Line-rate peak,100G idle,1G,250M},
-  xtick=data,
+  xtick={Line-rate peak,100G idle,1G,250M},
   x tick label style={font=\footnotesize},
   ylabel={Median end-to-end elapsed time (seconds)},
   ymin=4, ymax=3000,
@@ -305,14 +309,19 @@ The sync records decompose into a synchronization interval $S(R)$ and a local ex
   label style={font=\footnotesize},
   legend style={font=\footnotesize,draw=none,at={(0.5,1.02)},anchor=south,legend columns=3}
 ]
-\addplot+[conventional,mark=square*,line width=1.2pt] coordinates {\rElevenPullGridCoords};
+\addplot+[conventional,mark=square*,line width=1.2pt] coordinates {\rElevenPullSupportCoords};
 \addlegendentry{Compute-pulls-data}
-\addplot+[connected,mark=*,line width=1.4pt] coordinates {\rElevenOffloadGridCoords};
+\addplot+[connected,mark=*,line width=1.4pt] coordinates {\rElevenOffloadSupportCoords};
 \addlegendentry{Offloading}
 \addplot+[connectable,mark=triangle*,line width=1.2pt] coordinates {\rElevenSyncGridCoords};
 \addlegendentry{Synchronize-then-query}
-\node[font=\scriptsize, connected, anchor=south west] at (rel axis cs:0.03,0.10) {Offloading: flat $\approx$19\,s at every rate};
-\node[font=\scriptsize, conventional, anchor=north west] at (rel axis cs:0.30,0.86) {Pull slows with the share};
+\addplot+[conventional,mark=square*,only marks,mark size=2.6pt,forget plot] coordinates {\rElevenPullPeakCoord};
+\addplot+[connected,mark=*,only marks,mark size=2.8pt,forget plot] coordinates {\rElevenOffloadPeakCoord};
+\draw[dashed, gridgray] (rel axis cs:0.25,0) -- (rel axis cs:0.25,1);
+\node[font=\scriptsize, anchor=north, align=center] at (rel axis cs:0.125,0.99) {core cell\\(loaded fabric)};
+\node[font=\scriptsize, anchor=north east, align=right] at (rel axis cs:0.99,0.99) {supporting cells (idle fabric, wide-area shares)};
+\node[font=\scriptsize, connected, anchor=south west] at (rel axis cs:0.03,0.10) {Offloading: flat $\approx$19\,s in every cell};
+\node[font=\scriptsize, conventional, anchor=north west] at (rel axis cs:0.40,0.80) {Pull slows with the share};
 \end{axis}
 \begin{axis}[
   at={(grid.outer north east)},
@@ -335,7 +344,7 @@ The sync records decompose into a synchronization interval $S(R)$ and a local ex
 \node[font=\scriptsize, anchor=north west, align=left] at (rel axis cs:0.05,0.97) {sync wins above,\\offload below};
 \end{axis}
 \end{tikzpicture}
-\caption{Median end-to-end elapsed time across the four cells (left) and the measured synchronization--offloading crossover $N^{*}(R)$ (right).}
+\caption{Median end-to-end elapsed time across the four cells (left) and the measured synchronization--offloading crossover $N^{*}(R)$ (right). The dashed divider separates the loaded core cell from the rate-swept supporting cells; the synchronization arm is registered only in the supporting cells.}
 \label{fig:results}
 \end{figure*}
 
