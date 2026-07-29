@@ -1,0 +1,40 @@
+[build]
+rustdocflags = []
+rustflags = [
+    "--cfg=tokio_unstable",
+    "-Zexport-executable-symbols",
+    "-Zhigher-ranked-assumptions",
+]
+
+[env]
+LLVM_SYS_211_PREFIX = "/usr/lib/llvm-21"
+MIRIFLAGS = "-Zmiri-env-forward=RUST_BACKTRACE -Zmiri-preemption-rate=0.01 -Zmiri-permissive-provenance -Zmiri-symbolic-alignment-check -Zmiri-tree-borrows"
+WASI_SDK_PATH = "/opt/wasi-sdk"
+WASI_SYSROOT = "/opt/wasi-sdk/share/wasi-sysroot"
+
+# dylib :: wamr
+LLVM_LIB_CFG_PATH = "/usr/lib/llvm-18/cmake/"
+
+[target.bpfel-unknown-none]
+rustflags = [
+    "--cfg=portable_atomic_unsafe_assume_single_core",
+    "-Cdebuginfo=2",
+    "-Clink-arg=--btf",
+    "-Cpanic=abort",
+]
+
+[target.wasm32-wasip2]
+runner = "wasmtime"
+rustflags = ["--cfg=tokio_unstable"]
+
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg=getrandom_backend="custom"', "-Ctarget-feature=+simd128"]
+
+[target.'cfg(target_os = "uefi")']
+runner = "./hack/qemu/run-qemu.sh"
+
+[target.x86_64-unknown-linux-musl]
+rustflags = ["-Ctarget-feature=-crt-static"]
+
+[unstable]
+# build-std = ["alloc", "core", "panic_abort", "std"]

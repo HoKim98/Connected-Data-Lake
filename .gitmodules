@@ -1,0 +1,7 @@
+[submodule "3rd/aws-sign-v4"]
+path = 3rd/aws-sign-v4
+url = git@github.com:ulagbulag/aws-sign-v4.git
+
+[submodule "3rd/wasmtime"]
+path = 3rd/wasmtime
+url = git@github.com:bytecodealliance/wasmtime.git

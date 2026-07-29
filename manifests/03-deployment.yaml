@@ -1,0 +1,73 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: storage-gateway
+  namespace: storage-compute
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: storage-gateway
+  template:
+    metadata:
+      labels:
+        app: storage-gateway
+    spec:
+      serviceAccountName: storage-gateway
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        - name: pull-module
+          image: ghcr.io/oras-project/oras:v1.3.2
+          args: [pull, $(MODULE_REF), -o, /modules]
+          env:
+            - name: MODULE_REF
+              value: "ghcr.io/example/select-v1@sha256:<pinned-digest>"
+          volumeMounts:
+            - name: modules
+              mountPath: /modules
+      containers:
+        - name: gateway
+          image: harbor.mobilex.kr/ulagbulag/wasm-direct:latest
+          args:
+            - gateway
+            - --addr
+            - 0.0.0.0:9000
+            - --backlog
+            - "256"
+            - --edma-kind
+            - io-uring
+            - --max-local-threads
+            - "8"
+            - --watcher-dir
+            - /modules
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: {cpu: 250m, memory: 256Mi}
+            limits: {cpu: "2", memory: 1Gi}
+          volumeMounts:
+            - name: dataset
+              mountPath: /data
+              readOnly: true
+            - name: modules
+              mountPath: /modules
+              readOnly: true
+            - name: registry
+              mountPath: /etc/operation-registry
+              readOnly: true
+      volumes:
+        - name: dataset
+          persistentVolumeClaim:
+            claimName: input-volume
+        - name: modules
+          emptyDir: {}
+        - name: registry
+          configMap:
+            name: operation-registry

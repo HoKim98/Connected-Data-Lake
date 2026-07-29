@@ -1,0 +1,24 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: registry-reader
+  namespace: storage-compute
+rules:
+  - apiGroups: [""]
+    resources: [configmaps]
+    resourceNames: [operation-registry]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: registry-reader
+  namespace: storage-compute
+subjects:
+  - kind: ServiceAccount
+    name: registry-watcher
+    namespace: storage-compute
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: registry-reader

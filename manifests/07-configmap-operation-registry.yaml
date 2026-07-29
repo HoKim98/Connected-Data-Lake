@@ -1,0 +1,11 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: operation-registry
+  namespace: storage-compute
+data:
+  select-v1.yaml: |
+    module: /modules/select-v1.wasm
+    source: /data
+    maxRuntime: 2s
+    maxResultBytes: 67108864

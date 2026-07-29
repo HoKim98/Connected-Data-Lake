@@ -1,0 +1,28 @@
+# =============================================================================
+# Global Settings
+# =============================================================================
+
+profile = "dist"  # Includes one of the default files in src/bootstrap/defaults
+change-id = 99999
+
+[build]
+
+# Use this directory to store build artifacts. Paths are relative to the current directory, not to
+# the root of the repository.
+build-dir = "build"
+
+# Which triples to build libraries (core/alloc/std/test/proc_macro) for. Each of these triples will
+# be bootstrapped from the build triple themselves. In other words, this is the list of triples for
+# which to build a library that can CROSS-COMPILE to that triple.
+#
+# Defaults to `host`. If you set this explicitly, you likely want to add all
+# host triples to this list as well in order for those host toolchains to be
+# able to compile programs for their native target.
+target = ["x86_64-unknown-linux-gnu", "wasm32-wasip2", "wasm32-wasip2-edma"]
+
+[target.wasm32-wasip2]
+
+# The root location of the `wasm32-wasip2` sysroot. Only used for WASI
+# related targets. Make sure to create a `[target.wasm32-wasip2]`
+# section and move this field there (or equivalent for the target being built).
+wasi-root = "/opt/wasi-sdk/share/wasi-sysroot"

@@ -1,0 +1,103 @@
+use crate::{
+    fd::RawFd,
+    fs::{File, FileMetadata, FileOptions},
+    result::Result,
+};
+
+impl crate::builtins::fs::Filesystem for super::LocalTokio {
+    #[inline]
+    async fn flock(&self, fd: RawFd, operation: i32) -> Result<()> {
+        crate::edma::blocking::fs::flock(fd, operation).await
+    }
+
+    #[inline]
+    async fn fsync(&self, fd: RawFd) -> Result<()> {
+        super::spawn_local(crate::edma::blocking::fs::fsync(fd)).await
+    }
+
+    #[inline]
+    async unsafe fn mkdir_raw(
+        &self,
+        path_ptr: *const i8,
+        path_len: u64,
+        mode: u32,
+        recursive: bool,
+    ) -> Result<()> {
+        super::spawn_local(unsafe {
+            crate::edma::blocking::fs::mkdir_raw(
+                path_ptr, path_len, mode, recursive,
+            )
+        })
+        .await
+    }
+
+    #[inline]
+    async unsafe fn open_file_raw(
+        &self,
+        path_ptr: *const i8,
+        path_len: u64,
+        options: FileOptions,
+    ) -> Result<RawFd> {
+        super::spawn_local(unsafe {
+            crate::edma::blocking::fs::open_file_raw(
+                path_ptr, path_len, options,
+            )
+        })
+        .await
+    }
+
+    #[inline]
+    async unsafe fn open_file_with_statx_raw(
+        &self,
+        path_ptr: *const i8,
+        path_len: u64,
+        options: FileOptions,
+    ) -> Result<File<RawFd>> {
+        super::spawn_local(unsafe {
+            crate::edma::blocking::fs::open_file_with_statx_raw(
+                path_ptr, path_len, options,
+            )
+        })
+        .await
+    }
+
+    #[inline]
+    async unsafe fn read_link_raw(
+        &self,
+        path_ptr: *const i8,
+        path_len: u64,
+        dst_ptr: *mut i8,
+        dst_len: u64,
+    ) -> Result<u64> {
+        super::spawn_local(unsafe {
+            crate::edma::blocking::fs::read_link_raw(
+                path_ptr, path_len, dst_ptr, dst_len,
+            )
+        })
+        .await
+    }
+
+    #[inline]
+    async unsafe fn statx_raw(
+        &self,
+        path_ptr: *const i8,
+        path_len: u64,
+    ) -> Result<FileMetadata> {
+        super::spawn_local(unsafe {
+            crate::edma::blocking::fs::statx_raw(path_ptr, path_len)
+        })
+        .await
+    }
+
+    #[inline]
+    async unsafe fn unlink_raw(
+        &self,
+        path_ptr: *const i8,
+        path_len: u64,
+    ) -> Result<()> {
+        super::spawn_local(unsafe {
+            crate::edma::blocking::fs::unlink_raw(path_ptr, path_len)
+        })
+        .await
+    }
+}

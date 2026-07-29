@@ -1,0 +1,336 @@
+use core::{
+    marker::PhantomData,
+    pin::Pin,
+    task::{Context, Poll},
+};
+
+use futures::Stream;
+use pin_project::pin_project;
+
+use crate::{
+    edma::result::IntoReturn,
+    error::{Error, bail},
+    fd,
+    primitive::{SignedPrimitive, U64Primitive},
+    result::Result,
+    runtime::{WorkHandle, WorkId},
+};
+
+#[derive(Copy, Debug)]
+#[derive_const(Clone, Default)]
+struct AsyncifyOptions {}
+
+#[derive(Copy, Debug)]
+#[derive_const(Clone, Default)]
+pub(super) struct AsyncifyBuilder {
+    options: AsyncifyOptions,
+}
+
+impl AsyncifyBuilder {
+    #[inline]
+    pub(super) fn repeat<F, FR>(
+        self,
+        mut handle: F,
+    ) -> Asyncify<impl FnMut() -> Poll<Option<FR>> + Unpin, FR>
+    where
+        F: FnMut() -> FR + Unpin,
+        FR: SignedPrimitive + Unpin,
+    {
+        let Self { options } = self;
+        Asyncify {
+            handle: move || Poll::Ready(Some(handle())),
+            options,
+            output: PhantomData,
+        }
+    }
+}
+
+#[derive(Debug)]
+pub(super) struct Asyncify<F, FR> {
+    handle: F,
+    options: AsyncifyOptions,
+    output: PhantomData<FR>,
+}
+
+impl<F, FR> Asyncify<F, FR>
+where
+    F: FnMut() -> Poll<Option<FR>> + Unpin,
+    FR: SignedPrimitive + Unpin,
+{
+    #[inline]
+    pub(super) fn block_once(mut self) -> Result<FR> {
+        let AsyncifyOptions {} = self.options;
+
+        // Call
+        let poll = (self.handle)();
+        let ret = match poll {
+            Poll::Pending | Poll::Ready(None) => {
+                bail!(WouldBlock, "cannot poll once")
+            }
+            Poll::Ready(Some(ret)) => ret,
+        };
+
+        if ret != FR::MINUS_ONE {
+            Ok(ret)
+        } else {
+            Err(Error::last_os_error())
+        }
+    }
+
+    #[inline]
+    pub(super) fn return_fd(
+        self,
+    ) -> AsyncifyAnd<F, FR, impl Fn(FR) -> fd::RawFd + Unpin, fd::RawFd>
+    where
+        FR::Unsigned: fd::IntoRawFd,
+    {
+        AsyncifyAnd {
+            asyncify: self,
+            cast: move |ret: FR| fd::IntoRawFd::into_raw_fd(ret.to_unsigned()),
+            output: PhantomData,
+        }
+    }
+
+    #[inline]
+    pub(super) fn return_ok(
+        self,
+    ) -> AsyncifyAnd<F, FR, impl Fn(FR) + Unpin, ()> {
+        AsyncifyAnd {
+            asyncify: self,
+            cast: move |_: FR| (),
+            output: PhantomData,
+        }
+    }
+
+    #[inline]
+    pub(super) fn return_u64(
+        self,
+    ) -> AsyncifyAnd<F, FR, impl Fn(FR) -> u64 + Unpin, u64>
+    where
+        FR::Unsigned: U64Primitive,
+    {
+        AsyncifyAnd {
+            asyncify: self,
+            cast: move |ret: FR| ret.to_unsigned().to_u64(),
+            output: PhantomData,
+        }
+    }
+}
+
+impl<F, FR> Future for Asyncify<F, FR>
+where
+    F: FnMut() -> Poll<Option<FR>> + Unpin,
+    FR: SignedPrimitive + Unpin,
+{
+    type Output = Result<FR>;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match self.poll_next(cx) {
+            Poll::Pending | Poll::Ready(None) => Poll::Pending,
+            Poll::Ready(Some(ret)) => Poll::Ready(ret),
+        }
+    }
+}
+
+impl<F, FR> Stream for Asyncify<F, FR>
+where
+    F: FnMut() -> Poll<Option<FR>> + Unpin,
+    FR: SignedPrimitive + Unpin,
+{
+    type Item = Result<FR>;
+
+    #[inline]
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        let AsyncifyOptions {} = self.options;
+
+        // Call
+        let poll = (self.handle)();
+        let ret = match poll {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Some(ret)) => ret,
+            Poll::Ready(None) => return Poll::Ready(None),
+        };
+
+        if ret != FR::MINUS_ONE {
+            Poll::Ready(Some(Ok(ret)))
+        } else {
+            // handle an error
+            let errno = unsafe { *::libc::__errno_location() };
+            match errno {
+                9 => {
+                    const {
+                        assert!(9 == ::libc::EBADF);
+                    }
+
+                    // bad file descriptor
+                    Poll::Ready(Some(Ok(FR::ZERO)))
+                }
+                11 | 115 => {
+                    const {
+                        assert!(11 == ::libc::EAGAIN);
+                        assert!(11 == ::libc::EWOULDBLOCK);
+                        assert!(115 == ::libc::EINPROGRESS);
+                    }
+
+                    // busy-poll
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+                // unknown errors
+                _ => Poll::Ready(Some(Err(Error::last_os_error()))),
+            }
+        }
+    }
+}
+
+pub(super) struct AsyncifyAnd<F, FR, C, CR> {
+    asyncify: Asyncify<F, FR>,
+    cast: C,
+    output: PhantomData<CR>,
+}
+
+impl<F, FR, C, CR> AsyncifyAnd<F, FR, C, CR>
+where
+    F: FnMut() -> Poll<Option<FR>> + Unpin,
+    FR: SignedPrimitive + Unpin,
+    C: Fn(FR) -> CR + Unpin,
+    CR: Unpin,
+{
+    #[inline]
+    pub(super) fn block_once(self) -> Result<CR> {
+        let ret = self.asyncify.block_once()?;
+        Ok((self.cast)(ret))
+    }
+}
+
+impl<F, FR, C, CR> Future for AsyncifyAnd<F, FR, C, CR>
+where
+    F: FnMut() -> Poll<Option<FR>> + Unpin,
+    FR: SignedPrimitive + Unpin,
+    C: Fn(FR) -> CR + Unpin,
+    CR: Unpin,
+{
+    type Output = Result<CR>;
+
+    #[inline]
+    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+        match self.poll_next(cx) {
+            Poll::Pending | Poll::Ready(None) => Poll::Pending,
+            Poll::Ready(Some(ret)) => Poll::Ready(ret),
+        }
+    }
+}
+
+impl<F, FR, C, CR> Stream for AsyncifyAnd<F, FR, C, CR>
+where
+    F: FnMut() -> Poll<Option<FR>> + Unpin,
+    FR: SignedPrimitive + Unpin,
+    C: Fn(FR) -> CR + Unpin,
+    CR: Unpin,
+{
+    type Item = Result<CR>;
+
+    #[inline]
+    fn poll_next(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Self::Item>> {
+        match Pin::new(&mut self.asyncify).poll_next(cx) {
+            Poll::Pending | Poll::Ready(None) => Poll::Pending,
+            Poll::Ready(Some(Ok(ret))) => {
+                Poll::Ready(Some(Ok((self.cast)(ret))))
+            }
+            Poll::Ready(Some(Err(error))) => Poll::Ready(Some(Err(error))),
+        }
+    }
+}
+
+impl<F, FR, C, CR> AsyncifyAnd<F, FR, C, CR>
+where
+    F: FnMut() -> Poll<Option<FR>> + Unpin,
+    FR: SignedPrimitive + Unpin,
+    C: Fn(FR) -> CR + Unpin,
+    CR: Copy + Unpin + 'static,
+{
+    pub(super) fn into_work(
+        self,
+        ret: &'static IntoReturn<Result<CR>>,
+    ) -> impl WorkHandle {
+        #[pin_project]
+        struct Work<F, FR, C, CR>
+        where
+            CR: Copy + 'static,
+        {
+            #[pin]
+            stream: AsyncifyAnd<F, FR, C, CR>,
+            ret: &'static IntoReturn<Result<CR>>,
+            work_id: WorkId,
+        }
+
+        impl<F, FR, C, CR> Future for Work<F, FR, C, CR>
+        where
+            F: FnMut() -> Poll<Option<FR>> + Unpin,
+            FR: SignedPrimitive + Unpin,
+            C: Fn(FR) -> CR + Unpin,
+            CR: Copy + Unpin + 'static,
+        {
+            type Output = ();
+
+            #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(
+                level = tracing::Level::INFO,
+                skip(self, cx),
+                fields(self.work_id),
+            ))]
+            fn poll(
+                self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Self::Output> {
+                let this = self.project();
+
+                // Do nothing if the data is not taken yet.
+                if this.ret.is_ready() {
+                    return Poll::Pending;
+                }
+
+                // Poll next
+                match this.stream.poll_next(cx) {
+                    Poll::Pending => Poll::Pending,
+
+                    // Send
+                    Poll::Ready(Some(item)) => {
+                        this.ret.write(item);
+                        this.work_id.wake(); // yield
+                        Poll::Pending
+                    }
+
+                    // Close
+                    Poll::Ready(None) => {
+                        this.ret.close();
+                        this.work_id.wake();
+                        Poll::Ready(())
+                    }
+                }
+            }
+        }
+
+        impl<F, FR, C, CR> WorkHandle for Work<F, FR, C, CR>
+        where
+            F: FnMut() -> Poll<Option<FR>> + Unpin,
+            FR: SignedPrimitive + Unpin,
+            C: Fn(FR) -> CR + Unpin,
+            CR: Copy + Unpin + 'static,
+        {
+        }
+
+        let work_id = WorkId::current();
+        Work {
+            stream: self,
+            ret,
+            work_id,
+        }
+    }
+}

@@ -1,0 +1,163 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lakehouse-runtime-a100-r11v2
+  namespace: indis26-lakehouse-q6-20260725-r10
+  labels:
+    app.kubernetes.io/name: indis26-lakehouse-runtime
+    indis26.openai/role: storage-application
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  nodeName: 2faafb35-ff5c-03d8-1000-cb99fc9dfac0
+  restartPolicy: Always
+  securityContext:
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch
+    runAsGroup: 10001
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile:
+      type: RuntimeDefault
+  terminationGracePeriodSeconds: 20
+  initContainers:
+    - name: verify-frozen-materialization
+      image: indis26/lakehouse-q6-storage:r06
+      imagePullPolicy: Never
+      command:
+        - /bin/sh
+        - -ec
+        - >-
+          test "$NODE_NAME" =
+          2faafb35-ff5c-03d8-1000-cb99fc9dfac0 &&
+          test -f /data/control/MATERIALIZATION_COMPLETE &&
+          test "$(jq -r '.file_count'
+          /data/control/materialization.json)" -eq 50
+      env:
+        - name: NODE_NAME
+          valueFrom:
+            fieldRef:
+              fieldPath: spec.nodeName
+      resources:
+        requests: {cpu: "100m", memory: 128Mi}
+        limits: {cpu: "1", memory: 512Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - {name: lake, mountPath: /data, readOnly: true}
+  containers:
+    - name: versitygw-readonly
+      image: docker.io/versity/versitygw:v1.4.1@sha256:0400cb59f59da0f1cf9f7fd49505191abc348dfadf54509bf1988caaff4eb96f
+      imagePullPolicy: IfNotPresent
+      args:
+        - --port
+        - ":7070"
+        - --health
+        - /health
+        - --readonly
+        - posix
+        - --nometa
+        - /data
+      env:
+        - name: ROOT_ACCESS_KEY
+          valueFrom:
+            secretKeyRef:
+              {name: lakehouse-s3-credentials, key: access-key-id}
+        - name: ROOT_SECRET_KEY
+          valueFrom:
+            secretKeyRef:
+              {name: lakehouse-s3-credentials, key: secret-access-key}
+      ports:
+        - {name: s3, containerPort: 7070, protocol: TCP}
+      startupProbe:
+        httpGet: {path: /health, port: s3}
+        failureThreshold: 30
+        periodSeconds: 2
+      readinessProbe:
+        exec:
+          command:
+            - /bin/sh
+            - -ec
+            - >-
+              awk '$2 ~ /:1B9E$/ && $4 == "0A" { ready=1 }
+              END { exit !ready }' /proc/net/tcp /proc/net/tcp6
+        periodSeconds: 2
+      resources:
+        requests: {cpu: "8", memory: 8Gi}
+        limits: {cpu: "32", memory: 32Gi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+      volumeMounts:
+        - {name: lake, mountPath: /data, readOnly: true}
+
+    - name: wasm-result-return
+      image: indis26/lakehouse-q6-storage:r06
+      imagePullPolicy: Never
+      command:
+        - /usr/bin/tini
+        - --
+        - /opt/indis26/result-return-server
+      args:
+        - --module
+        - /opt/indis26/q6.wasm
+        - --peer-probe-addr
+        - 0.0.0.0:7072
+        - --addr
+        - 0.0.0.0:9000
+        - --backlog
+        - "256"
+        - --max-local-threads
+        - "8"
+        - --edma-kind
+        - io-uring
+        - --io-uring-capacity
+        - "1024"
+        - --declared-load-peer
+        - 10.32.73.92
+      workingDir: /data/indis26
+      ports:
+        - {name: result-return, containerPort: 9000, protocol: TCP}
+        - {name: peer-probe, containerPort: 7071, protocol: TCP}
+      startupProbe:
+        exec:
+          command:
+            - /bin/sh
+            - -ec
+            - >-
+              awk '$2 ~ /:2328$/ && $4 == "0A" { ready=1 }
+              END { exit !ready }' /proc/net/tcp /proc/net/tcp6
+        failureThreshold: 30
+        periodSeconds: 2
+      readinessProbe:
+        exec:
+          command:
+            - /bin/sh
+            - -ec
+            - >-
+              awk '$2 ~ /:2328$/ && $4 == "0A" { ready=1 }
+              END { exit !ready }' /proc/net/tcp /proc/net/tcp6
+        periodSeconds: 2
+      resources:
+        requests: {cpu: "8", memory: 12Gi}
+        limits: {cpu: "32", memory: 48Gi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+        seccompProfile:
+          type: Unconfined
+      volumeMounts:
+        - {name: lake, mountPath: /data, readOnly: true}
+        - {name: fixed-observer, mountPath: /opt/indis26/result-return-server, readOnly: true}
+  volumes:
+    - name: lake
+      persistentVolumeClaim:
+        claimName: iceberg-q6-sf100-r10
+    - name: fixed-observer
+      hostPath:
+        path: /tmp/rrs-patched
+        type: File

@@ -1,0 +1,72 @@
+[package]
+name = "cdl"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+runtime = [
+    "wasm-direct-core/runtime",
+    "wasm-direct-http/runtime",
+    "wasm-direct-s3v4/runtime",
+]
+std = [
+    "cdl-model-s3/std",
+    "itertools/use_std",
+    "jiff/std",
+    "serde/std",
+    "uuid/std",
+    "wasm-direct-core/std",
+    "wasm-direct-http/std",
+    "wasm-direct-s3v4/std",
+]
+unwind = ["wasm-direct-core/unwind"]
+
+# Serde
+serde-urlencoded = [
+    "wasm-direct-core/serde-urlencoded",
+    "wasm-direct-http/serde-urlencoded",
+]
+serde-xml = ["wasm-direct-core/serde-xml", "wasm-direct-http/serde-xml"]
+
+# Tracing
+tracing = [
+    "wasm-direct-core/tracing",
+    "wasm-direct-http/tracing",
+    "wasm-direct-s3v4/tracing",
+]
+
+[dependencies]
+cdl-model-s3 = { workspace = true, features = ["serde"] }
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "builtins-fs",
+    "builtins-socket",
+    "builtins-time",
+    "getrandom",
+    "macros",
+    "serde-json",
+] }
+wasm-direct-http = { workspace = true, features = ["macros"] }
+wasm-direct-s3v4 = { workspace = true }
+
+itertools = { workspace = true, features = ["use_alloc"] }
+jiff = { workspace = true, features = ["alloc"] }
+serde = { workspace = true, features = ["alloc"] }
+uuid = { workspace = true, features = ["rng-getrandom", "serde", "v7"] }

@@ -1,0 +1,10 @@
+storage:
+  className: rook-ceph-block
+  claimName: input-volume
+gateway:
+  className: cilium
+  host: api.data.example.com
+operation:
+  ref: select-v1
+security:
+  networkPolicy: true
