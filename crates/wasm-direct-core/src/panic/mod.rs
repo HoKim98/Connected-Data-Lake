@@ -166,7 +166,14 @@ where
     F: FnOnce() -> R + ::core::panic::UnwindSafe,
 {
     cfg_select! {
-        feature = "panic" => match catch_unwind(f) {
+        any(
+            feature = "std",
+            all(
+                feature = "unwind",
+                not(target_os = "none"),
+                not(target_os = "unknown"),
+            ),
+        ) => match catch_unwind(f) {
             Ok(ret) => Some(ret),
             Err(_error) => None,
         },
