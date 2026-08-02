@@ -1,9 +1,15 @@
+extern crate alloc;
+
+use alloc::boxed::Box;
+use core::any::Any;
+
 use byte_unit::Byte;
 use itertools::Itertools;
 use serde::Deserialize;
 
 use crate::{
     alloc::{SlabDMABuf, get_capacity_for_slab_alloc},
+    atomic::AccessMode,
     buf::{Buf, BufDyn, DMABuf},
     debug::DebugCounter,
     error::error,
@@ -58,7 +64,7 @@ pub struct NvmeSrcTemplate {
 #[static_element(crate_name = "crate")]
 pub struct NvmeSrc {
     counter: DebugCounter,
-    buf: SlabDMABuf,
+    buf: SlabDMABuf<Box<dyn Any>, { AccessMode::AtomicAcqRel }>,
     queue: nvme::NvmeQueue<PciDevice>,
     namespace: nvme::NvmeNamespace,
     namespace_id: u32,

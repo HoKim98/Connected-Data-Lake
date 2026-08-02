@@ -189,7 +189,7 @@ impl PciDevice {
             match builtins::fs::read_link(&path).await {
                 Ok(path) => path
                     .file_name()
-                    .and_then(|name| usize::from_ascii(name.as_bytes()).ok()),
+                    .and_then(|name| usize::from_ascii_bytes(name.as_bytes()).ok()),
                 Err(error) if matches!(error.kind(), ErrorKind::NotFound) => {
                     None
                 }

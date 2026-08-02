@@ -5,11 +5,11 @@
 \citation{kim2026connected}
 \citation{kim2026connectable}
 \citation{kim2026connected}
-\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces The connected, jointly used data lake and what each of its three uses forces across the shared network: gigabytes each query (pull), kilobytes each query (offload), or the whole table once (synchronize).}}{1}{figure.1}\protected@file@percent }
-\newlabel{fig:architecture}{{1}{1}{The connected, jointly used data lake and what each of its three uses forces across the shared network: gigabytes each query (pull), kilobytes each query (offload), or the whole table once (synchronize)}{figure.1}{}}
+\citation{apacheiceberg2026spec,apacheparquet2026format,lamb2024datafusion,apacheicebergrust2026datafusion}
 \@writefile{toc}{\contentsline {section}{\numberline {I}Introduction}{1}{section.1}\protected@file@percent }
 \newlabel{sec:introduction}{{I}{1}{Introduction}{section.1}{}}
-\citation{apacheiceberg2026spec,apacheparquet2026format,lamb2024datafusion,apacheicebergrust2026datafusion}
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces The connected, jointly used data lake and what each of its three uses forces across the shared network: gigabytes each query (pull), kilobytes each query (offload), or the whole table once (synchronize).}}{1}{figure.1}\protected@file@percent }
+\newlabel{fig:architecture}{{1}{1}{The connected, jointly used data lake and what each of its three uses forces across the shared network: gigabytes each query (pull), kilobytes each query (offload), or the whole table once (synchronize)}{figure.1}{}}
 \citation{tpch2022}
 \citation{kim2026connectable}
 \citation{kim2026connectable}
@@ -17,10 +17,6 @@
 \citation{kim2026connected}
 \citation{kim2026connected}
 \citation{kim2026connected}
-\@writefile{toc}{\contentsline {section}{\numberline {II}Background}{2}{section.2}\protected@file@percent }
-\newlabel{sec:lineage}{{II}{2}{Background}{section.2}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-A}}Dual-Layer Data Lake}{2}{subsection.2.1}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-B}}Storage Applications, eDMA, and Result Return}{2}{subsection.2.2}\protected@file@percent }
 \citation{kim2026connected}
 \citation{kim2026connectable,kim2026connected}
 \citation{kim2026connected}
@@ -29,6 +25,10 @@
 \citation{apacheparquet2026format}
 \citation{armbrust2015sparksql,lamb2024datafusion}
 \citation{ritter2025hana}
+\@writefile{toc}{\contentsline {section}{\numberline {II}Background}{2}{section.2}\protected@file@percent }
+\newlabel{sec:lineage}{{II}{2}{Background}{section.2}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-A}}Dual-Layer Data Lake}{2}{subsection.2.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {II-B}}Storage Applications, eDMA, and Result Return}{2}{subsection.2.2}\protected@file@percent }
 \citation{vuppalapati2020snowflake,zeng2025f3}
 \citation{takahashi2025mdxii}
 \citation{lee2023aide}
@@ -53,35 +53,40 @@
 \citation{jasny2025iouring,peng2026ksfs}
 \citation{sun2025scalio,park2025doceph}
 \citation{kim2026connected}
-\@writefile{lot}{\contentsline {table}{\numberline {I}{\ignorespaces Dual-layer roles.}}{3}{table.1}\protected@file@percent }
-\newlabel{tab:lineage}{{I}{3}{Dual-layer roles}{table.1}{}}
-\@writefile{toc}{\contentsline {section}{\numberline {III}Related Work}{3}{section.3}\protected@file@percent }
-\newlabel{sec:related}{{III}{3}{Related Work}{section.3}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-A}}Network and Storage Taxonomy}{3}{subsection.3.1}\protected@file@percent }
 \citation{ginter2026activedatalakes}
 \citation{ritter2025hana}
 \citation{ryu2025objectsql}
 \citation{marcelino2025roadrunner}
 \citation{kim2026connectable,kim2026connected}
 \citation{kim2026connected}
+\@writefile{lot}{\contentsline {table}{\numberline {I}{\ignorespaces Dual-layer roles.}}{3}{table.1}\protected@file@percent }
+\newlabel{tab:lineage}{{I}{3}{Dual-layer roles}{table.1}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {III}Related Work}{3}{section.3}\protected@file@percent }
+\newlabel{sec:related}{{III}{3}{Related Work}{section.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {III-A}}Network and Storage Taxonomy}{3}{subsection.3.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {IV}Experimental Design}{3}{section.4}\protected@file@percent }
+\newlabel{sec:method}{{IV}{3}{Experimental Design}{section.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-A}}The Core Scenario and the Hypothesis}{3}{subsection.4.1}\protected@file@percent }
 \@writefile{lot}{\contentsline {table}{\numberline {II}{\ignorespaces Data-lake execution taxonomy.}}{4}{table.2}\protected@file@percent }
 \newlabel{tab:related}{{II}{4}{Data-lake execution taxonomy}{table.2}{}}
-\@writefile{toc}{\contentsline {section}{\numberline {IV}Experimental Design}{4}{section.4}\protected@file@percent }
-\newlabel{sec:method}{{IV}{4}{Experimental Design}{section.4}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-A}}The Core Scenario and the Hypothesis}{4}{subsection.4.1}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; supporting cells instead constrain the client link to the wide-area shares.}}{4}{figure.2}\protected@file@percent }
+\newlabel{fig:overview}{{2}{4}{Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; supporting cells instead constrain the client link to the wide-area shares}{figure.2}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-B}}Network Path Model}{4}{subsection.4.2}\protected@file@percent }
+\newlabel{eq:crossover}{{1}{4}{Network Path Model}{equation.4.1}{}}
 \citation{tpch2022}
-\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; supporting cells instead constrain the client link to the wide-area shares.}}{5}{figure.2}\protected@file@percent }
-\newlabel{fig:overview}{{2}{5}{Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; supporting cells instead constrain the client link to the wide-area shares}{figure.2}{}}
 \@writefile{lot}{\contentsline {table}{\numberline {III}{\ignorespaces Experimental environment.}}{5}{table.3}\protected@file@percent }
 \newlabel{tab:environment}{{III}{5}{Experimental environment}{table.3}{}}
 \@writefile{lot}{\contentsline {table}{\numberline {IV}{\ignorespaces Measurement cells.}}{5}{table.4}\protected@file@percent }
 \newlabel{tab:design}{{IV}{5}{Measurement cells}{table.4}{}}
-\newlabel{eq:crossover}{{1}{5}{Network Path Model}{equation.4.1}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-C}}Workload and Decision Rule}{5}{subsection.4.3}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {V}Network Acceleration}{6}{section.5}\protected@file@percent }
-\newlabel{sec:network}{{V}{6}{Network Acceleration}{section.5}{}}
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-A}}The Core Scenario: Peak Joint Use at the Line Rate}{6}{subsection.5.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {V}Network Acceleration}{5}{section.5}\protected@file@percent }
+\newlabel{sec:network}{{V}{5}{Network Acceleration}{section.5}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-A}}The Core Scenario: Peak Joint Use at the Line Rate}{5}{subsection.5.1}\protected@file@percent }
+\bibstyle{IEEEtran}
+\bibdata{refs}
+\bibcite{kim2026connected}{1}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Median end-to-end elapsed time across the four cells (left) and the measured synchronization--offloading crossover $N^{*}(R)$ (right). The dashed divider separates the loaded core cell from the rate-swept supporting cells; the synchronization arm runs only in the supporting cells.}}{6}{figure.3}\protected@file@percent }
+\newlabel{fig:results}{{3}{6}{Median end-to-end elapsed time across the four cells (left) and the measured synchronization--offloading crossover $N^{*}(R)$ (right). The dashed divider separates the loaded core cell from the rate-swept supporting cells; the synchronization arm runs only in the supporting cells}{figure.3}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-B}}Supporting: the Idle Fabric}{6}{subsection.5.2}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-C}}Supporting: Wide-Area Floors and Rate Invariance}{6}{subsection.5.3}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-D}}Supporting: the Synchronization--Offloading Crossover}{6}{subsection.5.4}\protected@file@percent }
@@ -91,9 +96,6 @@
 \newlabel{sec:discussion}{{VII}{6}{Discussion}{section.7}{}}
 \@writefile{toc}{\contentsline {section}{\numberline {VIII}Conclusion}{6}{section.8}\protected@file@percent }
 \newlabel{sec:conclusion}{{VIII}{6}{Conclusion}{section.8}{}}
-\bibstyle{IEEEtran}
-\bibdata{refs}
-\bibcite{kim2026connected}{1}
 \bibcite{kim2026connectable}{2}
 \bibcite{apacheiceberg2026spec}{3}
 \bibcite{apacheparquet2026format}{4}
@@ -109,11 +111,6 @@
 \bibcite{lee2023aide}{14}
 \bibcite{lu2025fusion}{15}
 \bibcite{jeong2025upp}{16}
-\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Median end-to-end elapsed time across the four cells (left) and the measured synchronization--offloading crossover $N^{*}(R)$ (right). The dashed divider separates the loaded core cell from the rate-swept supporting cells; the synchronization arm is registered only in the supporting cells.}}{7}{figure.3}\protected@file@percent }
-\newlabel{fig:results}{{3}{7}{Median end-to-end elapsed time across the four cells (left) and the measured synchronization--offloading crossover $N^{*}(R)$ (right). The dashed divider separates the loaded core cell from the rate-swept supporting cells; the synchronization arm is registered only in the supporting cells}{figure.3}{}}
-\@writefile{lot}{\contentsline {table}{\numberline {V}{\ignorespaces Measured grid across the four cells.}}{7}{table.5}\protected@file@percent }
-\newlabel{tab:results}{{V}{7}{Measured grid across the four cells}{table.5}{}}
-\@writefile{toc}{\contentsline {section}{References}{7}{section*.1}\protected@file@percent }
 \bibcite{yang2021flexpushdown}{17}
 \bibcite{chakraborty2022skyhook}{18}
 \bibcite{ryu2025objectsql}{19}
@@ -129,6 +126,9 @@
 \bibcite{seidler2025wasmio}{29}
 \bibcite{ramesh2025wali}{30}
 \bibcite{marcelino2025roadrunner}{31}
+\@writefile{lot}{\contentsline {table}{\numberline {V}{\ignorespaces Measured grid across the four cells.}}{7}{table.5}\protected@file@percent }
+\newlabel{tab:results}{{V}{7}{Measured grid across the four cells}{table.5}{}}
+\@writefile{toc}{\contentsline {section}{References}{7}{section*.1}\protected@file@percent }
 \bibcite{sreekanti2020cloudburst}{32}
 \bibcite{zhao2025rtsfaas}{33}
 \bibcite{baqershahi2026wasabi}{34}

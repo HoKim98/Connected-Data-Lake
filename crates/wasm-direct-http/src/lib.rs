@@ -1128,7 +1128,7 @@ where
                         match &*name {
                             "content-length"
                                 if let Ok(value) =
-                                    u64::from_ascii(header.value) =>
+                                    u64::from_ascii_bytes(header.value) =>
                             {
                                 *content_length = value
                             }
@@ -1294,7 +1294,7 @@ where
                         match &*name {
                             "content-length"
                                 if let Ok(value) =
-                                    u64::from_ascii(header.value) =>
+                                    u64::from_ascii_bytes(header.value) =>
                             {
                                 *content_length = value
                             }

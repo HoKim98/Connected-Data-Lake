@@ -110,6 +110,7 @@ impl StaticElement for FileSink {
                     f.close().await?;
                     counter.print().await;
                 } else {
+                    *offset += write.to_signed();
                     *file = Some(f);
                 }
                 Ok(ElementResult::Consumed)

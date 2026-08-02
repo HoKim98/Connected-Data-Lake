@@ -8,13 +8,12 @@
 \usepackage{pgfplots}
 \usepackage{placeins}
 \usepackage{stfloats}
-\usepackage{cuted}
 \usepackage{capt-of}
 \usepackage[hidelinks]{hyperref}
 \pgfplotsset{compat=1.18}
 \usetikzlibrary{arrows.meta}
 \hypersetup{
-  pdftitle={Offloading Programmable Data Operation for Accelerated Networking of Iceberg/Parquet-based Connected Data Lake},
+  pdftitle={Programmable Data Operations Offloading for Iceberg/Parquet-Based Connected Data Lake},
   pdfauthor={Ho Kim and JongWon Kim}
 }
 
@@ -31,7 +30,7 @@
 
 \begin{document}
 
-\title{Offloading Programmable Data Operation for Accelerated Networking of Iceberg/Parquet-based Connected Data Lake}
+\title{Programmable Data Operations Offloading for Iceberg/Parquet-Based Connected Data Lake}
 
 \author{\IEEEauthorblockN{Ho~Kim and JongWon~Kim}
 \IEEEauthorblockA{\textit{Department of AI Convergence, Gwangju Institute of Science and Technology}\\
@@ -42,7 +41,9 @@ Corresponding author: JongWon Kim (jongwon@smartx.kr)}
 \maketitle
 
 \begin{abstract}
-A shared 100~Gbit/s research network carries every use of a connected data lake: analysts' queries, services' reads, and collaborators' bulk replication all consume the same fabric. This paper begins from the Connected Data Lake in that network-connected, jointly used state and asks what one analytical query must force across the shared network. The conventional compute-pulls-data path moves each query's pruned scan — gigabytes; Connectable's synchronization moves the whole table once. Data operation offloading moves neither: a WebAssembly (Wasm) storage application supplied by a data developer (Dev) executes the operation beside the Ops-provisioned Iceberg/Parquet storage through eDMA — Connected's abstracted asynchronous input/output instruction-set interface — and Result Return carries one completed result, so the network moves kilobytes where the alternatives move the data. The paper's single claim — this makes the Connected Data Lake practical — is decided at the network's busiest moment, one registered core scenario: collaborators hold the storage host's fabric egress at the 100~Gbit/s line-rate ceiling — a median \rTwelveEgressGbits{} Gbit/s, \rTwelveServiceGbits{} Gbit/s of it through the lake's own service path — while an analyst runs a paired session of a query derived from TPC-H Query~6. The registered hypothesis: offloading beats compute-pulls-data on at least two of bandwidth, latency, and total elapsed time, and ties or beats it on the third. The hypothesis \rTwelveHypothesisVerdict{}: per query, offloading moves \rTwelveBandwidthOffload{} against \rTwelveBandwidthPull{}; answers in a median \rTwelveLatencyOffload{}~s against \rTwelveLatencyPull; and completes the session in \rTwelveTotalOffload{}~s against \rTwelveTotalPull{}~s. The supporting cells carry the network consequence: offloading is \rElevenIdleRatio$\times$ faster even on the idle fabric, stays rate-invariant within \rElevenInvariancePercent{} percent down to wide-area shares of 1~Gbit/s and 250~Mbit/s while the pull slows \rElevenCollapse$\times$, and synchronization amortizes only past \rElevenNStarFabric{}--\rElevenNStarTwoFifty{} repeated queries.
+A shared 100~Gbit/s research network carries every use of a connected data lake: analysts' queries, services' reads, and collaborators' bulk replication all consume the same fabric. Both conventional ways of serving an analytical query move data across that network — the compute-pulls-data path moves each query's pruned scan, gigabytes per query, and synchronization copies the whole table once before working locally. Programmable data operation offloading moves neither. A small WebAssembly (Wasm) program supplied by a data developer executes the operation directly beside the operator-provisioned Iceberg/Parquet storage, reads the data in place through eDMA, the lake's asynchronous storage-access interface, and Result Return carries back only the finished answer. The network then moves kilobytes where the alternatives move the data.
+
+At the network's busiest moment, collaborators hold the storage host's fabric egress — its total outgoing traffic — at the 100~Gbit/s line-rate ceiling, a median \rTwelveEgressGbits{} Gbit/s with \rTwelveServiceGbits{} Gbit/s on the lake's own service path, while an analyst runs a paired six-query session derived from TPC-H Query~6. Offloading is superior on bandwidth, latency, and total elapsed time: per query it moves \rTwelveBandwidthOffload{} instead of \rTwelveBandwidthPull{} and answers in a median \rTwelveLatencyOffload{}~s instead of \rTwelveLatencyPull{}~s, and the session completes in \rTwelveTotalOffload{}~s instead of \rTwelveTotalPull{}~s. Even on an idle fabric offloading is \rElevenIdleRatio$\times$ faster, and its median response time varies by less than \rElevenInvariancePercent{} percent when the network share shrinks to 1~Gbit/s and 250~Mbit/s, while the pull slows by as much as \rElevenCollapse$\times$. Copying the whole table pays off only after \rElevenNStarFabric{}--\rElevenNStarTwoFifty{} repeated queries, so the Connected Data Lake is practical under sustained fabric contention and constrained wide-area shares.
 \end{abstract}
 
 \begin{IEEEkeywords}
@@ -79,19 +80,17 @@ data lakes, lakehouses, network bandwidth, data operation offloading, Parquet, W
 \section{Introduction}
 \label{sec:introduction}
 
-On a shared 100~Gbit/s research fabric, the network is the resource a connected data lake's users compete for. The Connected Data Lake is built to run connected \cite{kim2026connected}: its Iceberg/Parquet tables live on storage that infrastructure operators (Ops) provision, and analysts, services, and bulk consumers reach them across that network and use them jointly, so every analytical query consumes a share of the same fabric everyone else needs. What a query costs the network is a placement decision. The conventional compute-pulls-data path moves each query's multi-gigabyte pruned scan; synchronization moves the whole table once; data operation offloading — a data developer's (Dev's) WebAssembly (Wasm) storage application executing the operation beside the data, with only the completed result crossing back — moves kilobytes. This paper measures what each choice forces across the shared network on real links, and it decides the comparison at the network's busiest moment, with the fabric held at its line rate.
+On a shared 100~Gbit/s research fabric, the network is the resource a connected data lake's users compete for. The Connected Data Lake is built to run connected \cite{kim2026connected}: its Iceberg/Parquet tables live on storage that infrastructure operators (Ops) provision, and analysts, services, and bulk consumers reach them across that network and use them jointly, so every analytical query consumes a share of the same fabric everyone else needs. What a query costs the network is a placement decision. The conventional compute-pulls-data path moves each query's multi-gigabyte pruned scan; synchronization moves the whole table once; data operation offloading — a data developer's (Dev's) WebAssembly (Wasm) storage application executing the operation beside the data, with only the completed result crossing back — moves kilobytes (Fig.~\ref{fig:architecture}). The three costs separate most sharply at the network's busiest moment, with the fabric held at its line rate.
 
 The alternatives both move data. Connectable, the Ops-centric base layer of the published architecture, automates provisioning and inter-regional synchronization of object storage across independently managed units called Data Ponds \cite{kim2026connectable}: synchronize the table once, and every later query runs locally. The conventional compute-pulls-data path moves each query's pruned scan to the client. Connected's Dev-centric layer instead deploys the operation as a Wasm storage application within the storage node; eDMA, an abstracted input/output instruction-set interface, exposes common asynchronous read, write, send, and receive tasks to that application independently of the selected host implementation, and Result Return sends the completed output to the client \cite{kim2026connected}. The two layers operate independently but complement each other: Connectable supplies and synchronizes provisioned storage, and Connected injects programmable compute into it.
 
 All three uses of the network run the same query machinery. Apache Iceberg identifies table snapshots and candidate files, Parquet supplies column projection and predicate-based data skipping, and Apache DataFusion combines them in an open-source analytical engine \cite{apacheiceberg2026spec,apacheparquet2026format,lamb2024datafusion,apacheicebergrust2026datafusion}. Iceberg planning, column projection, and Parquet pruning define the scan; operation placement decides whether that scan, the whole table, or only an operation request and one result traverses the shared link.
 
-What the published layers leave unmeasured is the boundary between them: which network use is right depends on the link and on how many queries the moved data will serve. This paper closes that gap with one experiment running the same Apache Iceberg/Parquet query, derived from TPC-H Query~6 \cite{tpch2022}, through all three network uses across the regimes a 100~Gbit/s research fabric can present — idle, saturated by a measured-ceiling bulk load, and constrained to registered wide-area shares. Every cell runs under a frozen pre-registration with per-record flow attestation at both endpoints, and two independently written analyses must agree before any number binds.
-
-One claim, one hypothesis, one scenario, one analysis.
+The boundary between the published layers depends on the link and on how many queries the moved data will serve. The same Apache Iceberg/Parquet query, derived from TPC-H Query~6 \cite{tpch2022}, runs through all three network uses across the regimes a 100~Gbit/s research fabric can present — idle, saturated by a measured-ceiling bulk load, and constrained to wide-area shares.
 \begin{itemize}
-\item The claim: the Connected Data Lake is practical — offloading raises the efficiency of its connected, joint use.
-\item The hypothesis: at peak joint use — fabric egress held at the 100~Gbit/s line-rate ceiling (\rTwelveEgressGbits{} Gbit/s measured), the lake's service path saturated, the storage processors executing the operation — offloading beats compute-pulls-data on at least two of bandwidth, latency, and total elapsed time and ties or beats it on the third. Measured verdict: the hypothesis \rTwelveHypothesisVerdict{} — \rTwelveBandwidthOffload{} vs.\ \rTwelveBandwidthPull{} per query, \rTwelveLatencyOffload{} vs.\ \rTwelveLatencyPull{}~s median latency, \rTwelveTotalOffload{} vs.\ \rTwelveTotalPull{}~s session total.
-\item The supporting cells bound the result: the advantage already holds \rElevenIdleRatio$\times$ on the idle fabric, stays rate-invariant within \rElevenInvariancePercent{} percent down to 250~Mbit/s while the pull slows \rElevenCollapse$\times$ (floors \rElevenFloorOneG$\times$/\rElevenFloorTwoFifty$\times$), and synchronization overtakes offloading only past \rElevenNStarFabric{}--\rElevenNStarTwoFifty{} repeated queries.
+\item The Connected Data Lake is practical: offloading raises the efficiency of its connected, joint use.
+\item At peak joint use — fabric egress held at the 100~Gbit/s line-rate ceiling (\rTwelveEgressGbits{} Gbit/s measured), the lake's service path saturated, the storage processors executing the operation — offloading beats compute-pulls-data on bandwidth, latency, and total elapsed time: \rTwelveBandwidthOffload{} vs.\ \rTwelveBandwidthPull{} per query, \rTwelveLatencyOffload{} vs.\ \rTwelveLatencyPull{}~s median latency, \rTwelveTotalOffload{} vs.\ \rTwelveTotalPull{}~s session total.
+\item Offloading is \rElevenIdleRatio$\times$ faster on the idle fabric too, and its median response time stays within \rElevenInvariancePercent{} percent down to 250~Mbit/s while the pull slows \rElevenCollapse$\times$ (elapsed-time ratios \rElevenFloorOneG$\times$ and \rElevenFloorTwoFifty$\times$ against 2.5 and 6 thresholds); synchronization overtakes offloading only past \rElevenNStarFabric{}--\rElevenNStarTwoFifty{} repeated queries.
 \end{itemize}
 
 \section{Background}
@@ -103,7 +102,7 @@ Distributed object storage in Connectable is organized around Data Ponds \cite{k
 
 Provisioning creates independent storage, refers to an existing store, or clones one for inter-regional replication, with type, size, and location declared up front; dataset management then allocates, references, modifies, and deletes dataset space, and the same declared lifecycle coordinates synchronization and movement between the provisioned units. Remote movement runs through Pull and Push directions, once at creation or deletion or continuously as the dataset changes, so a Data Pond in another region holds a synchronized copy and serves the dataset when a regional store fails, supplying data mobility and availability over those transfer paths \cite{kim2026connectable}.
 
-Connected places Connectable on the Ops axis of a dual-layer framework \cite{kim2026connected}. Infrastructure operators (Ops) manage physical nodes, storage volumes, network endpoints, and the physical and logical orchestration of storage infrastructure. Dataset provisioning allocates virtual storage space under capacity, bandwidth, and latency requirements. Storage provisioning allocates the corresponding physical storage space. Connected assigns executable data processing to data developers (Dev) as the Dev-centric programmable layer. The two frameworks operate independently but form a complementary relationship: Connectable supplies provisioned storage, and Connected injects programmable compute capabilities into it.
+Connected places Connectable on the Ops axis of a dual-layer framework \cite{kim2026connected}. Infrastructure operators (Ops) manage physical nodes, storage volumes, network endpoints, and the physical and logical orchestration of storage infrastructure. Dataset provisioning allocates virtual storage space under capacity, bandwidth, and latency requirements. Storage provisioning allocates the corresponding physical storage space. Connected assigns executable data processing to data developers (Dev) as the Dev-centric programmable layer. The two frameworks operate independently but form a complementary relationship: Connectable supplies provisioned storage, and Connected injects programmable compute capabilities into it (Table~\ref{tab:lineage}).
 
 \subsection{Storage Applications, eDMA, and Result Return}
 
@@ -113,7 +112,7 @@ Connected calls remote retrieval of raw data followed by processing at an extern
 
 eDMA connects a Wasm storage application to storage and network input/output. Connected defines it as an abstracted input/output instruction-set interface that exposes common asynchronous read, write, send, and receive tasks. The storage application addresses those stable operations rather than a selected host mechanism. A host backend realizes the operations according to the storage node's environment. The backend remains hidden from Dev, so the Wasm application does not change when the host implementation changes. eDMA thereby supplies the same data-operation interface across storage nodes while retaining asynchronous input/output \cite{kim2026connected}.
 
-Connected describes Delta Lake and Apache Iceberg as data lakes that place a separate metadata layer above underlying storage space. It serves Apache Iceberg with SQL support through dataset provisioning as its interface for advanced analysis \cite{kim2026connected}. The Query~6 storage application supplies a Dev-side filter and aggregate over an Ops-side Iceberg dataset. DataFusion prepares its pruned columnar scan at the client. Storage-node execution uses eDMA, and Result Return sends the Query~6 scalar. Table~\ref{tab:lineage} summarizes the dual-layer roles that organize these network paths.
+Connected describes Delta Lake and Apache Iceberg as data lakes that place a separate metadata layer above underlying storage space. It serves Apache Iceberg with SQL support through dataset provisioning as its interface for advanced analysis \cite{kim2026connected}. The Query~6 storage application supplies a Dev-side filter and aggregate over an Ops-side Iceberg dataset. DataFusion prepares its pruned columnar scan at the client. Storage-node execution uses eDMA, and Result Return sends the Query~6 scalar.
 
 \begin{table}[t]
 \caption{Dual-layer roles.}
@@ -151,11 +150,11 @@ Storage-path research also studies host access and device offload, quantifying t
 
 \subsection{Network and Storage Taxonomy}
 
-The taxonomy in Table~\ref{tab:related} separates the network data path from storage and computation placement. The data-lake access axis records how a query reaches files and metadata. The computation axis records where the data operation completes. The programmability axis records which layer controls provisioning and executable logic, and the network-response axis records the traffic or latency quantity each system exposes. Connected identifies hardware acceleration through eDMA expansion in disaggregated environments as future work \cite{kim2026connected}. The final three rows use Connectable's Data Pond, provisioning, and synchronization terms together with Connected's Ops, Dev, eDMA, and Result Return terms. These axes locate client-link traffic at the intersection of data access, operation placement, and storage control.
+Four properties separate these systems: how a query reaches files and metadata, where the data operation completes, which layer controls provisioning and executable logic, and what traffic or latency each choice exposes to the network (Table~\ref{tab:related}). Connected identifies hardware acceleration through eDMA expansion in disaggregated environments as future work \cite{kim2026connected}. Client-link traffic sits at the intersection of data access, operation placement, and storage control.
 
-\begin{strip}
+\begin{table*}[!t]
 \centering
-\captionof{table}{Data-lake execution taxonomy.}
+\caption{Data-lake execution taxonomy.}
 \label{tab:related}
 \footnotesize
 \renewcommand{\arraystretch}{0.88}
@@ -169,20 +168,17 @@ Presto with computational storage \cite{ryu2025objectsql} & Presto connector ove
 Roadrunner \cite{marcelino2025roadrunner} & No table or storage access path; WebAssembly function-to-function data hose & WebAssembly function and sidecar & Function-memory mapping without storage-provisioning control & Inter-function latency and throughput \\
 Connectable \cite{kim2026connectable,kim2026connected} & Independently managed object-storage units (Data Ponds) & Ops-centric provisioning and synchronization of Data Ponds & Ops-centric base layer; physical and logical orchestration & Dataset synchronization application time \\
 Connected \cite{kim2026connected} & Raw data to client (compute-pulls-data); processed output from storage (Result Return) & Developer-supplied WebAssembly application at storage & Independent, complementary Ops-centric and Dev-centric layers; eDMA & Transferred traffic and elapsed time \\
-This paper & Iceberg-planned, Parquet-pruned line-item Query~6 over synchronization, pull, and offload paths & DataFusion client after synchronization or pull; WebAssembly storage application through eDMA & Fixed Ops-provisioned physical storage space; Dev operation through eDMA; registered link shares and bulk load & Elapsed time, transferred traffic, saturation robustness, and the synchronization--offloading crossover \\
+Iceberg/Parquet Query~6 paths & Iceberg-planned, Parquet-pruned line-item Query~6 over synchronization, pull, and offload paths & DataFusion client after synchronization or pull; WebAssembly storage application through eDMA & Fixed Ops-provisioned physical storage space; Dev operation through eDMA; registered link shares and bulk load & Elapsed time, transferred traffic, saturation robustness, and the synchronization--offloading crossover \\
 \bottomrule
 \end{tabularx}
-\end{strip}
-
-\FloatBarrier
+\end{table*}
 
 \section{Experimental Design}
 \label{sec:method}
 
 \subsection{The Core Scenario and the Hypothesis}
 
-The paper's single claim — the Connected Data Lake is practical because offloading raises the efficiency of its joint use — is decided by one registered core scenario, shown in Fig.~\ref{fig:overview}: peak joint use. Collaborators' bulk consumption holds the storage host's fabric egress at the 100~Gbit/s line-rate ceiling; unlimited gateway pulls saturate the lake's own service path, and bulk replication raises total egress to that ceiling. While the peak holds, an analyst runs a paired session of the registered query against the shared bottleneck at its ceiling: the fabric at the line rate, the service path at its measured ceiling, and the storage processors executing the operation. Offloading leaves the analytical client nearly idle, while the pull drives its processors to receive and decode the scan. The hypothesis evaluates offloading against compute-pulls-data on three responses — bandwidth (client-link bytes per query), latency (median per-query response time), and total elapsed time (the session sum). It holds if offloading is strictly superior, by at least five percent, on two responses and equal-or-superior, within five percent, on the third; a failed response is reported as measured. The scenario binds only when the egress median holds at least ninety percent of the line rate and the service share at least eighty-five percent of its measured ceiling. The remaining cells — idle fabric, wide-area shares, and the synchronization arm — bind as supporting evidence that the advantage is no artifact of the peak, of a fast fabric, or of a low query count.
-
+At peak joint use, shown in Fig.~\ref{fig:overview}, collaborators' bulk consumption holds the storage host's fabric egress at the 100~Gbit/s line-rate ceiling; unlimited gateway pulls saturate the lake's own service path, and bulk replication raises total egress to that ceiling. While the peak holds, an analyst runs a paired session of the query against the shared bottleneck at its ceiling: the fabric at the line rate, the service path at its measured ceiling, and the storage processors executing the operation. Offloading leaves the analytical client nearly idle, while the pull drives its processors to receive and decode the scan. The paths are compared on bandwidth (client-link bytes per query), latency (median per-query response time), and total elapsed time (the session sum). Offloading prevails if it is strictly superior, by at least five percent, on two responses and equal-or-superior, within five percent, on the third. The egress median must hold at least ninety percent of the line rate and the service share at least eighty-five percent of its measured ceiling. 
 
 \begin{figure*}[!t]
 \centering
@@ -199,13 +195,13 @@ The paper's single claim — the Connected Data Lake is practical because offloa
 \node[h, fill=gridgray!8, minimum width=4.5cm, minimum height=2.55cm,
   label={[font=\footnotesize\bfseries]above:{Analytical client --- 10-processor}}] (cl) at (13.2,0) {};
 \node[s, fill=white, minimum width=4.0cm] (df) at (13.2,0.68) {DataFusion (pull execution)};
-\node[s, fill=white, minimum width=4.0cm] (lc) at (13.2,0.04) {Synchronized local copy};
-\node[s, fill=connected!12, minimum width=4.0cm] (an) at (13.2,-0.60) {Analyst: paired $6\times$(pull, offload)};
-\node[s, fill=conventional!16, minimum width=7.0cm] (co) at (6.6,-1.35) {Collaborators (separate 100\,Gbit/s host): service pulls $+$ bulk replication $\rightarrow$ line-rate ceiling};
+\node[s, fill=connected!12, minimum width=4.0cm] (an) at (13.2,0.04) {Analyst: paired $6\times$(pull, offload)};
+\node[s, fill=white, minimum width=4.0cm] (lc) at (13.2,-0.60) {Synchronized local copy};
+\node[s, fill=conventional!16, minimum width=7.0cm] (co) at (6.6,-1.50) {Collaborators (separate 100\,Gbit/s host): service pulls $+$ bulk replication $\rightarrow$ line-rate ceiling};
 \node[draw, dashed, fill=gridgray!22, minimum width=17.9cm, minimum height=0.55cm] (f) at (6.5,-2.15) {Same-rack 100\,Gbit/s fabric $\cdot$ wide-area token-bucket shares: 1\,Gbit/s, 250\,Mbit/s $\cdot$ measured per path: bandwidth, latency, total elapsed time};
-\draw[a, conventional] ([yshift=0.55cm]st.east) -- node[above=1pt, font=\scriptsize]{\textbf{Pull}: pruned scan, 4.9\,GB/query} ([yshift=0.55cm]cl.west);
-\draw[a, connected, {Stealth[length=5pt]}-{Stealth[length=5pt]}] (st.east) -- node[above=1pt, font=\scriptsize]{\textbf{Offload}: request $+$ one result, 27\,kB/query} (cl.west);
-\draw[a, connectable] ([yshift=-0.55cm]st.east) -- node[below=1pt, font=\scriptsize]{\textbf{Sync}: whole table, 23\,GB once, then local} ([yshift=-0.55cm]cl.west);
+\draw[a, conventional] (t.east) -- node[above=1pt, font=\scriptsize]{\textbf{Pull}: pruned scan, 4.9\,GB/query} (df.west);
+\draw[a, connected, {Stealth[length=5pt]}-{Stealth[length=5pt]}] (o.east) -- node[above=1pt, font=\scriptsize]{\textbf{Offload}: request $+$ one result, 27\,kB/query} (an.west);
+\draw[a, connectable] (g.east) -- node[above=1pt, font=\scriptsize]{\textbf{Sync}: whole table, 23\,GB once, then local} (lc.west);
 \end{tikzpicture}}
 \caption{Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; supporting cells instead constrain the client link to the wide-area shares.}
 \label{fig:overview}
@@ -213,14 +209,14 @@ The paper's single claim — the Connected Data Lake is practical because offloa
 
 \subsection{Network Path Model}
 
-The experiment treats query execution as three complete data paths over the same client link. Every path begins before Iceberg scan planning and ends when the same typed scalar becomes available at the client. In compute-pulls-data (pull), the plan produces remote Parquet reads, and the projected data crosses the link before DataFusion applies the final filter and aggregate. In data operation offloading (offload), the ordered byte ranges remain beside the provisioned data, the Wasm storage application consumes them through eDMA, and Result Return carries the scalar. In synchronize-then-query (sync), the client first downloads every validated data file to local scratch, registers the local copy, and executes the same plan locally; the record separates the synchronization interval from the local execution interval.
+Query execution takes three complete data paths over the same client link. Every path begins before Iceberg scan planning and ends when the same typed scalar becomes available at the client. In compute-pulls-data (pull), the plan produces remote Parquet reads, and the projected data crosses the link before DataFusion applies the final filter and aggregate. In data operation offloading (offload), the ordered byte ranges remain beside the provisioned data, the Wasm storage application consumes them through eDMA, and Result Return carries the scalar. In synchronize-then-query (sync), the client first downloads every validated data file to local scratch, registers the local copy, and executes the same plan locally; the record separates the synchronization interval from the local execution interval.
 
 For path $p\in\{\mathrm{pull},\mathrm{offload},\mathrm{sync}\}$, cell $r$, and record $i$, $T_{p,r,i}$ denotes bidirectional transferred traffic and $E_{p,r,i}$ denotes end-to-end elapsed time; $\tilde T_{p,r}$ and $\tilde E_{p,r}$ are the cell medians. The sync record decomposes as $E_{\mathrm{sync}}=S+L$ with $S$ the synchronization-and-registration interval and $L$ the local execution interval. A workload of $N$ repeated queries costs $S+NL$ after one synchronization and $N\tilde E_{\mathrm{offload}}$ under offloading, so the crossover count at link share $R$ is
 \begin{equation}
 N^{*}(R)=\frac{S(R)}{\tilde E_{\mathrm{offload}}-L},
 \label{eq:crossover}
 \end{equation}
-defined when offloading is slower per query than the synchronized local execution ($\tilde E_{\mathrm{offload}}>L$); below $N^{*}$ offloading wins, above it synchronization amortizes. Registered gates bind the wide-area cells: elapsed-ratio floors of 2.5 and 6 at 1~Gbit/s and 250~Mbit/s, and offload rate invariance within ten percent across all shares.
+defined when offloading is slower per query than the synchronized local execution ($\tilde E_{\mathrm{offload}}>L$); below $N^{*}$ offloading wins, above it synchronization amortizes. Two thresholds are fixed in advance for the wide-area cells: elapsed-ratio floors of 2.5 and 6 at 1~Gbit/s and 250~Mbit/s, and offload rate invariance within ten percent across all shares.
 
 \begin{table*}[!t]
 \caption{Experimental environment.}
@@ -255,7 +251,7 @@ Dataset & TPC-H line-item table at scale factor 100; one immutable Iceberg snaps
 \toprule
 Cell & Client link & Records & Registered gates \\
 \midrule
-Line-rate peak (core) & Unshaped $+$ composed load at the 100\,Gbit/s ceiling & $6\times$(pull,\,offload) & Hypothesis H; egress $\geq$90\,\% line rate; service $\geq$85\,\% \\
+Line-rate peak (core) & Unshaped $+$ composed load at the 100\,Gbit/s ceiling & $6\times$(pull,\,offload) & Superior on $\geq$2 responses; egress $\geq$90\,\% line rate; service $\geq$85\,\% \\
 100\,G idle & Unshaped 100\,Gbit/s & $6\times$(pull,\,offload) $+$ 3 sync & Support: baseline; crossover $N^{*}$ \\
 1\,Gbit/s & Token bucket, both directions & $6\times$(pull,\,offload) $+$ 3 sync & Floor $\geq$2.5$\times$ \\
 250\,Mbit/s & Token bucket, both directions & $6\times$(pull,\,offload) $+$ 3 sync & Floor $\geq$6$\times$; invariance $\leq$10\,\% \\
@@ -265,9 +261,9 @@ Line-rate peak (core) & Unshaped $+$ composed load at the 100\,Gbit/s ceiling & 
 
 \subsection{Workload and Decision Rule}
 
-The workload instantiates the scan-oriented selection and aggregation structure of TPC-H Query~6 over the line-item table at scale factor 100 \cite{tpch2022}. It selects ship dates from 1994, discounts from 0.05 through 0.07, and quantities below 24, and returns the sum of extended price multiplied by discount as one exact decimal scalar with registered expected value 12{,}330{,}426{,}888.4637. Every measurement uses one immutable unpartitioned Iceberg snapshot, its Parquet files at whole-data-file scan-task granularity, registered query parameters, ordered byte ranges, and one scalar definition. Table~\ref{tab:environment} reports the measured platform, and Table~\ref{tab:design} lays out the four cells. Each paired cell alternates path order across six cycles so each path appears three times in each ordinal position; one unrecorded same-path warm-up precedes each record, and a fresh analytical client begins every measured record. The end-to-end interval starts before Iceberg scan-plan construction and ends when the complete scalar is available at the client.
+The workload instantiates the scan-oriented selection and aggregation structure of TPC-H Query~6 over the line-item table at scale factor 100 \cite{tpch2022}. It selects ship dates from 1994, discounts from 0.05 through 0.07, and quantities below 24, and returns the sum of extended price multiplied by discount as one exact decimal scalar with registered expected value 12{,}330{,}426{,}888.4637. Every measurement uses one immutable unpartitioned Iceberg snapshot, its Parquet files at whole-data-file scan-task granularity, registered query parameters, ordered byte ranges, and one scalar definition, on the platform and across the cells of Tables~\ref{tab:environment} and~\ref{tab:design}. Each paired cell alternates path order across six cycles so each path appears three times in each ordinal position; one unrecorded same-path warm-up precedes each record, and a fresh analytical client begins every measured record. The end-to-end interval starts before Iceberg scan-plan construction and ends when the complete scalar is available at the client.
 
-Every cell runs under a frozen pre-registration. Before any record the configuration is fixed and admitted: the client and storage identities, the network route and measurement interface, the query plan, and a canonical scalar computed once through the live path as the admission reference; each shaped share is verified inside its registered bounds. During each record, independent flow accounting at both endpoints attests that exactly the registered participants exchanged bytes in the measurement window, and the saturated cell additionally requires that only the analytical client and the declared bulk source appear. The saturated cell binds only if fabric egress holds at least ninety percent of the line rate and the service share at least eighty-five percent of the measured service ceiling throughout the records. Every cell's records are then analyzed by two independently written analyses that share no code, and every grid, ratio, and gate must agree before any value binds.
+Every cell runs under a frozen pre-registration. Before any record the configuration is fixed and admitted: the client and storage identities, the network route and measurement interface, the query plan, and a canonical scalar computed once through the live path as the admission reference; each shaped share is verified inside its registered bounds. During each record, independent flow accounting at both endpoints attests that exactly the registered participants exchanged bytes in the measurement window, and the saturated cell additionally requires that only the analytical client and the declared bulk source appear. The saturated cell counts only if fabric egress holds at least ninety percent of the line rate and the service share at least eighty-five percent of the measured service ceiling throughout the records. Every cell's records are then analyzed by two independently written analyses that share no code; each reported value is the agreed output of both.
 
 \FloatBarrier
 
@@ -276,7 +272,7 @@ Every cell runs under a frozen pre-registration. Before any record the configura
 
 \subsection{The Core Scenario: Peak Joint Use at the Line Rate}
 
-The peak held: median storage-host fabric egress of \rTwelveEgressGbits{} Gbit/s across the measured records — the line-rate gate — with \rTwelveServiceGbits{} Gbit/s carried by the lake's own service path, the Wasm storage application executing offloads at a median \rTwelveStorageCores{} cores beside the loaded gateway. Under that peak the registered hypothesis \rTwelveHypothesisVerdict{}: offloading moves \rTwelveBandwidthOffload{} per query against the pull path's \rTwelveBandwidthPull{}; answers in a median \rTwelveLatencyOffload{} seconds against \rTwelveLatencyPull{} — \rTwelveLatencyRatio$\times$ faster; and completes the six-query session in \rTwelveTotalOffload{} seconds against \rTwelveTotalPull{}. Every record of both arms returned the identical registered scalar while the peak held.
+Median storage-host fabric egress across the measured records reached \rTwelveEgressGbits{} Gbit/s — at the line rate — with \rTwelveServiceGbits{} Gbit/s carried by the lake's own service path, the Wasm storage application executing offloads at a median \rTwelveStorageCores{} cores beside the loaded gateway. Under that peak offloading is superior on all three responses: it moves \rTwelveBandwidthOffload{} per query against the pull path's \rTwelveBandwidthPull{}; answers in a median \rTwelveLatencyOffload{} seconds against \rTwelveLatencyPull{} — \rTwelveLatencyRatio$\times$ faster; and completes the six-query session in \rTwelveTotalOffload{} seconds against \rTwelveTotalPull{}. Every record of both arms returned the identical registered scalar while the peak held.
 
 \subsection{Supporting: the Idle Fabric}
 
@@ -284,11 +280,11 @@ On the idle 100~Gbit/s fabric the pruned pull path answers in a median \rElevenP
 
 \subsection{Supporting: Wide-Area Floors and Rate Invariance}
 
-The wide-area cells replay the identical paired schedule under bidirectional token buckets at 1~Gbit/s and 250~Mbit/s — shares a remote collaborator holds across a wide-area path. The offload median is rate-invariant within \rElevenInvariancePercent{} percent across every rate, because its link payload is an operation request and one scalar. The pull median grows \rElevenCollapse$\times$ from the idle fabric to 250~Mbit/s as its fixed \rTwelveBandwidthPull{} of scan data meets the shrinking share. Both registered floors hold: \rElevenFloorOneG$\times$ at 1~Gbit/s and \rElevenFloorTwoFifty$\times$ at 250~Mbit/s. Table~\ref{tab:results} carries the full grid.
+The wide-area cells replay the identical paired schedule under bidirectional token buckets at 1~Gbit/s and 250~Mbit/s — shares a remote collaborator holds across a wide-area path. The offload median is rate-invariant within \rElevenInvariancePercent{} percent across every rate, because its link payload is an operation request and one scalar. The pull median grows \rElevenCollapse$\times$ from the idle fabric to 250~Mbit/s as its fixed \rTwelveBandwidthPull{} of scan data meets the shrinking share. The elapsed-time ratio reaches \rElevenFloorOneG$\times$ at 1~Gbit/s and \rElevenFloorTwoFifty$\times$ at 250~Mbit/s, above the 2.5 and 6 thresholds (Table~\ref{tab:results}).
 
 \subsection{Supporting: the Synchronization--Offloading Crossover}
 
-The sync records decompose into a synchronization interval $S(R)$ and a local execution interval $L$. Local execution on the synchronized copy takes a median \rElevenLocalFabricSeconds{} seconds — faster than the \rElevenOffloadFabricSeconds-second offload round trip — so Eq.~\eqref{eq:crossover} yields a finite crossover everywhere: $N^{*}=$ \rElevenNStarFabric{} queries on the idle fabric, \rElevenNStarOneG{} at 1~Gbit/s, and \rElevenNStarTwoFifty{} at 250~Mbit/s. Below the crossover, Connected's offloading answers fastest; above it, Connectable's synchronization amortizes its one-time transfer and the local copy wins. Figure~\ref{fig:results} places the elapsed-time grid and the crossover on one canvas.
+The sync records decompose into a synchronization interval $S(R)$ and a local execution interval $L$. Local execution on the synchronized copy takes a median \rElevenLocalFabricSeconds{} seconds — faster than the \rElevenOffloadFabricSeconds-second offload round trip — so the crossover is finite in every cell: $N^{*}=$ \rElevenNStarFabric{} queries on the idle fabric, \rElevenNStarOneG{} at 1~Gbit/s, and \rElevenNStarTwoFifty{} at 250~Mbit/s (Fig.~\ref{fig:results}). Below the crossover, Connected's offloading answers fastest; above it, Connectable's synchronization amortizes its one-time transfer and the local copy wins.
 
 \begin{figure*}[!t]
 \centering
@@ -309,14 +305,14 @@ The sync records decompose into a synchronization interval $S(R)$ and a local ex
   label style={font=\footnotesize},
   legend style={font=\footnotesize,draw=none,at={(0.5,1.02)},anchor=south,legend columns=3}
 ]
-\addplot+[conventional,mark=square*,line width=1.2pt] coordinates {\rElevenPullSupportCoords};
+\addplot[conventional,mark=square*,mark options={fill=conventional,draw=conventional},line width=1.2pt] coordinates {\rElevenPullSupportCoords};
 \addlegendentry{Compute-pulls-data}
-\addplot+[connected,mark=*,line width=1.4pt] coordinates {\rElevenOffloadSupportCoords};
+\addplot[connected,mark=*,mark options={fill=connected,draw=connected},line width=1.4pt] coordinates {\rElevenOffloadSupportCoords};
 \addlegendentry{Offloading}
-\addplot+[connectable,mark=triangle*,line width=1.2pt] coordinates {\rElevenSyncGridCoords};
+\addplot[connectable,mark=triangle*,mark options={fill=connectable,draw=connectable},line width=1.2pt] coordinates {\rElevenSyncGridCoords};
 \addlegendentry{Synchronize-then-query}
-\addplot+[conventional,mark=square*,only marks,mark size=2.6pt,forget plot] coordinates {\rElevenPullPeakCoord};
-\addplot+[connected,mark=*,only marks,mark size=2.8pt,forget plot] coordinates {\rElevenOffloadPeakCoord};
+\addplot[conventional,mark=square*,mark options={fill=conventional,draw=conventional},only marks,mark size=2.6pt,forget plot] coordinates {\rElevenPullPeakCoord};
+\addplot[connected,mark=*,mark options={fill=connected,draw=connected},only marks,mark size=2.8pt,forget plot] coordinates {\rElevenOffloadPeakCoord};
 \draw[dashed, gridgray] (rel axis cs:0.25,0) -- (rel axis cs:0.25,1);
 \node[font=\scriptsize, anchor=north, align=center] at (rel axis cs:0.125,0.99) {core cell\\(loaded fabric)};
 \node[font=\scriptsize, anchor=north east, align=right] at (rel axis cs:0.99,0.99) {supporting cells (idle fabric, wide-area shares)};
@@ -340,11 +336,11 @@ The sync records decompose into a synchronization interval $S(R)$ and a local ex
   tick label style={font=\footnotesize},
   label style={font=\footnotesize}
 ]
-\addplot+[wasmpath,mark=diamond*,line width=1.3pt] coordinates {\rElevenNStarCoords};
+\addplot[wasmpath,mark=diamond*,mark options={fill=wasmpath,draw=wasmpath},line width=1.3pt] coordinates {\rElevenNStarCoords};
 \node[font=\scriptsize, anchor=north west, align=left] at (rel axis cs:0.05,0.97) {sync wins above,\\offload below};
 \end{axis}
 \end{tikzpicture}
-\caption{Median end-to-end elapsed time across the four cells (left) and the measured synchronization--offloading crossover $N^{*}(R)$ (right). The dashed divider separates the loaded core cell from the rate-swept supporting cells; the synchronization arm is registered only in the supporting cells.}
+\caption{Median end-to-end elapsed time across the four cells (left) and the measured synchronization--offloading crossover $N^{*}(R)$ (right). The dashed divider separates the loaded core cell from the rate-swept supporting cells; the synchronization arm runs only in the supporting cells.}
 \label{fig:results}
 \end{figure*}
 
@@ -372,14 +368,14 @@ One Ops-provisioned physical storage space hosts the immutable Iceberg snapshot 
 \section{Discussion}
 \label{sec:discussion}
 
-The core scenario decides the claim, and the supporting cells locate its boundaries. The hypothesis \rTwelveHypothesisVerdict{} at the busiest moment — the lake's fabric at the line rate, its service saturated, every processor pool engaged — so the result holds at the line rate, not only on a quiet fabric. The supporting cells then place it: the advantage already holds on an idle fabric, at each measured wide-area share, and against synchronization until the measured crossover. The operator rule follows — offload below $N^{*}(R)$, synchronize above it.
+At the busiest moment — the lake's fabric at the line rate, its service saturated, every processor pool engaged — offloading is superior on all three responses; the advantage is not a property of a quiet fabric. The advantage already holds on an idle fabric, at each measured wide-area share, and against synchronization until the measured crossover. The operator rule follows — offload below $N^{*}(R)$, synchronize above it.
 
-Rate invariance is the wide-area consequence the network community can act on. Offloading converts a remote analytical query from a bandwidth consumer into a fixed, kilobyte-scale exchange at every measured share, so a wide-area collaborator on a quarter-gigabit link obtains fabric-class latency without fabric-class provisioning, while the storage node absorbs the query beside its line-rate bulk consumers. The floors quantify what the conventional path costs instead, and the crossover tells the collaborator when to synchronize.
+Offloading converts a remote analytical query from a bandwidth consumer into a fixed, kilobyte-scale exchange at every measured share, so a wide-area collaborator on a quarter-gigabit link obtains fabric-class latency without fabric-class provisioning, while the storage node absorbs the query beside its line-rate bulk consumers.
 
 \section{Conclusion}
 \label{sec:conclusion}
 
-One registered core scenario decided one claim: the Connected Data Lake is practical because data operation offloading raises the efficiency of its connected, joint use. At peak joint use — fabric egress held at a median \rTwelveEgressGbits{} Gbit/s of the 100~Gbit/s line rate, the service path saturated, the storage processors executing the operation — the registered hypothesis \rTwelveHypothesisVerdict{}: offloading beat compute-pulls-data on bandwidth (\rTwelveBandwidthOffload{} against \rTwelveBandwidthPull{} per query), latency (\rTwelveLatencyOffload{} against \rTwelveLatencyPull{} seconds), and session total (\rTwelveTotalOffload{} against \rTwelveTotalPull{} seconds), returning the identical registered scalar in every record. The supporting cells placed the result — the advantage holds \rElevenIdleRatio$\times$ on an idle fabric, stays rate-invariant while the pull slows \rElevenCollapse$\times$ across the measured wide-area shares, and yields the synchronization crossover as an operator rule — so the practicality of the connected, jointly used data lake is this paper's measured contribution to serving analytical queries over a shared high-speed fabric and constrained wide-area shares.
+The Connected Data Lake is practical: data operation offloading raises the efficiency of its connected, joint use. At peak joint use — fabric egress held at a median \rTwelveEgressGbits{} Gbit/s of the 100~Gbit/s line rate, the service path saturated, the storage processors executing the operation — offloading beat compute-pulls-data on bandwidth (\rTwelveBandwidthOffload{} against \rTwelveBandwidthPull{} per query), latency (\rTwelveLatencyOffload{} against \rTwelveLatencyPull{} seconds), and session total (\rTwelveTotalOffload{} against \rTwelveTotalPull{} seconds), returning the identical registered scalar in every record. On an idle fabric offloading is still \rElevenIdleRatio$\times$ faster, and its median response time stays rate-invariant while the pull slows \rElevenCollapse$\times$ across the measured wide-area shares. For serving analytical queries over a shared high-speed fabric and constrained wide-area shares, the measured crossover gives the operator rule: offload below $N^{*}(R)$, synchronize above it.
 
 \bibliographystyle{IEEEtran}
 \bibliography{refs}
