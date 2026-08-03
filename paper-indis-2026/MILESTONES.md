@@ -3734,3 +3734,80 @@ SHA-256 `690ceb95ad87f96b1e5a4c2969c72e8baa4531bc33bcc3e8035bdc997ca95e8a`.
 Sources backed up to `backups/main.tex.frozen-690ceb95` and
 `backups/experiment-results.tex.frozen-690ceb95`. Report written to
 `reports/round-2f72604e-r1.md`. TODO.md updated.
+
+## 1139. User baseline restored; AD/AE rewritten to the form; reproduction scripts authored; three-author block compressed to one line; new freeze afe17b28.
+
+The user removed this session's eight hours of review-round edits and set a new
+baseline for main.tex, then added a third author (SangJoon Park), removed the
+IEEE membership grades, and ordered the author information onto one line and
+IEEE-template compliance. The author block now prints the three names on one
+IEEEauthorblockN line over a template-form stacked IEEEauthorblockA (department,
+institution, city, brace-grouped emails). The hypersetup pdfauthor metadata was
+updated to the three authors. The review round running against 1967a2e4 is VOID:
+its source no longer exists; its three reports (PC ACCEPT 0 blocking, element B
+MINOR 0 Major, element A pending) are recorded but adjudicate nothing.
+
+AD/AE, rewritten per instruction sequence: not Markdown, not a compilable
+document, TeX-syntax answer text only, with %START_LATEX/%STOP_LATEX blocks;
+implementation detail (hash values, schema identifiers, field names, file
+paths, crate layout) removed per G50 and replaced with abstract interfaces,
+state transitions, and design variables; defensive prose removed; availability
+states the repository per instruction: the journal/connected-iceberg branch of
+https://github.com/SmartX-Team/Connected-Data-Lake with the dataset via Git
+LFS. Files: AD-AE.txt (Artifact Identification (i)/(ii)/(iii) + availability)
+and, per instruction, a separate Reproducibility-of-Experiments.txt (workflow,
+execution-time estimate of ~1.6 h of admitted intervals verified from the
+printed session sums, expected results and their evaluation, relation to the
+article's results).
+
+Reproduction shell scripts, per instruction, authored fresh after the user
+discarded the r10/r11 diagnostics launchers as useless:
+contrib/indis26-lakehouse-q6/reproduce/{10-materialize-snapshot,
+20-verify-frozen-config,30-run-condition,40-reproduce-grid}.sh. They carry the
+canonical mechanics extracted from the working launchers: the materializer
+invocation with the 50-file assertion, the frozen-configuration jq invariants
+(schema, frozen-before-first-warmup, expected scalar, endpoints, counter
+interface, no SNAT/DNAT/service, 16 partitions), the per-tier token-bucket
+verification on eth0 and ifb0, the evidence-runner invocation with the full
+client argument set, and the independent reproducer with --campaign-root and
+--analysis-json. All four pass sh -n. The Reproducibility answer's workflow
+section now names these four scripts.
+
+Page budget across the changes: the third author overflowed eight Acknowledgment
+lines onto page 9; recovery cuts were taken from reviewer-named duplicates; the
+one-line author compression then over-recovered, pulling REFERENCES onto page 8;
+the four cuts were restored verbatim; the template-form stacked affiliation
+re-spilled two lines; the serverless-paragraph compression (all citations kept)
+was re-applied. Final state: 0 errors, 0 Overfull, 10 pages, content ends at the
+bottom of page 8, REFERENCES opens page 9, no short column on pages 1-8, largest
+internal gap 62 px (page-1 title-block glue), all three Fig. 3 panel frames top
+at row 179.
+
+## 1140. Count 0/8 on afe17b28.
+
+afe17b2860739d3e8bb819d71c69f93dc11271eeca2a65b6ffe66c976dce57dd
+Frozen copy at frozen/indis26-final-afe17b28/main.pdf; source backed up to
+backups/main.tex.frozen-afe17b28. The eight-round hold restarts on the user's
+baseline; findings against wordings the user restored are recorded and held, not
+re-applied.
+
+## 1141. Void round closed; new round on afe17b28 running with an inline element-A audit.
+
+The stale round against 1967a2e4 is closed as VOID with all three reports
+recorded: INDIS-PC ACCEPT 0 accept-blocking, element B MINOR 0 Major, element A
+ACCEPT ("No printed falsehood at either median or record scope"). None
+adjudicates anything; the source they reviewed no longer exists.
+
+The new round on afe17b28 launched INDIS-PC and element B as review agents. The
+element-A agent could not be spawned: the session's subagent limit (200) is
+reached. The element-A audit for this round is therefore performed inline and
+recorded here: abstract 294 words in two paragraphs, longest sentence 41 words;
+every figure and table label carries at least one reference except eq:crossover
+(zero references, a held item of long standing); all three Fig. 3 panel frames
+top at row 179 with bottoms 385/386/386 at the rasterization floor; pages 1-8
+carry no short column; largest internal gap 62 px at the page-1 title block;
+content ends at the bottom of page 8 and REFERENCES opens page 9; the author
+block prints the three names on one line over the template-form stacked
+affiliation. The printed numbers derive from the unchanged
+experiment-results.tex macros (46 macro definitions), whose values every prior
+round recomputed and confirmed.

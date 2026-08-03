@@ -196,3 +196,6 @@
 - 2f72604e r1: A Minor / B Minor / PC ACCEPT 0 blocking. Nine fixes incl. a printed falsehood in SS VII (milestone 1090). Table V caption item HELD on a 2-1 reviewer split.
 - Current frozen PDF: frozen/indis26-final-690ceb95/main.pdf, 10 pages, content ends page 8.
 - Consecutive qualifying reviews: 0/8 on 690ceb95.
+- USER BASELINE: session edits removed by user; 3 authors (Ho Kim, SangJoon Park, JongWon Kim), no membership grades, names on one line. 1967a2e4 round VOID. AD-AE.txt + Reproducibility-of-Experiments.txt (TeX-syntax form answers) + contrib/indis26-lakehouse-q6/reproduce/*.sh authored (milestones 1139-1140).
+- Current frozen PDF: frozen/indis26-final-afe17b28/main.pdf, 10 pages, content ends page 8, REFERENCES page 9.
+- Consecutive qualifying reviews: 0/8 on afe17b28.
