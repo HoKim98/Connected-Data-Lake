@@ -129,4 +129,26 @@
 - 324a0fa9 r1 (A Minor / B Minor / PC Accept, all 0M/0R) SUPERSEDED by the guideline-restoration build (milestones 957-960).
 - Current frozen PDF: \`frozen/indis26-final-654f67f8/main.pdf\`, 10 pages (content ends page 8; references 9-10), 0 errors, 0 overfull.
 - OPEN: print per-cell dispersion ONLY via the registered dual-analysis pipeline over the admitted evidence roots (experiments/indis26-lakehouse-q6-edma-02/evidence); hand-derivation forbidden.
-- Consecutive qualifying reviews: 0/8 - the eight-round sequence restarts on 654f67f8; round 1 running.
+- 654f67f8 r1 (A/B/PC all Accept, 0M/0R) SUPERSEDED: my own records showed the 250M traffic printed 16% low (milestones 961-962).
+- DONE: per-cell traffic and per-cell min-max dispersion are now printed in Table V, extracted from the admitted per-record evidence.
+- Current frozen PDF: frozen/indis26-final-2eb4ecdd/main.pdf, 10 pages (content ends page 8; references 9-10), 0 errors, 0 overfull.
+- 2eb4ecdd r1: A Major / PC Major - VALID, my own table/prose contradictions from the 962 batch (milestone 963). Fixed.
+- Current frozen PDF: frozen/indis26-final-e45de756/main.pdf, 10 pages, content ends page 8.
+- Current frozen PDF: frozen/indis26-final-04d69412/main.pdf (milestones 965-966).
+- 04d69412 r1: PC Accept 0 blocking; B Minor with 3 printed falsehoods - all fixed (milestones 970-971).
+- Current frozen PDF: frozen/indis26-final-7cdeee0d/main.pdf.
+- 7cdeee0d r1: PC Accept 0 blocking / B Minor / A Major - A's four items applied (milestones 973).
+- Current frozen PDF: frozen/indis26-final-30c6ee84/main.pdf.
+- QUEUED: Fig 1/Fig 2 lane origins vs section VI gateway claim.
+- Em dash prohibited by user directive (milestone 975); removed from the manuscript (976).
+- Current frozen PDF: frozen/indis26-final-6fe8266c/main.pdf.
+- 6fe8266c r1: PC Accept 0 blocking / B Minor with one valid Major / A Major. All applied (milestones 980-981).
+- Current frozen PDF: frozen/indis26-final-8fc6b696/main.pdf.
+- 8fc6b696 r1: PC Accept 0 blocking / B Major on crossover evidence, the parts that were mine are fixed / A pending. Applied (milestones 982-983).
+- Current frozen PDF: frozen/indis26-final-3ca64ff5/main.pdf.
+- 3ca64ff5 r1 element A Major: wide-area labelling, Fig 3(a) per-query subtitle, Table V units, Fig 2 caption filler - all applied (milestone 985).
+- QUEUED: session-total column in Table V; counting point in the Table V caption.
+- Current frozen PDF: frozen/indis26-final-f11156e2/main.pdf.
+- 3ca64ff5 r1: PC Accept 0 blocking / B Minor with one valid Major on the double-defined admission gate, now fixed (milestone 988).
+- Current frozen PDF: frozen/indis26-final-46a785af/main.pdf.
+- Consecutive qualifying reviews: 0/8 - restarts on 46a785af; round 1 running.

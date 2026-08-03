@@ -1,0 +1,52 @@
+% Final binding (2026-07-27): core scenario bound to the r12 line-rate campaign
+% (round-61, 12 admitted records); supporting cells are the measured fabric,
+% 1 Gbit/s, and 250 Mbit/s cells. The unmeasured 100 Mbit/s cell is removed.
+\newcommand{\rElevenIdleRatio}{3.2}
+\newcommand{\rElevenIdleDemandWords}{180{,}000}
+\newcommand{\rElevenPullFabricSeconds}{60.4}
+\newcommand{\rElevenOffloadFabricSeconds}{18.9}
+\newcommand{\rElevenPullFabricTraffic}{4.88~GB}
+\newcommand{\rElevenPullTwoFiftyTraffic}{5.68~GB}
+\newcommand{\rElevenOffloadFabricTraffic}{27.0~kB}
+\newcommand{\rElevenFloorOneG}{3.4}
+\newcommand{\rElevenFloorTwoFifty}{8.8}
+\newcommand{\rElevenInvariancePercent}{0.5}
+\newcommand{\rElevenCollapse}{2.7}
+\newcommand{\rElevenLocalFabricSeconds}{6.1}
+\newcommand{\rElevenNStarFabric}{6.4}
+\newcommand{\rElevenNStarOneG}{16.0}
+\newcommand{\rElevenNStarTwoFifty}{61.8}
+\newcommand{\rElevenPullGridCoords}{(Line-rate peak,77.58) (100G idle,60.38) (1G,64.09) (250M,165.85)}
+\newcommand{\rElevenOffloadGridCoords}{(Line-rate peak,18.84) (100G idle,18.93) (1G,18.95) (250M,18.83)}
+\newcommand{\rElevenPullPeakCoord}{(Line-rate peak,77.58)}
+\newcommand{\rElevenPullSupportCoords}{(100G idle,60.38) (1G,64.09) (250M,165.85)}
+\newcommand{\rElevenOffloadPeakCoord}{(Line-rate peak,18.84)}
+\newcommand{\rElevenOffloadSupportCoords}{(100G idle,18.93) (1G,18.95) (250M,18.83)}
+\newcommand{\rElevenSyncGridCoords}{(100G idle,87.72) (1G,214.09) (250M,786.30)}
+\newcommand{\rElevenPullOneGSeconds}{64.1}
+\newcommand{\rElevenPullTwoFiftySeconds}{165.8}
+\newcommand{\rElevenOffloadOneGSeconds}{18.9}
+\newcommand{\rElevenOffloadTwoFiftySeconds}{18.8}
+\newcommand{\rElevenSyncFabricInterval}{81.6}
+\newcommand{\rElevenSyncOneGIntervalS}{208.1}
+\newcommand{\rElevenSyncTwoFiftyIntervalS}{780.1}
+\newcommand{\rElevenLocalOneGSeconds}{6.0}
+\newcommand{\rElevenPullTrafficCoords}{(Line-rate peak,4.89e9) (100G idle,4.88e9) (1G,4.89e9) (250M,5.68e9)}
+\newcommand{\rElevenOffloadTrafficCoords}{(Line-rate peak,2.70e4) (100G idle,2.70e4) (1G,2.69e4) (250M,2.69e4)}
+\newcommand{\rElevenNStarCoords}{(100G,6.4) (1G,16.0) (250M,61.8)}
+\newcommand{\rElevenGridRows}{Line-rate peak & 77.6 (75.0--82.2) / 4.89~GB & 18.8 (18.8--18.9) / 27.0~kB & not registered & egress 96.3\%, service 85.3\%; superior on all three \\
+100G idle & 60.4 (60.0--61.8) / 4.88~GB & 18.9 (18.8--19.0) / 27.0~kB & 87.7 = 81.6 + 6.1 (86.6--88.7) / 23.0~GB & baseline 3.2$\times$; $N^{*}=6.4$ \\
+1G & 64.1 (62.7--64.8) / 4.89~GB & 18.9 (18.8--19.4) / 26.9~kB & 214.1 = 208.1 + 6.0 (209.3--217.7) / 23.2~GB & floor 2.5$\times$ $\to$ 3.4$\times$; $N^{*}=16.0$ \\
+250M & 165.8 (164.8--166.7) / 5.68~GB & 18.8 (18.8--18.9) / 26.9~kB & 786.3 = 780.1 + 6.2 (780.7--788.9) / 23.6~GB & floor 6$\times$ $\to$ 8.8$\times$; invariance 0.5\%; $N^{*}=61.8$ \\}
+\newcommand{\rTwelveEgressGbits}{96.3}
+\newcommand{\rTwelveServiceGbits}{43.0}
+\newcommand{\rTwelveBandwidthPull}{4.89~GB}
+\newcommand{\rTwelveBandwidthOffload}{27.0~kB}
+\newcommand{\rTwelveLatencyPull}{77.6}
+\newcommand{\rTwelveLatencyOffload}{18.8}
+\newcommand{\rTwelveTotalPull}{467.0}
+\newcommand{\rTwelveTotalOffload}{113.1}
+\newcommand{\rTwelveLatencyRatio}{4.1}
+\newcommand{\rTwelveStorageCores}{3.8}
+\newcommand{\rTwelveClientCores}{1.2}
+\newcommand{\rTwelveHypothesisVerdict}{holds: offloading is superior on all three responses}

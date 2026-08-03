@@ -5,11 +5,11 @@
 \citation{kim2026connected}
 \citation{kim2026connectable}
 \citation{kim2026connected}
+\citation{apacheiceberg2026spec,apacheparquet2026format,lamb2024datafusion,apacheicebergrust2026datafusion}
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces The connected, jointly used data lake and what each of its three uses forces across the shared network: gigabytes each query (pull), kilobytes each query (offload), or the whole table once (synchronize). The lanes carry different volumes because the operation runs in a different place.}}{1}{figure.1}\protected@file@percent }
+\newlabel{fig:architecture}{{1}{1}{The connected, jointly used data lake and what each of its three uses forces across the shared network: gigabytes each query (pull), kilobytes each query (offload), or the whole table once (synchronize). The lanes carry different volumes because the operation runs in a different place}{figure.1}{}}
 \@writefile{toc}{\contentsline {section}{\numberline {I}Introduction}{1}{section.1}\protected@file@percent }
 \newlabel{sec:introduction}{{I}{1}{Introduction}{section.1}{}}
-\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces The connected, jointly used data lake and what each of its three uses forces across the shared network: gigabytes each query (pull), kilobytes each query (offload), or the whole table once (synchronize). The three lanes differ only in what crosses the shared band.}}{1}{figure.1}\protected@file@percent }
-\newlabel{fig:architecture}{{1}{1}{The connected, jointly used data lake and what each of its three uses forces across the shared network: gigabytes each query (pull), kilobytes each query (offload), or the whole table once (synchronize). The three lanes differ only in what crosses the shared band}{figure.1}{}}
-\citation{apacheiceberg2026spec,apacheparquet2026format,lamb2024datafusion,apacheicebergrust2026datafusion}
 \citation{tpch2022}
 \citation{kim2026connectable}
 \citation{kim2026connectable}
@@ -40,16 +40,16 @@
 \citation{ginter2026activedatalakes}
 \citation{zhang2019shredder,zhong2022xrp,zarkadas2023bpfof}
 \citation{moon2026offloadfs,kwon2025dockerssd}
-\@writefile{toc}{\contentsline {section}{\numberline {III}Related Work}{3}{section.3}\protected@file@percent }
-\newlabel{sec:related}{{III}{3}{Related Work}{section.3}{}}
-\@writefile{lot}{\contentsline {table}{\numberline {I}{\ignorespaces Dual-layer roles. Each layer keeps its owner and its network use: Connectable moves the table, Connected moves the operation, and the conventional path moves each query's scan.}}{3}{table.1}\protected@file@percent }
-\newlabel{tab:lineage}{{I}{3}{Dual-layer roles. Each layer keeps its owner and its network use: Connectable moves the table, Connected moves the operation, and the conventional path moves each query's scan}{table.1}{}}
 \citation{kim2026connected}
 \citation{huang2025waf}
 \citation{yang2026wio}
 \citation{kim2026epipe}
 \citation{seidler2025wasmio,ramesh2025wali}
 \citation{marcelino2025roadrunner}
+\@writefile{lot}{\contentsline {table}{\numberline {I}{\ignorespaces Dual-layer roles. Each layer keeps its owner and its network use: Connectable moves the table, Connected moves the operation, and the conventional path moves each query's scan.}}{3}{table.1}\protected@file@percent }
+\newlabel{tab:lineage}{{I}{3}{Dual-layer roles. Each layer keeps its owner and its network use: Connectable moves the table, Connected moves the operation, and the conventional path moves each query's scan}{table.1}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {III}Related Work}{3}{section.3}\protected@file@percent }
+\newlabel{sec:related}{{III}{3}{Related Work}{section.3}{}}
 \citation{sreekanti2020cloudburst}
 \citation{zhao2025rtsfaas}
 \citation{baqershahi2026wasabi}
@@ -80,8 +80,8 @@
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-A}}The Core Scenario and the Hypothesis}{4}{subsection.4.1}\protected@file@percent }
 \@writefile{lot}{\contentsline {table}{\numberline {II}{\ignorespaces Data-lake execution taxonomy. The final three rows position Connectable, Connected, and the present measurement.}}{5}{table.2}\protected@file@percent }
 \newlabel{tab:related}{{II}{5}{Data-lake execution taxonomy. The final three rows position Connectable, Connected, and the present measurement}{table.2}{}}
-\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario, collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; the supporting cells either remove the load entirely or constrain the client link to the wide-area shares. The figure summarizes the whole registered design in one view.}}{5}{figure.2}\protected@file@percent }
-\newlabel{fig:overview}{{2}{5}{Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario, collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; the supporting cells either remove the load entirely or constrain the client link to the wide-area shares. The figure summarizes the whole registered design in one view}{figure.2}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario, collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; the supporting cells either remove the load entirely or constrain the client link to the token-bucket shares.}}{5}{figure.2}\protected@file@percent }
+\newlabel{fig:overview}{{2}{5}{Experiment overview: environment, the peak-joint-use scenario, and the three compared paths. Infrastructure operators (Ops) provision the storage; a data developer's (Dev's) WebAssembly (Wasm) operation runs over eDMA, Connected's asynchronous input/output interface. In the core scenario, collaborators hold the shared fabric at its 100\,Gbit/s line-rate ceiling while an analyst runs the paired session; the supporting cells either remove the load entirely or constrain the client link to the token-bucket shares}{figure.2}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-B}}Network Path Model}{5}{subsection.4.2}\protected@file@percent }
 \citation{tpch2022}
 \@writefile{lot}{\contentsline {table}{\numberline {III}{\ignorespaces Experimental environment. The software stack is open source, and the listed versions are the measured ones.}}{6}{table.3}\protected@file@percent }
@@ -90,21 +90,21 @@
 \newlabel{tab:design}{{IV}{6}{Measurement cells. Each row fixes one client-link condition together with its registered records and gates}{table.4}{}}
 \newlabel{eq:crossover}{{1}{6}{Network Path Model}{equation.4.1}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {IV-C}}Workload and Decision Rule}{6}{subsection.4.3}\protected@file@percent }
-\@writefile{toc}{\contentsline {section}{\numberline {V}Network Acceleration}{7}{section.5}\protected@file@percent }
-\newlabel{sec:network}{{V}{7}{Network Acceleration}{section.5}{}}
+\@writefile{toc}{\contentsline {section}{\numberline {V}Measured Results}{7}{section.5}\protected@file@percent }
+\newlabel{sec:network}{{V}{7}{Measured Results}{section.5}{}}
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-A}}The Core Scenario: Peak Joint Use at the Line Rate}{7}{subsection.5.1}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-B}}Supporting: the Idle Fabric}{7}{subsection.5.2}\protected@file@percent }
-\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-C}}Supporting: Wide-Area Floors and Rate Invariance}{7}{subsection.5.3}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-C}}Supporting: Constrained-Share Floors and Rate Invariance}{7}{subsection.5.3}\protected@file@percent }
 \@writefile{toc}{\contentsline {subsection}{\numberline {\mbox  {V-D}}Supporting: the Synchronization--Offloading Crossover}{7}{subsection.5.4}\protected@file@percent }
 \@writefile{toc}{\contentsline {section}{\numberline {VI}Storage Execution}{7}{section.6}\protected@file@percent }
 \newlabel{sec:storage}{{VI}{7}{Storage Execution}{section.6}{}}
 \bibstyle{IEEEtran}
 \bibdata{refs}
 \bibcite{kim2026connected}{1}
-\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Measured network responses across the four cells. (a) Median end-to-end elapsed time per path and cell: offloading stays flat at 18.8--18.9 seconds in every cell, while the pull grows to 165.8 seconds and synchronization to 786.3 seconds as the share narrows, and the core cell shows offloading 4.1$\times $ faster under the held line-rate peak. (b) Client-link traffic: every pulled query moves 4.89\,GB and every offloaded query moves 27.0\,kB (26.9\,kB at the shaped shares) — roughly 180{,}000 times less — while synchronization moves the whole 23\,GB table once. (c) The synchronization--offloading crossover rises from 6.4 to 61.8 repeated queries as the share narrows: offloading wins below each bar, and synchronization wins above it.}}{8}{figure.3}\protected@file@percent }
-\newlabel{fig:results}{{3}{8}{Measured network responses across the four cells. (a) Median end-to-end elapsed time per path and cell: offloading stays flat at 18.8--18.9 seconds in every cell, while the pull grows to 165.8 seconds and synchronization to 786.3 seconds as the share narrows, and the core cell shows offloading 4.1$\times $ faster under the held line-rate peak. (b) Client-link traffic: every pulled query moves 4.89\,GB and every offloaded query moves 27.0\,kB (26.9\,kB at the shaped shares) — roughly 180{,}000 times less — while synchronization moves the whole 23\,GB table once. (c) The synchronization--offloading crossover rises from 6.4 to 61.8 repeated queries as the share narrows: offloading wins below each bar, and synchronization wins above it}{figure.3}{}}
-\@writefile{lot}{\contentsline {table}{\numberline {V}{\ignorespaces Measured grid across the four cells. Every value is the cell median over the registered records (six paired pull/offload records per cell; three sync records in each supporting cell), and the gates column restates each cell's registered thresholds beside the measured outcomes.}}{8}{table.5}\protected@file@percent }
-\newlabel{tab:results}{{V}{8}{Measured grid across the four cells. Every value is the cell median over the registered records (six paired pull/offload records per cell; three sync records in each supporting cell), and the gates column restates each cell's registered thresholds beside the measured outcomes}{table.5}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Measured network responses across the four cells. (a) Median end-to-end elapsed time per path and cell, with synchronization charged once: offloading holds a median 18.8--18.9 seconds in every cell, while the pull grows to 165.8 seconds and synchronization to 786.3 seconds as the share narrows, and the core cell shows offloading 4.1$\times $ faster under the held line-rate peak, where no synchronization record is registered. (b) Client-link traffic on the idle fabric, a cell that registers all three paths: the pulled query moves 4.88\,GB and the offloaded query 27.0\,kB, roughly 180{,}000 times less, while synchronization moves 23.0\,GB once. Table~\ref {tab:results} gives the measured per-cell traffic of all three paths, which reaches 5.68\,GB for the pull at the 250\,Mbit/s share. (c) The synchronization--offloading crossover rises from 6.4{} to 61.9{} repeated queries as the share narrows: offloading wins below each bar, and synchronization wins above it.}}{8}{figure.3}\protected@file@percent }
+\newlabel{fig:results}{{3}{8}{Measured network responses across the four cells. (a) Median end-to-end elapsed time per path and cell, with synchronization charged once: offloading holds a median 18.8--18.9 seconds in every cell, while the pull grows to 165.8 seconds and synchronization to 786.3 seconds as the share narrows, and the core cell shows offloading 4.1$\times $ faster under the held line-rate peak, where no synchronization record is registered. (b) Client-link traffic on the idle fabric, a cell that registers all three paths: the pulled query moves 4.88\,GB and the offloaded query 27.0\,kB, roughly 180{,}000 times less, while synchronization moves 23.0\,GB once. Table~\ref {tab:results} gives the measured per-cell traffic of all three paths, which reaches 5.68\,GB for the pull at the 250\,Mbit/s share. (c) The synchronization--offloading crossover rises from \rElevenNStarFabric {} to \rElevenNStarTwoFifty {} repeated queries as the share narrows: offloading wins below each bar, and synchronization wins above it}{figure.3}{}}
+\@writefile{lot}{\contentsline {table}{\numberline {V}{\ignorespaces Measured grid across the four cells. Every value is the cell median over the registered records, with the record minimum and maximum in parentheses for the elapsed-time values (six paired pull/offload records per cell; three sync records in each supporting cell), and the gates column restates each cell's registered thresholds beside the measured outcomes. Traffic is counted at the client's interface ahead of the shaped share, so at a shaped share it includes any bytes the shaper drops and the sender resends; the session column sums the six paired queries.}}{8}{table.5}\protected@file@percent }
+\newlabel{tab:results}{{V}{8}{Measured grid across the four cells. Every value is the cell median over the registered records, with the record minimum and maximum in parentheses for the elapsed-time values (six paired pull/offload records per cell; three sync records in each supporting cell), and the gates column restates each cell's registered thresholds beside the measured outcomes. Traffic is counted at the client's interface ahead of the shaped share, so at a shaped share it includes any bytes the shaper drops and the sender resends; the session column sums the six paired queries}{table.5}{}}
 \@writefile{toc}{\contentsline {section}{\numberline {VII}Discussion}{8}{section.7}\protected@file@percent }
 \newlabel{sec:discussion}{{VII}{8}{Discussion}{section.7}{}}
 \@writefile{toc}{\contentsline {section}{\numberline {VIII}Conclusion}{8}{section.8}\protected@file@percent }
@@ -146,7 +146,7 @@
 \bibcite{bazzaz2025hotspot}{36}
 \bibcite{wang2026nvmeof}{37}
 \bibcite{park2025doceph}{38}
-\@writefile{toc}{\contentsline {section}{References}{9}{section*.1}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{References}{9}{section*.2}\protected@file@percent }
 \bibcite{lu2026streambus}{39}
 \bibcite{durner2023anyblob}{40}
 \bibcite{tang2024alluxio}{41}

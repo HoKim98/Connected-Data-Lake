@@ -5,16 +5,17 @@
 \newcommand{\rElevenIdleDemandWords}{180{,}000}
 \newcommand{\rElevenPullFabricSeconds}{60.4}
 \newcommand{\rElevenOffloadFabricSeconds}{18.9}
-\newcommand{\rElevenPullFabricTraffic}{4.89~GB}
+\newcommand{\rElevenPullFabricTraffic}{4.88~GB}
+\newcommand{\rElevenPullTwoFiftyTraffic}{5.68~GB}
 \newcommand{\rElevenOffloadFabricTraffic}{27.0~kB}
 \newcommand{\rElevenFloorOneG}{3.4}
 \newcommand{\rElevenFloorTwoFifty}{8.8}
-\newcommand{\rElevenInvariancePercent}{0.6}
+\newcommand{\rElevenInvariancePercent}{0.7}
 \newcommand{\rElevenCollapse}{2.7}
 \newcommand{\rElevenLocalFabricSeconds}{6.1}
 \newcommand{\rElevenNStarFabric}{6.4}
 \newcommand{\rElevenNStarOneG}{16.0}
-\newcommand{\rElevenNStarTwoFifty}{61.8}
+\newcommand{\rElevenNStarTwoFifty}{61.9}
 \newcommand{\rElevenPullGridCoords}{(Line-rate peak,77.58) (100G idle,60.38) (1G,64.09) (250M,165.85)}
 \newcommand{\rElevenOffloadGridCoords}{(Line-rate peak,18.84) (100G idle,18.93) (1G,18.95) (250M,18.83)}
 \newcommand{\rElevenPullPeakCoord}{(Line-rate peak,77.58)}
@@ -30,13 +31,14 @@
 \newcommand{\rElevenSyncOneGIntervalS}{208.1}
 \newcommand{\rElevenSyncTwoFiftyIntervalS}{780.1}
 \newcommand{\rElevenLocalOneGSeconds}{6.0}
-\newcommand{\rElevenPullTrafficCoords}{(Line-rate peak,4.89e9) (100G idle,4.89e9) (1G,4.89e9) (250M,4.89e9)}
+\newcommand{\rElevenPullTrafficCoords}{(Line-rate peak,4.89e9) (100G idle,4.88e9) (1G,4.89e9) (250M,5.68e9)}
 \newcommand{\rElevenOffloadTrafficCoords}{(Line-rate peak,2.70e4) (100G idle,2.70e4) (1G,2.69e4) (250M,2.69e4)}
-\newcommand{\rElevenNStarCoords}{(100G,6.4) (1G,16.0) (250M,61.8)}
-\newcommand{\rElevenGridRows}{Line-rate peak & 77.6 / 4.89~GB & 18.8 / 27.0~kB & --- & egress 96\%, service 86\%; superior on all three \\
-100G idle & 60.4 / 4.89~GB & 18.9 / 27.0~kB & 87.7 (81.6 + 6.1) & baseline 3.2$\times$; $N^{*}=6.4$ \\
-1G & 64.1 / 4.89~GB & 18.9 / 26.9~kB & 214.1 (208.1 + 6.0) & floor 2.5$\times$ $\to$ 3.4$\times$; $N^{*}=16$ \\
-250M & 165.8 / 4.89~GB & 18.8 / 26.9~kB & 786.3 (780.1 + 6.2) & floor 6$\times$ $\to$ 8.8$\times$; $N^{*}=61.8$ \\}
+\newcommand{\rElevenNStarCoords}{(100G,6.4) (1G,16.0) (250M,61.9)}
+
+\newcommand{\rElevenGridRows}{Line-rate peak & \phantom{0}77.6 (75.0--82.2) / 4.89~GB & 18.8 (18.8--18.9) / 27.0~kB & not registered & 467.0 / 113.1 & egress 96.3\%, service 85.3\%; superior on all three \\
+100G idle & \phantom{0}60.4 (60.0--61.8) / 4.88~GB & 18.9 (18.8--19.0) / 27.0~kB & \phantom{0}87.7 = \phantom{0}81.6 + 6.1 (86.6--88.7) / 23.0~GB & 363.9 / 113.5 & baseline 3.2$\times$; $N^{*}=6.4$ \\
+1G & \phantom{0}64.1 (62.7--64.8) / 4.89~GB & 18.9 (18.8--19.4) / 26.9~kB & 214.1 = 208.1 + 6.0 (209.3--217.7) / 23.2~GB & 383.4 / 114.1 & floor 2.5$\times$ $\to$ 3.4$\times$; $N^{*}=16.0$ \\
+250M & 165.8 (164.8--166.7) / 5.68~GB & 18.8 (18.8--18.9) / 26.9~kB & 786.3 = 780.1 + 6.2 (780.7--788.9) / 23.6~GB & 994.5 / 113.0 & floor 6$\times$ $\to$ 8.8$\times$; invariance $\leq$10\% $\to$ $<$0.7\%; $N^{*}=61.9$ \\}
 \newcommand{\rTwelveEgressGbits}{96.3}
 \newcommand{\rTwelveServiceGbits}{43.0}
 \newcommand{\rTwelveBandwidthPull}{4.89~GB}
