@@ -217,6 +217,7 @@ node” is used consistently for the evaluated execution endpoint.
 | Controlled-query-paths table | The caption defines eDMA, TPC-H Query 6, and compute-pulls-data; the table spells out WebAssembly. |
 | Client-link-bandwidth figure | The caption defines Wasm and eDMA; both axis units are written as full unit names; standard unit symbols carry no gloss. |
 | Network-performance table | The caption defines Wasm, eDMA, and compute-pulls-data. Bound result rows use only registered standard unit symbols and compact quantitative symbols. |
+| SF100 | TPC-H scale factor 100, the dataset size used in the measurement | experiment-section only |
 
 ## Fixed author and funding text
 

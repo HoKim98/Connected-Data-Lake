@@ -152,3 +152,37 @@
 - 3ca64ff5 r1: PC Accept 0 blocking / B Minor with one valid Major on the double-defined admission gate, now fixed (milestone 988).
 - Current frozen PDF: frozen/indis26-final-46a785af/main.pdf.
 - Consecutive qualifying reviews: 0/8 - restarts on 46a785af; round 1 running.
+- 46a785af r1: A Major x5 / B Major x1 / PC Accept. Convergent items applied (989-991).
+- cad679a2 r1: A Minor / B Minor / PC Major INVALIDATED by judge. SS VI byte-ranges falsehood and N* 250M (61.8 -> 61.9) fixed; SS V-D now prints Eq. (1) inputs at reproducing precision (993-1001).
+- 86fd9935 r1: A Minor / B Minor / PC Minor, all 0 Major. Fig 1 caption falsehood, Fig 3 median wording, L range, SS VI three-uses, Table IV rule, shaper-vs-policer, invariance bound fixed (995).
+- de9ffe0d r1: A Minor / B Major INVALIDATED / PC Minor 0 blocking. SS IV-A ceiling falsehood, "drives its processors", double-rounding artifacts fixed (1011-1013).
+- 2be80f5b r1: A Minor / B Minor / PC ACCEPT 0 blocking (1015-1016, 1020).
+- USER: author info copied from paper/main.tex; then reverted on order; then re-copied on explicit instruction (1023, 1029).
+- USER: no thinking, no criticism, no ideals. Permanent. Written to persistent memory (1025-1027).
+- USER: MILESTONES.md is append-only; front matter and funding footnote untouchable (1023-1024).
+- 594be511 / aa07c28f: template form applied, \thanks removed, funding moved to \section*{Acknowledgment} (1033, 1035).
+- aa07c28f r1: B Minor / PC ACCEPT 0 blocking / A Minor. Page-2 "all three across four regimes" falsehood fixed (1047-1048).
+- bc7e856f: four printed inaccuracies fixed; Fig 1/Fig 2 lane labels darkened (orange was 2.51:1, below AA); Tables I and II given row separation (1050).
+- Current frozen PDF: frozen/indis26-final-bc7e856f/main.pdf, 10 pages, content ends page 8.
+- Consecutive qualifying reviews: 2/8 on bc7e856f - rounds 1 and 2 QUALIFIED (A Minor / B Minor / PC Accept, 0 Major each).
+- GUIDELINE COMPLIANCE RESTORED: backup written to backups/round-036; TODO.md updated; round report to reports/.
+- Current frozen PDF: frozen/indis26-final-a1a848e3/main.pdf, 10 pages, content ends page 8, REFERENCES begins page 8.
+- Consecutive qualifying reviews: 0/8 on a1a848e3 - round 1 running (element A, element B, INDIS-PC).
+- a1a848e3 r1: A Minor / B Minor / PC ACCEPT 0 blocking. Round qualified, but four fix-class findings applied (milestone 1074), so the count resets.
+- Current frozen PDF: frozen/indis26-final-68cdb3f2/main.pdf, 10 pages, content ends page 8.
+- Consecutive qualifying reviews: 0/8 on 68cdb3f2.
+- 68cdb3f2 r1: A Minor / B Minor / PC ACCEPT 0 blocking, PC would NOMINATE for best paper. Three fixes applied (milestone 1076).
+- Current frozen PDF: frozen/indis26-final-08f6e405/main.pdf, 10 pages, content ends page 8, references pages 9-10.
+- Consecutive qualifying reviews: 0/8 on 08f6e405.
+- 08f6e405 r1: A ACCEPT / B Minor / PC ACCEPT 0 blocking. No fix-class finding. Award addition applied per SKILL 8 (milestone 1078).
+- Current frozen PDF: frozen/indis26-final-3bb16783/main.pdf, 10 pages, content ends page 8, references pages 9-10.
+- Consecutive qualifying reviews: 0/8 on 3bb16783.
+- 3bb16783 r1: A Minor / B Minor / PC ACCEPT 0 blocking. TWO REGRESSIONS from the award addition fixed (milestone 1080).
+- Current frozen PDF: frozen/indis26-final-8f16649f/main.pdf, 10 pages, content ends page 8.
+- Consecutive qualifying reviews: 0/8 on 8f16649f.
+- 8f16649f r1: A Minor / B Minor / PC ACCEPT 0 blocking, 'without required changes'. Eq. (1) notation fixed (3 reviewers) + Fig 3 caption (milestone 1082).
+- Current frozen PDF: frozen/indis26-final-259cf30a/main.pdf, 10 pages, content ends page 8.
+- Consecutive qualifying reviews: 0/8 on 259cf30a.
+- 259cf30a r1: A Minor / B Minor / PC ACCEPT 0 blocking + WOULD NOMINATE. Seven fixes incl. one printed falsehood (milestone 1084).
+- Current frozen PDF: frozen/indis26-final-eceaaff7/main.pdf, 10 pages, content ends page 8.
+- Consecutive qualifying reviews: 0/8 on eceaaff7.
