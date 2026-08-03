@@ -48,6 +48,9 @@ on a summary of it; open and read the file itself.
 
 ## 1. Before every work step (mandatory, each time)
 
+0. For ANY prose edit to the manuscript, first re-read `STYLE-SKILL.md`
+   (repository root): every sentence follows the Connected Data Lake
+   paper's style as codified there (MILESTONES 936).
 1. Read `paper-indis-2026/MILESTONES.md` — the governing checklist, not a log.
 2. Read `paper-indis-2026/TODO.md` and keep the live todo list current.
 3. Restate what the user last ordered and its priority. Do the ordered thing
