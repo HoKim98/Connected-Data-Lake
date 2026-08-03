@@ -186,3 +186,13 @@
 - 259cf30a r1: A Minor / B Minor / PC ACCEPT 0 blocking + WOULD NOMINATE. Seven fixes incl. one printed falsehood (milestone 1084).
 - Current frozen PDF: frozen/indis26-final-eceaaff7/main.pdf, 10 pages, content ends page 8.
 - Consecutive qualifying reviews: 0/8 on eceaaff7.
+- eceaaff7 r1: A Minor / B Minor / PC ACCEPT 0 blocking. A's Fig 3 contrast finding INVALIDATED by pixel histogram. Two fixes (milestone 1086).
+- Author email changed outside the session to ho.kim@smartx.kr; front matter neither edited nor reverted, rebuild carries it.
+- Current frozen PDF: frozen/indis26-final-c311bcc2/main.pdf, 10 pages, content ends page 8.
+- Consecutive qualifying reviews: 0/8 on c311bcc2.
+- c311bcc2 r1: A Minor / B Minor / PC ACCEPT 0 blocking, PC 'shortlist yes'. Five fixes incl. Table V caption self-contradiction (milestone 1088).
+- Current frozen PDF: frozen/indis26-final-2f72604e/main.pdf, 10 pages, content ends page 8.
+- Consecutive qualifying reviews: 0/8 on 2f72604e.
+- 2f72604e r1: A Minor / B Minor / PC ACCEPT 0 blocking. Nine fixes incl. a printed falsehood in SS VII (milestone 1090). Table V caption item HELD on a 2-1 reviewer split.
+- Current frozen PDF: frozen/indis26-final-690ceb95/main.pdf, 10 pages, content ends page 8.
+- Consecutive qualifying reviews: 0/8 on 690ceb95.

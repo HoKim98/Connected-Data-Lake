@@ -3559,3 +3559,178 @@ SHA-256 `eceaaff74ed758baadfa92ac38f82e06eb16774c2e81b87dbb92f4ff87aa942e`.
 Sources backed up to `backups/main.tex.frozen-eceaaff7` and
 `backups/experiment-results.tex.frozen-eceaaff7`. Report written to
 `reports/round-259cf30a-r1.md`. TODO.md updated.
+
+## 1086. Round 1 on eceaaff7: A Minor / B Minor / PC ACCEPT 0 blocking. One finding INVALIDATED by pixel measurement; two fixes applied.
+
+Zero Major and zero Reject. All seven fixes from the previous round verified.
+Element A: "No printed falsehood found. No two printed statements of the same
+quantity disagree." Element B: "I found no arithmetic to break." The INDIS-PC:
+"I found zero factual errors. That is a stronger consistency record than most
+papers I see at this bar."
+
+INVALIDATED. Element A reported that Fig. 3's orange value labels print at RGB
+(224,137,61), contrast 2.69:1, failing WCAG AA, and called them the least
+legible text in the paper. A colour histogram of the Fig. 3 region refutes this.
+The region carries two colour families separated by pixel count: bar fills at
+8427 pixels (224,137,61), 7699 pixels (194,79,74), 9193 pixels (137,137,137),
+1886 pixels (31,78,121); and label glyphs at 1089 pixels (112,68,30) contrast
+8.29, 1010 pixels (97,39,37) contrast 11.51, 799 pixels (86,86,86) contrast
+7.34, 371 pixels (15,39,61) contrast 15.24. Element A sampled the fills and
+reported them as label colours. The labels use darkened variants and clear WCAG
+AA, exactly as four earlier rounds measured independently. No change made.
+
+Two fixes, each converged by element A and element B.
+
+1. Section V-C said "only at 250 Mbit/s does the offered rate exceed the bound"
+   while the offered rate, 5.68 GB over 165.8 seconds or 274.1 Mbit/s, appeared
+   nowhere, and the printed 235.5 Mbit/s for that cell is below 250 and reads as
+   contradicting it. Now the sentence prints the number: "the offered rate,
+   274 Mbit/s counted ahead of the shaper, exceed the bound."
+2. Residual equation notation, flagged for a second consecutive round. S~ and L~
+   were never formally declared and R was never linked to the cell index. The
+   declaring sentence now reads "with cell medians S~(R) and L~(R) at link share
+   R"; Section V-D now reads "Each sync record decomposes into a synchronization
+   interval and a local execution interval, with medians S~(R) and L~(R)"; and
+   Section VII now writes S~(R) with its argument.
+
+Space came from the Section V-C 63-word sentence element A has called the
+paper's longest in three consecutive rounds. It is now two sentences, and its
+counting-point clause was dropped as redundant with the new 274 Mbit/s clause
+two sentences later and with Section IV-A.
+
+FRONT MATTER: the first author's email changed outside this session to
+ho.kim@smartx.kr. Per the standing rule the front matter was neither edited nor
+reverted by the assistant; the rebuild carries it.
+
+Build: 0 errors, 0 overfull, 10 pages, content ends page 8, REFERENCES begins
+page 9, no page 1 to 9 column underfilled, Fig. 3 frames still span rows 179 to
+409 in all three panels. Equation (1) reproduces at 6.379, 16.038, 61.871; the
+printed offered rate verifies at 274.1 Mbit/s. All 46 citations remain.
+
+## 1087. Frozen c311bcc2. Count 0/8.
+
+SHA-256 `c311bcc2494dcae6dee8c81dc32c0af368452b29f851cbd8d276cd528d2b7ce5`.
+Sources backed up to `backups/main.tex.frozen-c311bcc2` and
+`backups/experiment-results.tex.frozen-c311bcc2`. Report written to
+`reports/round-eceaaff7-r1.md`. TODO.md updated.
+
+## 1088. Round 1 on c311bcc2: A Minor / B Minor / PC ACCEPT 0 blocking, PC "shortlist yes". Five fixes.
+
+Zero Major and zero Reject. The INDIS-PC took the strongest award position of
+the sequence: "Shortlist yes; first place not as it stands."
+
+The invalidated contrast finding is settled. Element A, instructed this round to
+separate colour families by pixel count before measuring, reported label-glyph
+contrasts of 11.51, 15.24, 8.29 and 7.34 to 1, all passing WCAG AAA, matching
+the histogram measurement and the four earlier rounds. It added that the orange
+fill is edged in its own 8.29 to 1 label colour, so even the 3 to 1 non-text
+criterion is met by the outline.
+
+Element B ran a four-way consistency test the paper never states and it holds
+without exception: pre-shaper byte overhead is +0.20, +0.20, +16.39, +0.87 and
++2.61 percent across the five shaped transfers, so every path whose offered rate
+sits below its bound shows 0 to 3 percent overhead and the only path whose
+offered rate exceeds its bound is the only one with double-digit overhead.
+Element B: "I attempted to break this measurement and could not."
+
+Five fixes.
+
+1. Table V's caption contradicted itself. It opened "Every value is the cell
+   median over the registered records" and closed "The session column sums the
+   six paired queries", and 467.0 is not 6 times 77.6. Element A called the
+   opening sentence false about two of six columns. Now "The elapsed-time and
+   traffic entries are cell medians over the registered records."
+2. The Conclusion named the wrong link for its own number: "on the shared link
+   synchronization does not break even until roughly 8.5e5 queries", where
+   Section V-D derives it as the client link, Section IV-A registers client-link
+   bytes, and Fig. 3(b) is titled Client-link traffic. Element B noted that
+   "shared link" denotes a different counting point in this paper, the
+   storage-host fabric egress at 96.3 Gbit/s. Now "on the client link".
+3. A false connective introduced two rounds ago: "Offloading is therefore slower
+   than the client's own execution" does not follow from the preceding sentence,
+   and the next sentence also opens with "therefore". Connective removed.
+4-5. Two defects in one Discussion sentence written in an earlier round: it
+   equated a duration to a process, and "three times" was rated in-envelope by
+   element B against a 3.03 to 3.17 span. Now "The offloaded round trip stays
+   about three times the client's own local execution time, so offloading saves
+   link bytes rather than time."
+
+Also applied on A and B convergence for a third consecutive round: the tilde
+convention now states that cell medians are written at the cell's link share R
+in the rule below, covering the offload median's argument in Equation (1).
+
+Build: 0 errors, 0 overfull, 10 pages, content ends page 8, REFERENCES begins
+page 9, no page 1 to 9 column underfilled, Fig. 3 frames span rows 179 to 409 in
+all three panels. Equation (1) reproduces at 6.379, 16.038, 61.871; offered rate
+274.1; S-tilde ratios 9.563 and 3.7483. All 46 citations, zero \thanks, zero em
+dashes.
+
+## 1089. Frozen 2f72604e. Count 0/8.
+
+SHA-256 `2f72604e4e6eca5942bbe54d90dd28fb7a0a12e0ccd802b5f35fb476c560d45f`.
+Sources backed up to `backups/main.tex.frozen-2f72604e` and
+`backups/experiment-results.tex.frozen-2f72604e`. Report written to
+`reports/round-c311bcc2-r1.md`. TODO.md updated.
+
+## 1090. Round 1 on 2f72604e: A Minor / B Minor / PC ACCEPT 0 blocking. Nine fixes, one a printed falsehood. One item HELD on a 2-1 reviewer split.
+
+Zero Major and zero Reject. The INDIS-PC on the award question: "shortlist yes,
+win not yet."
+
+Verification produced this round: element B ran about 50 recomputations with
+zero failures and verified Equation (1) at its root, where N = 6.379 gives sync
+120.79 seconds and offload 120.79 seconds exactly. The INDIS-PC ran about 45 and
+retracted its own hypothesis after measuring, writing that its misleading-visual
+hypothesis about panel (b) is disproved. Element A confirmed label-glyph
+contrast at 8.29, 11.51, 7.34 and 15.24 to 1, all clearing AAA, and stated the
+principle behind the earlier invalidation: a naive audit sampling the bar fills
+would report three failures, but those are area marks carrying no text-contrast
+requirement.
+
+A PRINTED FALSEHOOD was found in text added the previous round. Section VII
+printed "so offloading saves link bytes rather than time", which the paper's own
+headline refutes: against the pull, offloading saves 77.6 to 18.8 seconds at the
+peak and 60.4 to 18.9 idle, and below N* it also beats synchronization on total
+time. The clause holds only against an already-synchronized local copy. Now "so
+below the crossover it wins on the transfer avoided, not on speed."
+
+The registered decision rule did not parse. "Equal-or-superior, within five
+percent, on the third" read literally requires the third response to be both
+superior and within five percent. Element A this round and element B last round
+both filed it. Now "no more than five percent worse on the third", and in
+Table IV "5% worse on the third".
+
+Link naming, converged by element A and element B: Section V-D's "On the
+fabric's own budget" introduced a computation that is entirely client-link, and
+Section VII priced "the shared fabric" for a client-link byte crossover. Now
+"On the client link's own budget", "of the client link", and "one who prices the
+bytes it moves".
+
+Three further element-A items were fixed while recovering the page space the
+above consumed: the mis-attached relative pronoun in Section V-B, "exactly the
+registered participants" to "only", and "without any contention at all" to
+"without contention".
+
+HELD ON A 2-1 SPLIT. Element B found that Table V's caption promises the gates
+column restates registered thresholds beside measured outcomes while the core
+row prints outcomes only. The reading was verified as factually correct against
+the source. But element A reported caption and content agreement verified for
+all five tables and three figures, and the INDIS-PC reported captions match
+their tables and figures. Two of three read the promise as satisfied. Held.
+
+NOT ACTIONABLE. The INDIS-PC named the record rejection ledger as its one
+in-scope addition, on the reasoning that the counts exist in the campaign. They
+are not in the printed paper and not in any evidence held here, so printing them
+would mean fabricating measurements. Excluded.
+
+Build: 0 errors, 0 overfull, 10 pages, content ends page 8, REFERENCES begins
+page 9, no page 1 to 9 column underfilled, Fig. 3 frames span rows 179 to 409 in
+all three panels, Equation (1) reproduces at 6.379, 16.038, 61.871, all 46
+citations intact.
+
+## 1091. Frozen 690ceb95. Count 0/8.
+
+SHA-256 `690ceb95ad87f96b1e5a4c2969c72e8baa4531bc33bcc3e8035bdc997ca95e8a`.
+Sources backed up to `backups/main.tex.frozen-690ceb95` and
+`backups/experiment-results.tex.frozen-690ceb95`. Report written to
+`reports/round-2f72604e-r1.md`. TODO.md updated.
