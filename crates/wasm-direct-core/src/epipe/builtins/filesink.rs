@@ -1,6 +1,9 @@
 use serde::Deserialize;
 
-use crate::{buf::Buf, debug::DebugCounter, fs, path::PathBuf, result::Result};
+use crate::{
+    buf::Buf, debug::DebugCounter, fs, path::PathBuf,
+    primitive::UnsignedPrimitive, result::Result,
+};
 
 use super::super::{
     EPipeBuf, EPipeBufQueue, ElementResult, StaticElement, static_element,

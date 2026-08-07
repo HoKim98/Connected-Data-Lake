@@ -2,6 +2,31 @@
 
 Converged Programming Language: AI 가 없던 시대에는 **전문화**를 위한 **도구**가 개발됨. AI 시대에선 쓸모없는 **중복 구현**일 뿐. **Language** 로서 통합하면 어떨까? 결과물은 어셈블리지만, 어차피 AI 는 이를 읽을 수 있을 것이고 Rust 와 상호변환도 가능하므로 Language 로 부르겠다.
 
+## 관리 체계
+
+1. 디렉토리: `contrib/polyasm` 및 `contrib/polyasm-*`
+2. 모든 crates 는 `std` crate 를 optional feature 로 가져야 한다. 가능한 모든 기능, 함수, 메소드들은 `wasm-direct-core` 의 것을 활용해야 한다. 즉, `std` feature 는 기본적으로 활성화할 수 없고, `std` 없이 모든 기능이 동작해야 하므로 사실상 없어도 된다. 필요 시 `wasm-direct-core` 의 feature 를 활성화하는 수준에서 끝내야 하며, 기능 별로 feature 를 활성화해야 하지 `std` 기능 같은 suite 를 사용할 수 없다.
+3. 타겟 우선순위 별로 우선 기능해야 한다.
+   1. 1순위 타겟 (반드시 기능): eBPF, XDP, WASM, Rust, Verilog
+   2. 2순위 타겟: CUDA (Cranelift->LLVM), DPA
+   3. 3순위 타겟: PTX, P4
+4. 사용자에게는 반드시 완성된 결과만 보고할 수 있다. 그 어떤 경우에도 중간보고를 하거나 사용자에게 반문할 수 없다. 사용자는 모든 것을 알고 있고, 완벽한 구현이 가능하다는 점도 알고 있으므로, 그 어떤 경우에도 포기할 수 없다. 작업은 완성되기 전까지 절대 중단할 수 없다.
+5. `apt` 등을 통해 필요한 패키지를 자유롭게 설치할 수 있다. 단, 새로운 공급자를 등록할 수는 없다. 즉, 현재의 공급자들이 제공하는 패키지들은 신뢰할 수 있다.
+6. `sudo` 를 활용할 수 있다.
+7. `Cargo.toml` 에 새로운 패키지와 crate 를 등록할 수 있는데, 반드시 정렬 상태를 유지해야 한다. `Cargo.toml` 작업 전 반드시 해당 파일을 정독하여 수정 방법을 숙지해야 한다.
+8. 프로그래밍은 반드시 `wasm-direct-core` 의 문법과 스타일과 동일하게 해야 한다. 주석 작성법, 명명법, 추상화 방법, 메소드 정렬, mod 정렬 등 모든 관점에서. 특히, 정렬 방법은 반드시 숙지해야 한다.
+9. `git` 을 그 어떤 경우에도 사용할 수 없다. 읽기 모드로도 활용할 수 없다.
+10. `*.rs` 는 독립적인 테스트가능한 단위로 구분해야 한다. 즉, 한 `.rs` 의 수정이 다른 `.rs` 에도 영향을 미치고 있다면 반드시 해당 `.rs` 를 리팩토링해 관계성을 끊어낼 수 있도록 처음부터 다시 작성해야 한다. 관계가 복잡해 여러 파일들에 영향을 주고 있다면, 처음부터 설계와 추상화가 잘못된 것이므로 모든 코드를 처음부터 다시 작성해야 한다. 이때 문법과 스타일을 다시 한번 숙지해야 한다.
+11. context 압축하거나 사용자가 새 명령을 전달할 때마다 `LANG.md` 파일을 처음부터 다시 정독해야 한다. 작업은 그 다음에 재개한다.
+12. 사용자의 준수조건은 반드시 지켜야 한다. 사용자의 준수조건들은 그 어떠한 모순도 없는 완벽한 설계다. `LANG.md` 또한 완벽한 명세다.
+13. `LANG.md` 파일은 그 어떠한 경우에도 수정하거나 삭제할 수 없다.
+14. `polyasm` 은 그 자체로 실행할 수 있는 바이트코드이자 언어 역할도 겸한다. 즉, Rust 에겐 `polyasm-unknown-unknown` target 으로 존재해야 하므로 rust 용 target 을 구현해야 한다. 그 반대 방향 트랜스컴파일도 가능하여 Rust 소스코드를 복원할 수 있어야 한다. `polytime` CLI 를 만들어 마치 `wasmtime` 처럼 `.poly` 를 실행할 수 있어야 한다. eBPF, DPA 등 오프로딩가능한 메소드는 Cost 계산을 기준으로 최대한 오프로딩해야 하며, 그 방정식은 `paper-indis-2026` 에서 제시되었다. 모든 JIT/AOT 는 `cranelift` 를 활용해 구현해야 하며, LLVM 이 필요한 경우 `cranelift -> LLVM` 브릿지를 구현해 번역한다. `eBPF` 의 경우 메모리 가드 없이 native 속도로 동작해야 하며, kernel-space 와 userspace 중 어디에서 돌릴지는 `trait Always<LinuxSafe>` 등의 여부에 따라 결정한다. 오프로딩할 수 없는 fallback 파트는 `wasm32-unknown-unknown` 으로 컴파일해야 하며, `wasmtime` 등 외부 런타임은 절대 활용할 수 없다.
+15. Cost 방정식은 교체할 수 있어야 한다. 즉, `Cost` trait 로서 정의되고 사용되어야 한다. 기본값으로 `paper-indis-2026` 의 방정식을 사용한다. Cost 방정식의 선택은 `polytime` CLI 의 argument 로 입력받아야 하며, 여기서 기본값을 설정할 수 있다.
+16. `.poly` 는 바이트코드 형식만 존중한다. 즉, human-readable 을 신경 쓸 필요는 없다. 어차피 Rust 로 복원할 수 있기 때문이다. 다만 디버깅에 필요하거나 핵심 목적인 `AI-readable` 을 충족하기 위해서 디셈블러, 디버거 등을 자유롭게 구현해 활용하라. 테스트를 위한 추가 기능에는 외부 라이브러리들을 활용할 수 있다. 반대로 메인 코드는 `wasm-direct-core` 및 준-core 라이브러리 (예: `indexmap`) 들만 활용할 수 있으며, `libc` 또한 활용할 수 없다.
+17. 동적 링킹 기능은 필요하지 않다. `eDMA` 와 `epipe` 가 이를 대체한다.
+18. `wasm-direct-core` 의 기능은 필요 시 확장하거나 추가할 수 있다. `libc` 를 활용할 수 있는 유일한 공간이다. 다만 대부분의 기능은 이미 존재하고 잘 작동하므로, 정말로 수정이 필요한 지 스스로 엄밀한 판단을 내린 다음 추진해야 한다.
+19. 프로그래밍보다 중요한 것이 `wasm-direct-core` 의 문법과 스타일을 존중하고 준수하는 것이다.
+
 ## 언어 Spec 준수조건
 
 1. H/W-friendly
@@ -16,7 +41,7 @@ Converged Programming Language: AI 가 없던 시대에는 **전문화**를 위�
 1. 고정된 가상 페이지를 선형 게스트 메모리로 사용: `ePipe` 논문은 `H3` 논증을 통해 페이지 pinning 없이는 user-level 에서 zero-copy 를 구현할 방법이 없음을 증명했다.
 2. `export`, `import` 삭제: 대신, `epipe` 및 `eDMA` 관련 `syscall`-like 기능으로 축소한다. 이를 통해 ABI 파편화를 예방하지만, `libc` 호환성도 포기한다. 어차피 임베디드 호환성이 주요 고려사항이고, AI 가 코딩하는 세계를 가정하였으므로 문제되지 않는다고 생각한다.
 3. 고성능과 이식성을 모두 고려: 이식성을 위해 고성능을 포기할 수 없다. 반대로, 고성능을 위해 이식성을 포기할 수도 없다. `eDMA` 와 `epipe` 는 이식성을 위한 최대한의 설정이다.
-4. 그래프 단위 오프로딩: `cranelift` 의 독특한 그래프 기반 최적화 기법 덕분에, 어느 로직이 eBPF 등 다른 target 으로 전환할 수 있는지를 알 수 있다. 다시 말해, 특정 로직은 메모리 검사를 할 필요 없이 정적 검사를 해도 된다는 뜻이다. 이를 Rust 의 `auto trait` 문법으로 치환해, `trait Always<StaticMemory>` 및 `trait Always<StaticMemoryUpper>` 등의 방식으로 Rust 컴파일 단계에서 잡아낸다. 이를 통해 개발자 혹은 AI 는 어떤 로직이 고성능으로 동작할 수 있는지 차근차근 증명하면서 최적화할 수 있다.
+4. 그래프 단위 오프로딩: `cranelift` 의 독특한 그래프 기반 최적화 기법 덕분에, 어느 로직이 eBPF 등 다른 target 으로 전환할 수 있는지를 알 수 있다. 다시 말해, 특정 로직은 메모리 검사를 할 필요 없이 정적 검사를 해도 된다는 뜻이다. 이를 Rust 의 `auto trait` 문법으로 치환해, `trait Always<StaticMemory>` 및 `trait Always<StaticMemoryUpper>` 등의 방식으로 Rust 컴파일 단계에서 잡아낸다. 이를 통해 개발자 혹은 AI 는 어떤 로직이 고성능으로 동작할 수 있는지 차근차근 증명하면서 최적화할 수 있다. `trait Always<T>` 는 `auto trait` 이므로 당연히 메소드를 가지지는 못 하며, `trait Send` 나 `trait Sync` 처럼 사용할 수 있다.
 5. `no_std`: `core` 및 `alloc` crate 만 사용할 수 있다. 오프로딩/최적화가 필요한 지점에선 `malloc` 을 사용하는 지점에 `trait Always<StaticMemory>` 가 깨진다.
 6. `hint`: 3종류의 다양한 힌트가 정적 컴파일 뿐만 아니라 clock-wise 컴파일과 JIT-like 데이터 기반 최적화를 기본으로 지원한다. 사용자는 최적화하고 싶은 부분을 `wrap fn` 으로 감싸기만 하면 된다. 최적화 수준은 역시 `trait Always<T>` 로 제공된다.
 
@@ -34,3 +59,6 @@ Converged Programming Language: AI 가 없던 시대에는 **전문화**를 위�
 10. FERIVer 의 접근법보다 성능이 우수해야 한다: https://arxiv.org/pdf/2504.05284
 11. `hint`: 힌트를 3종류로 구분한다. (1) `machine hint` 는 static & predictable hint, (2) `compiler hint` 는 dynamic & predictable hint, (3) `runtime hint` 는 dynamic & unpredictable hint 이다. 각각 clock 수준 최적화/동기화, 분기 수준 최적화, JIT 유사 최적화를 담당한다. 특히, `machine hint` 는 `trait Always<StaticClock>` 을 만족시키기 위한 필수 조건으로, FPGA 등 반도체로 이식하기 위해 클록을 계산할 수 있어야 하기 때문이다. `compiler hint` 는 Rust 등 일반적인 시스템 프로그래밍 언어의 `likely` 같은 기능. `runtime hint` 는 `opentelemetry` 등을 통해 수집된 텔레메트리 정보 등을 반영해 hint 를 자동 적용하는 기능.
 12. `FPGA` 의 경우 기판마다 별도의 `target` 을 가져야 한다. 명령어 별 clock time 이 다 다르고, 특히 atomic 연산자에 대한 구현이 다르기 때문이다. FPGA 의 특성상 atomic 연산은 항상 구현되어야 한다.
+13. Cloud-native: 메트릭 및 텔레메트리 정보는 prometheus 등 외부로부터, 혹은 kprobe 등을 통해 아래로부터 공급될 수 있는데, 일원화된 접근이 가능해야 한다. opentelemetry 는 중계기일 뿐, 이를 프로토콜로 활용할 수는 없다. K8S 의 DRA 등의 기능을 통해 FPGA, DPU, GPU, CXL 등 이기종 장치들이 들어올 것이므로, 이를 고려해 오프로딩 체계를 개발해야 한다.
+14. `Always` trait 은 `auto trait Always<T, Arch=[current], ...{필요시}> {}` 형식이다.
+15. 코드 중복이 발생하는 부분은 `macro` 를 정의해 대체하라. 코드는 짧을수록 좋다.

@@ -1,0 +1,1185 @@
+extern crate alloc;
+
+use alloc::{format, string::String, vec};
+use core::fmt::Write;
+
+use crate::{
+    capability::{
+        AnalysisHints, Capability, FunctionAnalyzer, InstructionClass,
+        MachineClockHint,
+    },
+    error::{Error, ErrorKind, Result},
+    graph::{
+        AtomicOperator, BinaryOperator, CompareOperator, Function, Immediate,
+        Instruction, MemoryAddress, MemoryWidth, Operand, Terminator,
+        UnaryOperator,
+    },
+};
+
+const FPGA_LINEAR_MEMORY_BYTES: u32 = polyasm::PAGE_SIZE as u32;
+
+macro_rules! emitln {
+    ($output:expr $(, $argument:expr)* $(,)?) => {
+        writeln!($output $(, $argument)*)
+            .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))
+    };
+}
+
+/// A synthesizable atomic implementation guaranteed by an FPGA board target.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum AtomicImplementation {
+    /// A single-clock, single-port serialized read-modify-write unit.
+    Serialized,
+    /// A serialized unit backed by inferred dual-port block RAM.
+    InferredDualPort,
+}
+
+/// Board-specific timing and atomic behavior.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FpgaBoard {
+    pub name: String,
+    pub clock: MachineClockHint,
+    pub atomic: AtomicImplementation,
+}
+
+impl FpgaBoard {
+    /// Creates a board target. Atomic support cannot be omitted.
+    pub fn new(
+        name: impl Into<String>,
+        clock: MachineClockHint,
+        atomic: AtomicImplementation,
+    ) -> Self {
+        Self {
+            name: name.into(),
+            clock,
+            atomic,
+        }
+    }
+}
+
+macro_rules! fpga_board_targets {
+    ($(
+        $name:literal => {
+            clock_hz: $clock_hz:literal,
+            atomic: $atomic:ident,
+            cycles: { $($class:ident = $cycles:literal),+ $(,)? }
+        }
+    ),+ $(,)?) => {
+        /// Stable FPGA target names accepted by the compiler front end.
+        pub const FPGA_TARGET_NAMES: &[&str] = &[$($name),+];
+
+        impl FpgaBoard {
+            /// Resolves a stable board target to its timing and atomic contract.
+            ///
+            /// The clock table is part of the target ABI: changing it requires a
+            /// new target name so an artifact is never silently retimed.
+            pub fn from_target(name: &str) -> Option<Self> {
+                match name {
+                    $(
+                        $name => Some(Self::new(
+                            $name,
+                            MachineClockHint::new($clock_hz)
+                                $(.with_cycles(InstructionClass::$class, $cycles))+,
+                            AtomicImplementation::$atomic,
+                        )),
+                    )+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+fpga_board_targets! {
+    "xilinx-zynq-7000-100mhz" => {
+        clock_hz: 100_000_000,
+        atomic: Serialized,
+        cycles: {
+            Constant = 1, Integer = 1, Float = 5, Compare = 1,
+            Memory = 2, Atomic = 4, Control = 1, Call = 3,
+        }
+    },
+    "xilinx-alveo-u250-250mhz" => {
+        clock_hz: 250_000_000,
+        atomic: InferredDualPort,
+        cycles: {
+            Constant = 1, Integer = 1, Float = 6, Compare = 1,
+            Memory = 2, Atomic = 3, Control = 1, Call = 3,
+        }
+    },
+    "intel-agilex-300mhz" => {
+        clock_hz: 300_000_000,
+        atomic: InferredDualPort,
+        cycles: {
+            Constant = 1, Integer = 1, Float = 7, Compare = 1,
+            Memory = 3, Atomic = 3, Control = 1, Call = 4,
+        }
+    },
+}
+
+/// Emits a pure straight-line function and a board atomic unit as Verilog.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct VerilogEmitter {
+    board: FpgaBoard,
+}
+
+impl VerilogEmitter {
+    /// Creates a board-specific Verilog emitter.
+    #[inline]
+    pub const fn new(board: FpgaBoard) -> Self {
+        Self { board }
+    }
+
+    /// Returns the board target.
+    #[inline]
+    pub const fn board(&self) -> &FpgaBoard {
+        &self.board
+    }
+
+    /// Emits synthesizable Verilog and a mandatory atomic primitive.
+    pub fn emit(&self, function: &Function) -> Result<String> {
+        if self.board.clock.clock_hz() == 0 {
+            return Err(Error::new(ErrorKind::MissingMachineClock));
+        }
+        let report = FunctionAnalyzer.analyze(
+            function,
+            AnalysisHints {
+                machine_clock: Some(self.board.clock),
+            },
+        )?;
+        if !report.proves(Capability::Verilog) {
+            return Err(Error::new(ErrorKind::TargetIneligible));
+        }
+        let static_cycles = static_cycles(function, self.board.clock)?;
+        if report.static_cycles() != Some(static_cycles) {
+            return Err(Error::new(ErrorKind::MissingMachineClock));
+        }
+        let block = &function.blocks[function.entry as usize];
+        let returns = match &block.terminator {
+            Terminator::Return(returns) => returns,
+            Terminator::Unreachable => {
+                return Err(Error::new(ErrorKind::UnsupportedOpcode));
+            }
+            Terminator::Jump(_) | Terminator::Branch { .. } => {
+                return Err(Error::new(ErrorKind::InvalidControlFlow));
+            }
+        };
+        let module_name = format!(
+            "polyasm_{}_{}",
+            identifier(&self.board.name),
+            identifier(&function.name)
+        );
+        if block.instructions.iter().any(|instruction| {
+            matches!(instruction, Instruction::Atomic { .. })
+        }) {
+            return emit_atomic_function(
+                function,
+                block,
+                returns,
+                &module_name,
+                &self.board,
+                static_cycles,
+            );
+        }
+        let mut output = String::new();
+        let mut ports = vec![
+            String::from("input wire clk"),
+            String::from("input wire reset_n"),
+        ];
+        for (index, &ty) in function.signature.params.iter().enumerate() {
+            ports.push(format!("input wire [{}:0] in_{index}", ty.width() - 1));
+        }
+        for (index, &register) in returns.iter().enumerate() {
+            let ty = function.registers[register as usize];
+            ports.push(format!(
+                "output wire [{}:0] out_{index}",
+                ty.width() - 1
+            ));
+        }
+        emitln!(&mut output, "module {module_name} (")?;
+        for (index, port) in ports.iter().enumerate() {
+            emitln!(
+                &mut output,
+                "    {port}{}",
+                if index + 1 == ports.len() { "" } else { "," }
+            )?;
+        }
+        emitln!(&mut output, ");")?;
+        emitln!(
+            &mut output,
+            "localparam [63:0] POLYASM_CLOCK_HZ = 64'd{};",
+            self.board.clock.clock_hz()
+        )?;
+        emitln!(
+            &mut output,
+            "localparam [63:0] POLYASM_STATIC_CYCLES = 64'd{static_cycles};"
+        )?;
+        for (register, &ty) in function.registers.iter().enumerate() {
+            if register < function.signature.params.len() {
+                emitln!(
+                    &mut output,
+                    "wire [{}:0] r{register} = in_{register};",
+                    ty.width() - 1
+                )?;
+            } else {
+                emitln!(
+                    &mut output,
+                    "wire [{}:0] r{register};",
+                    ty.width() - 1
+                )?;
+            }
+        }
+        let mut defined = vec![false; function.registers.len()];
+        defined[..function.signature.params.len()].fill(true);
+        for (instruction_index, instruction) in
+            block.instructions.iter().enumerate()
+        {
+            if let Some((dst, expression)) =
+                lower_ssa_instruction(instruction, &mut defined).map_err(
+                    |error| error.at_instruction(instruction_index as u32),
+                )?
+            {
+                emitln!(&mut output, "assign r{dst} = {expression};")?;
+            }
+        }
+        for (index, &register) in returns.iter().enumerate() {
+            if !defined[register as usize] {
+                return Err(Error::new(ErrorKind::InvalidRegister));
+            }
+            emitln!(&mut output, "assign out_{index} = r{register};")?;
+        }
+        emitln!(&mut output, "endmodule")?;
+        emit_atomic_module(
+            &module_name,
+            self.board.clock.clock_hz(),
+            self.board
+                .clock
+                .cycles(InstructionClass::Atomic)
+                .filter(|&cycles| cycles != 0)
+                .unwrap_or(1),
+            self.board.atomic,
+            &mut output,
+        )?;
+        Ok(output)
+    }
+}
+
+pub(crate) fn validate_program(function: &Function) -> Result<()> {
+    let block = function
+        .blocks
+        .get(function.entry as usize)
+        .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
+    let returns = match &block.terminator {
+        Terminator::Return(returns) => returns,
+        Terminator::Unreachable => {
+            return Err(Error::new(ErrorKind::UnsupportedOpcode));
+        }
+        Terminator::Jump(_) | Terminator::Branch { .. } => {
+            return Err(Error::new(ErrorKind::InvalidControlFlow));
+        }
+    };
+    let mut defined = vec![false; function.registers.len()];
+    defined[..function.signature.params.len()].fill(true);
+    for (instruction_index, instruction) in
+        block.instructions.iter().enumerate()
+    {
+        validate_ssa_instruction(function, instruction, &mut defined)
+            .map_err(|error| error.at_instruction(instruction_index as u32))?;
+    }
+    if returns.iter().any(|&register| !defined[register as usize]) {
+        return Err(Error::new(ErrorKind::InvalidRegister));
+    }
+    Ok(())
+}
+
+fn validate_ssa_instruction(
+    function: &Function,
+    instruction: &Instruction,
+    defined: &mut [bool],
+) -> Result<()> {
+    if matches!(instruction, Instruction::Nop) {
+        return Ok(());
+    }
+    ensure_ssa_inputs(instruction, defined)?;
+    let dst = match instruction {
+        Instruction::Atomic {
+            operator,
+            width,
+            dst,
+            address,
+            expected,
+            ..
+        } => {
+            validate_atomic(
+                function, *operator, *width, *dst, *address, *expected,
+            )?;
+            *dst
+        }
+        _ => verilog_instruction(instruction)?.0,
+    };
+    if defined[dst as usize] {
+        return Err(Error::new(ErrorKind::DuplicateDefinition));
+    }
+    defined[dst as usize] = true;
+    Ok(())
+}
+
+fn lower_ssa_instruction(
+    instruction: &Instruction,
+    defined: &mut [bool],
+) -> Result<Option<(u16, String)>> {
+    if matches!(instruction, Instruction::Nop) {
+        return Ok(None);
+    }
+    ensure_ssa_inputs(instruction, defined)?;
+    let (dst, expression) = verilog_instruction(instruction)?;
+    if defined[dst as usize] {
+        return Err(Error::new(ErrorKind::DuplicateDefinition));
+    }
+    defined[dst as usize] = true;
+    Ok(Some((dst, expression)))
+}
+
+fn validate_atomic(
+    function: &Function,
+    operator: AtomicOperator,
+    width: MemoryWidth,
+    dst: u16,
+    address: MemoryAddress,
+    expected: Option<u16>,
+) -> Result<()> {
+    let bytes = match width {
+        MemoryWidth::U32 => 4_u32,
+        MemoryWidth::U64 => 8_u32,
+        MemoryWidth::U8 | MemoryWidth::U16 => {
+            return Err(Error::new(ErrorKind::InvalidMemory));
+        }
+    };
+    let MemoryAddress::Fixed(address) = address else {
+        return Err(Error::new(ErrorKind::InvalidMemory));
+    };
+    if !address.is_multiple_of(bytes)
+        || address
+            .checked_add(bytes)
+            .is_none_or(|end| end > FPGA_LINEAR_MEMORY_BYTES)
+    {
+        return Err(Error::new(ErrorKind::InvalidMemory));
+    }
+    let expected_required = operator == AtomicOperator::CompareExchange;
+    if expected.is_some() != expected_required {
+        return Err(Error::new(ErrorKind::InvalidRegister));
+    }
+    let ty = function.registers[dst as usize];
+    if !matches!(
+        ty,
+        crate::graph::ValueType::U32 | crate::graph::ValueType::U64
+    ) || ty.width() / 8 != bytes as u8
+    {
+        return Err(Error::new(ErrorKind::InvalidSignature));
+    }
+    Ok(())
+}
+
+fn ensure_ssa_inputs(
+    instruction: &Instruction,
+    defined: &[bool],
+) -> Result<()> {
+    let mut invalid = false;
+    instruction.visit_inputs(|register| {
+        invalid |= !defined[register as usize];
+    });
+    if invalid {
+        Err(Error::new(ErrorKind::InvalidRegister))
+    } else {
+        Ok(())
+    }
+}
+
+fn verilog_instruction(instruction: &Instruction) -> Result<(u16, String)> {
+    match instruction {
+        Instruction::Nop => Err(Error::new(ErrorKind::UnsupportedOpcode)),
+        Instruction::Const { dst, value } => {
+            Ok((*dst, verilog_immediate(*value)?))
+        }
+        Instruction::Move { dst, src } => Ok((*dst, format!("r{src}"))),
+        Instruction::Unary {
+            operator, dst, src, ..
+        } => Ok((
+            *dst,
+            match operator {
+                UnaryOperator::Not => format!("~r{src}"),
+                UnaryOperator::Neg => format!("-r{src}"),
+            },
+        )),
+        Instruction::Binary {
+            operator,
+            ty,
+            dst,
+            lhs,
+            rhs,
+        } => {
+            validate_divisor(*operator, *rhs)?;
+            let lhs = verilog_operand(*lhs)?;
+            let rhs = verilog_operand(*rhs)?;
+            let shift = format!("({rhs} & {}'d{})", ty.width(), ty.width() - 1);
+            let expression = match operator {
+                BinaryOperator::Add => format!("({lhs} + {rhs})"),
+                BinaryOperator::Sub => format!("({lhs} - {rhs})"),
+                BinaryOperator::Mul => format!("({lhs} * {rhs})"),
+                BinaryOperator::DivSigned => {
+                    format!("($signed({lhs}) / $signed({rhs}))")
+                }
+                BinaryOperator::DivUnsigned => format!("({lhs} / {rhs})"),
+                BinaryOperator::RemSigned => {
+                    format!("($signed({lhs}) % $signed({rhs}))")
+                }
+                BinaryOperator::RemUnsigned => format!("({lhs} % {rhs})"),
+                BinaryOperator::And => format!("({lhs} & {rhs})"),
+                BinaryOperator::Or => format!("({lhs} | {rhs})"),
+                BinaryOperator::Xor => format!("({lhs} ^ {rhs})"),
+                BinaryOperator::ShiftLeft => format!("({lhs} << {shift})"),
+                BinaryOperator::ShiftRightSigned => {
+                    format!("($signed({lhs}) >>> {shift})")
+                }
+                BinaryOperator::ShiftRightUnsigned => {
+                    format!("({lhs} >> {shift})")
+                }
+            };
+            Ok((*dst, expression))
+        }
+        Instruction::Compare {
+            operator,
+            dst,
+            lhs,
+            rhs,
+            ..
+        } => {
+            let lhs = verilog_operand(*lhs)?;
+            let rhs = verilog_operand(*rhs)?;
+            let expression = match operator {
+                CompareOperator::Equal => format!("({lhs} == {rhs})"),
+                CompareOperator::NotEqual => format!("({lhs} != {rhs})"),
+                CompareOperator::LessSigned => {
+                    format!("($signed({lhs}) < $signed({rhs}))")
+                }
+                CompareOperator::LessUnsigned => format!("({lhs} < {rhs})"),
+                CompareOperator::LessOrEqualSigned => {
+                    format!("($signed({lhs}) <= $signed({rhs}))")
+                }
+                CompareOperator::LessOrEqualUnsigned => {
+                    format!("({lhs} <= {rhs})")
+                }
+                CompareOperator::GreaterSigned => {
+                    format!("($signed({lhs}) > $signed({rhs}))")
+                }
+                CompareOperator::GreaterUnsigned => format!("({lhs} > {rhs})"),
+                CompareOperator::GreaterOrEqualSigned => {
+                    format!("($signed({lhs}) >= $signed({rhs}))")
+                }
+                CompareOperator::GreaterOrEqualUnsigned => {
+                    format!("({lhs} >= {rhs})")
+                }
+            };
+            Ok((*dst, expression))
+        }
+        Instruction::Select {
+            dst,
+            condition,
+            when_true,
+            when_false,
+            ..
+        } => Ok((
+            *dst,
+            format!("(r{condition} ? r{when_true} : r{when_false})"),
+        )),
+        Instruction::Load { .. }
+        | Instruction::Store { .. }
+        | Instruction::Atomic { .. }
+        | Instruction::Call { .. }
+        | Instruction::Syscall { .. }
+        | Instruction::MemoryGrow { .. }
+        | Instruction::MemorySize { .. }
+        | Instruction::HeapAlloc { .. } => {
+            Err(Error::new(ErrorKind::UnsupportedOpcode))
+        }
+    }
+}
+
+fn verilog_operand(operand: Operand) -> Result<String> {
+    match operand {
+        Operand::Register(register) => Ok(format!("r{register}")),
+        Operand::Immediate(value) => verilog_immediate(value),
+    }
+}
+
+fn verilog_immediate(value: Immediate) -> Result<String> {
+    match value {
+        Immediate::I32(value) => Ok(format!("32'h{:08x}", value as u32)),
+        Immediate::I64(value) => Ok(format!("64'h{:016x}", value as u64)),
+        Immediate::U32(value) => Ok(format!("32'h{value:08x}")),
+        Immediate::U64(value) => Ok(format!("64'h{value:016x}")),
+        Immediate::F32(_) | Immediate::F64(_) => {
+            Err(Error::new(ErrorKind::UnsupportedOpcode))
+        }
+    }
+}
+
+fn validate_divisor(operator: BinaryOperator, rhs: Operand) -> Result<()> {
+    let signed = matches!(
+        operator,
+        BinaryOperator::DivSigned | BinaryOperator::RemSigned
+    );
+    if !signed
+        && !matches!(
+            operator,
+            BinaryOperator::DivUnsigned | BinaryOperator::RemUnsigned
+        )
+    {
+        return Ok(());
+    }
+    let Operand::Immediate(value) = rhs else {
+        return Err(Error::new(ErrorKind::UnsupportedOpcode));
+    };
+    let (zero, negative_one) = match value {
+        Immediate::I32(value) => (value == 0, value == -1),
+        Immediate::I64(value) => (value == 0, value == -1),
+        Immediate::U32(value) => (value == 0, false),
+        Immediate::U64(value) => (value == 0, false),
+        Immediate::F32(_) | Immediate::F64(_) => {
+            return Err(Error::new(ErrorKind::UnsupportedOpcode));
+        }
+    };
+    if zero || (signed && negative_one) {
+        Err(Error::new(ErrorKind::InvalidImmediate))
+    } else {
+        Ok(())
+    }
+}
+
+fn static_cycles(function: &Function, clock: MachineClockHint) -> Result<u64> {
+    let block = &function.blocks[function.entry as usize];
+    let mut total = 0_u64;
+    for instruction in &block.instructions {
+        let class = match instruction {
+            Instruction::Nop | Instruction::Const { .. } => {
+                crate::capability::InstructionClass::Constant
+            }
+            Instruction::Move { .. }
+            | Instruction::Unary { .. }
+            | Instruction::Binary { .. } => {
+                crate::capability::InstructionClass::Integer
+            }
+            Instruction::Compare { .. } => {
+                crate::capability::InstructionClass::Compare
+            }
+            Instruction::Select { .. } => {
+                crate::capability::InstructionClass::Control
+            }
+            Instruction::Load { .. } | Instruction::Store { .. } => {
+                crate::capability::InstructionClass::Memory
+            }
+            Instruction::Atomic { .. } => {
+                crate::capability::InstructionClass::Atomic
+            }
+            Instruction::Call { .. } | Instruction::Syscall { .. } => {
+                crate::capability::InstructionClass::Call
+            }
+            Instruction::MemoryGrow { .. }
+            | Instruction::MemorySize { .. }
+            | Instruction::HeapAlloc { .. } => {
+                crate::capability::InstructionClass::Memory
+            }
+        };
+        let cycles = clock
+            .cycles(class)
+            .filter(|&cycles| cycles != 0)
+            .ok_or(Error::new(ErrorKind::MissingMachineClock))?;
+        total = total
+            .checked_add(u64::from(cycles))
+            .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
+    }
+    let control = clock
+        .cycles(crate::capability::InstructionClass::Control)
+        .filter(|&cycles| cycles != 0)
+        .ok_or(Error::new(ErrorKind::MissingMachineClock))?;
+    total
+        .checked_add(u64::from(control))
+        .ok_or(Error::new(ErrorKind::ArithmeticOverflow))
+}
+
+fn emit_atomic_function(
+    function: &Function,
+    block: &crate::graph::BasicBlock,
+    returns: &[u16],
+    module_name: &str,
+    board: &FpgaBoard,
+    static_cycles: u64,
+) -> Result<String> {
+    let atomics = block
+        .instructions
+        .iter()
+        .filter(|instruction| matches!(instruction, Instruction::Atomic { .. }))
+        .collect::<alloc::vec::Vec<_>>();
+    let mut output = String::new();
+    let mut ports = vec![
+        String::from("input wire clk"),
+        String::from("input wire reset_n"),
+        String::from("input wire request"),
+    ];
+    for (index, &ty) in function.signature.params.iter().enumerate() {
+        ports.push(format!("input wire [{}:0] in_{index}", ty.width() - 1));
+    }
+    for (index, &register) in returns.iter().enumerate() {
+        let ty = function.registers[register as usize];
+        ports.push(format!("output wire [{}:0] out_{index}", ty.width() - 1));
+    }
+    ports.push(String::from("output reg ready"));
+    emitln!(&mut output, "module {module_name} (")?;
+    for (index, port) in ports.iter().enumerate() {
+        emitln!(
+            &mut output,
+            "    {port}{}",
+            if index + 1 == ports.len() { "" } else { "," }
+        )?;
+    }
+    emitln!(&mut output, ");")?;
+    emitln!(
+        &mut output,
+        "localparam [63:0] POLYASM_CLOCK_HZ = 64'd{};",
+        board.clock.clock_hz()
+    )?;
+    emitln!(
+        &mut output,
+        "localparam [63:0] POLYASM_STATIC_CYCLES = 64'd{static_cycles};"
+    )?;
+
+    let mut atomic_destinations = vec![false; function.registers.len()];
+    for instruction in &atomics {
+        if let Instruction::Atomic { dst, .. } = instruction {
+            atomic_destinations[*dst as usize] = true;
+        }
+    }
+    for (register, &ty) in function.registers.iter().enumerate() {
+        if register < function.signature.params.len()
+            || atomic_destinations[register]
+        {
+            emitln!(&mut output, "reg [{}:0] r{register};", ty.width() - 1)?;
+        } else {
+            emitln!(&mut output, "wire [{}:0] r{register};", ty.width() - 1)?;
+        }
+    }
+    let mut defined = vec![false; function.registers.len()];
+    defined[..function.signature.params.len()].fill(true);
+    for (instruction_index, instruction) in
+        block.instructions.iter().enumerate()
+    {
+        if matches!(instruction, Instruction::Atomic { .. }) {
+            validate_ssa_instruction(function, instruction, &mut defined)
+                .map_err(|error| {
+                    error.at_instruction(instruction_index as u32)
+                })?;
+        } else if let Some((dst, expression)) =
+            lower_ssa_instruction(instruction, &mut defined).map_err(
+                |error| error.at_instruction(instruction_index as u32),
+            )?
+        {
+            emitln!(&mut output, "assign r{dst} = {expression};")?;
+        }
+    }
+    for (index, &register) in returns.iter().enumerate() {
+        if !defined[register as usize] {
+            return Err(Error::new(ErrorKind::InvalidRegister));
+        }
+        emitln!(&mut output, "assign out_{index} = r{register};")?;
+    }
+
+    emitln!(&mut output, "reg atomic_busy;")?;
+    emitln!(&mut output, "reg atomic_launch_pending;")?;
+    emitln!(&mut output, "reg [31:0] atomic_step;")?;
+    emitln!(&mut output, "reg atomic_request;")?;
+    emitln!(&mut output, "reg [2:0] atomic_operation;")?;
+    emitln!(&mut output, "reg atomic_width64;")?;
+    emitln!(&mut output, "reg [15:0] atomic_address;")?;
+    emitln!(&mut output, "reg [63:0] atomic_operand;")?;
+    emitln!(&mut output, "reg [63:0] atomic_expected;")?;
+    emitln!(&mut output, "wire [63:0] atomic_old_value;")?;
+    emitln!(&mut output, "wire atomic_ready;")?;
+    emitln!(&mut output, "{module_name}_atomic atomic_unit (")?;
+    emitln!(&mut output, "    .clk(clk),")?;
+    emitln!(&mut output, "    .reset_n(reset_n),")?;
+    emitln!(&mut output, "    .request(atomic_request),")?;
+    emitln!(&mut output, "    .operation(atomic_operation),")?;
+    emitln!(&mut output, "    .width64(atomic_width64),")?;
+    emitln!(&mut output, "    .address(atomic_address),")?;
+    emitln!(&mut output, "    .operand(atomic_operand),")?;
+    emitln!(&mut output, "    .expected(atomic_expected),")?;
+    emitln!(&mut output, "    .old_value(atomic_old_value),")?;
+    emitln!(&mut output, "    .ready(atomic_ready)")?;
+    emitln!(&mut output, ");")?;
+
+    emitln!(&mut output, "always @(posedge clk) begin")?;
+    emitln!(&mut output, "    if (!reset_n) begin")?;
+    emitln!(&mut output, "        ready <= 1'b0;")?;
+    emitln!(&mut output, "        atomic_busy <= 1'b0;")?;
+    emitln!(&mut output, "        atomic_launch_pending <= 1'b0;")?;
+    emitln!(&mut output, "        atomic_request <= 1'b0;")?;
+    emitln!(&mut output, "        atomic_step <= 32'd0;")?;
+    for register in 0..function.signature.params.len() {
+        emitln!(&mut output, "        r{register} <= 'd0;")?;
+    }
+    for (register, atomic) in atomic_destinations.iter().enumerate() {
+        if *atomic {
+            emitln!(&mut output, "        r{register} <= 'd0;")?;
+        }
+    }
+    emitln!(&mut output, "    end else begin")?;
+    emitln!(&mut output, "        ready <= 1'b0;")?;
+    emitln!(&mut output, "        atomic_request <= 1'b0;")?;
+    emitln!(&mut output, "        if (!atomic_busy && request) begin")?;
+    emitln!(&mut output, "            atomic_busy <= 1'b1;")?;
+    emitln!(&mut output, "            atomic_launch_pending <= 1'b1;")?;
+    emitln!(&mut output, "            atomic_step <= 32'd0;")?;
+    for register in 0..function.signature.params.len() {
+        emitln!(&mut output, "            r{register} <= in_{register};")?;
+    }
+    emitln!(
+        &mut output,
+        "        end else if (atomic_launch_pending) begin"
+    )?;
+    emitln!(&mut output, "            atomic_launch_pending <= 1'b0;")?;
+    emitln!(&mut output, "            case (atomic_step)")?;
+    for (step, instruction) in atomics.iter().enumerate() {
+        emitln!(&mut output, "                32'd{step}: begin")?;
+        emit_atomic_launch(&mut output, instruction, 20)?;
+        emitln!(&mut output, "                end")?;
+    }
+    emitln!(&mut output, "                default: begin")?;
+    emitln!(&mut output, "                    atomic_busy <= 1'b0;")?;
+    emitln!(&mut output, "                end")?;
+    emitln!(&mut output, "            endcase")?;
+    emitln!(&mut output, "        end else if (atomic_ready) begin")?;
+    emitln!(&mut output, "            case (atomic_step)")?;
+    for (step, instruction) in atomics.iter().enumerate() {
+        let Instruction::Atomic { width, dst, .. } = instruction else {
+            unreachable!();
+        };
+        emitln!(&mut output, "                32'd{step}: begin")?;
+        emitln!(
+            &mut output,
+            "                    r{dst} <= atomic_old_value[{}:0];",
+            width.bytes() * 8 - 1
+        )?;
+        if step + 1 < atomics.len() {
+            emitln!(
+                &mut output,
+                "                    atomic_step <= 32'd{};",
+                step + 1
+            )?;
+            emitln!(
+                &mut output,
+                "                    atomic_launch_pending <= 1'b1;"
+            )?;
+        } else {
+            emitln!(&mut output, "                    atomic_busy <= 1'b0;")?;
+            emitln!(&mut output, "                    ready <= 1'b1;")?;
+        }
+        emitln!(&mut output, "                end")?;
+    }
+    emitln!(&mut output, "                default: begin")?;
+    emitln!(&mut output, "                    atomic_busy <= 1'b0;")?;
+    emitln!(&mut output, "                end")?;
+    emitln!(&mut output, "            endcase")?;
+    emitln!(&mut output, "        end")?;
+    emitln!(&mut output, "    end")?;
+    emitln!(&mut output, "end")?;
+    emitln!(&mut output, "endmodule")?;
+    emit_atomic_module(
+        module_name,
+        board.clock.clock_hz(),
+        board
+            .clock
+            .cycles(InstructionClass::Atomic)
+            .filter(|&cycles| cycles != 0)
+            .unwrap_or(1),
+        board.atomic,
+        &mut output,
+    )?;
+    Ok(output)
+}
+
+fn emit_atomic_launch(
+    output: &mut String,
+    instruction: &Instruction,
+    indent: usize,
+) -> Result<()> {
+    let Instruction::Atomic {
+        operator,
+        width,
+        address: MemoryAddress::Fixed(address),
+        src,
+        expected,
+        ..
+    } = instruction
+    else {
+        return Err(Error::new(ErrorKind::InvalidMemory));
+    };
+    let padding = " ".repeat(indent);
+    emitln!(
+        output,
+        "{padding}atomic_operation <= 3'd{};",
+        operator.wasm_marker()
+    )?;
+    emitln!(
+        output,
+        "{padding}atomic_width64 <= 1'b{};",
+        u8::from(*width == MemoryWidth::U64)
+    )?;
+    emitln!(output, "{padding}atomic_address <= 16'd{address};")?;
+    emitln!(output, "{padding}atomic_operand <= r{src};")?;
+    if let Some(expected) = expected {
+        emitln!(output, "{padding}atomic_expected <= r{expected};")?;
+    } else {
+        emitln!(output, "{padding}atomic_expected <= 64'd0;")?;
+    }
+    emitln!(output, "{padding}atomic_request <= 1'b1;")?;
+    Ok(())
+}
+
+fn emit_atomic_module(
+    module_name: &str,
+    clock_hz: u64,
+    atomic_cycles: u16,
+    implementation: AtomicImplementation,
+    output: &mut String,
+) -> Result<()> {
+    emitln!(output)?;
+    emitln!(output, "module {module_name}_atomic #(")?;
+    emitln!(output, "    parameter ADDRESS_WIDTH = 16")?;
+    emitln!(output, ") (")?;
+    emitln!(output, "    input wire clk,")?;
+    emitln!(output, "    input wire reset_n,")?;
+    emitln!(output, "    input wire request,")?;
+    emitln!(output, "    input wire [2:0] operation,")?;
+    emitln!(output, "    input wire width64,")?;
+    emitln!(output, "    input wire [15:0] address,")?;
+    emitln!(output, "    input wire [63:0] operand,")?;
+    emitln!(output, "    input wire [63:0] expected,")?;
+    emitln!(output, "    output reg [63:0] old_value,")?;
+    emitln!(output, "    output reg ready")?;
+    emitln!(output, ");")?;
+    emitln!(
+        output,
+        "localparam [63:0] POLYASM_CLOCK_HZ = 64'd{clock_hz};"
+    )?;
+    emitln!(
+        output,
+        "localparam [15:0] POLYASM_ATOMIC_CYCLES = 16'd{atomic_cycles};"
+    )?;
+    if implementation == AtomicImplementation::InferredDualPort {
+        emitln!(output, "(* ram_style = \"block\" *)")?;
+    }
+    emitln!(output, "reg [63:0] memory [0:8191];")?;
+    emitln!(output, "reg busy;")?;
+    emitln!(output, "reg [15:0] wait_cycles;")?;
+    emitln!(output, "reg [2:0] captured_operation;")?;
+    emitln!(output, "reg captured_width64;")?;
+    emitln!(output, "reg [15:0] captured_address;")?;
+    emitln!(output, "reg [63:0] captured_operand;")?;
+    emitln!(output, "reg [63:0] captured_expected;")?;
+    emitln!(output, "reg captured_valid;")?;
+    emitln!(
+        output,
+        "wire request_valid = width64 ? ((address[2:0] == 3'd0) && (address <= 16'd65528)) : ((address[1:0] == 2'd0) && (address <= 16'd65532));"
+    )?;
+    emitln!(
+        output,
+        "wire [12:0] captured_word_address = captured_address[15:3];"
+    )?;
+    emitln!(
+        output,
+        "wire [63:0] captured_word = memory[captured_word_address];"
+    )?;
+    emitln!(
+        output,
+        "wire [63:0] current_value = captured_width64 ? captured_word : (captured_address[2] ? {{32'd0, captured_word[63:32]}} : {{32'd0, captured_word[31:0]}});"
+    )?;
+    emitln!(output, "reg [63:0] next_value;")?;
+    emitln!(output, "reg write_enable;")?;
+    emitln!(output, "always @* begin")?;
+    emitln!(output, "    next_value = current_value;")?;
+    emitln!(output, "    write_enable = captured_valid;")?;
+    emitln!(output, "    case (captured_operation)")?;
+    emitln!(
+        output,
+        "        3'd0: next_value = current_value + captured_operand;"
+    )?;
+    emitln!(
+        output,
+        "        3'd1: next_value = current_value & captured_operand;"
+    )?;
+    emitln!(
+        output,
+        "        3'd2: next_value = current_value | captured_operand;"
+    )?;
+    emitln!(
+        output,
+        "        3'd3: next_value = current_value ^ captured_operand;"
+    )?;
+    emitln!(output, "        3'd4: next_value = captured_operand;")?;
+    emitln!(output, "        3'd5: begin")?;
+    emitln!(output, "            next_value = captured_operand;")?;
+    emitln!(
+        output,
+        "            write_enable = captured_valid && (current_value == captured_expected);"
+    )?;
+    emitln!(output, "        end")?;
+    emitln!(output, "        default: write_enable = 1'b0;")?;
+    emitln!(output, "    endcase")?;
+    emitln!(output, "end")?;
+    emitln!(output, "always @(posedge clk) begin")?;
+    emitln!(output, "    if (!reset_n) begin")?;
+    emitln!(output, "        ready <= 1'b0;")?;
+    emitln!(output, "        busy <= 1'b0;")?;
+    emitln!(output, "        wait_cycles <= 16'd0;")?;
+    emitln!(output, "    end else begin")?;
+    emitln!(output, "        ready <= 1'b0;")?;
+    emitln!(output, "        if (!busy && request) begin")?;
+    emitln!(output, "            busy <= 1'b1;")?;
+    emitln!(
+        output,
+        "            wait_cycles <= POLYASM_ATOMIC_CYCLES - 16'd1;"
+    )?;
+    emitln!(output, "            captured_operation <= operation;")?;
+    emitln!(output, "            captured_width64 <= width64;")?;
+    emitln!(output, "            captured_address <= address;")?;
+    emitln!(output, "            captured_operand <= operand;")?;
+    emitln!(output, "            captured_expected <= expected;")?;
+    emitln!(output, "            captured_valid <= request_valid;")?;
+    emitln!(output, "        end else if (busy) begin")?;
+    emitln!(output, "            if (wait_cycles == 16'd0) begin")?;
+    emitln!(output, "                busy <= 1'b0;")?;
+    emitln!(output, "                ready <= 1'b1;")?;
+    emitln!(
+        output,
+        "                old_value <= captured_valid ? current_value : 64'd0;"
+    )?;
+    emitln!(output, "                if (write_enable) begin")?;
+    emitln!(output, "                    if (captured_width64)")?;
+    emitln!(
+        output,
+        "                        memory[captured_word_address] <= next_value;"
+    )?;
+    emitln!(output, "                    else if (captured_address[2])")?;
+    emitln!(
+        output,
+        "                        memory[captured_word_address] <= {{next_value[31:0], captured_word[31:0]}};"
+    )?;
+    emitln!(output, "                    else")?;
+    emitln!(
+        output,
+        "                        memory[captured_word_address] <= {{captured_word[63:32], next_value[31:0]}};"
+    )?;
+    emitln!(output, "                end")?;
+    emitln!(output, "            end else begin")?;
+    emitln!(
+        output,
+        "                wait_cycles <= wait_cycles - 16'd1;"
+    )?;
+    emitln!(output, "            end")?;
+    emitln!(output, "        end")?;
+    emitln!(output, "    end")?;
+    emitln!(output, "end")?;
+    emitln!(output, "endmodule")?;
+    Ok(())
+}
+
+fn identifier(value: &str) -> String {
+    let mut output = String::with_capacity(value.len().saturating_add(1));
+    for (index, character) in value.chars().enumerate() {
+        let valid = character == '_' || character.is_ascii_alphanumeric();
+        if (index == 0 && character.is_ascii_digit()) || !valid {
+            output.push('_');
+        }
+        if valid {
+            output.push(character);
+        }
+    }
+    if output.is_empty() {
+        output.push('_');
+    }
+    output
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use alloc::vec;
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+        string::String,
+    };
+
+    use super::{
+        AtomicImplementation, FPGA_TARGET_NAMES, FpgaBoard, VerilogEmitter,
+    };
+    use crate::{
+        capability::{
+            AnalysisHints, Capability, FunctionAnalyzer, InstructionClass,
+            MachineClockHint,
+        },
+        graph::{
+            BasicBlock, BinaryOperator, Function, Instruction, Operand,
+            Signature, Terminator, ValueType,
+        },
+        target::Target,
+    };
+
+    #[test]
+    fn emits_board_atomic_unit() {
+        let clock = MachineClockHint::new(100_000_000)
+            .with_cycles(InstructionClass::Control, 1);
+        let board = FpgaBoard::new(
+            "generic-100m",
+            clock,
+            AtomicImplementation::Serialized,
+        );
+        let mut function = Function::new("entry", Signature::default());
+        function
+            .blocks
+            .push(BasicBlock::new(vec![], Terminator::Return(vec![])));
+        let verilog = VerilogEmitter::new(board).emit(&function).unwrap();
+        assert!(verilog.contains("module polyasm_generic_100m_entry"));
+        assert!(verilog.contains("module polyasm_generic_100m_entry_atomic"));
+        assert!(
+            verilog.contains("CompareExchange") || verilog.contains("3'd5")
+        );
+        validate_with_iverilog(&verilog);
+    }
+
+    #[test]
+    fn stable_board_targets_have_distinct_hardware_contracts() {
+        let zynq = FpgaBoard::from_target(FPGA_TARGET_NAMES[0]).unwrap();
+        let alveo = FpgaBoard::from_target(FPGA_TARGET_NAMES[1]).unwrap();
+        let agilex = FpgaBoard::from_target(FPGA_TARGET_NAMES[2]).unwrap();
+
+        assert_ne!(zynq.clock.clock_hz(), alveo.clock.clock_hz());
+        assert_ne!(alveo.clock.clock_hz(), agilex.clock.clock_hz());
+        assert_eq!(zynq.atomic, AtomicImplementation::Serialized);
+        assert_eq!(alveo.atomic, AtomicImplementation::InferredDualPort);
+        assert_eq!(agilex.atomic, AtomicImplementation::InferredDualPort);
+        assert!(FpgaBoard::from_target("unknown-board").is_none());
+
+        let mut function = Function::new("empty", Signature::default());
+        function
+            .blocks
+            .push(BasicBlock::new(vec![], Terminator::Return(vec![])));
+        let report = FunctionAnalyzer
+            .analyze(
+                &function,
+                AnalysisHints {
+                    machine_clock: Some(zynq.clock),
+                },
+            )
+            .unwrap();
+        assert!(report.supports_target(&Target::Verilog(zynq.name)));
+        assert!(!report.supports_target(&Target::Verilog(alveo.name)));
+        assert!(
+            !report.supports_target(&Target::Verilog(String::from(
+                "unknown-board"
+            )))
+        );
+    }
+
+    #[test]
+    fn masks_shift_counts_and_reports_exact_cycles() {
+        let clock = MachineClockHint::new(100_000_000)
+            .with_cycles(InstructionClass::Integer, 2)
+            .with_cycles(InstructionClass::Control, 1);
+        let board =
+            FpgaBoard::new("shift", clock, AtomicImplementation::Serialized);
+        let mut function = Function::new(
+            "shift",
+            Signature {
+                params: vec![ValueType::U32, ValueType::U32],
+                returns: vec![ValueType::U32],
+            },
+        );
+        function.registers.push(ValueType::U32);
+        function.blocks.push(BasicBlock::new(
+            vec![Instruction::Binary {
+                operator: BinaryOperator::ShiftLeft,
+                ty: ValueType::U32,
+                dst: 2,
+                lhs: Operand::Register(0),
+                rhs: Operand::Register(1),
+            }],
+            Terminator::Return(vec![2]),
+        ));
+        let verilog = VerilogEmitter::new(board).emit(&function).unwrap();
+        assert!(verilog.contains("& 32'd31"));
+        assert!(verilog.contains("POLYASM_STATIC_CYCLES = 64'd3"));
+    }
+
+    #[test]
+    fn rejects_dynamic_division_without_a_trap_abi() {
+        let clock = MachineClockHint::new(100_000_000)
+            .with_cycles(InstructionClass::Integer, 1)
+            .with_cycles(InstructionClass::Control, 1);
+        let board =
+            FpgaBoard::new("division", clock, AtomicImplementation::Serialized);
+        let mut function = Function::new(
+            "division",
+            Signature {
+                params: vec![ValueType::U32, ValueType::U32],
+                returns: vec![ValueType::U32],
+            },
+        );
+        function.registers.push(ValueType::U32);
+        function.blocks.push(BasicBlock::new(
+            vec![Instruction::Binary {
+                operator: BinaryOperator::DivUnsigned,
+                ty: ValueType::U32,
+                dst: 2,
+                lhs: Operand::Register(0),
+                rhs: Operand::Register(1),
+            }],
+            Terminator::Return(vec![2]),
+        ));
+        let report = FunctionAnalyzer
+            .analyze(
+                &function,
+                AnalysisHints {
+                    machine_clock: Some(clock),
+                },
+            )
+            .unwrap();
+        assert!(!report.proves(Capability::Verilog));
+        assert!(VerilogEmitter::new(board).emit(&function).is_err());
+    }
+
+    fn validate_with_iverilog(verilog: &str) {
+        let Ok(mut child) = Command::new("iverilog")
+            .args(["-g2012", "-tnull", "/dev/stdin"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+        else {
+            return;
+        };
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(verilog.as_bytes())
+            .unwrap();
+        let result = child.wait_with_output().unwrap();
+        assert!(
+            result.status.success(),
+            "{}",
+            String::from_utf8_lossy(&result.stderr)
+        );
+    }
+}

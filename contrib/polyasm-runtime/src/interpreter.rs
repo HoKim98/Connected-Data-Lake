@@ -1,0 +1,928 @@
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+use polyasm::{Module, Opcode, Syscall, UNUSED_REGISTER, ValueType, verify};
+
+use crate::{
+    error::{Error, ErrorKind, Result},
+    limits::Limits,
+    memory::{self, DefaultMemory, GuestMemory, MemoryLayout, PAGE_SIZE},
+    syscall::{Host, SyscallBuffer, SyscallRequest, UnsupportedHost},
+    value::Value,
+};
+
+/// A dependency-free PolyASM interpreter used as the portable fallback.
+pub struct Interpreter<'module, H = UnsupportedHost, M = DefaultMemory> {
+    fuel: u64,
+    host: H,
+    limits: Limits,
+    memory: M,
+    memory_layout: MemoryLayout,
+    module: &'module Module,
+}
+
+impl<'module> Interpreter<'module, UnsupportedHost, DefaultMemory> {
+    /// Creates an interpreter with the platform's default fixed memory.
+    pub fn new(module: &'module Module) -> Result<Self> {
+        verify_module(module)?;
+        let memory = memory::default_memory(module.memory_pages())?;
+        Self::with_verified_parts(module, memory, UnsupportedHost)
+    }
+}
+
+impl<'module, H, M> Interpreter<'module, H, M>
+where
+    H: Host,
+    M: GuestMemory,
+{
+    /// Creates an interpreter from explicit memory and syscall providers.
+    pub fn with_parts(
+        module: &'module Module,
+        memory: M,
+        host: H,
+    ) -> Result<Self> {
+        verify_module(module)?;
+        Self::with_verified_parts(module, memory, host)
+    }
+
+    fn with_verified_parts(
+        module: &'module Module,
+        mut memory: M,
+        host: H,
+    ) -> Result<Self> {
+        let memory_layout =
+            MemoryLayout::capture(&mut memory, module.memory_pages())
+                .ok_or_else(|| {
+                    Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
+                })?;
+
+        let limits = Limits::default();
+        Ok(Self {
+            fuel: limits.fuel,
+            host,
+            limits,
+            memory,
+            memory_layout,
+            module,
+        })
+    }
+
+    /// Returns the syscall provider.
+    #[inline]
+    pub fn host_mut(&mut self) -> &mut H {
+        &mut self.host
+    }
+
+    /// Invokes the module entry function.
+    #[inline]
+    pub fn invoke_entry(&mut self, args: &[Value]) -> Result<Option<Value>> {
+        self.invoke(self.module.entry(), args)
+    }
+
+    /// Invokes a function by index.
+    pub fn invoke(
+        &mut self,
+        function: u32,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        self.validate_memory(function, 0)?;
+        self.fuel = self.limits.fuel;
+        let result = self.execute(function, args, 0);
+        self.validate_memory(function, 0)?;
+        result
+    }
+
+    /// Returns the execution limits.
+    #[inline]
+    pub const fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// Returns guest memory.
+    #[inline]
+    pub const fn memory(&self) -> &M {
+        &self.memory
+    }
+
+    /// Returns the immutable page count and allocation identity.
+    #[inline]
+    pub const fn memory_layout(&self) -> MemoryLayout {
+        self.memory_layout
+    }
+
+    /// Returns mutable guest memory.
+    #[inline]
+    pub fn memory_mut(&mut self) -> &mut M {
+        &mut self.memory
+    }
+
+    /// Replaces the execution limits.
+    #[inline]
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
+        self.fuel = self.fuel.min(limits.fuel);
+    }
+
+    fn validate_memory(&mut self, function: u32, pc: u32) -> Result<()> {
+        if self.memory_layout.matches(&mut self.memory) {
+            return Ok(());
+        }
+        Err(Error::new(ErrorKind::MemoryUnavailable, function, pc))
+    }
+
+    fn execute(
+        &mut self,
+        function_index: u32,
+        args: &[Value],
+        depth: u32,
+    ) -> Result<Option<Value>> {
+        if depth >= self.limits.call_depth {
+            return Err(Error::new(
+                ErrorKind::CallDepthExceeded,
+                function_index,
+                0,
+            ));
+        }
+        let function = self
+            .module
+            .functions()
+            .get(function_index as usize)
+            .ok_or_else(|| {
+                Error::new(ErrorKind::InvalidModule, function_index, 0)
+            })?;
+        if args.len() != function.params().len()
+            || args
+                .iter()
+                .zip(function.params())
+                .any(|(value, ty)| value.ty() != *ty)
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidArgument,
+                function_index,
+                0,
+            ));
+        }
+
+        let mut registers = function
+            .registers()
+            .iter()
+            .copied()
+            .map(Value::zero)
+            .collect::<Vec<_>>();
+        registers[..args.len()].copy_from_slice(args);
+        let mut pc = 0_u32;
+
+        macro_rules! read_register {
+            ($register:expr) => {
+                get(&registers, $register, function_index, pc)?
+            };
+        }
+        macro_rules! write_register {
+            ($register:expr, $value:expr) => {
+                set(&mut registers, $register, $value, function_index, pc)?
+            };
+        }
+        macro_rules! write_result {
+            ($register:expr, $result:expr) => {
+                if $register != UNUSED_REGISTER {
+                    let result = $result.ok_or_else(|| {
+                        Error::new(ErrorKind::Trap, function_index, pc)
+                    })?;
+                    write_register!($register, result);
+                }
+            };
+        }
+
+        loop {
+            if self.fuel == 0 {
+                return Err(Error::new(
+                    ErrorKind::FuelExhausted,
+                    function_index,
+                    pc,
+                ));
+            }
+            self.fuel -= 1;
+
+            let instruction = *self.module.functions()[function_index as usize]
+                .code()
+                .get(pc as usize)
+                .ok_or_else(|| {
+                    Error::new(ErrorKind::InvalidModule, function_index, pc)
+                })?;
+            let next = pc.checked_add(1).ok_or_else(|| {
+                Error::new(ErrorKind::InvalidModule, function_index, pc)
+            })?;
+
+            match instruction.opcode {
+                Opcode::Nop => {}
+                Opcode::Const => {
+                    write_register!(
+                        instruction.dst,
+                        Value::from_bits(
+                            instruction.ty,
+                            instruction.immediate as u64,
+                        )
+                    );
+                }
+                Opcode::Move => {
+                    let value = read_register!(instruction.src0);
+                    write_register!(instruction.dst, value);
+                }
+                Opcode::Neg | Opcode::Not => {
+                    let value = read_register!(instruction.src0);
+                    let value =
+                        unary(instruction.opcode, value, function_index, pc)?;
+                    write_register!(instruction.dst, value);
+                }
+                Opcode::Add
+                | Opcode::And
+                | Opcode::Div
+                | Opcode::Mul
+                | Opcode::Or
+                | Opcode::Rem
+                | Opcode::ShiftLeft
+                | Opcode::ShiftRight
+                | Opcode::Sub
+                | Opcode::Xor => {
+                    let lhs = read_register!(instruction.src0);
+                    let rhs = read_register!(instruction.src1);
+                    let value = binary(
+                        instruction.opcode,
+                        lhs,
+                        rhs,
+                        function_index,
+                        pc,
+                    )?;
+                    write_register!(instruction.dst, value);
+                }
+                Opcode::CompareEq
+                | Opcode::CompareGe
+                | Opcode::CompareGt
+                | Opcode::CompareLe
+                | Opcode::CompareLt
+                | Opcode::CompareNe => {
+                    let lhs = read_register!(instruction.src0);
+                    let rhs = read_register!(instruction.src1);
+                    let value = compare(
+                        instruction.opcode,
+                        lhs,
+                        rhs,
+                        function_index,
+                        pc,
+                    )?;
+                    let result_ty = self.module.functions()
+                        [function_index as usize]
+                        .registers()[instruction.dst as usize];
+                    write_register!(
+                        instruction.dst,
+                        Value::from_bits(result_ty, value as u64)
+                    );
+                }
+                Opcode::Select => {
+                    let condition = read_register!(instruction.src0);
+                    let source = if condition.bits() != 0 {
+                        instruction.src1
+                    } else {
+                        instruction.immediate as u16
+                    };
+                    let value = read_register!(source);
+                    write_register!(instruction.dst, value);
+                }
+                Opcode::Load => {
+                    let base = read_register!(instruction.src0);
+                    let address = effective_address(
+                        base.bits(),
+                        instruction.immediate,
+                        function_index,
+                        pc,
+                    )?;
+                    let bits = memory::load(
+                        &self.memory,
+                        address,
+                        instruction.ty.bytes(),
+                        function_index,
+                        pc,
+                    )?;
+                    write_register!(
+                        instruction.dst,
+                        Value::from_bits(instruction.ty, bits)
+                    );
+                }
+                Opcode::MemoryGrow => {
+                    return Err(Error::new(
+                        ErrorKind::UnsupportedInstruction,
+                        function_index,
+                        pc,
+                    ));
+                }
+                Opcode::MemorySize => {
+                    let pages = self.memory.len() / PAGE_SIZE;
+                    write_register!(
+                        instruction.dst,
+                        Value::from_bits(instruction.ty, pages as u64)
+                    );
+                }
+                Opcode::Store => {
+                    let base = read_register!(instruction.src0);
+                    let value = read_register!(instruction.src1);
+                    let address = effective_address(
+                        base.bits(),
+                        instruction.immediate,
+                        function_index,
+                        pc,
+                    )?;
+                    memory::store(
+                        &mut self.memory,
+                        address,
+                        instruction.ty.bytes(),
+                        value.bits(),
+                        function_index,
+                        pc,
+                    )?;
+                }
+                Opcode::AtomicAdd
+                | Opcode::AtomicAnd
+                | Opcode::AtomicExchange
+                | Opcode::AtomicOr
+                | Opcode::AtomicXor => {
+                    let base = read_register!(instruction.src0);
+                    let value = read_register!(instruction.src1);
+                    let address = effective_address(
+                        base.bits(),
+                        instruction.immediate,
+                        function_index,
+                        pc,
+                    )?;
+                    let operation = memory::AtomicOperation::from_opcode(
+                        instruction.opcode,
+                    )
+                    .ok_or_else(|| {
+                        Error::new(
+                            ErrorKind::UnsupportedInstruction,
+                            function_index,
+                            pc,
+                        )
+                    })?;
+                    let previous = memory::atomic(
+                        &mut self.memory,
+                        address,
+                        instruction.ty.bytes(),
+                        value.bits(),
+                        operation,
+                        function_index,
+                        pc,
+                    )?;
+                    write_register!(
+                        instruction.dst,
+                        Value::from_bits(instruction.ty, previous)
+                    );
+                }
+                Opcode::Branch => {
+                    pc = instruction.immediate as u32;
+                    continue;
+                }
+                Opcode::BranchIf => {
+                    let condition = read_register!(instruction.src0);
+                    if condition.bits() != 0 {
+                        pc = instruction.immediate as u32;
+                        continue;
+                    }
+                }
+                Opcode::Call => {
+                    let arguments = if instruction.src1 == 0 {
+                        &[][..]
+                    } else {
+                        let start = instruction.src0 as usize;
+                        let end = start + instruction.src1 as usize;
+                        &registers[start..end]
+                    };
+                    let result = self.execute(
+                        instruction.immediate as u32,
+                        arguments,
+                        depth + 1,
+                    )?;
+                    write_result!(instruction.dst, result);
+                }
+                Opcode::Return => {
+                    return if instruction.src0 == UNUSED_REGISTER {
+                        Ok(None)
+                    } else {
+                        Ok(Some(read_register!(instruction.src0)))
+                    };
+                }
+                Opcode::Syscall => {
+                    let start = instruction.src0 as usize;
+                    let end = start + instruction.src1 as usize;
+                    let syscall =
+                        Syscall::from_number(instruction.immediate as u16)
+                            .ok_or_else(|| {
+                                Error::new(
+                                    ErrorKind::UnsupportedSyscall,
+                                    function_index,
+                                    pc,
+                                )
+                            })?;
+                    let request = SyscallRequest::from_values(
+                        syscall,
+                        &registers[start..end],
+                        self.memory.len(),
+                        function_index,
+                        pc,
+                    )?;
+                    let maximum = request.len() as u64;
+                    let memory = request.memory();
+                    let memory = &mut self.memory.as_mut_slice()[memory];
+                    let memory = match syscall {
+                        Syscall::EdmaRead | Syscall::EpipeReceive => {
+                            SyscallBuffer::GuestWrite(memory)
+                        }
+                        Syscall::EdmaWrite | Syscall::EpipeSend => {
+                            SyscallBuffer::GuestRead(memory)
+                        }
+                    };
+                    let transferred = self.host.syscall(
+                        request,
+                        memory,
+                        function_index,
+                        pc,
+                    )?;
+                    if transferred > maximum {
+                        return Err(Error::new(
+                            ErrorKind::InvalidArgument,
+                            function_index,
+                            pc,
+                        ));
+                    }
+                    write_register!(instruction.dst, Value::u64(transferred));
+                }
+                Opcode::Trap => {
+                    return Err(Error::new(
+                        ErrorKind::Trap,
+                        function_index,
+                        pc,
+                    ));
+                }
+            }
+            pc = next;
+        }
+    }
+}
+
+fn verify_module(module: &Module) -> Result<()> {
+    verify(module)
+        .map_err(|_| Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX))
+}
+
+fn binary(
+    opcode: Opcode,
+    lhs: Value,
+    rhs: Value,
+    function: u32,
+    pc: u32,
+) -> Result<Value> {
+    if lhs.ty() != rhs.ty() {
+        return Err(Error::new(ErrorKind::InvalidModule, function, pc));
+    }
+    let ty = lhs.ty();
+    macro_rules! float {
+        ($primitive:ty) => {{
+            let lhs = <$primitive>::from_bits(lhs.bits() as _);
+            let rhs = <$primitive>::from_bits(rhs.bits() as _);
+            let value = match opcode {
+                Opcode::Add => lhs + rhs,
+                Opcode::Div => lhs / rhs,
+                Opcode::Mul => lhs * rhs,
+                Opcode::Sub => lhs - rhs,
+                _ => {
+                    return Err(Error::new(
+                        ErrorKind::UnsupportedInstruction,
+                        function,
+                        pc,
+                    ));
+                }
+            };
+            value.to_bits() as u64
+        }};
+    }
+    let bits = match ty {
+        ValueType::F32 => float!(f32),
+        ValueType::F64 => float!(f64),
+        ValueType::I32 => {
+            integer_i32(opcode, lhs.bits(), rhs.bits(), function, pc)?
+        }
+        ValueType::I64 => {
+            integer_i64(opcode, lhs.bits(), rhs.bits(), function, pc)?
+        }
+        ValueType::U32 => {
+            integer_u32(opcode, lhs.bits(), rhs.bits(), function, pc)?
+        }
+        ValueType::U64 => {
+            integer_u64(opcode, lhs.bits(), rhs.bits(), function, pc)?
+        }
+    };
+    Ok(Value::from_bits(ty, bits))
+}
+
+fn compare(
+    opcode: Opcode,
+    lhs: Value,
+    rhs: Value,
+    function: u32,
+    pc: u32,
+) -> Result<bool> {
+    if lhs.ty() != rhs.ty() {
+        return Err(Error::new(ErrorKind::InvalidModule, function, pc));
+    }
+    macro_rules! compare {
+        ($lhs:expr, $rhs:expr) => {
+            match opcode {
+                Opcode::CompareEq => $lhs == $rhs,
+                Opcode::CompareGe => $lhs >= $rhs,
+                Opcode::CompareGt => $lhs > $rhs,
+                Opcode::CompareLe => $lhs <= $rhs,
+                Opcode::CompareLt => $lhs < $rhs,
+                Opcode::CompareNe => $lhs != $rhs,
+                _ => {
+                    return Err(Error::new(
+                        ErrorKind::UnsupportedInstruction,
+                        function,
+                        pc,
+                    ));
+                }
+            }
+        };
+    }
+    Ok(match lhs.ty() {
+        ValueType::F32 => compare!(
+            f32::from_bits(lhs.bits() as u32),
+            f32::from_bits(rhs.bits() as u32)
+        ),
+        ValueType::F64 => {
+            compare!(f64::from_bits(lhs.bits()), f64::from_bits(rhs.bits()))
+        }
+        ValueType::I32 => {
+            compare!(lhs.bits() as u32 as i32, rhs.bits() as u32 as i32)
+        }
+        ValueType::I64 => compare!(lhs.bits() as i64, rhs.bits() as i64),
+        ValueType::U32 => compare!(lhs.bits() as u32, rhs.bits() as u32),
+        ValueType::U64 => compare!(lhs.bits(), rhs.bits()),
+    })
+}
+
+fn effective_address(
+    base: u64,
+    offset: i64,
+    function: u32,
+    pc: u32,
+) -> Result<u64> {
+    if offset >= 0 {
+        base.checked_add(offset as u64)
+    } else {
+        base.checked_sub(offset.unsigned_abs())
+    }
+    .ok_or_else(|| Error::new(ErrorKind::MemoryOutOfBounds, function, pc))
+}
+
+fn get(
+    registers: &[Value],
+    register: u16,
+    function: u32,
+    pc: u32,
+) -> Result<Value> {
+    registers
+        .get(register as usize)
+        .copied()
+        .ok_or_else(|| Error::new(ErrorKind::InvalidModule, function, pc))
+}
+
+macro_rules! integer {
+    [
+        $(
+            {
+                $name:ident: $bits:ty => $primitive:ty,
+                signed = $signed:literal
+            }
+        ),* $(,)?
+    ] => {
+        $(
+            fn $name(
+                opcode: Opcode,
+                lhs: u64,
+                rhs: u64,
+                function: u32,
+                pc: u32,
+            ) -> Result<u64> {
+                let lhs = lhs as $bits as $primitive;
+                let rhs = rhs as $bits as $primitive;
+                let value = match opcode {
+                    Opcode::Add => lhs.wrapping_add(rhs),
+                    Opcode::And => lhs & rhs,
+                    Opcode::Div if rhs == 0 => {
+                        return Err(Error::new(
+                            ErrorKind::DivisionByZero,
+                            function,
+                            pc,
+                        ));
+                    }
+                    Opcode::Div
+                        if $signed
+                            && lhs == <$primitive>::MIN
+                            && rhs == !0 =>
+                    {
+                        return Err(Error::new(
+                            ErrorKind::NumericOverflow,
+                            function,
+                            pc,
+                        ));
+                    }
+                    Opcode::Div => lhs / rhs,
+                    Opcode::Mul => lhs.wrapping_mul(rhs),
+                    Opcode::Or => lhs | rhs,
+                    Opcode::Rem if rhs == 0 => {
+                        return Err(Error::new(
+                            ErrorKind::DivisionByZero,
+                            function,
+                            pc,
+                        ));
+                    }
+                    Opcode::Rem
+                        if $signed
+                            && lhs == <$primitive>::MIN
+                            && rhs == !0 => 0,
+                    Opcode::Rem => lhs % rhs,
+                    Opcode::ShiftLeft => lhs.wrapping_shl(rhs as u32),
+                    Opcode::ShiftRight => lhs.wrapping_shr(rhs as u32),
+                    Opcode::Sub => lhs.wrapping_sub(rhs),
+                    Opcode::Xor => lhs ^ rhs,
+                    _ => {
+                        return Err(Error::new(
+                            ErrorKind::UnsupportedInstruction,
+                            function,
+                            pc,
+                        ));
+                    }
+                };
+                Ok(value as $bits as u64)
+            }
+        )*
+    };
+}
+
+integer![
+    { integer_i32: u32 => i32, signed = true },
+    { integer_i64: u64 => i64, signed = true },
+    { integer_u32: u32 => u32, signed = false },
+    { integer_u64: u64 => u64, signed = false },
+];
+
+fn set(
+    registers: &mut [Value],
+    register: u16,
+    value: Value,
+    function: u32,
+    pc: u32,
+) -> Result<()> {
+    let target = registers
+        .get_mut(register as usize)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidModule, function, pc))?;
+    if target.ty() != value.ty() {
+        return Err(Error::new(ErrorKind::InvalidModule, function, pc));
+    }
+    *target = value;
+    Ok(())
+}
+
+fn unary(
+    opcode: Opcode,
+    value: Value,
+    function: u32,
+    pc: u32,
+) -> Result<Value> {
+    let bits = match (opcode, value.ty()) {
+        (Opcode::Neg, ValueType::F32) => {
+            (-f32::from_bits(value.bits() as u32)).to_bits() as u64
+        }
+        (Opcode::Neg, ValueType::F64) => {
+            (-f64::from_bits(value.bits())).to_bits()
+        }
+        (Opcode::Neg, ValueType::I32 | ValueType::U32) => {
+            (0_u32).wrapping_sub(value.bits() as u32) as u64
+        }
+        (Opcode::Neg, ValueType::I64 | ValueType::U64) => {
+            (0_u64).wrapping_sub(value.bits())
+        }
+        (Opcode::Not, ValueType::I32 | ValueType::U32) => {
+            !(value.bits() as u32) as u64
+        }
+        (Opcode::Not, ValueType::I64 | ValueType::U64) => !value.bits(),
+        _ => {
+            return Err(Error::new(
+                ErrorKind::UnsupportedInstruction,
+                function,
+                pc,
+            ));
+        }
+    };
+    Ok(Value::from_bits(value.ty(), bits))
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+
+    use alloc::vec;
+
+    use super::*;
+    use crate::memory::LinearMemory;
+    use polyasm::{Function, Instruction, Syscall, ValueType};
+
+    #[derive(Clone, Debug, Default)]
+    struct RecordingHost {
+        overreport: bool,
+        request: Option<SyscallRequest>,
+    }
+
+    impl Host for RecordingHost {
+        fn syscall(
+            &mut self,
+            request: SyscallRequest,
+            memory: SyscallBuffer<'_>,
+            _function: u32,
+            _pc: u32,
+        ) -> Result<u64> {
+            let len = request.len();
+            let SyscallBuffer::GuestWrite(memory) = memory else {
+                return Err(Error::new(ErrorKind::InvalidArgument, 0, 0));
+            };
+            memory.fill(0x2a);
+            self.request = Some(request);
+            Ok(len as u64 + self.overreport as u64)
+        }
+    }
+
+    #[test]
+    fn executes_integer_function() {
+        let _memory = crate::memory::lock_default_memory();
+        let mut module = Module::new(1);
+        module.push_function(Function::new(
+            "sum",
+            vec![ValueType::I64, ValueType::I64],
+            Some(ValueType::I64),
+            vec![ValueType::I64, ValueType::I64, ValueType::I64],
+            vec![
+                Instruction::binary(Opcode::Add, ValueType::I64, 2, 0, 1),
+                Instruction::return_(ValueType::I64, 2),
+            ],
+        ));
+
+        let mut interpreter = Interpreter::new(&module).unwrap();
+        #[cfg(all(feature = "pinned-memory", unix))]
+        {
+            assert!(interpreter.memory_layout().is_pinned());
+            assert_eq!(
+                interpreter.memory().as_slice().as_ptr() as usize,
+                crate::LINEAR_MEMORY_BASE
+            );
+        }
+        let result = interpreter
+            .invoke_entry(&[Value::i64(20), Value::i64(22)])
+            .unwrap()
+            .unwrap();
+        assert_eq!(result, Value::i64(42));
+    }
+
+    #[test]
+    fn executes_zero_argument_calls_without_indexing_the_sentinel() {
+        let mut module = Module::new(1);
+        module.push_function(Function::new(
+            "constant",
+            vec![],
+            Some(ValueType::I32),
+            vec![ValueType::I32],
+            vec![
+                Instruction::constant(ValueType::I32, 0, 42),
+                Instruction::return_(ValueType::I32, 0),
+            ],
+        ));
+        module.push_function(Function::new(
+            "entry",
+            vec![],
+            Some(ValueType::I32),
+            vec![ValueType::I32],
+            vec![
+                Instruction::call(ValueType::I32, 0, 0, 0, 0),
+                Instruction::return_(ValueType::I32, 0),
+            ],
+        ));
+        module.set_entry(1);
+
+        let memory = LinearMemory::new(module.memory_pages()).unwrap();
+        let mut interpreter =
+            Interpreter::with_parts(&module, memory, UnsupportedHost).unwrap();
+        assert_eq!(interpreter.invoke_entry(&[]), Ok(Some(Value::i32(42))));
+    }
+
+    #[test]
+    fn rejects_invalid_module_before_memory_allocation() {
+        let mut module = Module::new(polyasm::limits::MAX_MEMORY_PAGES + 1);
+        module.push_function(Function::new(
+            "empty",
+            vec![],
+            None,
+            vec![],
+            vec![Instruction::return_void()],
+        ));
+        assert_eq!(
+            Interpreter::new(&module).err().unwrap().kind(),
+            ErrorKind::InvalidModule
+        );
+    }
+
+    #[test]
+    fn validates_syscall_request_and_result_abi() {
+        let mut module = Module::new(1);
+        module.push_function(Function::new(
+            "edma_read",
+            vec![ValueType::U64; 4],
+            Some(ValueType::U64),
+            vec![ValueType::U64; 5],
+            vec![
+                Instruction::syscall(4, 0, Syscall::EdmaRead),
+                Instruction::return_(ValueType::U64, 4),
+            ],
+        ));
+        let args = [Value::u64(7), Value::u64(9), Value::u64(8), Value::u64(4)];
+        let memory = LinearMemory::new(1).unwrap();
+        let mut interpreter =
+            Interpreter::with_parts(&module, memory, RecordingHost::default())
+                .unwrap();
+
+        assert_eq!(interpreter.invoke_entry(&args), Ok(Some(Value::u64(4))));
+        assert_eq!(
+            interpreter.host_mut().request,
+            Some(SyscallRequest::Edma {
+                endpoint: 7,
+                memory: 8..12,
+                operation: Syscall::EdmaRead,
+                remote_offset: 9,
+            })
+        );
+        assert_eq!(&interpreter.memory().as_slice()[8..12], &[0x2a; 4]);
+
+        interpreter.host_mut().overreport = true;
+        assert_eq!(
+            interpreter.invoke_entry(&args).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+
+        interpreter.host_mut().overreport = false;
+        interpreter.host_mut().request = None;
+        let mut invalid = args;
+        invalid[2] = Value::u64(PAGE_SIZE as u64 - 1);
+        assert_eq!(
+            interpreter.invoke_entry(&invalid).unwrap_err().kind(),
+            ErrorKind::MemoryOutOfBounds
+        );
+        assert_eq!(interpreter.host_mut().request, None);
+    }
+
+    #[test]
+    fn preserves_integer_trap_and_overflow_semantics() {
+        macro_rules! rejects_zero_divisor {
+            [ $( $integer:ident ),* $(,)? ] => {
+                $(
+                    assert_eq!(
+                        $integer(Opcode::Div, 1, 0, 7, 9),
+                        Err(Error::new(ErrorKind::DivisionByZero, 7, 9))
+                    );
+                )*
+            };
+        }
+
+        rejects_zero_divisor![
+            integer_i32,
+            integer_i64,
+            integer_u32,
+            integer_u64,
+        ];
+        assert_eq!(
+            integer_i32(
+                Opcode::Div,
+                i32::MIN as u32 as u64,
+                u32::MAX as u64,
+                7,
+                9,
+            ),
+            Err(Error::new(ErrorKind::NumericOverflow, 7, 9))
+        );
+        assert_eq!(
+            integer_i64(Opcode::Rem, i64::MIN as u64, u64::MAX, 7, 9,),
+            Ok(0)
+        );
+        assert_eq!(
+            integer_u32(Opcode::ShiftRight, 0x8000_0000, 33, 7, 9),
+            Ok(0x4000_0000)
+        );
+    }
+}

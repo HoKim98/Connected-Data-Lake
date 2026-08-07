@@ -23,6 +23,12 @@ members = [
     "contrib/epipe-wasm-guest",
     "contrib/fio-ioengine",
     "contrib/fio-sys",
+    "contrib/polyasm",
+    "contrib/polyasm-cargo-example",
+    "contrib/polyasm-cli",
+    "contrib/polyasm-compiler",
+    "contrib/polyasm-frontend",
+    "contrib/polyasm-runtime",
     "crates/*",
     "ebpf/*",
     "scenarios/*",
@@ -87,6 +93,10 @@ cdl = { path = "crates/cdl" }
 cdl-model-s3 = { path = "models/s3" }
 fio-ioengine = { path = "contrib/fio-ioengine" }
 fio-sys = { path = "contrib/fio-sys" }
+polyasm = { path = "contrib/polyasm" }
+polyasm-compiler = { path = "contrib/polyasm-compiler" }
+polyasm-frontend = { path = "contrib/polyasm-frontend" }
+polyasm-runtime = { path = "contrib/polyasm-runtime" }
 wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
 wasm-direct-core = { path = "crates/wasm-direct-core" }
 wasm-direct-http = { path = "crates/wasm-direct-http" }
@@ -167,7 +177,7 @@ uefi-raw = { version = "=0.14", default-features = false }
 unwinding = { version = "=0.2", default-features = false }
 
 # for CLI | TUI
-clap = { version = "=4.5", default-features = false }
+clap = { version = "=4.6", default-features = false }
 color-eyre = { version = "=0.6" }
 crossterm = { version = "=0.29" }
 ratatui = { version = "=0.30", features = ["all-widgets"] }

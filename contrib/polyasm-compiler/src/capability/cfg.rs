@@ -1,0 +1,132 @@
+extern crate alloc;
+
+use alloc::{vec, vec::Vec};
+
+use crate::{
+    error::Result,
+    graph::{BlockId, Function},
+};
+
+/// Validated control-flow information for one function.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct FunctionCfg {
+    predecessors: Vec<Vec<BlockId>>,
+    successors: Vec<Vec<BlockId>>,
+    reachable: Vec<bool>,
+    back_edges: Vec<(BlockId, BlockId)>,
+}
+
+impl FunctionCfg {
+    /// Returns DFS back edges.
+    #[inline]
+    pub fn back_edges(&self) -> &[(BlockId, BlockId)] {
+        &self.back_edges
+    }
+
+    /// Returns whether a block is reachable from the entry.
+    #[inline]
+    pub fn is_reachable(&self, block: BlockId) -> bool {
+        self.reachable.get(block as usize).copied().unwrap_or(false)
+    }
+
+    /// Returns predecessor blocks.
+    #[inline]
+    pub fn predecessors(&self, block: BlockId) -> &[BlockId] {
+        &self.predecessors[block as usize]
+    }
+
+    /// Returns the number of reachable blocks.
+    #[inline]
+    pub(super) fn reachable_blocks(&self) -> usize {
+        self.reachable
+            .iter()
+            .filter(|&&reachable| reachable)
+            .count()
+    }
+
+    /// Returns successor blocks.
+    #[inline]
+    pub fn successors(&self, block: BlockId) -> &[BlockId] {
+        &self.successors[block as usize]
+    }
+}
+
+pub(super) fn build(function: &Function) -> Result<FunctionCfg> {
+    let num_blocks = function.blocks.len();
+    let mut predecessors = vec![Vec::new(); num_blocks];
+    let mut successors = vec![Vec::new(); num_blocks];
+    for (block_index, block) in function.blocks.iter().enumerate() {
+        block.terminator.visit_successors(|successor| {
+            successors[block_index].push(successor);
+            predecessors[successor as usize].push(block_index as BlockId);
+        });
+    }
+    let mut reachable = vec![false; num_blocks];
+    let mut stack = vec![function.entry];
+    while let Some(block) = stack.pop() {
+        if reachable[block as usize] {
+            continue;
+        }
+        reachable[block as usize] = true;
+        stack.extend(successors[block as usize].iter().copied());
+    }
+    let mut colors = vec![0_u8; num_blocks];
+    let mut back_edges = Vec::new();
+    find_back_edges(function.entry, &successors, &mut colors, &mut back_edges);
+    for values in &mut predecessors {
+        values.sort_unstable();
+    }
+    for values in &mut successors {
+        values.sort_unstable();
+        values.dedup();
+    }
+    back_edges.sort_unstable();
+    back_edges.dedup();
+    Ok(FunctionCfg {
+        predecessors,
+        successors,
+        reachable,
+        back_edges,
+    })
+}
+
+fn find_back_edges(
+    block: BlockId,
+    successors: &[Vec<BlockId>],
+    colors: &mut [u8],
+    back_edges: &mut Vec<(BlockId, BlockId)>,
+) {
+    colors[block as usize] = 1;
+    for &successor in &successors[block as usize] {
+        match colors[successor as usize] {
+            0 => find_back_edges(successor, successors, colors, back_edges),
+            1 => back_edges.push((block, successor)),
+            _ => {}
+        }
+    }
+    colors[block as usize] = 2;
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::build;
+    use crate::graph::{BasicBlock, Function, Signature, Terminator};
+
+    #[test]
+    fn finds_reachable_edges_and_back_edges() {
+        let mut function = Function::new("cfg", Signature::default());
+        function.blocks = vec![
+            BasicBlock::new(vec![], Terminator::Jump(1)),
+            BasicBlock::new(vec![], Terminator::Jump(0)),
+            BasicBlock::new(vec![], Terminator::Return(vec![])),
+        ];
+        let cfg = build(&function).unwrap();
+        assert_eq!(cfg.successors(0), &[1]);
+        assert_eq!(cfg.predecessors(0), &[1]);
+        assert_eq!(cfg.back_edges(), &[(1, 0)]);
+        assert_eq!(cfg.reachable_blocks(), 2);
+        assert!(!cfg.is_reachable(2));
+    }
+}

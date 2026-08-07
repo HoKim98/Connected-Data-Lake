@@ -1,18 +1,21 @@
 # cxl-experiments
 
 Experiment harness for the **ePipe-over-CXL** zero-copy cross-VM/cross-node transport
-(the `demo-cxl-guest-runner` crate). **Code lives here; result data goes to
-`target/experiments/`.** Everything is path-derived and env-parameterized so other
+(the `demo-cxl-guest-runner` crate). Rust, C, and Python sources live here; shell
+entrypoints live under `hack/cxl-experiments/`; result data goes to
+`target/experiments/`. Everything is path-derived and env-parameterized so other
 users can reproduce it on their own hardware.
 
 ```
 contrib/cxl-experiments/
-  run.sh                 # single entrypoint — select & run any experiment
   README.md              # this file
   Cargo.toml             # crate: builds the Rust micro-benchmarks (production profile)
   src/bin/*.rs           # exp-fnvfold / exp-membw / exp-mmapfold (cargo bins)
-  src/native/*.c         # rdma_xfer.c, cxl_emu.c (RDMA/RoCE tools, built by run.sh)
-  scripts/*.sh, *.py     # experiment drivers + statistics (statslib.py, analyze.py)
+  src/native/*.c         # rdma_xfer.c, cxl_emu.c (RDMA/RoCE tools)
+  scripts/*.py           # statistics (statslib.py, analyze.py)
+hack/cxl-experiments/
+  run.sh                 # single entrypoint — select & run any experiment
+  scripts/*.sh           # experiment drivers
 ```
 
 Result data is written under `target/experiments/`:
@@ -22,18 +25,18 @@ emulation), plus generated `REPORT.md` / `DIST-REPORT.md`.
 ## Entry point
 
 ```bash
-contrib/cxl-experiments/run.sh list        # show all experiments
-contrib/cxl-experiments/run.sh config      # show current node config (env-overridable)
-contrib/cxl-experiments/run.sh build       # build runner + exp-* bins + native tools
+hack/cxl-experiments/run.sh list        # show all experiments
+hack/cxl-experiments/run.sh config      # show current node config (env-overridable)
+hack/cxl-experiments/run.sh build       # build runner + exp-* bins + native tools
 ```
 
 ### Single-node experiments (no special hardware)
 
 ```bash
-run.sh all-local     # build + stats + validate + report
-run.sh stats         # intra-node statistical suite         -> target/experiments/raw/
-run.sh validate      # independent validation V1..V5
-run.sh report        # regenerate REPORT.md from raw/*.csv
+hack/cxl-experiments/run.sh all-local  # build + stats + validate + report
+hack/cxl-experiments/run.sh stats      # statistical suite -> target/experiments/raw/
+hack/cxl-experiments/run.sh validate   # independent validation V1..V5
+hack/cxl-experiments/run.sh report     # regenerate REPORT.md from raw/*.csv
 ```
 
 ### Two-node experiments (100G Ethernet + RoCE)
@@ -50,11 +53,11 @@ export LOCAL_RDMA_DEV=mlx5_0       # producer IB device
 export PEER_RDMA_DEV=mlx5_0        # consumer IB device
 export GID_IDX=3                    # RoCEv2 GID index on both (see `show_gids`)
 
-run.sh baseline          # 100G TCP (iperf3) + RDMA (perftest) bandwidth baselines
-run.sh xnode rdma        # cross-node region: produce -> RDMA_WRITE -> consume (rc=0)
-run.sh xnode scp         # same, transported via scp (portability control)
-run.sh emu  rdma         # network-backed CXL emulation: per-page RDMA_READ DSM
-run.sh emu  tcp          # network-backed CXL emulation: per-page TCP req/resp DSM
+hack/cxl-experiments/run.sh baseline   # TCP + RDMA bandwidth baselines
+hack/cxl-experiments/run.sh xnode rdma # produce -> RDMA_WRITE -> consume
+hack/cxl-experiments/run.sh xnode scp  # transported via scp (portability control)
+hack/cxl-experiments/run.sh emu rdma   # network-backed CXL emulation: RDMA_READ DSM
+hack/cxl-experiments/run.sh emu tcp    # network-backed CXL emulation: TCP DSM
 ```
 
 ## What each distributed experiment shows (honest scope)

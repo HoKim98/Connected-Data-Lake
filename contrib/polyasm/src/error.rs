@@ -1,0 +1,128 @@
+use core::fmt;
+
+/// A PolyASM validation or decoding failure category.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum ErrorKind {
+    ChecksumMismatch,
+    DuplicateFunction,
+    InvalidBranch,
+    InvalidCall,
+    InvalidDebugInfo,
+    InvalidEntry,
+    InvalidHint,
+    InvalidInstruction,
+    InvalidMagic,
+    InvalidMemory,
+    InvalidRegister,
+    InvalidSource,
+    InvalidType,
+    LimitExceeded,
+    TrailingData,
+    UnexpectedEnd,
+    UnsupportedInstruction,
+    UnsupportedVersion,
+}
+
+/// A location-aware PolyASM bytecode error.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Error {
+    function: Option<u32>,
+    instruction: Option<u32>,
+    kind: ErrorKind,
+    offset: Option<u32>,
+}
+
+impl Error {
+    /// Creates a decoding error at `offset`.
+    #[inline]
+    pub const fn at_offset(kind: ErrorKind, offset: u32) -> Self {
+        Self {
+            function: None,
+            instruction: None,
+            kind,
+            offset: Some(offset),
+        }
+    }
+
+    /// Creates a module-level error.
+    #[inline]
+    pub const fn module(kind: ErrorKind) -> Self {
+        Self {
+            function: None,
+            instruction: None,
+            kind,
+            offset: None,
+        }
+    }
+
+    /// Creates an instruction-level verification error.
+    #[inline]
+    pub const fn instruction(
+        kind: ErrorKind,
+        function: u32,
+        instruction: u32,
+    ) -> Self {
+        Self {
+            function: Some(function),
+            instruction: Some(instruction),
+            kind,
+            offset: None,
+        }
+    }
+
+    /// Returns the function index, when known.
+    #[inline]
+    pub const fn function(&self) -> Option<u32> {
+        self.function
+    }
+
+    /// Returns the instruction index, when known.
+    #[inline]
+    pub const fn instruction_index(&self) -> Option<u32> {
+        self.instruction
+    }
+
+    /// Returns the error category.
+    #[inline]
+    pub const fn kind(&self) -> ErrorKind {
+        self.kind
+    }
+
+    /// Returns the byte offset, when known.
+    #[inline]
+    pub const fn offset(&self) -> Option<u32> {
+        self.offset
+    }
+}
+
+impl core::error::Error for Error {}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "PolyASM {:?}", self.kind)?;
+        if let Some(function) = self.function {
+            write!(f, " in function {function}")?;
+        }
+        if let Some(instruction) = self.instruction {
+            write!(f, " at instruction {instruction}")?;
+        }
+        if let Some(offset) = self.offset {
+            write!(f, " at byte {offset}")?;
+        }
+        Ok(())
+    }
+}
+
+impl From<Error> for wasm_direct_core::error::Error {
+    fn from(error: Error) -> Self {
+        use wasm_direct_core::error::ErrorKind as CoreErrorKind;
+
+        let kind = match error.kind {
+            ErrorKind::LimitExceeded => CoreErrorKind::OutOfMemory,
+            ErrorKind::UnsupportedInstruction
+            | ErrorKind::UnsupportedVersion => CoreErrorKind::Unsupported,
+            _ => CoreErrorKind::InvalidData,
+        };
+        Self::from_kind(kind)
+    }
+}

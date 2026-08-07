@@ -1,4 +1,5 @@
 [build]
+rustc-wrapper = "./hack/polyasm/rustc-wrapper.sh"
 rustdocflags = []
 rustflags = [
     "--cfg=tokio_unstable",
@@ -22,6 +23,9 @@ rustflags = [
     "-Clink-arg=--btf",
     "-Cpanic=abort",
 ]
+
+[target.polyasm-unknown-unknown]
+runner = "./hack/polyasm/runner.sh"
 
 [target.wasm32-wasip2]
 runner = "wasmtime"

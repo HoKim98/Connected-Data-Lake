@@ -29,6 +29,7 @@
 /**/*.crt
 /**/*.key
 /**/*.pem
+/**/*.rlib
 /**/dist/
 
 # Editor

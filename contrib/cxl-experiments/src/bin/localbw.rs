@@ -8,7 +8,7 @@
 // trial,op,seconds,bytes
 //
 // Build via the workspace production profile (release + fat LTO), like the
-// other exp-* bins. Driver: scripts/measure_localbw.sh ->
+// other exp-* bins. Driver: hack/cxl-experiments/scripts/measure_localbw.sh ->
 // raw/membw_localbw.csv.
 use std::hint::black_box;
 use std::time::Instant;

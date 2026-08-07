@@ -1,0 +1,260 @@
+extern crate alloc;
+
+use alloc::string::String;
+use core::fmt::Write;
+
+use crate::{Module, Opcode, UNUSED_REGISTER, ValueType};
+
+/// Produces a deterministic, AI-readable PolyASM disassembly.
+pub fn disassemble(module: &Module) -> String {
+    let mut output = String::new();
+    let _ = writeln!(
+        output,
+        "poly.module memory={} entry={} functions={} sources={}",
+        module.memory_pages(),
+        module.entry(),
+        module.functions().len(),
+        module.sources().len(),
+    );
+
+    for (index, source) in module.sources().iter().enumerate() {
+        let _ = writeln!(
+            output,
+            "source {index} {:?} path={:?} bytes={}",
+            source.language(),
+            source.path(),
+            source.contents().len(),
+        );
+    }
+    for (index, function) in module.functions().iter().enumerate() {
+        let _ = write!(output, "fn {index} {}(", function.name());
+        for (param, ty) in function.params().iter().enumerate() {
+            if param > 0 {
+                output.push_str(", ");
+            }
+            let _ = write!(output, "r{param}:{}", type_name(*ty));
+        }
+        match function.result() {
+            Some(result) => {
+                let _ = writeln!(output, ") -> {} {{", type_name(result));
+            }
+            None => output.push_str(
+                ") {
+",
+            ),
+        }
+
+        for (register, ty) in function.registers().iter().enumerate() {
+            if register >= function.params().len() {
+                let _ = writeln!(
+                    output,
+                    "  .register r{register}:{}",
+                    type_name(*ty),
+                );
+            }
+        }
+        if let Some(source) = function.source() {
+            let _ = writeln!(output, "  .source {source}");
+        }
+        for hint in function.hints() {
+            let _ = writeln!(
+                output,
+                "  .hint {:?} {}..{} value={}",
+                hint.kind, hint.start, hint.end, hint.value,
+            );
+        }
+        let mut locations = function.locations().iter().peekable();
+        for (pc, instruction) in function.code().iter().enumerate() {
+            while locations
+                .peek()
+                .is_some_and(|location| location.pc < pc as u32)
+            {
+                locations.next();
+            }
+            while locations
+                .peek()
+                .is_some_and(|location| location.pc == pc as u32)
+            {
+                let location = locations.next().unwrap();
+                let _ = writeln!(
+                    output,
+                    "  .loc source={} line={} column={}",
+                    location.source, location.line, location.column,
+                );
+            }
+            let _ = write!(output, "  {pc:04}: {:?}", instruction.opcode);
+            match instruction.opcode {
+                Opcode::Nop | Opcode::Trap => {}
+                Opcode::Const | Opcode::MemorySize => {
+                    register(&mut output, instruction.dst);
+                    let _ = write!(
+                        output,
+                        " {} 0x{:016x}",
+                        type_name(instruction.ty),
+                        instruction.immediate as u64,
+                    );
+                }
+                Opcode::Move | Opcode::Neg | Opcode::Not => {
+                    register(&mut output, instruction.dst);
+                    register(&mut output, instruction.src0);
+                    let _ = write!(output, " {}", type_name(instruction.ty));
+                }
+                Opcode::Add
+                | Opcode::And
+                | Opcode::AtomicAdd
+                | Opcode::AtomicAnd
+                | Opcode::AtomicExchange
+                | Opcode::AtomicOr
+                | Opcode::AtomicXor
+                | Opcode::CompareEq
+                | Opcode::CompareGe
+                | Opcode::CompareGt
+                | Opcode::CompareLe
+                | Opcode::CompareLt
+                | Opcode::CompareNe
+                | Opcode::Div
+                | Opcode::Mul
+                | Opcode::Or
+                | Opcode::Rem
+                | Opcode::ShiftLeft
+                | Opcode::ShiftRight
+                | Opcode::Sub
+                | Opcode::Xor => {
+                    register(&mut output, instruction.dst);
+                    register(&mut output, instruction.src0);
+                    register(&mut output, instruction.src1);
+                    let _ = write!(output, " {}", type_name(instruction.ty));
+                    if instruction.immediate != 0 {
+                        let _ = write!(output, " +{}", instruction.immediate);
+                    }
+                }
+                Opcode::Select => {
+                    register(&mut output, instruction.dst);
+                    register(&mut output, instruction.src0);
+                    register(&mut output, instruction.src1);
+                    register(&mut output, instruction.immediate as u16);
+                    let _ = write!(output, " {}", type_name(instruction.ty));
+                }
+                Opcode::Load => {
+                    register(&mut output, instruction.dst);
+                    register(&mut output, instruction.src0);
+                    let _ = write!(
+                        output,
+                        " {:+} {}",
+                        instruction.immediate,
+                        type_name(instruction.ty),
+                    );
+                }
+                Opcode::MemoryGrow => {
+                    register(&mut output, instruction.dst);
+                    register(&mut output, instruction.src0);
+                }
+                Opcode::Store => {
+                    register(&mut output, instruction.src0);
+                    register(&mut output, instruction.src1);
+                    let _ = write!(
+                        output,
+                        " {:+} {}",
+                        instruction.immediate,
+                        type_name(instruction.ty),
+                    );
+                }
+                Opcode::Branch => {
+                    let _ = write!(output, " ->{}", instruction.immediate);
+                }
+                Opcode::BranchIf => {
+                    register(&mut output, instruction.src0);
+                    let _ = write!(output, " ->{}", instruction.immediate);
+                }
+                Opcode::Call | Opcode::Syscall => {
+                    register(&mut output, instruction.dst);
+                    let _ = write!(
+                        output,
+                        " args=r{}..+{} id={}",
+                        instruction.src0,
+                        instruction.src1,
+                        instruction.immediate,
+                    );
+                }
+                Opcode::Return => register(&mut output, instruction.src0),
+            }
+            output.push('\n');
+        }
+        output.push_str("}\n");
+    }
+    output
+}
+
+fn register(output: &mut String, register: u16) {
+    if register == UNUSED_REGISTER {
+        output.push_str(" _");
+    } else {
+        let _ = write!(output, " r{register}");
+    }
+}
+
+const fn type_name(ty: ValueType) -> &'static str {
+    match ty {
+        ValueType::F32 => "f32",
+        ValueType::F64 => "f64",
+        ValueType::I32 => "i32",
+        ValueType::I64 => "i64",
+        ValueType::U32 => "u32",
+        ValueType::U64 => "u64",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate alloc;
+
+    use alloc::vec;
+
+    use super::*;
+    use crate::{Function, Instruction};
+
+    #[test]
+    fn disassembly_names_registers_and_entry() {
+        let mut module = Module::new(1);
+        module.push_function(Function::new(
+            "add",
+            vec![ValueType::I64, ValueType::I64],
+            Some(ValueType::I64),
+            vec![ValueType::I64, ValueType::I64, ValueType::I64],
+            vec![
+                Instruction::binary(Opcode::Add, ValueType::I64, 2, 0, 1),
+                Instruction::return_(ValueType::I64, 2),
+            ],
+        ));
+
+        let text = disassemble(&module);
+        assert!(text.contains("entry=0"));
+        assert!(text.contains("Add r2 r0 r1 i64"));
+    }
+
+    #[test]
+    fn disassembly_correlates_program_counters_with_source_locations() {
+        let mut module = Module::new(1);
+        let source = module.push_source(crate::Source::new(
+            crate::SourceLanguage::Rust,
+            "main.rs",
+            b"fn answer() -> i64 { 42 }".as_slice(),
+        ));
+        let mut function = Function::new(
+            "answer",
+            vec![],
+            Some(ValueType::I64),
+            vec![ValueType::I64],
+            vec![
+                Instruction::constant(ValueType::I64, 0, 42),
+                Instruction::return_(ValueType::I64, 0),
+            ],
+        );
+        function.set_source(Some(source));
+        function.push_location(crate::DebugLocation::new(0, source, 1, 22));
+        module.push_function(function);
+
+        let text = disassemble(&module);
+        assert!(text.contains(".loc source=0 line=1 column=22\n  0000: Const"));
+    }
+}

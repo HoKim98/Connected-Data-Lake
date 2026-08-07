@@ -1,0 +1,753 @@
+extern crate alloc;
+
+use alloc::{boxed::Box, string::String, vec::Vec};
+
+/// A basic-block index.
+pub type BlockId = u32;
+
+/// A virtual-register index.
+pub type Register = u16;
+
+macro_rules! scalar_types {
+    ($($variant:ident($native:ty): $width:literal, $signed:literal,
+        $float:literal),+ $(,)?) => {
+        /// A PolyASM scalar value type used by compiler analyses.
+        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        pub enum ValueType {
+            $($variant),+
+        }
+
+        impl ValueType {
+            /// Returns whether the type is floating point.
+            #[inline]
+            pub const fn is_float(self) -> bool {
+                match self {
+                    $(Self::$variant => $float),+
+                }
+            }
+
+            /// Returns the scalar width in bits.
+            #[inline]
+            pub const fn width(self) -> u8 {
+                match self {
+                    $(Self::$variant => $width),+
+                }
+            }
+
+            /// Returns whether this is a signed integer or floating-point type.
+            #[inline]
+            pub const fn is_signed(self) -> bool {
+                match self {
+                    $(Self::$variant => $signed),+
+                }
+            }
+        }
+
+        /// A typed immediate value.
+        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        pub enum Immediate {
+            $($variant($native)),+
+        }
+
+        impl Immediate {
+            /// Returns the immediate value type.
+            #[inline]
+            pub const fn value_type(self) -> ValueType {
+                match self {
+                    $(Self::$variant(_) => ValueType::$variant),+
+                }
+            }
+        }
+
+        impl From<polyasm::ValueType> for ValueType {
+            #[inline]
+            fn from(value: polyasm::ValueType) -> Self {
+                match value {
+                    $(polyasm::ValueType::$variant => Self::$variant),+
+                }
+            }
+        }
+    };
+}
+
+scalar_types! {
+    I32(i32): 32, true, false,
+    I64(i64): 64, true, false,
+    U32(u32): 32, false, false,
+    U64(u64): 64, false, false,
+    F32(u32): 32, true, true,
+    F64(u64): 64, true, true,
+}
+
+/// An instruction operand.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Operand {
+    Register(Register),
+    Immediate(Immediate),
+}
+
+/// A unary operation.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum UnaryOperator {
+    Not,
+    Neg,
+}
+
+/// A binary operation.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum BinaryOperator {
+    Add,
+    Sub,
+    Mul,
+    DivSigned,
+    DivUnsigned,
+    RemSigned,
+    RemUnsigned,
+    And,
+    Or,
+    Xor,
+    ShiftLeft,
+    ShiftRightSigned,
+    ShiftRightUnsigned,
+}
+
+/// A comparison operation.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum CompareOperator {
+    Equal,
+    NotEqual,
+    LessSigned,
+    LessUnsigned,
+    LessOrEqualSigned,
+    LessOrEqualUnsigned,
+    GreaterSigned,
+    GreaterUnsigned,
+    GreaterOrEqualSigned,
+    GreaterOrEqualUnsigned,
+}
+
+/// A memory access width.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum MemoryWidth {
+    U8,
+    U16,
+    U32,
+    U64,
+}
+
+impl MemoryWidth {
+    /// Returns the access width in bytes.
+    #[inline]
+    pub const fn bytes(self) -> u8 {
+        match self {
+            Self::U8 => 1,
+            Self::U16 => 2,
+            Self::U32 => 4,
+            Self::U64 => 8,
+        }
+    }
+}
+
+/// A compiler-proven inclusive upper bound for an effective memory address.
+///
+/// The numeric value is observable, but only verified lowering can construct
+/// the proof token.
+///
+/// ```compile_fail
+/// use polyasm_compiler::graph::MemoryUpperBound;
+///
+/// let _forged = MemoryUpperBound::new(65_535);
+/// ```
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct MemoryUpperBound(u32);
+
+impl MemoryUpperBound {
+    #[inline]
+    pub(crate) const fn new(value: u32) -> Self {
+        Self(value)
+    }
+
+    /// Returns the proven inclusive upper bound.
+    #[inline]
+    pub const fn get(self) -> u32 {
+        self.0
+    }
+}
+
+/// A statically classifiable memory address.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum MemoryAddress {
+    /// An offset in the eBPF frame rooted at register 10.
+    Stack(i16),
+    /// A fixed offset in the PolyASM/Wasm linear guest memory.
+    Fixed(u32),
+    /// A register-relative address with an optional proven upper bound.
+    Register {
+        base: Register,
+        offset: i32,
+        /// Inclusive upper bound of the effective address after `offset`.
+        upper_bound: Option<MemoryUpperBound>,
+    },
+}
+
+impl MemoryAddress {
+    /// Returns the address register, if one exists.
+    #[inline]
+    pub const fn base(self) -> Option<Register> {
+        match self {
+            Self::Register { base, .. } => Some(base),
+            Self::Stack(_) | Self::Fixed(_) => None,
+        }
+    }
+
+    /// Returns whether a finite address upper bound is statically known.
+    #[inline]
+    pub const fn is_bounded(self) -> bool {
+        match self {
+            Self::Register { upper_bound, .. } => upper_bound.is_some(),
+            Self::Stack(_) | Self::Fixed(_) => true,
+        }
+    }
+}
+
+/// An atomic read-modify-write operation.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum AtomicOperator {
+    Add,
+    And,
+    Or,
+    Xor,
+    Exchange,
+    CompareExchange,
+}
+
+impl AtomicOperator {
+    /// Decodes the stable internal-Wasm marker number.
+    #[inline]
+    pub const fn from_wasm_marker(number: u32) -> Option<Self> {
+        match number {
+            0 => Some(Self::Add),
+            1 => Some(Self::And),
+            2 => Some(Self::Or),
+            3 => Some(Self::Xor),
+            4 => Some(Self::Exchange),
+            5 => Some(Self::CompareExchange),
+            _ => None,
+        }
+    }
+
+    /// Returns the stable internal-Wasm marker number.
+    #[inline]
+    pub const fn wasm_marker(self) -> u32 {
+        match self {
+            Self::Add => 0,
+            Self::And => 1,
+            Self::Or => 2,
+            Self::Xor => 3,
+            Self::Exchange => 4,
+            Self::CompareExchange => 5,
+        }
+    }
+}
+
+/// A normalized compiler instruction.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Instruction {
+    Nop,
+    Const {
+        dst: Register,
+        value: Immediate,
+    },
+    Move {
+        dst: Register,
+        src: Register,
+    },
+    Unary {
+        operator: UnaryOperator,
+        ty: ValueType,
+        dst: Register,
+        src: Register,
+    },
+    Binary {
+        operator: BinaryOperator,
+        ty: ValueType,
+        dst: Register,
+        lhs: Operand,
+        rhs: Operand,
+    },
+    Compare {
+        operator: CompareOperator,
+        ty: ValueType,
+        dst: Register,
+        lhs: Operand,
+        rhs: Operand,
+    },
+    Select {
+        ty: ValueType,
+        dst: Register,
+        condition: Register,
+        when_true: Register,
+        when_false: Register,
+    },
+    Load {
+        ty: ValueType,
+        width: MemoryWidth,
+        dst: Register,
+        address: MemoryAddress,
+    },
+    Store {
+        width: MemoryWidth,
+        address: MemoryAddress,
+        src: Register,
+    },
+    Atomic {
+        operator: AtomicOperator,
+        width: MemoryWidth,
+        dst: Register,
+        address: MemoryAddress,
+        src: Register,
+        expected: Option<Register>,
+    },
+    Call {
+        function: u32,
+        args: Vec<Register>,
+        results: Vec<Register>,
+    },
+    Syscall {
+        number: u16,
+        args: Vec<Register>,
+        results: Vec<Register>,
+    },
+    MemoryGrow {
+        dst: Register,
+        pages: Register,
+    },
+    MemorySize {
+        dst: Register,
+    },
+    HeapAlloc {
+        dst: Register,
+        bytes: Register,
+    },
+}
+
+impl Instruction {
+    /// Visits every register read by this instruction.
+    pub fn visit_inputs<F>(&self, mut visit: F)
+    where
+        F: FnMut(Register),
+    {
+        let mut operand = |operand: Operand| {
+            if let Operand::Register(register) = operand {
+                visit(register);
+            }
+        };
+        match self {
+            Self::Nop | Self::Const { .. } | Self::MemorySize { .. } => {}
+            Self::Move { src, .. } | Self::Unary { src, .. } => visit(*src),
+            Self::Binary { lhs, rhs, .. } | Self::Compare { lhs, rhs, .. } => {
+                operand(*lhs);
+                operand(*rhs);
+            }
+            Self::Select {
+                condition,
+                when_true,
+                when_false,
+                ..
+            } => {
+                visit(*condition);
+                visit(*when_true);
+                visit(*when_false);
+            }
+            Self::Load { address, .. } => {
+                if let Some(base) = address.base() {
+                    visit(base);
+                }
+            }
+            Self::Store { address, src, .. } => {
+                if let Some(base) = address.base() {
+                    visit(base);
+                }
+                visit(*src);
+            }
+            Self::Atomic {
+                address,
+                src,
+                expected,
+                ..
+            } => {
+                if let Some(base) = address.base() {
+                    visit(base);
+                }
+                visit(*src);
+                if let Some(expected) = expected {
+                    visit(*expected);
+                }
+            }
+            Self::Call { args, .. } | Self::Syscall { args, .. } => {
+                for register in args {
+                    visit(*register);
+                }
+            }
+            Self::MemoryGrow { pages, .. } => visit(*pages),
+            Self::HeapAlloc { bytes, .. } => visit(*bytes),
+        }
+    }
+
+    /// Visits every register written by this instruction.
+    pub fn visit_outputs<F>(&self, mut visit: F)
+    where
+        F: FnMut(Register),
+    {
+        match self {
+            Self::Const { dst, .. }
+            | Self::Move { dst, .. }
+            | Self::Unary { dst, .. }
+            | Self::Binary { dst, .. }
+            | Self::Compare { dst, .. }
+            | Self::Select { dst, .. }
+            | Self::Load { dst, .. }
+            | Self::Atomic { dst, .. }
+            | Self::MemoryGrow { dst, .. }
+            | Self::MemorySize { dst }
+            | Self::HeapAlloc { dst, .. } => visit(*dst),
+            Self::Call { results, .. } | Self::Syscall { results, .. } => {
+                for register in results {
+                    visit(*register);
+                }
+            }
+            Self::Nop | Self::Store { .. } => {}
+        }
+    }
+}
+
+/// A basic-block terminator.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Terminator {
+    Return(Vec<Register>),
+    Jump(BlockId),
+    Branch {
+        condition: Register,
+        when_true: BlockId,
+        when_false: BlockId,
+    },
+    Unreachable,
+}
+
+impl Terminator {
+    /// Visits every successor block.
+    pub fn visit_successors<F>(&self, mut visit: F)
+    where
+        F: FnMut(BlockId),
+    {
+        match self {
+            Self::Jump(block) => visit(*block),
+            Self::Branch {
+                when_true,
+                when_false,
+                ..
+            } => {
+                visit(*when_true);
+                visit(*when_false);
+            }
+            Self::Return(_) | Self::Unreachable => {}
+        }
+    }
+
+    /// Visits every register read by this terminator.
+    pub fn visit_inputs<F>(&self, mut visit: F)
+    where
+        F: FnMut(Register),
+    {
+        match self {
+            Self::Return(registers) => {
+                for register in registers {
+                    visit(*register);
+                }
+            }
+            Self::Branch { condition, .. } => visit(*condition),
+            Self::Jump(_) | Self::Unreachable => {}
+        }
+    }
+}
+
+/// A normalized function basic block.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct BasicBlock {
+    /// The successor predicted by a compiler hint, when this block branches.
+    pub branch_likelihood: Option<BranchLikelihood>,
+    pub instructions: Vec<Instruction>,
+    pub terminator: Terminator,
+    /// A finite execution bound required for a cyclic CFG.
+    pub loop_bound: Option<u64>,
+}
+
+impl BasicBlock {
+    /// Creates a basic block.
+    #[inline]
+    pub const fn new(
+        instructions: Vec<Instruction>,
+        terminator: Terminator,
+    ) -> Self {
+        Self {
+            branch_likelihood: None,
+            instructions,
+            terminator,
+            loop_bound: None,
+        }
+    }
+
+    /// Attaches a predicted branch direction.
+    #[inline]
+    pub const fn with_branch_likelihood(
+        mut self,
+        branch_likelihood: BranchLikelihood,
+    ) -> Self {
+        self.branch_likelihood = Some(branch_likelihood);
+        self
+    }
+
+    /// Attaches a finite loop execution bound.
+    #[inline]
+    pub const fn with_loop_bound(mut self, loop_bound: u64) -> Self {
+        self.loop_bound = Some(loop_bound);
+        self
+    }
+}
+
+/// The successor predicted by a compiler branch hint.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum BranchLikelihood {
+    False,
+    True,
+}
+
+impl BranchLikelihood {
+    /// Decodes the bytecode hint convention: zero predicts false.
+    #[inline]
+    pub const fn from_hint(value: u64) -> Self {
+        if value == 0 { Self::False } else { Self::True }
+    }
+
+    /// Returns the predicted branch direction.
+    #[inline]
+    pub const fn predicts_true(self) -> bool {
+        matches!(self, Self::True)
+    }
+}
+
+/// A function signature.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct Signature {
+    pub params: Vec<ValueType>,
+    pub returns: Vec<ValueType>,
+}
+
+/// A normalized function graph.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Function {
+    pub name: String,
+    pub signature: Signature,
+    /// Register types. Parameters occupy the leading registers in order.
+    pub registers: Vec<ValueType>,
+    pub blocks: Vec<BasicBlock>,
+    pub entry: BlockId,
+    /// Opaque keys selecting runtime telemetry for this function.
+    pub runtime_hints: Vec<u64>,
+    call_contracts: Option<Box<[Signature]>>,
+    proof_shape: Option<Box<FunctionProofShape>>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct FunctionProofShape {
+    signature: Signature,
+    registers: Vec<ValueType>,
+    blocks: Vec<BasicBlock>,
+    entry: BlockId,
+}
+
+impl FunctionProofShape {
+    fn matches(&self, function: &Function) -> bool {
+        self.signature == function.signature
+            && self.registers == function.registers
+            && self.blocks == function.blocks
+            && self.entry == function.entry
+    }
+}
+
+impl Function {
+    /// Creates a function graph with block zero as its entry.
+    pub fn new(name: impl Into<String>, signature: Signature) -> Self {
+        let registers = signature.params.clone();
+        Self {
+            name: name.into(),
+            signature,
+            registers,
+            blocks: Vec::new(),
+            entry: 0,
+            runtime_hints: Vec::new(),
+            call_contracts: None,
+            proof_shape: None,
+        }
+    }
+
+    pub(crate) fn from_verified_parts(
+        name: String,
+        signature: Signature,
+        registers: Vec<ValueType>,
+        blocks: Vec<BasicBlock>,
+        entry: BlockId,
+        runtime_hints: Vec<u64>,
+        call_contracts: Option<&[Signature]>,
+    ) -> Self {
+        let mut function = Self {
+            name,
+            signature,
+            registers,
+            blocks,
+            entry,
+            runtime_hints,
+            call_contracts: None,
+            proof_shape: None,
+        };
+        if function.has_calls() {
+            function.call_contracts =
+                call_contracts.map(|contracts| contracts.into());
+        }
+        if function.has_memory_proofs() || function.call_contracts.is_some() {
+            function.proof_shape = Some(Box::new(FunctionProofShape {
+                signature: function.signature.clone(),
+                registers: function.registers.clone(),
+                blocks: function.blocks.clone(),
+                entry: function.entry,
+            }));
+        }
+        function
+    }
+
+    pub(crate) fn call_contracts(&self) -> Option<&[Signature]> {
+        self.call_contracts.as_deref()
+    }
+
+    pub(crate) fn call_contracts_valid(&self) -> bool {
+        self.call_contracts.is_none() || self.proof_shape_matches()
+    }
+
+    pub(crate) fn memory_proofs_valid(&self) -> bool {
+        !self.has_memory_proofs() || self.proof_shape_matches()
+    }
+
+    pub(crate) fn verified_call_signature(
+        &self,
+        function: u32,
+    ) -> Option<&Signature> {
+        self.call_contracts_valid()
+            .then_some(())
+            .and(self.call_contracts.as_deref())
+            .and_then(|contracts| contracts.get(function as usize))
+    }
+
+    fn has_calls(&self) -> bool {
+        self.blocks.iter().any(|block| {
+            block.instructions.iter().any(|instruction| {
+                matches!(instruction, Instruction::Call { .. })
+            })
+        })
+    }
+
+    fn has_memory_proofs(&self) -> bool {
+        self.blocks.iter().any(|block| {
+            block.instructions.iter().any(|instruction| {
+                let address = match instruction {
+                    Instruction::Load { address, .. }
+                    | Instruction::Store { address, .. }
+                    | Instruction::Atomic { address, .. } => address,
+                    _ => return false,
+                };
+                matches!(
+                    address,
+                    MemoryAddress::Register {
+                        upper_bound: Some(_),
+                        ..
+                    }
+                )
+            })
+        })
+    }
+
+    fn proof_shape_matches(&self) -> bool {
+        self.proof_shape
+            .as_deref()
+            .is_some_and(|shape| shape.matches(self))
+    }
+}
+
+/// A source-PC association retained in an exact debug profile.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct SourceMapping {
+    pub function: u32,
+    pub block: BlockId,
+    pub instruction: u32,
+    pub source_start: u32,
+    pub source_end: u32,
+}
+
+/// Exact source information used by the reverse Rust emitter.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct DebugSource {
+    pub rust: Vec<u8>,
+    pub mappings: Vec<SourceMapping>,
+}
+
+/// A normalized PolyASM module.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Module {
+    pub functions: Vec<Function>,
+    /// A no-argument/no-result function used as the Wasm start function.
+    pub entry: Option<u32>,
+    /// Fixed 64-KiB guest-memory pages. Wasm min and max are identical.
+    pub memory_pages: u32,
+    pub debug: Option<DebugSource>,
+}
+
+impl Default for Module {
+    fn default() -> Self {
+        Self {
+            functions: Vec::new(),
+            entry: None,
+            memory_pages: 1,
+            debug: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::{
+        BasicBlock, Function, Immediate, Instruction, Signature, Terminator,
+        ValueType,
+    };
+
+    #[test]
+    fn parameters_are_leading_registers() {
+        let mut function = Function::new(
+            "add",
+            Signature {
+                params: vec![ValueType::I64, ValueType::I64],
+                returns: vec![ValueType::I64],
+            },
+        );
+        function.registers.push(ValueType::I64);
+        function.blocks.push(BasicBlock::new(
+            vec![Instruction::Const {
+                dst: 2,
+                value: Immediate::I64(1),
+            }],
+            Terminator::Return(vec![2]),
+        ));
+        assert_eq!(function.registers[0], ValueType::I64);
+        assert_eq!(function.entry, 0);
+    }
+}

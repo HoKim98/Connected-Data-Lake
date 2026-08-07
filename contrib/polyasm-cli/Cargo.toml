@@ -1,0 +1,62 @@
+[package]
+name = "polyasm-cli"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+hosted = ["wasm-direct-core/std"]
+jit = ["polyasm-runtime/jit"]
+pinned-memory = ["polyasm-runtime/pinned-memory"]
+std = ["wasm-direct-core/std"]
+
+[dependencies]
+polyasm = { path = "../polyasm", default-features = false }
+polyasm-compiler = { path = "../polyasm-compiler", default-features = false, features = ["cranelift"] }
+polyasm-frontend = { path = "../polyasm-frontend", default-features = false }
+polyasm-runtime = { path = "../polyasm-runtime", default-features = false }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["alloc"] }
+
+[dev-dependencies]
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["std"] }
+
+[[bin]]
+name = "polyasm-target"
+path = "src/bin/polyasm-target.rs"
+required-features = ["hosted"]
+
+[[bin]]
+name = "polytime"
+path = "src/main.rs"
+required-features = ["hosted", "jit", "pinned-memory"]
+
+[[test]]
+name = "cargo_recovery"
+path = "tests/cargo_recovery.rs"
+required-features = ["hosted", "jit", "pinned-memory"]
+
+[[test]]
+name = "polytime"
+path = "tests/polytime.rs"
+required-features = ["hosted", "jit", "pinned-memory"]
+
+[[test]]
+name = "tier1"
+path = "tests/tier1.rs"
+required-features = ["hosted", "jit", "pinned-memory"]
