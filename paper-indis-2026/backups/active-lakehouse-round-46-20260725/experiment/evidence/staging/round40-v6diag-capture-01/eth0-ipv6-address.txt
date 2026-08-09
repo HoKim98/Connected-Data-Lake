@@ -1,3 +1,0 @@
-312: eth0@if313: <BROADCAST,MULTICAST,NOARP,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP group default qlen 1000 link-netnsid 0
-    inet6 fe80::200:ff:fe00:0/64 scope link proto kernel_ll 
-       valid_lft forever preferred_lft forever

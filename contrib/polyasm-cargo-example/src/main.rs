@@ -13,7 +13,9 @@ where
 }
 
 pub fn polyasm_entry() -> u32 {
-    if cfg!(polyasm_target) { 42 } else { 41 }
+    let a: u32 = if cfg!(polyasm_target) { 42 } else { 41 };
+    let b = &a as *const _;
+    unsafe { *b }
 }
 
 #[cfg(not(polyasm_target))]

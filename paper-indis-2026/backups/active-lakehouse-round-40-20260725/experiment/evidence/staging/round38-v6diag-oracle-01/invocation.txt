@@ -1,6 +1,0 @@
-record_id=r37-v6diag-oracle-01
-client_ip=10.48.27.209
-storage_ip=10.48.87.40
-metadata_uri=s3a://indis26/warehouse/tpch/lineitem/metadata/00001-f2a4b576-c53f-47bb-b4a0-ae48e147deb9.metadata.json
-launched_utc=2026-07-25T00:41:38Z
-launched_uptime=21757564.09

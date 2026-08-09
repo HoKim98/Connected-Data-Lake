@@ -1,5 +1,0 @@
-schema,seed_sha256,block,randomized_position,condition
-connectable-connected-placement-v2,da41e154295f4663f8911e74803087e771e43ab2155cca78c434a054891ad73a,0,0,gateway-execution--remote
-connectable-connected-placement-v2,da41e154295f4663f8911e74803087e771e43ab2155cca78c434a054891ad73a,0,1,client-execution--remote
-connectable-connected-placement-v2,da41e154295f4663f8911e74803087e771e43ab2155cca78c434a054891ad73a,0,2,client-execution--co-located
-connectable-connected-placement-v2,da41e154295f4663f8911e74803087e771e43ab2155cca78c434a054891ad73a,0,3,gateway-execution--co-located

@@ -1,1 +1,0 @@
-{"schema_version":"indis26.invocation-round.v1","complete":true,"admitted":true,"admission_failures":[],"round_id":"round-41","ledger_path":"TIME-LEDGER-ROUND-41.md","ledger_opened_before_actions":true,"round_start_monotonic_seconds":21761696.078793854,"stop_new_work_monotonic_seconds":21765176.078793854,"hard_stop_monotonic_seconds":21765296.078793854}

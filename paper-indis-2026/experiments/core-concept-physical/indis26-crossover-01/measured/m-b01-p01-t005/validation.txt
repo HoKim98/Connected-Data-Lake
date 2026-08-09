@@ -1,7 +1,0 @@
-validation=pass
-validated_utc=2026-07-22T11:52:49Z
-condition=client-execution--remote
-holder_gateway_payload_bytes=31788301041
-gateway_client_payload_bytes=31788301041
-additional_network_hop=true
-in_storage_node=false

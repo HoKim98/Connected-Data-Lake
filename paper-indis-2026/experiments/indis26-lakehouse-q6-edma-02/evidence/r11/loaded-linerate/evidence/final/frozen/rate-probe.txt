@@ -1,7 +1,0 @@
-tier=loaded
-probe_url=http://10.48.87.246:7070/indis26/data/lineitem/lineitem.1.parquet
-probe_bytes=104857600
-achieved_bytes_per_second=1400379283
-admitted_low=1
-admitted_high=13125000000
-probed_utc=2026-07-27T05:18:48Z

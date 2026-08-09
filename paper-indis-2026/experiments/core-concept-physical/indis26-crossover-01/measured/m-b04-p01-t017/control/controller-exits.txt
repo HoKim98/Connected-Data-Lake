@@ -1,3 +1,0 @@
-holder_controller_exit=0
-gateway_controller_exit=0
-client_controller_exit=0

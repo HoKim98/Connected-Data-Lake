@@ -1,5 +1,0 @@
-net.ipv6.conf.eth0.disable_ipv6=0
-net.ipv6.conf.eth0.accept_ra=1
-net.ipv6.conf.eth0.autoconf=1
-net.ipv6.conf.eth0.router_solicitations=-1
-net.ipv6.conf.eth0.forwarding=0

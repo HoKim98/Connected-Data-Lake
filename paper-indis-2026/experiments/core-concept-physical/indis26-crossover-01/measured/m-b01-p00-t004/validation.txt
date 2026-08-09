@@ -1,7 +1,0 @@
-validation=pass
-validated_utc=2026-07-22T11:42:30Z
-condition=gateway-execution--co-located
-holder_gateway_payload_bytes=0
-gateway_client_payload_bytes=6966888
-additional_network_hop=false
-in_storage_node=true
