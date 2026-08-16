@@ -1,23 +1,33 @@
-use std::{env, io::Write, process::ExitCode};
+#![cfg_attr(not(test), no_main)]
+#![cfg_attr(not(test), no_std)]
 
-use polyasm_cli::{args, command};
+extern crate alloc;
 
-fn main() -> ExitCode {
-    match run() {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(error) => {
-            eprintln!("polytime: {error}");
-            ExitCode::FAILURE
-        }
-    }
-}
+#[cfg(not(test))]
+use alloc::{string::String, vec::Vec};
 
-fn run() -> command::Result<()> {
-    let command = args::parse(env::args()).map_err(command::Error::message)?;
+mod always;
+mod args;
+mod artifact;
+mod cloud;
+mod command;
+mod diagnostic;
+mod entry;
+mod error;
+mod example;
+mod placement_text;
+mod report;
+mod runner;
+mod source;
+
+/// The canonical PolyASM bytecode extension.
+pub const BYTECODE_EXTENSION: &str = "poly";
+
+#[cfg(not(test))]
+fn run(arguments: Vec<String>) -> command::Result<()> {
+    let command = args::parse(arguments).map_err(command::Error::message)?;
     if let Some(output) = command::execute(command)?.text() {
-        std::io::stdout()
-            .write_all(output.as_bytes())
-            .map_err(|error| command::Error::message(error.to_string()))?;
+        polyasm_runtime::linux::write_stdout(output.as_bytes())?;
     }
     Ok(())
 }

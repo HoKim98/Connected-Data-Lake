@@ -5,12 +5,280 @@ extern crate alloc;
 use alloc::{string::String, vec::Vec};
 
 use crate::{
-    cost::CostModel,
+    cost::{CostModel, Workload},
     environment::{MetricKind, PlacementEnvironment, TelemetrySample},
+    error::{Error, ErrorKind, Result},
     graph::Module,
+    placement::{DemandRoot, DemandRootProvenance, root_multiset_digest},
     target::Target,
     telemetry::MetricStream,
 };
+
+/// Stable content identity of one serialized `.poly` guest module.
+///
+/// The four independently seeded lanes cover every byte and its position.
+/// This is an execution-evidence digest, not a cryptographic signature.
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ModuleDigest([u64; 4]);
+
+impl ModuleDigest {
+    /// The sentinel used only by legacy graph-only reselection APIs that do
+    /// not establish a guest demand-root contract.
+    pub const ZERO: Self = Self([0; 4]);
+
+    /// Restores the stable four-word representation used by telemetry labels.
+    #[inline]
+    pub const fn from_words(words: [u64; 4]) -> Self {
+        Self(words)
+    }
+
+    /// Computes a deterministic digest over the exact serialized bytes.
+    pub fn from_bytes(bytes: &[u8]) -> Self {
+        let mut lanes = [
+            0xcbf2_9ce4_8422_2325,
+            0x8422_2325_cbf2_9ce4,
+            0x9e37_79b9_7f4a_7c15,
+            0x517c_c1b7_2722_0a95,
+        ];
+        for (index, &byte) in bytes.iter().enumerate() {
+            for (lane, hash) in lanes.iter_mut().enumerate() {
+                *hash ^= u64::from(byte)
+                    | ((index as u64).wrapping_add(lane as u64) << 8);
+                *hash = hash.wrapping_mul(
+                    0x0000_0100_0000_01b3_u64.wrapping_add((lane as u64) << 1),
+                );
+                *hash ^= hash.rotate_right(17 + lane as u32);
+            }
+        }
+        for (lane, hash) in lanes.iter_mut().enumerate() {
+            *hash ^= (bytes.len() as u64)
+                .rotate_left(11_u32.wrapping_add(lane as u32));
+        }
+        Self(lanes)
+    }
+
+    /// Returns the four stable digest words in display order.
+    #[inline]
+    pub const fn words(self) -> [u64; 4] {
+        self.0
+    }
+}
+
+impl core::fmt::Display for ModuleDigest {
+    fn fmt(&self, output: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        for word in self.0 {
+            write!(output, "{word:016x}")?;
+        }
+        Ok(())
+    }
+}
+
+/// One measured execution count for an exact reachable graph region.
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct MeasuredRegionCounter {
+    pub block: u32,
+    pub function: u32,
+    pub visits: u64,
+}
+
+/// Exact workload and opaque scenario dimensions bound to measured demand.
+///
+/// Scenario code serializes every path-shaping dimension that is not already
+/// represented by [`Workload`] (for example queue depth and input geometry)
+/// into `dimensions`. A measured profile is reusable only for an equal value.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct WorkloadGeometry {
+    dimension_digest: ModuleDigest,
+    workload: Workload,
+}
+
+impl WorkloadGeometry {
+    /// Binds one exact workload to a nonempty, caller-defined dimension record.
+    pub fn new(workload: Workload, dimensions: &[u8]) -> Result<Self> {
+        if workload.queries == 0 || dimensions.is_empty() {
+            return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint));
+        }
+        Ok(Self {
+            dimension_digest: ModuleDigest::from_bytes(dimensions),
+            workload,
+        })
+    }
+
+    /// Creates the ordinary entry-invocation geometry used outside scenarios.
+    pub fn entry(workload: Workload) -> Result<Self> {
+        Self::new(workload, b"polyasm-entry-workload-v1")
+    }
+
+    /// Returns the exact opaque dimension digest.
+    #[inline]
+    pub const fn dimension_digest(self) -> ModuleDigest {
+        self.dimension_digest
+    }
+
+    /// Returns the exact workload represented by the measured query.
+    #[inline]
+    pub const fn workload(self) -> Workload {
+        self.workload
+    }
+}
+
+/// A complete measured-demand boundary for one committed guest plan.
+///
+/// Consumers must validate the digest and epoch and must reject any missing,
+/// duplicate, or extra reachable-region counter before using these visits.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct MeasuredDemandSnapshot {
+    counters: Vec<MeasuredRegionCounter>,
+    geometry: WorkloadGeometry,
+    module_digest: ModuleDigest,
+    plan_epoch: u64,
+    roots: Vec<DemandRoot>,
+}
+
+impl MeasuredDemandSnapshot {
+    /// Creates an untrusted snapshot that must be validated by a planner.
+    pub fn new(
+        module_digest: ModuleDigest,
+        plan_epoch: u64,
+        geometry: WorkloadGeometry,
+        roots: Vec<DemandRoot>,
+        counters: Vec<MeasuredRegionCounter>,
+    ) -> Self {
+        Self {
+            counters,
+            geometry,
+            module_digest,
+            plan_epoch,
+            roots,
+        }
+    }
+
+    /// Returns the exact workload and opaque path geometry measured.
+    #[inline]
+    pub const fn geometry(&self) -> WorkloadGeometry {
+        self.geometry
+    }
+
+    /// Returns every claimed reachable-region counter.
+    #[inline]
+    pub fn counters(&self) -> &[MeasuredRegionCounter] {
+        &self.counters
+    }
+
+    /// Returns an order-independent digest of the complete counter multiset.
+    pub fn counter_digest(&self) -> ModuleDigest {
+        let mut counters = self.counters.clone();
+        counters.sort_unstable();
+        let mut bytes = Vec::with_capacity(counters.len().saturating_mul(16));
+        for counter in counters {
+            bytes.extend_from_slice(&counter.function.to_le_bytes());
+            bytes.extend_from_slice(&counter.block.to_le_bytes());
+            bytes.extend_from_slice(&counter.visits.to_le_bytes());
+        }
+        ModuleDigest::from_bytes(&bytes)
+    }
+
+    /// Returns the exact serialized-module identity claimed by the producer.
+    #[inline]
+    pub const fn module_digest(&self) -> ModuleDigest {
+        self.module_digest
+    }
+
+    /// Returns the committed plan epoch claimed by the producer.
+    #[inline]
+    pub const fn plan_epoch(&self) -> u64 {
+        self.plan_epoch
+    }
+
+    /// Returns the normalized root invocation multiset measured by counters.
+    #[inline]
+    pub fn roots(&self) -> &[DemandRoot] {
+        &self.roots
+    }
+
+    /// Returns an order-independent digest of the measured root multiset.
+    pub fn root_digest(&self) -> ModuleDigest {
+        root_multiset_digest(&self.roots)
+    }
+
+    /// Merges complete invocations from one module and committed plan epoch.
+    ///
+    /// Every input must carry the exact same reachable-region key set,
+    /// including explicit zero counters. Root and counter counts are summed
+    /// with checked arithmetic and normalized into stable function order.
+    pub fn merge(snapshots: &[Self]) -> Result<Self> {
+        let first = snapshots
+            .first()
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+        let mut counters = first.counters.clone();
+        counters
+            .sort_unstable_by_key(|counter| (counter.function, counter.block));
+        if counters.windows(2).any(|pair| {
+            (pair[0].function, pair[0].block)
+                == (pair[1].function, pair[1].block)
+        }) {
+            return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint));
+        }
+        let mut roots = Vec::<DemandRoot>::new();
+        for snapshot in snapshots {
+            if snapshot.module_digest != first.module_digest
+                || snapshot.plan_epoch != first.plan_epoch
+                || snapshot.geometry != first.geometry
+                || snapshot.roots.is_empty()
+            {
+                return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint));
+            }
+            let mut current = snapshot.counters.clone();
+            current.sort_unstable_by_key(|counter| {
+                (counter.function, counter.block)
+            });
+            if current.len() != counters.len()
+                || current.iter().zip(&counters).any(|(current, total)| {
+                    current.function != total.function
+                        || current.block != total.block
+                })
+            {
+                return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint));
+            }
+            if !core::ptr::eq(snapshot, first) {
+                for (total, current) in counters.iter_mut().zip(current) {
+                    total.visits = total
+                        .visits
+                        .checked_add(current.visits)
+                        .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
+                }
+            }
+            for root in &snapshot.roots {
+                if root.invocations_per_query == 0
+                    || root.provenance != DemandRootProvenance::MeasuredComplete
+                {
+                    return Err(Error::new(
+                        ErrorKind::UnmodeledGlobalConstraint,
+                    ));
+                }
+                if let Some(total) = roots
+                    .iter_mut()
+                    .find(|total| total.function == root.function)
+                {
+                    total.invocations_per_query = total
+                        .invocations_per_query
+                        .checked_add(root.invocations_per_query)
+                        .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
+                } else {
+                    roots.push(*root);
+                }
+            }
+        }
+        roots.sort_unstable();
+        Ok(Self::new(
+            first.module_digest,
+            first.plan_epoch,
+            first.geometry,
+            roots,
+            counters,
+        ))
+    }
+}
 
 /// Maximum normalized observations accepted at one snapshot boundary.
 pub const MAX_RUNTIME_SAMPLES_PER_EPOCH: usize = 256;
@@ -79,9 +347,9 @@ impl RuntimeHintFeedback {
 
     /// Reads and atomically commits one bounded normalized metric epoch.
     ///
-    /// Only newer `RuntimeHint` observations whose key, target, and device are
-    /// usable by this graph and cost model request replanning. Other normalized
-    /// observations still update the shared placement environment.
+    /// Newer cost or availability observations replan every function that can
+    /// use their target. `RuntimeHint` observations remain narrowed to the
+    /// functions carrying the matching opaque hint key.
     pub fn ingest<S>(
         &mut self,
         environment: &mut PlacementEnvironment,
@@ -119,14 +387,16 @@ impl RuntimeHintFeedback {
                 model,
                 &candidate_environment,
             );
+            if functions.is_empty() {
+                continue;
+            }
             let changed =
                 candidate_environment.telemetry.update(sample.clone());
-            let MetricKind::RuntimeHint(key) = sample.kind else {
+            if !changed {
                 continue;
-            };
-            if !changed
-                || functions.is_empty()
-                || !Self::update_profile(&mut profiles, &sample, key)?
+            }
+            if let MetricKind::RuntimeHint(key) = sample.kind
+                && !Self::update_profile(&mut profiles, &sample, key)?
             {
                 continue;
             }
@@ -188,44 +458,170 @@ fn relevant_functions(
     model: &CostModel,
     environment: &PlacementEnvironment,
 ) -> Vec<u32> {
-    let MetricKind::RuntimeHint(key) = sample.kind else {
+    if sample.kind == MetricKind::Available && sample.target == Target::Wasm {
         return Vec::new();
-    };
-    if !model
+    }
+    let modeled = model
         .targets()
         .iter()
-        .any(|cost| cost.target == sample.target)
-        || !environment.candidates(&sample.target).any(|device| {
+        .any(|cost| cost.target == sample.target);
+    let declared = if sample.kind == MetricKind::Available {
+        environment.declares_scope(&sample.target, sample.device.as_deref())
+    } else {
+        environment.candidates(&sample.target).any(|device| {
             sample
                 .device
                 .as_deref()
                 .is_none_or(|expected| device == Some(expected))
         })
-    {
+    };
+    if !modeled || !declared {
         return Vec::new();
     }
     graph
         .functions
         .iter()
         .enumerate()
-        .filter(|(_, function)| function.runtime_hints.contains(&key))
+        .filter(|(_, function)| match sample.kind {
+            MetricKind::RuntimeHint(key) => {
+                function.runtime_hints.contains(&key)
+            }
+            MetricKind::Available
+            | MetricKind::BandwidthBytesPerSecond
+            | MetricKind::ExecutionNsPerQuery
+            | MetricKind::ExecutionSetupNs
+            | MetricKind::TransferLatencyNsPerQuery
+            | MetricKind::TransferSetupNs => true,
+            MetricKind::RegionExecutionNsPerVisit
+            | MetricKind::RegionPreparationNs => false,
+        })
         .filter_map(|(index, _)| u32::try_from(index).ok())
         .collect()
 }
 
 #[cfg(test)]
 mod tests {
-    use alloc::{vec, vec::Vec};
+    use alloc::{string::String, vec, vec::Vec};
     use core::convert::Infallible;
 
     use super::{
         MAX_RUNTIME_PROFILES, MAX_RUNTIME_SAMPLES_PER_EPOCH,
-        RuntimeFeedbackError, RuntimeHintFeedback,
+        MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleDigest,
+        RuntimeFeedbackError, RuntimeHintFeedback, WorkloadGeometry,
     };
+    use crate::{DemandRoot, Workload};
+
+    #[test]
+    fn measured_snapshot_preserves_exact_digest_epoch_and_zero_counters() {
+        let digest = ModuleDigest::from_bytes(b"poly-module");
+        let geometry = WorkloadGeometry::new(
+            Workload::queries(1),
+            b"feedback-unit-geometry",
+        )
+        .unwrap();
+        let snapshot = MeasuredDemandSnapshot::new(
+            digest,
+            7,
+            geometry,
+            vec![DemandRoot::measured(2, 1)],
+            vec![MeasuredRegionCounter {
+                block: 3,
+                function: 2,
+                visits: 0,
+            }],
+        );
+        assert_eq!(snapshot.module_digest(), digest);
+        assert_eq!(snapshot.plan_epoch(), 7);
+        assert_eq!(snapshot.roots(), &[DemandRoot::measured(2, 1)]);
+        assert_eq!(snapshot.counters()[0].visits, 0);
+        assert_eq!(
+            snapshot.counter_digest(),
+            MeasuredDemandSnapshot::new(
+                digest,
+                7,
+                geometry,
+                vec![DemandRoot::measured(2, 1)],
+                vec![MeasuredRegionCounter {
+                    block: 3,
+                    function: 2,
+                    visits: 0,
+                }],
+            )
+            .counter_digest(),
+        );
+        assert_eq!(digest, ModuleDigest::from_bytes(b"poly-module"));
+        assert_ne!(digest, ModuleDigest::from_bytes(b"poly-modulf"));
+    }
+
+    #[test]
+    fn measured_snapshot_merge_preserves_multi_root_complete_multiset() {
+        let digest = ModuleDigest::from_bytes(b"poly-work");
+        let geometry = WorkloadGeometry::new(
+            Workload::queries(1),
+            b"work-lifecycle-geometry",
+        )
+        .unwrap();
+        let snapshot = |root, first, second| {
+            MeasuredDemandSnapshot::new(
+                digest,
+                9,
+                geometry,
+                vec![DemandRoot::measured(root, 1)],
+                vec![
+                    MeasuredRegionCounter {
+                        block: 0,
+                        function: 0,
+                        visits: first,
+                    },
+                    MeasuredRegionCounter {
+                        block: 0,
+                        function: 1,
+                        visits: second,
+                    },
+                ],
+            )
+        };
+        let merged = MeasuredDemandSnapshot::merge(&[
+            snapshot(0, 1, 0),
+            snapshot(1, 0, 2),
+            snapshot(1, 0, 3),
+        ])
+        .unwrap();
+        assert_eq!(
+            merged.roots(),
+            &[DemandRoot::measured(0, 1), DemandRoot::measured(1, 2)],
+        );
+        assert_eq!(merged.counters()[0].visits, 1);
+        assert_eq!(merged.counters()[1].visits, 5);
+        let incomplete = MeasuredDemandSnapshot::new(
+            digest,
+            9,
+            geometry,
+            vec![DemandRoot::measured(1, 1)],
+            vec![MeasuredRegionCounter {
+                block: 0,
+                function: 1,
+                visits: 1,
+            }],
+        );
+        assert!(
+            MeasuredDemandSnapshot::merge(&[snapshot(0, 1, 0), incomplete,])
+                .is_err()
+        );
+        let unmeasured = MeasuredDemandSnapshot::new(
+            digest,
+            9,
+            geometry,
+            vec![DemandRoot::entry(0)],
+            snapshot(0, 1, 0).counters().to_vec(),
+        );
+        assert!(MeasuredDemandSnapshot::merge(&[unmeasured]).is_err());
+    }
     use crate::{
         cost::{CostModel, ExecutionCost, TargetCost, TransferCost},
         environment::{
-            MetricKind, MetricOrigin, PlacementEnvironment, TelemetrySample,
+            DeviceClass, DeviceResource, MetricKind, MetricOrigin,
+            PlacementEnvironment, TelemetrySample,
         },
         graph::{Function, Module, Signature},
         target::Target,
@@ -326,6 +722,99 @@ mod tests {
                 target: Target::Wasm,
                 value: 12,
             }]
+        );
+    }
+
+    #[test]
+    fn cost_telemetry_replans_target_compatible_functions() {
+        let mut feedback = RuntimeHintFeedback::new();
+        let mut environment = PlacementEnvironment::local();
+        let mut execution = sample(9, 0, 37);
+        execution.kind = MetricKind::ExecutionNsPerQuery;
+
+        let update = feedback
+            .ingest(
+                &mut environment,
+                &mut Samples(vec![execution.clone()]),
+                &graph(7),
+                &model(),
+            )
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(update.affected_functions(), [0]);
+        assert_eq!(update.newest_sequence(), 9);
+        assert!(feedback.profiles().is_empty());
+        assert_eq!(environment.telemetry.samples(), [execution]);
+    }
+
+    #[test]
+    fn availability_reenables_declared_but_never_invents_opaque_device() {
+        let mut feedback = RuntimeHintFeedback::new();
+        let mut environment = PlacementEnvironment::local();
+        let mut device =
+            DeviceResource::new("gpu0", DeviceClass::Gpu, vec![Target::Cuda]);
+        device.available = false;
+        environment.devices.insert(device);
+        let mut costs = model();
+        costs.insert(TargetCost {
+            target: Target::Cuda,
+            transfer: TransferCost::LOCAL,
+            execute: ExecutionCost {
+                setup_ns: 0,
+                ns_per_query: 1,
+            },
+        });
+        let available = TelemetrySample {
+            sequence: 1,
+            origin: MetricOrigin::External,
+            kind: MetricKind::Available,
+            target: Target::Cuda,
+            device: Some(String::from("gpu0")),
+            value: 1,
+        };
+        assert!(
+            feedback
+                .ingest(
+                    &mut environment,
+                    &mut Samples(vec![available]),
+                    &graph(7),
+                    &costs,
+                )
+                .unwrap()
+                .is_some()
+        );
+        assert_eq!(
+            environment.candidates(&Target::Cuda).collect::<Vec<_>>(),
+            [Some("gpu0")],
+        );
+
+        let unknown = TelemetrySample {
+            sequence: 2,
+            origin: MetricOrigin::External,
+            kind: MetricKind::Available,
+            target: Target::Cuda,
+            device: Some(String::from("unknown")),
+            value: 1,
+        };
+        assert!(
+            feedback
+                .ingest(
+                    &mut environment,
+                    &mut Samples(vec![unknown]),
+                    &graph(7),
+                    &costs,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(!environment.declares_scope(&Target::Cuda, Some("unknown")));
+        assert!(
+            !environment
+                .telemetry
+                .samples()
+                .iter()
+                .any(|sample| { sample.device.as_deref() == Some("unknown") })
         );
     }
 

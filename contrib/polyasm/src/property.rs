@@ -1,103 +1,249 @@
 use core::{cmp::Ordering, marker::PhantomData};
 
+mod callable;
+mod function;
+
+pub use self::callable::{
+    RuntimeCallable, StaticCallable, TickSample, bind_static_clock_unchecked,
+    invoke_runtime_faster, invoke_static_faster, invoke_static_faster_proven,
+    runtime_tick_cmp, runtime_tick_eq, static_tick_cmp, static_tick_eq,
+};
+pub use self::function::{
+    bind_static_clock, require_always, require_not_always, require_statement,
+};
+
 /// A marker implemented by verified code properties.
 pub trait Property {}
 
 /// A type-level execution architecture.
 pub trait Architecture {}
 
-/// Internal bridge from one non-generic architecture auto trait.
-#[doc(hidden)]
-pub trait SatisfiesArchitecture<Arch: Architecture> {}
+mod architecture_seal {
+    pub trait StaticClockArchitecture {}
+}
 
-/// Internal bridge from one non-generic property auto trait.
-#[doc(hidden)]
-pub trait SatisfiesProperty<T: Property> {}
-
-/// A graph or proof admitted to automatic `Always` derivation.
+/// An execution architecture with one compiler-registered machine clock.
 ///
-/// Verifiers implement this marker on their output type. The property and
-/// architecture auto traits then propagate negative evidence through fields.
-#[doc(hidden)]
-pub trait VerifiedEvidence {}
+/// This trait is sealed: a clock rate is target ABI data and application code
+/// cannot manufacture a new static-clock architecture or change a registered
+/// board's frequency.
+pub trait StaticClockArchitecture:
+    Architecture + architecture_seal::StaticClockArchitecture
+{
+    /// The immutable board ABI represented by this architecture.
+    const BOARD: &'static polyasm_format::board::FpgaBoard;
+
+    /// The immutable target clock registered for this architecture.
+    const CLOCK_HZ: u64 = Self::BOARD.clock_hz();
+}
 
 /// Architecture parameters accepted by `Always<T, Arch>`.
 pub mod arch {
-    use super::{Architecture, SatisfiesArchitecture};
+    use super::Architecture;
 
     macro_rules! architecture {
-        ($($name:ident),+ $(,)?) => {
-            /// Non-generic architecture auto traits used by `Always`.
-            #[doc(hidden)]
-            pub mod automatic {
-                $(pub auto trait $name {})+
-            }
-
+        ($($name:ident => $diagnostic:literal),+ $(,)?) => {
             $(
                 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+                #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = $diagnostic)]
                 pub struct $name;
 
                 impl Architecture for $name {}
-
-                impl<G> SatisfiesArchitecture<$name> for G
-                where
-                    G: automatic::$name + ?Sized,
-                {
-                }
             )+
         };
     }
 
     architecture!(
-        Aarch64, Cxl, Dpu, Ebpf, Fpga, Gpu, Host, Polyasm, Riscv64, Wasm32,
-        X86_64, Xdp,
+        Aarch64 => "polyasm_arch_aarch64",
+        Cxl => "polyasm_arch_cxl",
+        Dpu => "polyasm_arch_dpu",
+        Ebpf => "polyasm_arch_ebpf",
+        Fpga => "polyasm_arch_fpga",
+        Gpu => "polyasm_arch_gpu",
+        Host => "polyasm_arch_host",
+        Polyasm => "polyasm_arch_polyasm",
+        Riscv64 => "polyasm_arch_riscv64",
+        Wasm32 => "polyasm_arch_wasm32",
+        X86_64 => "polyasm_arch_x86_64",
+        Xdp => "polyasm_arch_xdp",
     );
 
+    macro_rules! fpga_architecture {
+        ($(
+            $name:ident, $constant:ident => {
+                diagnostic_item: $diagnostic:literal,
+                target: $target:literal,
+                clock_hz: $clock_hz:literal,
+                atomic: $atomic:ident,
+                cycles: $cycles:expr
+            }
+        ),+ $(,)?) => {
+            $(
+                #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+                #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = $diagnostic)]
+                pub struct $name;
+
+                impl Architecture for $name {}
+                impl super::architecture_seal::StaticClockArchitecture for $name {}
+
+                impl super::StaticClockArchitecture for $name {
+                    const BOARD: &'static polyasm_format::board::FpgaBoard =
+                        &polyasm_format::board::$constant;
+                }
+
+                impl $name {
+                    /// The stable Verilog board target represented by this type.
+                    pub const TARGET: &'static str =
+                        polyasm_format::board::$constant.target();
+                }
+            )+
+        };
+    }
+
+    polyasm_format::polyasm_for_each_fpga_board!(fpga_architecture);
+
     /// The architecture selected by the active Rust compilation adapter.
-    #[cfg(not(polyasm_target))]
+    #[cfg(not(target_abi = "polyasm"))]
     pub type Current = Host;
 
     /// The architecture selected by `polyasm-unknown-unknown`.
-    #[cfg(polyasm_target)]
+    #[cfg(target_abi = "polyasm")]
     pub type Current = Polyasm;
 }
 
 pub use self::arch::Current;
 
-#[cfg(not(polyasm_target))]
+#[cfg(not(target_abi = "polyasm"))]
 const _: arch::Current = arch::Host;
 
-#[cfg(polyasm_target)]
+#[cfg(target_abi = "polyasm")]
 const _: arch::Current = arch::Polyasm;
 
-/// Compile-time evidence that a graph always satisfies `T` on `Arch`.
+/// Unsafe compiler-evidence boundary backing [`Always`].
 ///
-/// rustc currently rejects generic auto traits before target lowering. The
-/// Rust adapter therefore exposes this method-free generic facade. Separate
-/// non-generic auto traits retain structural derivation and negative-impl
-/// propagation for every property and architecture. `polyasm_target` selects
-/// [`arch::Polyasm`] as the default architecture but does not pretend rustc
-/// accepted a generic auto-trait declaration.
+/// This trait is public only so the separate `polyasm-compiler` crate can
+/// attach evidence to the exact verified function, closure, or statement
+/// value. Application code never needs to implement it. As with an unsafe
+/// manual implementation of `Send` or `Sync`, an incorrect implementation
+/// can invalidate compiler guarantees.
 ///
-/// A dynamic-allocation field removes static-memory evidence transitively:
+/// # Safety
+///
+/// Implementors must represent a scope for which the complete PolyASM
+/// analyzer proved `T` on `Arch`. Evidence must remain tied to that scope.
+#[doc(hidden)]
+#[cfg_attr(target_abi = "polyasm", lang = "polyasm_compiler_evidence")]
+#[diagnostic::on_unimplemented(
+    message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
+    label = "this code does not satisfy the requested PolyASM property",
+    note = "the compiler derives evidence for each statement, closure, and function and reports its source-located rejection"
+)]
+pub unsafe trait CompilerEvidence<T: Property, Arch: Architecture> {}
+
+/// Unsafe compiler-evidence boundary backing [`NotAlways`].
+///
+/// # Safety
+///
+/// Implementors must represent a scope for which the complete PolyASM
+/// analyzer produced a concrete rejection of `Always<T, Arch>`.
+#[doc(hidden)]
+#[cfg_attr(target_abi = "polyasm", lang = "polyasm_compiler_negative_evidence")]
+#[diagnostic::on_unimplemented(
+    message = "PolyASM cannot prove `NotAlways<{T}, {Arch}>` for `{Self}`",
+    label = "this code has no compiler-issued negative property evidence",
+    note = "negative evidence requires a concrete source-located rejection; absence of positive evidence is not a negative proof"
+)]
+pub unsafe trait CompilerNegativeEvidence<T: Property, Arch: Architecture> {}
+
+/// Exact compiler-issued cycle and clock evidence for one callable body.
+///
+/// # Safety
+///
+/// Implementors must be the exact callable whose complete normalized graph
+/// was proven to take `CYCLES` at the immutable clock registered for `Arch`.
+#[doc(hidden)]
+#[cfg_attr(
+    target_abi = "polyasm",
+    lang = "polyasm_compiler_static_clock_evidence"
+)]
+#[diagnostic::on_unimplemented(
+    message = "PolyASM cannot bind the requested static schedule to `{Self}`",
+    label = "this callable has no compiler-issued exact schedule evidence",
+    note = "the requested cycle count must exactly match the normalized compiler schedule for this concrete board architecture"
+)]
+pub unsafe trait CompilerStaticClockEvidence<
+    Arch: StaticClockArchitecture,
+    const CYCLES: u64,
+>
+{
+}
+
+/// Compiler-issued evidence that a scope always satisfies `T` on `Arch`.
+///
+/// Ordinary host Rust does not own PolyASM's generic auto-trait lang item.
+/// Host-side analyzers therefore return a typed, method-free verified function
+/// or scope value through this compatibility bound. The built-in
+/// `polyasm-unknown-unknown` target uses the compiler-owned [`Always`] auto
+/// trait below and derives it directly from normalized MIR. The exact property
+/// proof remains the low-level token used when evidence must cross the
+/// compiler/runtime crate boundary.
 ///
 /// ```compile_fail
 /// use polyasm::property::{
-///     Always, DynamicAllocation, StaticMemory, VerifiedEvidence, arch,
+///     Always, Proof, StaticClock, StaticMemory, arch,
 /// };
-/// struct Graph(DynamicAllocation);
-/// impl VerifiedEvidence for Graph {}
 /// fn require<T: Always<StaticMemory, arch::Polyasm>>() {}
-/// require::<Graph>();
+/// // Evidence for another property cannot be substituted.
+/// require::<Proof<StaticClock, arch::Polyasm>>();
 /// ```
-pub trait Always<T: Property, Arch: Architecture = Current> {}
+#[diagnostic::on_unimplemented(
+    message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
+    label = "this code does not satisfy the requested PolyASM property",
+    note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation"
+)]
+#[cfg(not(target_abi = "polyasm"))]
+pub trait Always<T: Property, Arch: Architecture = Current>:
+    CompilerEvidence<T, Arch>
+{
+}
 
-impl<G, T, Arch> Always<T, Arch> for G
+#[cfg(not(target_abi = "polyasm"))]
+impl<E, T, Arch> Always<T, Arch> for E
 where
-    G: SatisfiesArchitecture<Arch>
-        + SatisfiesProperty<T>
-        + VerifiedEvidence
-        + ?Sized,
+    E: CompilerEvidence<T, Arch>,
+    T: Property,
+    Arch: Architecture,
+{
+}
+
+/// Compiler-derived auto trait for a source scope on one architecture.
+///
+/// Unlike structural auto traits, this compiler-owned generic auto trait is
+/// implemented only when rustc's normalized MIR analysis proves `T` for the
+/// concrete function item or closure on `Arch`.
+#[cfg(target_abi = "polyasm")]
+#[lang = "polyasm_always"]
+#[diagnostic::on_unimplemented(
+    message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
+    label = "this code does not satisfy the requested PolyASM property",
+    note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation"
+)]
+pub auto trait Always<T: Property, Arch: Architecture = Current> {}
+
+/// Compiler-issued evidence that a scope does not satisfy `Always<T, Arch>`.
+#[diagnostic::on_unimplemented(
+    message = "PolyASM cannot prove `NotAlways<{T}, {Arch}>` for `{Self}`",
+    label = "this code has no compiler-issued negative property evidence",
+    note = "the compiler derives negative evidence only from a concrete source-located rejection; absence of positive evidence is not a negative proof"
+)]
+pub trait NotAlways<T: Property, Arch: Architecture = Current>:
+    CompilerNegativeEvidence<T, Arch>
+{
+}
+
+impl<E, T, Arch> NotAlways<T, Arch> for E
+where
+    E: CompilerNegativeEvidence<T, Arch>,
     T: Property,
     Arch: Architecture,
 {
@@ -105,67 +251,83 @@ where
 
 macro_rules! properties {
     ($($(#[$attribute:meta])* $name:ident),+ $(,)?) => {
-        /// Non-generic property auto traits used by `Always`.
-        #[doc(hidden)]
-        pub mod property_auto {
-            $(pub auto trait $name {})+
-        }
-
         $(
             $(#[$attribute])*
             #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
             pub struct $name;
 
             impl Property for $name {}
-
-            impl<G> SatisfiesProperty<$name> for G
-            where
-                G: property_auto::$name + ?Sized,
-            {
-            }
         )+
     };
 }
 
 properties!(
+    /// Heterogeneous accelerator eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_accelerator")]
+    Accelerator,
+    /// CUDA bridge eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_cuda")]
+    CUDA,
+    /// DPA eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_dpa")]
+    DPA,
     /// eBPF eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_ebpf")]
     EBPF,
+    /// Cranelift-to-LLVM bridge eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_llvm_bridge")]
+    LLVMBridge,
     /// Linux kernel-space safety.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_linux_safe")]
     LinuxSafe,
+    /// Native-code eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_native")]
+    Native,
+    /// P4 eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_p4")]
+    P4,
+    /// PTX eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_ptx")]
+    PTX,
+    /// Rust recovery eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_rust")]
+    Rust,
     /// Statically predictable clock behavior.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_static_clock")]
     StaticClock,
     /// Statically addressed memory behavior.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_static_memory")]
     StaticMemory,
     /// Statically bounded memory behavior.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_static_memory_upper")]
     StaticMemoryUpper,
+    /// Verilog eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_verilog")]
+    Verilog,
+    /// Wasm eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_wasm")]
+    Wasm,
+    /// XDP eligibility.
+    #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = "polyasm_property_xdp")]
+    XDP,
 );
 
-/// Marker embedded by graphs that perform dynamic allocation.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct DynamicAllocation;
-
-impl !property_auto::StaticMemory for DynamicAllocation {}
-impl !property_auto::StaticMemoryUpper for DynamicAllocation {}
-
-/// Marker embedded by graphs with floating-point eBPF operations.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct FloatingPoint;
-
-impl !property_auto::EBPF for FloatingPoint {}
-
-/// Marker embedded by graphs without a statically predictable schedule.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
-pub struct UnboundedClock;
-
-impl !property_auto::StaticClock for UnboundedClock {}
-
 /// Verified, zero-sized evidence for `Always<T>`.
-#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+///
+/// There is deliberately no safe constructor or `Default` implementation:
+/// evidence is issued by a verifier, or explicitly assumed at the unsafe
+/// boundary below.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Proof<T: Property, Arch: Architecture = Current>(
     PhantomData<(T, Arch)>,
 );
 
-impl<T: Property, Arch: Architecture> VerifiedEvidence for Proof<T, Arch> {}
+// SAFETY: the private field and absence of `Default` prevent safe
+// fabrication. Construction is an explicit compiler/verifier trust boundary.
+unsafe impl<T: Property, Arch: Architecture> CompilerEvidence<T, Arch>
+    for Proof<T, Arch>
+{
+}
 
 impl<T: Property, Arch: Architecture> Proof<T, Arch> {
     /// Creates evidence after a verifier establishes `T`.
@@ -236,7 +398,12 @@ pub struct StaticClockProof<Arch: Architecture = Current> {
     schedule: ClockSchedule,
 }
 
-impl<Arch: Architecture> VerifiedEvidence for StaticClockProof<Arch> {}
+// SAFETY: construction requires matching compiler-issued property evidence and
+// a schedule for the same complete graph.
+unsafe impl<Arch: Architecture> CompilerEvidence<StaticClock, Arch>
+    for StaticClockProof<Arch>
+{
+}
 
 impl<Arch: Architecture> StaticClockProof<Arch> {
     /// Attaches an exact schedule to verified static-clock evidence.
@@ -297,9 +464,9 @@ impl ClockDelta {
 
 /// Const-evaluable elapsed-time equality for verified clock evidence.
 pub const trait ClockEq<Rhs = Self>:
-    Always<StaticClock, Self::LhsArch>
+    CompilerEvidence<StaticClock, Self::LhsArch>
 where
-    Rhs: Always<StaticClock, Self::RhsArch>,
+    Rhs: CompilerEvidence<StaticClock, Self::RhsArch>,
 {
     /// The architecture of the left static-clock evidence.
     type LhsArch: Architecture;
@@ -316,7 +483,7 @@ where
 /// Const-evaluable elapsed-time ordering for verified clock evidence.
 pub const trait ClockOrd<Rhs = Self>: [const] ClockEq<Rhs>
 where
-    Rhs: Always<StaticClock, Self::RhsArch>,
+    Rhs: CompilerEvidence<StaticClock, Self::RhsArch>,
 {
     /// Orders exact elapsed times. `Less` means the left schedule is faster.
     fn clock_cmp(&self, rhs: &Rhs) -> Option<Ordering>;
@@ -369,7 +536,7 @@ pub const fn select_clock<Lhs, Rhs>(
 ) -> Option<ClockSelection>
 where
     Lhs: [const] ClockOrd<Rhs>,
-    Rhs: Always<StaticClock, <Lhs as ClockEq<Rhs>>::RhsArch>,
+    Rhs: CompilerEvidence<StaticClock, <Lhs as ClockEq<Rhs>>::RhsArch>,
 {
     let Some(ordering) = lhs.clock_cmp(rhs) else {
         return None;
@@ -390,10 +557,6 @@ const impl<LhsArch, RhsArch> ClockEq<StaticClockProof<RhsArch>>
 where
     LhsArch: Architecture,
     RhsArch: Architecture,
-    StaticClockProof<LhsArch>:
-        SatisfiesArchitecture<LhsArch> + SatisfiesProperty<StaticClock>,
-    StaticClockProof<RhsArch>:
-        SatisfiesArchitecture<RhsArch> + SatisfiesProperty<StaticClock>,
 {
     type LhsArch = LhsArch;
     type RhsArch = RhsArch;
@@ -414,10 +577,6 @@ const impl<LhsArch, RhsArch> ClockOrd<StaticClockProof<RhsArch>>
 where
     LhsArch: Architecture,
     RhsArch: Architecture,
-    StaticClockProof<LhsArch>:
-        SatisfiesArchitecture<LhsArch> + SatisfiesProperty<StaticClock>,
-    StaticClockProof<RhsArch>:
-        SatisfiesArchitecture<RhsArch> + SatisfiesProperty<StaticClock>,
 {
     #[inline]
     fn clock_cmp(&self, rhs: &StaticClockProof<RhsArch>) -> Option<Ordering> {
@@ -451,6 +610,7 @@ const fn checked_ceil_div(numerator: u128, denominator: u128) -> Option<u128> {
     quotient.checked_add((remainder != 0) as u128)
 }
 
+#[inline(always)]
 const fn compare_schedules(
     lhs: ClockSchedule,
     rhs: ClockSchedule,
@@ -505,19 +665,16 @@ mod tests {
     use core::cmp::Ordering;
 
     use super::{
-        Always, ClockChoice, ClockEq, ClockOrd, ClockSchedule, Proof,
-        StaticClock, StaticClockProof, StaticMemory, VerifiedEvidence, arch,
+        Always, ClockChoice, ClockEq, ClockOrd, ClockSchedule,
+        CompilerNegativeEvidence, NotAlways, Proof, StaticClock,
+        StaticClockArchitecture, StaticClockProof, StaticMemory, arch,
         select_clock,
     };
 
-    struct StaticGraph;
+    struct Rejected;
 
-    impl VerifiedEvidence for StaticGraph {}
-
-    struct NotFpga;
-
-    impl VerifiedEvidence for NotFpga {}
-    impl !arch::automatic::Fpga for NotFpga {}
+    // SAFETY: This test token models a concrete compiler rejection.
+    unsafe impl CompilerNegativeEvidence<StaticMemory, arch::Polyasm> for Rejected {}
 
     const fn proof<Arch: super::Architecture>(
         cycles: u64,
@@ -559,11 +716,40 @@ mod tests {
     }
 
     #[test]
-    fn generic_facade_uses_non_generic_auto_traits() {
+    fn public_board_types_are_bound_to_the_shared_abi() {
+        type Zynq = arch::XilinxZynq7000At100Mhz;
+        type Alveo = arch::XilinxAlveoU250At250Mhz;
+        type Agilex = arch::IntelAgilexAt300Mhz;
+
+        assert_eq!(
+            <Zynq as StaticClockArchitecture>::BOARD,
+            &polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ
+        );
+        assert_eq!(
+            <Alveo as StaticClockArchitecture>::BOARD,
+            &polyasm_format::board::XILINX_ALVEO_U250_AT_250_MHZ
+        );
+        assert_eq!(
+            <Agilex as StaticClockArchitecture>::BOARD,
+            &polyasm_format::board::INTEL_AGILEX_AT_300_MHZ
+        );
+        assert_eq!(Zynq::TARGET, polyasm_format::board::FPGA_TARGET_NAMES[0]);
+        assert_eq!(Alveo::TARGET, polyasm_format::board::FPGA_TARGET_NAMES[1]);
+        assert_eq!(Agilex::TARGET, polyasm_format::board::FPGA_TARGET_NAMES[2]);
+    }
+
+    #[test]
+    fn compiler_proof_satisfies_only_its_exact_public_bound() {
         fn require<T: Always<StaticMemory, arch::Polyasm>>() {}
 
-        require::<StaticGraph>();
-        require::<NotFpga>();
+        require::<Proof<StaticMemory, arch::Polyasm>>();
+    }
+
+    #[test]
+    fn compiler_rejection_satisfies_only_the_negative_bound() {
+        fn require<T: NotAlways<StaticMemory, arch::Polyasm>>() {}
+
+        require::<Rejected>();
     }
 
     #[test]

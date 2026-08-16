@@ -32,7 +32,8 @@ impl CudaEmitter {
 impl DpaEmitter {
     /// Emits a pure straight-line DPA kernel.
     pub fn emit(&self, function: &Function) -> Result<String> {
-        emit_c(function)
+        let canonical = super::canonicalize_aot(function, 1)?;
+        emit_c(canonical.function())
     }
 }
 
@@ -47,6 +48,8 @@ pub struct P4Emitter;
 impl PtxEmitter {
     /// Emits PTX without invoking CUDA, LLVM, or a driver.
     pub fn emit(&self, function: &Function) -> Result<String> {
+        let canonical = super::canonicalize_aot(function, 1)?;
+        let function = canonical.function();
         validate_pure(function, Backend::Ptx)?;
         if function.registers.iter().any(|ty| ty.is_float()) {
             return Err(Error::new(ErrorKind::UnsupportedOpcode));
@@ -139,6 +142,8 @@ impl PtxEmitter {
 impl P4Emitter {
     /// Emits a P4_16 control for the integer pure subset.
     pub fn emit(&self, function: &Function) -> Result<String> {
+        let canonical = super::canonicalize_aot(function, 1)?;
+        let function = canonical.function();
         validate_pure(function, Backend::P4)?;
         if function.registers.iter().any(|ty| ty.is_float()) {
             return Err(Error::new(ErrorKind::UnsupportedOpcode));
@@ -802,6 +807,7 @@ fn returns(block: &crate::graph::BasicBlock) -> Result<&[u16]> {
         Terminator::Return(registers) => Ok(registers),
         Terminator::Jump(_)
         | Terminator::Branch { .. }
+        | Terminator::PortableFallback { .. }
         | Terminator::Unreachable => {
             Err(Error::new(ErrorKind::UnsupportedOpcode))
         }

@@ -85,6 +85,10 @@ pub fn disassemble(module: &Module) -> String {
             let _ = write!(output, "  {pc:04}: {:?}", instruction.opcode);
             match instruction.opcode {
                 Opcode::Nop | Opcode::Trap => {}
+                Opcode::PortableFallback => {
+                    let _ =
+                        write!(output, " function={}", instruction.immediate);
+                }
                 Opcode::Const | Opcode::MemorySize => {
                     register(&mut output, instruction.dst);
                     let _ = write!(
@@ -101,11 +105,16 @@ pub fn disassemble(module: &Module) -> String {
                 }
                 Opcode::Add
                 | Opcode::And
-                | Opcode::AtomicAdd
-                | Opcode::AtomicAnd
-                | Opcode::AtomicExchange
-                | Opcode::AtomicOr
-                | Opcode::AtomicXor
+                | Opcode::AtomicAddLittle
+                | Opcode::AtomicAddBig
+                | Opcode::AtomicAndLittle
+                | Opcode::AtomicAndBig
+                | Opcode::AtomicExchangeLittle
+                | Opcode::AtomicExchangeBig
+                | Opcode::AtomicOrLittle
+                | Opcode::AtomicOrBig
+                | Opcode::AtomicXorLittle
+                | Opcode::AtomicXorBig
                 | Opcode::CompareEq
                 | Opcode::CompareGe
                 | Opcode::CompareGt
@@ -135,7 +144,7 @@ pub fn disassemble(module: &Module) -> String {
                     register(&mut output, instruction.immediate as u16);
                     let _ = write!(output, " {}", type_name(instruction.ty));
                 }
-                Opcode::Load => {
+                Opcode::LoadLittle | Opcode::LoadBig => {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
                     let _ = write!(
@@ -149,7 +158,7 @@ pub fn disassemble(module: &Module) -> String {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
                 }
-                Opcode::Store => {
+                Opcode::StoreLittle | Opcode::StoreBig => {
                     register(&mut output, instruction.src0);
                     register(&mut output, instruction.src1);
                     let _ = write!(

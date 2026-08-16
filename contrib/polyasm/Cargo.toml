@@ -21,10 +21,13 @@ workspace = true
 
 [features]
 default = []
-std = ["wasm-direct-core/std"]
+std = ["dep:wasm-direct-core"]
 
 [dependencies]
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["alloc"] }
+polyasm-format = { path = "../polyasm-format", default-features = false }
+
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, optional = true }
 
 [dev-dependencies]
+object = { workspace = true, features = ["read"] }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["std"] }

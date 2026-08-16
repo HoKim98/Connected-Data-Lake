@@ -8,14 +8,12 @@ use polyasm_compiler::{
     graph::Instruction as GraphInstruction, lower_module,
     native::NativeAotCompiler, target::NativeArchitecture,
 };
-use wasm_direct_core::{
-    buf::{Buf, BufMut},
-    vmem::{ExecutableMemory, VirtualMemory},
-};
+use wasm_direct_core::buf::{Buf, BufMut};
 
 use crate::{
     error::{Error, ErrorKind, Result},
     value::Value,
+    virtual_memory::{ExecutableMemory, VirtualMemory},
 };
 
 macro_rules! invoke {
@@ -172,13 +170,6 @@ fn host_architecture() -> NativeArchitecture {
     NativeArchitecture::current()
         .unwrap_or_else(|| unreachable!("unsupported JIT host"))
 }
-
-#[cfg(not(any(
-    target_arch = "aarch64",
-    target_arch = "riscv64",
-    target_arch = "x86_64"
-)))]
-compile_error!("PolyASM JIT supports x86_64, aarch64, and riscv64 hosts");
 
 #[cfg(test)]
 mod tests {

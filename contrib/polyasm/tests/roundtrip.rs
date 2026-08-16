@@ -1,6 +1,7 @@
 use polyasm::{
-    DebugLocation, ErrorKind, Function, Hint, HintKind, Instruction, Module,
-    Opcode, Source, SourceLanguage, Syscall, ValueType, decode, encode,
+    AlwaysScope, AlwaysScopeKind, ByteOrder, DebugLocation, ErrorKind,
+    FORMAT_VERSION, Function, Hint, HintKind, Instruction, Module, Opcode,
+    Source, SourceLanguage, Syscall, ValueType, decode, disassemble, encode,
     limits::MAX_PATH_BYTES, verify,
 };
 
@@ -22,6 +23,19 @@ fn module() -> Module {
         ],
     );
     function.set_source(Some(source));
+    function.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        0x01ff,
+    ));
+    function.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Statement,
+        0,
+        0,
+        0x00ff,
+    ));
+    function.push_always_scope(AlwaysScope::statement_range(0, 1, 0x00ff));
     function.push_hint(Hint::new(HintKind::Machine, 0, 1, 1));
     function.push_location(DebugLocation::new(0, source, 1, 42));
     module.push_function(function);
@@ -35,6 +49,21 @@ fn checksum_rejects_mutation() {
     assert_eq!(
         decode(&bytes).unwrap_err().kind(),
         ErrorKind::ChecksumMismatch
+    );
+}
+
+#[test]
+fn always_scope_metadata_roundtrip_is_deterministic() {
+    let module = module();
+    let decoded = decode(&encode(&module).unwrap()).unwrap();
+    assert_eq!(
+        decoded.functions()[0].always_scopes(),
+        module.functions()[0].always_scopes()
+    );
+    assert_eq!(encode(&decoded).unwrap(), encode(&module).unwrap());
+    assert_eq!(
+        decoded.functions()[0].always_scopes()[2].range(),
+        Some(0..1)
     );
 }
 
@@ -57,6 +86,91 @@ fn module_roundtrip_is_deterministic() {
 }
 
 #[test]
+fn explicit_byte_order_roundtrips() {
+    let mut module = Module::new(1);
+    module.push_function(Function::new(
+        "ordered_memory",
+        vec![ValueType::U32, ValueType::U32],
+        Some(ValueType::U32),
+        vec![ValueType::U32, ValueType::U32, ValueType::U32],
+        vec![
+            Instruction::store(ByteOrder::Little, ValueType::U32, 0, 1, 0),
+            Instruction::load(ByteOrder::Big, ValueType::U32, 2, 0, 4),
+            Instruction::new(
+                Opcode::AtomicXorLittle,
+                ValueType::U32,
+                2,
+                0,
+                1,
+                8,
+            ),
+            Instruction::new(
+                Opcode::AtomicExchangeBig,
+                ValueType::U32,
+                2,
+                0,
+                1,
+                12,
+            ),
+            Instruction::return_(ValueType::U32, 2),
+        ],
+    ));
+
+    let decoded = decode(&encode(&module).unwrap()).unwrap();
+    let code = decoded.functions()[0].code();
+    assert_eq!(code[0].opcode, Opcode::StoreLittle);
+    assert_eq!(code[0].opcode.byte_order(), Some(ByteOrder::Little));
+    let load = code[1];
+    assert_eq!(load.opcode, Opcode::LoadBig);
+    assert_eq!(load.opcode.byte_order(), Some(ByteOrder::Big));
+    assert_eq!(code[2].opcode.byte_order(), Some(ByteOrder::Little),);
+    assert_eq!(code[3].opcode.byte_order(), Some(ByteOrder::Big));
+
+    let text = disassemble(&decoded);
+    for opcode in [
+        "StoreLittle",
+        "LoadBig",
+        "AtomicXorLittle",
+        "AtomicExchangeBig",
+    ] {
+        assert!(text.contains(opcode), "missing {opcode} in {text}");
+    }
+}
+
+#[test]
+fn bytecode_container_is_wasm_little_endian() {
+    let mut module = Module::new(1);
+    module.push_function(Function::new(
+        "bits",
+        vec![],
+        Some(ValueType::U64),
+        vec![ValueType::U64],
+        vec![
+            Instruction::constant(ValueType::U64, 0, 0x0102_0304_0506_0708),
+            Instruction::return_(ValueType::U64, 0),
+        ],
+    ));
+
+    let bytes = encode(&module).unwrap();
+    assert_eq!(&bytes[4..6], &FORMAT_VERSION.to_le_bytes());
+    let instruction = 36 + 28 + "bits".len() + 1;
+    assert_eq!(
+        &bytes[instruction + 8..instruction + 16],
+        &0x0102_0304_0506_0708_i64.to_le_bytes(),
+    );
+}
+
+#[test]
+fn legacy_unordered_memory_bytecode_is_rejected() {
+    let mut bytes = encode(&module()).unwrap();
+    bytes[4..6].copy_from_slice(&2_u16.to_le_bytes());
+    assert_eq!(
+        decode(&bytes).unwrap_err().kind(),
+        ErrorKind::UnsupportedVersion,
+    );
+}
+
+#[test]
 fn verifier_rejects_out_of_range_branch() {
     let mut module = module();
     module.functions_mut()[0].code_mut()[0] = Instruction::branch(100);
@@ -74,6 +188,73 @@ fn verifier_rejects_noncanonical_unused_operands() {
         verify(&module).unwrap_err().kind(),
         ErrorKind::InvalidInstruction
     );
+}
+
+#[test]
+fn verifier_rejects_a_duplicate_always_statement() {
+    let mut module = module();
+    let duplicate = module.functions()[0].always_scopes()[1];
+    module.functions_mut()[0].push_always_scope(duplicate);
+    assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
+}
+
+#[test]
+fn verifier_rejects_an_out_of_range_always_statement() {
+    let mut module = module();
+    module.functions_mut()[0].always_scopes_mut()[1] =
+        AlwaysScope::new(AlwaysScopeKind::Statement, 1, 0, 0);
+    assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
+}
+
+#[test]
+fn verifier_rejects_an_out_of_range_statement_proof() {
+    let mut module = module();
+    module.functions_mut()[0].always_scopes_mut()[2] =
+        AlwaysScope::statement_range(0, 3, 1);
+    assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
+}
+
+#[test]
+fn verifier_rejects_a_reversed_statement_proof() {
+    let mut module = module();
+    module.functions_mut()[0].always_scopes_mut()[2] =
+        AlwaysScope::statement_range(1, 0, 1);
+    assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
+}
+
+#[test]
+fn verifier_rejects_a_duplicate_statement_proof() {
+    let mut module = module();
+    let duplicate = module.functions()[0].always_scopes()[2];
+    module.functions_mut()[0].push_always_scope(duplicate);
+    assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
+}
+
+#[test]
+fn verifier_rejects_an_empty_statement_proof() {
+    let mut module = module();
+    module.functions_mut()[0]
+        .push_always_scope(AlwaysScope::statement_range(0, 0, 1));
+    assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
+}
+
+#[test]
+fn verifier_rejects_an_unknown_always_capability() {
+    let mut module = module();
+    module.functions_mut()[0].always_scopes_mut()[1] = AlwaysScope::new(
+        AlwaysScopeKind::Statement,
+        0,
+        0,
+        polyasm::ALWAYS_CAPABILITY_MASK + 1,
+    );
+    assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
+}
+
+#[test]
+fn verifier_rejects_an_unordered_always_root() {
+    let mut module = module();
+    module.functions_mut()[0].always_scopes_mut().swap(0, 1);
+    assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
 }
 
 #[test]

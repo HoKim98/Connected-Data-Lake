@@ -1,0 +1,364 @@
+//! Fixed-memory `wasm-direct` work lifecycle over numeric function indexes.
+
+extern crate alloc;
+
+use alloc::{sync::Arc, vec::Vec};
+#[cfg(feature = "compiler")]
+use core::fmt;
+use core::{
+    alloc::Layout,
+    ffi::{CStr, c_void},
+    mem::{align_of, size_of},
+    ptr,
+};
+
+#[cfg(feature = "compiler")]
+use polyasm_compiler::{
+    CandidateAvailability, CandidateAvailabilityReason, DemandEvidence,
+    DemandRoot, DemandRootProvenance, ExecutionLane, GlobalPlacementEvidence,
+    GlobalPlacementProof, MeasuredDemandSnapshot, MetricStream, ModuleDigest,
+    PaperIndis2026, RegionAssignment, Workload, WorkloadGeometry,
+    target::Target,
+};
+use polyasm_format::work::{Role, Work};
+use wasm_direct_core::dylib::{
+    abi::{GuestFutureLayout, GuestPoll},
+    handle::GuestWorkHandle,
+};
+
+use crate::{
+    error::{Error, ErrorKind, Result},
+    limits::Limits,
+    memory::LinearMemory,
+    syscall::Host,
+};
+
+#[cfg(feature = "compiler")]
+use crate::{
+    AdaptiveError, AdaptiveUpdate, AutoPlacement, BackendExecution,
+    ExecutionScope, HybridExecutor, RegionExecution, RegionPreparation,
+    RegionRoute, RuntimeOptimizer, Tier1RegionExecutor,
+};
+
+use super::{
+    PortableArtifact, PortableGuestMemory, PortableHost, PortableInstance,
+    UnsupportedPortableHost,
+};
+
+const GUEST_LAYOUT_ALIGN: usize = 4;
+const GUEST_LAYOUT_BYTES: usize = 6 * size_of::<u32>();
+const NO_LOCATION: u32 = u32::MAX;
+
+#[cfg(feature = "compiler")]
+mod demand;
+mod engine;
+#[cfg(feature = "compiler")]
+mod evidence;
+mod lifecycle;
+
+#[cfg(feature = "compiler")]
+use demand::{MeasuredWorkBudget, WorkDemandBudget, WorkDemandState};
+#[cfg(feature = "compiler")]
+pub use demand::{WorkDemand, WorkPollDemand};
+use engine::WorkEngine;
+#[cfg(all(feature = "compiler", test))]
+use evidence::demand_root_digest;
+#[cfg(feature = "compiler")]
+pub use evidence::{
+    WorkExecutionEvidence, WorkExecutionSummary, WorkInvocationEvidence,
+};
+pub use lifecycle::PolyasmWork;
+#[cfg(test)]
+use lifecycle::decode_layout;
+
+/// A single provider shared by graph regions and linked Pulley fallbacks.
+pub trait WorkHost: Host + PortableHost {}
+
+impl<T> WorkHost for T where T: Host + PortableHost {}
+
+/// A decoded PolyASM module with a numeric work-lifecycle table.
+#[derive(Clone)]
+pub struct PolyasmWorkModule<H = UnsupportedPortableHost> {
+    artifact: Arc<PortableArtifact>,
+    #[cfg(feature = "compiler")]
+    domain: Option<Arc<polyasm::Module>>,
+    host: H,
+    limits: Limits,
+}
+
+impl PolyasmWorkModule<UnsupportedPortableHost> {
+    /// Decodes a `POLY` v5 artifact and requires a work-lifecycle section.
+    pub fn decode(bytes: &[u8]) -> Result<Self> {
+        let artifact = PortableArtifact::decode(bytes)?;
+        if artifact.lifecycle().is_none() {
+            return Err(invalid());
+        }
+        Ok(Self {
+            artifact: Arc::new(artifact),
+            #[cfg(feature = "compiler")]
+            domain: polyasm::decode(bytes).ok().map(Arc::new),
+            host: UnsupportedPortableHost,
+            limits: Limits::default(),
+        })
+    }
+}
+
+impl<H> PolyasmWorkModule<H>
+where
+    H: WorkHost,
+{
+    /// Iterates every execution-authoritative numeric work identity.
+    pub fn ids(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
+        let works = self
+            .artifact
+            .lifecycle()
+            .map_or(&[][..], polyasm_format::work::Table::works);
+        works.iter().map(Work::id)
+    }
+
+    /// Replaces the numeric host provider after validating every import.
+    pub fn with_host<T>(self, host: T) -> Result<PolyasmWorkModule<T>>
+    where
+        T: WorkHost,
+    {
+        self.artifact.validate_host(&host)?;
+        Ok(PolyasmWorkModule {
+            artifact: self.artifact,
+            #[cfg(feature = "compiler")]
+            domain: self.domain,
+            host,
+            limits: self.limits,
+        })
+    }
+
+    /// Sets deterministic limits applied independently to each role call.
+    #[inline]
+    pub fn with_limits(mut self, limits: Limits) -> Self {
+        self.limits = limits;
+        self
+    }
+}
+
+impl<H> PolyasmWorkModule<H>
+where
+    H: Clone + WorkHost,
+{
+    /// Selects one work exclusively by its execution-authoritative numeric ID.
+    pub fn get(&self, id: u32) -> Result<PolyasmWorkTemplate<H>> {
+        let table = self.artifact.lifecycle().ok_or_else(invalid)?;
+        let work = table.get(id).cloned().ok_or_else(invalid)?;
+        Ok(PolyasmWorkTemplate {
+            artifact: self.artifact.clone(),
+            #[cfg(feature = "compiler")]
+            domain: self.domain.clone(),
+            heap_alloc: table.heap_alloc(),
+            heap_dealloc: table.heap_dealloc(),
+            host: self.host.clone(),
+            limits: self.limits,
+            work,
+        })
+    }
+}
+
+/// A reusable numeric guest-work template.
+#[derive(Clone)]
+pub struct PolyasmWorkTemplate<H> {
+    artifact: Arc<PortableArtifact>,
+    #[cfg(feature = "compiler")]
+    domain: Option<Arc<polyasm::Module>>,
+    heap_alloc: u32,
+    heap_dealloc: u32,
+    host: H,
+    limits: Limits,
+    work: Work,
+}
+
+impl<H> PolyasmWorkTemplate<H>
+where
+    H: Clone + WorkHost,
+{
+    /// Returns the optional manifest without creating executable work state.
+    #[inline]
+    pub fn manifest_str(&self) -> Option<&CStr> {
+        let manifest = self.work.manifest();
+        if manifest.is_empty() {
+            None
+        } else {
+            CStr::from_bytes_with_nul(manifest).ok()
+        }
+    }
+
+    /// Creates one work over a newly allocated, permanently fixed memory.
+    pub fn instantiate(&self) -> Result<PolyasmWork<H>> {
+        self.instantiate_inner(
+            #[cfg(feature = "compiler")]
+            Workload::queries(1),
+            #[cfg(feature = "compiler")]
+            None,
+            #[cfg(feature = "compiler")]
+            None,
+            #[cfg(feature = "compiler")]
+            None,
+        )
+    }
+
+    /// Creates one work planned for an exact repeated-query byte workload.
+    #[cfg(feature = "compiler")]
+    pub fn instantiate_with_workload(
+        &self,
+        workload: Workload,
+    ) -> Result<PolyasmWork<H>> {
+        if workload.queries == 0 {
+            return Err(invalid());
+        }
+        self.instantiate_inner(workload, None, None, None)
+    }
+
+    /// Creates one work with an enforced complete-lifecycle demand bound.
+    #[cfg(feature = "compiler")]
+    pub fn instantiate_with_workload_and_demand(
+        &self,
+        workload: Workload,
+        demand: WorkDemand,
+    ) -> Result<PolyasmWork<H>> {
+        if workload.queries == 0 {
+            return Err(invalid());
+        }
+        self.instantiate_inner(workload, Some(demand), None, None)
+    }
+
+    /// Creates a portable profiling work bound to one exact query geometry.
+    ///
+    /// Construction calls are included automatically. The caller executes one
+    /// complete representative query and atomically publishes the first
+    /// optimal plan with [`PolyasmWork::complete_measured_bootstrap`].
+    #[cfg(feature = "compiler")]
+    pub fn instantiate_for_measured_bootstrap(
+        &self,
+        workload: Workload,
+        dimensions: &[u8],
+    ) -> Result<PolyasmWork<H>> {
+        let geometry = WorkloadGeometry::new(workload, dimensions)
+            .map_err(|_| missing_demand_bounds())?;
+        self.instantiate_inner(workload, None, Some(geometry), None)
+    }
+
+    /// Creates an optimal work from one complete geometry-bound bootstrap.
+    #[cfg(feature = "compiler")]
+    pub fn instantiate_with_measured_snapshot(
+        &self,
+        snapshot: &MeasuredDemandSnapshot,
+    ) -> Result<PolyasmWork<H>> {
+        let workload = snapshot.geometry().workload();
+        if workload.queries != 1 {
+            return Err(missing_demand_bounds());
+        }
+        self.instantiate_inner(
+            workload,
+            None,
+            Some(snapshot.geometry()),
+            Some(snapshot),
+        )
+    }
+
+    fn instantiate_inner(
+        &self,
+        #[cfg(feature = "compiler")] workload: Workload,
+        #[cfg(feature = "compiler")] demand: Option<WorkDemand>,
+        #[cfg(feature = "compiler")] geometry: Option<WorkloadGeometry>,
+        #[cfg(feature = "compiler")] snapshot: Option<&MeasuredDemandSnapshot>,
+    ) -> Result<PolyasmWork<H>> {
+        #[cfg(feature = "compiler")]
+        let demand = match (&self.domain, demand, geometry, snapshot) {
+            (Some(_), Some(demand), None, None) => {
+                Some(WorkDemandState::Conservative(WorkDemandBudget::new(
+                    demand,
+                    self.work.clone(),
+                    self.heap_alloc,
+                    self.heap_dealloc,
+                    workload,
+                )?))
+            }
+            (Some(_), None, Some(_), None) => {
+                Some(WorkDemandState::Bootstrap {
+                    snapshots: Vec::new(),
+                })
+            }
+            (Some(_), None, Some(_), Some(snapshot)) => Some(
+                WorkDemandState::Measured(MeasuredWorkBudget::new(snapshot)?),
+            ),
+            (Some(_), _, _, _) => return Err(missing_demand_bounds()),
+            (None, _, _, _) => None,
+        };
+        let memory = LinearMemory::new(self.artifact.memory_pages())
+            .ok_or_else(memory_unavailable)?;
+        #[cfg(feature = "compiler")]
+        let bootstrap_reachability = engine::bootstrap_reachability_functions(
+            self.heap_alloc,
+            self.heap_dealloc,
+            &self.work,
+        );
+        let instance = WorkEngine::new(engine::WorkEngineInput {
+            artifact: self.artifact.clone(),
+            #[cfg(feature = "compiler")]
+            bootstrap_reachability,
+            #[cfg(feature = "compiler")]
+            demand,
+            #[cfg(feature = "compiler")]
+            domain: self.domain.clone(),
+            #[cfg(feature = "compiler")]
+            geometry,
+            host: self.host.clone(),
+            memory,
+            #[cfg(feature = "compiler")]
+            snapshot: snapshot.cloned(),
+            #[cfg(feature = "compiler")]
+            workload,
+        })?;
+        PolyasmWork::instantiate(
+            instance,
+            self.heap_alloc,
+            self.heap_dealloc,
+            self.limits,
+            self.work.clone(),
+        )
+    }
+}
+
+#[cfg(feature = "compiler")]
+fn adaptive_runtime_error(
+    error: AdaptiveError<core::convert::Infallible>,
+) -> Error {
+    match error {
+        AdaptiveError::Planner(error) => Error::new(
+            ErrorKind::InvalidModule,
+            error.function().unwrap_or(NO_LOCATION),
+            error.block().unwrap_or(NO_LOCATION),
+        ),
+        AdaptiveError::Runtime(error) => error,
+        AdaptiveError::Telemetry(_) => invalid(),
+    }
+}
+
+#[inline]
+fn invalid() -> Error {
+    Error::new(ErrorKind::InvalidModule, NO_LOCATION, NO_LOCATION)
+}
+
+#[inline]
+fn memory_unavailable() -> Error {
+    Error::new(ErrorKind::MemoryUnavailable, NO_LOCATION, NO_LOCATION)
+}
+
+#[cfg(feature = "compiler")]
+fn missing_demand_bounds() -> Error {
+    Error::new(ErrorKind::MissingDemandBounds, NO_LOCATION, NO_LOCATION)
+}
+
+#[inline]
+fn numeric_overflow() -> Error {
+    Error::new(ErrorKind::NumericOverflow, NO_LOCATION, NO_LOCATION)
+}
+
+#[cfg(test)]
+mod tests;

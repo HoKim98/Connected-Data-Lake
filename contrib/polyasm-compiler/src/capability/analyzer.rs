@@ -2,18 +2,19 @@ extern crate alloc;
 
 use alloc::vec;
 
+use super::proof::AnalysisMetadata;
 use super::{
     AnalysisHints, ArchitectureEligibility, Capability, CapabilityMarker,
     CapabilityReport, InstructionClass, RejectionCollector, RejectionReason,
     Verified, arch, cfg, clock,
     facts::{
         BACKEND_NATIVE, BACKEND_RUST, BACKEND_WASM, InstructionFacts,
-        validate_native_memory,
+        validate_native_memory, validate_static_memory_upper,
     },
-    validate,
+    scope, validate,
 };
 use crate::{
-    error::{Error, ErrorKind, Result},
+    error::Result,
     graph::{Function, Terminator, ValueType},
     target::Target,
 };
@@ -55,6 +56,46 @@ macro_rules! prove_capabilities {
                 );
             }
         )+
+    };
+}
+
+macro_rules! prove_memory_capability {
+    (
+        $capabilities:expr,
+        $rejections:expr,
+        $capability:ident,
+        $structural:expr,
+        $heap:expr,
+        $memory_errors:expr $(,)?
+    ) => {
+        let memory_errors = $memory_errors;
+        if $structural && !$heap && memory_errors.is_empty() {
+            $capabilities |= Capability::$capability.bit();
+        } else {
+            if $heap {
+                $rejections.reject(
+                    Capability::$capability,
+                    RejectionReason::HeapAllocation,
+                    None,
+                    None,
+                );
+            } else if !$structural {
+                $rejections.reject(
+                    Capability::$capability,
+                    RejectionReason::DynamicMemory,
+                    None,
+                    None,
+                );
+            }
+            for error in memory_errors {
+                $rejections.reject(
+                    Capability::$capability,
+                    RejectionReason::MemoryOutOfBounds,
+                    error.block(),
+                    error.instruction(),
+                );
+            }
+        }
     };
 }
 
@@ -150,6 +191,27 @@ impl FunctionAnalyzer {
                     )?;
                 }
             }
+            if matches!(block.terminator, Terminator::PortableFallback { .. }) {
+                native_instructions = false;
+                rust_instructions = false;
+                ebpf_instructions = false;
+                accelerator_instructions = false;
+                block_cycles = None;
+                if reachable {
+                    has_call = true;
+                    has_dynamic_memory = true;
+                    has_float = true;
+                    has_memory_effect = true;
+                    has_nonstatic_memory = true;
+                    reject_capabilities!(
+                        rejections,
+                        [Ebpf, Xdp],
+                        RejectionReason::UnsupportedInstruction,
+                        Some(block_index as u32),
+                        None,
+                    );
+                }
+            }
             if !reachable {
                 continue;
             }
@@ -170,7 +232,9 @@ impl FunctionAnalyzer {
         let straight_line = cfg.reachable_blocks() == 1
             && matches!(
                 function.blocks[function.entry as usize].terminator,
-                Terminator::Return(_) | Terminator::Unreachable
+                Terminator::PortableFallback { .. }
+                    | Terminator::Return(_)
+                    | Terminator::Unreachable
             );
         let static_cycles = clock::static_bound(function, &cfg, block_cycles)?;
         let pure = !has_call
@@ -181,11 +245,13 @@ impl FunctionAnalyzer {
 
         let native = native_instructions
             && validate_native_memory(function, memory_pages).is_ok();
-        #[cfg(feature = "cranelift")]
         let llvm_bridge = native
             && crate::bridge::validate_llvm_eligibility(function).is_ok();
-        #[cfg(not(feature = "cranelift"))]
-        let llvm_bridge = false;
+        let static_memory_errors = memory_pages
+            .map(|memory_pages| {
+                validate_static_memory_upper(function, memory_pages)
+            })
+            .unwrap_or_default();
         prove_capabilities!(
             capabilities,
             rejections;
@@ -195,16 +261,21 @@ impl FunctionAnalyzer {
             LlvmBridge => llvm_bridge => RejectionReason::UnsupportedInstruction,
         );
 
-        prove_capabilities!(
+        prove_memory_capability!(
             capabilities,
-            rejections;
-            StaticMemory => !has_nonstatic_memory && !has_heap => if has_heap {
-                RejectionReason::HeapAllocation
-            } else {
-                RejectionReason::DynamicMemory
-            },
-            StaticMemoryUpper => !has_dynamic_memory && !has_heap =>
-                RejectionReason::DynamicMemory,
+            rejections,
+            StaticMemory,
+            !has_nonstatic_memory,
+            has_heap,
+            &static_memory_errors,
+        );
+        prove_memory_capability!(
+            capabilities,
+            rejections,
+            StaticMemoryUpper,
+            !has_dynamic_memory,
+            has_heap,
+            &static_memory_errors,
         );
 
         let kernel_ebpf_common = !has_call
@@ -257,7 +328,11 @@ impl FunctionAnalyzer {
             Xdp => xdp => ebpf_reason,
         );
 
-        let linux_safe = (kernel_ebpf || xdp) && !has_memory_effect;
+        // The strict kernel emitter has already proved that every memory
+        // access is confined to the verifier-owned 512-byte eBPF stack.
+        // Such local effects are Linux-safe; guest-memory helpers and syscalls
+        // can only enter the separate user-space emitter and remain rejected.
+        let linux_safe = kernel_ebpf || xdp;
         prove_capabilities!(
             capabilities,
             rejections;
@@ -332,18 +407,38 @@ impl FunctionAnalyzer {
             );
         }
 
+        let ceiling = function.capability_ceiling();
+        for capability in Capability::ALL {
+            if capabilities & capability.bit() != 0
+                && ceiling & capability.bit() == 0
+            {
+                rejections.reject(
+                    capability,
+                    RejectionReason::CompilerEvidence,
+                    None,
+                    None,
+                );
+            }
+        }
+        capabilities &= ceiling;
+        let rejections = rejections.into_vec();
+        let scopes =
+            scope::derive(function, capabilities, &rejections, machine_clock);
         Ok(CapabilityReport::new(
             capabilities,
             cfg,
             machine_clock,
             memory_pages,
-            rejections.into_vec(),
-            function.runtime_hints.clone(),
+            rejections,
+            AnalysisMetadata {
+                runtime_hints: function.runtime_hints.clone(),
+                scopes,
+            },
             static_cycles,
         ))
     }
 
-    /// Produces a typed `Always<C>` proof or fails closed.
+    /// Produces typed compiler evidence or fails closed.
     pub fn verify<'a, C>(
         &self,
         function: &'a Function,
@@ -355,7 +450,7 @@ impl FunctionAnalyzer {
         self.verify_for::<C, arch::Current>(function, hints)
     }
 
-    /// Produces architecture-scoped `Always<C, A>` evidence.
+    /// Produces architecture-scoped compiler evidence.
     pub fn verify_for<'a, C, A>(
         &self,
         function: &'a Function,
@@ -366,8 +461,47 @@ impl FunctionAnalyzer {
         A: ArchitectureEligibility,
     {
         let report = self.analyze(function, hints)?;
-        if !report.proves(C::CAPABILITY) || !A::accepts(C::CAPABILITY) {
-            return Err(Error::new(ErrorKind::TargetIneligible));
+        if !report.proves(C::CAPABILITY)
+            || !A::accepts_machine_clock(C::CAPABILITY, report.machine_clock())
+        {
+            return Err(report.proof_error(C::CAPABILITY));
+        }
+        Ok(Verified::new(function, report))
+    }
+
+    /// Produces memory-contextual typed compiler evidence.
+    pub fn verify_with_memory<'a, C>(
+        &self,
+        function: &'a Function,
+        hints: AnalysisHints,
+        memory_pages: u32,
+    ) -> Result<Verified<'a, C>>
+    where
+        C: CapabilityMarker,
+    {
+        self.verify_with_memory_for::<C, arch::Current>(
+            function,
+            hints,
+            memory_pages,
+        )
+    }
+
+    /// Produces architecture-scoped evidence for a fixed guest memory.
+    pub fn verify_with_memory_for<'a, C, A>(
+        &self,
+        function: &'a Function,
+        hints: AnalysisHints,
+        memory_pages: u32,
+    ) -> Result<Verified<'a, C, A>>
+    where
+        C: CapabilityMarker,
+        A: ArchitectureEligibility,
+    {
+        let report = self.analyze_with_memory(function, hints, memory_pages)?;
+        if !report.proves(C::CAPABILITY)
+            || !A::accepts_machine_clock(C::CAPABILITY, report.machine_clock())
+        {
+            return Err(report.proof_error(C::CAPABILITY));
         }
         Ok(Verified::new(function, report))
     }

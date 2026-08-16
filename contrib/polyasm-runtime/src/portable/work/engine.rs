@@ -1,0 +1,503 @@
+#[cfg(feature = "compiler")]
+use alloc::{boxed::Box, vec};
+
+use super::*;
+
+pub(super) struct WorkEngineInput<H>
+where
+    H: WorkHost,
+{
+    pub(super) artifact: Arc<PortableArtifact>,
+    #[cfg(feature = "compiler")]
+    pub(super) bootstrap_reachability: Vec<u32>,
+    #[cfg(feature = "compiler")]
+    pub(super) demand: Option<WorkDemandState>,
+    #[cfg(feature = "compiler")]
+    pub(super) domain: Option<Arc<polyasm::Module>>,
+    #[cfg(feature = "compiler")]
+    pub(super) geometry: Option<WorkloadGeometry>,
+    pub(super) host: H,
+    pub(super) memory: LinearMemory,
+    #[cfg(feature = "compiler")]
+    pub(super) snapshot: Option<MeasuredDemandSnapshot>,
+    #[cfg(feature = "compiler")]
+    pub(super) workload: Workload,
+}
+
+#[cfg(feature = "compiler")]
+pub(super) struct HybridWorkEngine<H>
+where
+    H: WorkHost,
+{
+    pub(super) demand: WorkDemandState,
+    executor: HybridExecutor<H, LinearMemory, Tier1RegionExecutor>,
+    optimizer: RuntimeOptimizer,
+    placement: AutoPlacement,
+}
+
+pub(super) enum WorkEngine<H>
+where
+    H: WorkHost,
+{
+    #[cfg(feature = "compiler")]
+    Hybrid(Box<HybridWorkEngine<H>>),
+    Portable(PortableInstance<LinearMemory, H>),
+}
+
+impl<H> WorkEngine<H>
+where
+    H: WorkHost,
+{
+    pub(super) fn new(input: WorkEngineInput<H>) -> Result<Self> {
+        let WorkEngineInput {
+            artifact,
+            #[cfg(feature = "compiler")]
+            bootstrap_reachability,
+            #[cfg(feature = "compiler")]
+            demand,
+            #[cfg(feature = "compiler")]
+            domain,
+            #[cfg(feature = "compiler")]
+            geometry,
+            host,
+            memory,
+            #[cfg(feature = "compiler")]
+            snapshot,
+            #[cfg(feature = "compiler")]
+            workload,
+        } = input;
+        #[cfg(feature = "compiler")]
+        if let Some(domain) = domain {
+            let demand = demand.ok_or_else(missing_demand_bounds)?;
+            let placement = AutoPlacement::local(workload)?;
+            let regions = Tier1RegionExecutor::new(*placement.board());
+            let mut executor = match (&demand, geometry, snapshot.as_ref()) {
+                (WorkDemandState::Conservative(demand), None, None) => {
+                    HybridExecutor::with_parts_and_roots(
+                        &domain,
+                        memory,
+                        host,
+                        regions,
+                        placement.model(),
+                        placement.workload(),
+                        placement.environment(),
+                        placement.hints(),
+                        demand.roots(),
+                    )?
+                }
+                (WorkDemandState::Bootstrap { .. }, Some(geometry), None)
+                | (WorkDemandState::Measured(_), Some(geometry), Some(_)) => {
+                    HybridExecutor::with_parts_for_measured_bootstrap_reachability(
+                        &domain,
+                        memory,
+                        host,
+                        regions,
+                        placement.model(),
+                        geometry,
+                        placement.environment(),
+                        placement.hints(),
+                        &bootstrap_reachability,
+                    )?
+                }
+                _ => return Err(missing_demand_bounds()),
+            };
+            if let (WorkDemandState::Measured(_), Some(snapshot)) =
+                (&demand, snapshot.as_ref())
+            {
+                RuntimeOptimizer::new()
+                    .replan_measured(
+                        &mut executor,
+                        placement.model(),
+                        placement.workload(),
+                        placement.environment(),
+                        placement.hints(),
+                        &PaperIndis2026,
+                        snapshot,
+                    )
+                    .map_err(adaptive_runtime_error)?;
+            }
+            return Ok(Self::Hybrid(Box::new(HybridWorkEngine {
+                demand,
+                executor,
+                optimizer: RuntimeOptimizer::new(),
+                placement,
+            })));
+        }
+        artifact.instantiate(memory, host).map(Self::Portable)
+    }
+
+    pub(super) fn invoke_record(
+        &mut self,
+        function: u32,
+        args: &[u64],
+        limits: Limits,
+    ) -> Result<u64> {
+        match self {
+            #[cfg(feature = "compiler")]
+            Self::Hybrid(state) => {
+                state.demand.charge(function)?;
+                state.executor.set_limits(limits);
+                let result = state.executor.invoke_record(function, args);
+                if result.is_ok() {
+                    match &mut state.demand {
+                        WorkDemandState::Bootstrap { snapshots } => {
+                            snapshots.push(
+                                state.executor.measured_demand_snapshot()?,
+                            );
+                        }
+                        WorkDemandState::Measured(demand) => {
+                            demand.snapshots.push(
+                                state.executor.measured_demand_snapshot()?,
+                            );
+                        }
+                        WorkDemandState::Conservative(_) => {}
+                    }
+                }
+                result
+            }
+            Self::Portable(instance) => {
+                instance.invoke_record(function, args, limits)
+            }
+        }
+    }
+
+    /// Runs one cancellation-only portable record without placement evidence.
+    pub(super) fn invoke_cancellation_record(
+        &mut self,
+        function: u32,
+        args: &[u64],
+        limits: Limits,
+    ) -> Result<u64> {
+        match self {
+            #[cfg(feature = "compiler")]
+            Self::Hybrid(state) => {
+                state.executor.set_limits(limits);
+                state.executor.invoke_portable_record(function, args)
+            }
+            Self::Portable(instance) => {
+                instance.invoke_record(function, args, limits)
+            }
+        }
+    }
+
+    pub(super) fn memory(&self) -> &dyn PortableGuestMemory {
+        match self {
+            #[cfg(feature = "compiler")]
+            Self::Hybrid(state) => state.executor.portable_memory(),
+            Self::Portable(instance) => instance.memory(),
+        }
+    }
+
+    pub(super) fn memory_mut(&mut self) -> &mut dyn PortableGuestMemory {
+        match self {
+            #[cfg(feature = "compiler")]
+            Self::Hybrid(state) => state.executor.portable_memory_mut(),
+            Self::Portable(instance) => instance.memory_mut(),
+        }
+    }
+
+    pub(super) fn host_mut(&mut self) -> &mut H {
+        match self {
+            #[cfg(feature = "compiler")]
+            Self::Hybrid(state) => state.executor.portable_host_mut(),
+            Self::Portable(instance) => instance.host_mut(),
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn backend_executions(&self) -> &[BackendExecution] {
+        match self {
+            Self::Hybrid(state) => state.executor.region_executor().events(),
+            Self::Portable(_) => &[],
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn candidate_availability(&self) -> &[CandidateAvailability] {
+        match self {
+            Self::Hybrid(state) => state.executor.candidate_availability(),
+            Self::Portable(_) => &[],
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn demand_roots(&self) -> &[DemandRoot] {
+        match self {
+            Self::Hybrid(state) => state.demand.roots(),
+            Self::Portable(_) => &[],
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn placement_evidence(
+        &self,
+    ) -> Option<&GlobalPlacementEvidence> {
+        match self {
+            Self::Hybrid(state) => Some(state.executor.placement_evidence()),
+            Self::Portable(_) => None,
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn plan_epoch(&self) -> u64 {
+        match self {
+            Self::Hybrid(state) => state.executor.plan_epoch(),
+            Self::Portable(_) => 0,
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn region_executions(&self) -> &[RegionExecution] {
+        match self {
+            Self::Hybrid(state) => state.executor.region_executions(),
+            Self::Portable(_) => &[],
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn region_preparations(&self) -> &[RegionPreparation] {
+        match self {
+            Self::Hybrid(state) => state.executor.preparations(),
+            Self::Portable(_) => &[],
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn validate_role(&self, role: Role) -> Result<()> {
+        match self {
+            Self::Hybrid(state) => state.demand.validate_role(role),
+            Self::Portable(_) => Ok(()),
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn is_measured_bootstrap(&self) -> bool {
+        matches!(
+            self,
+            Self::Hybrid(state)
+                if matches!(state.demand, WorkDemandState::Bootstrap { .. })
+        )
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn complete_measured_bootstrap(
+        &mut self,
+        heap_alloc: u32,
+        heap_dealloc: u32,
+        work: &Work,
+    ) -> Result<(AdaptiveUpdate, MeasuredDemandSnapshot)> {
+        let Self::Hybrid(state) = self else {
+            return Err(missing_demand_bounds());
+        };
+        let WorkDemandState::Bootstrap { snapshots } = &mut state.demand else {
+            return Err(missing_demand_bounds());
+        };
+        let snapshot = MeasuredDemandSnapshot::merge(snapshots)
+            .map_err(|_| missing_demand_bounds())?;
+        validate_bootstrap_roots(&snapshot, heap_alloc, heap_dealloc, work)?;
+        let replacement = MeasuredWorkBudget::new(&snapshot)?;
+        let update = state
+            .optimizer
+            .replan_measured(
+                &mut state.executor,
+                state.placement.model(),
+                state.placement.workload(),
+                state.placement.environment(),
+                state.placement.hints(),
+                &PaperIndis2026,
+                &snapshot,
+            )
+            .map_err(adaptive_runtime_error)?;
+        state.demand = WorkDemandState::Measured(replacement);
+        Ok((update, snapshot))
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn complete_measured_execution(&mut self) -> Result<()> {
+        let Self::Hybrid(state) = self else {
+            return Err(missing_demand_bounds());
+        };
+        let WorkDemandState::Measured(demand) = &state.demand else {
+            return Err(missing_demand_bounds());
+        };
+        let observed = MeasuredDemandSnapshot::merge(&demand.snapshots)
+            .map_err(|_| missing_demand_bounds())?;
+        if observed.plan_epoch() != state.executor.plan_epoch()
+            || demand.expected.plan_epoch() >= observed.plan_epoch()
+            || observed.module_digest() != demand.expected.module_digest()
+            || observed.geometry() != demand.expected.geometry()
+            || observed.roots() != demand.expected.roots()
+            || observed.counters() != demand.expected.counters()
+            || state.executor.measured_counters()
+                != Some(demand.expected.counters())
+        {
+            return Err(missing_demand_bounds());
+        }
+        Ok(())
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn refresh_placement<S>(
+        &mut self,
+        source: &mut S,
+    ) -> core::result::Result<Option<AdaptiveUpdate>, AdaptiveError<S::Error>>
+    where
+        S: MetricStream,
+    {
+        match self {
+            Self::Hybrid(state) => {
+                // A measured work already contains construction snapshots for
+                // its current epoch. Replanning in place would retain those
+                // old snapshots beside later calls from the new epoch. A
+                // complete lifecycle must instead be finalized and a fresh
+                // measured instance constructed from the committed snapshot.
+                if !matches!(state.demand, WorkDemandState::Conservative(_)) {
+                    return Err(
+                        AdaptiveError::Runtime(missing_demand_bounds()),
+                    );
+                }
+                let hints = state.placement.hints();
+                let model = state.placement.model().clone();
+                let workload = state.placement.workload();
+                state.optimizer.refresh(
+                    &mut state.executor,
+                    source,
+                    &model,
+                    workload,
+                    state.placement.environment_mut(),
+                    hints,
+                    &PaperIndis2026,
+                )
+            }
+            Self::Portable(_) => Err(AdaptiveError::Runtime(invalid())),
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn set_workload(
+        &mut self,
+        workload: Workload,
+    ) -> Result<AdaptiveUpdate> {
+        if workload.queries == 0 {
+            return Err(invalid());
+        }
+        match self {
+            Self::Hybrid(state) => {
+                let WorkDemandState::Conservative(current) = &state.demand
+                else {
+                    return Err(missing_demand_bounds());
+                };
+                let replacement_demand = current.reset(workload)?;
+                let mut replacement_placement = state.placement.clone();
+                replacement_placement.set_workload(workload)?;
+                let update = state
+                    .optimizer
+                    .replan_with_roots(
+                        &mut state.executor,
+                        replacement_placement.model(),
+                        workload,
+                        replacement_placement.environment(),
+                        replacement_placement.hints(),
+                        &PaperIndis2026,
+                        replacement_demand.roots(),
+                    )
+                    .map_err(adaptive_runtime_error)?;
+                state.placement = replacement_placement;
+                state.demand =
+                    WorkDemandState::Conservative(replacement_demand);
+                Ok(update)
+            }
+            Self::Portable(_) => Err(invalid()),
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn workload(&self) -> Option<Workload> {
+        match self {
+            Self::Hybrid(state) => Some(state.placement.workload()),
+            Self::Portable(_) => None,
+        }
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) const fn is_hybrid(&self) -> bool {
+        matches!(self, Self::Hybrid(_))
+    }
+}
+
+#[cfg(feature = "compiler")]
+pub(super) fn bootstrap_reachability_functions(
+    heap_alloc: u32,
+    heap_dealloc: u32,
+    work: &Work,
+) -> Vec<u32> {
+    let mut functions = vec![
+        heap_alloc,
+        heap_dealloc,
+        work.function(Role::Alloc),
+        work.function(Role::Start),
+        work.function(Role::Poll),
+        work.function(Role::Dealloc),
+    ];
+    functions.sort_unstable();
+    functions.dedup();
+    functions
+}
+
+#[cfg(feature = "compiler")]
+fn validate_bootstrap_roots(
+    snapshot: &MeasuredDemandSnapshot,
+    heap_alloc: u32,
+    heap_dealloc: u32,
+    work: &Work,
+) -> Result<()> {
+    let mut minimum = Vec::<(u32, u64)>::new();
+    for function in [
+        heap_alloc,
+        heap_dealloc,
+        work.function(Role::Alloc),
+        work.function(Role::Start),
+        work.function(Role::Dealloc),
+    ] {
+        if let Some((_, calls)) = minimum
+            .iter_mut()
+            .find(|(candidate, _)| *candidate == function)
+        {
+            *calls = calls.checked_add(1).ok_or_else(numeric_overflow)?;
+        } else {
+            minimum.push((function, 1));
+        }
+    }
+    let poll = work.function(Role::Poll);
+    for root in snapshot.roots() {
+        if root.provenance != DemandRootProvenance::MeasuredComplete
+            || !minimum
+                .iter()
+                .any(|(function, _)| *function == root.function)
+                && root.function != poll
+        {
+            return Err(missing_demand_bounds());
+        }
+        let required = minimum
+            .iter()
+            .find(|(function, _)| *function == root.function)
+            .map_or(0, |(_, calls)| *calls);
+        if root.invocations_per_query < required
+            || (root.function != heap_alloc
+                && root.function != poll
+                && root.invocations_per_query != required)
+        {
+            return Err(missing_demand_bounds());
+        }
+    }
+    if minimum.iter().any(|(function, calls)| {
+        snapshot
+            .roots()
+            .iter()
+            .find(|root| root.function == *function)
+            .is_none_or(|root| root.invocations_per_query < *calls)
+    }) {
+        return Err(missing_demand_bounds());
+    }
+    Ok(())
+}

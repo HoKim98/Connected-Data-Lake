@@ -3,8 +3,14 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use super::{Capability, FunctionCfg, MachineClockHint, Rejection};
-use crate::{graph::Function, target::Target};
+use super::{
+    Capability, FunctionCfg, MachineClockHint, Rejection, ScopeReport,
+};
+use crate::{
+    error::{Error, ErrorKind, Result},
+    graph::Function,
+    target::Target,
+};
 
 /// A complete set of conservative function proofs.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -15,7 +21,13 @@ pub struct CapabilityReport {
     memory_pages: Option<u32>,
     rejections: Vec<Rejection>,
     runtime_hints: Vec<u64>,
+    scopes: Vec<ScopeReport>,
     static_cycles: Option<u64>,
+}
+
+pub(super) struct AnalysisMetadata {
+    pub runtime_hints: Vec<u64>,
+    pub scopes: Vec<ScopeReport>,
 }
 
 macro_rules! capability_proofs {
@@ -47,7 +59,7 @@ impl CapabilityReport {
         machine_clock: Option<MachineClockHint>,
         memory_pages: Option<u32>,
         rejections: Vec<Rejection>,
-        runtime_hints: Vec<u64>,
+        metadata: AnalysisMetadata,
         static_cycles: Option<u64>,
     ) -> Self {
         Self {
@@ -56,7 +68,8 @@ impl CapabilityReport {
             machine_clock,
             memory_pages,
             rejections,
-            runtime_hints,
+            runtime_hints: metadata.runtime_hints,
+            scopes: metadata.scopes,
             static_cycles,
         }
     }
@@ -85,10 +98,54 @@ impl CapabilityReport {
         &self.runtime_hints
     }
 
+    /// Returns automatic `Always` derivation for function and statements.
+    #[inline]
+    pub fn scopes(&self) -> &[ScopeReport] {
+        &self.scopes
+    }
+
+    /// Returns typed evidence for an automatically derived compiler scope.
+    pub fn verify_scope<C>(&self, index: usize) -> Result<VerifiedScope<'_, C>>
+    where
+        C: CapabilityMarker,
+    {
+        self.verify_scope_for::<C, arch::Current>(index)
+    }
+
+    /// Returns architecture-scoped evidence for one compiler scope.
+    pub fn verify_scope_for<C, A>(
+        &self,
+        index: usize,
+    ) -> Result<VerifiedScope<'_, C, A>>
+    where
+        C: CapabilityMarker,
+        A: ArchitectureEligibility,
+    {
+        let scope = self
+            .scopes
+            .get(index)
+            .ok_or(Error::new(ErrorKind::AlwaysViolation))?;
+        if !scope.proves(C::CAPABILITY)
+            || !A::accepts_machine_clock(C::CAPABILITY, self.machine_clock)
+        {
+            return Err(proof_error(scope.rejections(), C::CAPABILITY));
+        }
+        Ok(VerifiedScope {
+            scope,
+            capability: PhantomData,
+        })
+    }
+
     /// Returns the statically calculated cycles, when available.
     #[inline]
     pub const fn static_cycles(&self) -> Option<u64> {
         self.static_cycles
+    }
+
+    /// Returns the machine-clock table used by this analysis.
+    #[inline]
+    pub(super) const fn machine_clock(&self) -> Option<MachineClockHint> {
+        self.machine_clock
     }
 
     /// Returns the verified static schedule, when all timing data is valid.
@@ -108,18 +165,28 @@ impl CapabilityReport {
         polyasm::property::ClockSchedule::new(cycles, clock.clock_hz())
     }
 
-    /// Returns value-carrying `Always<StaticClock>` evidence.
+    /// Returns board-scoped `Always<StaticClock>` evidence.
     #[inline]
-    pub const fn static_clock_proof(
+    pub const fn static_clock_proof_for<A>(
         &self,
-    ) -> Option<polyasm::property::StaticClockProof> {
+    ) -> Option<polyasm::property::StaticClockProof<A>>
+    where
+        A: polyasm::property::StaticClockArchitecture,
+    {
         let Some(schedule) = self.static_clock_schedule() else {
             return None;
         };
+        let Some(clock) = self.machine_clock else {
+            return None;
+        };
+        if !clock.matches_fpga_board(A::BOARD) {
+            return None;
+        }
         // SAFETY: StaticClock is set only after complete CFG timing analysis.
         let proof = unsafe {
             polyasm::property::Proof::<
                 polyasm::property::StaticClock,
+                A,
             >::new_unchecked()
         };
         // SAFETY: The schedule and property proof come from this same report.
@@ -146,7 +213,7 @@ impl CapabilityReport {
                 self.proves(Capability::Verilog)
                     && crate::emit::verilog::FpgaBoard::from_target(name)
                         .is_some_and(|board| {
-                            self.machine_clock == Some(board.clock)
+                            self.machine_clock == Some(board.clock())
                         })
             }
             Target::Cxl => {
@@ -167,19 +234,51 @@ impl CapabilityReport {
         static_memory_proof: StaticMemory => StaticMemory,
         static_memory_upper_proof: StaticMemoryUpper => StaticMemoryUpper,
     );
+
+    pub(super) fn proof_error(&self, capability: Capability) -> Error {
+        proof_error(&self.rejections, capability)
+    }
 }
 
-/// A marker selected through `Always<C>` proof construction.
+fn proof_error(rejections: &[Rejection], capability: Capability) -> Error {
+    let mut error = Error::new(ErrorKind::AlwaysViolation);
+    if let Some(rejection) = rejections
+        .iter()
+        .find(|rejection| rejection.capability == capability)
+    {
+        if let Some(block) = rejection.block {
+            error = error.at_block(block);
+        }
+        if let Some(instruction) = rejection.instruction {
+            error = error.at_instruction(instruction);
+        }
+    }
+    error
+}
+
+/// A property selected for compiler-issued proof construction.
 pub trait CapabilityMarker {
     const CAPABILITY: Capability;
+
+    /// Public language property proven by this compiler capability.
+    type Property: polyasm::property::Property;
 }
 
 /// Architecture marker types shared with the PolyASM language.
 pub use polyasm::property::{Architecture as ArchitectureMarker, arch};
 
-/// Architecture-scoped capability admission used by `Always<C, Arch>`.
+/// Architecture-scoped admission used by compiler-issued evidence.
 pub trait ArchitectureEligibility: ArchitectureMarker {
     fn accepts(capability: Capability) -> bool;
+
+    /// Returns whether architecture admission also accepts this clock table.
+    #[inline]
+    fn accepts_machine_clock(
+        capability: Capability,
+        _machine_clock: Option<MachineClockHint>,
+    ) -> bool {
+        Self::accepts(capability)
+    }
 }
 
 macro_rules! architecture_eligibility {
@@ -195,7 +294,14 @@ macro_rules! architecture_eligibility {
     };
 }
 
-impl ArchitectureEligibility for arch::Current {
+impl ArchitectureEligibility for arch::Host {
+    #[inline]
+    fn accepts(_capability: Capability) -> bool {
+        true
+    }
+}
+
+impl ArchitectureEligibility for arch::Polyasm {
     #[inline]
     fn accepts(_capability: Capability) -> bool {
         true
@@ -207,7 +313,7 @@ architecture_eligibility! {
     Cxl => [StaticMemory, StaticMemoryUpper, Wasm],
     Dpu => [Accelerator, StaticClock, StaticMemory, StaticMemoryUpper],
     Ebpf => [Ebpf, LinuxSafe, StaticClock, StaticMemory, StaticMemoryUpper],
-    Fpga => [StaticClock, StaticMemory, StaticMemoryUpper, Verilog],
+    Fpga => [StaticMemory, StaticMemoryUpper, Verilog],
     Gpu => [Accelerator, StaticClock, StaticMemory, StaticMemoryUpper],
     Riscv64 => [Native, Rust, StaticClock, StaticMemory, StaticMemoryUpper, Wasm],
     Wasm32 => [StaticClock, StaticMemory, StaticMemoryUpper, Wasm],
@@ -215,47 +321,96 @@ architecture_eligibility! {
     Xdp => [LinuxSafe, StaticClock, StaticMemory, StaticMemoryUpper, Xdp],
 }
 
+macro_rules! fpga_architecture_eligibility {
+    ($(
+        $architecture:ident, $constant:ident => {
+            diagnostic_item: $diagnostic_item:literal,
+            target: $target:literal,
+            clock_hz: $clock_hz:literal,
+            atomic: $atomic:ident,
+            cycles: $cycles:expr
+        }
+    ),+ $(,)?) => {
+        $(
+            impl ArchitectureEligibility for arch::$architecture {
+                #[inline]
+                fn accepts(capability: Capability) -> bool {
+                    matches!(
+                        capability,
+                        Capability::StaticClock
+                            | Capability::StaticMemory
+                            | Capability::StaticMemoryUpper
+                            | Capability::Verilog
+                    )
+                }
+
+                #[inline]
+                fn accepts_machine_clock(
+                    capability: Capability,
+                    machine_clock: Option<MachineClockHint>,
+                ) -> bool {
+                    if !Self::accepts(capability) {
+                        return false;
+                    }
+                    if !matches!(
+                        capability,
+                        Capability::StaticClock | Capability::Verilog
+                    ) {
+                        return true;
+                    }
+                    machine_clock.is_some_and(|clock| {
+                        clock.matches_fpga_board(
+                            &polyasm_format::board::$constant,
+                        )
+                    })
+                }
+            }
+        )+
+    };
+}
+
+polyasm_format::polyasm_for_each_fpga_board!(fpga_architecture_eligibility);
+
 /// Capability marker types.
 pub mod marker {
     use super::{Capability, CapabilityMarker};
 
     macro_rules! marker {
-        ($($name:ident),+ $(,)?) => {
+        ($($name:ident => $property:ident),+ $(,)?) => {
             $(
                 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
                 pub struct $name;
 
                 impl CapabilityMarker for $name {
                     const CAPABILITY: Capability = Capability::$name;
+
+                    type Property = polyasm::property::$property;
                 }
             )+
         };
     }
 
     marker!(
-        Accelerator,
-        Ebpf,
-        LinuxSafe,
-        Native,
-        Rust,
-        StaticClock,
-        StaticMemory,
-        StaticMemoryUpper,
-        Verilog,
-        Wasm,
-        Xdp,
+        Accelerator => Accelerator,
+        Cuda => CUDA,
+        Dpa => DPA,
+        Ebpf => EBPF,
+        LinuxSafe => LinuxSafe,
+        LlvmBridge => LLVMBridge,
+        Native => Native,
+        P4 => P4,
+        Ptx => PTX,
+        Rust => Rust,
+        StaticClock => StaticClock,
+        StaticMemory => StaticMemory,
+        StaticMemoryUpper => StaticMemoryUpper,
+        Verilog => Verilog,
+        Wasm => Wasm,
+        Xdp => XDP,
     );
 }
 
-/// A methodless proof trait analogous to the language-level auto trait.
-pub trait Always<C, A = arch::Current>
-where
-    C: CapabilityMarker,
-    A: ArchitectureMarker,
-{
-}
-
-/// A validated function carrying an `Always<C>` proof.
+/// A validated function carrying typed compiler evidence.
 pub struct Verified<'a, C, A = arch::Current>
 where
     C: CapabilityMarker,
@@ -266,11 +421,73 @@ where
     capability: PhantomData<(C, A)>,
 }
 
-impl<C, A> Always<C, A> for Verified<'_, C, A>
+// SAFETY: `Verified` is constructible only through the analyzer's `verify*`
+// APIs, which establish the complete-function property and architecture
+// admission before creating the value.
+unsafe impl<C, A> polyasm::property::CompilerEvidence<C::Property, A>
+    for Verified<'_, C, A>
+where
+    C: CapabilityMarker,
+    A: ArchitectureEligibility,
+{
+}
+
+/// One compiler scope carrying automatically derived typed evidence.
+pub struct VerifiedScope<'a, C, A = arch::Current>
 where
     C: CapabilityMarker,
     A: ArchitectureMarker,
 {
+    scope: &'a ScopeReport,
+    capability: PhantomData<(C, A)>,
+}
+
+// SAFETY: `VerifiedScope` is constructible only through `verify_scope_for`,
+// which checks both the automatically derived scope bit and architecture
+// admission for `C`.
+unsafe impl<C, A> polyasm::property::CompilerEvidence<C::Property, A>
+    for VerifiedScope<'_, C, A>
+where
+    C: CapabilityMarker,
+    A: ArchitectureEligibility,
+{
+}
+
+impl<C, A> VerifiedScope<'_, C, A>
+where
+    C: CapabilityMarker,
+    A: ArchitectureMarker,
+{
+    /// Returns the automatically verified compiler scope.
+    #[inline]
+    pub const fn scope(&self) -> &ScopeReport {
+        self.scope
+    }
+
+    /// Returns the sealed public `Always<C::Property, A>` marker.
+    #[inline]
+    pub const fn always_proof(
+        &self,
+    ) -> polyasm::property::Proof<C::Property, A> {
+        // SAFETY: This value exists only after automatic scope and
+        // architecture verification for `C` succeeds.
+        unsafe { polyasm::property::Proof::new_unchecked() }
+    }
+}
+
+impl<A> VerifiedScope<'_, marker::StaticMemory, A>
+where
+    A: ArchitectureMarker,
+{
+    /// Returns core evidence for this statement, closure, or function scope.
+    #[inline]
+    pub const fn static_memory_proof(
+        &self,
+    ) -> polyasm::property::Proof<polyasm::property::StaticMemory, A> {
+        // SAFETY: `VerifiedScope<StaticMemory, A>` can only be constructed
+        // from automatically derived scope metadata and architecture admission.
+        unsafe { polyasm::property::Proof::new_unchecked() }
+    }
 }
 
 impl<'a, C, A> Verified<'a, C, A>
@@ -300,42 +517,122 @@ where
     pub const fn report(&self) -> &CapabilityReport {
         &self.report
     }
+
+    /// Returns the sealed public `Always<C::Property, A>` marker.
+    #[inline]
+    pub const fn always_proof(
+        &self,
+    ) -> polyasm::property::Proof<C::Property, A> {
+        // SAFETY: `Verified<C, A>` is constructed only after complete graph
+        // and architecture admission for `C` succeeds.
+        unsafe { polyasm::property::Proof::new_unchecked() }
+    }
 }
 
 impl<A> Verified<'_, marker::StaticClock, A>
 where
-    A: ArchitectureMarker,
+    A: polyasm::property::StaticClockArchitecture,
 {
     /// Returns architecture-scoped value-carrying static-clock evidence.
     #[inline]
     pub const fn static_clock_proof(
         &self,
     ) -> Option<polyasm::property::StaticClockProof<A>> {
-        let Some(schedule) = self.report.static_clock_schedule() else {
-            return None;
-        };
-        // SAFETY: `Verified<StaticClock, A>` is constructed only after both
+        self.report.static_clock_proof_for::<A>()
+    }
+}
+
+impl<A> Verified<'_, marker::StaticMemory, A>
+where
+    A: ArchitectureMarker,
+{
+    /// Returns architecture-scoped core `Always<StaticMemory>` evidence.
+    #[inline]
+    pub const fn static_memory_proof(
+        &self,
+    ) -> polyasm::property::Proof<polyasm::property::StaticMemory, A> {
+        // SAFETY: `Verified<StaticMemory, A>` is constructed only after both
         // capability and architecture admission succeed.
-        let proof = unsafe {
-            polyasm::property::Proof::<polyasm::property::StaticClock, A>::new_unchecked()
-        };
-        // SAFETY: The schedule and architecture proof come from this same
-        // verified function.
-        Some(unsafe {
-            polyasm::property::StaticClockProof::new_unchecked(proof, schedule)
-        })
+        unsafe { polyasm::property::Proof::new_unchecked() }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ArchitectureEligibility, arch};
-    use crate::capability::Capability;
+    use alloc::vec;
+
+    use super::{
+        ArchitectureEligibility, Verified, VerifiedScope, arch, marker,
+    };
+    use crate::{
+        capability::{AnalysisHints, Capability, FunctionAnalyzer, ScopeKind},
+        graph::{
+            BasicBlock, Function, Immediate, Instruction, Signature,
+            Terminator, ValueType,
+        },
+    };
+
+    fn require_ebpf<
+        T: polyasm::property::Always<polyasm::property::EBPF, arch::Ebpf>,
+    >(
+        _scope: &T,
+    ) {
+    }
 
     #[test]
     fn architecture_admission_is_target_scoped() {
         assert!(arch::Fpga::accepts(Capability::Verilog));
+        assert!(!arch::Fpga::accepts(Capability::StaticClock));
         assert!(!arch::Fpga::accepts(Capability::Ebpf));
         assert!(arch::Ebpf::accepts(Capability::Ebpf));
+        assert!(arch::XilinxZynq7000At100Mhz::accepts(
+            Capability::StaticClock
+        ));
+        let clock = super::MachineClockHint::from_fpga_board(
+            &polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ,
+        );
+        assert!(arch::XilinxZynq7000At100Mhz::accepts_machine_clock(
+            Capability::StaticClock,
+            Some(clock),
+        ));
+        assert!(!arch::XilinxAlveoU250At250Mhz::accepts_machine_clock(
+            Capability::StaticClock,
+            Some(clock),
+        ));
+    }
+
+    #[test]
+    fn verified_function_closure_and_statement_are_always_values() {
+        let mut function = Function::new(
+            "entry::{closure#0}",
+            Signature {
+                params: vec![],
+                returns: vec![ValueType::U64],
+            },
+        );
+        function.registers.push(ValueType::U64);
+        function.blocks.push(BasicBlock::new(
+            vec![Instruction::Const {
+                dst: 0,
+                value: Immediate::U64(42),
+            }],
+            Terminator::Return(vec![0]),
+        ));
+        let verified: Verified<'_, marker::Ebpf, arch::Ebpf> = FunctionAnalyzer
+            .verify_for(&function, AnalysisHints::default())
+            .unwrap();
+        require_ebpf(&verified);
+        assert_eq!(verified.report().scopes()[0].kind(), ScopeKind::Closure);
+
+        let statement: VerifiedScope<'_, marker::Ebpf, arch::Ebpf> =
+            verified.report().verify_scope_for(1).unwrap();
+        require_ebpf(&statement);
+        assert_eq!(
+            statement.scope().kind(),
+            ScopeKind::Statement {
+                block: 0,
+                instruction: 0,
+            }
+        );
     }
 }

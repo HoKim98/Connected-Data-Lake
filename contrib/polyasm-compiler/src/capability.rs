@@ -7,6 +7,7 @@ pub(crate) mod facts;
 mod model;
 mod proof;
 mod rejection;
+mod scope;
 pub(crate) mod validate;
 
 use self::rejection::RejectionCollector;
@@ -21,31 +22,10 @@ pub use self::{
     clock::{AnalysisHints, InstructionClass, MachineClockHint},
     model::{Capability, Rejection, RejectionReason},
     proof::{
-        Always, ArchitectureEligibility, ArchitectureMarker, CapabilityMarker,
-        CapabilityReport, Verified, arch, marker,
+        ArchitectureEligibility, ArchitectureMarker, CapabilityMarker,
+        CapabilityReport, Verified, VerifiedScope, arch, marker,
     },
+    scope::{ScopeKind, ScopeReport},
 };
-use crate::graph::{Function, Instruction};
-
-#[derive(Copy, Clone)]
-pub(crate) enum PortableBackend {
-    Native,
-    Rust,
-    Wasm,
-}
-
-pub(crate) fn supports_portable_instruction(
-    function: &Function,
-    instruction: &Instruction,
-    backend: PortableBackend,
-) -> bool {
-    let backend = match backend {
-        PortableBackend::Native => facts::BACKEND_NATIVE,
-        PortableBackend::Rust => facts::BACKEND_RUST,
-        PortableBackend::Wasm => facts::BACKEND_WASM,
-    };
-    facts::InstructionFacts::new(function, instruction).supports(backend)
-}
-
 #[cfg(test)]
 mod tests;

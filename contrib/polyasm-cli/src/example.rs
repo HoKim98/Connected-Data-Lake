@@ -1,7 +1,11 @@
-use polyasm::Module;
+extern crate alloc;
+
+use alloc::vec;
+
+use polyasm::{ByteOrder, Function, Instruction, Module, Syscall, ValueType};
 
 /// Bytes transferred by the canonical eDMA/ePipe hello-world module.
-pub use polyasm_runtime::HELLO_MESSAGE;
+pub const HELLO_MESSAGE: &[u8] = b"Hello, PolyASM!\n";
 
 /// Builds a self-contained `.poly` hello-world module.
 ///
@@ -9,7 +13,56 @@ pub use polyasm_runtime::HELLO_MESSAGE;
 /// endpoint `1`, reads it back at a different offset, and sends the result to
 /// ePipe channel `1`.
 pub fn hello() -> Module {
-    polyasm_runtime::edma_epipe_hello()
+    let mut module = Module::new(1);
+    module.push_function(Function::new(
+        "hello",
+        vec![],
+        None,
+        vec![ValueType::U64; 5],
+        vec![
+            Instruction::constant(ValueType::U64, 0, 0),
+            Instruction::constant(
+                ValueType::U64,
+                1,
+                u64::from_le_bytes(*b"Hello, P") as i64,
+            ),
+            Instruction::store(ByteOrder::Little, ValueType::U64, 0, 1, 0),
+            Instruction::constant(
+                ValueType::U64,
+                1,
+                u64::from_le_bytes(*b"olyASM!\n") as i64,
+            ),
+            Instruction::store(ByteOrder::Little, ValueType::U64, 0, 1, 8),
+            Instruction::constant(ValueType::U64, 0, 1),
+            Instruction::constant(ValueType::U64, 1, 0),
+            Instruction::constant(ValueType::U64, 2, 0),
+            Instruction::constant(
+                ValueType::U64,
+                3,
+                HELLO_MESSAGE.len() as i64,
+            ),
+            Instruction::syscall(4, 0, Syscall::EdmaWrite),
+            Instruction::constant(ValueType::U64, 0, 1),
+            Instruction::constant(ValueType::U64, 1, 0),
+            Instruction::constant(ValueType::U64, 2, 32),
+            Instruction::constant(
+                ValueType::U64,
+                3,
+                HELLO_MESSAGE.len() as i64,
+            ),
+            Instruction::syscall(4, 0, Syscall::EdmaRead),
+            Instruction::constant(ValueType::U64, 0, 1),
+            Instruction::constant(ValueType::U64, 1, 32),
+            Instruction::constant(
+                ValueType::U64,
+                2,
+                HELLO_MESSAGE.len() as i64,
+            ),
+            Instruction::syscall(3, 0, Syscall::EpipeSend),
+            Instruction::return_void(),
+        ],
+    ));
+    module
 }
 
 #[cfg(test)]

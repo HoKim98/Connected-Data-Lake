@@ -3,16 +3,16 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::{
-    FORMAT_VERSION, Function, INSTRUCTION_SIZE, MAGIC, Module,
-    checksum::checksum,
+    Function, INSTRUCTION_SIZE, Module,
     error::{Error, ErrorKind},
     format::{
-        FUNCTION_HEADER_SIZE, HEADER_SIZE, HINT_SIZE, LOCATION_SIZE,
+        ALWAYS_SCOPE_SIZE, FUNCTION_HEADER_SIZE, HINT_SIZE, LOCATION_SIZE,
         SOURCE_HEADER_SIZE,
     },
     result::Result,
     verify,
 };
+use polyasm_format::{Header, encode_container};
 
 /// A deterministic `.poly` encoder.
 #[derive(Copy, Clone, Debug, Default)]
@@ -42,29 +42,17 @@ impl Encoder {
         for function in module.functions() {
             encode_function(&mut payload, function)?;
         }
-
-        let payload_len = u32::try_from(payload.0.len())
-            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-        let payload_checksum = checksum(&payload.0);
         let function_count = u32::try_from(module.functions().len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
         let source_count = u32::try_from(module.sources().len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-
-        let mut output = Writer(Vec::with_capacity(
-            HEADER_SIZE.saturating_add(payload.0.len()),
-        ));
-        output.bytes(&MAGIC);
-        output.u16(FORMAT_VERSION);
-        output.u16(0);
-        output.u32(payload_len);
-        output.u64(payload_checksum);
-        output.u32(module.memory_pages());
-        output.u32(module.entry());
-        output.u32(function_count);
-        output.u32(source_count);
-        output.bytes(&payload.0);
-        Ok(output.0)
+        let header = Header::new(
+            module.memory_pages(),
+            module.entry(),
+            function_count,
+            source_count,
+        );
+        Ok(encode_container(header, &payload.0, module.sections())?)
     }
 }
 
@@ -83,6 +71,8 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     let code_count = u32::try_from(function.code().len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+    let always_scope_count = u32::try_from(function.always_scopes().len())
+        .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     let hint_count = u32::try_from(function.hints().len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     let location_count = u32::try_from(function.locations().len())
@@ -95,6 +85,7 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     writer.byte(0);
     writer.u16(register_count);
     writer.u32(code_count);
+    writer.u32(always_scope_count);
     writer.u32(hint_count);
     writer.u32(location_count);
     writer.u32(function.source().unwrap_or(u32::MAX));
@@ -115,6 +106,15 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         writer.u16(instruction.src1);
         writer.i64(instruction.immediate);
         debug_assert_eq!(writer.0.len() - start, INSTRUCTION_SIZE);
+    }
+    for scope in function.always_scopes() {
+        let start = writer.0.len();
+        writer.byte(scope.kind() as u8);
+        writer.bytes(&[0; 3]);
+        writer.u32(scope.block());
+        writer.u32(scope.instruction());
+        writer.u32(scope.capabilities());
+        debug_assert_eq!(writer.0.len() - start, ALWAYS_SCOPE_SIZE);
     }
     for hint in function.hints() {
         let start = writer.0.len();

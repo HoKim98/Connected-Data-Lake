@@ -3,7 +3,7 @@ extern crate alloc;
 use alloc::{vec, vec::Vec};
 use core::mem;
 
-use polyasm::Syscall;
+use polyasm::{ByteOrder, Syscall};
 use polyasm_compiler::graph::AtomicOperator as WasmAtomicOperator;
 
 use crate::{
@@ -12,7 +12,11 @@ use crate::{
     memory::{self, AtomicOperation, GuestMemory, MemoryLayout},
     syscall::{Host, SyscallBuffer, SyscallRequest},
     value::Value,
-    wasm::model::{Instruction, Module, Scalar, ValueType},
+    wasm::model::{Instruction, MemoryGuard, Module, Scalar, ValueType},
+    wasm::{
+        WasmExecutionProfile,
+        protection::{self, WasmExecutionState},
+    },
 };
 
 pub fn invoke<H: Host + ?Sized>(
@@ -22,8 +26,9 @@ pub fn invoke<H: Host + ?Sized>(
     memory: &mut impl GuestMemory,
     host: &mut H,
     limits: Limits,
-    fuel: &mut u64,
+    state: WasmExecutionState<'_>,
 ) -> Result<Vec<Scalar>> {
+    let (fuel, profile) = state.into_parts();
     let layout = MemoryLayout::capture(memory, module.memory_pages)
         .ok_or_else(|| error(ErrorKind::InvalidArgument, function))?;
     let result = Machine {
@@ -32,6 +37,7 @@ pub fn invoke<H: Host + ?Sized>(
         limits,
         memory,
         module,
+        profile,
     }
     .call(function, args, 0);
     if !layout.matches(memory) {
@@ -46,6 +52,7 @@ struct Machine<'module, 'state, M, H: ?Sized> {
     limits: Limits,
     memory: &'state mut M,
     module: &'module Module,
+    profile: &'state mut WasmExecutionProfile,
 }
 
 impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
@@ -110,12 +117,14 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
     ) -> Result<Flow> {
         for instruction in instructions {
             self.spend(frame.function)?;
+            self.profile.instruction();
             match instruction {
                 Instruction::Atomic {
                     offset,
                     operator,
                     width,
-                } => self.atomic(*operator, *width, *offset, frame)?,
+                    order,
+                } => self.atomic(*operator, *width, *order, *offset, frame)?,
                 Instruction::Block(body) => {
                     match self.execute(body, frame, depth)? {
                         Flow::Continue | Flow::Branch(0) => {}
@@ -153,9 +162,10 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
                 }
                 Instruction::Load {
                     align,
+                    guard,
                     offset,
                     opcode,
-                } => self.load(*opcode, *align, *offset, frame)?,
+                } => self.load(*opcode, *align, *offset, *guard, frame)?,
                 Instruction::LocalGet(local) => {
                     let value = *frame.locals.get(*local as usize).ok_or_else(
                         || error(ErrorKind::InvalidWasm, frame.function),
@@ -227,9 +237,10 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
                 }
                 Instruction::Store {
                     align,
+                    guard,
                     offset,
                     opcode,
-                } => self.store(*opcode, *align, *offset, frame)?,
+                } => self.store(*opcode, *align, *offset, *guard, frame)?,
                 Instruction::Syscall { offset, operation } => {
                     self.syscall(*operation, *offset, frame)?;
                 }
@@ -245,6 +256,7 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
         &mut self,
         operator: WasmAtomicOperator,
         width: u8,
+        order: ByteOrder,
         offset: u32,
         frame: &mut Frame,
     ) -> Result<()> {
@@ -275,8 +287,8 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
             usize::from(width),
             value,
             operation,
-            frame.function,
-            offset,
+            order,
+            memory::AccessLocation::new(frame.function, offset),
         )?;
         frame.stack.push(match width {
             4 => Scalar::I32(previous as u32),
@@ -331,10 +343,11 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
     }
 
     fn load(
-        &self,
+        &mut self,
         opcode: u8,
         align: u32,
         offset: u32,
+        guard: MemoryGuard,
         frame: &mut Frame,
     ) -> Result<()> {
         let (length, natural) = match opcode {
@@ -348,8 +361,29 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
             return Err(error(ErrorKind::InvalidWasm, frame.function));
         }
         let address = frame.pop_i32()?;
-        let bytes =
-            self.memory_bytes(address, offset, length, frame.function)?;
+        let bytes = match guard {
+            MemoryGuard::Elided => {
+                // SAFETY: This instruction variant is created only from a
+                // compiler-issued `Always<StaticMemory, Wasm32>` proof.
+                unsafe {
+                    protection::read_elided(
+                        self.memory,
+                        address,
+                        offset,
+                        length,
+                        self.profile,
+                    )
+                }
+            }
+            MemoryGuard::Guarded => protection::read_guarded(
+                self.memory,
+                address,
+                offset,
+                length,
+                self.profile,
+                frame.function,
+            )?,
+        };
         let bits = read_bits(bytes);
         frame.stack.push(match opcode {
             0x28 | 0x2d | 0x2f => Scalar::I32(bits as u32),
@@ -359,23 +393,6 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
             _ => unreachable!(),
         });
         Ok(())
-    }
-
-    fn memory_bytes(
-        &self,
-        address: u32,
-        offset: u32,
-        length: usize,
-        function: u32,
-    ) -> Result<&[u8]> {
-        let start = (address as usize)
-            .checked_add(offset as usize)
-            .ok_or_else(|| error(ErrorKind::MemoryOutOfBounds, function))?;
-        let end = start
-            .checked_add(length)
-            .filter(|&end| end <= self.memory.len())
-            .ok_or_else(|| error(ErrorKind::MemoryOutOfBounds, function))?;
-        Ok(&self.memory.as_slice()[start..end])
     }
 
     fn signature(
@@ -406,6 +423,7 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
         opcode: u8,
         align: u32,
         offset: u32,
+        guard: MemoryGuard,
         frame: &mut Frame,
     ) -> Result<()> {
         let value = frame.pop()?;
@@ -425,18 +443,29 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
         if value.ty() != expected || align > natural {
             return Err(error(ErrorKind::InvalidWasm, frame.function));
         }
-        let start =
-            (address as usize).checked_add(offset as usize).ok_or_else(
-                || error(ErrorKind::MemoryOutOfBounds, frame.function),
-            )?;
-        let end = start
-            .checked_add(length)
-            .filter(|&end| end <= self.memory.len())
-            .ok_or_else(|| {
-                error(ErrorKind::MemoryOutOfBounds, frame.function)
-            })?;
-        self.memory.as_mut_slice()[start..end]
-            .copy_from_slice(&scalar_bits(value).to_le_bytes()[..length]);
+        let bytes = match guard {
+            MemoryGuard::Elided => {
+                // SAFETY: See the corresponding proven load path.
+                unsafe {
+                    protection::write_elided(
+                        self.memory,
+                        address,
+                        offset,
+                        length,
+                        self.profile,
+                    )
+                }
+            }
+            MemoryGuard::Guarded => protection::write_guarded(
+                self.memory,
+                address,
+                offset,
+                length,
+                self.profile,
+                frame.function,
+            )?,
+        };
+        bytes.copy_from_slice(&scalar_bits(value).to_le_bytes()[..length]);
         Ok(())
     }
 }
@@ -668,6 +697,30 @@ fn numeric(opcode: u8, frame: &mut Frame) -> Result<()> {
                 return Err(error(ErrorKind::InvalidWasm, frame.function));
             };
             frame.stack.push(Scalar::I64(u64::from(value)));
+        }
+        0xbc => {
+            let Scalar::F32(value) = frame.pop()? else {
+                return Err(error(ErrorKind::InvalidWasm, frame.function));
+            };
+            frame.stack.push(Scalar::I32(value));
+        }
+        0xbd => {
+            let Scalar::F64(value) = frame.pop()? else {
+                return Err(error(ErrorKind::InvalidWasm, frame.function));
+            };
+            frame.stack.push(Scalar::I64(value));
+        }
+        0xbe => {
+            let Scalar::I32(value) = frame.pop()? else {
+                return Err(error(ErrorKind::InvalidWasm, frame.function));
+            };
+            frame.stack.push(Scalar::F32(value));
+        }
+        0xbf => {
+            let Scalar::I64(value) = frame.pop()? else {
+                return Err(error(ErrorKind::InvalidWasm, frame.function));
+            };
+            frame.stack.push(Scalar::F64(value));
         }
         _ => return Err(error(ErrorKind::InvalidWasm, frame.function)),
     }

@@ -13,19 +13,11 @@ pub struct LlvmBridgeEmitter;
 
 impl LlvmBridgeEmitter {
     /// Emits an LLVM textual module without loading or executing LLVM.
-    #[cfg(feature = "cranelift")]
     pub fn emit(&self, module: &Module) -> Result<String> {
         enabled::emit_module(module)
     }
 
-    /// Reports that the Cranelift bridge feature is required.
-    #[cfg(not(feature = "cranelift"))]
-    pub fn emit(&self, _module: &Module) -> Result<String> {
-        Err(Error::new(ErrorKind::TargetIneligible))
-    }
-
     /// Emits NVVM-compatible LLVM text through the same verified CLIF path.
-    #[cfg(feature = "cranelift")]
     pub fn emit_cuda(
         &self,
         function: &Function,
@@ -33,19 +25,8 @@ impl LlvmBridgeEmitter {
     ) -> Result<String> {
         enabled::emit_cuda(function, memory_pages)
     }
-
-    /// Reports that the Cranelift bridge feature is required.
-    #[cfg(not(feature = "cranelift"))]
-    pub fn emit_cuda(
-        &self,
-        _function: &Function,
-        _memory_pages: u32,
-    ) -> Result<String> {
-        Err(Error::new(ErrorKind::TargetIneligible))
-    }
 }
 
-#[cfg(feature = "cranelift")]
 mod enabled {
     use alloc::{
         collections::{BTreeMap, BTreeSet},
@@ -913,6 +894,7 @@ mod tests {
         function.registers.push(ValueType::U32);
         function.blocks.push(BasicBlock::new(
             vec![Instruction::Load {
+                order: polyasm::ByteOrder::Little,
                 ty: ValueType::U32,
                 width: MemoryWidth::U32,
                 dst: 0,

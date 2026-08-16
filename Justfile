@@ -271,6 +271,35 @@ dev-test *ARGS: install-dev
     @just _cargo_run "nextest run --package 'wasm-direct-core' --features 'builtins-extra,standalone'" {{ ARGS }}
     @just _cargo_run "miri nextest run --package 'wasm-direct-core' --features 'builtins-extra,standalone'" {{ ARGS }}
 
+polyasm-target-build:
+    @cargo build --locked \
+        --package polyasm-cargo-example \
+        --no-default-features \
+        --target polyasm-unknown-unknown
+
+polyasm-target-run: polyasm-target-build
+    @cargo build --locked \
+        --package polyasm-cli \
+        --no-default-features \
+        --features hosted,jit,pinned-memory \
+        --bin polytime
+    @./target/debug/polytime validate \
+        target/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly
+    @./target/debug/polytime run \
+        target/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly \
+        --show-placement
+
+polyasm-target-test:
+    @cargo test --locked \
+        --package polyasm-cli \
+        --no-default-features \
+        --features hosted,jit,pinned-memory \
+        --test cargo_recovery \
+        -- --nocapture --test-threads=1
+
+validate-polyasm:
+    @env -u CARGO_HOME -u CARGO_NET_GIT_FETCH_WITH_CLI -u IO_URING_CAPACITY ./hack/polyasm/validate.sh
+
 # Development Environment Functions
 
 install-dependencies:

@@ -2,7 +2,7 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 
-use crate::{Instruction, ValueType};
+use crate::{Instruction, Section, ValueType};
 
 stable_enum! {
     /// A source language preserved by PolyASM debug information.
@@ -76,6 +76,105 @@ impl DebugLocation {
 }
 
 stable_enum! {
+    /// A MIR scope receiving compiler-issued `Always` evidence.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum AlwaysScopeKind: u8 {
+        Closure = 0,
+        Function = 1,
+        Statement = 2,
+        StatementRange = 3
+    }
+    from_byte(u8), "Decodes a stable compiler-scope tag."
+}
+
+/// Preserved property report for one function, closure, or statement.
+///
+/// Serialized reports are untrusted audit and debugging metadata. A target
+/// admission decision or typed [`crate::property::Proof`] must reanalyze the
+/// decoded control-flow graph instead of trusting these capability bits.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AlwaysScope {
+    block: u32,
+    capabilities: u32,
+    instruction: u32,
+    kind: AlwaysScopeKind,
+}
+
+impl AlwaysScope {
+    /// Creates one preserved scope report.
+    #[inline]
+    pub const fn new(
+        kind: AlwaysScopeKind,
+        block: u32,
+        instruction: u32,
+        capabilities: u32,
+    ) -> Self {
+        Self {
+            block,
+            capabilities,
+            instruction,
+            kind,
+        }
+    }
+
+    /// Records the compiler's requested property for the exact nonempty
+    /// half-open instruction range `start..end`.
+    ///
+    /// Like every [`AlwaysScope`], this is audit metadata after serialization;
+    /// decoded capability bits never grant target admission.
+    #[inline]
+    pub const fn statement_range(
+        start: u32,
+        end: u32,
+        capabilities: u32,
+    ) -> Self {
+        Self {
+            block: start,
+            capabilities,
+            instruction: end,
+            kind: AlwaysScopeKind::StatementRange,
+        }
+    }
+
+    /// Returns the normalized graph block, or `u32::MAX` for a root scope.
+    #[inline]
+    pub const fn block(&self) -> u32 {
+        self.block
+    }
+
+    /// Returns the capability bits reported when the artifact was produced.
+    ///
+    /// This value is not proof authority for an untrusted decoded artifact.
+    #[inline]
+    pub const fn capabilities(&self) -> u32 {
+        self.capabilities
+    }
+
+    /// Returns the instruction within `block`, or `u32::MAX` for a root.
+    #[inline]
+    pub const fn instruction(&self) -> u32 {
+        self.instruction
+    }
+
+    /// Returns the normalized MIR scope kind.
+    #[inline]
+    pub const fn kind(&self) -> AlwaysScopeKind {
+        self.kind
+    }
+
+    /// Returns the exact nonempty half-open PC range recorded for a statement.
+    #[inline]
+    pub const fn range(&self) -> Option<core::ops::Range<u32>> {
+        match self.kind {
+            AlwaysScopeKind::StatementRange => {
+                Some(self.block..self.instruction)
+            }
+            _ => None,
+        }
+    }
+}
+
+stable_enum! {
     /// The optimization layer consuming a hint.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum HintKind: u8 { Machine = 0, Compiler = 1, Runtime = 2 }
@@ -107,6 +206,7 @@ impl Hint {
 /// A typed PolyASM function.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
+    always_scopes: Vec<AlwaysScope>,
     code: Vec<Instruction>,
     hints: Vec<Hint>,
     locations: Vec<DebugLocation>,
@@ -127,6 +227,7 @@ impl Function {
         code: Vec<Instruction>,
     ) -> Self {
         Self {
+            always_scopes: Vec::new(),
             code,
             hints: Vec::new(),
             locations: Vec::new(),
@@ -136,6 +237,20 @@ impl Function {
             result,
             source: None,
         }
+    }
+
+    /// Returns preserved property reports for normalized compiler scopes.
+    ///
+    /// These reports are audit metadata, not target-admission authority.
+    #[inline]
+    pub fn always_scopes(&self) -> &[AlwaysScope] {
+        &self.always_scopes
+    }
+
+    /// Returns mutable compiler-issued scope metadata.
+    #[inline]
+    pub fn always_scopes_mut(&mut self) -> &mut Vec<AlwaysScope> {
+        &mut self.always_scopes
     }
 
     /// Returns the instruction stream.
@@ -180,6 +295,12 @@ impl Function {
         self.hints.push(hint)
     }
 
+    /// Preserves one compiler-issued function, closure, or statement marker.
+    #[inline]
+    pub fn push_always_scope(&mut self, scope: AlwaysScope) {
+        self.always_scopes.push(scope)
+    }
+
     /// Appends a debug location.
     #[inline]
     pub fn push_location(&mut self, location: DebugLocation) {
@@ -217,6 +338,7 @@ pub struct Module {
     entry: u32,
     functions: Vec<Function>,
     memory_pages: u32,
+    sections: Vec<Section>,
     sources: Vec<Source>,
 }
 
@@ -228,6 +350,7 @@ impl Module {
             entry: 0,
             functions: Vec::new(),
             memory_pages,
+            sections: Vec::new(),
             sources: Vec::new(),
         }
     }
@@ -268,6 +391,19 @@ impl Module {
         let index = self.sources.len() as u32;
         self.sources.push(source);
         index
+    }
+
+    /// Appends a checksummed executable or metadata section.
+    pub fn push_section(&mut self, section: Section) -> u32 {
+        let index = self.sections.len() as u32;
+        self.sections.push(section);
+        index
+    }
+
+    /// Returns all v5 container sections in encoded order.
+    #[inline]
+    pub fn sections(&self) -> &[Section] {
+        &self.sections
     }
 
     /// Sets the entry function index.

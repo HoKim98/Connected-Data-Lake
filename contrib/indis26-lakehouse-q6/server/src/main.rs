@@ -1,23 +1,37 @@
 use std::{
     collections::BTreeSet,
+    fmt,
     fs::{create_dir_all, read_to_string},
     io::{BufRead, BufReader, Read, Write},
-    mem,
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream},
+    str::FromStr,
     sync::{Arc, Mutex},
     thread,
     time::Duration,
 };
 
+#[cfg(feature = "polyasm")]
+use std::{collections::BTreeMap, mem::size_of};
+
 use clap::Parser;
+#[cfg(feature = "polyasm")]
+use polyasm_host::{CorePortableHost, map_result};
+#[cfg(all(feature = "polyasm", test))]
+use polyasm_runtime::WorkloadGeometry;
+#[cfg(feature = "polyasm")]
+use polyasm_runtime::{
+    MeasuredDemandSnapshot, PolyasmWork, PolyasmWorkModule,
+    WorkExecutionSummary, Workload, polyasm_compiler::ExecutionLane,
+};
+#[cfg(feature = "wasmtime")]
+use wasm_direct_core::dylib::wasmtime::{WasmWork, WasmtimeEngineBuilder};
 use wasm_direct_core::{
     RuntimeBuilder,
     default::TryDefault,
-    dylib::{
-        handle::{GuestWorkHandleExt, TypedGuestWork, TypedGuestWorkCall},
-        wasmtime::WasmtimeEngineBuilder,
-    },
+    dylib::handle::{GuestWorkHandle, GuestWorkHandleExt, TypedGuestWork},
+    error::{Error, bail},
     fd::AsRawFd,
+    net::peer_ip,
     result::Result,
 };
 use wasm_direct_http::{
@@ -25,22 +39,196 @@ use wasm_direct_http::{
     LazyHttpHandle, StaticHttpRouter,
 };
 
+#[cfg(any(
+    all(feature = "polyasm", feature = "wasmtime"),
+    not(any(feature = "polyasm", feature = "wasmtime")),
+))]
+compile_error!(
+    "select exactly one Q6 server execution engine: `polyasm` or `wasmtime`"
+);
+
 type Arch = u32;
 type Router = StaticHttpRouter<()>;
+#[cfg(feature = "polyasm")]
+struct ExecutionProfile {
+    snapshot: MeasuredDemandSnapshot,
+    source_geometry: Vec<Q6SourceGeometry>,
+}
+#[cfg(feature = "polyasm")]
+type CompletedExecution = MeasuredDemandSnapshot;
+#[cfg(feature = "wasmtime")]
+struct CompletedExecution;
 
-const unsafe fn erase_lifetime<'a, Params, Results, Handle>(
-    call: TypedGuestWorkCall<Params, Results, &mut Handle>,
-) -> TypedGuestWorkCall<Params, Results, &'a mut Handle> {
-    unsafe {
-        mem::transmute::<
-            TypedGuestWorkCall<Params, Results, &mut Handle>,
-            TypedGuestWorkCall<Params, Results, &'a mut Handle>,
-        >(call)
+#[cfg(feature = "polyasm")]
+fn selected_plan_evidence(
+    summary: WorkExecutionSummary,
+    lanes: impl IntoIterator<Item = ExecutionLane>,
+) -> Result<String> {
+    let mut retained = [0_usize; 4];
+    for lane in lanes {
+        let index = match lane {
+            ExecutionLane::EbpfKernel => 0,
+            ExecutionLane::EbpfUser => 1,
+            ExecutionLane::VerilogEmulator => 2,
+            ExecutionLane::Wasm => 3,
+            ExecutionLane::VerilogDevice | ExecutionLane::OtherDevice => {
+                continue;
+            }
+        };
+        retained[index] = retained[index].checked_add(1).ok_or_else(|| {
+            Error::InvalidData(format_args!(
+                "PolyASM retained-candidate count overflow"
+            ))
+        })?;
+    }
+    if retained.contains(&0) {
+        bail!(
+            InvalidData,
+            "PolyASM selected plan lacks complete four-lane candidate coverage"
+        )
+    }
+    Ok(format!(
+        "schema=selected-plan-v1 integrity=verified plan_optimal=true \
+         selected_ebpf_kernel_completed={} \
+         selected_ebpf_user_completed={} \
+         selected_verilog_emulator_completed={} selected_wasm_completed={} \
+         candidate_ebpf_kernel_retained={} candidate_ebpf_user_retained={} \
+         candidate_verilog_emulator_retained={} candidate_wasm_retained={}",
+        summary.ebpf_kernel,
+        summary.ebpf_user,
+        summary.verilog,
+        summary.wasm,
+        retained[0],
+        retained[1],
+        retained[2],
+        retained[3],
+    ))
+}
+
+#[derive(Copy, Clone, Debug)]
+enum Kind {
+    #[cfg(feature = "polyasm")]
+    Polyasm,
+    #[cfg(feature = "wasmtime")]
+    Wasmtime,
+}
+
+impl Default for Kind {
+    fn default() -> Self {
+        #[cfg(all(feature = "wasmtime", not(feature = "polyasm")))]
+        return Self::Wasmtime;
+
+        #[cfg(all(not(feature = "wasmtime"), feature = "polyasm"))]
+        return Self::Polyasm;
+    }
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            #[cfg(feature = "polyasm")]
+            Self::Polyasm => "polyasm",
+            #[cfg(feature = "wasmtime")]
+            Self::Wasmtime => "wasmtime",
+        })
+    }
+}
+
+impl FromStr for Kind {
+    type Err = Error;
+
+    fn from_str(value: &str) -> ::core::result::Result<Self, Self::Err> {
+        match value {
+            #[cfg(feature = "polyasm")]
+            "polyasm" => Ok(Self::Polyasm),
+            #[cfg(feature = "wasmtime")]
+            "wasm" | "wasmtime" => Ok(Self::Wasmtime),
+            _ => bail!(
+                InvalidInput,
+                "invalid kind for this single-engine Q6 server binary"
+            ),
+        }
+    }
+}
+
+#[derive(Debug, clap::Args)]
+struct EngineOptions {
+    #[cfg(feature = "wasmtime")]
+    #[command(flatten)]
+    wasmtime: WasmtimeEngineBuilder,
+}
+
+trait GuestHttpWork: GuestWorkHandle {
+    fn alloc_http(&mut self) -> Result<(Arch, *mut LazyHttpHandle<Arch>)>;
+
+    fn complete_execution(&mut self) -> Result<Option<CompletedExecution>>;
+}
+
+#[cfg(feature = "polyasm")]
+impl GuestHttpWork for PolyasmWork<CorePortableHost> {
+    fn alloc_http(&mut self) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
+        map_result(self.alloc_uninit())
+    }
+
+    fn complete_execution(&mut self) -> Result<Option<CompletedExecution>> {
+        if self.is_measured_bootstrap() {
+            let (update, snapshot) =
+                map_result(self.complete_measured_bootstrap())?;
+            let evidence = self.placement_evidence().ok_or_else(|| {
+                Error::InvalidData(format_args!(
+                    "Q6 bootstrap completion lacks placement evidence"
+                ))
+            })?;
+            if !evidence.optimal {
+                bail!(InvalidData, "Q6 bootstrap did not commit an optimum")
+            }
+            eprintln!(
+                "POLYASM_WORK_BOOTSTRAP_COMPLETE workload=q6-production \
+                 epoch={} invalidated_regions={} roots={} counters={} \
+                 fingerprint={} optimal=1",
+                self.plan_epoch(),
+                update.invalidated_regions(),
+                snapshot.roots().len(),
+                snapshot.counters().len(),
+                evidence.plan_fingerprint,
+            );
+            return Ok(Some(snapshot));
+        }
+        map_result(self.complete_measured_execution())?;
+        let summary = map_result(self.verify_execution_integrity())?;
+        let evidence = self.execution_evidence();
+        let selected = selected_plan_evidence(
+            summary,
+            evidence.invocations().iter().flat_map(|invocation| {
+                invocation
+                    .candidate_availability()
+                    .iter()
+                    .map(|candidate| candidate.activation.lane)
+            }),
+        )?;
+        eprintln!("POLYASM_WORK_EXECUTION workload=q6-production {selected}");
+        Ok(None)
+    }
+}
+
+#[cfg(feature = "wasmtime")]
+impl GuestHttpWork for WasmWork<Arch> {
+    fn alloc_http(&mut self) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
+        self.alloc_uninit()
+    }
+
+    #[inline]
+    fn complete_execution(&mut self) -> Result<Option<CompletedExecution>> {
+        Ok(None)
     }
 }
 
 #[derive(Debug, Parser)]
 struct Args {
+    /// Runtime used for the unchanged lakehouse Q6 guest source.
+    #[arg(long, default_value_t)]
+    kind: Kind,
+
     #[arg(long)]
     module: String,
 
@@ -60,7 +248,7 @@ struct Args {
     declared_load_peer: Vec<IpAddr>,
 
     #[command(flatten)]
-    engine: WasmtimeEngineBuilder,
+    engine: EngineOptions,
 
     #[command(flatten)]
     server: HttpServerPoolBuilder,
@@ -192,6 +380,258 @@ fn invalid_data(message: &'static str) -> std::io::Error {
     std::io::Error::new(std::io::ErrorKind::InvalidData, message)
 }
 
+fn request_input_bytes(handle: &HttpHandle) -> Result<u64> {
+    let mut values = handle
+        .headers()
+        .into_iter()
+        .filter(|header| header.name.eq_ignore_ascii_case("content-length"));
+    let value = values.next().ok_or_else(|| {
+        Error::InvalidData(format_args!(
+            "Q6 workload requires exactly one Content-Length header"
+        ))
+    })?;
+    if values.next().is_some() {
+        bail!(
+            InvalidData,
+            "Q6 workload has multiple Content-Length headers"
+        )
+    }
+    let value = std::str::from_utf8(value.value).map_err(|_| {
+        Error::InvalidData(format_args!("Content-Length is not UTF-8"))
+    })?;
+    parse_content_length(value)
+}
+
+#[cfg(feature = "polyasm")]
+#[derive(Debug, serde::Deserialize)]
+struct Q6InputFile {
+    file: String,
+    path: String,
+}
+
+#[cfg(feature = "polyasm")]
+#[derive(Debug, serde::Deserialize)]
+struct Q6Request {
+    schema_version: String,
+    record_id: String,
+    files: Vec<Q6InputFile>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct Q6SourceGeometry {
+    bytes: u64,
+    digest: [u64; 4],
+    path: String,
+}
+
+#[cfg(feature = "polyasm")]
+#[derive(Debug)]
+struct Q6RequestGeometry {
+    dimensions: Vec<u8>,
+    sources: Vec<Q6SourceGeometry>,
+    workload_input_bytes: u64,
+}
+
+#[cfg(feature = "polyasm")]
+impl Q6RequestGeometry {
+    fn verify_sources(&self) -> Result<()> {
+        for expected in &self.sources {
+            if source_geometry(&expected.path)? != *expected {
+                bail!(
+                    InvalidData,
+                    "Q6 Parquet input changed during one invocation"
+                )
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "polyasm")]
+fn update_geometry_digest(
+    lanes: &mut [u64; 4],
+    length: &mut u64,
+    bytes: &[u8],
+) -> Result<()> {
+    for (offset, &byte) in bytes.iter().enumerate() {
+        let offset = u64::try_from(offset).map_err(|_| {
+            Error::InvalidData(format_args!("Q6 geometry exceeds u64"))
+        })?;
+        let index = length.checked_add(offset).ok_or_else(|| {
+            Error::InvalidData(format_args!("Q6 geometry exceeds u64"))
+        })?;
+        for (lane, hash) in lanes.iter_mut().enumerate() {
+            *hash ^= u64::from(byte) | (index.wrapping_add(lane as u64) << 8);
+            *hash = hash.wrapping_mul(
+                0x0000_0100_0000_01b3_u64.wrapping_add((lane as u64) << 1),
+            );
+            *hash ^= hash.rotate_right(17 + lane as u32);
+        }
+    }
+    *length = length
+        .checked_add(u64::try_from(bytes.len()).map_err(|_| {
+            Error::InvalidData(format_args!("Q6 geometry exceeds u64"))
+        })?)
+        .ok_or_else(|| {
+            Error::InvalidData(format_args!("Q6 geometry exceeds u64"))
+        })?;
+    Ok(())
+}
+
+#[cfg(feature = "polyasm")]
+fn source_geometry(path: &str) -> Result<Q6SourceGeometry> {
+    use std::os::unix::fs::MetadataExt;
+
+    let path_metadata = std::fs::symlink_metadata(path)?;
+    if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
+        bail!(
+            InvalidData,
+            "Q6 input path is not a regular non-symlink file"
+        )
+    }
+    let mut file = std::fs::File::open(path)?;
+    let metadata = file.metadata()?;
+    let identity = |metadata: &std::fs::Metadata| {
+        (
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        )
+    };
+    if !metadata.is_file() || identity(&metadata) != identity(&path_metadata) {
+        bail!(InvalidData, "Q6 input identity changed before it was read")
+    }
+
+    let mut digest = [
+        0xcbf2_9ce4_8422_2325,
+        0x8422_2325_cbf2_9ce4,
+        0x9e37_79b9_7f4a_7c15,
+        0x517c_c1b7_2722_0a95,
+    ];
+    let mut bytes = 0_u64;
+    let mut buffer = [0_u8; 65_536];
+    loop {
+        let count = file.read(&mut buffer)?;
+        if count == 0 {
+            break;
+        }
+        update_geometry_digest(&mut digest, &mut bytes, &buffer[..count])?;
+    }
+    let final_metadata = file.metadata()?;
+    if bytes != metadata.len()
+        || identity(&final_metadata) != identity(&metadata)
+    {
+        bail!(InvalidData, "Q6 input changed while its geometry was read")
+    }
+    for (lane, hash) in digest.iter_mut().enumerate() {
+        *hash ^= bytes.rotate_left(11_u32.wrapping_add(lane as u32));
+    }
+    Ok(Q6SourceGeometry {
+        bytes,
+        digest,
+        path: path.to_owned(),
+    })
+}
+
+#[cfg(feature = "polyasm")]
+fn append_dimension(dimensions: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
+    let length = u64::try_from(bytes.len()).map_err(|_| {
+        Error::InvalidData(format_args!("Q6 dimension exceeds u64"))
+    })?;
+    dimensions.extend_from_slice(&length.to_le_bytes());
+    dimensions.extend_from_slice(bytes);
+    Ok(())
+}
+
+#[cfg(feature = "polyasm")]
+fn request_geometry(
+    path: &str,
+    query: &str,
+    input_bytes: u64,
+    body: &[u8],
+) -> Result<Q6RequestGeometry> {
+    let body_bytes = u64::try_from(body.len()).map_err(|_| {
+        Error::InvalidData(format_args!("Q6 HTTP body length exceeds u64"))
+    })?;
+    if body_bytes != input_bytes {
+        bail!(
+            InvalidData,
+            "Q6 Content-Length differs from the buffered body"
+        )
+    }
+    let request: Q6Request = serde_json::from_slice(body).map_err(|_| {
+        Error::InvalidData(format_args!("invalid Q6 Result Return request"))
+    })?;
+    if request.schema_version != "indis26.result-return-request.v1"
+        || request.record_id.is_empty()
+        || request.files.is_empty()
+    {
+        bail!(InvalidData, "invalid Q6 Result Return request identity")
+    }
+
+    let mut dimensions = b"polyasm-q6-http-geometry-v3\0".to_vec();
+    append_dimension(&mut dimensions, path.as_bytes())?;
+    append_dimension(&mut dimensions, query.as_bytes())?;
+    append_dimension(&mut dimensions, body)?;
+    dimensions.extend_from_slice(
+        &u64::try_from(request.files.len())
+            .map_err(|_| {
+                Error::InvalidData(format_args!("Q6 input count exceeds u64"))
+            })?
+            .to_le_bytes(),
+    );
+
+    let mut sources = Vec::with_capacity(request.files.len());
+    let mut workload_input_bytes = body_bytes;
+    for input in request.files {
+        if input.file.is_empty() || input.path.is_empty() {
+            bail!(InvalidData, "Q6 input has an empty identity or path")
+        }
+        let source = source_geometry(&input.path)?;
+        workload_input_bytes = workload_input_bytes
+            .checked_add(source.bytes)
+            .ok_or_else(|| {
+            Error::InvalidData(format_args!("Q6 workload bytes overflow"))
+        })?;
+        append_dimension(&mut dimensions, input.file.as_bytes())?;
+        append_dimension(&mut dimensions, input.path.as_bytes())?;
+        dimensions.extend_from_slice(&source.bytes.to_le_bytes());
+        for word in source.digest {
+            dimensions.extend_from_slice(&word.to_le_bytes());
+        }
+        sources.push(source);
+    }
+    Ok(Q6RequestGeometry {
+        dimensions,
+        sources,
+        workload_input_bytes,
+    })
+}
+
+#[cfg(feature = "wasmtime")]
+fn request_geometry(
+    _handle: &HttpHandle,
+    _input_bytes: u64,
+) -> Result<Vec<u8>> {
+    Ok(b"wasmtime-q6-request-v1".to_vec())
+}
+
+fn parse_content_length(value: &str) -> Result<u64> {
+    if value.is_empty()
+        || (value.len() > 1 && value.starts_with('0'))
+        || !value.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        bail!(InvalidData, "Content-Length is not an unsigned decimal")
+    }
+    value.parse::<u64>().map_err(|_| {
+        Error::InvalidData(format_args!("Content-Length exceeds u64"))
+    })
+}
+
 fn valid_record_id(value: &str) -> bool {
     !value.is_empty()
         && value.bytes().all(|byte| {
@@ -205,7 +645,7 @@ fn valid_phase(value: &str) -> bool {
 
 fn proc_ip(value: &str) -> std::io::Result<IpAddr> {
     let mut bytes = Vec::with_capacity(value.len() / 2);
-    for pair in value.as_bytes().chunks_exact(2) {
+    for pair in value.as_bytes().as_chunks::<2>().0 {
         let pair =
             std::str::from_utf8(pair).map_err(|_| invalid_data("proc IP"))?;
         bytes.push(
@@ -223,7 +663,7 @@ fn proc_ip(value: &str) -> std::io::Result<IpAddr> {
             .into())
         }
         16 => {
-            for word in bytes.chunks_exact_mut(4) {
+            for word in bytes.as_chunks_mut::<4>().0 {
                 word.reverse();
             }
             let address = Ipv6Addr::from(
@@ -251,11 +691,11 @@ fn scan_table(
             continue;
         }
         // Skip lines we cannot parse rather than failing the whole scan: under
-        // heavy connection churn (large TIME_WAIT table) a single /proc read can
-        // momentarily yield a torn line. A real peer connection spans thousands
-        // of 1 ms scans, so skipping one malformed line cannot hide a peer, and
-        // this avoids spurious capture drops that would void an otherwise-clean
-        // observation.
+        // heavy connection churn (large TIME_WAIT table) a single /proc read
+        // can momentarily yield a torn line. A real peer connection
+        // spans thousands of 1 ms scans, so skipping one malformed line
+        // cannot hide a peer, and this avoids spurious capture drops
+        // that would void an otherwise-clean observation.
         let Some((local_ip, port)) = fields[1].split_once(':') else {
             continue;
         };
@@ -307,37 +747,6 @@ fn start_socket_monitor(observer: Arc<EndpointObserver>) {
             thread::sleep(Duration::from_millis(1));
         }
     });
-}
-
-fn peer_ip(fd: i32) -> std::io::Result<IpAddr> {
-    let mut address: libc::sockaddr_storage = unsafe { mem::zeroed() };
-    let mut length =
-        libc::socklen_t::try_from(size_of::<libc::sockaddr_storage>())
-            .map_err(|_| invalid_data("sockaddr length overflow"))?;
-    let status = unsafe {
-        libc::getpeername(
-            fd,
-            (&raw mut address).cast::<libc::sockaddr>(),
-            &raw mut length,
-        )
-    };
-    if status != 0 {
-        return Err(std::io::Error::last_os_error());
-    }
-    match i32::from(address.ss_family) {
-        libc::AF_INET => {
-            let address =
-                unsafe { &*((&raw const address).cast::<libc::sockaddr_in>()) };
-            Ok(Ipv4Addr::from(address.sin_addr.s_addr.to_ne_bytes()).into())
-        }
-        libc::AF_INET6 => {
-            let address = unsafe {
-                &*((&raw const address).cast::<libc::sockaddr_in6>())
-            };
-            Ok(Ipv6Addr::from(address.sin6_addr.s6_addr).into())
-        }
-        _ => Err(invalid_data("unsupported peer address family")),
-    }
 }
 
 fn handle_observer_control(
@@ -431,28 +840,36 @@ fn start_endpoint_observer(
     Ok(observer)
 }
 
-async fn serve(
-    module_path: String,
-    engine_builder: WasmtimeEngineBuilder,
+async fn serve_template<W, F, G>(
+    instantiate: F,
+    remember: G,
     server_builder: HttpServerPoolBuilder,
     observer: Arc<EndpointObserver>,
-) -> Result<()> {
-    let engine = engine_builder.build()?;
-    let module = engine.load::<Arch>(&module_path)?;
-    let template = module.get("rpc".into(), "http".into())?;
-
-    let mut probe = template.instantiate()?;
+) -> Result<()>
+where
+    W: GuestHttpWork + 'static,
+    F: Clone + Fn(u64, &[u8]) -> Result<W> + Send + Sync + 'static,
+    G: Clone
+        + Fn(&[u8], &[Q6SourceGeometry], CompletedExecution) -> Result<()>
+        + Send
+        + Sync
+        + 'static,
+{
+    let mut probe = instantiate(1, b"polyasm-q6-http-route-probe-v1")?;
     let route: HttpRoutePatternOwned = probe.manifest()?;
     drop(probe);
 
     let result_return_port = server_builder.addr.port();
+    let handler_instantiate = instantiate.clone();
+    let handler_remember = remember.clone();
     let handler = move || {
-        let mut work: TypedGuestWork<(Arch,), (), _> =
-            template.instantiate().ok()?.typed().ok()?;
-        let (virtual_address, physical_address) =
-            work.alloc_uninit::<LazyHttpHandle<Arch>>().ok()?;
+        let instantiate = handler_instantiate.clone();
+        let remember = handler_remember.clone();
         let observer = Arc::clone(&observer);
         Some(move |mut handle: HttpHandle| {
+            let instantiate = instantiate.clone();
+            let remember = remember.clone();
+            let input_bytes = request_input_bytes(&handle);
             let record_id = handle
                 .get_header_first("x-indis26-record-id")
                 .map(str::to_owned);
@@ -468,10 +885,47 @@ async fn serve(
                 ),
                 Err(_) => observer.capture_drop(result_return_port),
             }
-            unsafe {
-                physical_address.as_mut_unchecked().clone_from(&mut handle)
-            };
-            unsafe { erase_lifetime(work(virtual_address)) }
+            async move {
+                let input_bytes = match input_bytes {
+                    Ok(input_bytes) => input_bytes,
+                    Err(error) => return Err(error),
+                };
+                #[cfg(feature = "polyasm")]
+                let request = {
+                    let path = handle.path().to_owned();
+                    let query =
+                        handle.query_str().unwrap_or_default().to_owned();
+                    let body = handle.buffer_body().await?;
+                    request_geometry(&path, &query, input_bytes, body)?
+                };
+                #[cfg(feature = "wasmtime")]
+                let geometry = request_geometry(&handle, input_bytes)?;
+                #[cfg(feature = "polyasm")]
+                let mut instance = instantiate(
+                    request.workload_input_bytes,
+                    &request.dimensions,
+                )?;
+                #[cfg(feature = "wasmtime")]
+                let mut instance = instantiate(input_bytes, &geometry)?;
+                let (virtual_address, physical_address) =
+                    instance.alloc_http()?;
+                let mut instance: TypedGuestWork<(Arch,), (), _> =
+                    instance.typed()?;
+                unsafe {
+                    physical_address.as_mut_unchecked().clone_from(&mut handle)
+                };
+                let result = instance(virtual_address).await;
+                result?;
+                #[cfg(feature = "polyasm")]
+                request.verify_sources()?;
+                if let Some(snapshot) = instance.complete_execution()? {
+                    #[cfg(feature = "polyasm")]
+                    remember(&request.dimensions, &request.sources, snapshot)?;
+                    #[cfg(feature = "wasmtime")]
+                    remember(&geometry, &[], snapshot)?;
+                }
+                Ok(())
+            }
         })
     };
 
@@ -483,8 +937,152 @@ async fn serve(
     closed
 }
 
+#[cfg(feature = "polyasm")]
+async fn serve_polyasm(
+    module_path: String,
+    server_builder: HttpServerPoolBuilder,
+    observer: Arc<EndpointObserver>,
+) -> Result<()> {
+    let bytes = std::fs::read(module_path)?;
+    let module = map_result(PolyasmWorkModule::decode(&bytes))?;
+    let host = CorePortableHost::new()?;
+    let module = map_result(module.with_host(host))?;
+    let id = polyasm_runtime::polyasm::polyasm_format::work::compiler_id(
+        "rpc", "http",
+    );
+    let template = map_result(module.get(id))?;
+    let profiles =
+        Arc::new(Mutex::new(BTreeMap::<Vec<u8>, ExecutionProfile>::new()));
+    let instantiate_profiles = Arc::clone(&profiles);
+    let remember_profiles = Arc::clone(&profiles);
+    serve_template(
+        move |input_bytes, geometry| {
+            let route_probe = geometry == b"polyasm-q6-http-route-probe-v1";
+            let workload = Workload {
+                queries: 1,
+                input_bytes_per_query: input_bytes,
+                output_bytes_per_query: size_of::<i64>() as u64,
+            };
+            let snapshot = instantiate_profiles
+                .lock()
+                .map_err(|_| {
+                    Error::InvalidData(format_args!(
+                        "Q6 profile cache lock poisoned"
+                    ))
+                })?
+                .get(geometry)
+                .map(|profile| {
+                    for expected in &profile.source_geometry {
+                        if source_geometry(&expected.path)? != *expected {
+                            bail!(
+                                InvalidData,
+                                "Q6 cached Parquet input content changed"
+                            )
+                        }
+                    }
+                    Ok(profile.snapshot.clone())
+                })
+                .transpose()?;
+            let work = match snapshot {
+                Some(snapshot) => map_result(
+                    template.instantiate_with_measured_snapshot(&snapshot),
+                )?,
+                None => map_result(
+                    template
+                        .instantiate_for_measured_bootstrap(workload, geometry),
+                )?,
+            };
+            let evidence = work.placement_evidence().ok_or_else(|| {
+                Error::InvalidData(format_args!(
+                    "PolyASM did not retain Q6 placement evidence"
+                ))
+            })?;
+            if work.is_measured_bootstrap() {
+                if evidence.optimal {
+                    bail!(InvalidData, "Q6 bootstrap claimed an optimum")
+                }
+                if !route_probe {
+                    eprintln!(
+                        "POLYASM_WORK_BOOTSTRAP workload=q6-production \
+                         queries=1 input_bytes_per_query={input_bytes} \
+                         output_bytes_per_query=8 epoch={} fingerprint={} \
+                         optimal=0",
+                        work.plan_epoch(),
+                        evidence.plan_fingerprint,
+                    );
+                }
+            } else {
+                if !evidence.optimal {
+                    bail!(InvalidData, "Q6 measured plan is not optimal")
+                }
+                eprintln!(
+                    "POLYASM_WORK_PLACEMENT workload=q6-production queries=1 \
+                     input_bytes_per_query={input_bytes} \
+                     output_bytes_per_query=8 epoch={} fingerprint={} \
+                     optimal=1",
+                    work.plan_epoch(),
+                    evidence.plan_fingerprint,
+                );
+            }
+            Ok(work)
+        },
+        move |geometry, source_geometry, snapshot| {
+            let mut profiles = remember_profiles.lock().map_err(|_| {
+                Error::InvalidData(format_args!(
+                    "Q6 profile cache lock poisoned"
+                ))
+            })?;
+            let profile = ExecutionProfile {
+                snapshot,
+                source_geometry: source_geometry.to_vec(),
+            };
+            if let Some(current) = profiles.get(geometry)
+                && (current.snapshot != profile.snapshot
+                    || current.source_geometry != profile.source_geometry)
+            {
+                bail!(InvalidData, "Q6 geometry produced a different profile")
+            }
+            profiles.insert(geometry.to_vec(), profile);
+            Ok(())
+        },
+        server_builder,
+        observer,
+    )
+    .await
+}
+
+async fn serve(
+    kind: Kind,
+    module_path: String,
+    engine: EngineOptions,
+    server_builder: HttpServerPoolBuilder,
+    observer: Arc<EndpointObserver>,
+) -> Result<()> {
+    match kind {
+        #[cfg(feature = "polyasm")]
+        Kind::Polyasm => {
+            let _ = engine;
+            serve_polyasm(module_path, server_builder, observer).await
+        }
+        #[cfg(feature = "wasmtime")]
+        Kind::Wasmtime => {
+            let engine = engine.wasmtime.build()?;
+            let module = engine.load::<Arch>(&module_path)?;
+            let template = module.get("rpc".into(), "http".into())?;
+            serve_template(
+                move |_, _| template.instantiate(),
+                |_, _, _| Ok(()),
+                server_builder,
+                observer,
+            )
+            .await
+        }
+    }
+}
+
 fn main() -> Result<()> {
     let Args {
+        kind,
         module,
         peer_probe_addr,
         observer_only,
@@ -510,13 +1108,50 @@ fn main() -> Result<()> {
     }
     let runtime = RuntimeBuilder::try_default()?;
     runtime.try_block_on(async move {
-        serve(module, engine, server, observer).await
+        serve(kind, module, engine, server, observer).await
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "polyasm")]
+    #[test]
+    fn selected_plan_schema_separates_execution_from_retained_candidates() {
+        let schema = selected_plan_evidence(
+            WorkExecutionSummary {
+                ebpf_kernel: 0,
+                ebpf_user: 0,
+                verilog: 0,
+                wasm: 3,
+            },
+            [
+                ExecutionLane::EbpfKernel,
+                ExecutionLane::EbpfUser,
+                ExecutionLane::VerilogEmulator,
+                ExecutionLane::Wasm,
+            ],
+        )
+        .unwrap();
+
+        assert_eq!(
+            schema,
+            "schema=selected-plan-v1 integrity=verified plan_optimal=true \
+             selected_ebpf_kernel_completed=0 \
+             selected_ebpf_user_completed=0 \
+             selected_verilog_emulator_completed=0 selected_wasm_completed=3 \
+             candidate_ebpf_kernel_retained=1 candidate_ebpf_user_retained=1 \
+             candidate_verilog_emulator_retained=1 candidate_wasm_retained=1",
+        );
+        assert!(
+            selected_plan_evidence(
+                WorkExecutionSummary::default(),
+                [ExecutionLane::Wasm],
+            )
+            .is_err()
+        );
+    }
 
     #[test]
     fn oracle_is_the_only_additional_observation_phase() {
@@ -532,5 +1167,115 @@ mod tests {
     fn proc_ipv4_mapped_ipv6_is_canonicalized_to_ipv4() {
         let address = proc_ip("0000000000000000FFFF0000331B300A").unwrap();
         assert_eq!(address, "10.48.27.51".parse::<IpAddr>().unwrap());
+    }
+
+    #[test]
+    fn content_length_is_exact_and_fail_closed() {
+        assert_eq!(parse_content_length("0").unwrap(), 0);
+        assert_eq!(parse_content_length("1048576").unwrap(), 1_048_576);
+        assert!(parse_content_length("").is_err());
+        assert!(parse_content_length("+1").is_err());
+        assert!(parse_content_length("01").is_err());
+        assert!(parse_content_length("1 ").is_err());
+        assert!(parse_content_length("18446744073709551616").is_err());
+    }
+
+    #[cfg(feature = "polyasm")]
+    #[test]
+    fn measured_geometry_binds_body_and_parquet_content() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
+        let file = std::env::temp_dir().join(format!(
+            "polyasm-q6-server-{}-{}.parquet",
+            std::process::id(),
+            NEXT_FILE.fetch_add(1, Ordering::Relaxed),
+        ));
+        std::fs::write(&file, b"aaaa").unwrap();
+        let symlink = file.with_extension("symlink");
+        std::os::unix::fs::symlink(&file, &symlink).unwrap();
+        assert!(source_geometry(symlink.to_str().unwrap()).is_err());
+        std::fs::remove_file(&symlink).unwrap();
+        let path = file.to_str().unwrap();
+        let body = |record_id: &str| {
+            format!(
+                "{{\"schema_version\":\"indis26.result-return-request.v1\",\
+                 \"record_id\":\"{record_id}\",\"files\":[{{\"file\":\
+                 \"{path}\",\"path\":\"{path}\"}}]}}"
+            )
+            .into_bytes()
+        };
+        let left_body = body("same-a");
+        let right_body = body("same-b");
+        assert_eq!(left_body.len(), right_body.len());
+
+        let left = request_geometry(
+            "/query",
+            "depth=1",
+            left_body.len() as u64,
+            &left_body,
+        )
+        .unwrap();
+        let right = request_geometry(
+            "/query",
+            "depth=1",
+            right_body.len() as u64,
+            &right_body,
+        )
+        .unwrap();
+        assert_ne!(left.dimensions, right.dimensions);
+        assert_eq!(left.workload_input_bytes, left_body.len() as u64 + 4);
+
+        std::fs::write(&file, b"bbbb").unwrap();
+        let changed = request_geometry(
+            "/query",
+            "depth=1",
+            left_body.len() as u64,
+            &left_body,
+        )
+        .unwrap();
+        assert_ne!(left.dimensions, changed.dimensions);
+        assert_eq!(left.workload_input_bytes, changed.workload_input_bytes);
+        assert!(left.verify_sources().is_err());
+
+        let workload = Workload {
+            queries: 1,
+            input_bytes_per_query: changed.workload_input_bytes,
+            output_bytes_per_query: 8,
+        };
+        let body_geometry =
+            WorkloadGeometry::new(workload, &right.dimensions).unwrap();
+        let changed_geometry =
+            WorkloadGeometry::new(workload, &changed.dimensions).unwrap();
+        assert_ne!(
+            body_geometry.dimension_digest(),
+            changed_geometry.dimension_digest()
+        );
+        assert!(
+            request_geometry(
+                "/query",
+                "depth=1",
+                left_body.len() as u64 - 1,
+                &left_body,
+            )
+            .is_err()
+        );
+        std::fs::remove_file(file).unwrap();
+    }
+
+    #[test]
+    fn kind_parser_accepts_only_the_compiled_engine() {
+        #[cfg(feature = "polyasm")]
+        {
+            assert!(matches!("polyasm".parse::<Kind>(), Ok(Kind::Polyasm)));
+            assert!("wasmtime".parse::<Kind>().is_err());
+            assert!("wasm".parse::<Kind>().is_err());
+        }
+        #[cfg(feature = "wasmtime")]
+        {
+            assert!(matches!("wasmtime".parse::<Kind>(), Ok(Kind::Wasmtime)));
+            assert!(matches!("wasm".parse::<Kind>(), Ok(Kind::Wasmtime)));
+            assert!("polyasm".parse::<Kind>().is_err());
+        }
     }
 }

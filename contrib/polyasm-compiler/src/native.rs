@@ -161,6 +161,26 @@ mod tests {
     }
 
     #[test]
+    fn compiles_guest_nop_for_every_native_architecture() {
+        let mut function = Function::new("nop", Signature::default());
+        function.blocks.push(BasicBlock::new(
+            vec![Instruction::Nop],
+            Terminator::Return(vec![]),
+        ));
+        for architecture in [
+            NativeArchitecture::Aarch64,
+            NativeArchitecture::Riscv64,
+            NativeArchitecture::X86_64,
+        ] {
+            let artifact = NativeAotCompiler::new()
+                .compile(&function, architecture)
+                .unwrap();
+            assert!(artifact.clif.contains("nop"));
+            assert!(!artifact.code.is_empty());
+        }
+    }
+
+    #[test]
     fn memory_uses_a_hidden_base_abi() {
         let mut function = Function::new(
             "load",
@@ -172,6 +192,7 @@ mod tests {
         function.registers.push(ValueType::U64);
         function.blocks.push(BasicBlock::new(
             vec![Instruction::Load {
+                order: polyasm::ByteOrder::Big,
                 ty: ValueType::U64,
                 width: MemoryWidth::U64,
                 dst: 0,
@@ -179,16 +200,26 @@ mod tests {
             }],
             Terminator::Return(vec![0]),
         ));
-        let artifact = NativeAotCompiler::new()
-            .compile(&function, NativeArchitecture::X86_64)
-            .unwrap();
-        assert!(artifact.hidden_guest_memory);
-        assert!(artifact.clif.contains("(i64) -> i64"));
-        assert!(
-            !artifact
-                .clif
-                .contains(&polyasm::LINEAR_MEMORY_BASE.to_string())
-        );
+        for architecture in [
+            NativeArchitecture::Aarch64,
+            NativeArchitecture::Riscv64,
+            NativeArchitecture::X86_64,
+        ] {
+            let artifact = NativeAotCompiler::new()
+                .compile(&function, architecture)
+                .unwrap_or_else(|error| {
+                    panic!("{architecture:?} failed to compile: {error:?}")
+                });
+            assert!(artifact.hidden_guest_memory);
+            assert!(artifact.clif.contains("(i64) -> i64"));
+            assert!(artifact.clif.contains(" little"));
+            assert!(artifact.clif.contains("bswap"));
+            assert!(
+                !artifact
+                    .clif
+                    .contains(&polyasm::LINEAR_MEMORY_BASE.to_string())
+            );
+        }
     }
 
     #[test]
@@ -203,6 +234,7 @@ mod tests {
         function.registers.push(ValueType::U64);
         function.blocks.push(BasicBlock::new(
             vec![Instruction::Load {
+                order: polyasm::ByteOrder::Little,
                 ty: ValueType::U64,
                 width: MemoryWidth::U64,
                 dst: 0,

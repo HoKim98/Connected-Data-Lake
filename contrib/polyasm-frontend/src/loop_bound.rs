@@ -260,63 +260,33 @@ fn block_declares(block: &Block, name: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use alloc::{boxed::Box, string::String, vec};
+    use polyasm::SourceLanguage;
 
-    use crate::ast::{
-        BinaryOperator, Block, Expression, ExpressionKind, IntegerLiteral,
-        ScalarType, Statement, StatementKind,
+    use crate::{
+        ast::{ScalarType, StatementKind},
+        parser::parse,
     };
 
     use super::{Counter, prove};
 
-    fn variable(name: &str) -> Expression {
-        Expression {
-            kind: ExpressionKind::Variable(String::from(name)),
-            offset: 0,
-        }
-    }
-
-    fn integer(value: u64) -> Expression {
-        Expression {
-            kind: ExpressionKind::Integer(IntegerLiteral { ty: None, value }),
-            offset: 0,
-        }
-    }
-
-    fn binary(
-        lhs: Expression,
-        operator: BinaryOperator,
-        rhs: Expression,
-    ) -> Expression {
-        Expression {
-            kind: ExpressionKind::Binary {
-                lhs: Box::new(lhs),
-                operator,
-                rhs: Box::new(rhs),
-            },
-            offset: 0,
-        }
-    }
-
     #[test]
     fn monotonic_counter_has_an_exact_bound() {
-        let condition = binary(variable("x"), BinaryOperator::Less, integer(7));
-        let body = Block {
-            statements: vec![Statement {
-                kind: StatementKind::Assign {
-                    name: String::from("x"),
-                    value: binary(
-                        variable("x"),
-                        BinaryOperator::Add,
-                        integer(2),
-                    ),
-                },
-                offset: 0,
-            }],
-            tail: None,
+        let program = parse(
+            "fn run() -> i32 {\n\
+             let mut x: i32 = 1;\n\
+             while x < 7 { x = x + 2; }\n\
+             x\n\
+             }",
+            SourceLanguage::Rust,
+        )
+        .unwrap();
+        let StatementKind::While { body, condition } =
+            &program.functions[0].body.statements[1].kind
+        else {
+            panic!("LALRPOP did not produce the expected while statement")
         };
         assert_eq!(
-            prove(&condition, &body, |name| (name == "x").then_some(Counter {
+            prove(condition, body, |name| (name == "x").then_some(Counter {
                 initial: Some(1),
                 mutable: true,
                 ty: ScalarType::I32,

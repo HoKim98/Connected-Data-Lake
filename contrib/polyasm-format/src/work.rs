@@ -1,0 +1,587 @@
+//! Numeric work-lifecycle authority shared by every executable backend.
+
+extern crate alloc;
+
+use alloc::vec::Vec;
+
+use crate::{
+    Section, SectionKind,
+    error::{Error, ErrorKind},
+    limits::{MAX_SECTION_BYTES, MAX_WORKS},
+    result::Result,
+};
+
+/// The work-lifecycle section-local format version.
+pub const VERSION: u16 = 1;
+
+const COMPILER_ID_DOMAIN: &[u8] = b"polyasm-work-v1";
+const FNV_OFFSET: u32 = 2_166_136_261;
+const FNV_PRIME: u32 = 16_777_619;
+const HASHED_ID: u32 = 1 << 31;
+
+const HEADER_SIZE: usize = 12;
+const WORK_HEADER_SIZE: usize = 28;
+const NO_FUNCTION: u32 = u32::MAX;
+
+/// Resolves one canonical compiler symbol to a stable numeric work identity.
+///
+/// This function is for compilers and audit tooling only. Executable loaders
+/// must dispatch the numeric ID serialized in [`Work`] and never resolve a
+/// namespace or name. Producers must reject a collision between distinct
+/// canonical symbols in the same artifact.
+pub const fn compiler_id(namespace: &str, name: &str) -> u32 {
+    let mut hash = hash_bytes(FNV_OFFSET, COMPILER_ID_DOMAIN);
+    hash = hash_byte(hash, 0xff);
+    hash = hash_bytes(hash, namespace.as_bytes());
+    hash = hash_byte(hash, 0xff);
+    hash = hash_bytes(hash, name.as_bytes());
+    HASHED_ID | (hash & !HASHED_ID)
+}
+
+const fn hash_byte(hash: u32, byte: u8) -> u32 {
+    (hash ^ byte as u32).wrapping_mul(FNV_PRIME)
+}
+
+const fn hash_bytes(mut hash: u32, bytes: &[u8]) -> u32 {
+    let mut index = 0;
+    while index < bytes.len() {
+        hash = hash_byte(hash, bytes[index]);
+        index += 1;
+    }
+    hash
+}
+
+stable_enum! {
+    /// A required function in the guest-work lifecycle.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Role: u8 {
+        Alloc = 0,
+        Start = 1,
+        Poll = 2,
+        Drop = 3,
+        Dealloc = 4
+    }
+    from_byte(u8), "Decodes a stable guest-work role."
+}
+
+/// Five execution-authoritative function indexes for one guest work.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Work {
+    alloc: u32,
+    dealloc: u32,
+    drop: u32,
+    id: u32,
+    manifest: Vec<u8>,
+    poll: u32,
+    start: u32,
+}
+
+impl Work {
+    /// Creates one numerically identified guest-work lifecycle.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        id: u32,
+        alloc: u32,
+        start: u32,
+        poll: u32,
+        drop: u32,
+        dealloc: u32,
+        manifest: Vec<u8>,
+    ) -> Self {
+        Self {
+            alloc,
+            dealloc,
+            drop,
+            id,
+            manifest,
+            poll,
+            start,
+        }
+    }
+
+    /// Returns the function-record index for `role`.
+    #[inline]
+    pub const fn function(&self, role: Role) -> u32 {
+        match role {
+            Role::Alloc => self.alloc,
+            Role::Start => self.start,
+            Role::Poll => self.poll,
+            Role::Drop => self.drop,
+            Role::Dealloc => self.dealloc,
+        }
+    }
+
+    /// Returns the execution-authoritative numeric work identity.
+    #[inline]
+    pub const fn id(&self) -> u32 {
+        self.id
+    }
+
+    /// Returns the optional NUL-terminated manifest bytes.
+    #[inline]
+    pub fn manifest(&self) -> &[u8] {
+        &self.manifest
+    }
+}
+
+/// Module allocator authority and its sorted work lifecycle table.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Table {
+    heap_alloc: u32,
+    heap_dealloc: u32,
+    works: Vec<Work>,
+}
+
+impl Table {
+    /// Creates an empty table with numeric guest-heap function indexes.
+    #[inline]
+    pub const fn new(heap_alloc: u32, heap_dealloc: u32) -> Self {
+        Self {
+            heap_alloc,
+            heap_dealloc,
+            works: Vec::new(),
+        }
+    }
+
+    /// Returns the guest heap-allocation function-record index.
+    #[inline]
+    pub const fn heap_alloc(&self) -> u32 {
+        self.heap_alloc
+    }
+
+    /// Returns the guest heap-deallocation function-record index.
+    #[inline]
+    pub const fn heap_dealloc(&self) -> u32 {
+        self.heap_dealloc
+    }
+
+    /// Finds a lifecycle exclusively by numeric work identity.
+    #[inline]
+    pub fn get(&self, id: u32) -> Option<&Work> {
+        self.works
+            .binary_search_by_key(&id, Work::id)
+            .ok()
+            .map(|index| &self.works[index])
+    }
+
+    /// Appends one work in strictly increasing numeric identity order.
+    #[inline]
+    pub fn push(&mut self, work: Work) {
+        self.works.push(work)
+    }
+
+    /// Returns all work records in canonical numeric identity order.
+    #[inline]
+    pub fn works(&self) -> &[Work] {
+        &self.works
+    }
+}
+
+/// Encodes one canonical numeric work-lifecycle section.
+pub fn encode(table: &Table) -> Result<Section> {
+    verify(table)?;
+    let work_count = u32::try_from(table.works.len())
+        .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+    let capacity = table.works.iter().try_fold(HEADER_SIZE, |len, work| {
+        len.checked_add(WORK_HEADER_SIZE)
+            .and_then(|len| len.checked_add(work.manifest.len()))
+            .filter(|len| *len <= MAX_SECTION_BYTES)
+            .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))
+    })?;
+    let mut writer = Writer::with_capacity(capacity)?;
+    writer.u32(table.heap_alloc);
+    writer.u32(table.heap_dealloc);
+    writer.u32(work_count);
+    debug_assert_eq!(writer.0.len(), HEADER_SIZE);
+    for work in &table.works {
+        let manifest_len = u32::try_from(work.manifest.len())
+            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+        let start = writer.0.len();
+        writer.u32(work.id);
+        writer.u32(work.alloc);
+        writer.u32(work.start);
+        writer.u32(work.poll);
+        writer.u32(work.drop);
+        writer.u32(work.dealloc);
+        writer.u32(manifest_len);
+        debug_assert_eq!(writer.0.len() - start, WORK_HEADER_SIZE);
+        writer.bytes(&work.manifest);
+    }
+    Ok(Section::standardized(
+        SectionKind::WorkLifecycle,
+        VERSION,
+        writer.0,
+    ))
+}
+
+/// Decodes and structurally verifies one numeric work-lifecycle section.
+pub fn decode(section: &Section) -> Result<Table> {
+    if section.standardized_kind() != Some(SectionKind::WorkLifecycle)
+        || section.version() != VERSION
+    {
+        return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
+    }
+    let mut cursor = Cursor::new(section.contents());
+    let heap_alloc = cursor.u32()?;
+    let heap_dealloc = cursor.u32()?;
+    let work_count = cursor.count(MAX_WORKS)?;
+    let mut table = Table::new(heap_alloc, heap_dealloc);
+    table
+        .works
+        .try_reserve_exact(work_count)
+        .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
+    for _ in 0..work_count {
+        let id = cursor.u32()?;
+        let alloc = cursor.u32()?;
+        let start = cursor.u32()?;
+        let poll = cursor.u32()?;
+        let drop = cursor.u32()?;
+        let dealloc = cursor.u32()?;
+        let manifest_len = cursor.len()?;
+        let manifest = cursor.take(manifest_len)?.to_vec();
+        table.push(Work::new(id, alloc, start, poll, drop, dealloc, manifest));
+    }
+    if cursor.remaining() != 0 {
+        return Err(cursor.error(ErrorKind::TrailingData));
+    }
+    verify(&table)?;
+    Ok(table)
+}
+
+/// Verifies canonical identities, indexes, and manifest representation.
+pub fn verify(table: &Table) -> Result<()> {
+    if table.works.is_empty() || table.works.len() > MAX_WORKS {
+        return Err(Error::module(ErrorKind::LimitExceeded));
+    }
+    verify_function(table.heap_alloc)?;
+    verify_function(table.heap_dealloc)?;
+    let mut previous = None;
+    let mut encoded_len = HEADER_SIZE;
+    for work in &table.works {
+        if previous.is_some_and(|previous| previous >= work.id) {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+        previous = Some(work.id);
+        for role in [
+            Role::Alloc,
+            Role::Start,
+            Role::Poll,
+            Role::Drop,
+            Role::Dealloc,
+        ] {
+            verify_function(work.function(role))?;
+        }
+        verify_manifest(&work.manifest)?;
+        encoded_len = encoded_len
+            .checked_add(WORK_HEADER_SIZE)
+            .and_then(|len| len.checked_add(work.manifest.len()))
+            .filter(|len| *len <= MAX_SECTION_BYTES)
+            .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?;
+    }
+    let _ = encoded_len;
+    Ok(())
+}
+
+/// Checks every numeric function index against a module function count.
+pub fn verify_functions(table: &Table, function_count: u32) -> Result<()> {
+    let valid = |function| function < function_count;
+    if !valid(table.heap_alloc) || !valid(table.heap_dealloc) {
+        return Err(Error::module(ErrorKind::InvalidEntry));
+    }
+    for work in &table.works {
+        for role in [
+            Role::Alloc,
+            Role::Start,
+            Role::Poll,
+            Role::Drop,
+            Role::Dealloc,
+        ] {
+            if !valid(work.function(role)) {
+                return Err(Error::module(ErrorKind::InvalidEntry));
+            }
+        }
+    }
+    Ok(())
+}
+
+#[inline]
+fn verify_function(function: u32) -> Result<()> {
+    if function == NO_FUNCTION {
+        return Err(Error::module(ErrorKind::InvalidEntry));
+    }
+    Ok(())
+}
+
+fn verify_manifest(manifest: &[u8]) -> Result<()> {
+    if !manifest.is_empty()
+        && (manifest.last() != Some(&0)
+            || manifest[..manifest.len() - 1].contains(&0))
+    {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
+    Ok(())
+}
+
+#[derive(Debug)]
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn with_capacity(capacity: usize) -> Result<Self> {
+        let mut bytes = Vec::new();
+        bytes
+            .try_reserve_exact(capacity)
+            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+        Ok(Self(bytes))
+    }
+
+    #[inline]
+    fn bytes(&mut self, bytes: &[u8]) {
+        self.0.extend_from_slice(bytes)
+    }
+
+    #[inline]
+    fn u32(&mut self, value: u32) {
+        self.bytes(&value.to_le_bytes())
+    }
+}
+
+#[derive(Copy, Clone, Debug)]
+struct Cursor<'a> {
+    bytes: &'a [u8],
+    position: usize,
+}
+
+impl<'a> Cursor<'a> {
+    #[inline]
+    const fn new(bytes: &'a [u8]) -> Self {
+        Self { bytes, position: 0 }
+    }
+
+    fn count(&mut self, maximum: usize) -> Result<usize> {
+        let count = self.len()?;
+        if count > maximum {
+            return Err(self.error(ErrorKind::LimitExceeded));
+        }
+        Ok(count)
+    }
+
+    #[inline]
+    fn error(&self, kind: ErrorKind) -> Error {
+        Error::at_offset(kind, self.position.min(u32::MAX as usize) as u32)
+    }
+
+    fn len(&mut self) -> Result<usize> {
+        usize::try_from(self.u32()?)
+            .map_err(|_| self.error(ErrorKind::LimitExceeded))
+    }
+
+    #[inline]
+    const fn remaining(&self) -> usize {
+        self.bytes.len() - self.position
+    }
+
+    fn take(&mut self, len: usize) -> Result<&'a [u8]> {
+        let end = self
+            .position
+            .checked_add(len)
+            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
+        let bytes = self
+            .bytes
+            .get(self.position..end)
+            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
+        self.position = end;
+        Ok(bytes)
+    }
+
+    #[inline]
+    fn u32(&mut self) -> Result<u32> {
+        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+
+    const WORK_ID: u32 = 7;
+
+    fn work(id: u32) -> Work {
+        Work::new(id, 9, 10, 11, 12, 13, b"{\"path\":\"/\"}\0".to_vec())
+    }
+
+    fn table() -> Table {
+        let mut table = Table::new(7, 8);
+        table.push(work(WORK_ID));
+        table
+    }
+
+    #[test]
+    fn numeric_lifecycle_round_trips_without_names() {
+        let table = table();
+        let section = encode(&table).unwrap();
+
+        assert_eq!(section.kind(), SectionKind::WorkLifecycle as u16);
+        assert_eq!(decode(&section).unwrap(), table);
+        assert_eq!(table.heap_alloc(), 7);
+        assert_eq!(table.heap_dealloc(), 8);
+        assert_eq!(table.get(WORK_ID).unwrap().function(Role::Poll), 11);
+        assert_eq!(verify_functions(&table, 14), Ok(()));
+    }
+
+    #[test]
+    fn compiler_symbols_have_stable_disjoint_numeric_identities() {
+        assert_eq!(compiler_id("alpha", "first"), 0x94bd_2364);
+        assert_eq!(compiler_id("alpha", "second"), 0xb179_4392);
+        assert_eq!(compiler_id("beta", "first"), 0x8eec_54c0);
+        assert_ne!(compiler_id("alpha", "first"), compiler_id("beta", "first"));
+        assert_ne!(compiler_id("a", "bc"), compiler_id("ab", "c"));
+        assert!(compiler_id("alpha", "first") & HASHED_ID != 0);
+    }
+
+    #[test]
+    fn arbitrary_works_round_trip_and_select_independently() {
+        let mut ids = vec![
+            compiler_id("alpha", "first"),
+            compiler_id("alpha", "second"),
+            compiler_id("beta", "first"),
+            compiler_id("storage", "object"),
+        ];
+        ids.sort_unstable();
+        let mut table = Table::new(0, 1);
+        for (index, id) in ids.iter().copied().enumerate() {
+            let function = u32::try_from(index).unwrap() + 2;
+            table.push(Work::new(
+                id,
+                function,
+                function,
+                function,
+                function,
+                function,
+                Vec::new(),
+            ));
+        }
+        let decoded = decode(&encode(&table).unwrap()).unwrap();
+
+        assert_eq!(decoded.works().len(), ids.len());
+        for id in ids {
+            assert_eq!(decoded.get(id).unwrap().id(), id);
+        }
+    }
+
+    #[test]
+    fn duplicate_identity_fails_closed() {
+        let mut duplicate = table();
+        duplicate.push(work(WORK_ID));
+        assert_eq!(
+            encode(&duplicate).unwrap_err().kind(),
+            ErrorKind::InvalidSection
+        );
+    }
+
+    #[test]
+    fn unsorted_identity_fails_closed() {
+        let mut unsorted = Table::new(0, 1);
+        unsorted.push(work(2));
+        unsorted.push(work(1));
+        assert_eq!(
+            encode(&unsorted).unwrap_err().kind(),
+            ErrorKind::InvalidSection
+        );
+    }
+
+    #[test]
+    fn missing_terminal_nul_fails_closed() {
+        let mut bad_manifest = Table::new(0, 1);
+        bad_manifest.push(Work::new(1, 2, 3, 4, 5, 6, vec![1]));
+        assert_eq!(
+            encode(&bad_manifest).unwrap_err().kind(),
+            ErrorKind::InvalidSection
+        );
+    }
+
+    #[test]
+    fn out_of_range_function_fails_closed() {
+        assert_eq!(
+            verify_functions(&table(), 13).unwrap_err().kind(),
+            ErrorKind::InvalidEntry
+        );
+    }
+
+    #[test]
+    fn invalid_heap_authority_fails_closed() {
+        let mut sentinel = Table::new(NO_FUNCTION, 1);
+        sentinel.push(work(1));
+        assert_eq!(
+            encode(&sentinel).unwrap_err().kind(),
+            ErrorKind::InvalidEntry
+        );
+
+        let table = Table {
+            heap_alloc: 14,
+            heap_dealloc: 8,
+            works: table().works,
+        };
+        assert_eq!(
+            verify_functions(&table, 14).unwrap_err().kind(),
+            ErrorKind::InvalidEntry
+        );
+    }
+
+    #[test]
+    fn trailing_bytes_fail_closed() {
+        let section = encode(&table()).unwrap();
+        let mut contents = section.contents().to_vec();
+        contents.push(0);
+        let section = Section::standardized(
+            SectionKind::WorkLifecycle,
+            VERSION,
+            contents,
+        );
+        assert_eq!(
+            decode(&section).unwrap_err().kind(),
+            ErrorKind::TrailingData
+        );
+    }
+
+    #[test]
+    fn count_overflow_fails_before_record_allocation() {
+        let section = encode(&table()).unwrap();
+        let mut contents = section.contents().to_vec();
+        contents[8..12].copy_from_slice(&(MAX_WORKS as u32 + 1).to_le_bytes());
+        let section = Section::standardized(
+            SectionKind::WorkLifecycle,
+            VERSION,
+            contents,
+        );
+        assert_eq!(
+            decode(&section).unwrap_err().kind(),
+            ErrorKind::LimitExceeded
+        );
+    }
+
+    #[test]
+    fn truncation_fails_closed() {
+        let section = encode(&table()).unwrap();
+        let truncated = Section::standardized(
+            SectionKind::WorkLifecycle,
+            VERSION,
+            &section.contents()[..section.contents().len() - 1],
+        );
+        assert_eq!(
+            decode(&truncated).unwrap_err().kind(),
+            ErrorKind::UnexpectedEnd
+        );
+    }
+
+    #[test]
+    fn unknown_section_fails_closed() {
+        assert_eq!(
+            decode(&Section::new(0x8000, VERSION, vec![0; HEADER_SIZE]))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidSection
+        );
+    }
+}

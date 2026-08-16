@@ -13,9 +13,25 @@ use polyasm_compiler::{
     },
     lower_module,
 };
-#[cfg(not(all(feature = "pinned-memory", unix)))]
+#[cfg(not(all(
+    feature = "pinned-memory",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+)))]
 use polyasm_runtime::LinearMemory as Tier1Memory;
-#[cfg(all(feature = "pinned-memory", unix))]
+#[cfg(all(
+    feature = "pinned-memory",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+))]
 use polyasm_runtime::PinnedMemory as Tier1Memory;
 use polyasm_runtime::{Limits, Value, WasmArtifact};
 
@@ -40,12 +56,12 @@ fn success(output: Output) -> String {
 #[test]
 fn emits_validates_and_executes_every_tier1_target() {
     let directory = TemporaryDirectory::new();
-    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/tier1.rs");
+    let source = directory.path().join("tier1.c");
     let bytecode = directory.path().join("tier1.poly");
+    fs::write(&source, "uint32_t tier1(void) { return 2; }\n").unwrap();
 
     success(polytime(&[
-        "compile-rust",
+        "compile-c",
         source.to_str().unwrap(),
         "--release",
         "-o",
@@ -158,10 +174,7 @@ fn emits_validates_and_executes_every_tier1_target() {
             path.to_str().unwrap(),
         ]));
         let verilog = fs::read_to_string(&path).unwrap();
-        assert_eq!(
-            verilog,
-            VerilogEmitter::new(board.clone()).emit(function).unwrap()
-        );
+        assert_eq!(verilog, VerilogEmitter::new(board).emit(function).unwrap());
         let module_name = validate_verilog(&verilog, &board);
         simulate_verilog_if_installed(
             &path,
@@ -409,7 +422,7 @@ fn execute_constant_ebpf(code: &[u8]) -> u64 {
             }
             0x95 => return registers[0],
             opcode => {
-                panic!("unexpected opcode 0x{opcode:02x} in constant fixture")
+                panic!("unexpected opcode 0x{opcode:02x} in constant module")
             }
         }
         pc += 1;
@@ -566,12 +579,12 @@ fn compile_and_execute_rust_if_installed(
 
 fn validate_verilog(source: &str, board: &FpgaBoard) -> String {
     let module_name =
-        format!("polyasm_{}_tier1", verilog_identifier(&board.name));
+        format!("polyasm_{}_tier1", verilog_identifier(board.target()));
     assert!(source.contains(&format!("module {module_name} (")));
     assert!(source.contains(&format!("module {module_name}_atomic #(")));
     assert!(source.contains(&format!(
         "POLYASM_CLOCK_HZ = 64'd{};",
-        board.clock.clock_hz()
+        board.clock().clock_hz()
     )));
     assert!(source.contains("POLYASM_STATIC_CYCLES = 64'd2;"));
     assert!(source.contains("assign r0 = 32'h00000002;"));

@@ -23,4 +23,8 @@ opt-level = 3
 strip = true
 
 [patch.crates-io]
+cranelift-codegen = { path = "../../3rd/wasmtime/cranelift/codegen" }
+cranelift-frontend = { path = "../../3rd/wasmtime/cranelift/frontend" }
 iceberg-storage-opendal = { path = "vendor-iceberg-storage-opendal" }
+ring = { path = "../../3rd/ring" }
+wasmtime = { path = "../../3rd/wasmtime/crates/wasmtime" }

@@ -9,6 +9,8 @@ include = { workspace = true }
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
+# This package is the compatibility probe for the vendored stage1 compiler.
+# Keep its MSRV at the compiler release carried in `3rd/rust/src/version`.
 rust-version = { workspace = true }
 homepage = { workspace = true }
 repository = { workspace = true }
@@ -19,19 +21,13 @@ workspace = true
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
-[dependencies]
-polyasm = { path = "../polyasm", default-features = false }
-
 [features]
 default = []
 std = []
 
-[[bin]]
-name = "polyasm-cargo-example"
-path = "src/main.rs"
-test = false
+[dependencies]
+polyasm = { path = "../polyasm", default-features = false }
 
-[[test]]
-harness = false
-name = "target"
-path = "tests/target.rs"
+[lib]
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"

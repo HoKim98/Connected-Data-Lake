@@ -2,17 +2,19 @@ extern crate alloc;
 
 use alloc::{format, string::String, vec};
 use core::fmt::Write;
+use polyasm_format::board::{self, FpgaBoard as BoardAbi};
+pub use polyasm_format::board::{AtomicImplementation, FPGA_TARGET_NAMES};
 
 use crate::{
     capability::{
-        AnalysisHints, Capability, FunctionAnalyzer, InstructionClass,
-        MachineClockHint,
+        AnalysisHints, Capability, CapabilityReport, FunctionAnalyzer,
+        InstructionClass, MachineClockHint,
     },
     error::{Error, ErrorKind, Result},
     graph::{
-        AtomicOperator, BinaryOperator, CompareOperator, Function, Immediate,
-        Instruction, MemoryAddress, MemoryWidth, Operand, Terminator,
-        UnaryOperator,
+        AtomicOperator, BinaryOperator, ByteOrder, CompareOperator, Function,
+        Immediate, Instruction, MemoryAddress, MemoryWidth, Operand,
+        Terminator, UnaryOperator,
     },
 };
 
@@ -25,96 +27,42 @@ macro_rules! emitln {
     };
 }
 
-/// A synthesizable atomic implementation guaranteed by an FPGA board target.
+/// One registered board-specific timing and atomic contract.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum AtomicImplementation {
-    /// A single-clock, single-port serialized read-modify-write unit.
-    Serialized,
-    /// A serialized unit backed by inferred dual-port block RAM.
-    InferredDualPort,
-}
-
-/// Board-specific timing and atomic behavior.
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FpgaBoard {
-    pub name: String,
-    pub clock: MachineClockHint,
-    pub atomic: AtomicImplementation,
+    abi: &'static BoardAbi,
 }
 
 impl FpgaBoard {
-    /// Creates a board target. Atomic support cannot be omitted.
-    pub fn new(
-        name: impl Into<String>,
-        clock: MachineClockHint,
-        atomic: AtomicImplementation,
-    ) -> Self {
-        Self {
-            name: name.into(),
-            clock,
-            atomic,
-        }
+    /// Resolves a stable board target to its immutable ABI contract.
+    #[inline]
+    pub fn from_target(name: &str) -> Option<Self> {
+        board::from_target(name).map(|abi| Self { abi })
     }
-}
 
-macro_rules! fpga_board_targets {
-    ($(
-        $name:literal => {
-            clock_hz: $clock_hz:literal,
-            atomic: $atomic:ident,
-            cycles: { $($class:ident = $cycles:literal),+ $(,)? }
-        }
-    ),+ $(,)?) => {
-        /// Stable FPGA target names accepted by the compiler front end.
-        pub const FPGA_TARGET_NAMES: &[&str] = &[$($name),+];
+    /// Returns the shared immutable board ABI.
+    #[inline]
+    pub const fn abi(&self) -> &'static BoardAbi {
+        self.abi
+    }
 
-        impl FpgaBoard {
-            /// Resolves a stable board target to its timing and atomic contract.
-            ///
-            /// The clock table is part of the target ABI: changing it requires a
-            /// new target name so an artifact is never silently retimed.
-            pub fn from_target(name: &str) -> Option<Self> {
-                match name {
-                    $(
-                        $name => Some(Self::new(
-                            $name,
-                            MachineClockHint::new($clock_hz)
-                                $(.with_cycles(InstructionClass::$class, $cycles))+,
-                            AtomicImplementation::$atomic,
-                        )),
-                    )+
-                    _ => None,
-                }
-            }
-        }
-    };
-}
+    /// Returns the mandatory atomic implementation.
+    #[inline]
+    pub const fn atomic(&self) -> AtomicImplementation {
+        self.abi.atomic()
+    }
 
-fpga_board_targets! {
-    "xilinx-zynq-7000-100mhz" => {
-        clock_hz: 100_000_000,
-        atomic: Serialized,
-        cycles: {
-            Constant = 1, Integer = 1, Float = 5, Compare = 1,
-            Memory = 2, Atomic = 4, Control = 1, Call = 3,
-        }
-    },
-    "xilinx-alveo-u250-250mhz" => {
-        clock_hz: 250_000_000,
-        atomic: InferredDualPort,
-        cycles: {
-            Constant = 1, Integer = 1, Float = 6, Compare = 1,
-            Memory = 2, Atomic = 3, Control = 1, Call = 3,
-        }
-    },
-    "intel-agilex-300mhz" => {
-        clock_hz: 300_000_000,
-        atomic: InferredDualPort,
-        cycles: {
-            Constant = 1, Integer = 1, Float = 7, Compare = 1,
-            Memory = 3, Atomic = 3, Control = 1, Call = 4,
-        }
-    },
+    /// Returns the exact machine-clock hint derived from the shared ABI.
+    #[inline]
+    pub const fn clock(&self) -> MachineClockHint {
+        MachineClockHint::from_fpga_board(self.abi)
+    }
+
+    /// Returns the stable target name.
+    #[inline]
+    pub const fn target(&self) -> &'static str {
+        self.abi.target()
+    }
 }
 
 /// Emits a pure straight-line function and a board atomic unit as Verilog.
@@ -138,26 +86,41 @@ impl VerilogEmitter {
 
     /// Emits synthesizable Verilog and a mandatory atomic primitive.
     pub fn emit(&self, function: &Function) -> Result<String> {
-        if self.board.clock.clock_hz() == 0 {
-            return Err(Error::new(ErrorKind::MissingMachineClock));
-        }
+        self.admit(function)?;
+        let canonical = super::canonicalize_aot(function, 1)?;
+        self.emit_canonical(&canonical)
+    }
+
+    fn admit(&self, function: &Function) -> Result<CapabilityReport> {
         let report = FunctionAnalyzer.analyze(
             function,
             AnalysisHints {
-                machine_clock: Some(self.board.clock),
+                machine_clock: Some(self.board.clock()),
             },
         )?;
         if !report.proves(Capability::Verilog) {
             return Err(Error::new(ErrorKind::TargetIneligible));
         }
-        let static_cycles = static_cycles(function, self.board.clock)?;
+        Ok(report)
+    }
+
+    fn emit_canonical(
+        &self,
+        canonical: &super::CanonicalAotFunction,
+    ) -> Result<String> {
+        if canonical.memory_pages() != 1 {
+            return Err(Error::new(ErrorKind::InvalidMemory));
+        }
+        let function = canonical.function();
+        let report = self.admit(function)?;
+        let static_cycles = static_cycles(function, self.board.clock())?;
         if report.static_cycles() != Some(static_cycles) {
             return Err(Error::new(ErrorKind::MissingMachineClock));
         }
         let block = &function.blocks[function.entry as usize];
         let returns = match &block.terminator {
             Terminator::Return(returns) => returns,
-            Terminator::Unreachable => {
+            Terminator::PortableFallback { .. } | Terminator::Unreachable => {
                 return Err(Error::new(ErrorKind::UnsupportedOpcode));
             }
             Terminator::Jump(_) | Terminator::Branch { .. } => {
@@ -166,7 +129,7 @@ impl VerilogEmitter {
         };
         let module_name = format!(
             "polyasm_{}_{}",
-            identifier(&self.board.name),
+            identifier(self.board.target()),
             identifier(&function.name)
         );
         if block.instructions.iter().any(|instruction| {
@@ -208,7 +171,7 @@ impl VerilogEmitter {
         emitln!(
             &mut output,
             "localparam [63:0] POLYASM_CLOCK_HZ = 64'd{};",
-            self.board.clock.clock_hz()
+            self.board.clock().clock_hz()
         )?;
         emitln!(
             &mut output,
@@ -251,13 +214,13 @@ impl VerilogEmitter {
         emitln!(&mut output, "endmodule")?;
         emit_atomic_module(
             &module_name,
-            self.board.clock.clock_hz(),
+            self.board.clock().clock_hz(),
             self.board
-                .clock
+                .clock()
                 .cycles(InstructionClass::Atomic)
                 .filter(|&cycles| cycles != 0)
                 .unwrap_or(1),
-            self.board.atomic,
+            self.board.atomic(),
             &mut output,
         )?;
         Ok(output)
@@ -271,7 +234,7 @@ pub(crate) fn validate_program(function: &Function) -> Result<()> {
         .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
     let returns = match &block.terminator {
         Terminator::Return(returns) => returns,
-        Terminator::Unreachable => {
+        Terminator::PortableFallback { .. } | Terminator::Unreachable => {
             return Err(Error::new(ErrorKind::UnsupportedOpcode));
         }
         Terminator::Jump(_) | Terminator::Branch { .. } => {
@@ -646,7 +609,7 @@ fn emit_atomic_function(
     emitln!(
         &mut output,
         "localparam [63:0] POLYASM_CLOCK_HZ = 64'd{};",
-        board.clock.clock_hz()
+        board.clock().clock_hz()
     )?;
     emitln!(
         &mut output,
@@ -699,6 +662,7 @@ fn emit_atomic_function(
     emitln!(&mut output, "reg atomic_request;")?;
     emitln!(&mut output, "reg [2:0] atomic_operation;")?;
     emitln!(&mut output, "reg atomic_width64;")?;
+    emitln!(&mut output, "reg atomic_big_endian;")?;
     emitln!(&mut output, "reg [15:0] atomic_address;")?;
     emitln!(&mut output, "reg [63:0] atomic_operand;")?;
     emitln!(&mut output, "reg [63:0] atomic_expected;")?;
@@ -710,6 +674,7 @@ fn emit_atomic_function(
     emitln!(&mut output, "    .request(atomic_request),")?;
     emitln!(&mut output, "    .operation(atomic_operation),")?;
     emitln!(&mut output, "    .width64(atomic_width64),")?;
+    emitln!(&mut output, "    .big_endian(atomic_big_endian),")?;
     emitln!(&mut output, "    .address(atomic_address),")?;
     emitln!(&mut output, "    .operand(atomic_operand),")?;
     emitln!(&mut output, "    .expected(atomic_expected),")?;
@@ -795,13 +760,13 @@ fn emit_atomic_function(
     emitln!(&mut output, "endmodule")?;
     emit_atomic_module(
         module_name,
-        board.clock.clock_hz(),
+        board.clock().clock_hz(),
         board
-            .clock
+            .clock()
             .cycles(InstructionClass::Atomic)
             .filter(|&cycles| cycles != 0)
             .unwrap_or(1),
-        board.atomic,
+        board.atomic(),
         &mut output,
     )?;
     Ok(output)
@@ -813,6 +778,7 @@ fn emit_atomic_launch(
     indent: usize,
 ) -> Result<()> {
     let Instruction::Atomic {
+        order,
         operator,
         width,
         address: MemoryAddress::Fixed(address),
@@ -835,6 +801,11 @@ fn emit_atomic_launch(
         u8::from(*width == MemoryWidth::U64)
     )?;
     emitln!(output, "{padding}atomic_address <= 16'd{address};")?;
+    emitln!(
+        output,
+        "{padding}atomic_big_endian <= 1'b{};",
+        u8::from(*order == ByteOrder::Big)
+    )?;
     emitln!(output, "{padding}atomic_operand <= r{src};")?;
     if let Some(expected) = expected {
         emitln!(output, "{padding}atomic_expected <= r{expected};")?;
@@ -861,6 +832,7 @@ fn emit_atomic_module(
     emitln!(output, "    input wire request,")?;
     emitln!(output, "    input wire [2:0] operation,")?;
     emitln!(output, "    input wire width64,")?;
+    emitln!(output, "    input wire big_endian,")?;
     emitln!(output, "    input wire [15:0] address,")?;
     emitln!(output, "    input wire [63:0] operand,")?;
     emitln!(output, "    input wire [63:0] expected,")?;
@@ -883,6 +855,7 @@ fn emit_atomic_module(
     emitln!(output, "reg [15:0] wait_cycles;")?;
     emitln!(output, "reg [2:0] captured_operation;")?;
     emitln!(output, "reg captured_width64;")?;
+    emitln!(output, "reg captured_big_endian;")?;
     emitln!(output, "reg [15:0] captured_address;")?;
     emitln!(output, "reg [63:0] captured_operand;")?;
     emitln!(output, "reg [63:0] captured_expected;")?;
@@ -901,9 +874,17 @@ fn emit_atomic_module(
     )?;
     emitln!(
         output,
-        "wire [63:0] current_value = captured_width64 ? captured_word : (captured_address[2] ? {{32'd0, captured_word[63:32]}} : {{32'd0, captured_word[31:0]}});"
+        "wire [63:0] raw_current_value = captured_width64 ? captured_word : (captured_address[2] ? {{32'd0, captured_word[63:32]}} : {{32'd0, captured_word[31:0]}});"
+    )?;
+    emitln!(
+        output,
+        "wire [63:0] current_value = !captured_big_endian ? raw_current_value : (captured_width64 ? {{raw_current_value[7:0], raw_current_value[15:8], raw_current_value[23:16], raw_current_value[31:24], raw_current_value[39:32], raw_current_value[47:40], raw_current_value[55:48], raw_current_value[63:56]}} : {{32'd0, raw_current_value[7:0], raw_current_value[15:8], raw_current_value[23:16], raw_current_value[31:24]}});"
     )?;
     emitln!(output, "reg [63:0] next_value;")?;
+    emitln!(
+        output,
+        "wire [63:0] stored_value = !captured_big_endian ? next_value : (captured_width64 ? {{next_value[7:0], next_value[15:8], next_value[23:16], next_value[31:24], next_value[39:32], next_value[47:40], next_value[55:48], next_value[63:56]}} : {{32'd0, next_value[7:0], next_value[15:8], next_value[23:16], next_value[31:24]}});"
+    )?;
     emitln!(output, "reg write_enable;")?;
     emitln!(output, "always @* begin")?;
     emitln!(output, "    next_value = current_value;")?;
@@ -951,6 +932,7 @@ fn emit_atomic_module(
     )?;
     emitln!(output, "            captured_operation <= operation;")?;
     emitln!(output, "            captured_width64 <= width64;")?;
+    emitln!(output, "            captured_big_endian <= big_endian;")?;
     emitln!(output, "            captured_address <= address;")?;
     emitln!(output, "            captured_operand <= operand;")?;
     emitln!(output, "            captured_expected <= expected;")?;
@@ -967,17 +949,17 @@ fn emit_atomic_module(
     emitln!(output, "                    if (captured_width64)")?;
     emitln!(
         output,
-        "                        memory[captured_word_address] <= next_value;"
+        "                        memory[captured_word_address] <= stored_value;"
     )?;
     emitln!(output, "                    else if (captured_address[2])")?;
     emitln!(
         output,
-        "                        memory[captured_word_address] <= {{next_value[31:0], captured_word[31:0]}};"
+        "                        memory[captured_word_address] <= {{stored_value[31:0], captured_word[31:0]}};"
     )?;
     emitln!(output, "                    else")?;
     emitln!(
         output,
-        "                        memory[captured_word_address] <= {{captured_word[63:32], next_value[31:0]}};"
+        "                        memory[captured_word_address] <= {{captured_word[63:32], stored_value[31:0]}};"
     )?;
     emitln!(output, "                end")?;
     emitln!(output, "            end else begin")?;
@@ -1025,10 +1007,7 @@ mod tests {
         AtomicImplementation, FPGA_TARGET_NAMES, FpgaBoard, VerilogEmitter,
     };
     use crate::{
-        capability::{
-            AnalysisHints, Capability, FunctionAnalyzer, InstructionClass,
-            MachineClockHint,
-        },
+        capability::{AnalysisHints, Capability, FunctionAnalyzer},
         graph::{
             BasicBlock, BinaryOperator, Function, Instruction, Operand,
             Signature, Terminator, ValueType,
@@ -1038,20 +1017,20 @@ mod tests {
 
     #[test]
     fn emits_board_atomic_unit() {
-        let clock = MachineClockHint::new(100_000_000)
-            .with_cycles(InstructionClass::Control, 1);
-        let board = FpgaBoard::new(
-            "generic-100m",
-            clock,
-            AtomicImplementation::Serialized,
-        );
+        let board = FpgaBoard::from_target(FPGA_TARGET_NAMES[0]).unwrap();
         let mut function = Function::new("entry", Signature::default());
         function
             .blocks
             .push(BasicBlock::new(vec![], Terminator::Return(vec![])));
         let verilog = VerilogEmitter::new(board).emit(&function).unwrap();
-        assert!(verilog.contains("module polyasm_generic_100m_entry"));
-        assert!(verilog.contains("module polyasm_generic_100m_entry_atomic"));
+        assert!(
+            verilog.contains("module polyasm_xilinx_zynq_7000_100mhz_entry")
+        );
+        assert!(
+            verilog.contains(
+                "module polyasm_xilinx_zynq_7000_100mhz_entry_atomic"
+            )
+        );
         assert!(
             verilog.contains("CompareExchange") || verilog.contains("3'd5")
         );
@@ -1064,11 +1043,11 @@ mod tests {
         let alveo = FpgaBoard::from_target(FPGA_TARGET_NAMES[1]).unwrap();
         let agilex = FpgaBoard::from_target(FPGA_TARGET_NAMES[2]).unwrap();
 
-        assert_ne!(zynq.clock.clock_hz(), alveo.clock.clock_hz());
-        assert_ne!(alveo.clock.clock_hz(), agilex.clock.clock_hz());
-        assert_eq!(zynq.atomic, AtomicImplementation::Serialized);
-        assert_eq!(alveo.atomic, AtomicImplementation::InferredDualPort);
-        assert_eq!(agilex.atomic, AtomicImplementation::InferredDualPort);
+        assert_ne!(zynq.clock().clock_hz(), alveo.clock().clock_hz());
+        assert_ne!(alveo.clock().clock_hz(), agilex.clock().clock_hz());
+        assert_eq!(zynq.atomic(), AtomicImplementation::Serialized);
+        assert_eq!(alveo.atomic(), AtomicImplementation::InferredDualPort);
+        assert_eq!(agilex.atomic(), AtomicImplementation::InferredDualPort);
         assert!(FpgaBoard::from_target("unknown-board").is_none());
 
         let mut function = Function::new("empty", Signature::default());
@@ -1079,12 +1058,14 @@ mod tests {
             .analyze(
                 &function,
                 AnalysisHints {
-                    machine_clock: Some(zynq.clock),
+                    machine_clock: Some(zynq.clock()),
                 },
             )
             .unwrap();
-        assert!(report.supports_target(&Target::Verilog(zynq.name)));
-        assert!(!report.supports_target(&Target::Verilog(alveo.name)));
+        assert!(report.supports_target(&Target::Verilog(zynq.target().into())));
+        assert!(
+            !report.supports_target(&Target::Verilog(alveo.target().into()))
+        );
         assert!(
             !report.supports_target(&Target::Verilog(String::from(
                 "unknown-board"
@@ -1094,11 +1075,7 @@ mod tests {
 
     #[test]
     fn masks_shift_counts_and_reports_exact_cycles() {
-        let clock = MachineClockHint::new(100_000_000)
-            .with_cycles(InstructionClass::Integer, 2)
-            .with_cycles(InstructionClass::Control, 1);
-        let board =
-            FpgaBoard::new("shift", clock, AtomicImplementation::Serialized);
+        let board = FpgaBoard::from_target(FPGA_TARGET_NAMES[0]).unwrap();
         let mut function = Function::new(
             "shift",
             Signature {
@@ -1119,16 +1096,12 @@ mod tests {
         ));
         let verilog = VerilogEmitter::new(board).emit(&function).unwrap();
         assert!(verilog.contains("& 32'd31"));
-        assert!(verilog.contains("POLYASM_STATIC_CYCLES = 64'd3"));
+        assert!(verilog.contains("POLYASM_STATIC_CYCLES = 64'd2"));
     }
 
     #[test]
     fn rejects_dynamic_division_without_a_trap_abi() {
-        let clock = MachineClockHint::new(100_000_000)
-            .with_cycles(InstructionClass::Integer, 1)
-            .with_cycles(InstructionClass::Control, 1);
-        let board =
-            FpgaBoard::new("division", clock, AtomicImplementation::Serialized);
+        let board = FpgaBoard::from_target(FPGA_TARGET_NAMES[0]).unwrap();
         let mut function = Function::new(
             "division",
             Signature {
@@ -1151,11 +1124,12 @@ mod tests {
             .analyze(
                 &function,
                 AnalysisHints {
-                    machine_clock: Some(clock),
+                    machine_clock: Some(board.clock()),
                 },
             )
             .unwrap();
         assert!(!report.proves(Capability::Verilog));
+        assert!(!report.scopes()[1].proves(Capability::Verilog));
         assert!(VerilogEmitter::new(board).emit(&function).is_err());
     }
 

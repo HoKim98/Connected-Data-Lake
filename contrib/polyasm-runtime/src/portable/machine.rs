@@ -1,0 +1,62 @@
+use polyasm_format::{
+    pulley::{AbiParam, AbiPurpose, AbiType},
+    syscall::{self, Id},
+};
+
+use crate::{
+    error::{Error, ErrorKind, Result},
+    fixed::FixedMemory,
+    limits::Limits,
+};
+
+use super::{
+    decode::{EXTENDED_BASE, Instruction, Program},
+    hostcall::PortableHost,
+    memory::{Memory, PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES},
+};
+
+mod abi;
+mod arithmetic;
+mod control;
+mod convert;
+mod host;
+mod memory;
+mod stack;
+mod state;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+use self::abi::{FLOAT_ARGUMENT_REGISTERS, INTEGER_ARGUMENT_REGISTERS};
+use self::state::Machine;
+
+pub(super) fn invoke<M, H>(
+    program: &Program,
+    memory: &mut Memory<M>,
+    host: &mut H,
+    entry: u32,
+    args: &[u64],
+    limits: Limits,
+) -> Result<u64>
+where
+    M: FixedMemory,
+    H: PortableHost,
+{
+    invoke_remaining(program, memory, host, entry, args, limits)
+        .map(|(value, _)| value)
+}
+
+pub(super) fn invoke_remaining<M, H>(
+    program: &Program,
+    memory: &mut Memory<M>,
+    host: &mut H,
+    entry: u32,
+    args: &[u64],
+    limits: Limits,
+) -> Result<(u64, u64)>
+where
+    M: FixedMemory,
+    H: PortableHost,
+{
+    Machine::new(program, memory, host, entry, args, limits)?.run()
+}

@@ -1,270 +1,155 @@
 use std::{hint::black_box, time::Instant};
 
-use polyasm_compiler::{
-    AnalysisHints, Capability, FunctionAnalyzer,
-    graph::{
-        BasicBlock, BinaryOperator, CompareOperator, Function, Immediate,
-        Instruction, Operand, Signature, Terminator, UnaryOperator, ValueType,
-    },
-    performance::{
-        CanonicalGraph, CanonicalTarget, FERIVER_SCENARIOS, FeriverErrorRate,
-        FeriverWorkload, MismatchPolicy, VerificationThroughput,
-        canonical_state_word,
-    },
+use polyasm_compiler::performance::{
+    DualModelVerifier, FERIVER_ARCHITECTURE, FERIVER_SCENARIOS,
+    FeriverErrorRate, MismatchPolicy, POLYASM_VERIFICATION_ARCHITECTURE,
+    RV32_STATE_WORDS, VerificationCampaign, VerificationThroughput,
 };
 
-const ROUNDS: u64 = 8;
-const WORK_UNITS: usize = 65_536;
+use self::affinity::{assert_pinned, pin_to_one_cpu};
+
+mod affinity;
+
+const MIN_SAMPLE_VERIFIED_INSTRUCTIONS: u64 = 250_000;
+const SAMPLE_COUNT: usize = 21;
+const WARMUP_COUNT: usize = 3;
 
 fn main() {
+    require_release();
+    let (affinity, cpu) = pin_to_one_cpu();
+    assert!(
+        POLYASM_VERIFICATION_ARCHITECTURE
+            .covers_observation_surface(FERIVER_ARCHITECTURE),
+        "the measured path must cover FERIVer's published dual-model architectural observation surface",
+    );
+    assert!(
+        POLYASM_VERIFICATION_ARCHITECTURE
+            .removes_published_host_stages(FERIVER_ARCHITECTURE),
+        "the measured path must remove FERIVer's published host transport, QEMU, replay, and reconstruction stages",
+    );
+    let mut cells = 0_usize;
     let mut minimum = u128::MAX;
     for (workload, error_rate) in FERIVER_SCENARIOS {
-        let function = workload_function(workload);
-        let expected = canonical_states(&function);
-        let mut observed = expected.clone();
-        inject_mismatches(&mut observed, error_rate);
-        let expected_mismatches =
-            expected_mismatches(expected.len(), error_rate);
-
-        let report = FunctionAnalyzer
-            .analyze(&function, AnalysisHints::default())
-            .unwrap();
-        assert!(report.proves(Capability::Wasm));
-        let graph = CanonicalGraph::new(&function, &expected, &observed);
-        let warmup = FunctionAnalyzer
-            .verify_canonical(
-                graph,
-                CanonicalTarget::Wasm,
-                MismatchPolicy::Complete,
-            )
-            .unwrap();
-        assert_complete(warmup, expected.len(), expected_mismatches);
-
-        let started = Instant::now();
-        let mut visited = 0_u64;
-        for _ in 0..ROUNDS {
-            let verification = black_box(FunctionAnalyzer)
-                .verify_canonical(
-                    black_box(graph),
-                    CanonicalTarget::Wasm,
-                    MismatchPolicy::Complete,
-                )
+        let program = workload.program();
+        let mut verifier = DualModelVerifier::new(&program, error_rate);
+        let mut per_run = 0_u64;
+        for _ in 0..WARMUP_COUNT {
+            verifier.reset();
+            let result = black_box(&mut verifier)
+                .verify(black_box(MismatchPolicy::FailThrough))
                 .unwrap();
-            assert_complete(verification, expected.len(), expected_mismatches);
-            visited = visited
-                .checked_add(verification.visited_instructions())
-                .unwrap();
-            black_box(verification);
+            assert_run(&verifier, result, error_rate);
+            if per_run == 0 {
+                per_run = result.verified_instructions();
+            }
+            assert_eq!(result.verified_instructions(), per_run);
+            black_box(result);
         }
-        let elapsed =
-            started.elapsed().as_nanos().min(u128::from(u64::MAX)) as u64;
-        let measurement = VerificationThroughput::new(visited, elapsed);
-        let throughput = measurement.instructions_per_second().unwrap();
-        minimum = minimum.min(throughput);
+        assert_ne!(per_run, 0);
+        let repetitions = MIN_SAMPLE_VERIFIED_INSTRUCTIONS.div_ceil(per_run);
+        let mut samples = [VerificationThroughput::new(0, 0); SAMPLE_COUNT];
+        for (sample_index, measurement) in samples.iter_mut().enumerate() {
+            let started = Instant::now();
+            let mut mismatches = 0_u64;
+            let mut state_words = 0_u64;
+            let mut verified = 0_u64;
+            for _ in 0..repetitions {
+                verifier.reset();
+                let result = black_box(&mut verifier)
+                    .verify(black_box(MismatchPolicy::FailThrough))
+                    .unwrap();
+                assert_run(&verifier, result, error_rate);
+                verified = verified
+                    .checked_add(result.verified_instructions())
+                    .unwrap();
+                mismatches =
+                    mismatches.checked_add(result.mismatches()).unwrap();
+                state_words = state_words
+                    .checked_add(result.compared_state_words())
+                    .unwrap();
+                black_box(result);
+            }
+            let elapsed = u64::try_from(started.elapsed().as_nanos()).unwrap();
+            assert_ne!(elapsed, 0);
+            *measurement = VerificationThroughput::new(verified, elapsed);
+            let throughput = measurement.instructions_per_second().unwrap();
+            assert_eq!(
+                state_words,
+                verified.checked_mul(RV32_STATE_WORDS as u64).unwrap(),
+            );
+            assert!(
+                measurement.exceeds_feriver(),
+                "{} at {}% error sample {} reached {} dual-model verified instructions/s, not above FERIVer's published 5.31 MIPS peak",
+                workload.name(),
+                error_rate.percent(),
+                sample_index,
+                throughput,
+            );
+            println!(
+                "feriver-raw: cpu={} workload={} error={} sample={} verified={} compared-state-words={} mismatches={} elapsed-ns={} throughput={}",
+                cpu,
+                workload.name(),
+                error_rate.percent(),
+                sample_index,
+                verified,
+                state_words,
+                mismatches,
+                elapsed,
+                throughput,
+            );
+        }
+        assert_pinned(cpu);
+        let campaign = VerificationCampaign::new(samples);
+        assert!(campaign.strictly_exceeds_feriver());
+        let cell_minimum = campaign.minimum_instructions_per_second().unwrap();
+        let median = campaign.median_instructions_per_second().unwrap();
+        minimum = minimum.min(cell_minimum);
+        cells += 1;
         println!(
-            "PolyASM compiler verification throughput: workload={} error={}%, visited={}, mismatches={}, throughput={}.{:03} MIPS",
+            "feriver-cell: cpu={} workload={} error={} samples={} warmups={} minimum-throughput={} median-throughput={}",
+            cpu,
             workload.name(),
             error_rate.percent(),
-            visited,
-            expected_mismatches * ROUNDS,
-            throughput / 1_000_000,
-            throughput % 1_000_000 / 1_000,
-        );
-        assert!(
-            measurement.exceeds_feriver(),
-            "{} at {}% error reached {} instructions/s, not above FERIVer's 5.31 MIPS peak",
-            workload.name(),
-            error_rate.percent(),
-            throughput,
+            SAMPLE_COUNT,
+            WARMUP_COUNT,
+            cell_minimum,
+            median,
         );
     }
+    assert_eq!(cells, 12);
+    assert_pinned(cpu);
     println!(
-        "PolyASM 12-scenario minimum compiler verification throughput: {}.{:03} MIPS",
-        minimum / 1_000_000,
-        minimum % 1_000_000 / 1_000,
+        "feriver-campaign: cpu={} cells={} samples-per-cell={} raw-samples={} minimum-throughput={} published-peak={}",
+        cpu,
+        cells,
+        SAMPLE_COUNT,
+        cells * SAMPLE_COUNT,
+        minimum,
+        polyasm_compiler::performance::FERIVER_PEAK_INSTRUCTIONS_PER_SECOND,
+    );
+    drop(affinity);
+}
+
+#[cfg(debug_assertions)]
+fn require_release() {
+    panic!(
+        "the FERIVer throughput gate must run with the release bench profile"
     );
 }
 
-fn assert_complete(
-    verification: polyasm_compiler::performance::CanonicalVerification,
-    instructions: usize,
-    mismatches: u64,
-) {
-    assert!(verification.is_complete());
-    assert_eq!(verification.visited_instructions(), instructions as u64);
-    assert_eq!(verification.mismatches(), mismatches);
-    assert_eq!(verification.first_mismatch().is_some(), mismatches != 0);
-}
+#[cfg(not(debug_assertions))]
+fn require_release() {}
 
-fn canonical_states(function: &Function) -> Vec<u64> {
-    function.blocks[0]
-        .instructions
-        .iter()
-        .enumerate()
-        .map(|(index, instruction)| {
-            canonical_state_word(function, instruction, index as u64).unwrap()
-        })
-        .collect()
-}
-
-fn expected_mismatches(
-    instructions: usize,
+fn assert_run(
+    verifier: &DualModelVerifier<'_>,
+    result: polyasm_compiler::performance::Rv32Verification,
     error_rate: FeriverErrorRate,
-) -> u64 {
-    error_rate
+) {
+    let expected_mismatches = error_rate
         .mismatch_interval()
-        .map_or(0, |interval| instructions as u64 / interval)
-}
-
-fn inject_mismatches(states: &mut [u64], error_rate: FeriverErrorRate) {
-    let Some(interval) = error_rate.mismatch_interval() else {
-        return;
-    };
-    for instruction in
-        (interval as usize - 1..states.len()).step_by(interval as usize)
-    {
-        states[instruction] ^= 1_u64 << (instruction % 63);
-    }
-}
-
-fn workload_function(workload: FeriverWorkload) -> Function {
-    let mut function = Function::new(workload.name(), Signature::default());
-    function.registers.extend([ValueType::U32; 8]);
-    let instructions = match workload {
-        FeriverWorkload::Ssort => ssort_instructions(),
-        FeriverWorkload::Qsort => qsort_instructions(),
-        FeriverWorkload::Md5 => md5_instructions(),
-    };
-    function
-        .blocks
-        .push(BasicBlock::new(instructions, Terminator::Return(vec![])));
-    function
-}
-
-fn ssort_instructions() -> Vec<Instruction> {
-    let mut instructions = Vec::with_capacity(WORK_UNITS * 5);
-    for value in 0..WORK_UNITS {
-        instructions.extend([
-            Instruction::Const {
-                dst: 0,
-                value: Immediate::U32(value as u32),
-            },
-            Instruction::Const {
-                dst: 1,
-                value: Immediate::U32((WORK_UNITS - value) as u32),
-            },
-            Instruction::Compare {
-                operator: CompareOperator::GreaterUnsigned,
-                ty: ValueType::U32,
-                dst: 2,
-                lhs: Operand::Register(0),
-                rhs: Operand::Register(1),
-            },
-            Instruction::Select {
-                ty: ValueType::U32,
-                dst: 3,
-                condition: 2,
-                when_true: 1,
-                when_false: 0,
-            },
-            Instruction::Move { dst: 4, src: 3 },
-        ]);
-    }
-    instructions
-}
-
-fn qsort_instructions() -> Vec<Instruction> {
-    let mut instructions = Vec::with_capacity(WORK_UNITS * 5);
-    for value in 0..WORK_UNITS {
-        instructions.extend([
-            Instruction::Const {
-                dst: 0,
-                value: Immediate::U32(value as u32),
-            },
-            Instruction::Const {
-                dst: 1,
-                value: Immediate::U32(WORK_UNITS as u32 / 2),
-            },
-            Instruction::Compare {
-                operator: CompareOperator::LessUnsigned,
-                ty: ValueType::U32,
-                dst: 2,
-                lhs: Operand::Register(0),
-                rhs: Operand::Register(1),
-            },
-            Instruction::Binary {
-                operator: BinaryOperator::Add,
-                ty: ValueType::U32,
-                dst: 3,
-                lhs: Operand::Register(0),
-                rhs: Operand::Immediate(Immediate::U32(1)),
-            },
-            Instruction::Select {
-                ty: ValueType::U32,
-                dst: 4,
-                condition: 2,
-                when_true: 0,
-                when_false: 3,
-            },
-        ]);
-    }
-    instructions
-}
-
-fn md5_instructions() -> Vec<Instruction> {
-    let mut instructions = Vec::with_capacity(WORK_UNITS * 8);
-    for value in 0..WORK_UNITS {
-        instructions.extend([
-            Instruction::Const {
-                dst: 0,
-                value: Immediate::U32(value as u32),
-            },
-            Instruction::Const {
-                dst: 1,
-                value: Immediate::U32(0xd76a_a478),
-            },
-            Instruction::Binary {
-                operator: BinaryOperator::Add,
-                ty: ValueType::U32,
-                dst: 2,
-                lhs: Operand::Register(0),
-                rhs: Operand::Register(1),
-            },
-            Instruction::Unary {
-                operator: UnaryOperator::Not,
-                ty: ValueType::U32,
-                dst: 3,
-                src: 2,
-            },
-            Instruction::Binary {
-                operator: BinaryOperator::ShiftLeft,
-                ty: ValueType::U32,
-                dst: 4,
-                lhs: Operand::Register(3),
-                rhs: Operand::Immediate(Immediate::U32(7)),
-            },
-            Instruction::Binary {
-                operator: BinaryOperator::ShiftRightUnsigned,
-                ty: ValueType::U32,
-                dst: 5,
-                lhs: Operand::Register(3),
-                rhs: Operand::Immediate(Immediate::U32(25)),
-            },
-            Instruction::Binary {
-                operator: BinaryOperator::Or,
-                ty: ValueType::U32,
-                dst: 6,
-                lhs: Operand::Register(4),
-                rhs: Operand::Register(5),
-            },
-            Instruction::Binary {
-                operator: BinaryOperator::Xor,
-                ty: ValueType::U32,
-                dst: 7,
-                lhs: Operand::Register(6),
-                rhs: Operand::Register(1),
-            },
-        ]);
-    }
-    instructions
+        .map_or(0, |interval| result.verified_instructions() / interval);
+    assert!(result.is_complete());
+    assert!(verifier.outputs_valid());
+    assert_eq!(result.iss_instructions(), result.rtl_instructions());
+    assert_eq!(result.mismatches(), expected_mismatches);
 }

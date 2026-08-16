@@ -7,9 +7,9 @@ extern crate std;
 pub extern crate polyasm;
 pub extern crate wasm_direct_core;
 
-#[cfg(feature = "cranelift")]
 pub mod bridge;
 pub mod capability;
+pub mod closed_calls;
 pub mod cost;
 #[cfg(feature = "cranelift")]
 mod elf;
@@ -21,32 +21,50 @@ pub mod graph;
 pub mod lower;
 #[cfg(feature = "cranelift")]
 pub mod native;
+mod normalize;
 pub mod partition;
 pub mod performance;
+pub mod placement;
 pub mod target;
 pub mod telemetry;
 
-#[cfg(feature = "cranelift")]
 pub use self::bridge::{CraneliftBridge, ValidatedClif};
 pub use self::{
     capability::{
-        Always, AnalysisHints, Capability, CapabilityReport, FunctionAnalyzer,
-        Verified,
+        AnalysisHints, Capability, CapabilityReport, FunctionAnalyzer, Verified,
     },
+    closed_calls::specialize_closed_calls,
     cost::{
-        BuiltinCost, Cost, CostModel, PaperIndis2026, Placement,
-        PlacementPlanner, SteadyState, Workload,
+        ActivationIdentity, AdditiveCost, BuiltinCost, Cost, CostEquation,
+        CostModel, LaneTargetCost, PaperEquationEvidence, PaperIndis2026,
+        Placement, PlacementCandidate, PlacementPlanner,
+        RegionalExecutionAccounting, SharedActivationCost, SteadyState,
+        TransferMode, Workload,
     },
-    environment::{DeviceInventory, PlacementEnvironment, TelemetrySnapshot},
+    environment::{
+        ActivationTelemetrySample, DeviceInventory, PlacementEnvironment,
+        RegionTelemetryIdentity, RegionTelemetrySample, TelemetrySnapshot,
+    },
     error::{Error, ErrorKind, Result},
     feedback::{
         MAX_RUNTIME_PROFILES, MAX_RUNTIME_SAMPLES_PER_EPOCH,
+        MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleDigest,
         RuntimeFeedbackError, RuntimeFeedbackUpdate, RuntimeHintFeedback,
-        RuntimeProfile,
+        RuntimeProfile, WorkloadGeometry,
     },
     graph::{Function, Module},
     lower::{lower_function, lower_module},
-    partition::{GraphPartitioner, GraphPlan, Region},
+    partition::{
+        GraphPartitioner, GraphPlan, Region, apply_measured_region_counters,
+    },
+    placement::{
+        CandidateAvailability, CandidateAvailabilityReason, DemandEvidence,
+        DemandRoot, DemandRootProvenance, ExecutionLane,
+        GlobalPlacementConstraints, GlobalPlacementEvidence,
+        GlobalPlacementProof, GlobalSelection, GuestCandidateGraphs,
+        GuestPlacement, GuestPlacementPlanner, RegionAssignment,
+        validate_measured_root_counters,
+    },
     target::Target,
     telemetry::{
         DeviceStream, MetricStream, collect_devices, collect_metrics,
@@ -61,3 +79,4 @@ pub use self::{
         prometheus::{PrometheusError, PrometheusErrorKind, PrometheusMetrics},
     },
 };
+pub use polyasm::property::Always;

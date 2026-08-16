@@ -3,29 +3,162 @@
 
 //! Strict Linux verifier and JIT execution for kernel-scoped eBPF regions.
 
-use polyasm_compiler::{emit::EbpfProgramKind, graph::Function};
+use polyasm_compiler::{ModuleDigest, emit::EbpfProgramKind, graph::Function};
 
 use crate::Result;
-#[cfg(not(all(feature = "std", target_os = "linux")))]
+
+#[cfg(not(all(
+    feature = "linux-kernel",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+)))]
 use crate::{Error, ErrorKind};
 
-/// Emits a strict kernel object and returns its `BPF_PROG_TEST_RUN` result.
-#[cfg(all(feature = "std", target_os = "linux"))]
-pub(super) fn execute(
+/// Returns whether this build contains the actual Linux loader boundary.
+pub(super) const fn loader_compiled() -> bool {
+    cfg!(all(
+        feature = "linux-kernel",
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "x86_64"
+        )
+    ))
+}
+
+/// Returns whether the raw Linux `bpf(2)` loader can load a probe program.
+#[cfg(all(
+    feature = "linux-kernel",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+))]
+pub(super) fn loader_available() -> bool {
+    platform::loader_available()
+}
+
+#[cfg(all(
+    feature = "linux-kernel",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+))]
+pub(super) fn loader_identity() -> Option<(alloc::string::String, ModuleDigest)>
+{
+    platform::loader_identity()
+}
+
+#[cfg(not(all(
+    feature = "linux-kernel",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+)))]
+pub(super) const fn loader_available() -> bool {
+    false
+}
+
+#[cfg(not(all(
+    feature = "linux-kernel",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+)))]
+pub(super) fn loader_identity() -> Option<(alloc::string::String, ModuleDigest)>
+{
+    None
+}
+
+#[cfg(all(
+    feature = "linux-kernel",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+))]
+pub(super) use platform::PreparedKernelProgram;
+
+#[cfg(not(all(
+    feature = "linux-kernel",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+)))]
+pub(super) struct PreparedKernelProgram;
+
+#[cfg(not(all(
+    feature = "linux-kernel",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+)))]
+impl PreparedKernelProgram {
+    pub(super) fn execute(&self, block: u32) -> Result<u64> {
+        Err(Error::new(
+            ErrorKind::UnsupportedInstruction,
+            u32::MAX,
+            block,
+        ))
+    }
+}
+
+/// Loads one strict program through the actual running-kernel verifier.
+#[cfg(all(
+    feature = "linux-kernel",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+))]
+pub(super) fn prepare_loaded(
     kind: EbpfProgramKind,
     function: &Function,
     block: u32,
-) -> Result<u64> {
-    platform::execute(kind, function, block)
+) -> Result<PreparedKernelProgram> {
+    platform::PreparedKernelProgram::load(kind, function, block)
 }
 
-/// Fails closed when a Linux kernel loader is unavailable at compile time.
-#[cfg(not(all(feature = "std", target_os = "linux")))]
-pub(super) fn execute(
+#[cfg(not(all(
+    feature = "linux-kernel",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+)))]
+pub(super) fn prepare_loaded(
     _kind: EbpfProgramKind,
     _function: &Function,
     block: u32,
-) -> Result<u64> {
+) -> Result<PreparedKernelProgram> {
     Err(Error::new(
         ErrorKind::UnsupportedInstruction,
         u32::MAX,
@@ -33,104 +166,168 @@ pub(super) fn execute(
     ))
 }
 
-#[cfg(all(feature = "std", target_os = "linux"))]
+#[cfg(test)]
+pub(super) fn execute(
+    kind: EbpfProgramKind,
+    function: &Function,
+    block: u32,
+) -> Result<u64> {
+    prepare_loaded(kind, function, block)?.execute(block)
+}
+
+#[cfg(test)]
+mod build_contract_tests {
+    use super::loader_compiled;
+
+    #[test]
+    fn compiled_loader_matches_the_exact_feature_platform_predicate() {
+        assert_eq!(
+            loader_compiled(),
+            cfg!(all(
+                feature = "linux-kernel",
+                target_os = "linux",
+                any(
+                    target_arch = "aarch64",
+                    target_arch = "riscv64",
+                    target_arch = "x86_64"
+                )
+            )),
+        );
+    }
+}
+
+#[cfg(all(
+    feature = "linux-kernel",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+))]
 mod platform {
-    use core::sync::atomic::{AtomicU64, Ordering};
-    use std::{
-        fs,
-        path::PathBuf,
-        process::{Command, Output},
-        string::String,
+    use alloc::{string::String, vec};
+    use core::{
+        hint::spin_loop,
+        sync::atomic::{AtomicU8, Ordering},
     };
 
     use polyasm_compiler::{
+        ModuleDigest,
         emit::{EbpfEmitter, EbpfProgramKind},
         graph::{Function, ValueType},
     };
 
-    use crate::{Error, ErrorKind, Result};
+    use crate::{
+        Error, ErrorKind, Result,
+        linux::syscall::{self, CLOSE},
+    };
 
-    static ARTIFACT_SEQUENCE: AtomicU64 = AtomicU64::new(0);
+    const BPF_PROG_LOAD: usize = 5;
+    const BPF_PROG_TEST_RUN: usize = 10;
+    const BPF_PROG_TYPE_SOCKET_FILTER: u32 = 1;
+    const BPF_PROG_TYPE_XDP: u32 = 6;
+    const BPF_ATTRIBUTE_BYTES: usize = 160;
+    const VERIFIER_LOG_BYTES: usize = 64 * 1024;
+    const LOADER_ID: &[u8] = b"polyasm-raw-bpf-syscall-v1";
+    const LICENSE: &[u8] = b"GPL\0";
+    const PROBE_UNKNOWN: u8 = 0;
+    const PROBE_RUNNING: u8 = 1;
+    const PROBE_UNAVAILABLE: u8 = 2;
+    const PROBE_AVAILABLE: u8 = 3;
+    static LOADER_PROBE: AtomicU8 = AtomicU8::new(PROBE_UNKNOWN);
 
-    pub(super) fn execute(
-        kind: EbpfProgramKind,
-        function: &Function,
-        block: u32,
-    ) -> Result<u64> {
-        if !matches!(
-            function.signature.returns.as_slice(),
-            [] | [ValueType::I32 | ValueType::U32]
-        ) {
-            return Err(failure(ErrorKind::UnsupportedInstruction, block));
-        }
-        let object = EbpfEmitter::new(kind)
-            .emit_object(function)
-            .map_err(|_| failure(ErrorKind::UnsupportedInstruction, block))?;
-        let artifacts = Artifacts::new(kind);
-        fs::write(&artifacts.object, object)
-            .and_then(|()| fs::write(&artifacts.packet, [0_u8; 64]))
-            .map_err(|_| failure(ErrorKind::UnsupportedInstruction, block))?;
-        let load = invoke_bpftool(&[
-            "prog",
-            "load",
-            artifacts.object.to_str().unwrap_or_default(),
-            artifacts.pin.to_str().unwrap_or_default(),
-            "type",
-            program_type(kind),
-        ])
-        .ok_or_else(|| failure(ErrorKind::UnsupportedInstruction, block))?;
-        if !load.status.success() {
-            return Err(failure(ErrorKind::UnsupportedInstruction, block));
-        }
-        let run = invoke_bpftool(&[
-            "prog",
-            "run",
-            "pinned",
-            artifacts.pin.to_str().unwrap_or_default(),
-            "data_in",
-            artifacts.packet.to_str().unwrap_or_default(),
-            "repeat",
-            "1",
-        ])
-        .ok_or_else(|| failure(ErrorKind::UnsupportedInstruction, block))?;
-        if !run.status.success() {
-            return Err(failure(ErrorKind::Trap, block));
-        }
-        let output = String::from_utf8_lossy(&run.stdout);
-        parse_return(&output).ok_or_else(|| failure(ErrorKind::Trap, block))
-    }
-
-    struct Artifacts {
-        object: PathBuf,
-        packet: PathBuf,
-        pin: PathBuf,
-    }
-
-    impl Artifacts {
-        fn new(kind: EbpfProgramKind) -> Self {
-            let sequence = ARTIFACT_SEQUENCE.fetch_add(1, Ordering::Relaxed);
-            let id = std::process::id();
-            let kind = program_type(kind);
-            let stem = std::format!("polyasm-runtime-{kind}-{id}-{sequence}");
-            Self {
-                object: std::env::temp_dir().join(std::format!("{stem}.o")),
-                packet: std::env::temp_dir()
-                    .join(std::format!("{stem}.packet")),
-                pin: PathBuf::from(std::format!("/sys/fs/bpf/{stem}")),
+    pub(super) fn loader_available() -> bool {
+        loop {
+            match LOADER_PROBE.load(Ordering::Acquire) {
+                PROBE_AVAILABLE => return true,
+                PROBE_UNAVAILABLE => return false,
+                PROBE_RUNNING => spin_loop(),
+                PROBE_UNKNOWN => {
+                    if LOADER_PROBE
+                        .compare_exchange(
+                            PROBE_UNKNOWN,
+                            PROBE_RUNNING,
+                            Ordering::AcqRel,
+                            Ordering::Acquire,
+                        )
+                        .is_err()
+                    {
+                        continue;
+                    }
+                    let code = [
+                        0xb7, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x95,
+                        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+                    ];
+                    let available = load_program(EbpfProgramKind::Ebpf, &code)
+                        .map(|descriptor| unsafe {
+                            close_descriptor(descriptor)
+                        })
+                        .is_ok();
+                    LOADER_PROBE.store(
+                        if available {
+                            PROBE_AVAILABLE
+                        } else {
+                            PROBE_UNAVAILABLE
+                        },
+                        Ordering::Release,
+                    );
+                    return available;
+                }
+                _ => return false,
             }
         }
     }
 
-    impl Drop for Artifacts {
+    pub(super) fn loader_identity() -> Option<(String, ModuleDigest)> {
+        Some((
+            String::from("linux:bpf-syscall"),
+            ModuleDigest::from_bytes(LOADER_ID),
+        ))
+    }
+
+    pub(in crate::ebpf) struct PreparedKernelProgram {
+        descriptor: i32,
+    }
+
+    impl PreparedKernelProgram {
+        pub(super) fn load(
+            kind: EbpfProgramKind,
+            function: &Function,
+            block: u32,
+        ) -> Result<Self> {
+            if !matches!(
+                function.signature.returns.as_slice(),
+                [] | [ValueType::I32 | ValueType::U32]
+            ) {
+                return Err(failure(ErrorKind::KernelVerifierRejected, block));
+            }
+            let code = EbpfEmitter::new(kind).emit(function).map_err(|_| {
+                failure(ErrorKind::KernelVerifierRejected, block)
+            })?;
+            let descriptor = load_program(kind, &code).map_err(|error| {
+                failure(
+                    if error.verifier_rejected {
+                        ErrorKind::KernelVerifierRejected
+                    } else {
+                        ErrorKind::KernelLoaderInfrastructure
+                    },
+                    block,
+                )
+            })?;
+            Ok(Self { descriptor })
+        }
+
+        pub(in crate::ebpf) fn execute(&self, block: u32) -> Result<u64> {
+            test_run(self.descriptor)
+                .map(u64::from)
+                .map_err(|()| failure(ErrorKind::Trap, block))
+        }
+    }
+
+    impl Drop for PreparedKernelProgram {
         fn drop(&mut self) {
-            let _ = fs::remove_file(&self.object);
-            let _ = fs::remove_file(&self.packet);
-            if fs::remove_file(&self.pin).is_err() {
-                let _ = Command::new("sudo")
-                    .args(["-n", "rm", "-f"])
-                    .arg(&self.pin)
-                    .status();
-            }
+            unsafe { close_descriptor(self.descriptor) };
         }
     }
 
@@ -138,60 +335,135 @@ mod platform {
         Error::new(kind, u32::MAX, block)
     }
 
-    fn invoke_bpftool(args: &[&str]) -> Option<Output> {
-        let direct = Command::new("bpftool").args(args).output().ok();
-        if direct
-            .as_ref()
-            .is_some_and(|output| output.status.success())
-        {
-            return direct;
+    struct LoadFailure {
+        verifier_rejected: bool,
+    }
+
+    fn load_program(
+        kind: EbpfProgramKind,
+        code: &[u8],
+    ) -> core::result::Result<i32, LoadFailure> {
+        if code.is_empty() || !code.len().is_multiple_of(8) {
+            return Err(LoadFailure {
+                verifier_rejected: true,
+            });
         }
-        Command::new("sudo")
-            .args(["-n", "bpftool"])
-            .args(args)
-            .output()
-            .ok()
+        let mut attribute = [0_u8; BPF_ATTRIBUTE_BYTES];
+        let mut log = vec![0_u8; VERIFIER_LOG_BYTES];
+        write_u32(&mut attribute, 0, program_type(kind));
+        write_u32(&mut attribute, 4, (code.len() / 8) as u32);
+        write_u64(&mut attribute, 8, code.as_ptr() as usize as u64);
+        write_u64(&mut attribute, 16, LICENSE.as_ptr() as usize as u64);
+        write_u32(&mut attribute, 24, 1);
+        write_u32(&mut attribute, 28, log.len() as u32);
+        write_u64(&mut attribute, 32, log.as_mut_ptr() as usize as u64);
+        let descriptor = unsafe {
+            syscall3(
+                SYS_BPF,
+                BPF_PROG_LOAD,
+                attribute.as_ptr() as usize,
+                attribute.len(),
+            )
+        };
+        if descriptor >= 0 {
+            Ok(descriptor as i32)
+        } else {
+            Err(LoadFailure {
+                verifier_rejected: descriptor == -22
+                    || log.iter().any(|byte| *byte != 0),
+            })
+        }
     }
 
-    fn parse_return(output: &str) -> Option<u64> {
-        output.lines().find_map(|line| {
-            let value = line.trim().strip_prefix("Return value:")?.trim();
-            let value = value.split_once(',').map_or(value, |(value, _)| value);
-            value
-                .strip_prefix("0x")
-                .map(|value| u64::from_str_radix(value, 16).ok())
-                .unwrap_or_else(|| value.parse().ok())
-        })
+    fn test_run(descriptor: i32) -> core::result::Result<u32, ()> {
+        let input = [0_u8; 64];
+        let mut output = [0_u8; 64];
+        let mut attribute = [0_u8; BPF_ATTRIBUTE_BYTES];
+        write_u32(&mut attribute, 0, descriptor as u32);
+        write_u32(&mut attribute, 8, input.len() as u32);
+        write_u32(&mut attribute, 12, output.len() as u32);
+        write_u64(&mut attribute, 16, input.as_ptr() as usize as u64);
+        write_u64(&mut attribute, 24, output.as_mut_ptr() as usize as u64);
+        write_u32(&mut attribute, 32, 1);
+        let result = unsafe {
+            syscall3(
+                SYS_BPF,
+                BPF_PROG_TEST_RUN,
+                attribute.as_ptr() as usize,
+                attribute.len(),
+            )
+        };
+        (result == 0).then(|| read_u32(&attribute, 4)).ok_or(())
     }
 
-    const fn program_type(kind: EbpfProgramKind) -> &'static str {
+    const fn program_type(kind: EbpfProgramKind) -> u32 {
         match kind {
-            EbpfProgramKind::Ebpf => "socket",
-            EbpfProgramKind::Xdp => "xdp",
+            EbpfProgramKind::Ebpf => BPF_PROG_TYPE_SOCKET_FILTER,
+            EbpfProgramKind::Xdp => BPF_PROG_TYPE_XDP,
         }
+    }
+
+    fn write_u32(buffer: &mut [u8], offset: usize, value: u32) {
+        buffer[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn write_u64(buffer: &mut [u8], offset: usize, value: u64) {
+        buffer[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn read_u32(buffer: &[u8], offset: usize) -> u32 {
+        u32::from_le_bytes(buffer[offset..offset + 4].try_into().unwrap())
+    }
+
+    unsafe fn close_descriptor(descriptor: i32) {
+        let _ = unsafe { syscall3(CLOSE, descriptor as usize, 0, 0) };
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    const SYS_BPF: usize = 321;
+    #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+    const SYS_BPF: usize = 280;
+    unsafe fn syscall3(
+        number: usize,
+        arg0: usize,
+        arg1: usize,
+        arg2: usize,
+    ) -> isize {
+        // SAFETY: the caller supplies the complete Linux `bpf` or `close`
+        // contract; unused syscall argument registers are zeroed explicitly.
+        unsafe { syscall::call(number, [arg0, arg1, arg2, 0, 0, 0]) }
     }
 
     #[cfg(test)]
     mod tests {
-        use super::{parse_return, program_type};
+        use super::{LOADER_ID, program_type};
         use polyasm_compiler::emit::EbpfProgramKind;
 
         #[test]
-        fn parses_kernel_test_run_results() {
-            assert_eq!(parse_return("Return value: 42\n"), Some(42));
-            assert_eq!(parse_return("Return value: 0x2a\n"), Some(42));
-            assert_eq!(parse_return("no result\n"), None);
+        fn raw_loader_generation_is_explicit() {
+            assert_eq!(LOADER_ID, b"polyasm-raw-bpf-syscall-v1");
         }
 
         #[test]
         fn maps_both_tier1_kernel_program_kinds() {
-            assert_eq!(program_type(EbpfProgramKind::Ebpf), "socket");
-            assert_eq!(program_type(EbpfProgramKind::Xdp), "xdp");
+            assert_eq!(program_type(EbpfProgramKind::Ebpf), 1);
+            assert_eq!(program_type(EbpfProgramKind::Xdp), 6);
         }
     }
 }
 
-#[cfg(all(test, not(all(feature = "std", target_os = "linux"))))]
+#[cfg(all(
+    test,
+    not(all(
+        feature = "linux-kernel",
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "x86_64"
+        )
+    ))
+))]
 mod tests {
     use alloc::vec;
 
@@ -200,7 +472,7 @@ mod tests {
         graph::{BasicBlock, Function, Signature, Terminator},
     };
 
-    use super::execute;
+    use super::prepare_loaded;
     use crate::ErrorKind;
 
     #[test]
@@ -209,7 +481,10 @@ mod tests {
         function
             .blocks
             .push(BasicBlock::new(vec![], Terminator::Return(vec![])));
-        let error = execute(EbpfProgramKind::Ebpf, &function, 7).unwrap_err();
+        let Err(error) = prepare_loaded(EbpfProgramKind::Ebpf, &function, 7)
+        else {
+            panic!("unavailable kernel loader accepted a program");
+        };
         assert_eq!(error.kind(), ErrorKind::UnsupportedInstruction);
     }
 }

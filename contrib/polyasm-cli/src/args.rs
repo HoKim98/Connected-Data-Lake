@@ -6,7 +6,6 @@ use polyasm_compiler::BuiltinCost;
 pub enum Language {
     C,
     Cpp,
-    Rust,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -16,6 +15,39 @@ pub enum Engine {
     Ebpf,
     Interpreter,
     Wasm,
+}
+
+/// External placement inputs consumed only by automatic planning/execution.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PlacementSources {
+    pub dra_devices: Vec<String>,
+    pub input_bytes_per_query: u64,
+    pub output_bytes_per_query: u64,
+    pub prometheus: Option<String>,
+    pub queries: u64,
+    specified: bool,
+}
+
+impl Default for PlacementSources {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            dra_devices: Vec::new(),
+            input_bytes_per_query: 0,
+            output_bytes_per_query: 0,
+            prometheus: None,
+            queries: 1,
+            specified: false,
+        }
+    }
+}
+
+impl PlacementSources {
+    /// Returns whether the command line supplied any placement input.
+    #[inline]
+    pub const fn is_specified(&self) -> bool {
+        self.specified
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -44,6 +76,7 @@ pub enum Command {
     Plan {
         cost: BuiltinCost,
         input: String,
+        placement: PlacementSources,
     },
     RecoverRust {
         input: String,
@@ -53,13 +86,17 @@ pub enum Command {
         input: String,
         output: Option<String>,
     },
+    RejectWasm {
+        input: String,
+    },
     Run {
         args: Vec<String>,
         cost: BuiltinCost,
         engine: Engine,
         input: String,
+        placement: PlacementSources,
+        show_placement: bool,
     },
-    TargetSpec,
     Validate {
         input: String,
     },
@@ -113,7 +150,6 @@ where
         "--version" | "-V" | "version" => no_arguments(rest, Command::Version),
         "compile-c" => compile_command!(rest, C),
         "compile-cpp" => compile_command!(rest, Cpp),
-        "compile-rust" | "rustc" => compile_command!(rest, Rust),
         "disassemble" => single_input!(rest, Disassemble, "disassemble"),
         "emit" => parse_emit(rest),
         "hello" => parse_hello(rest),
@@ -121,8 +157,8 @@ where
         "plan" => parse_plan(rest),
         "recover-rust" => parse_recover(rest, true),
         "recover-source" => parse_recover(rest, false),
+        "compile-wasm" => single_input!(rest, RejectWasm, "compile-wasm"),
         "run" => parse_run(rest, None),
-        "target-spec" => no_arguments(rest, Command::TargetSpec),
         "validate" => single_input!(rest, Validate, "validate"),
         _ if extension(&command) == Some(crate::BYTECODE_EXTENSION) => {
             parse_run(rest, Some(command))
@@ -164,12 +200,8 @@ fn parse_compile(
                 release = true
             }
             "-O0" => release = false,
-            "--target" => validate_target(&args.value("--target")?)?,
             "-o" | "--output" => {
                 output = Some(args.value("--output")?);
-            }
-            value if value.starts_with("--target=") => {
-                validate_target(&value["--target=".len()..])?;
             }
             value if value.starts_with('-') => {
                 return Err(format!("unknown compile option: {value}"));
@@ -247,9 +279,13 @@ fn parse_plan(args: Vec<String>) -> Result<Command, String> {
     let mut args = Arguments::new(args);
     let mut cost = BuiltinCost::default();
     let mut input = None;
+    let mut placement = PlacementSources::default();
 
     while let Some(arg) = args.next()? {
         if cost_option!(arg, args, cost) {
+            continue;
+        }
+        if placement_option(&arg, &mut args, &mut placement)? {
             continue;
         }
         match arg.as_str() {
@@ -264,6 +300,7 @@ fn parse_plan(args: Vec<String>) -> Result<Command, String> {
     Ok(Command::Plan {
         cost,
         input: input.ok_or_else(|| "plan requires an input".to_owned())?,
+        placement,
     })
 }
 
@@ -308,6 +345,8 @@ fn parse_run(
     let mut cost = BuiltinCost::default();
     let mut engine = None;
     let mut input = direct_input;
+    let mut placement = PlacementSources::default();
+    let mut show_placement = false;
     let mut values = Vec::new();
     let mut positional = false;
 
@@ -318,8 +357,12 @@ fn parse_run(
         if !positional && parse_engine_option(&arg, &mut args, &mut engine)? {
             continue;
         }
+        if !positional && placement_option(&arg, &mut args, &mut placement)? {
+            continue;
+        }
         match arg.as_str() {
             "--" if !positional => positional = true,
+            "--show-placement" if !positional => show_placement = true,
             "--interpreter" if !positional => {
                 select_engine(&mut engine, Engine::Interpreter)?;
             }
@@ -335,7 +378,105 @@ fn parse_run(
         cost,
         engine: engine.unwrap_or_default(),
         input: input.ok_or_else(|| "run requires an input".to_owned())?,
+        placement,
+        show_placement,
     })
+}
+
+fn placement_option(
+    argument: &str,
+    arguments: &mut Arguments,
+    sources: &mut PlacementSources,
+) -> Result<bool, String> {
+    if argument == "--prometheus" {
+        set_prometheus(sources, arguments.value("--prometheus")?)?;
+        sources.specified = true;
+        return Ok(true);
+    }
+    if argument == "--dra-device" {
+        sources.dra_devices.push(arguments.value("--dra-device")?);
+        sources.specified = true;
+        return Ok(true);
+    }
+    if argument == "--queries" {
+        sources.queries = parse_queries(&arguments.value("--queries")?)?;
+        sources.specified = true;
+        return Ok(true);
+    }
+    if argument == "--input-bytes-per-query" {
+        sources.input_bytes_per_query = parse_bytes(
+            &arguments.value("--input-bytes-per-query")?,
+            "--input-bytes-per-query",
+        )?;
+        sources.specified = true;
+        return Ok(true);
+    }
+    if argument == "--output-bytes-per-query" {
+        sources.output_bytes_per_query = parse_bytes(
+            &arguments.value("--output-bytes-per-query")?,
+            "--output-bytes-per-query",
+        )?;
+        sources.specified = true;
+        return Ok(true);
+    }
+    if let Some(path) = argument.strip_prefix("--prometheus=") {
+        set_prometheus(sources, path.to_owned())?;
+        sources.specified = true;
+        return Ok(true);
+    }
+    if let Some(device) = argument.strip_prefix("--dra-device=") {
+        if device.is_empty() {
+            return Err("--dra-device requires a value".into());
+        }
+        sources.dra_devices.push(device.to_owned());
+        sources.specified = true;
+        return Ok(true);
+    }
+    if let Some(queries) = argument.strip_prefix("--queries=") {
+        sources.queries = parse_queries(queries)?;
+        sources.specified = true;
+        return Ok(true);
+    }
+    if let Some(bytes) = argument.strip_prefix("--input-bytes-per-query=") {
+        sources.input_bytes_per_query =
+            parse_bytes(bytes, "--input-bytes-per-query")?;
+        sources.specified = true;
+        return Ok(true);
+    }
+    if let Some(bytes) = argument.strip_prefix("--output-bytes-per-query=") {
+        sources.output_bytes_per_query =
+            parse_bytes(bytes, "--output-bytes-per-query")?;
+        sources.specified = true;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn parse_bytes(value: &str, option: &str) -> Result<u64, String> {
+    value
+        .parse::<u64>()
+        .map_err(|_| format!("{option} requires a u64 byte count"))
+}
+
+fn parse_queries(value: &str) -> Result<u64, String> {
+    value
+        .parse::<u64>()
+        .ok()
+        .filter(|queries| *queries != 0)
+        .ok_or_else(|| "--queries requires a positive u64".into())
+}
+
+fn set_prometheus(
+    sources: &mut PlacementSources,
+    path: String,
+) -> Result<(), String> {
+    if path.is_empty() {
+        return Err("--prometheus requires a value".into());
+    }
+    if sources.prometheus.replace(path).is_some() {
+        return Err("--prometheus may be specified only once".into());
+    }
+    Ok(())
 }
 
 fn parse_engine_option(
@@ -375,14 +516,6 @@ fn select_engine(
     } else {
         *selected = Some(engine);
         Ok(())
-    }
-}
-
-fn validate_target(target: &str) -> Result<(), String> {
-    if target == crate::RUST_TARGET {
-        Ok(())
-    } else {
-        Err(format!("unsupported Rust target: {target}"))
     }
 }
 
@@ -457,24 +590,10 @@ mod tests {
     }
 
     #[test]
-    fn compile_rust_target() {
-        let command = parse(args(&[
-            "polytime",
-            "rustc",
-            &format!("--target={}", crate::RUST_TARGET),
-            "input.rs",
-            "-o",
-            "output.poly",
-        ]))
-        .unwrap();
+    fn rust_source_requires_the_builtin_cargo_target() {
         assert_eq!(
-            command,
-            Command::Compile {
-                input: "input.rs".into(),
-                language: Language::Rust,
-                output: "output.poly".into(),
-                release: false,
-            }
+            parse(args(&["polytime", "compile-rust", "input.rs"])).unwrap_err(),
+            "unknown subcommand: compile-rust"
         );
     }
 
@@ -544,6 +663,8 @@ mod tests {
                 cost: BuiltinCost::PaperIndis2026,
                 engine: Engine::Auto,
                 input: "sum.poly".into(),
+                placement: PlacementSources::default(),
+                show_placement: false,
             }
         );
     }
@@ -567,6 +688,8 @@ mod tests {
                 cost: BuiltinCost::PaperIndis2026,
                 engine: Engine::Interpreter,
                 input: "sum.poly".into(),
+                placement: PlacementSources::default(),
+                show_placement: false,
             }
         );
     }
@@ -584,6 +707,8 @@ mod tests {
                 cost: BuiltinCost::PaperIndis2026,
                 engine: Engine::Wasm,
                 input: "sum.poly".into(),
+                placement: PlacementSources::default(),
+                show_placement: false,
             }
         );
         assert!(matches!(
@@ -601,6 +726,20 @@ mod tests {
             parse(args(&["polytime", "hello.poly", "--engine=ebpf"])),
             Ok(Command::Run {
                 engine: Engine::Ebpf,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn run_requests_the_eager_function_placement_report() {
+        assert!(matches!(
+            parse(args(
+                &["polytime", "run", "mixed.poly", "--show-placement",]
+            )),
+            Ok(Command::Run {
+                engine: Engine::Auto,
+                show_placement: true,
                 ..
             })
         ));
@@ -648,6 +787,8 @@ mod tests {
                 cost: BuiltinCost::SteadyState,
                 engine: Engine::Auto,
                 input: "sum.poly".into(),
+                placement: PlacementSources::default(),
+                show_placement: false,
             }
         );
         assert_eq!(
@@ -664,6 +805,8 @@ mod tests {
                 cost: BuiltinCost::SteadyState,
                 engine: Engine::Auto,
                 input: "sum.poly".into(),
+                placement: PlacementSources::default(),
+                show_placement: false,
             }
         );
         assert_eq!(
@@ -681,6 +824,8 @@ mod tests {
                 cost: BuiltinCost::PaperIndis2026,
                 engine: Engine::Auto,
                 input: "sum.poly".into(),
+                placement: PlacementSources::default(),
+                show_placement: false,
             }
         );
     }
@@ -692,6 +837,7 @@ mod tests {
             Command::Plan {
                 cost: BuiltinCost::PaperIndis2026,
                 input: "module.poly".into(),
+                placement: PlacementSources::default(),
             }
         );
         assert_eq!(
@@ -705,6 +851,7 @@ mod tests {
             Command::Plan {
                 cost: BuiltinCost::SteadyState,
                 input: "module.poly".into(),
+                placement: PlacementSources::default(),
             }
         );
         assert!(
@@ -714,6 +861,106 @@ mod tests {
                 "module.poly",
                 "--cost",
                 "unknown",
+            ]))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn auto_commands_accept_normalized_cloud_placement_sources() {
+        let sources = PlacementSources {
+            dra_devices: vec![String::from(concat!(
+                "fpga:fpga0@00000000000000000000000000000000",
+                "00000000000000000000000000000001:",
+                "verilog:xilinx-zynq-7000-100mhz",
+            ))],
+            input_bytes_per_query: 4096,
+            output_bytes_per_query: 512,
+            prometheus: Some(String::from("metrics.prom")),
+            queries: 32,
+            specified: true,
+        };
+        assert!(matches!(
+            parse(args(&[
+                "polytime",
+                "plan",
+                "module.poly",
+                "--prometheus=metrics.prom",
+                "--dra-device",
+                concat!(
+                    "fpga:fpga0@00000000000000000000000000000000",
+                    "00000000000000000000000000000001:",
+                    "verilog:xilinx-zynq-7000-100mhz",
+                ),
+                "--queries=32",
+                "--input-bytes-per-query=4096",
+                "--output-bytes-per-query",
+                "512",
+            ])),
+            Ok(Command::Plan { placement, .. }) if placement == sources
+        ));
+        assert!(matches!(
+            parse(args(&[
+                "polytime",
+                "run",
+                "module.poly",
+                concat!(
+                    "--dra-device=fpga:fpga0@",
+                    "00000000000000000000000000000000",
+                    "00000000000000000000000000000001:",
+                    "verilog:xilinx-zynq-7000-100mhz",
+                ),
+                "--prometheus",
+                "metrics.prom",
+                "--queries",
+                "32",
+                "--input-bytes-per-query",
+                "4096",
+                "--output-bytes-per-query=512",
+            ])),
+            Ok(Command::Run { placement, .. }) if placement == sources
+        ));
+
+        for option in [
+            ["--queries", "1"],
+            ["--input-bytes-per-query", "0"],
+            ["--output-bytes-per-query", "0"],
+        ] {
+            let command = parse(args(&[
+                "polytime",
+                "run",
+                "module.poly",
+                "--engine",
+                "ebpf",
+                option[0],
+                option[1],
+            ]))
+            .unwrap();
+            let Command::Run { placement, .. } = command else {
+                panic!("expected run command")
+            };
+            assert!(placement.is_specified());
+        }
+        assert!(
+            parse(args(&[
+                "polytime",
+                "plan",
+                "module.poly",
+                "--prometheus=a",
+                "--prometheus=b",
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse(args(&["polytime", "plan", "module.poly", "--queries=0",]))
+                .is_err()
+        );
+        assert!(
+            parse(args(&[
+                "polytime",
+                "plan",
+                "module.poly",
+                "--input-bytes-per-query=invalid",
             ]))
             .is_err()
         );

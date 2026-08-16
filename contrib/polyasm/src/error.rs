@@ -13,7 +13,9 @@ pub enum ErrorKind {
     InvalidInstruction,
     InvalidMagic,
     InvalidMemory,
+    InvalidProof,
     InvalidRegister,
+    InvalidSection,
     InvalidSource,
     InvalidType,
     LimitExceeded,
@@ -113,6 +115,7 @@ impl fmt::Display for Error {
     }
 }
 
+#[cfg(feature = "std")]
 impl From<Error> for wasm_direct_core::error::Error {
     fn from(error: Error) -> Self {
         use wasm_direct_core::error::ErrorKind as CoreErrorKind;
@@ -124,5 +127,29 @@ impl From<Error> for wasm_direct_core::error::Error {
             _ => CoreErrorKind::InvalidData,
         };
         Self::from_kind(kind)
+    }
+}
+
+impl From<polyasm_format::Error> for Error {
+    fn from(error: polyasm_format::Error) -> Self {
+        use polyasm_format::ErrorKind as WireErrorKind;
+
+        let kind = match error.kind() {
+            WireErrorKind::ChecksumMismatch => ErrorKind::ChecksumMismatch,
+            WireErrorKind::InvalidEntry => ErrorKind::InvalidEntry,
+            WireErrorKind::InvalidHeader | WireErrorKind::InvalidSection => {
+                ErrorKind::InvalidSection
+            }
+            WireErrorKind::InvalidMagic => ErrorKind::InvalidMagic,
+            WireErrorKind::InvalidType => ErrorKind::InvalidType,
+            WireErrorKind::LimitExceeded => ErrorKind::LimitExceeded,
+            WireErrorKind::TrailingData => ErrorKind::TrailingData,
+            WireErrorKind::UnexpectedEnd => ErrorKind::UnexpectedEnd,
+            WireErrorKind::UnsupportedVersion => ErrorKind::UnsupportedVersion,
+        };
+        match error.offset() {
+            Some(offset) => Self::at_offset(kind, offset),
+            None => Self::module(kind),
+        }
     }
 }

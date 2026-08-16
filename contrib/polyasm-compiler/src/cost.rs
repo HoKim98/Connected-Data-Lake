@@ -1,15 +1,24 @@
 extern crate alloc;
 
-use alloc::vec::Vec;
+mod additive;
+mod evaluation;
+mod paper;
+#[cfg(test)]
+mod test_support;
 
-use crate::{
-    capability::CapabilityReport,
-    environment::PlacementEnvironment,
-    error::{Error, ErrorKind, Result},
-    target::Target,
-};
+use alloc::{string::String, vec::Vec};
 
-const NANOS_PER_SECOND: u128 = 1_000_000_000;
+use crate::{error::Result, feedback::ModuleDigest, target::Target};
+
+/// Whether bytes remain in the canonical local allocation or cross a link.
+///
+/// The mode is explicit so an unavailable remote link cannot imitate the
+/// zero-copy local path by setting its bandwidth to `None`.
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum TransferMode {
+    Local,
+    Remote,
+}
 
 /// A repeated-query workload.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -32,53 +41,61 @@ impl Workload {
 
     /// Returns bytes transferred by one query.
     #[inline]
-    pub const fn bytes_per_query(&self) -> u64 {
-        self.input_bytes_per_query
-            .saturating_add(self.output_bytes_per_query)
+    pub const fn bytes_per_query(&self) -> u128 {
+        (self.input_bytes_per_query as u128)
+            + (self.output_bytes_per_query as u128)
     }
 }
 
 /// Transfer registration and bandwidth costs.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct TransferCost {
+    /// The physical movement contract used by this candidate.
+    pub mode: TransferMode,
     /// One-time registration/connection time.
     pub setup_ns: u64,
-    /// Sustained transfer rate. `None` requires a zero-byte workload.
+    /// Sustained transfer rate. `None` requires either [`Self::LOCAL`] or a
+    /// zero-byte workload.
     pub bandwidth_bytes_per_second: Option<u64>,
     /// Per-query transport latency independent of payload size.
     pub latency_ns_per_query: u64,
 }
 
-impl TransferCost {
-    /// A target that does not transfer data.
-    pub const LOCAL: Self = Self {
-        setup_ns: 0,
-        bandwidth_bytes_per_second: None,
-        latency_ns_per_query: 0,
-    };
+/// A global optimizer's exact fixed-charge decomposition.
+///
+/// `activation_setup_ns` and `activation_variable_ns_per_query` are paid once
+/// for every distinct activation that has at least one nonzero-demand region,
+/// with the variable term multiplied by workload queries. `region_setup_ns`
+/// is paid once per reached and prepared region, and
+/// `variable_ns_per_visit` is multiplied by region demand.
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct AdditiveCost {
+    pub activation_setup_ns: u128,
+    pub activation_variable_ns_per_query: u128,
+    pub region_setup_ns: u128,
+    pub variable_ns_per_visit: u128,
+}
 
-    fn evaluate(&self, workload: Workload) -> Result<u128> {
-        let query_latency = u128::from(workload.queries)
-            .checked_mul(u128::from(self.latency_ns_per_query))
-            .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
-        let bytes = u128::from(workload.bytes_per_query())
-            .checked_mul(u128::from(workload.queries))
-            .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
-        let payload = match (bytes, self.bandwidth_bytes_per_second) {
-            (0, _) => 0,
-            (_, Some(bandwidth)) if bandwidth != 0 => ceil_div(
-                bytes
-                    .checked_mul(NANOS_PER_SECOND)
-                    .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?,
-                u128::from(bandwidth),
-            )?,
-            _ => return Err(Error::new(ErrorKind::InvalidMemory)),
-        };
-        u128::from(self.setup_ns)
-            .checked_add(query_latency)
-            .and_then(|value| value.checked_add(payload))
-            .ok_or(Error::new(ErrorKind::ArithmeticOverflow))
-    }
+/// Stable identity for a shareable compile/load/registration activation.
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ActivationIdentity {
+    pub device: Option<String>,
+    pub lane: crate::placement::ExecutionLane,
+    /// Exact executable, firmware, or driver generation implementing this
+    /// activation. Generation-2 exact regional Linux-kernel eBPF and external
+    /// devices carry a nonzero digest; host-only in-process and legacy
+    /// reference candidates use `None`.
+    pub runtime_fingerprint: Option<ModuleDigest>,
+    pub runtime_generation: u64,
+    pub target: Target,
+    pub transport: String,
+}
+
+/// Auditable identity of a built-in cost equation.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct CostEquation {
+    pub name: &'static str,
+    pub version: u32,
 }
 
 /// Target execution costs.
@@ -90,15 +107,6 @@ pub struct ExecutionCost {
     pub ns_per_query: u64,
 }
 
-impl ExecutionCost {
-    fn evaluate(&self, queries: u64) -> Result<u128> {
-        u128::from(queries)
-            .checked_mul(u128::from(self.ns_per_query))
-            .and_then(|value| value.checked_add(u128::from(self.setup_ns)))
-            .ok_or(Error::new(ErrorKind::ArithmeticOverflow))
-    }
-}
-
 /// A cost configuration for one target.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TargetCost {
@@ -107,44 +115,28 @@ pub struct TargetCost {
     pub execute: ExecutionCost,
 }
 
-impl TargetCost {
-    /// Evaluates with the default [`PaperIndis2026`] equation.
-    pub fn evaluate(&self, workload: Workload) -> Result<CostBreakdown> {
-        PaperIndis2026.evaluate(self, workload)
-    }
-
-    fn evaluate_components(
-        &self,
-        workload: Workload,
-        include_setup: bool,
-    ) -> Result<CostBreakdown> {
-        let transfer_ns = self.transfer.evaluate(workload)?;
-        let execute_ns = self.execute.evaluate(workload.queries)?;
-        let (transfer_ns, execute_ns) = if include_setup {
-            (transfer_ns, execute_ns)
-        } else {
-            (
-                transfer_ns.saturating_sub(u128::from(self.transfer.setup_ns)),
-                execute_ns.saturating_sub(u128::from(self.execute.setup_ns)),
-            )
-        };
-        let total_ns = transfer_ns
-            .checked_add(execute_ns)
-            .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
-        Ok(CostBreakdown {
-            transfer_ns,
-            execute_ns,
-            total_ns,
-        })
-    }
-}
-
 /// Exact, integer-nanosecond cost components.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct CostBreakdown {
     pub transfer_ns: u128,
     pub execute_ns: u128,
     pub total_ns: u128,
+}
+
+/// Exact evidence for Equation (1) of the Connected Data Lake paper.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct PaperEquationEvidence {
+    pub equation_name: &'static str,
+    pub equation_version: u32,
+    /// Synchronous one-time synchronization-and-registration interval, `S`.
+    pub sync_setup_ns: u128,
+    /// Synchronous local execution interval per query, `L`.
+    pub sync_latency_ns: u128,
+    /// Offload end-to-end elapsed interval per query, `E_offload`.
+    pub offload_elapsed_ns: u128,
+    pub sync_total_ns: u128,
+    pub offload_total_ns: u128,
+    pub workload: Workload,
 }
 
 /// A replaceable placement-cost equation.
@@ -155,96 +147,48 @@ pub trait Cost {
         target: &TargetCost,
         workload: Workload,
     ) -> Result<CostBreakdown>;
+
+    /// Decomposes a target for exact guest-wide fixed-charge optimization.
+    ///
+    /// Opaque custom equations deliberately return `None` by default. A
+    /// caller asking for a global optimum must then fail closed instead of
+    /// silently treating a non-additive equation as independently additive.
+    #[inline]
+    fn additive(
+        &self,
+        _target: &TargetCost,
+        _workload: Workload,
+    ) -> Result<Option<AdditiveCost>> {
+        Ok(None)
+    }
+
+    /// Returns a stable built-in equation identity for execution evidence.
+    #[inline]
+    fn equation(&self) -> Option<CostEquation> {
+        None
+    }
 }
 
 /// The default `paper-indis-2026` end-to-end elapsed-time equation.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct PaperIndis2026;
 
-impl PaperIndis2026 {
-    pub const NAME: &str = "paper-indis-2026";
-}
-
-impl Cost for PaperIndis2026 {
-    #[inline]
-    fn evaluate(
-        &self,
-        target: &TargetCost,
-        workload: Workload,
-    ) -> Result<CostBreakdown> {
-        target.evaluate_components(workload, true)
-    }
-}
-
 /// A warmed-up equation that excludes one-time setup from placement.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct SteadyState;
 
-impl SteadyState {
-    pub const NAME: &str = "steady-state";
-}
-
-impl Cost for SteadyState {
-    #[inline]
-    fn evaluate(
-        &self,
-        target: &TargetCost,
-        workload: Workload,
-    ) -> Result<CostBreakdown> {
-        target.evaluate_components(workload, false)
-    }
-}
+/// A general additive equation with setup shared by activation identity.
+///
+/// This deliberately has a different name from the paper equation: it is a
+/// systems fixed-charge model, not the paper's sync/offload crossover model.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+pub struct SharedActivationCost;
 
 /// Cost equations selectable by `polytime` without constraining custom users.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum BuiltinCost {
     PaperIndis2026,
     SteadyState,
-}
-
-impl BuiltinCost {
-    pub const DEFAULT_NAME: &str = PaperIndis2026::NAME;
-    pub const NAMES: &[&str] = &[PaperIndis2026::NAME, SteadyState::NAME];
-
-    /// Parses a stable CLI equation name.
-    #[inline]
-    pub fn from_name(name: &str) -> Option<Self> {
-        match name {
-            PaperIndis2026::NAME => Some(Self::PaperIndis2026),
-            SteadyState::NAME => Some(Self::SteadyState),
-            _ => None,
-        }
-    }
-
-    /// Returns the stable CLI equation name.
-    #[inline]
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::PaperIndis2026 => PaperIndis2026::NAME,
-            Self::SteadyState => SteadyState::NAME,
-        }
-    }
-}
-
-impl Cost for BuiltinCost {
-    #[inline]
-    fn evaluate(
-        &self,
-        target: &TargetCost,
-        workload: Workload,
-    ) -> Result<CostBreakdown> {
-        match self {
-            Self::PaperIndis2026 => PaperIndis2026.evaluate(target, workload),
-            Self::SteadyState => SteadyState.evaluate(target, workload),
-        }
-    }
-}
-
-impl Default for BuiltinCost {
-    #[inline]
-    fn default() -> Self {
-        Self::PaperIndis2026
-    }
 }
 
 /// The paper's synchronous-versus-offload elapsed-time model.
@@ -258,63 +202,11 @@ pub struct PaperCrossover {
     pub offload_elapsed_ns: u64,
 }
 
-impl PaperCrossover {
-    /// Returns the exact rational threshold `N* = S / (E_offload - L)`.
-    ///
-    /// `None` means the denominator is non-positive and offload never loses
-    /// under the paper's zero-setup offload model.
-    #[inline]
-    pub const fn threshold(&self) -> Option<RationalThreshold> {
-        if self.offload_elapsed_ns > self.sync_latency_ns {
-            Some(RationalThreshold {
-                numerator: self.sync_setup_ns,
-                denominator: self.offload_elapsed_ns - self.sync_latency_ns,
-            })
-        } else {
-            None
-        }
-    }
-
-    /// Compares the paper's two direct costs for an integer query count.
-    pub const fn compare(&self, queries: u64) -> PaperDecision {
-        let sync = (self.sync_setup_ns as u128)
-            + (queries as u128) * (self.sync_latency_ns as u128);
-        let offload = (queries as u128) * (self.offload_elapsed_ns as u128);
-        if offload < sync {
-            PaperDecision::Offload
-        } else if offload > sync {
-            PaperDecision::Synchronous
-        } else {
-            PaperDecision::Equal
-        }
-    }
-}
-
 /// An exact, non-rounded crossover threshold.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct RationalThreshold {
     numerator: u64,
     denominator: u64,
-}
-
-impl RationalThreshold {
-    /// Returns the positive denominator.
-    #[inline]
-    pub const fn denominator(&self) -> u64 {
-        self.denominator
-    }
-
-    /// Returns the numerator.
-    #[inline]
-    pub const fn numerator(&self) -> u64 {
-        self.numerator
-    }
-
-    /// Returns whether a query count is strictly below the threshold.
-    #[inline]
-    pub const fn contains_offload_win(&self, queries: u64) -> bool {
-        (queries as u128) * (self.denominator as u128) < self.numerator as u128
-    }
 }
 
 /// The result of a direct paper-cost comparison.
@@ -329,467 +221,80 @@ pub enum PaperDecision {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CostModel {
     costs: Vec<TargetCost>,
+    lanes: Vec<LaneTargetCost>,
 }
 
-impl CostModel {
-    /// Creates a model with a mandatory Wasm fallback.
-    pub fn new(wasm: TargetCost) -> Result<Self> {
-        if wasm.target != Target::Wasm {
-            return Err(Error::new(ErrorKind::MissingTargetCost));
-        }
-        Ok(Self {
-            costs: alloc::vec![wasm],
-        })
-    }
-
-    /// Adds or replaces a target cost.
-    pub fn insert(&mut self, cost: TargetCost) {
-        if let Some(existing) = self
-            .costs
-            .iter_mut()
-            .find(|existing| existing.target == cost.target)
-        {
-            *existing = cost;
-        } else {
-            self.costs.push(cost);
-        }
-        self.costs.sort_by(|lhs, rhs| lhs.target.cmp(&rhs.target));
-    }
-
-    /// Returns all configured target costs in deterministic target order.
-    #[inline]
-    pub fn targets(&self) -> &[TargetCost] {
-        &self.costs
-    }
+/// A lane-specific cost and activation contract.
+///
+/// This lets kernel eBPF, user-space eBPF, and multiple runtime generations
+/// remain independent candidates even when they emit the same target ISA.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct LaneTargetCost {
+    pub activation_execution: bool,
+    pub abi_bytes_per_visit: u64,
+    pub guest_path_boundary: bool,
+    pub lane: crate::placement::ExecutionLane,
+    pub reference_only: bool,
+    pub regional_execution_accounting: RegionalExecutionAccounting,
+    pub region_setup_ns: u64,
+    pub requires_region_telemetry: bool,
+    pub runtime_generation: u64,
+    pub target: TargetCost,
+    pub transport: String,
 }
 
 /// A selected eligible target and its exact cost.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Placement {
+    pub activation_execution: bool,
+    pub additive: Option<AdditiveCost>,
+    pub abi_bytes_per_visit: u64,
+    pub activation: ActivationIdentity,
     pub target: Target,
     pub cost: CostBreakdown,
     pub device: Option<alloc::string::String>,
+    pub guest_path_boundary: bool,
+    pub lane: crate::placement::ExecutionLane,
+    /// Exact measurement identity selected for this closed region, including
+    /// code artifact, host/device runtime, and workload provenance.
+    pub region_telemetry: Option<crate::environment::RegionTelemetryIdentity>,
+    pub regional_execution_accounting: RegionalExecutionAccounting,
     pub used_wasm_fallback: bool,
+}
+
+/// One statically eligible target/device cost actually compared by placement.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct PlacementCandidate {
+    pub activation_execution: bool,
+    pub abi_bytes_per_visit: u64,
+    pub activation: ActivationIdentity,
+    pub additive: Option<AdditiveCost>,
+    pub cost: CostBreakdown,
+    pub device: Option<alloc::string::String>,
+    pub environment_available: bool,
+    pub region_telemetry: Option<crate::environment::RegionTelemetryIdentity>,
+    pub region_telemetry_available: bool,
+    pub guest_path_boundary: bool,
+    pub lane: crate::placement::ExecutionLane,
+    pub reference_only: bool,
+    pub regional_execution_accounting: RegionalExecutionAccounting,
+    pub target: Target,
+}
+
+/// Defines where repeated runtime work is charged for one regional lane.
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum RegionalExecutionAccounting {
+    /// The configured target interval supplies its ordinary cost components.
+    Configured,
+    /// One exact region sample includes every repeated charge for one visit.
+    /// For a host lane this includes dispatch and runtime execution. For a
+    /// device-backed lane it additionally includes end-to-end link transport
+    /// and device execution for the exact workload identity. No configured
+    /// transfer or activation-per-query term is added; one-time activation
+    /// and region preparation remain separate exact observations.
+    ExactPerVisitInclusive,
 }
 
 /// Selects the least-cost statically eligible target.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct PlacementPlanner;
-
-impl PlacementPlanner {
-    /// Plans one function placement. Ineligible targets are never costed.
-    pub fn plan(
-        &self,
-        report: &CapabilityReport,
-        model: &CostModel,
-        workload: Workload,
-    ) -> Result<Placement> {
-        self.plan_with_cost(report, model, workload, &PaperIndis2026)
-    }
-
-    /// Plans one placement with a caller-selected cost equation.
-    pub fn plan_with_cost<C>(
-        &self,
-        report: &CapabilityReport,
-        model: &CostModel,
-        workload: Workload,
-        cost: &C,
-    ) -> Result<Placement>
-    where
-        C: Cost + ?Sized,
-    {
-        self.plan_with_environment_and_cost(
-            report,
-            model,
-            workload,
-            &PlacementEnvironment::local(),
-            cost,
-        )
-    }
-
-    /// Plans against protocol-neutral telemetry and a DRA-aware inventory.
-    pub fn plan_with_environment(
-        &self,
-        report: &CapabilityReport,
-        model: &CostModel,
-        workload: Workload,
-        environment: &PlacementEnvironment,
-    ) -> Result<Placement> {
-        self.plan_with_environment_and_cost(
-            report,
-            model,
-            workload,
-            environment,
-            &PaperIndis2026,
-        )
-    }
-
-    /// Plans against one environment with a caller-selected cost equation.
-    pub fn plan_with_environment_and_cost<C>(
-        &self,
-        report: &CapabilityReport,
-        model: &CostModel,
-        workload: Workload,
-        environment: &PlacementEnvironment,
-        cost: &C,
-    ) -> Result<Placement>
-    where
-        C: Cost + ?Sized,
-    {
-        let mut best: Option<(&TargetCost, CostBreakdown, Option<&str>)> = None;
-        for target in model.targets() {
-            if !report.supports_target(&target.target) {
-                continue;
-            }
-            for device in environment.candidates(&target.target) {
-                if !environment.telemetry.available(&target.target, device) {
-                    continue;
-                }
-                let predicted = static_clock_prediction(report, target)?;
-                let resolved = environment.telemetry.overlay(
-                    &predicted,
-                    device,
-                    report.runtime_hints(),
-                );
-                let cost = cost.evaluate(&resolved, workload)?;
-                let replace = best.as_ref().is_none_or(
-                    |(current, current_cost, current_device)| {
-                        cost.total_ns < current_cost.total_ns
-                            || (cost.total_ns == current_cost.total_ns
-                                && (target.target.preference(), &target.target)
-                                    < (
-                                        current.target.preference(),
-                                        &current.target,
-                                    ))
-                            || (cost.total_ns == current_cost.total_ns
-                                && target.target == current.target
-                                && device < *current_device)
-                    },
-                );
-                if replace {
-                    best = Some((target, cost, device));
-                }
-            }
-        }
-        let (target, cost, device) =
-            best.ok_or(Error::new(ErrorKind::TargetIneligible))?;
-        Ok(Placement {
-            used_wasm_fallback: target.target == Target::Wasm,
-            target: target.target.clone(),
-            cost,
-            device: device.map(alloc::string::String::from),
-        })
-    }
-}
-
-fn static_clock_prediction(
-    report: &CapabilityReport,
-    target: &TargetCost,
-) -> Result<TargetCost> {
-    let mut predicted = target.clone();
-    if !matches!(target.target, Target::Verilog(_)) {
-        return Ok(predicted);
-    }
-    let Some(proof) = report.static_clock_proof() else {
-        return Ok(predicted);
-    };
-    let Some(nanoseconds) = proof.schedule().nanoseconds_ceil() else {
-        return Err(Error::new(ErrorKind::ArithmeticOverflow));
-    };
-    if nanoseconds > u128::from(u64::MAX) {
-        return Err(Error::new(ErrorKind::ArithmeticOverflow));
-    }
-    predicted.execute.ns_per_query = nanoseconds as u64;
-    Ok(predicted)
-}
-
-fn ceil_div(numerator: u128, denominator: u128) -> Result<u128> {
-    if denominator == 0 {
-        return Err(Error::new(ErrorKind::ArithmeticOverflow));
-    }
-    let quotient = numerator / denominator;
-    let remainder = numerator % denominator;
-    quotient
-        .checked_add(u128::from(remainder != 0))
-        .ok_or(Error::new(ErrorKind::ArithmeticOverflow))
-}
-
-#[cfg(test)]
-mod tests {
-    use alloc::{string::String, vec};
-
-    use super::{
-        BuiltinCost, CostModel, ExecutionCost, PaperCrossover, PaperDecision,
-        PaperIndis2026, PlacementPlanner, SteadyState, TargetCost,
-        TransferCost, Workload,
-    };
-    use crate::{
-        capability::{AnalysisHints, CapabilityReport, FunctionAnalyzer},
-        emit::verilog::FpgaBoard,
-        environment::{
-            DeviceClass, DeviceInventory, DeviceResource, MetricKind,
-            MetricOrigin, PlacementEnvironment, TelemetrySample,
-            TelemetrySnapshot,
-        },
-        graph::{BasicBlock, Function, Signature, Terminator},
-        target::Target,
-    };
-
-    fn empty_report() -> CapabilityReport {
-        let mut function = Function::new("empty", Signature::default());
-        function
-            .blocks
-            .push(BasicBlock::new(vec![], Terminator::Return(vec![])));
-        FunctionAnalyzer
-            .analyze(&function, AnalysisHints::default())
-            .unwrap()
-    }
-
-    fn runtime_report(key: u64) -> CapabilityReport {
-        let mut function = Function::new("runtime", Signature::default());
-        function.runtime_hints.push(key);
-        function
-            .blocks
-            .push(BasicBlock::new(vec![], Terminator::Return(vec![])));
-        FunctionAnalyzer
-            .analyze(&function, AnalysisHints::default())
-            .unwrap()
-    }
-
-    fn static_clock_report(target: &str) -> CapabilityReport {
-        let board = FpgaBoard::from_target(target).unwrap();
-        let mut function = Function::new("static_clock", Signature::default());
-        function
-            .blocks
-            .push(BasicBlock::new(vec![], Terminator::Return(vec![])));
-        FunctionAnalyzer
-            .analyze(
-                &function,
-                AnalysisHints {
-                    machine_clock: Some(board.clock),
-                },
-            )
-            .unwrap()
-    }
-
-    fn fpga_environment(target: &str) -> PlacementEnvironment {
-        let mut environment = PlacementEnvironment::local();
-        environment.devices.insert(DeviceResource::new(
-            "fpga0",
-            DeviceClass::Fpga,
-            vec![Target::Verilog(String::from(target))],
-        ));
-        environment
-    }
-
-    fn target_cost(target: Target, ns_per_query: u64) -> TargetCost {
-        TargetCost {
-            target,
-            transfer: TransferCost::LOCAL,
-            execute: ExecutionCost {
-                setup_ns: 0,
-                ns_per_query,
-            },
-        }
-    }
-
-    #[test]
-    fn reproduces_paper_crossover_without_rounding() {
-        let model = PaperCrossover {
-            sync_setup_ns: 81_570,
-            sync_latency_ns: 6_148,
-            offload_elapsed_ns: 18_935,
-        };
-        let threshold = model.threshold().unwrap();
-        assert_eq!(threshold.numerator(), 81_570);
-        assert_eq!(threshold.denominator(), 12_787);
-        assert_eq!(model.compare(6), PaperDecision::Offload);
-        assert_eq!(model.compare(7), PaperDecision::Synchronous);
-    }
-
-    #[test]
-    fn selects_eligible_minimum() {
-        let report = empty_report();
-        let mut costs = CostModel::new(target_cost(Target::Wasm, 20)).unwrap();
-        costs.insert(target_cost(Target::Ebpf, 5));
-        let plan = PlacementPlanner
-            .plan(&report, &costs, Workload::queries(8))
-            .unwrap();
-        assert_eq!(plan.target, Target::Ebpf);
-        assert_eq!(plan.cost.total_ns, 40);
-    }
-
-    #[test]
-    fn selects_and_replaces_cost_equations() {
-        assert_eq!(BuiltinCost::default().name(), PaperIndis2026::NAME);
-        assert_eq!(
-            BuiltinCost::from_name(PaperIndis2026::NAME),
-            Some(BuiltinCost::PaperIndis2026)
-        );
-        assert_eq!(
-            BuiltinCost::from_name(SteadyState::NAME),
-            Some(BuiltinCost::SteadyState)
-        );
-        assert_eq!(BuiltinCost::from_name("unknown"), None);
-
-        let report = empty_report();
-        let mut costs = CostModel::new(target_cost(Target::Wasm, 20)).unwrap();
-        let mut ebpf = target_cost(Target::Ebpf, 5);
-        ebpf.execute.setup_ns = 100;
-        costs.insert(ebpf);
-        let workload = Workload::queries(1);
-
-        let default = PlacementPlanner.plan(&report, &costs, workload).unwrap();
-        let warmed = PlacementPlanner
-            .plan_with_cost(&report, &costs, workload, &SteadyState)
-            .unwrap();
-        assert_eq!(default.target, Target::Wasm);
-        assert_eq!(warmed.target, Target::Ebpf);
-    }
-
-    #[test]
-    fn refines_placement_with_verified_exact_clock_timing() {
-        let target = "xilinx-alveo-u250-250mhz";
-        let report = static_clock_report(target);
-        let mut costs = CostModel::new(target_cost(Target::Wasm, 8)).unwrap();
-        costs.insert(target_cost(Target::Verilog(String::from(target)), 50));
-
-        let plan = PlacementPlanner
-            .plan_with_environment(
-                &report,
-                &costs,
-                Workload::queries(1),
-                &fpga_environment(target),
-            )
-            .unwrap();
-
-        assert_eq!(plan.target, Target::Verilog(String::from(target)));
-        assert_eq!(plan.cost.execute_ns, 4);
-    }
-
-    #[test]
-    fn telemetry_overrides_verified_static_clock_prediction() {
-        let target = "xilinx-alveo-u250-250mhz";
-        let verilog = Target::Verilog(String::from(target));
-        let report = static_clock_report(target);
-        let mut costs = CostModel::new(target_cost(Target::Wasm, 8)).unwrap();
-        costs.insert(target_cost(verilog.clone(), 50));
-        let mut environment = fpga_environment(target);
-        environment.telemetry.push(TelemetrySample {
-            sequence: 1,
-            origin: MetricOrigin::External,
-            kind: MetricKind::ExecutionNsPerQuery,
-            target: verilog,
-            device: None,
-            value: 20,
-        });
-
-        let plan = PlacementPlanner
-            .plan_with_environment(
-                &report,
-                &costs,
-                Workload::queries(1),
-                &environment,
-            )
-            .unwrap();
-
-        assert_eq!(plan.target, Target::Wasm);
-        assert_eq!(plan.cost.execute_ns, 8);
-    }
-
-    #[test]
-    fn selects_the_lowest_cost_dra_device() {
-        let report = empty_report();
-        let mut costs = CostModel::new(target_cost(Target::Wasm, 100)).unwrap();
-        costs.insert(target_cost(Target::Cuda, 50));
-        costs.insert(target_cost(Target::Cxl, 40));
-        assert!(report.supports_target(&Target::Cxl));
-
-        let mut devices = DeviceInventory::default();
-        for id in ["gpu0", "gpu1"] {
-            devices.insert(DeviceResource::new(
-                id,
-                DeviceClass::Gpu,
-                vec![Target::Cuda],
-            ));
-        }
-        devices.insert(DeviceResource::new(
-            "cxl0",
-            DeviceClass::Cxl,
-            vec![Target::Cxl],
-        ));
-        let mut telemetry = TelemetrySnapshot::default();
-        for (device, value) in [("gpu0", 30), ("gpu1", 5)] {
-            telemetry.push(TelemetrySample {
-                sequence: 1,
-                origin: MetricOrigin::External,
-                kind: MetricKind::ExecutionNsPerQuery,
-                target: Target::Cuda,
-                device: Some(String::from(device)),
-                value,
-            });
-        }
-        let environment = PlacementEnvironment {
-            devices,
-            telemetry,
-            host_available: true,
-        };
-        let plan = PlacementPlanner
-            .plan_with_environment(
-                &report,
-                &costs,
-                Workload::queries(1),
-                &environment,
-            )
-            .unwrap();
-        assert_eq!(plan.target, Target::Cuda);
-        assert_eq!(plan.device.as_deref(), Some("gpu1"));
-        assert_eq!(plan.cost.total_ns, 5);
-    }
-
-    #[test]
-    fn runtime_hint_overlays_execution_cost_for_matching_device() {
-        let report = runtime_report(7);
-        let mut costs = CostModel::new(target_cost(Target::Wasm, 20)).unwrap();
-        costs.insert(target_cost(Target::Cuda, 50));
-        let mut devices = DeviceInventory::default();
-        for id in ["gpu0", "gpu1"] {
-            devices.insert(DeviceResource::new(
-                id,
-                DeviceClass::Gpu,
-                vec![Target::Cuda],
-            ));
-        }
-        let mut telemetry = TelemetrySnapshot::default();
-        for (sequence, key, device, value) in [
-            (1, 7, "gpu0", 8),
-            (2, 7, "gpu0", 4),
-            (3, 8, "gpu0", 1),
-            (4, 7, "gpu1", 6),
-        ] {
-            telemetry.push(TelemetrySample {
-                sequence,
-                origin: MetricOrigin::Runtime,
-                kind: MetricKind::RuntimeHint(key),
-                target: Target::Cuda,
-                device: Some(String::from(device)),
-                value,
-            });
-        }
-        let plan = PlacementPlanner
-            .plan_with_environment(
-                &report,
-                &costs,
-                Workload::queries(3),
-                &PlacementEnvironment {
-                    devices,
-                    telemetry,
-                    host_available: true,
-                },
-            )
-            .unwrap();
-        assert_eq!(plan.target, Target::Cuda);
-        assert_eq!(plan.device.as_deref(), Some("gpu0"));
-        assert_eq!(plan.cost.execute_ns, 12);
-    }
-}

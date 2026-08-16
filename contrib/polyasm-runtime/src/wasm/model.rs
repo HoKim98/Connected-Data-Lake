@@ -2,6 +2,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use polyasm::ByteOrder;
 use polyasm_compiler::graph::AtomicOperator;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -45,12 +46,19 @@ pub struct Module {
     pub signatures: Vec<Signature>,
 }
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum MemoryGuard {
+    Elided,
+    Guarded,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Instruction {
     Atomic {
         offset: u32,
         operator: AtomicOperator,
         width: u8,
+        order: ByteOrder,
     },
     Block(Vec<Self>),
     Branch(u32),
@@ -62,6 +70,7 @@ pub enum Instruction {
     },
     Load {
         align: u32,
+        guard: MemoryGuard,
         offset: u32,
         opcode: u8,
     },
@@ -76,6 +85,7 @@ pub enum Instruction {
     Select,
     Store {
         align: u32,
+        guard: MemoryGuard,
         offset: u32,
         opcode: u8,
     },

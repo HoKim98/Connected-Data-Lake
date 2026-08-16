@@ -1,14 +1,19 @@
+extern crate alloc;
+
+use alloc::{vec, vec::Vec};
+
 use crate::{
-    Function, HintKind, INSTRUCTION_SIZE, Instruction, Module, Opcode, Syscall,
-    UNUSED_REGISTER, ValueType,
+    AlwaysScopeKind, Function, HintKind, INSTRUCTION_SIZE, Instruction, Module,
+    Opcode, SectionKind, Syscall, UNUSED_REGISTER, ValueType,
     error::{Error, ErrorKind},
     format::{
-        FUNCTION_HEADER_SIZE, HINT_SIZE, LOCATION_SIZE, SOURCE_HEADER_SIZE,
+        ALWAYS_SCOPE_SIZE, FUNCTION_HEADER_SIZE, HINT_SIZE, LOCATION_SIZE,
+        SOURCE_HEADER_SIZE,
     },
     limits::{
-        MAX_CODE, MAX_FUNCTIONS, MAX_HINTS, MAX_LOCATIONS, MAX_MEMORY_PAGES,
-        MAX_NAME_BYTES, MAX_PARAMETERS, MAX_PATH_BYTES, MAX_PAYLOAD_BYTES,
-        MAX_REGISTERS, MAX_SOURCE_BYTES, MAX_SOURCES,
+        MAX_ALWAYS_SCOPES, MAX_CODE, MAX_FUNCTIONS, MAX_HINTS, MAX_LOCATIONS,
+        MAX_MEMORY_PAGES, MAX_NAME_BYTES, MAX_PARAMETERS, MAX_PATH_BYTES,
+        MAX_PAYLOAD_BYTES, MAX_REGISTERS, MAX_SOURCE_BYTES, MAX_SOURCES,
     },
     result::Result,
 };
@@ -57,6 +62,7 @@ pub fn verify(module: &Module) -> Result<()> {
         }
         verify_function(module, index as u32, function)?;
     }
+    verify_portable_fallbacks(module)?;
     Ok(())
 }
 
@@ -65,7 +71,8 @@ fn verify_function(
     function_index: u32,
     function: &Function,
 ) -> Result<()> {
-    if function.name().len() > MAX_NAME_BYTES
+    if function.always_scopes().len() > MAX_ALWAYS_SCOPES
+        || function.name().len() > MAX_NAME_BYTES
         || function.params().len() > MAX_PARAMETERS
         || function.registers().len() > MAX_REGISTERS
         || function.code().len() > MAX_CODE
@@ -109,7 +116,10 @@ fn verify_function(
     }
     if !matches!(
         function.code().last().unwrap().opcode,
-        Opcode::Branch | Opcode::Return | Opcode::Trap
+        Opcode::Branch
+            | Opcode::PortableFallback
+            | Opcode::Return
+            | Opcode::Trap
     ) {
         return Err(Error::instruction(
             ErrorKind::InvalidBranch,
@@ -119,6 +129,7 @@ fn verify_function(
     }
 
     let code_len = function.code().len() as u32;
+    verify_always_scopes(function, function_index)?;
     for hint in function.hints() {
         if hint.start >= hint.end
             || hint.end > code_len
@@ -151,6 +162,251 @@ fn verify_function(
     Ok(())
 }
 
+fn verify_portable_fallbacks(module: &Module) -> Result<()> {
+    let has_fallback = module.functions().iter().any(|function| {
+        function
+            .code()
+            .iter()
+            .any(|instruction| instruction.opcode == Opcode::PortableFallback)
+    });
+    let mut sections = module.sections().iter().filter(|section| {
+        section.standardized_kind() == Some(SectionKind::Pulley32)
+    });
+    let section = match (sections.next(), has_fallback) {
+        (None, false) => return Ok(()),
+        (None, true) => return Err(Error::module(ErrorKind::InvalidSection)),
+        (Some(section), _) => section,
+    };
+    if sections.next().is_some() {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
+    let image = crate::pulley::decode(section)?;
+    if image.entry() != module.entry()
+        || image.functions().len() != module.functions().len()
+    {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
+
+    for (index, (function, pulley)) in
+        module.functions().iter().zip(image.functions()).enumerate()
+    {
+        let error = |kind| Error::instruction(kind, index as u32, 0);
+        if function.name() != pulley.name() {
+            return Err(error(ErrorKind::InvalidType));
+        }
+
+        let fallback =
+            function.code().iter().enumerate().find(|(_, instruction)| {
+                instruction.opcode == Opcode::PortableFallback
+            });
+        let signature_matches = portable_signature_matches(function, pulley);
+        let opaque_internal = !signature_matches
+            && fallback.is_some()
+            && function.params().is_empty()
+            && function.registers().is_empty()
+            && function.result().is_none()
+            && module.entry() as usize != index
+            && !has_domain_caller(module, index as u32);
+        if !signature_matches && !opaque_internal {
+            return Err(error(ErrorKind::InvalidType));
+        }
+
+        if let Some((pc, fallback)) = fallback
+            && (function.code().len() != 1
+                || pc != 0
+                || u32::try_from(fallback.immediate).ok() != Some(index as u32)
+                || function
+                    .always_scopes()
+                    .iter()
+                    .any(|scope| scope.capabilities() != 0))
+        {
+            return Err(error(ErrorKind::InvalidCall));
+        }
+    }
+    Ok(())
+}
+
+fn has_domain_caller(module: &Module, target: u32) -> bool {
+    module.functions().iter().any(|function| {
+        function.code().iter().any(|instruction| {
+            instruction.opcode == Opcode::Call
+                && u32::try_from(instruction.immediate).ok() == Some(target)
+        })
+    })
+}
+
+fn portable_signature_matches(
+    function: &Function,
+    portable: &crate::pulley::Function,
+) -> bool {
+    let returns_match = if let Some(domain) = function.result() {
+        portable.returns().len() == 1
+            && compatible_abi(domain, portable.returns()[0])
+    } else {
+        portable.returns().is_empty()
+    };
+    function.params().len() == portable.params().len()
+        && function
+            .params()
+            .iter()
+            .copied()
+            .zip(portable.params().iter().copied())
+            .all(|(domain, portable)| compatible_abi(domain, portable))
+        && returns_match
+}
+
+fn compatible_abi(
+    domain: ValueType,
+    portable: crate::pulley::AbiParam,
+) -> bool {
+    use crate::pulley::{AbiExtension, AbiPurpose, AbiType};
+
+    if portable.purpose() != AbiPurpose::Normal || portable.struct_size() != 0 {
+        return false;
+    }
+    matches!(
+        (domain, portable.ty(), portable.extension()),
+        (ValueType::F32, AbiType::F32, AbiExtension::None)
+            | (ValueType::F64, AbiType::F64, AbiExtension::None)
+            | (
+                ValueType::I32,
+                AbiType::I8 | AbiType::I16 | AbiType::I32,
+                AbiExtension::None | AbiExtension::Signed,
+            )
+            | (
+                ValueType::U32,
+                AbiType::I8 | AbiType::I16 | AbiType::I32,
+                AbiExtension::None | AbiExtension::Unsigned,
+            )
+            | (
+                ValueType::I64,
+                AbiType::I64,
+                AbiExtension::None | AbiExtension::Signed,
+            )
+            | (
+                ValueType::U64,
+                AbiType::I64,
+                AbiExtension::None | AbiExtension::Unsigned,
+            )
+    )
+}
+
+fn verify_always_scopes(
+    function: &Function,
+    function_index: u32,
+) -> Result<()> {
+    let scopes = function.always_scopes();
+    if scopes.is_empty() {
+        return Ok(());
+    }
+    let error = |instruction| {
+        Error::instruction(ErrorKind::InvalidProof, function_index, instruction)
+    };
+    let root = scopes[0];
+    if !matches!(
+        root.kind(),
+        AlwaysScopeKind::Closure | AlwaysScopeKind::Function
+    ) || root.block() != u32::MAX
+        || root.instruction() != u32::MAX
+        || root.capabilities() & !crate::ALWAYS_CAPABILITY_MASK != 0
+    {
+        return Err(error(0));
+    }
+
+    let starts = always_block_starts(function).ok_or_else(|| error(0))?;
+    let mut required_ranges = Vec::new();
+    let mut scope_index = 1_usize;
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let mut statements = end.checked_sub(start).ok_or_else(|| error(0))?;
+        if function
+            .code()
+            .get(end as usize - 1)
+            .is_some_and(|instruction| {
+                matches!(
+                    instruction.opcode,
+                    Opcode::Branch
+                        | Opcode::BranchIf
+                        | Opcode::PortableFallback
+                        | Opcode::Return
+                        | Opcode::Trap
+                )
+            })
+        {
+            statements -= 1;
+        }
+        for instruction in 0..statements {
+            let scope = scopes
+                .get(scope_index)
+                .copied()
+                .ok_or_else(|| error(instruction))?;
+            if scope.kind() != AlwaysScopeKind::Statement
+                || scope.block() != block as u32
+                || scope.instruction() != instruction
+                || scope.capabilities() & !crate::ALWAYS_CAPABILITY_MASK != 0
+            {
+                return Err(error(scope.instruction()));
+            }
+            scope_index += 1;
+        }
+    }
+    for scope in &scopes[scope_index..] {
+        let Some(range) = scope.range() else {
+            return Err(error(scope.instruction()));
+        };
+        if range.start >= range.end
+            || range.end > function.code().len() as u32
+            || scope.capabilities() & !crate::ALWAYS_CAPABILITY_MASK != 0
+            || required_ranges.last().is_some_and(
+                |previous: &core::ops::Range<u32>| {
+                    previous.start > range.start
+                        || (previous.start == range.start
+                            && previous.end >= range.end)
+                },
+            )
+        {
+            return Err(error(range.start));
+        }
+        required_ranges.push(range);
+    }
+    Ok(())
+}
+
+fn always_block_starts(function: &Function) -> Option<Vec<u32>> {
+    let mut starts = vec![0_u32];
+    for (pc, instruction) in function.code().iter().enumerate() {
+        let next = pc.checked_add(1)?;
+        if matches!(instruction.opcode, Opcode::Branch | Opcode::BranchIf) {
+            starts.push(u32::try_from(instruction.immediate).ok()?);
+        }
+        if next < function.code().len()
+            && matches!(
+                instruction.opcode,
+                Opcode::Branch
+                    | Opcode::BranchIf
+                    | Opcode::PortableFallback
+                    | Opcode::Return
+                    | Opcode::Trap
+            )
+        {
+            starts.push(u32::try_from(next).ok()?);
+        }
+    }
+    starts.sort_unstable();
+    starts.dedup();
+    if starts
+        .last()
+        .is_some_and(|&start| start as usize >= function.code().len())
+    {
+        None
+    } else {
+        Some(starts)
+    }
+}
+
 fn verify_instruction(
     module: &Module,
     function_index: u32,
@@ -163,7 +419,7 @@ fn verify_instruction(
     canonical(instruction, error)?;
 
     match instruction.opcode {
-        Opcode::Nop | Opcode::Trap => {}
+        Opcode::Nop | Opcode::PortableFallback | Opcode::Trap => {}
         Opcode::Const => register(function, instruction.dst, ty, error)?,
         Opcode::Move | Opcode::Neg => {
             register(function, instruction.dst, ty, error)?;
@@ -212,7 +468,7 @@ fn verify_instruction(
                 .map_err(|_| error(ErrorKind::InvalidRegister))?;
             register(function, when_false, ty, error)?;
         }
-        Opcode::Load => {
+        Opcode::LoadLittle | Opcode::LoadBig => {
             register(function, instruction.dst, ty, error)?;
             let address = register_type(function, instruction.src0, error)?;
             require_integer(address, error)?;
@@ -224,16 +480,21 @@ fn verify_instruction(
             register(function, instruction.dst, ty, error)?;
             require_integer(ty, error)?;
         }
-        Opcode::Store => {
+        Opcode::StoreLittle | Opcode::StoreBig => {
             let address = register_type(function, instruction.src0, error)?;
             require_integer(address, error)?;
             register(function, instruction.src1, ty, error)?;
         }
-        Opcode::AtomicAdd
-        | Opcode::AtomicAnd
-        | Opcode::AtomicExchange
-        | Opcode::AtomicOr
-        | Opcode::AtomicXor => {
+        Opcode::AtomicAddLittle
+        | Opcode::AtomicAddBig
+        | Opcode::AtomicAndLittle
+        | Opcode::AtomicAndBig
+        | Opcode::AtomicExchangeLittle
+        | Opcode::AtomicExchangeBig
+        | Opcode::AtomicOrLittle
+        | Opcode::AtomicOrBig
+        | Opcode::AtomicXorLittle
+        | Opcode::AtomicXorBig => {
             require_integer(ty, error)?;
             register(function, instruction.dst, ty, error)?;
             let address = register_type(function, instruction.src0, error)?;
@@ -311,6 +572,13 @@ fn canonical(
                 && instruction.src1 == unused
                 && instruction.immediate == 0
         }
+        Opcode::PortableFallback => {
+            instruction.ty == ValueType::I32
+                && instruction.dst == unused
+                && instruction.src0 == unused
+                && instruction.src1 == unused
+                && u32::try_from(instruction.immediate).is_ok()
+        }
         Opcode::Const => {
             instruction.src0 == unused
                 && instruction.src1 == unused
@@ -335,13 +603,13 @@ fn canonical(
         | Opcode::CompareLe
         | Opcode::CompareLt
         | Opcode::CompareNe => instruction.immediate == 0,
-        Opcode::Load => instruction.src1 == unused,
+        Opcode::LoadLittle | Opcode::LoadBig => instruction.src1 == unused,
         Opcode::MemorySize => {
             instruction.src0 == unused
                 && instruction.src1 == unused
                 && instruction.immediate == 0
         }
-        Opcode::Store => instruction.dst == unused,
+        Opcode::StoreLittle | Opcode::StoreBig => instruction.dst == unused,
         Opcode::Branch => {
             instruction.ty == ValueType::I32
                 && instruction.dst == unused
@@ -361,11 +629,16 @@ fn canonical(
         }
         Opcode::Select
         | Opcode::MemoryGrow
-        | Opcode::AtomicAdd
-        | Opcode::AtomicAnd
-        | Opcode::AtomicExchange
-        | Opcode::AtomicOr
-        | Opcode::AtomicXor
+        | Opcode::AtomicAddLittle
+        | Opcode::AtomicAddBig
+        | Opcode::AtomicAndLittle
+        | Opcode::AtomicAndBig
+        | Opcode::AtomicExchangeLittle
+        | Opcode::AtomicExchangeBig
+        | Opcode::AtomicOrLittle
+        | Opcode::AtomicOrBig
+        | Opcode::AtomicXorLittle
+        | Opcode::AtomicXorBig
         | Opcode::Syscall => true,
     };
     if valid {
@@ -403,6 +676,12 @@ fn encoded_payload_len(module: &Module) -> Option<usize> {
         add!(function.params().len());
         add!(function.registers().len());
         add!(function.code().len().checked_mul(INSTRUCTION_SIZE)?);
+        add!(
+            function
+                .always_scopes()
+                .len()
+                .checked_mul(ALWAYS_SCOPE_SIZE)?
+        );
         add!(function.hints().len().checked_mul(HINT_SIZE)?);
         add!(function.locations().len().checked_mul(LOCATION_SIZE)?);
     }

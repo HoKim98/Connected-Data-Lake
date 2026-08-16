@@ -2090,7 +2090,6 @@ impl StaticElement for Regionsrc {
 mod early_contain_tests {
     use super::*;
     use std::alloc::{Layout, alloc, dealloc};
-    use std::io::Write;
 
     const CHUNK: u64 = 4096;
     const REGION: usize = 4 * 1024 * 1024;
@@ -2857,20 +2856,40 @@ mod early_contain_tests {
         if let Ok(mut f) =
             std::fs::File::create(format!("{out_dir}/early_contain.csv"))
         {
-            let _ = writeln!(f, "metric,events,trials");
-            let _ = writeln!(
-                f,
-                "poison_emitted_before_detection_bare,{emit_bare},{TRIALS}"
+            let _ = std::io::Write::write_fmt(
+                &mut f,
+                format_args!("metric,events,trials\n"),
             );
-            let _ = writeln!(
-                f,
-                "poison_emitted_before_detection_epoch,{emit_epoch},{TRIALS}"
+            let _ = std::io::Write::write_fmt(
+                &mut f,
+                format_args!(
+                    "poison_emitted_before_detection_bare,{emit_bare},{TRIALS}\n"
+                ),
             );
-            let _ =
-                writeln!(f, "eof_fnv_eventually_detects_bare,{eof},{TRIALS}");
-            let _ = writeln!(f, "bytes_actually_differ,{differ},{TRIALS}");
-            let _ = writeln!(f, "epoch_false_positive_clean,{fp},{TRIALS}");
-            let _ = writeln!(f, "oob_index_rejected,{oob_ok},{TRIALS}");
+            let _ = std::io::Write::write_fmt(
+                &mut f,
+                format_args!(
+                    "poison_emitted_before_detection_epoch,{emit_epoch},{TRIALS}\n"
+                ),
+            );
+            let _ = std::io::Write::write_fmt(
+                &mut f,
+                format_args!(
+                    "eof_fnv_eventually_detects_bare,{eof},{TRIALS}\n"
+                ),
+            );
+            let _ = std::io::Write::write_fmt(
+                &mut f,
+                format_args!("bytes_actually_differ,{differ},{TRIALS}\n"),
+            );
+            let _ = std::io::Write::write_fmt(
+                &mut f,
+                format_args!("epoch_false_positive_clean,{fp},{TRIALS}\n"),
+            );
+            let _ = std::io::Write::write_fmt(
+                &mut f,
+                format_args!("oob_index_rejected,{oob_ok},{TRIALS}\n"),
+            );
         }
         eprintln!(
             "EARLY-CONTAIN: poison_emitted bare={emit_bare}/{TRIALS} epoch={emit_epoch}/{TRIALS}; \

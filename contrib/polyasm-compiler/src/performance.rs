@@ -1,7 +1,6 @@
-//! FERIVer comparison primitives for compiler graph verification.
+//! FERIVer-compatible RV32I ISS/RTL co-verification.
 
 mod architecture;
-mod canonical;
 mod feriver;
 mod throughput;
 
@@ -10,12 +9,14 @@ pub use self::{
         FERIVER_ARCHITECTURE, POLYASM_VERIFICATION_ARCHITECTURE,
         VerificationArchitecture,
     },
-    canonical::{
-        CanonicalGraph, CanonicalTarget, CanonicalVerification, MismatchPolicy,
-        canonical_state_word,
+    feriver::{
+        CHECKPOINT_CAPACITY, DualModelVerifier, FERIVER_SCENARIOS,
+        FeriverErrorRate, FeriverProgram, FeriverWorkload, MismatchPolicy,
+        RV32_MEMORY_BYTES, RV32_REGISTER_COUNT, RV32_STATE_WORDS,
+        Rv32Checkpoint, Rv32Difference, Rv32State, Rv32Verification,
     },
-    feriver::{FERIVER_SCENARIOS, FeriverErrorRate, FeriverWorkload},
     throughput::{
-        FERIVER_PEAK_INSTRUCTIONS_PER_SECOND, VerificationThroughput,
+        FERIVER_PEAK_INSTRUCTIONS_PER_SECOND, VerificationCampaign,
+        VerificationThroughput,
     },
 };

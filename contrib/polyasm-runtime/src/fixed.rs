@@ -174,7 +174,7 @@ fn observe(
     Some((read_address, read_len, pinned))
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "compiler"))]
 mod tests {
     extern crate alloc;
 
@@ -412,8 +412,20 @@ mod tests {
             vec![
                 Instruction::constant(ValueType::U64, 0, 0),
                 Instruction::constant(ValueType::U64, 1, 42),
-                Instruction::store(ValueType::U64, 0, 1, 0),
-                Instruction::load(ValueType::U64, 2, 0, 0),
+                Instruction::store(
+                    polyasm::ByteOrder::Little,
+                    ValueType::U64,
+                    0,
+                    1,
+                    0,
+                ),
+                Instruction::load(
+                    polyasm::ByteOrder::Little,
+                    ValueType::U64,
+                    2,
+                    0,
+                    0,
+                ),
                 Instruction::return_(ValueType::U64, 2),
             ],
         ));
@@ -437,7 +449,15 @@ mod tests {
         assert_eq!(executor.last_stats().offloaded_regions, 1);
     }
 
-    #[cfg(all(feature = "pinned-memory", unix))]
+    #[cfg(all(
+        feature = "pinned-memory",
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "x86_64"
+        )
+    ))]
     #[test]
     fn pinned_memory_has_the_canonical_locked_mapping() {
         use crate::{LINEAR_MEMORY_BASE, PinnedMemory};
@@ -455,7 +475,15 @@ mod tests {
         );
     }
 
-    #[cfg(all(feature = "pinned-memory", unix))]
+    #[cfg(all(
+        feature = "pinned-memory",
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "x86_64"
+        )
+    ))]
     #[test]
     fn every_hosted_execution_engine_uses_locked_fixed_memory() {
         use crate::{LINEAR_MEMORY_BASE, PinnedMemory};
@@ -513,7 +541,16 @@ mod tests {
         }
     }
 
-    #[cfg(all(feature = "jit", feature = "pinned-memory", unix))]
+    #[cfg(all(
+        feature = "jit",
+        feature = "pinned-memory",
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "x86_64"
+        )
+    ))]
     #[test]
     fn native_cranelift_regions_share_the_pinned_layout() {
         use crate::{LINEAR_MEMORY_BASE, NativeRegionExecutor};

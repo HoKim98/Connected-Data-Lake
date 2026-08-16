@@ -1,6 +1,7 @@
 [package]
 name = "polyasm-compiler"
 
+autobenches = false
 authors = { workspace = true }
 description = { workspace = true }
 documentation = { workspace = true }
@@ -23,18 +24,17 @@ workspace = true
 default = []
 cranelift = [
     "cranelift-codegen/arm64",
-    "cranelift-codegen/core",
     "cranelift-codegen/riscv64",
     "cranelift-codegen/x86",
-    "dep:cranelift-codegen",
 ]
-std = ["wasm-direct-core/std"]
+std = []
 
 [dependencies]
 polyasm = { path = "../polyasm", default-features = false }
+polyasm-format = { path = "../polyasm-format", default-features = false }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["alloc"] }
 
-cranelift-codegen = { workspace = true, optional = true }
+cranelift-codegen = { workspace = true, features = ["core"] }
 
 [dev-dependencies]
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["std"] }

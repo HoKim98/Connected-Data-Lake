@@ -3,9 +3,11 @@ use core::fmt;
 /// A compiler error category.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ErrorKind {
+    AlwaysViolation,
     ArithmeticOverflow,
     DuplicateDefinition,
     EmptyModule,
+    GlobalPlacementLimit,
     InvalidControlFlow,
     InvalidEntry,
     InvalidImmediate,
@@ -16,8 +18,12 @@ pub enum ErrorKind {
     MissingTargetCost,
     NativeCompilation,
     NativeRelocation,
+    OpenEbpfRegion,
     TargetIneligible,
+    UnmodeledGlobalConstraint,
     UnsupportedArchitecture,
+    UnsupportedEbpfAbiType,
+    UnsupportedEbpfArity,
     UnsupportedOpcode,
     Utf8,
 }
@@ -93,7 +99,11 @@ impl core::error::Error for Error {}
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "PolyASM compiler error: {:?}", self.kind)?;
+        if self.kind == ErrorKind::AlwaysViolation {
+            f.write_str("PolyASM `Always` proof obligation was not satisfied")?;
+        } else {
+            write!(f, "PolyASM compiler error: {:?}", self.kind)?;
+        }
         if let Some(function) = self.function {
             write!(f, " in function {function}")?;
         }
@@ -112,6 +122,8 @@ pub type Result<T> = core::result::Result<T, Error>;
 
 #[cfg(test)]
 mod tests {
+    use alloc::string::ToString;
+
     use super::{Error, ErrorKind};
 
     #[test]
@@ -123,5 +135,19 @@ mod tests {
         assert_eq!(error.function(), Some(3));
         assert_eq!(error.block(), Some(2));
         assert_eq!(error.instruction(), Some(1));
+    }
+
+    #[test]
+    fn global_optimizer_fail_closed_categories_are_explicit() {
+        assert!(
+            Error::new(ErrorKind::GlobalPlacementLimit)
+                .to_string()
+                .contains("GlobalPlacementLimit")
+        );
+        assert!(
+            Error::new(ErrorKind::UnmodeledGlobalConstraint)
+                .to_string()
+                .contains("UnmodeledGlobalConstraint")
+        );
     }
 }

@@ -4,8 +4,16 @@ edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[features]
+default = ["wasmtime"]
+polyasm = [
+    "dep:polyasm-host",
+    "dep:polyasm-runtime",
+]
+wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
+
 [dependencies]
-clap = { version = "=4.5.49", features = [
+clap = { version = "=4.6", features = [
     "color",
     "derive",
     "env",
@@ -16,10 +24,15 @@ clap = { version = "=4.5.49", features = [
     "unicode",
     "usage",
 ] }
+polyasm-host = { path = "../../polyasm-host", optional = true, features = [
+    "runtime",
+] }
+polyasm-runtime = { path = "../../polyasm-runtime", optional = true, features = [
+    "portable",
+] }
 wasm-direct-core = { path = "../../../crates/wasm-direct-core", default-features = false, features = [
     "builtins-fs",
     "builtins-socket",
     "clap",
-    "dylib-wasm-wasmtime",
     "edma-io-uring",
 ] }

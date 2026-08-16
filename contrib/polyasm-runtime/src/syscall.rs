@@ -1,9 +1,12 @@
 use core::ops::Range;
 
-use polyasm::{Syscall, ValueType};
+use polyasm::{
+    Syscall, ValueType, polyasm_format::syscall::Id as PortableSyscall,
+};
 
 use crate::{
     error::{Error, ErrorKind, Result},
+    portable::PortableGuestMemory,
     value::Value,
 };
 
@@ -136,6 +139,65 @@ pub trait Host {
         function: u32,
         pc: u32,
     ) -> Result<u64>;
+
+    /// Returns whether the same provider implements one linked Pulley call.
+    ///
+    /// The default exposes only PolyASM's closed eDMA/ePipe transport ABI.
+    /// Hosted providers may override this method to expose the wider numeric
+    /// `wasm-direct-core` table without introducing dynamic imports.
+    #[inline]
+    fn supports_portable(&self, id: PortableSyscall) -> bool {
+        crate::portable::supports_host(id)
+    }
+
+    /// Executes one linked Pulley call against the canonical fixed memory.
+    ///
+    /// The default maps the four transport IDs back to [`Self::syscall`]. A
+    /// hosted numeric provider can override this method while every graph
+    /// region and its Pulley fallback continue sharing one host value.
+    fn portable_call(
+        &mut self,
+        id: PortableSyscall,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> Result<u64> {
+        crate::portable::call_host(self, id, args, memory, function, pc)
+    }
+}
+
+impl<T> Host for &mut T
+where
+    T: Host + ?Sized,
+{
+    #[inline]
+    fn syscall(
+        &mut self,
+        request: SyscallRequest,
+        memory: SyscallBuffer<'_>,
+        function: u32,
+        pc: u32,
+    ) -> Result<u64> {
+        T::syscall(*self, request, memory, function, pc)
+    }
+
+    #[inline]
+    fn supports_portable(&self, id: PortableSyscall) -> bool {
+        T::supports_portable(*self, id)
+    }
+
+    #[inline]
+    fn portable_call(
+        &mut self,
+        id: PortableSyscall,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> Result<u64> {
+        T::portable_call(*self, id, args, memory, function, pc)
+    }
 }
 
 /// A syscall provider that rejects all host operations.

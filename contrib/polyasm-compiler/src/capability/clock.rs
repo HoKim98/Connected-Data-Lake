@@ -1,6 +1,8 @@
 extern crate alloc;
 
 use alloc::{vec, vec::Vec};
+pub use polyasm_format::board::InstructionClass;
+use polyasm_format::board::{FpgaBoard, INSTRUCTION_CLASS_COUNT};
 
 use super::FunctionCfg;
 use crate::{
@@ -8,29 +10,11 @@ use crate::{
     graph::{BlockId, Function},
 };
 
-/// A deterministic instruction class used by machine-clock hints.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-#[repr(u8)]
-pub enum InstructionClass {
-    Constant = 0,
-    Integer = 1,
-    Float = 2,
-    Compare = 3,
-    Memory = 4,
-    Atomic = 5,
-    Control = 6,
-    Call = 7,
-}
-
-impl InstructionClass {
-    const COUNT: usize = 8;
-}
-
 /// A static, predictable target clock description.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct MachineClockHint {
     clock_hz: u64,
-    cycles: [Option<u16>; InstructionClass::COUNT],
+    cycles: [Option<u16>; INSTRUCTION_CLASS_COUNT],
 }
 
 impl MachineClockHint {
@@ -39,7 +23,25 @@ impl MachineClockHint {
     pub const fn new(clock_hz: u64) -> Self {
         Self {
             clock_hz,
-            cycles: [None; InstructionClass::COUNT],
+            cycles: [None; INSTRUCTION_CLASS_COUNT],
+        }
+    }
+
+    /// Creates the exact immutable timing hint for one registered FPGA board.
+    #[inline]
+    pub const fn from_fpga_board(board: &FpgaBoard) -> Self {
+        Self {
+            clock_hz: board.clock_hz(),
+            cycles: [
+                Some(board.cycles(InstructionClass::Constant)),
+                Some(board.cycles(InstructionClass::Integer)),
+                Some(board.cycles(InstructionClass::Float)),
+                Some(board.cycles(InstructionClass::Compare)),
+                Some(board.cycles(InstructionClass::Memory)),
+                Some(board.cycles(InstructionClass::Atomic)),
+                Some(board.cycles(InstructionClass::Control)),
+                Some(board.cycles(InstructionClass::Call)),
+            ],
         }
     }
 
@@ -47,6 +49,44 @@ impl MachineClockHint {
     #[inline]
     pub const fn clock_hz(&self) -> u64 {
         self.clock_hz
+    }
+
+    /// Returns whether this hint exactly equals one registered board ABI.
+    #[inline]
+    pub const fn matches_fpga_board(&self, board: &FpgaBoard) -> bool {
+        self.clock_hz == board.clock_hz()
+            && matches!(
+                self.cycles(InstructionClass::Constant),
+                Some(cycles) if cycles == board.cycles(InstructionClass::Constant)
+            )
+            && matches!(
+                self.cycles(InstructionClass::Integer),
+                Some(cycles) if cycles == board.cycles(InstructionClass::Integer)
+            )
+            && matches!(
+                self.cycles(InstructionClass::Float),
+                Some(cycles) if cycles == board.cycles(InstructionClass::Float)
+            )
+            && matches!(
+                self.cycles(InstructionClass::Compare),
+                Some(cycles) if cycles == board.cycles(InstructionClass::Compare)
+            )
+            && matches!(
+                self.cycles(InstructionClass::Memory),
+                Some(cycles) if cycles == board.cycles(InstructionClass::Memory)
+            )
+            && matches!(
+                self.cycles(InstructionClass::Atomic),
+                Some(cycles) if cycles == board.cycles(InstructionClass::Atomic)
+            )
+            && matches!(
+                self.cycles(InstructionClass::Control),
+                Some(cycles) if cycles == board.cycles(InstructionClass::Control)
+            )
+            && matches!(
+                self.cycles(InstructionClass::Call),
+                Some(cycles) if cycles == board.cycles(InstructionClass::Call)
+            )
     }
 
     /// Returns the cycle count for an instruction class.

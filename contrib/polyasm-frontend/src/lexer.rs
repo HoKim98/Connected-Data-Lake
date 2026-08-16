@@ -1,28 +1,10 @@
-extern crate alloc;
+use core::fmt;
 
-use alloc::vec::Vec;
+use wasm_direct_core::error::{Error, error};
 
-use wasm_direct_core::{error::bail, result::Result};
-
-/// A lexical token with a byte range in the original source.
+/// An external token consumed by the generated LALRPOP parser.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Token {
-    pub(crate) end: usize,
-    pub(crate) kind: TokenKind,
-    pub(crate) start: usize,
-}
-
-impl Token {
-    /// Returns the original token text.
-    #[inline]
-    pub(crate) fn text<'a>(&self, source: &'a str) -> &'a str {
-        &source[self.start..self.end]
-    }
-}
-
-/// A token kind shared by the Rust, C, and C++ parsers.
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) enum TokenKind {
+pub(crate) enum Token {
     Ampersand,
     Arrow,
     Assign,
@@ -31,110 +13,81 @@ pub(crate) enum TokenKind {
     Caret,
     Colon,
     Comma,
-    End,
+    Const,
+    Constexpr,
+    Else,
     EqualEqual,
+    Extern,
+    F32,
+    F64,
+    False,
     Float,
+    Fn,
     Greater,
     GreaterEqual,
+    I32,
+    I64,
     Identifier,
+    If,
+    Inline,
+    Int,
     Integer,
     LeftBrace,
     LeftParenthesis,
     Less,
     LessEqual,
+    Let,
+    Long,
     Minus,
+    Mut,
+    Noexcept,
     Percent,
     Pipe,
     Plus,
+    Pub,
     Question,
+    Return,
     RightBrace,
     RightParenthesis,
     Semicolon,
     ShiftLeft,
     ShiftRight,
+    Signed,
     Slash,
     Star,
+    Static,
     Tilde,
+    True,
+    U32,
+    U64,
+    Unsigned,
+    Void,
+    While,
+    Wrap,
 }
 
-/// Converts source text into punctuation, identifier, and scalar tokens.
-pub(crate) fn tokenize(source: &str) -> Result<Vec<Token>> {
-    Lexer::new(source).tokenize()
+impl fmt::Display for Token {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        fmt::Debug::fmt(self, formatter)
+    }
 }
 
-struct Lexer<'a> {
-    bytes: &'a [u8],
+/// A deterministic, allocation-free token source.
+///
+/// This lexer performs no grammar reductions and constructs no AST nodes.
+/// Those operations belong exclusively to the generated LALRPOP parser.
+pub(crate) struct Lexer<'input> {
+    bytes: &'input [u8],
     cursor: usize,
 }
 
-impl<'a> Lexer<'a> {
+impl<'input> Lexer<'input> {
     #[inline]
-    const fn new(source: &'a str) -> Self {
+    pub(crate) const fn new(source: &'input str) -> Self {
         Self {
             bytes: source.as_bytes(),
             cursor: 0,
         }
-    }
-
-    fn next(&mut self) -> Result<Token> {
-        self.skip_ignored()?;
-
-        let start = self.cursor;
-        let Some(&byte) = self.bytes.get(start) else {
-            return Ok(Token {
-                end: start,
-                kind: TokenKind::End,
-                start,
-            });
-        };
-
-        let (kind, len) = match byte {
-            b'&' => (TokenKind::Ampersand, 1),
-            b':' => (TokenKind::Colon, 1),
-            b',' => (TokenKind::Comma, 1),
-            b'{' => (TokenKind::LeftBrace, 1),
-            b'(' => (TokenKind::LeftParenthesis, 1),
-            b'%' => (TokenKind::Percent, 1),
-            b'|' => (TokenKind::Pipe, 1),
-            b'+' => (TokenKind::Plus, 1),
-            b'?' => (TokenKind::Question, 1),
-            b'}' => (TokenKind::RightBrace, 1),
-            b')' => (TokenKind::RightParenthesis, 1),
-            b';' => (TokenKind::Semicolon, 1),
-            b'/' => (TokenKind::Slash, 1),
-            b'*' => (TokenKind::Star, 1),
-            b'~' => (TokenKind::Tilde, 1),
-            b'^' => (TokenKind::Caret, 1),
-            b'-' if self.peek(1) == Some(b'>') => (TokenKind::Arrow, 2),
-            b'-' => (TokenKind::Minus, 1),
-            b'!' if self.peek(1) == Some(b'=') => (TokenKind::BangEqual, 2),
-            b'!' => (TokenKind::Bang, 1),
-            b'=' if self.peek(1) == Some(b'=') => (TokenKind::EqualEqual, 2),
-            b'=' => (TokenKind::Assign, 1),
-            b'>' if self.peek(1) == Some(b'=') => (TokenKind::GreaterEqual, 2),
-            b'>' if self.peek(1) == Some(b'>') => (TokenKind::ShiftRight, 2),
-            b'>' => (TokenKind::Greater, 1),
-            b'<' if self.peek(1) == Some(b'=') => (TokenKind::LessEqual, 2),
-            b'<' if self.peek(1) == Some(b'<') => (TokenKind::ShiftLeft, 2),
-            b'<' => (TokenKind::Less, 1),
-            b'.' if self.peek(1).is_some_and(|byte| byte.is_ascii_digit()) => {
-                return Ok(self.scan_number());
-            }
-            byte if byte.is_ascii_digit() => return Ok(self.scan_number()),
-            byte if is_identifier_start(byte) => {
-                return Ok(self.scan_identifier());
-            }
-            _ => {
-                bail!(InvalidInput, "unsupported source byte at offset {start}")
-            }
-        };
-
-        self.cursor += len;
-        Ok(Token {
-            end: self.cursor,
-            kind,
-            start,
-        })
     }
 
     #[inline]
@@ -152,15 +105,10 @@ impl<'a> Lexer<'a> {
         {
             self.cursor += 1;
         }
-        Token {
-            end: self.cursor,
-            kind: TokenKind::Identifier,
-            start,
-        }
+        keyword(&self.bytes[start..self.cursor]).unwrap_or(Token::Identifier)
     }
 
     fn scan_number(&mut self) -> Token {
-        let start = self.cursor;
         if self.peek(0) == Some(b'0')
             && matches!(
                 self.peek(1),
@@ -173,11 +121,7 @@ impl<'a> Lexer<'a> {
             }) {
                 self.cursor += 1;
             }
-            return Token {
-                end: self.cursor,
-                kind: TokenKind::Integer,
-                start,
-            };
+            return Token::Integer;
         }
 
         let mut exponent = false;
@@ -213,18 +157,10 @@ impl<'a> Lexer<'a> {
                 _ => break,
             }
         }
-        Token {
-            end: self.cursor,
-            kind: if float {
-                TokenKind::Float
-            } else {
-                TokenKind::Integer
-            },
-            start,
-        }
+        if float { Token::Float } else { Token::Integer }
     }
 
-    fn skip_ignored(&mut self) -> Result<()> {
+    fn skip_ignored(&mut self) -> Result<(), Error> {
         loop {
             while self
                 .bytes
@@ -264,10 +200,12 @@ impl<'a> Lexer<'a> {
                                 break;
                             }
                             (Some(_), _) => self.cursor += 1,
-                            (None, _) => bail!(
-                                InvalidInput,
-                                "unterminated block comment at offset {start}"
-                            ),
+                            (None, _) => {
+                                return Err(error!(
+                                    InvalidInput,
+                                    "unterminated block comment at offset {start}"
+                                ));
+                            }
                         }
                     }
                 }
@@ -275,17 +213,71 @@ impl<'a> Lexer<'a> {
             }
         }
     }
+}
 
-    fn tokenize(mut self) -> Result<Vec<Token>> {
-        let mut tokens = Vec::new();
-        loop {
-            let token = self.next()?;
-            let end = token.kind == TokenKind::End;
-            tokens.push(token);
-            if end {
-                return Ok(tokens);
-            }
+impl Iterator for Lexer<'_> {
+    type Item = Result<(usize, Token, usize), Error>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if let Err(error) = self.skip_ignored() {
+            self.cursor = self.bytes.len();
+            return Some(Err(error));
         }
+
+        let start = self.cursor;
+        let byte = self.bytes.get(start).copied()?;
+        let (token, len) = match byte {
+            b'&' => (Token::Ampersand, 1),
+            b':' => (Token::Colon, 1),
+            b',' => (Token::Comma, 1),
+            b'{' => (Token::LeftBrace, 1),
+            b'(' => (Token::LeftParenthesis, 1),
+            b'%' => (Token::Percent, 1),
+            b'|' => (Token::Pipe, 1),
+            b'+' => (Token::Plus, 1),
+            b'?' => (Token::Question, 1),
+            b'}' => (Token::RightBrace, 1),
+            b')' => (Token::RightParenthesis, 1),
+            b';' => (Token::Semicolon, 1),
+            b'/' => (Token::Slash, 1),
+            b'*' => (Token::Star, 1),
+            b'~' => (Token::Tilde, 1),
+            b'^' => (Token::Caret, 1),
+            b'-' if self.peek(1) == Some(b'>') => (Token::Arrow, 2),
+            b'-' => (Token::Minus, 1),
+            b'!' if self.peek(1) == Some(b'=') => (Token::BangEqual, 2),
+            b'!' => (Token::Bang, 1),
+            b'=' if self.peek(1) == Some(b'=') => (Token::EqualEqual, 2),
+            b'=' => (Token::Assign, 1),
+            b'>' if self.peek(1) == Some(b'=') => (Token::GreaterEqual, 2),
+            b'>' if self.peek(1) == Some(b'>') => (Token::ShiftRight, 2),
+            b'>' => (Token::Greater, 1),
+            b'<' if self.peek(1) == Some(b'=') => (Token::LessEqual, 2),
+            b'<' if self.peek(1) == Some(b'<') => (Token::ShiftLeft, 2),
+            b'<' => (Token::Less, 1),
+            b'.' if self.peek(1).is_some_and(|byte| byte.is_ascii_digit()) => {
+                let token = self.scan_number();
+                return Some(Ok((start, token, self.cursor)));
+            }
+            byte if byte.is_ascii_digit() => {
+                let token = self.scan_number();
+                return Some(Ok((start, token, self.cursor)));
+            }
+            byte if is_identifier_start(byte) => {
+                let token = self.scan_identifier();
+                return Some(Ok((start, token, self.cursor)));
+            }
+            _ => {
+                self.cursor = self.bytes.len();
+                return Some(Err(error!(
+                    InvalidInput,
+                    "unsupported source byte at offset {start}"
+                )));
+            }
+        };
+
+        self.cursor += len;
+        Some(Ok((start, token, self.cursor)))
     }
 }
 
@@ -299,83 +291,115 @@ const fn is_identifier_start(byte: u8) -> bool {
     byte.is_ascii_alphabetic() || byte == b'_'
 }
 
+fn keyword(bytes: &[u8]) -> Option<Token> {
+    Some(match bytes {
+        b"const" => Token::Const,
+        b"constexpr" => Token::Constexpr,
+        b"else" => Token::Else,
+        b"extern" => Token::Extern,
+        b"f32" | b"float" => Token::F32,
+        b"f64" | b"double" => Token::F64,
+        b"false" => Token::False,
+        b"fn" => Token::Fn,
+        b"i32" | b"int32_t" => Token::I32,
+        b"i64" | b"int64_t" => Token::I64,
+        b"if" => Token::If,
+        b"inline" => Token::Inline,
+        b"int" => Token::Int,
+        b"let" => Token::Let,
+        b"long" => Token::Long,
+        b"mut" => Token::Mut,
+        b"noexcept" => Token::Noexcept,
+        b"pub" => Token::Pub,
+        b"return" => Token::Return,
+        b"signed" => Token::Signed,
+        b"static" => Token::Static,
+        b"true" => Token::True,
+        b"u32" | b"uint32_t" => Token::U32,
+        b"u64" | b"uint64_t" => Token::U64,
+        b"unsigned" => Token::Unsigned,
+        b"void" => Token::Void,
+        b"while" => Token::While,
+        b"wrap" => Token::Wrap,
+        _ => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
-    use wasm_direct_core::error::ErrorKind;
+    extern crate alloc;
 
-    use super::{TokenKind, tokenize};
+    use self::alloc::vec::Vec;
+
+    use wasm_direct_core::{error::ErrorKind, result::Result};
+
+    use super::{Lexer, Token};
+
+    fn tokens(source: &str) -> Result<Vec<Token>> {
+        Lexer::new(source)
+            .map(|token| token.map(|(_, token, _)| token))
+            .collect()
+    }
 
     #[test]
-    fn comments_and_preprocessor_lines_are_ignored() {
+    fn comments_preprocessor_lines_and_keywords_are_lexical_only() {
         let source =
             "#include <stdint.h>\n/* a */ int f(int x) { // b\n return x; }";
-        let tokens = tokenize(source).unwrap();
-        let kinds = tokens
-            .iter()
-            .map(|token| token.kind)
-            .collect::<alloc::vec::Vec<_>>();
         assert_eq!(
-            kinds,
+            tokens(source).unwrap(),
             [
-                TokenKind::Identifier,
-                TokenKind::Identifier,
-                TokenKind::LeftParenthesis,
-                TokenKind::Identifier,
-                TokenKind::Identifier,
-                TokenKind::RightParenthesis,
-                TokenKind::LeftBrace,
-                TokenKind::Identifier,
-                TokenKind::Identifier,
-                TokenKind::Semicolon,
-                TokenKind::RightBrace,
-                TokenKind::End,
+                Token::Int,
+                Token::Identifier,
+                Token::LeftParenthesis,
+                Token::Int,
+                Token::Identifier,
+                Token::RightParenthesis,
+                Token::LeftBrace,
+                Token::Return,
+                Token::Identifier,
+                Token::Semicolon,
+                Token::RightBrace,
             ]
         );
     }
 
     #[test]
     fn operators_are_maximally_tokenized() {
-        let tokens = tokenize("a->b == c != d <= e >= f << g >> h").unwrap();
-        let kinds = tokens
-            .iter()
-            .map(|token| token.kind)
-            .collect::<alloc::vec::Vec<_>>();
         assert_eq!(
-            kinds,
+            tokens("a->b == c != d <= e >= f << g >> h").unwrap(),
             [
-                TokenKind::Identifier,
-                TokenKind::Arrow,
-                TokenKind::Identifier,
-                TokenKind::EqualEqual,
-                TokenKind::Identifier,
-                TokenKind::BangEqual,
-                TokenKind::Identifier,
-                TokenKind::LessEqual,
-                TokenKind::Identifier,
-                TokenKind::GreaterEqual,
-                TokenKind::Identifier,
-                TokenKind::ShiftLeft,
-                TokenKind::Identifier,
-                TokenKind::ShiftRight,
-                TokenKind::Identifier,
-                TokenKind::End,
+                Token::Identifier,
+                Token::Arrow,
+                Token::Identifier,
+                Token::EqualEqual,
+                Token::Identifier,
+                Token::BangEqual,
+                Token::Identifier,
+                Token::LessEqual,
+                Token::Identifier,
+                Token::GreaterEqual,
+                Token::Identifier,
+                Token::ShiftLeft,
+                Token::Identifier,
+                Token::ShiftRight,
+                Token::Identifier,
             ]
         );
     }
 
     #[test]
     fn decimal_floats_are_single_tokens() {
-        let tokens = tokenize("1.5f32 .25 2e-3 4F").unwrap();
-        assert!(
-            tokens[..4]
-                .iter()
-                .all(|token| token.kind == TokenKind::Float)
+        assert_eq!(
+            tokens("1.5f32 .25 2e-3 4F").unwrap(),
+            [Token::Float, Token::Float, Token::Float, Token::Float]
         );
     }
 
     #[test]
-    fn unterminated_comments_are_rejected() {
-        let error = tokenize("/*").unwrap_err();
+    fn unterminated_comments_are_rejected_once() {
+        let mut lexer = Lexer::new("/*");
+        let error = lexer.next().unwrap().unwrap_err();
         assert_eq!(error.kind(), &ErrorKind::InvalidInput);
+        assert!(lexer.next().is_none());
     }
 }

@@ -3,18 +3,18 @@ extern crate alloc;
 use alloc::{string::String, vec::Vec};
 
 use crate::{
-    DebugLocation, FORMAT_VERSION, Function, Hint, HintKind, Instruction,
-    MAGIC, Module, Opcode, Source, SourceLanguage, ValueType,
-    checksum::checksum,
+    AlwaysScope, AlwaysScopeKind, DebugLocation, Function, Hint, HintKind,
+    Instruction, Module, Opcode, Source, SourceLanguage, ValueType,
     error::{Error, ErrorKind},
-    format::{HEADER_SIZE, HINT_SIZE, LOCATION_SIZE},
+    format::{ALWAYS_SCOPE_SIZE, HEADER_SIZE, HINT_SIZE, LOCATION_SIZE},
     limits::{
-        MAX_CODE, MAX_FUNCTIONS, MAX_HINTS, MAX_LOCATIONS, MAX_PARAMETERS,
-        MAX_REGISTERS, MAX_SOURCE_BYTES, MAX_SOURCES,
+        MAX_ALWAYS_SCOPES, MAX_CODE, MAX_FUNCTIONS, MAX_HINTS, MAX_LOCATIONS,
+        MAX_PARAMETERS, MAX_REGISTERS, MAX_SOURCE_BYTES, MAX_SOURCES,
     },
     result::Result,
     verify,
 };
+use polyasm_format::{decode_container, decode_sections};
 
 /// A strict `.poly` bytecode decoder.
 #[derive(Copy, Clone, Debug)]
@@ -31,50 +31,18 @@ impl<'a> Decoder<'a> {
 
     /// Decodes and verifies the module.
     pub fn decode(self) -> Result<Module> {
-        let mut header = Cursor::new(self.bytes, 0);
-        if header.take(4)? != MAGIC {
-            return Err(Error::at_offset(ErrorKind::InvalidMagic, 0));
-        }
-
-        let version = header.u16()?;
-        if version != FORMAT_VERSION {
-            return Err(Error::at_offset(ErrorKind::UnsupportedVersion, 4));
-        }
-        if header.u16()? != 0 {
-            return Err(Error::at_offset(ErrorKind::InvalidInstruction, 6));
-        }
-
-        let payload_len = usize::try_from(header.u32()?)
-            .map_err(|_| header.error(ErrorKind::LimitExceeded))?;
-        let expected_checksum = header.u64()?;
-        let memory_pages = header.u32()?;
-        let entry = header.u32()?;
-        let function_count = usize::try_from(header.u32()?)
-            .map_err(|_| header.error(ErrorKind::LimitExceeded))?;
-        let source_count = usize::try_from(header.u32()?)
-            .map_err(|_| header.error(ErrorKind::LimitExceeded))?;
-
-        if header.position() != HEADER_SIZE {
-            return Err(Error::at_offset(ErrorKind::InvalidInstruction, 0));
-        }
+        let container = decode_container(self.bytes)?;
+        let header = container.header();
+        let memory_pages = header.memory_pages();
+        let entry = header.entry();
+        let function_count = usize::try_from(header.function_count())
+            .map_err(|_| Error::at_offset(ErrorKind::LimitExceeded, 28))?;
+        let source_count = usize::try_from(header.source_count())
+            .map_err(|_| Error::at_offset(ErrorKind::LimitExceeded, 32))?;
         if function_count > MAX_FUNCTIONS || source_count > MAX_SOURCES {
             return Err(Error::at_offset(ErrorKind::LimitExceeded, 28));
         }
-        let payload = header.take(payload_len)?;
-        if header.remaining() != 0 {
-            return Err(Error::at_offset(
-                ErrorKind::TrailingData,
-                header.position() as u32,
-            ));
-        }
-        if checksum(payload) != expected_checksum {
-            return Err(Error::at_offset(
-                ErrorKind::ChecksumMismatch,
-                HEADER_SIZE as u32,
-            ));
-        }
-
-        let mut cursor = Cursor::new(payload, HEADER_SIZE);
+        let mut cursor = Cursor::new(container.payload(), HEADER_SIZE);
         let mut module = Module::new(memory_pages);
         module.set_entry(entry);
 
@@ -98,8 +66,9 @@ impl<'a> Decoder<'a> {
         for _ in 0..function_count {
             module.push_function(decode_function(&mut cursor)?);
         }
-        if cursor.remaining() != 0 {
-            return Err(cursor.error(ErrorKind::TrailingData));
+        let section_bytes = cursor.take(cursor.remaining())?;
+        for section in decode_sections(section_bytes)? {
+            module.push_section(section);
         }
 
         verify(&module)?;
@@ -129,6 +98,8 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     let register_count = cursor.u16()? as usize;
     let code_count = usize::try_from(cursor.u32()?)
         .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
+    let always_scope_count = usize::try_from(cursor.u32()?)
+        .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
     let hint_count = usize::try_from(cursor.u32()?)
         .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
     let location_count = usize::try_from(cursor.u32()?)
@@ -138,7 +109,8 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         value => Some(value),
     };
 
-    if code_count > MAX_CODE
+    if always_scope_count > MAX_ALWAYS_SCOPES
+        || code_count > MAX_CODE
         || hint_count > MAX_HINTS
         || location_count > MAX_LOCATIONS
         || param_count > MAX_PARAMETERS
@@ -151,6 +123,7 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         param_count,
         register_count,
         code_count,
+        always_scope_count,
         hint_count,
         location_count,
     )
@@ -178,6 +151,22 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
 
     let mut function = Function::new(name, params, result, registers, code);
     function.set_source(source);
+    for _ in 0..always_scope_count {
+        let kind = AlwaysScopeKind::from_byte(cursor.byte()?)
+            .ok_or_else(|| cursor.error(ErrorKind::InvalidProof))?;
+        if cursor.take(3)? != [0; 3] {
+            return Err(cursor.error(ErrorKind::InvalidProof));
+        }
+        let block = cursor.u32()?;
+        let instruction = cursor.u32()?;
+        let capabilities = cursor.u32()?;
+        function.push_always_scope(AlwaysScope::new(
+            kind,
+            block,
+            instruction,
+            capabilities,
+        ));
+    }
     for _ in 0..hint_count {
         let kind = HintKind::from_byte(cursor.byte()?)
             .ok_or_else(|| cursor.error(ErrorKind::InvalidHint))?;
@@ -204,15 +193,18 @@ fn function_body_size(
     params: usize,
     registers: usize,
     code: usize,
+    always_scopes: usize,
     hints: usize,
     locations: usize,
 ) -> Option<usize> {
     let code = code.checked_mul(crate::INSTRUCTION_SIZE)?;
+    let always_scopes = always_scopes.checked_mul(ALWAYS_SCOPE_SIZE)?;
     let hints = hints.checked_mul(HINT_SIZE)?;
     let locations = locations.checked_mul(LOCATION_SIZE)?;
     name.checked_add(params)?
         .checked_add(registers)?
         .checked_add(code)?
+        .checked_add(always_scopes)?
         .checked_add(hints)?
         .checked_add(locations)
 }
@@ -310,6 +302,7 @@ mod tests {
 
     use super::*;
     use crate::{Function, Instruction, encode};
+    use polyasm_format::checksum;
 
     #[test]
     fn rejects_limit_and_impossible_body_before_allocation() {

@@ -1,0 +1,865 @@
+use crate::{
+    mixed_artifact::{
+        assert_compiler_markers_erased, assert_mixed_module,
+        assert_no_wrapper_sidecar, assert_one_mixed_run,
+        assert_single_cfg_macro_free_lib, decode_pulley,
+        is_direct_source_function,
+    },
+    test_support::*,
+};
+
+pub(super) fn vendored_rust_toolchain_builds_one_mixed_module_and_runs_it_once()
+{
+    let directory = TemporaryDirectory::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let source = root.join("contrib/polyasm-cargo-example/src/lib.rs");
+    let target = directory.path().join("target");
+
+    assert_linked_sysroots();
+    assert_single_cfg_macro_free_lib(&root);
+    cargo_build(&root, &target, false);
+    let debug = artifact(&target, "debug");
+    assert_mixed_module(&debug, true);
+    assert_no_wrapper_sidecar(&debug);
+    let recovered_debug = directory.path().join("debug.rs");
+    recover(&debug, &recovered_debug);
+    assert_eq!(
+        fs::read(&recovered_debug).unwrap(),
+        fs::read(&source).unwrap()
+    );
+
+    cargo_build(&root, &target, true);
+    let release = artifact(&target, "release");
+    assert_mixed_module(&release, false);
+    assert_one_mixed_run(&release);
+}
+
+pub(super) fn actual_target_preserves_exact_bom_crlf_and_erases_release_source()
+{
+    let directory = TemporaryDirectory::new();
+    let package = directory.path();
+    let target = package.join("target");
+    fs::create_dir(package.join("src")).unwrap();
+    fs::write(
+        package.join("Cargo.toml"),
+        "[package]\nname = \"polyasm-exact-debug-source\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+    )
+    .unwrap();
+    let source = b"\xef\xbb\xbf#![no_std]\r\n\r\nuse core::panic::PanicInfo;\r\n\r\n#[panic_handler]\r\nfn panic(_information: &PanicInfo<'_>) -> ! { loop {} }\r\n\r\npub fn polyasm_entry() -> u32 {\r\n    42\r\n}\r\n";
+    fs::write(package.join("src/lib.rs"), source).unwrap();
+
+    for release in [false, true] {
+        let mut build = Command::new("cargo");
+        build
+            .current_dir(package)
+            .args([
+                RUST_TOOLCHAIN,
+                "build",
+                "--offline",
+                "--target",
+                RUST_TARGET,
+                "--target-dir",
+            ])
+            .arg(&target);
+        if release {
+            build.arg("--release");
+        }
+        run_required(&mut build, "exact-source Cargo PolyASM target build");
+    }
+
+    let debug = target
+        .join(RUST_TARGET)
+        .join("debug/polyasm_exact_debug_source.poly");
+    let module = polyasm::decode(&fs::read(&debug).unwrap()).unwrap();
+    let entry = &module.functions()[module.entry() as usize];
+    let source_index = entry.source().expect("debug entry has no Rust source");
+    assert_eq!(module.sources()[source_index as usize].contents(), source);
+    let constant_pc = entry
+        .code()
+        .iter()
+        .position(|instruction| {
+            instruction.opcode == polyasm::Opcode::Const
+                && instruction.immediate == 42
+        })
+        .expect("debug entry has no constant 42") as u32;
+    assert!(entry.locations().iter().any(|location| {
+        location.pc == constant_pc
+            && location.source == source_index
+            && location.line == 9
+            && location.column == 5
+    }));
+    let lowered = lower_module(&module).unwrap();
+    let debug_source = lowered.debug.expect("debug source did not lower");
+    let expected_offset = source
+        .windows(2)
+        .position(|window| window == b"42")
+        .unwrap() as u32;
+    assert!(debug_source.mappings.iter().any(|mapping| {
+        mapping.function == module.entry()
+            && mapping.source_start == expected_offset
+    }));
+    let recovered_debug = package.join("recovered-debug.rs");
+    recover(&debug, &recovered_debug);
+    assert_eq!(fs::read(recovered_debug).unwrap(), source);
+
+    let release = target
+        .join(RUST_TARGET)
+        .join("release/polyasm_exact_debug_source.poly");
+    let module = polyasm::decode(&fs::read(&release).unwrap()).unwrap();
+    assert!(module.sources().is_empty());
+    assert!(
+        module
+            .functions()
+            .iter()
+            .all(|function| function.locations().is_empty())
+    );
+    let recovered_release = package.join("recovered-release.rs");
+    recover(&release, &recovered_release);
+    let recovered_release = fs::read_to_string(recovered_release).unwrap();
+    assert!(recovered_release.starts_with("#![no_std]"));
+    assert!(
+        !recovered_release
+            .as_bytes()
+            .starts_with(&[0xef, 0xbb, 0xbf])
+    );
+}
+
+pub(super) fn actual_target_recovers_multiple_debug_sources_as_one_executable_rust_file()
+ {
+    let directory = TemporaryDirectory::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let package = directory.path();
+    let target = package.join("polyasm-target");
+    fs::create_dir(package.join("src")).unwrap();
+    fs::write(
+        package.join("Cargo.toml"),
+        "[package]\nname = \"polyasm-multi-source-recovery\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+    )
+    .unwrap();
+    let root_source = b"#![no_std]\r\n\r\nuse core::panic::PanicInfo;\r\n\r\nmod helper;\r\n\r\n#[panic_handler]\r\nfn panic(_information: &PanicInfo<'_>) -> ! { loop {} }\r\n\r\npub fn polyasm_entry() -> u32 {\r\n    helper::answer()\r\n}\r\n";
+    let helper_source =
+        b"\xef\xbb\xbf#[inline(never)]\r\npub fn answer() -> u32 {\r\n    42\r\n}\r\n";
+    fs::write(package.join("src/lib.rs"), root_source).unwrap();
+    fs::write(package.join("src/helper.rs"), helper_source).unwrap();
+
+    let mut build = Command::new("cargo");
+    build
+        .current_dir(package)
+        .args([
+            RUST_TOOLCHAIN,
+            "build",
+            "--offline",
+            "--target",
+            RUST_TARGET,
+            "--target-dir",
+        ])
+        .arg(&target);
+    run_required(&mut build, "multi-source Cargo PolyASM target build");
+
+    let artifact = target
+        .join(RUST_TARGET)
+        .join("debug/polyasm_multi_source_recovery.poly");
+    let bytes = fs::read(&artifact).unwrap();
+    let module = polyasm::decode(&bytes).unwrap();
+    assert!(
+        module.functions().iter().all(|function| {
+            function.code().iter().all(|instruction| {
+                instruction.opcode != polyasm::Opcode::PortableFallback
+            })
+        }),
+        "the simple multi-source graph unexpectedly needs Pulley fallback",
+    );
+    let root_index = module
+        .sources()
+        .iter()
+        .position(|source| source.contents() == root_source)
+        .expect("root debug source was not preserved");
+    let helper_index = module
+        .sources()
+        .iter()
+        .position(|source| source.contents() == helper_source)
+        .expect("module debug source was not preserved");
+    assert_ne!(root_index, helper_index);
+    for source in [root_index, helper_index] {
+        assert!(
+            module.functions().iter().any(|function| {
+                function.locations().iter().any(|location| {
+                    location.source == u32::try_from(source).unwrap()
+                })
+            }),
+            "source {source} has no bytecode-PC identity",
+        );
+    }
+    let entry = module
+        .functions()
+        .iter()
+        .find(|function| {
+            is_direct_source_function(function.name(), "polyasm_entry")
+        })
+        .expect("multi-source artifact lost its crate-root entry");
+    let call_pc = entry
+        .code()
+        .iter()
+        .position(|instruction| instruction.opcode == polyasm::Opcode::Call)
+        .expect("multi-source entry lost its helper call")
+        as u32;
+    assert!(entry.locations().iter().any(|location| {
+        location.pc == call_pc
+            && location.source == u32::try_from(root_index).unwrap()
+            && location.line == 11
+            && location.column == 5
+    }));
+    let helper = module
+        .functions()
+        .iter()
+        .find(|function| is_direct_source_function(function.name(), "answer"))
+        .expect("multi-source artifact lost its helper function");
+    let constant_pc = helper
+        .code()
+        .iter()
+        .position(|instruction| {
+            instruction.opcode == polyasm::Opcode::Const
+                && instruction.immediate == 42
+        })
+        .expect("multi-source helper lost its constant")
+        as u32;
+    assert!(helper.locations().iter().any(|location| {
+        location.pc == constant_pc
+            && location.source == u32::try_from(helper_index).unwrap()
+            && location.line == 3
+            && location.column == 5
+    }));
+
+    let recovered = package.join("recovered-debug.rs");
+    recover(&artifact, &recovered);
+    let recovered_source = fs::read_to_string(&recovered).unwrap();
+    assert!(recovered_source.starts_with("#![no_std]"));
+    assert!(recovered_source.contains("POLYASM_DEBUG_SOURCES"));
+    assert!(recovered_source.contains("POLYASM_DEBUG_LOCATIONS"));
+    for (index, original) in [
+        (root_index, &root_source[..]),
+        (helper_index, &helper_source[..]),
+    ] {
+        let original = core::str::from_utf8(original).unwrap();
+        let source = &module.sources()[index];
+        assert!(
+            recovered_source.contains(&format!(
+                "({index}, {:?}, {original:?})",
+                source.path()
+            )),
+            "recovered source record {index} is not byte exact",
+        );
+    }
+    for (function, source) in module.functions().iter().enumerate() {
+        for location in source.locations() {
+            if !matches!(
+                module.sources()[location.source as usize].language(),
+                polyasm::SourceLanguage::Rust
+            ) {
+                continue;
+            }
+            assert!(recovered_source.contains(&format!(
+                "({function}, {}, {}, {}, {})",
+                location.pc, location.source, location.line, location.column
+            )));
+        }
+    }
+
+    let mut original = Command::new(env!("CARGO_BIN_EXE_polytime"));
+    original
+        .arg("run")
+        .arg(&artifact)
+        .args(["--engine", "interpreter"]);
+    let original =
+        run_required(&mut original, "multi-source original execution").stdout;
+
+    let recovered_package = package.join("recovered-debug-package");
+    fs::create_dir(&recovered_package).unwrap();
+    fs::rename(&recovered, recovered_package.join("lib.rs")).unwrap();
+    fs::write(
+        recovered_package.join("Cargo.toml"),
+        "[package]\nname = \"polyasm-recovered-debug\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\npath = \"lib.rs\"\n\n[[bin]]\nname = \"run-recovered-debug\"\npath = \"main.rs\"\n\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(
+        recovered_package.join("main.rs"),
+        format!(
+            "fn main() {{\n    let sources = polyasm_recovered_debug::POLYASM_DEBUG_SOURCES;\n    assert_eq!(sources.iter().find(|source| source.0 == {root_index}).unwrap().2.as_bytes(), include_bytes!(\"../src/lib.rs\"));\n    assert_eq!(sources.iter().find(|source| source.0 == {helper_index}).unwrap().2.as_bytes(), include_bytes!(\"../src/helper.rs\"));\n    let mut memory = vec![0_u8; {}];\n    let result = polyasm_recovered_debug::polyasm_entry(&mut memory);\n    println!(\"{{result}}\");\n}}\n",
+            module.memory_pages() as usize * polyasm::PAGE_SIZE,
+        ),
+    )
+    .unwrap();
+    let mut run = Command::new("cargo");
+    run.current_dir(&root)
+        .args(["run", "--offline", "--quiet", "--manifest-path"])
+        .arg(recovered_package.join("Cargo.toml"))
+        .args(["--target-dir"])
+        .arg(package.join("recovered-debug-target"));
+    let recovered =
+        run_required(&mut run, "multi-source recovered Rust execution").stdout;
+    assert_eq!(recovered, original);
+}
+
+pub(super) fn actual_release_fallback_recovers_and_executes_the_exact_poly_artifact()
+ {
+    use polyasm::pulley::{AbiParam, AbiType};
+
+    let directory = TemporaryDirectory::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let package = directory.path();
+    let target = package.join("polyasm-target");
+    fs::create_dir(package.join("src")).unwrap();
+    fs::write(
+        package.join("Cargo.toml"),
+        "[package]\nname = \"polyasm-release-fallback-recovery\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        package.join("src/lib.rs"),
+        r#"#![no_std]
+
+use core::panic::PanicInfo;
+
+#[panic_handler]
+fn panic(_information: &PanicInfo<'_>) -> ! {
+    loop {}
+}
+
+pub fn polyasm_entry(
+    scale: f32,
+    counter: u32,
+    selected: f64,
+    offset: i64,
+) -> f64 {
+    portable_only(scale, counter, selected, offset)
+}
+
+#[inline(never)]
+fn portable_only(
+    scale: f32,
+    counter: u32,
+    selected: f64,
+    offset: i64,
+) -> f64 {
+    let wide = u128::from(counter).wrapping_add(u128::from(offset as u64));
+    core::hint::black_box(scale);
+    core::hint::black_box(wide);
+    selected
+}
+"#,
+    )
+    .unwrap();
+
+    let mut build = Command::new("cargo");
+    build
+        .current_dir(package)
+        .args([
+            RUST_TOOLCHAIN,
+            "build",
+            "--offline",
+            "--release",
+            "--target",
+            RUST_TARGET,
+            "--target-dir",
+        ])
+        .arg(&target);
+    run_required(&mut build, "release fallback Cargo PolyASM target build");
+
+    let artifact = target
+        .join(RUST_TARGET)
+        .join("release/polyasm_release_fallback_recovery.poly");
+    let bytes = fs::read(&artifact).unwrap();
+    let module = polyasm::decode(&bytes).unwrap();
+    assert_eq!(polyasm::encode(&module).unwrap(), bytes);
+    assert!(module.sources().is_empty());
+    let fallbacks = module
+        .functions()
+        .iter()
+        .enumerate()
+        .flat_map(|(function, source)| {
+            source
+                .code()
+                .iter()
+                .filter(|instruction| {
+                    instruction.opcode == polyasm::Opcode::PortableFallback
+                })
+                .map(move |instruction| (function, instruction.immediate))
+        })
+        .collect::<Vec<_>>();
+    let portable = module
+        .functions()
+        .iter()
+        .enumerate()
+        .find(|(_, function)| {
+            is_direct_source_function(function.name(), "portable_only")
+        })
+        .expect("release artifact lost portable_only");
+    assert!(
+        fallbacks
+            .iter()
+            .any(|(function, record)| *function == portable.0
+                && *record == portable.0 as i64),
+        "portable_only did not retain its authoritative Pulley fallback: {fallbacks:?}",
+    );
+    assert_eq!(
+        portable.1.params(),
+        &[
+            polyasm::ValueType::F32,
+            polyasm::ValueType::U32,
+            polyasm::ValueType::F64,
+            polyasm::ValueType::I64,
+        ],
+        "the domain fallback lost its mixed parameter signature",
+    );
+    assert_eq!(
+        portable.1.result(),
+        Some(polyasm::ValueType::F64),
+        "the domain fallback lost its f64 result signature",
+    );
+    let pulley = decode_pulley(&module);
+    let portable_pulley = &pulley.functions()[portable.0];
+    assert_eq!(portable_pulley.name(), portable.1.name());
+    assert_eq!(
+        (portable_pulley.params(), portable_pulley.returns()),
+        (
+            &[
+                AbiParam::normal(AbiType::F32),
+                AbiParam::normal(AbiType::I32),
+                AbiParam::normal(AbiType::F64),
+                AbiParam::normal(AbiType::I64),
+            ][..],
+            &[AbiParam::normal(AbiType::F64)][..],
+        ),
+        "the linked Pulley record drifted from the mixed source signature",
+    );
+    let entry = &module.functions()[module.entry() as usize];
+    assert!(entry.code().iter().all(|instruction| {
+        instruction.opcode != polyasm::Opcode::PortableFallback
+    }));
+    assert!(
+        entry.code().iter().any(|instruction| {
+            instruction.opcode == polyasm::Opcode::Call
+                && instruction.immediate == portable.0 as i64
+        }),
+        "domain entry does not route its mixed call to portable_only",
+    );
+
+    let mut original = Command::new(env!("CARGO_BIN_EXE_polytime"));
+    original.arg("run").arg(&artifact).args([
+        "--engine",
+        "interpreter",
+        "--",
+        "1.25",
+        "7",
+        "-9.5",
+        "-17",
+    ]);
+    let original =
+        run_required(&mut original, "release fallback original execution")
+            .stdout;
+    assert_eq!(original, b"-9.5\n");
+
+    let recovered_package = package.join("recovered-release-package");
+    fs::create_dir(&recovered_package).unwrap();
+    let recovered = recovered_package.join("lib.rs");
+    recover(&artifact, &recovered);
+    let recovered_source = fs::read_to_string(&recovered).unwrap();
+    assert!(recovered_source.starts_with("#![no_std]"));
+    assert!(recovered_source.contains("PortableArtifact::decode"));
+    assert!(recovered_source.contains("POLYASM_PORTABLE_FALLBACKS"));
+    let artifact_values = bytes
+        .iter()
+        .map(u8::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    assert!(recovered_source.contains(&format!(
+        "pub const POLYASM_ARTIFACT: &[u8] = &[{artifact_values}]"
+    )));
+    assert!(
+        recovered_source.contains(&format!("({}, {})", portable.0, portable.0))
+    );
+    for fragment in [
+        "r0: f32",
+        "r1: u32",
+        "r2: f64",
+        "r3: i64",
+        "u64::from(r0.to_bits())",
+        "u64::from(r1)",
+        "r2.to_bits()",
+        "r3 as u64",
+        ") -> polyasm_runtime::Result<f64>",
+    ] {
+        assert!(
+            recovered_source.contains(fragment),
+            "mixed recovered entry is missing {fragment:?}",
+        );
+    }
+    assert!(!recovered_source.contains("let wide"));
+
+    fs::write(
+        recovered_package.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"polyasm-recovered-release\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\npath = \"lib.rs\"\n\n[[bin]]\nname = \"run-recovered-release\"\npath = \"main.rs\"\n\n[dependencies]\npolyasm-runtime = {{ path = {:?}, default-features = false }}\n\n[workspace]\n",
+            root.join("contrib/polyasm-runtime"),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        recovered_package.join("main.rs"),
+        "fn main() {\n    let memory = polyasm_runtime::LinearMemory::new(\n        polyasm_recovered_release::POLYASM_MEMORY_PAGES,\n    )\n    .unwrap();\n    let result = polyasm_recovered_release::polyasm_entry(\n        memory,\n        polyasm_runtime::UnsupportedPortableHost,\n        1.25_f32,\n        7_u32,\n        -9.5_f64,\n        -17_i64,\n        polyasm_runtime::Limits::default(),\n    )\n    .unwrap();\n    println!(\"{result}\");\n}\n",
+    )
+    .unwrap();
+    let mut run = Command::new("cargo");
+    run.current_dir(&root)
+        .args(["run", "--offline", "--quiet", "--manifest-path"])
+        .arg(recovered_package.join("Cargo.toml"))
+        .args(["--target-dir"])
+        .arg(package.join("recovered-release-target"));
+    let recovered =
+        run_required(&mut run, "release fallback recovered Rust execution")
+            .stdout;
+    assert_eq!(recovered, original);
+}
+
+pub(super) fn release_retains_private_evidence_roots_and_prunes_unused_private_code()
+ {
+    let directory = TemporaryDirectory::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let package = directory.path();
+    let target = package.join("target");
+    fs::create_dir(package.join("src")).unwrap();
+    fs::write(
+        package.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"polyasm-evidence-roots\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\npolyasm = {{ path = {:?}, default-features = false }}\n",
+            root.join("contrib/polyasm"),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        package.join("src/lib.rs"),
+        r#"#![no_std]
+
+use core::{
+    alloc::{GlobalAlloc, Layout},
+    panic::PanicInfo,
+    ptr,
+};
+use polyasm::property::{EBPF, Verilog, arch, require_always};
+
+struct NoAllocation;
+
+unsafe impl GlobalAlloc for NoAllocation {
+    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
+        ptr::null_mut()
+    }
+
+    unsafe fn dealloc(&self, _pointer: *mut u8, _layout: Layout) {}
+}
+
+#[global_allocator]
+static GUEST_ALLOCATOR: NoAllocation = NoAllocation;
+
+#[inline(never)]
+fn evidence_helper<T: Copy>(value: T) -> T {
+    value
+}
+
+#[inline(never)]
+fn evidence_generic<T: Copy>(value: T) -> T {
+    evidence_helper(value)
+}
+
+#[inline(never)]
+fn evidence_closure_helper() -> u32 {
+    73
+}
+
+#[inline(never)]
+fn unused_private() -> u32 {
+    97
+}
+
+#[inline(never)]
+fn register_evidence() {
+    require_always::<Verilog, arch::Fpga, _>(evidence_generic::<u32>);
+    require_always::<EBPF, arch::Ebpf, _>(|| evidence_closure_helper());
+}
+
+#[panic_handler]
+fn panic(_information: &PanicInfo<'_>) -> ! {
+    loop {}
+}
+
+pub fn polyasm_entry() -> u32 {
+    register_evidence();
+    42
+}
+"#,
+    )
+    .unwrap();
+
+    let mut build = Command::new("cargo");
+    build
+        .current_dir(package)
+        .args([
+            RUST_TOOLCHAIN,
+            "build",
+            "--offline",
+            "--release",
+            "--target",
+            RUST_TARGET,
+            "--target-dir",
+        ])
+        .arg(&target);
+    run_required(&mut build, "release private evidence-root build");
+
+    let release = target.join(RUST_TARGET).join("release");
+    let artifact = release.join("polyasm_evidence_roots.poly");
+    let temporary_objects = files_below(&release)
+        .into_iter()
+        .filter(|path| {
+            path.file_name().and_then(|name| name.to_str()).is_some_and(
+                |name| {
+                    name.contains("polyasm_evidence_roots")
+                        && name.ends_with(".rcgu.o")
+                },
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        temporary_objects.is_empty(),
+        "direct publication leaked temporary objects: {temporary_objects:?}",
+    );
+    let module =
+        polyasm::decode(&fs::read(&artifact).unwrap_or_else(|error| {
+            panic!(
+                "missing release evidence artifact {}: {error}",
+                artifact.display()
+            )
+        }))
+        .unwrap();
+    let pulley = decode_pulley(&module);
+    assert_compiler_markers_erased(&module, &pulley);
+    let indices = |needle: &str| {
+        module
+            .functions()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, function)| {
+                function.name().contains(needle).then_some(index)
+            })
+            .collect::<Vec<_>>()
+    };
+    let generic = indices("evidence_generic");
+    let helper = indices("evidence_helper");
+    let closure_helper = indices("evidence_closure_helper");
+    assert!(
+        !generic.is_empty(),
+        "generic evidence-only function was pruned"
+    );
+    assert!(!helper.is_empty(), "generic evidence helper was pruned");
+    assert!(!closure_helper.is_empty(), "closure-only helper was pruned");
+    assert!(
+        generic.iter().any(|&index| {
+            module.functions()[index].code().iter().any(|instruction| {
+                instruction.opcode == polyasm::Opcode::Call
+                    && usize::try_from(instruction.immediate)
+                        .is_ok_and(|callee| helper.contains(&callee))
+            })
+        }),
+        "generic evidence root has no closed call to its helper",
+    );
+    assert!(
+        module.functions().iter().any(|function| {
+            function.name().contains("register_evidence")
+                && function.always_scopes().first().is_some_and(|scope| {
+                    scope.kind() == polyasm::AlwaysScopeKind::Closure
+                })
+                && function.code().iter().any(|instruction| {
+                    instruction.opcode == polyasm::Opcode::Call
+                        && usize::try_from(instruction.immediate).is_ok_and(
+                            |callee| closure_helper.contains(&callee),
+                        )
+                })
+        }),
+        "evidence-only closure root has no closed call to its helper"
+    );
+    assert!(
+        indices("unused_private").is_empty(),
+        "unused private function survived release reachability pruning",
+    );
+}
+
+pub(super) fn release_preserves_cross_crate_generic_evidence_call_boundary() {
+    let directory = TemporaryDirectory::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let package = directory.path();
+    let dependency = package.join("evidence-dependency");
+    let target = package.join("target");
+    fs::create_dir(package.join("src")).unwrap();
+    fs::create_dir_all(dependency.join("src")).unwrap();
+    fs::write(
+        package.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"polyasm-cross-crate-evidence\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nevidence-dependency = {{ path = \"evidence-dependency\" }}\npolyasm = {{ path = {:?}, default-features = false }}\n",
+            root.join("contrib/polyasm"),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dependency.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"evidence-dependency\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"rlib\"]\n\n[dependencies]\npolyasm = {{ path = {:?}, default-features = false }}\n",
+            root.join("contrib/polyasm"),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        dependency.join("src/lib.rs"),
+        r#"#![no_std]
+
+use polyasm::property::{Always, EBPF, arch, require_always};
+
+#[inline(never)]
+fn register_inner<F>(function: F)
+where
+    F: Always<EBPF, arch::Ebpf>,
+{
+    require_always::<EBPF, arch::Ebpf, _>(function);
+}
+
+#[inline(never)]
+pub fn register<F>(function: F)
+where
+    F: Always<EBPF, arch::Ebpf>,
+{
+    register_inner(function);
+}
+"#,
+    )
+    .unwrap();
+    fs::write(
+        package.join("src/lib.rs"),
+        r#"#![no_std]
+
+use core::{
+    alloc::{GlobalAlloc, Layout},
+    panic::PanicInfo,
+    ptr,
+};
+
+struct NoAllocation;
+
+unsafe impl GlobalAlloc for NoAllocation {
+    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
+        ptr::null_mut()
+    }
+
+    unsafe fn dealloc(&self, _pointer: *mut u8, _layout: Layout) {}
+}
+
+#[global_allocator]
+static GUEST_ALLOCATOR: NoAllocation = NoAllocation;
+
+fn downstream_target() -> u32 {
+    61
+}
+
+#[panic_handler]
+fn panic(_information: &PanicInfo<'_>) -> ! {
+    loop {}
+}
+
+pub fn polyasm_entry() -> u32 {
+    evidence_dependency::register(downstream_target);
+    42
+}
+"#,
+    )
+    .unwrap();
+
+    let mut build = Command::new("cargo");
+    build
+        .current_dir(package)
+        .args([
+            RUST_TOOLCHAIN,
+            "build",
+            "--offline",
+            "--release",
+            "--target",
+            RUST_TARGET,
+            "--target-dir",
+        ])
+        .arg(&target);
+    run_required(&mut build, "cross-crate generic evidence build");
+
+    let artifact = target
+        .join(RUST_TARGET)
+        .join("release/polyasm_cross_crate_evidence.poly");
+    let module = polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
+    let matches = module
+        .functions()
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| {
+            is_direct_source_function(function.name(), "downstream_target")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        matches.len(),
+        1,
+        "wrong cross-crate evidence roots: {matches:?}"
+    );
+    let entry = &module.functions()[usize::try_from(module.entry()).unwrap()];
+    assert!(
+        module.functions().iter().all(|function| {
+            function.code().iter().all(|instruction| {
+                instruction.opcode != polyasm::Opcode::Call
+                    || instruction.immediate
+                        != i64::try_from(matches[0].0).unwrap()
+            })
+        }),
+        "the evidence-only cross-crate target gained a runtime call edge",
+    );
+    assert!(
+        matches[0].1.code().iter().all(|instruction| {
+            instruction.opcode != polyasm::Opcode::PortableFallback
+        }),
+        "cross-crate evidence root was retained only as a portable fallback",
+    );
+    assert!(
+        entry.code().iter().any(|instruction| {
+            instruction.opcode == polyasm::Opcode::Const
+                && instruction.immediate == 42
+        }),
+        "cross-crate entry lost its evidence-independent runtime result: {:?}",
+        entry.code(),
+    );
+    let pulley = decode_pulley(&module);
+    assert_compiler_markers_erased(&module, &pulley);
+    let target = pulley
+        .functions()
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| {
+            is_direct_source_function(function.name(), "downstream_target")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        target.len(),
+        1,
+        "wrong Pulley evidence-only roots: {target:?}",
+    );
+    assert!(
+        pulley.functions().iter().all(|function| {
+            function.relocations().iter().all(|relocation| {
+                relocation.target()
+                    != polyasm::pulley::RelocationTarget::Function
+                    || relocation.target_index()
+                        != u32::try_from(target[0].0).unwrap()
+            })
+        }),
+        "the Pulley evidence-only root gained an execution-authoritative relocation",
+    );
+}

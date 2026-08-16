@@ -20,22 +20,24 @@ fn every_board_executes_chained_u32_and_u64_atomics() {
     for &target in FPGA_TARGET_NAMES {
         let board = FpgaBoard::from_target(target).unwrap();
         for width in [MemoryWidth::U32, MemoryWidth::U64] {
-            let function = chained_atomic_function(width);
-            let report = FunctionAnalyzer
-                .analyze(
-                    &function,
-                    AnalysisHints {
-                        machine_clock: Some(board.clock),
-                    },
-                )
-                .unwrap();
-            assert!(report.proves(Capability::Verilog));
-            assert!(!report.proves(Capability::Accelerator));
-            assert!(!report.proves(Capability::LinuxSafe));
+            for order in [polyasm::ByteOrder::Little, polyasm::ByteOrder::Big] {
+                let function = chained_atomic_function(width, order);
+                let report = FunctionAnalyzer
+                    .analyze(
+                        &function,
+                        AnalysisHints {
+                            machine_clock: Some(board.clock()),
+                        },
+                    )
+                    .unwrap();
+                assert!(report.proves(Capability::Verilog));
+                assert!(!report.proves(Capability::Accelerator));
+                assert!(!report.proves(Capability::LinuxSafe));
 
-            let verilog =
-                VerilogEmitter::new(board.clone()).emit(&function).unwrap();
-            simulate(target, width, &verilog);
+                let verilog =
+                    VerilogEmitter::new(board).emit(&function).unwrap();
+                simulate(target, width, order, &verilog);
+            }
         }
     }
 }
@@ -58,12 +60,12 @@ fn every_atomic_operator_accepts_only_native_atomic_widths() {
                 .analyze(
                     &function,
                     AnalysisHints {
-                        machine_clock: Some(board.clock),
+                        machine_clock: Some(board.clock()),
                     },
                 )
                 .unwrap();
             assert!(report.proves(Capability::Verilog));
-            VerilogEmitter::new(board.clone()).emit(&function).unwrap();
+            VerilogEmitter::new(board).emit(&function).unwrap();
         }
     }
 
@@ -99,12 +101,12 @@ fn assert_rejected(board: &FpgaBoard, function: &Function) {
     if let Ok(report) = FunctionAnalyzer.analyze(
         function,
         AnalysisHints {
-            machine_clock: Some(board.clock),
+            machine_clock: Some(board.clock()),
         },
     ) {
         assert!(!report.proves(Capability::Verilog));
     }
-    assert!(VerilogEmitter::new(board.clone()).emit(function).is_err());
+    assert!(VerilogEmitter::new(*board).emit(function).is_err());
 }
 
 fn atomic_function(
@@ -134,6 +136,7 @@ fn atomic_function(
     function.registers.push(ty);
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Atomic {
+            order: polyasm::ByteOrder::Little,
             operator,
             width,
             dst,
@@ -146,7 +149,10 @@ fn atomic_function(
     function
 }
 
-fn chained_atomic_function(width: MemoryWidth) -> Function {
+fn chained_atomic_function(
+    width: MemoryWidth,
+    order: polyasm::ByteOrder,
+) -> Function {
     let (name, ty, address, five, nine) = match width {
         MemoryWidth::U32 => (
             "atomic_u32",
@@ -179,6 +185,7 @@ fn chained_atomic_function(width: MemoryWidth) -> Function {
                 value: five,
             },
             Instruction::Atomic {
+                order,
                 operator: AtomicOperator::Add,
                 width,
                 dst: 1,
@@ -198,6 +205,7 @@ fn chained_atomic_function(width: MemoryWidth) -> Function {
                 rhs: Operand::Register(0),
             },
             Instruction::Atomic {
+                order,
                 operator: AtomicOperator::CompareExchange,
                 width,
                 dst: 4,
@@ -211,7 +219,12 @@ fn chained_atomic_function(width: MemoryWidth) -> Function {
     function
 }
 
-fn simulate(target: &str, width: MemoryWidth, verilog: &str) {
+fn simulate(
+    target: &str,
+    width: MemoryWidth,
+    order: polyasm::ByteOrder,
+    verilog: &str,
+) {
     let width_name = match width {
         MemoryWidth::U32 => "u32",
         MemoryWidth::U64 => "u64",
@@ -219,12 +232,24 @@ fn simulate(target: &str, width: MemoryWidth, verilog: &str) {
     };
     let module_name =
         format!("polyasm_{}_atomic_{width_name}", target.replace('-', "_"));
-    let (output_width, initial, final_value) = match width {
-        MemoryWidth::U32 => {
+    let (output_width, initial, final_value) = match (width, order) {
+        (MemoryWidth::U32, polyasm::ByteOrder::Little) => {
             (32, "64'h00000007feedbeef", "64'h00000009feedbeef")
         }
-        MemoryWidth::U64 => (64, "64'd7", "64'd9"),
-        MemoryWidth::U8 | MemoryWidth::U16 => unreachable!(),
+        (MemoryWidth::U32, polyasm::ByteOrder::Big) => {
+            (32, "64'h07000000feedbeef", "64'h09000000feedbeef")
+        }
+        (MemoryWidth::U64, polyasm::ByteOrder::Little) => {
+            (64, "64'h0000000000000007", "64'h0000000000000009")
+        }
+        (MemoryWidth::U64, polyasm::ByteOrder::Big) => {
+            (64, "64'h0700000000000000", "64'h0900000000000000")
+        }
+        (MemoryWidth::U8 | MemoryWidth::U16, _) => unreachable!(),
+    };
+    let order_name = match order {
+        polyasm::ByteOrder::Little => "little",
+        polyasm::ByteOrder::Big => "big",
     };
     let testbench = format!(
         r#"{verilog}
@@ -261,7 +286,7 @@ module testbench;
                     $fatal(1, "compare-exchange old value mismatch");
                 if (dut.atomic_unit.memory[0] !== {final_value})
                     $fatal(1, "final memory mismatch");
-                $display("PASS {target} {width_name}");
+                $display("PASS {target} {width_name} {order_name}");
                 $finish;
             end
         end
@@ -272,8 +297,8 @@ endmodule
         output_width_minus_one = output_width - 1,
     );
     let simulation = std::env::temp_dir().join(format!(
-        "polyasm-fpga-atomic-{}-{target}-{width_name}",
-        std::process::id()
+        "polyasm-fpga-atomic-{}-{target}-{width_name}-{order_name}",
+        std::process::id(),
     ));
     compile(&testbench, &simulation);
     let output = Command::new("vvp")
@@ -282,13 +307,13 @@ endmodule
         .expect("vvp is required for FPGA atomic verification");
     assert!(
         output.status.success(),
-        "vvp failed for {target} {width_name}:\nstdout:\n{}\nstderr:\n{}",
+        "vvp failed for {target} {width_name} {order_name}:\nstdout:\n{}\nstderr:\n{}",
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
     assert_eq!(
         String::from_utf8(output.stdout).unwrap().lines().next(),
-        Some(format!("PASS {target} {width_name}").as_str())
+        Some(format!("PASS {target} {width_name} {order_name}").as_str())
     );
     fs::remove_file(simulation).unwrap();
 }

@@ -1,4 +1,4 @@
-//! Dependency-free Rust, C, and C++ source frontend for PolyASM.
+//! LALRPOP-generated no-std Rust, C, and C++ source frontend for PolyASM.
 //!
 //! Debug source records are transport-neutral correlation metadata. Metrics
 //! and telemetry transports, heterogeneous-device selection, and architecture

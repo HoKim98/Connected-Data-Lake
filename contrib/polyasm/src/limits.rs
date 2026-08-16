@@ -1,7 +1,15 @@
 //! Public limits shared by `.poly` construction, encoding, and decoding.
 
+pub use polyasm_format::limits::{
+    MAX_NAME_BYTES, MAX_PULLEY_DATA, MAX_PULLEY_FUNCTIONS,
+    MAX_PULLEY_RELOCATIONS, MAX_SECTION_BYTES, MAX_SECTIONS,
+};
+
 /// Maximum instructions in one function.
 pub const MAX_CODE: usize = 16_777_216;
+
+/// Maximum compiler-issued `Always` scopes in one function.
+pub const MAX_ALWAYS_SCOPES: usize = MAX_CODE + 1;
 
 /// Maximum functions in one module.
 pub const MAX_FUNCTIONS: usize = u16::MAX as usize;
@@ -14,9 +22,6 @@ pub const MAX_LOCATIONS: usize = 4_194_304;
 
 /// Maximum fixed linear-memory pages.
 pub const MAX_MEMORY_PAGES: u32 = 65_536;
-
-/// Maximum bytes in a function name.
-pub const MAX_NAME_BYTES: usize = u16::MAX as usize;
 
 /// Maximum parameter registers in one function.
 pub const MAX_PARAMETERS: usize = u16::MAX as usize;

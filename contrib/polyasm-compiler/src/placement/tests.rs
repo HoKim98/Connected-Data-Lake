@@ -1,0 +1,247 @@
+use alloc::{string::String, vec};
+
+use polyasm::{Function, Instruction, Module as BytecodeModule, ValueType};
+
+use super::test_support::*;
+use super::*;
+use crate::{
+    cost::{LaneTargetCost, SharedActivationCost},
+    environment::{
+        DeviceClass, DeviceInventory, DeviceResource,
+        INTERNAL_VERILOG_EMULATOR_DEVICE, MetricKind, MetricOrigin,
+        TelemetrySample, TelemetrySnapshot,
+    },
+    lower_module,
+    target::Target,
+};
+
+#[test]
+fn places_one_bytecode_guest_across_every_required_runtime_lane() {
+    let graph = lower_module(&mixed_guest()).unwrap();
+    let plan = GuestPlacementPlanner
+        .plan(
+            &graph,
+            hints(),
+            &model(),
+            Workload::queries(1),
+            &environment(DeviceClass::Cpu),
+        )
+        .unwrap();
+
+    assert_eq!(plan.entry(), 0);
+    assert_eq!(plan.functions().len(), 1);
+    assert_eq!(plan.assignments().len(), 4);
+    for lane in [
+        ExecutionLane::EbpfUser,
+        ExecutionLane::EbpfKernel,
+        ExecutionLane::VerilogEmulator,
+        ExecutionLane::Wasm,
+    ] {
+        assert!(
+            plan.uses(lane),
+            "missing {lane:?}: {:?}",
+            plan.assignments()
+        );
+    }
+}
+
+#[test]
+fn static_availability_reason_has_one_environment_first_truth_table() {
+    let graph = lower_module(&mixed_guest()).unwrap();
+    let plan = GuestPlacementPlanner
+        .plan(
+            &graph,
+            hints(),
+            &model(),
+            Workload::queries(1),
+            &environment(DeviceClass::Cpu),
+        )
+        .unwrap();
+    let mut candidate =
+        plan.functions()[0].graph().regions()[0].candidates()[0].clone();
+    candidate.reference_only = false;
+    candidate.environment_available = false;
+    candidate.region_telemetry_available = false;
+    assert_eq!(
+        CandidateAvailabilityReason::static_unavailable(&candidate),
+        Some(CandidateAvailabilityReason::EnvironmentUnavailable),
+    );
+    candidate.environment_available = true;
+    assert_eq!(
+        CandidateAvailabilityReason::static_unavailable(&candidate),
+        Some(CandidateAvailabilityReason::MissingTelemetry),
+    );
+    candidate.region_telemetry_available = true;
+    assert_eq!(
+        CandidateAvailabilityReason::static_unavailable(&candidate),
+        None,
+    );
+}
+
+#[test]
+fn classifies_a_dra_fpga_as_a_verilog_device() {
+    let graph = lower_module(&mixed_guest()).unwrap();
+    let plan = GuestPlacementPlanner
+        .plan(
+            &graph,
+            hints(),
+            &model(),
+            Workload::queries(1),
+            &environment(DeviceClass::Fpga),
+        )
+        .unwrap();
+    assert!(plan.uses(ExecutionLane::VerilogDevice));
+    assert!(!plan.uses(ExecutionLane::VerilogEmulator));
+}
+
+#[test]
+fn protocol_neutral_telemetry_selects_the_fastest_resource() {
+    let verilog = Target::Verilog(String::from(FPGA));
+    let mut devices = DeviceInventory::default();
+    devices.insert(DeviceResource::new(
+        "device0",
+        DeviceClass::Fpga,
+        vec![verilog.clone()],
+    ));
+    devices.insert(
+        DeviceResource::internal_verilog_emulator(verilog.clone()).unwrap(),
+    );
+    let mut telemetry = TelemetrySnapshot::default();
+    for (sequence, device, value) in
+        [(1, "device0", 9), (2, INTERNAL_VERILOG_EMULATOR_DEVICE, 3)]
+    {
+        telemetry.push(TelemetrySample {
+            sequence,
+            origin: MetricOrigin::KernelProbe,
+            kind: MetricKind::ExecutionNsPerQuery,
+            target: verilog.clone(),
+            device: Some(String::from(device)),
+            value,
+        });
+    }
+    let graph = lower_module(&mixed_guest()).unwrap();
+    let plan = GuestPlacementPlanner
+        .plan(
+            &graph,
+            hints(),
+            &model(),
+            Workload::queries(1),
+            &PlacementEnvironment {
+                devices,
+                telemetry,
+                host_identity: None,
+                host_available: true,
+                kernel_runtime_fingerprint: None,
+            },
+        )
+        .unwrap();
+    let assignment = plan
+        .assignments()
+        .iter()
+        .find(|assignment| assignment.lane == ExecutionLane::VerilogEmulator)
+        .unwrap();
+    assert_eq!(
+        assignment.placement.device.as_deref(),
+        Some(INTERNAL_VERILOG_EMULATOR_DEVICE),
+    );
+}
+#[test]
+fn closed_call_specialization_reaches_the_actual_ebpf_planner() {
+    let mut module = BytecodeModule::new(1);
+    module.push_function(Function::new(
+        "callee",
+        vec![],
+        Some(ValueType::U32),
+        vec![ValueType::U32],
+        vec![
+            Instruction::constant(ValueType::U32, 0, 7),
+            Instruction::return_(ValueType::U32, 0),
+        ],
+    ));
+    let entry = module.push_function(Function::new(
+        "caller",
+        vec![],
+        Some(ValueType::U32),
+        vec![ValueType::U32],
+        vec![
+            Instruction::call(ValueType::U32, 0, 0, 0, 0),
+            Instruction::return_(ValueType::U32, 0),
+        ],
+    ));
+    module.set_entry(entry);
+    let source = lower_module(&module).unwrap();
+    let specialized = crate::specialize_closed_calls(&source).unwrap();
+    assert!(matches!(
+        source.functions[1].blocks[0].instructions.as_slice(),
+        [crate::graph::Instruction::Call { .. }]
+    ));
+    assert!(
+        specialized.functions[1]
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .all(|instruction| !matches!(
+                instruction,
+                crate::graph::Instruction::Call { .. }
+            ))
+    );
+
+    let mut model = CostModel::new(target_cost(Target::Wasm, 10)).unwrap();
+    model.insert(target_cost(Target::Ebpf, 1));
+    let plan = GuestPlacementPlanner
+        .plan(
+            &specialized,
+            AnalysisHints::default(),
+            &model,
+            Workload::queries(1),
+            &PlacementEnvironment::local(),
+        )
+        .unwrap();
+    let caller = plan
+        .functions()
+        .iter()
+        .find(|function| function.function() == 1)
+        .unwrap();
+    assert!(caller.graph().regions().iter().any(|region| {
+        region.placement().target == Target::Ebpf
+            && region.report().proves(crate::Capability::Ebpf)
+    }));
+}
+
+#[test]
+fn kernel_and_user_ebpf_are_independent_candidates() {
+    let report = crate::FunctionAnalyzer
+        .analyze(&two_region_guest().functions[0], AnalysisHints::default())
+        .unwrap();
+    let mut model = CostModel::new(target_cost(Target::Wasm, 100)).unwrap();
+    model.insert(target_cost(Target::Ebpf, 20));
+    model.insert_lane(LaneTargetCost::new(
+        ExecutionLane::EbpfKernel,
+        target_cost(Target::Ebpf, 30),
+        3,
+        "kernel-verifier",
+    ));
+    model.insert_lane(LaneTargetCost::new(
+        ExecutionLane::EbpfUser,
+        target_cost(Target::Ebpf, 10),
+        7,
+        "internal-user-machine",
+    ));
+    let candidates = crate::PlacementPlanner
+        .candidates_with_environment_and_cost(
+            &report,
+            &model,
+            Workload::queries(1),
+            &PlacementEnvironment::local(),
+            &SharedActivationCost,
+        )
+        .unwrap();
+    assert!(candidates.iter().any(|candidate| {
+        candidate.lane == ExecutionLane::EbpfKernel
+            && candidate.activation.runtime_generation == 3
+    }));
+    assert!(candidates.iter().any(|candidate| {
+        candidate.lane == ExecutionLane::EbpfUser
+            && candidate.activation.runtime_generation == 7
+    }));
+}

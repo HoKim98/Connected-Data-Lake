@@ -23,8 +23,28 @@ pub enum Capability {
 }
 
 impl Capability {
+    /// Every capability in stable bit order.
+    pub const ALL: [Self; 16] = [
+        Self::Wasm,
+        Self::Rust,
+        Self::Ebpf,
+        Self::Xdp,
+        Self::Verilog,
+        Self::StaticMemory,
+        Self::StaticMemoryUpper,
+        Self::LinuxSafe,
+        Self::StaticClock,
+        Self::Accelerator,
+        Self::Native,
+        Self::Cuda,
+        Self::Dpa,
+        Self::Ptx,
+        Self::P4,
+        Self::LlvmBridge,
+    ];
+
     #[inline]
-    pub(super) const fn bit(self) -> u32 {
+    pub const fn bit(self) -> u32 {
         1_u32 << self as u8
     }
 }
@@ -33,10 +53,12 @@ impl Capability {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum RejectionReason {
     Call,
+    CompilerEvidence,
     DynamicMemory,
     Float,
     HeapAllocation,
     InvalidGraph,
+    MemoryOutOfBounds,
     MissingClock,
     NonPure,
     NonStraightLine,
@@ -60,29 +82,12 @@ mod tests {
 
     #[test]
     fn assigns_one_bit_to_each_capability() {
-        let capabilities = [
-            Capability::Wasm,
-            Capability::Rust,
-            Capability::Ebpf,
-            Capability::Xdp,
-            Capability::Verilog,
-            Capability::StaticMemory,
-            Capability::StaticMemoryUpper,
-            Capability::LinuxSafe,
-            Capability::StaticClock,
-            Capability::Accelerator,
-            Capability::Native,
-            Capability::Cuda,
-            Capability::Dpa,
-            Capability::Ptx,
-            Capability::P4,
-            Capability::LlvmBridge,
-        ];
         let mut bits = 0_u32;
-        for capability in capabilities {
+        for capability in Capability::ALL {
             assert_eq!(bits & capability.bit(), 0);
             bits |= capability.bit();
         }
-        assert_eq!(bits.count_ones(), capabilities.len() as u32);
+        assert_eq!(bits.count_ones(), Capability::ALL.len() as u32);
+        assert_eq!(bits, polyasm::ALWAYS_CAPABILITY_MASK);
     }
 }

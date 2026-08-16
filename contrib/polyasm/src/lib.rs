@@ -1,12 +1,14 @@
-#![feature(auto_traits)]
-#![feature(const_trait_impl)]
-#![feature(negative_impls)]
+#![feature(auto_traits, const_destruct, const_trait_impl)]
+#![cfg_attr(target_abi = "polyasm", feature(lang_items, rustc_attrs))]
+#![cfg_attr(target_abi = "polyasm", allow(internal_features))]
 #![no_std]
 
 extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
 
+pub extern crate polyasm_format;
+#[cfg(feature = "std")]
 pub extern crate wasm_direct_core;
 
 macro_rules! stable_enum {
@@ -37,7 +39,6 @@ macro_rules! stable_enum {
 }
 
 // Bytecode
-mod checksum;
 mod decode;
 mod disassemble;
 mod encode;
@@ -63,20 +64,24 @@ pub use self::{
     encode::{Encoder, encode},
     error::{Error, ErrorKind},
     instruction::{
-        INSTRUCTION_SIZE, Instruction, Opcode, Register, Syscall,
+        ByteOrder, INSTRUCTION_SIZE, Instruction, Opcode, Register, Syscall,
         UNUSED_REGISTER, ValueType,
     },
     model::{
-        DebugLocation, Function, Hint, HintKind, Module, Source, SourceLanguage,
+        AlwaysScope, AlwaysScopeKind, DebugLocation, Function, Hint, HintKind,
+        Module, Source, SourceLanguage,
     },
     verify::verify,
 };
+pub use polyasm_format::{
+    FORMAT_VERSION, HAS_SECTIONS, MAGIC, Section, SectionKind, pulley,
+};
 
-/// The `.poly` bytecode format version.
-pub const FORMAT_VERSION: u16 = 1;
-
-/// The `.poly` file magic.
-pub const MAGIC: [u8; 4] = *b"POLY";
+/// Stable report bits allowed in serialized [`AlwaysScope`] metadata.
+///
+/// This mask validates the format only; it does not make reported bits trusted
+/// proof evidence for execution or target admission.
+pub const ALWAYS_CAPABILITY_MASK: u32 = u16::MAX as u32;
 
 /// The fixed address used for hosted PolyASM guest memory.
 ///

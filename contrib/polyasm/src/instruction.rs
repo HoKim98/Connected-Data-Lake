@@ -63,6 +63,19 @@ value_types! {
 }
 
 stable_enum! {
+    /// An explicit byte order for observable scalar-memory conversions.
+    ///
+    /// PolyASM intentionally has no native-endian variant. Every guest memory
+    /// operation must select one of these two portable orders.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ByteOrder: u8 {
+        Little = 0,
+        Big = 1
+    }
+    from_byte(u8), "Decodes a stable explicit byte-order tag."
+}
+
+stable_enum! {
     /// A stable PolyASM opcode.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum Opcode: u8 {
@@ -88,21 +101,29 @@ stable_enum! {
         CompareLt = 0x24,
         CompareNe = 0x25,
         Select = 0x26,
-        Load = 0x30,
+        LoadLittle = 0x30,
         MemoryGrow = 0x31,
         MemorySize = 0x32,
-        Store = 0x33,
-        AtomicAdd = 0x38,
-        AtomicAnd = 0x39,
-        AtomicExchange = 0x3a,
-        AtomicOr = 0x3b,
-        AtomicXor = 0x3c,
+        StoreLittle = 0x33,
+        LoadBig = 0x34,
+        StoreBig = 0x35,
+        AtomicAddLittle = 0x38,
+        AtomicAndLittle = 0x39,
+        AtomicExchangeLittle = 0x3a,
+        AtomicOrLittle = 0x3b,
+        AtomicXorLittle = 0x3c,
         Branch = 0x40,
         BranchIf = 0x41,
         Call = 0x42,
         Return = 0x43,
         Syscall = 0x44,
         Trap = 0x45,
+        PortableFallback = 0x46,
+        AtomicAddBig = 0x50,
+        AtomicAndBig = 0x51,
+        AtomicExchangeBig = 0x52,
+        AtomicOrBig = 0x53,
+        AtomicXorBig = 0x54,
     }
     from_byte(u8), "Decodes a stable bytecode opcode."
 }
@@ -244,12 +265,17 @@ impl Instruction {
     /// Creates a linear-memory load.
     #[inline]
     pub const fn load(
+        order: ByteOrder,
         ty: ValueType,
         dst: Register,
         address: Register,
         offset: i64,
     ) -> Self {
-        Self::new(Opcode::Load, ty, dst, address, UNUSED_REGISTER, offset)
+        let opcode = match order {
+            ByteOrder::Little => Opcode::LoadLittle,
+            ByteOrder::Big => Opcode::LoadBig,
+        };
+        Self::new(opcode, ty, dst, address, UNUSED_REGISTER, offset)
     }
 
     /// Creates a raw instruction.
@@ -270,6 +296,20 @@ impl Instruction {
             src1,
             immediate,
         }
+    }
+
+    /// Creates a cross-section transfer to the Pulley function at the same
+    /// dense function index.
+    #[inline]
+    pub const fn portable_fallback(function: u32) -> Self {
+        Self::new(
+            Opcode::PortableFallback,
+            ValueType::I32,
+            UNUSED_REGISTER,
+            UNUSED_REGISTER,
+            UNUSED_REGISTER,
+            function as i64,
+        )
     }
 
     /// Creates a return instruction.
@@ -294,12 +334,17 @@ impl Instruction {
     /// Creates a linear-memory store.
     #[inline]
     pub const fn store(
+        order: ByteOrder,
         ty: ValueType,
         address: Register,
         value: Register,
         offset: i64,
     ) -> Self {
-        Self::new(Opcode::Store, ty, UNUSED_REGISTER, address, value, offset)
+        let opcode = match order {
+            ByteOrder::Little => Opcode::StoreLittle,
+            ByteOrder::Big => Opcode::StoreBig,
+        };
+        Self::new(opcode, ty, UNUSED_REGISTER, address, value, offset)
     }
 
     /// Creates an eDMA/ePipe syscall with contiguous argument registers.
@@ -328,5 +373,77 @@ impl Instruction {
         src: Register,
     ) -> Self {
         Self::new(opcode, ty, dst, src, UNUSED_REGISTER, 0)
+    }
+}
+
+impl Opcode {
+    /// Returns the explicit byte order carried by a guest memory operation.
+    #[inline]
+    pub const fn byte_order(self) -> Option<ByteOrder> {
+        match self {
+            Self::LoadLittle
+            | Self::StoreLittle
+            | Self::AtomicAddLittle
+            | Self::AtomicAndLittle
+            | Self::AtomicExchangeLittle
+            | Self::AtomicOrLittle
+            | Self::AtomicXorLittle => Some(ByteOrder::Little),
+            Self::LoadBig
+            | Self::StoreBig
+            | Self::AtomicAddBig
+            | Self::AtomicAndBig
+            | Self::AtomicExchangeBig
+            | Self::AtomicOrBig
+            | Self::AtomicXorBig => Some(ByteOrder::Big),
+            _ => None,
+        }
+    }
+
+    /// Returns whether this is an explicitly ordered atomic operation.
+    #[inline]
+    pub const fn is_atomic(self) -> bool {
+        matches!(
+            self,
+            Self::AtomicAddLittle
+                | Self::AtomicAddBig
+                | Self::AtomicAndLittle
+                | Self::AtomicAndBig
+                | Self::AtomicExchangeLittle
+                | Self::AtomicExchangeBig
+                | Self::AtomicOrLittle
+                | Self::AtomicOrBig
+                | Self::AtomicXorLittle
+                | Self::AtomicXorBig
+        )
+    }
+
+    /// Returns whether this is an explicitly ordered load operation.
+    #[inline]
+    pub const fn is_load(self) -> bool {
+        matches!(self, Self::LoadLittle | Self::LoadBig)
+    }
+
+    /// Returns whether this is an explicitly ordered store operation.
+    #[inline]
+    pub const fn is_store(self) -> bool {
+        matches!(self, Self::StoreLittle | Self::StoreBig)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ByteOrder, Instruction, Opcode, ValueType};
+
+    #[test]
+    fn guest_memory_instructions_carry_explicit_byte_order() {
+        let little =
+            Instruction::load(ByteOrder::Little, ValueType::U32, 1, 0, 0);
+        let big = Instruction::store(ByteOrder::Big, ValueType::U32, 0, 1, 0);
+
+        assert_eq!(little.opcode, Opcode::LoadLittle);
+        assert_eq!(little.opcode.byte_order(), Some(ByteOrder::Little));
+        assert_eq!(big.opcode, Opcode::StoreBig);
+        assert_eq!(big.opcode.byte_order(), Some(ByteOrder::Big));
+        assert_eq!(Opcode::Add.byte_order(), None);
     }
 }

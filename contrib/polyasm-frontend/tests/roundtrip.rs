@@ -3,7 +3,7 @@ use polyasm::{
 };
 use polyasm_compiler::lower_module;
 use polyasm_frontend::{CompileOptions, compile_c, compile_cpp, compile_rust};
-use polyasm_runtime::{Interpreter, Value};
+use polyasm_runtime::{Interpreter, LinearMemory, UnsupportedHost, Value};
 
 fn assert_roundtrip(module: polyasm::Module) -> polyasm::Module {
     verify(&module).unwrap();
@@ -12,6 +12,13 @@ fn assert_roundtrip(module: polyasm::Module) -> polyasm::Module {
     verify(&decoded).unwrap();
     assert_eq!(decoded, module);
     decoded
+}
+
+fn interpreter(
+    module: &polyasm::Module,
+) -> Interpreter<'_, UnsupportedHost, LinearMemory> {
+    let memory = LinearMemory::new(module.memory_pages()).unwrap();
+    Interpreter::with_parts(module, memory, UnsupportedHost).unwrap()
 }
 
 #[test]
@@ -57,7 +64,7 @@ fn rust_program_executes_calls_control_flow_locals_and_select() {
     assert!(graph.functions[0].blocks.len() >= 4);
     assert!(!graph.debug.unwrap().mappings.is_empty());
 
-    let mut runtime = Interpreter::new(&module).unwrap();
+    let mut runtime = interpreter(&module);
     let value = runtime.invoke_entry(&[Value::i32(3)]).unwrap().unwrap();
     assert_eq!(value.as_i32(0, 0).unwrap(), 11);
 }
@@ -74,7 +81,7 @@ fn c_include_program_executes_multiple_functions_and_branches() {
     let module =
         assert_roundtrip(compile_c(source, CompileOptions::debug()).unwrap());
     assert_eq!(module.sources()[0].contents(), source.as_bytes());
-    let mut runtime = Interpreter::new(&module).unwrap();
+    let mut runtime = interpreter(&module);
     let value = runtime.invoke_entry(&[]).unwrap().unwrap();
     assert_eq!(value.as_i32(0, 0).unwrap(), 8);
 }
@@ -85,7 +92,7 @@ fn conventional_main_is_selected_after_a_helper_definition() {
                   int main(void) { return twice(4); }";
     let module = compile_c(source, CompileOptions::release()).unwrap();
     assert_eq!(module.entry(), 1);
-    let mut runtime = Interpreter::new(&module).unwrap();
+    let mut runtime = interpreter(&module);
     let value = runtime.invoke_entry(&[]).unwrap().unwrap();
     assert_eq!(value.as_i32(1, 0).unwrap(), 8);
 }
@@ -102,7 +109,7 @@ fn cpp_decreasing_loop_and_noexcept_call_execute() {
         assert_roundtrip(compile_cpp(source, CompileOptions::debug()).unwrap());
     assert_eq!(module.entry(), 1);
     assert_eq!(module.functions()[1].hints()[0].value, 3);
-    let mut runtime = Interpreter::new(&module).unwrap();
+    let mut runtime = interpreter(&module);
     let value = runtime.invoke_entry(&[]).unwrap().unwrap();
     assert_eq!(value.as_i32(1, 0).unwrap(), 7);
 }
@@ -132,7 +139,7 @@ fn rust_float_and_void_call_abi_execute_and_lower() {
     assert_eq!(return_.src0, UNUSED_REGISTER);
     let graph = lower_module(&module).unwrap();
     assert!(graph.functions[1].signature.returns.is_empty());
-    let mut runtime = Interpreter::new(&module).unwrap();
+    let mut runtime = interpreter(&module);
     let value = runtime.invoke_entry(&[Value::f32(2.0)]).unwrap().unwrap();
     assert_eq!(value.as_f32(0, 0).unwrap(), -3.0);
 }
@@ -146,7 +153,7 @@ fn c_double_and_explicit_void_return_execute_across_calls() {
         assert_roundtrip(compile_c(source, CompileOptions::debug()).unwrap());
     assert_eq!(module.entry(), 2);
     assert_eq!(module.functions()[0].result(), None);
-    let mut runtime = Interpreter::new(&module).unwrap();
+    let mut runtime = interpreter(&module);
     let value = runtime.invoke_entry(&[]).unwrap().unwrap();
     assert_eq!(value.as_f64(2, 0).unwrap(), 4.0);
 }
@@ -159,7 +166,7 @@ fn cpp_float_and_implicit_void_return_execute() {
         compile_cpp(source, CompileOptions::release()).unwrap(),
     );
     assert!(module.sources().is_empty());
-    let mut runtime = Interpreter::new(&module).unwrap();
+    let mut runtime = interpreter(&module);
     let value = runtime.invoke_entry(&[]).unwrap().unwrap();
     assert_eq!(value.as_f32(1, 0).unwrap(), -2.5);
 }

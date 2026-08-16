@@ -5,13 +5,21 @@ use alloc::string::String;
 use polyasm::SourceLanguage;
 use wasm_direct_core::{error::bail, result::Result};
 
-use crate::ast::{FloatLiteral, IntegerLiteral, ScalarType};
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub(crate) enum LiteralType {
+    F32,
+    F64,
+    I32,
+    I64,
+    U32,
+    U64,
+}
 
 /// Parses one Rust, C, or C++ integer literal without host dependencies.
 pub(crate) fn parse(
     text: &str,
     language: SourceLanguage,
-) -> Result<IntegerLiteral> {
+) -> Result<(u64, Option<LiteralType>)> {
     let bytes = text.as_bytes();
     let (base, prefix) = if bytes.starts_with(b"0b") || bytes.starts_with(b"0B")
     {
@@ -64,52 +72,52 @@ pub(crate) fn parse(
     let ty = match language {
         SourceLanguage::Rust => match suffix {
             "" => None,
-            "i32" => Some(ScalarType::I32),
-            "i64" => Some(ScalarType::I64),
-            "u32" => Some(ScalarType::U32),
-            "u64" => Some(ScalarType::U64),
+            "i32" => Some(LiteralType::I32),
+            "i64" => Some(LiteralType::I64),
+            "u32" => Some(LiteralType::U32),
+            "u64" => Some(LiteralType::U64),
             _ => bail!(InvalidInput, "unsupported Rust integer suffix"),
         },
         SourceLanguage::C | SourceLanguage::Cpp => {
             if suffix.is_empty() {
                 None
             } else if suffix.eq_ignore_ascii_case("u") {
-                Some(ScalarType::U32)
+                Some(LiteralType::U32)
             } else if suffix.eq_ignore_ascii_case("l")
                 || suffix.eq_ignore_ascii_case("ll")
             {
-                Some(ScalarType::I64)
+                Some(LiteralType::I64)
             } else if suffix.eq_ignore_ascii_case("ul")
                 || suffix.eq_ignore_ascii_case("lu")
                 || suffix.eq_ignore_ascii_case("ull")
                 || suffix.eq_ignore_ascii_case("llu")
             {
-                Some(ScalarType::U64)
+                Some(LiteralType::U64)
             } else {
                 bail!(InvalidInput, "unsupported C integer suffix")
             }
         }
     };
-    Ok(IntegerLiteral { ty, value })
+    Ok((value, ty))
 }
 
 /// Parses and validates one decimal floating-point literal.
 pub(crate) fn parse_float(
     text: &str,
     language: SourceLanguage,
-) -> Result<FloatLiteral> {
+) -> Result<(String, Option<LiteralType>)> {
     let (number, ty) = match language {
         SourceLanguage::Rust if text.ends_with("f32") => {
-            (&text[..text.len() - 3], Some(ScalarType::F32))
+            (&text[..text.len() - 3], Some(LiteralType::F32))
         }
         SourceLanguage::Rust if text.ends_with("f64") => {
-            (&text[..text.len() - 3], Some(ScalarType::F64))
+            (&text[..text.len() - 3], Some(LiteralType::F64))
         }
         SourceLanguage::Rust => (text, None),
         SourceLanguage::C | SourceLanguage::Cpp
             if text.ends_with('f') || text.ends_with('F') =>
         {
-            (&text[..text.len() - 1], Some(ScalarType::F32))
+            (&text[..text.len() - 1], Some(LiteralType::F32))
         }
         SourceLanguage::C | SourceLanguage::Cpp
             if text.ends_with('l') || text.ends_with('L') =>
@@ -117,7 +125,7 @@ pub(crate) fn parse_float(
             bail!(InvalidInput, "long double literals are unsupported")
         }
         SourceLanguage::C | SourceLanguage::Cpp => {
-            (text, Some(ScalarType::F64))
+            (text, Some(LiteralType::F64))
         }
     };
     let mut normalized = String::new();
@@ -126,10 +134,10 @@ pub(crate) fn parse_float(
         .map_err(|_| wasm_direct_core::error::error!(OutOfMemory))?;
     normalized.extend(number.chars().filter(|character| *character != '_'));
     let valid = match ty {
-        Some(ScalarType::F32) => normalized
+        Some(LiteralType::F32) => normalized
             .parse::<f32>()
             .is_ok_and(|value| value.is_finite()),
-        Some(ScalarType::F64) | None => normalized
+        Some(LiteralType::F64) | None => normalized
             .parse::<f64>()
             .is_ok_and(|value| value.is_finite()),
         Some(_) => false,
@@ -137,10 +145,7 @@ pub(crate) fn parse_float(
     if !valid {
         bail!(InvalidInput, "invalid or non-finite floating-point literal")
     }
-    Ok(FloatLiteral {
-        text: normalized,
-        ty,
-    })
+    Ok((normalized, ty))
 }
 
 #[inline]
@@ -157,30 +162,28 @@ const fn digit(byte: u8) -> Option<u8> {
 mod tests {
     use polyasm::SourceLanguage;
 
-    use crate::ast::ScalarType;
-
-    use super::parse;
+    use super::{LiteralType, parse};
 
     #[test]
     fn language_bases_and_suffixes_are_normalized() {
         assert_eq!(
-            parse("0xff_u64", SourceLanguage::Rust).unwrap().ty,
-            Some(ScalarType::U64)
+            parse("0xff_u64", SourceLanguage::Rust).unwrap().1,
+            Some(LiteralType::U64)
         );
-        assert_eq!(parse("077", SourceLanguage::C).unwrap().value, 63);
+        assert_eq!(parse("077", SourceLanguage::C).unwrap().0, 63);
         assert_eq!(
-            parse("42ULL", SourceLanguage::Cpp).unwrap().ty,
-            Some(ScalarType::U64)
+            parse("42ULL", SourceLanguage::Cpp).unwrap().1,
+            Some(LiteralType::U64)
         );
         assert_eq!(
             super::parse_float("1.25f32", SourceLanguage::Rust)
                 .unwrap()
-                .ty,
-            Some(ScalarType::F32)
+                .1,
+            Some(LiteralType::F32)
         );
         assert_eq!(
-            super::parse_float("2e3", SourceLanguage::C).unwrap().ty,
-            Some(ScalarType::F64)
+            super::parse_float("2e3", SourceLanguage::C).unwrap().1,
+            Some(LiteralType::F64)
         );
     }
 }

@@ -110,6 +110,8 @@ scalar_metrics! {
     "polyasm_execution_setup_ns" => 3 => ExecutionSetupNs,
     "polyasm_transfer_latency_ns_per_query" => 4 => TransferLatencyNsPerQuery,
     "polyasm_transfer_setup_ns" => 5 => TransferSetupNs,
+    "polyasm_region_execution_ns_per_visit" => 7 => RegionExecutionNsPerVisit,
+    "polyasm_region_preparation_ns" => 8 => RegionPreparationNs,
 }
 
 #[cfg(test)]
@@ -138,6 +140,7 @@ mod tests {
         for kind in [
             MetricKind::Available,
             MetricKind::ExecutionNsPerQuery,
+            MetricKind::RegionPreparationNs,
             MetricKind::RuntimeHint(91),
         ] {
             let (tag, hint) = encode_metric(kind);

@@ -1,22 +1,30 @@
-use super::canonical::CanonicalVerifierState;
+use core::mem::size_of;
+
+use super::feriver::{
+    CHECKPOINT_CAPACITY, DualModelVerifier, RV32_STATE_WORDS,
+};
 
 /// Verification-path resources and required external stages.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct VerificationArchitecture {
-    /// Properties meaningful only for a compiler canonical-graph pass.
-    pub graph_passes: Option<u8>,
+    /// Direct instruction-boundary state-comparison properties.
+    pub compared_state_words: u8,
+    pub shared_fixed_trace: bool,
+    pub bounded_checkpoint_records: Option<u16>,
     pub workspace_bytes: Option<usize>,
     pub heap_allocations_per_iteration: Option<u8>,
-    /// FPGA instrumentation occupied by the verification framework.
-    pub fpga_luts: u16,
-    pub fpga_bram36k: u16,
-    pub fpga_flip_flops: u16,
+    /// FPGA instrumentation occupied by the verification framework. `None`
+    /// means the path is not synthesized and must never be treated as zero.
+    pub fpga_luts: Option<u16>,
+    pub fpga_bram36k: Option<u16>,
+    pub fpga_flip_flops: Option<u16>,
     /// Transport properties. Bandwidth is a channel ceiling, not bytes/op.
     pub transport_required: bool,
-    pub compiler_transport_bytes: Option<u64>,
+    pub verifier_transport_bytes: Option<u64>,
     pub pcap_bandwidth_ceiling_bytes_per_second: Option<u64>,
     /// Execution and mismatch-handling stages.
-    pub checkpoint_required: bool,
+    pub checkpoint_on_match: bool,
+    pub checkpoint_on_mismatch: bool,
     pub dual_model_execution: bool,
     pub model_replay_required: bool,
     pub qemu_dependency: bool,
@@ -26,52 +34,57 @@ pub struct VerificationArchitecture {
 }
 
 impl VerificationArchitecture {
-    /// Compares only resource dimensions known for both architectures.
+    /// Returns whether both paths perform dual-model instruction-boundary
+    /// verification and this path observes at least the published FERIVer
+    /// architectural state.
     ///
-    /// Compiler-only graph properties and PCAP capacity are deliberately not
-    /// compared with FERIVer, because the paper measures processor cross-
-    /// verification rather than compiler graph verification.
-    pub const fn strictly_dominates(self, other: Self) -> bool {
-        let no_worse = self.fpga_luts <= other.fpga_luts
-            && self.fpga_bram36k <= other.fpga_bram36k
-            && self.fpga_flip_flops <= other.fpga_flip_flops
-            && (!self.transport_required || other.transport_required)
-            && (!self.checkpoint_required || other.checkpoint_required)
-            && (!self.dual_model_execution || other.dual_model_execution)
-            && (!self.model_replay_required || other.model_replay_required)
-            && (!self.qemu_dependency || other.qemu_dependency)
-            && self.qemu_storage_bytes <= other.qemu_storage_bytes
-            && self.qemu_ddr_bytes <= other.qemu_ddr_bytes
-            && (!self.reconstruction_required || other.reconstruction_required);
-        let strictly_better = self.fpga_luts < other.fpga_luts
-            || self.fpga_bram36k < other.fpga_bram36k
-            || self.fpga_flip_flops < other.fpga_flip_flops
-            || (other.transport_required && !self.transport_required)
-            || (other.checkpoint_required && !self.checkpoint_required)
-            || (other.dual_model_execution && !self.dual_model_execution)
-            || (other.model_replay_required && !self.model_replay_required)
-            || (other.qemu_dependency && !self.qemu_dependency)
-            || self.qemu_storage_bytes < other.qemu_storage_bytes
-            || self.qemu_ddr_bytes < other.qemu_ddr_bytes
-            || (other.reconstruction_required && !self.reconstruction_required);
-        no_worse && strictly_better
+    /// This predicate establishes comparable work, not performance or FPGA
+    /// resource superiority. Only the measured multi-sample throughput gate
+    /// may establish a speed result.
+    pub const fn covers_observation_surface(self, other: Self) -> bool {
+        self.dual_model_execution
+            && other.dual_model_execution
+            && self.compared_state_words >= other.compared_state_words
+            && self.checkpoint_on_mismatch
+            && other.checkpoint_on_mismatch
+    }
+
+    /// Returns whether this path removes FERIVer's published host-side
+    /// transport, replay, QEMU, and reconstruction stages.
+    ///
+    /// This is an implementation-path fact only. It is not converted into a
+    /// performance result without wall-clock samples.
+    pub const fn removes_published_host_stages(self, other: Self) -> bool {
+        self.shared_fixed_trace
+            && !other.shared_fixed_trace
+            && !self.transport_required
+            && other.transport_required
+            && !self.model_replay_required
+            && other.model_replay_required
+            && !self.qemu_dependency
+            && other.qemu_dependency
+            && !self.reconstruction_required
+            && other.reconstruction_required
     }
 }
 
-/// PolyASM's borrowed canonical graph-verification architecture.
+/// PolyASM's direct fixed-trace RV32I ISS/RTL architecture.
 pub const POLYASM_VERIFICATION_ARCHITECTURE: VerificationArchitecture =
     VerificationArchitecture {
-        graph_passes: Some(1),
-        workspace_bytes: Some(core::mem::size_of::<CanonicalVerifierState>()),
+        compared_state_words: RV32_STATE_WORDS as u8,
+        shared_fixed_trace: true,
+        bounded_checkpoint_records: Some(CHECKPOINT_CAPACITY as u16),
+        workspace_bytes: Some(size_of::<DualModelVerifier<'static>>()),
         heap_allocations_per_iteration: Some(0),
-        fpga_luts: 0,
-        fpga_bram36k: 0,
-        fpga_flip_flops: 0,
+        fpga_luts: None,
+        fpga_bram36k: None,
+        fpga_flip_flops: None,
         transport_required: false,
-        compiler_transport_bytes: Some(0),
+        verifier_transport_bytes: Some(0),
         pcap_bandwidth_ceiling_bytes_per_second: None,
-        checkpoint_required: false,
-        dual_model_execution: false,
+        checkpoint_on_match: false,
+        checkpoint_on_mismatch: true,
+        dual_model_execution: true,
         model_replay_required: false,
         qemu_dependency: false,
         qemu_storage_bytes: 0,
@@ -81,21 +94,23 @@ pub const POLYASM_VERIFICATION_ARCHITECTURE: VerificationArchitecture =
 
 /// FERIVer resources and stages reported in sections 3 and 4.1--4.2.
 ///
-/// The paper does not report a per-check PCAP byte count, so that value stays
-/// unknown. Its approximately 140 MB/s PCAP channel is represented only as a
-/// bandwidth ceiling.
+/// FERIVer samples 31 mutable GPRs plus PC. Its per-check transfer bytes and
+/// checkpoint capacity are not published and therefore remain unknown.
 pub const FERIVER_ARCHITECTURE: VerificationArchitecture =
     VerificationArchitecture {
-        graph_passes: None,
+        compared_state_words: 32,
+        shared_fixed_trace: false,
+        bounded_checkpoint_records: None,
         workspace_bytes: None,
         heap_allocations_per_iteration: None,
-        fpga_luts: 475,
-        fpga_bram36k: 9,
-        fpga_flip_flops: 124,
+        fpga_luts: Some(475),
+        fpga_bram36k: Some(9),
+        fpga_flip_flops: Some(124),
         transport_required: true,
-        compiler_transport_bytes: None,
+        verifier_transport_bytes: None,
         pcap_bandwidth_ceiling_bytes_per_second: Some(140_000_000),
-        checkpoint_required: true,
+        checkpoint_on_match: false,
+        checkpoint_on_mismatch: true,
         dual_model_execution: true,
         model_replay_required: true,
         qemu_dependency: true,
@@ -106,16 +121,20 @@ pub const FERIVER_ARCHITECTURE: VerificationArchitecture =
 
 #[cfg(test)]
 mod tests {
-    use super::{FERIVER_ARCHITECTURE, POLYASM_VERIFICATION_ARCHITECTURE};
+    use super::{
+        DualModelVerifier, FERIVER_ARCHITECTURE,
+        POLYASM_VERIFICATION_ARCHITECTURE,
+    };
 
     #[test]
-    fn records_paper_baseline_without_inventing_bytes_per_operation() {
+    fn records_paper_baseline_without_inventing_transfer_bytes() {
         let feriver = FERIVER_ARCHITECTURE;
-        assert_eq!(feriver.fpga_luts, 475);
-        assert_eq!(feriver.fpga_bram36k, 9);
-        assert_eq!(feriver.fpga_flip_flops, 124);
+        assert_eq!(feriver.compared_state_words, 32);
+        assert_eq!(feriver.fpga_luts, Some(475));
+        assert_eq!(feriver.fpga_bram36k, Some(9));
+        assert_eq!(feriver.fpga_flip_flops, Some(124));
         assert!(feriver.transport_required);
-        assert_eq!(feriver.compiler_transport_bytes, None);
+        assert_eq!(feriver.verifier_transport_bytes, None);
         assert_eq!(
             feriver.pcap_bandwidth_ceiling_bytes_per_second,
             Some(140_000_000)
@@ -126,14 +145,23 @@ mod tests {
     }
 
     #[test]
-    fn borrowed_compiler_path_strictly_dominates_known_overheads() {
+    fn direct_fixed_trace_removes_known_software_path_overheads() {
         let polyasm = POLYASM_VERIFICATION_ARCHITECTURE;
-        assert_eq!(polyasm.graph_passes, Some(1));
-        assert!(polyasm.workspace_bytes.is_some_and(|bytes| bytes > 0));
+        assert_eq!(polyasm.compared_state_words, 33);
+        assert!(polyasm.shared_fixed_trace);
+        assert_eq!(polyasm.bounded_checkpoint_records, Some(64));
+        assert_eq!(
+            polyasm.workspace_bytes,
+            Some(size_of::<DualModelVerifier<'static>>())
+        );
         assert_eq!(polyasm.heap_allocations_per_iteration, Some(0));
-        assert_eq!(polyasm.compiler_transport_bytes, Some(0));
+        assert_eq!(polyasm.verifier_transport_bytes, Some(0));
+        assert!(polyasm.dual_model_execution);
         assert!(!polyasm.model_replay_required);
-        assert!(polyasm.strictly_dominates(FERIVER_ARCHITECTURE));
-        assert!(!FERIVER_ARCHITECTURE.strictly_dominates(polyasm));
+        assert_eq!(polyasm.fpga_luts, None);
+        assert!(polyasm.covers_observation_surface(FERIVER_ARCHITECTURE));
+        assert!(polyasm.removes_published_host_stages(FERIVER_ARCHITECTURE));
+        assert!(!FERIVER_ARCHITECTURE.covers_observation_surface(polyasm));
+        assert!(!FERIVER_ARCHITECTURE.removes_published_host_stages(polyasm));
     }
 }

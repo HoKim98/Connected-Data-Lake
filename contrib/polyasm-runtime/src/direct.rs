@@ -171,7 +171,15 @@ mod tests {
         assert_eq!(&memory[range], &[0x2a; 8]);
     }
 
-    #[cfg(all(feature = "pinned-memory", unix))]
+    #[cfg(all(
+        feature = "pinned-memory",
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "x86_64"
+        )
+    ))]
     #[test]
     fn descriptor_uses_the_fixed_pinned_guest_address() {
         use crate::{GuestMemory, LINEAR_MEMORY_BASE, PinnedMemory};

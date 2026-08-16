@@ -8,18 +8,20 @@ use crate::{
     error::{Error, ErrorKind, Result},
     limits::Limits,
     memory::{self, DefaultMemory, GuestMemory, MemoryLayout, PAGE_SIZE},
+    portable::{DomainMemory, PortableArtifact},
     syscall::{Host, SyscallBuffer, SyscallRequest, UnsupportedHost},
     value::Value,
 };
 
-/// A dependency-free PolyASM interpreter used as the portable fallback.
+/// An internally implemented PolyASM interpreter with no external execution
+/// runtime, process, or libc dependency.
 pub struct Interpreter<'module, H = UnsupportedHost, M = DefaultMemory> {
     fuel: u64,
     host: H,
     limits: Limits,
-    memory: M,
-    memory_layout: MemoryLayout,
+    memory: DomainMemory<M>,
     module: &'module Module,
+    portable: Option<PortableArtifact>,
 }
 
 impl<'module> Interpreter<'module, UnsupportedHost, DefaultMemory> {
@@ -48,14 +50,20 @@ where
 
     fn with_verified_parts(
         module: &'module Module,
-        mut memory: M,
+        memory: M,
         host: H,
     ) -> Result<Self> {
-        let memory_layout =
-            MemoryLayout::capture(&mut memory, module.memory_pages())
-                .ok_or_else(|| {
-                    Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
-                })?;
+        let portable = PortableArtifact::for_domain(module)?;
+        let memory = match &portable {
+            Some(portable) => portable.attach_preserving(memory)?,
+            None => DomainMemory::preserving(
+                memory,
+                module.memory_pages(),
+                &[],
+                &[],
+                false,
+            )?,
+        };
 
         let limits = Limits::default();
         Ok(Self {
@@ -63,8 +71,8 @@ where
             host,
             limits,
             memory,
-            memory_layout,
             module,
+            portable,
         })
     }
 
@@ -101,20 +109,20 @@ where
 
     /// Returns guest memory.
     #[inline]
-    pub const fn memory(&self) -> &M {
-        &self.memory
+    pub fn memory(&self) -> &M {
+        self.memory.linear()
     }
 
     /// Returns the immutable page count and allocation identity.
     #[inline]
     pub const fn memory_layout(&self) -> MemoryLayout {
-        self.memory_layout
+        self.memory.layout()
     }
 
     /// Returns mutable guest memory.
     #[inline]
     pub fn memory_mut(&mut self) -> &mut M {
-        &mut self.memory
+        self.memory.linear_mut()
     }
 
     /// Replaces the execution limits.
@@ -125,10 +133,7 @@ where
     }
 
     fn validate_memory(&mut self, function: u32, pc: u32) -> Result<()> {
-        if self.memory_layout.matches(&mut self.memory) {
-            return Ok(());
-        }
-        Err(Error::new(ErrorKind::MemoryUnavailable, function, pc))
+        self.memory.check_linear_identity(function, pc)
     }
 
     fn execute(
@@ -289,7 +294,7 @@ where
                     let value = read_register!(source);
                     write_register!(instruction.dst, value);
                 }
-                Opcode::Load => {
+                Opcode::LoadLittle | Opcode::LoadBig => {
                     let base = read_register!(instruction.src0);
                     let address = effective_address(
                         base.bits(),
@@ -301,8 +306,14 @@ where
                         &self.memory,
                         address,
                         instruction.ty.bytes(),
-                        function_index,
-                        pc,
+                        instruction.opcode.byte_order().ok_or_else(|| {
+                            Error::new(
+                                ErrorKind::UnsupportedInstruction,
+                                function_index,
+                                pc,
+                            )
+                        })?,
+                        memory::AccessLocation::new(function_index, pc),
                     )?;
                     write_register!(
                         instruction.dst,
@@ -323,7 +334,7 @@ where
                         Value::from_bits(instruction.ty, pages as u64)
                     );
                 }
-                Opcode::Store => {
+                Opcode::StoreLittle | Opcode::StoreBig => {
                     let base = read_register!(instruction.src0);
                     let value = read_register!(instruction.src1);
                     let address = effective_address(
@@ -337,15 +348,26 @@ where
                         address,
                         instruction.ty.bytes(),
                         value.bits(),
-                        function_index,
-                        pc,
+                        instruction.opcode.byte_order().ok_or_else(|| {
+                            Error::new(
+                                ErrorKind::UnsupportedInstruction,
+                                function_index,
+                                pc,
+                            )
+                        })?,
+                        memory::AccessLocation::new(function_index, pc),
                     )?;
                 }
-                Opcode::AtomicAdd
-                | Opcode::AtomicAnd
-                | Opcode::AtomicExchange
-                | Opcode::AtomicOr
-                | Opcode::AtomicXor => {
+                Opcode::AtomicAddLittle
+                | Opcode::AtomicAndLittle
+                | Opcode::AtomicExchangeLittle
+                | Opcode::AtomicOrLittle
+                | Opcode::AtomicXorLittle
+                | Opcode::AtomicAddBig
+                | Opcode::AtomicAndBig
+                | Opcode::AtomicExchangeBig
+                | Opcode::AtomicOrBig
+                | Opcode::AtomicXorBig => {
                     let base = read_register!(instruction.src0);
                     let value = read_register!(instruction.src1);
                     let address = effective_address(
@@ -370,8 +392,14 @@ where
                         instruction.ty.bytes(),
                         value.bits(),
                         operation,
-                        function_index,
-                        pc,
+                        instruction.opcode.byte_order().ok_or_else(|| {
+                            Error::new(
+                                ErrorKind::UnsupportedInstruction,
+                                function_index,
+                                pc,
+                            )
+                        })?,
+                        memory::AccessLocation::new(function_index, pc),
                     )?;
                     write_register!(
                         instruction.dst,
@@ -462,6 +490,38 @@ where
                         function_index,
                         pc,
                     ));
+                }
+                Opcode::PortableFallback => {
+                    let record =
+                        u32::try_from(instruction.immediate).map_err(|_| {
+                            Error::new(
+                                ErrorKind::InvalidModule,
+                                function_index,
+                                pc,
+                            )
+                        })?;
+                    let arguments = registers[..function.params().len()]
+                        .iter()
+                        .map(|value| value.bits())
+                        .collect::<Vec<_>>();
+                    let portable = self.portable.as_ref().ok_or_else(|| {
+                        Error::new(ErrorKind::InvalidModule, function_index, pc)
+                    })?;
+                    let limits = Limits {
+                        call_depth: self.limits.call_depth - depth - 1,
+                        fuel: self.fuel,
+                    };
+                    let (bits, fuel) = portable.invoke_domain_record(
+                        &mut self.memory,
+                        &mut self.host,
+                        record,
+                        &arguments,
+                        limits,
+                    )?;
+                    self.fuel = fuel;
+                    return Ok(function
+                        .result()
+                        .map(|ty| Value::from_bits(ty, bits)));
                 }
             }
             pc = next;
@@ -731,11 +791,17 @@ fn unary(
 mod tests {
     extern crate alloc;
 
-    use alloc::vec;
+    use alloc::{vec, vec::Vec};
 
     use super::*;
     use crate::memory::LinearMemory;
-    use polyasm::{Function, Instruction, Syscall, ValueType};
+    use polyasm::{
+        ByteOrder, Function, Instruction, Syscall, ValueType,
+        pulley::{
+            self, AbiParam, AbiType, CallConv, Function as PulleyFunction,
+            Image, Linkage,
+        },
+    };
 
     #[derive(Clone, Debug, Default)]
     struct RecordingHost {
@@ -761,6 +827,241 @@ mod tests {
         }
     }
 
+    fn defined_portable(
+        name: &str,
+        params: Vec<AbiParam>,
+        returns: Vec<AbiParam>,
+        code: Vec<u8>,
+    ) -> PulleyFunction {
+        PulleyFunction::defined(
+            name,
+            Linkage::Local,
+            CallConv::Fast,
+            params,
+            returns,
+            1,
+            code,
+            Vec::new(),
+        )
+    }
+
+    fn portable_entry_module() -> Module {
+        let mut module = Module::new(1);
+        module.push_function(Function::new(
+            "entry",
+            vec![],
+            Some(ValueType::I32),
+            vec![],
+            vec![Instruction::portable_fallback(0)],
+        ));
+
+        let mut code = vec![69, 0];
+        code.extend_from_slice(&42_i16.to_le_bytes());
+        code.push(1);
+        let mut image = Image::new(0);
+        image.push_function(defined_portable(
+            "entry",
+            vec![],
+            vec![AbiParam::normal(AbiType::I32)],
+            code,
+        ));
+        module.push_section(pulley::encode(&image).unwrap());
+        module
+    }
+
+    fn nested_portable_module() -> Module {
+        let mut module = Module::new(1);
+        module.push_function(Function::new(
+            "a-entry",
+            vec![],
+            Some(ValueType::U64),
+            vec![ValueType::U64, ValueType::U64],
+            vec![
+                Instruction::constant(ValueType::U64, 0, 8),
+                Instruction::constant(ValueType::U64, 1, 42),
+                Instruction::store(ByteOrder::Little, ValueType::U64, 0, 1, 0),
+                Instruction::call(ValueType::U64, 1, 0, 0, 1),
+                Instruction::return_(ValueType::U64, 1),
+            ],
+        ));
+        module.push_function(Function::new(
+            "b-portable",
+            vec![],
+            Some(ValueType::U64),
+            vec![],
+            vec![Instruction::portable_fallback(1)],
+        ));
+
+        let i64 = AbiParam::normal(AbiType::I64);
+        let mut image = Image::new(0);
+        image.push_function(defined_portable(
+            "a-entry",
+            vec![],
+            vec![i64],
+            vec![67, 0, 1],
+        ));
+        image.push_function(defined_portable(
+            "b-portable",
+            vec![],
+            vec![i64],
+            vec![133, 0, 1, 8, 0, 0, 0, 1],
+        ));
+        module.push_section(pulley::encode(&image).unwrap());
+        module
+    }
+
+    fn portable_call_module() -> Module {
+        let mut module = Module::new(1);
+        module.push_function(Function::new(
+            "a-entry",
+            vec![],
+            Some(ValueType::U64),
+            vec![ValueType::U64],
+            vec![
+                Instruction::call(ValueType::U64, 0, 0, 0, 1),
+                Instruction::return_(ValueType::U64, 0),
+            ],
+        ));
+        module.push_function(Function::new(
+            "b-portable",
+            vec![],
+            Some(ValueType::U64),
+            vec![],
+            vec![Instruction::portable_fallback(1)],
+        ));
+        module.push_function(Function::new(
+            "c-helper",
+            vec![],
+            Some(ValueType::U64),
+            vec![ValueType::U64],
+            vec![
+                Instruction::constant(ValueType::U64, 0, 42),
+                Instruction::return_(ValueType::U64, 0),
+            ],
+        ));
+
+        let i64 = AbiParam::normal(AbiType::I64);
+        let mut image = Image::new(0);
+        image.push_function(defined_portable(
+            "a-entry",
+            vec![],
+            vec![i64],
+            vec![67, 0, 1],
+        ));
+        image.push_function(defined_portable(
+            "b-portable",
+            vec![],
+            vec![i64],
+            vec![168, 2, 7, 0, 0, 0, 169, 1],
+        ));
+        image.push_function(defined_portable(
+            "c-helper",
+            vec![],
+            vec![i64],
+            vec![69, 0, 42, 0, 1],
+        ));
+        module.push_section(pulley::encode(&image).unwrap());
+        module
+    }
+
+    #[test]
+    fn executes_portable_fallback_at_the_entry() {
+        let module = portable_entry_module();
+        let memory = LinearMemory::new(module.memory_pages()).unwrap();
+        let mut interpreter =
+            Interpreter::with_parts(&module, memory, UnsupportedHost).unwrap();
+
+        assert_eq!(interpreter.invoke_entry(&[]), Ok(Some(Value::i32(42))));
+    }
+
+    #[test]
+    fn nested_portable_fallback_shares_the_exact_fixed_memory() {
+        let module = nested_portable_module();
+        let mut memory = LinearMemory::new(module.memory_pages()).unwrap();
+        memory.as_mut_slice()[100] = 0x5a;
+        let base = memory.as_slice().as_ptr();
+        let mut interpreter =
+            Interpreter::with_parts(&module, memory, UnsupportedHost).unwrap();
+
+        assert_eq!(interpreter.memory().as_slice().as_ptr(), base);
+        assert_eq!(interpreter.invoke_entry(&[]), Ok(Some(Value::u64(42))));
+        assert_eq!(interpreter.memory().as_slice().as_ptr(), base);
+        assert_eq!(
+            &interpreter.memory().as_slice()[8..16],
+            &42_u64.to_le_bytes()
+        );
+        assert_eq!(interpreter.memory().as_slice()[100], 0x5a);
+    }
+
+    #[test]
+    fn portable_fallback_uses_the_callers_single_fuel_budget() {
+        let module = nested_portable_module();
+        let memory = LinearMemory::new(module.memory_pages()).unwrap();
+        let mut interpreter =
+            Interpreter::with_parts(&module, memory, UnsupportedHost).unwrap();
+
+        interpreter.set_limits(Limits {
+            call_depth: 2,
+            fuel: 7,
+        });
+        assert_eq!(
+            interpreter.invoke_entry(&[]).unwrap_err().kind(),
+            ErrorKind::FuelExhausted
+        );
+
+        interpreter.set_limits(Limits {
+            call_depth: 2,
+            fuel: 8,
+        });
+        assert_eq!(interpreter.invoke_entry(&[]), Ok(Some(Value::u64(42))));
+    }
+
+    #[test]
+    fn portable_fallback_uses_the_callers_single_depth_limit() {
+        let module = nested_portable_module();
+        let memory = LinearMemory::new(module.memory_pages()).unwrap();
+        let mut interpreter =
+            Interpreter::with_parts(&module, memory, UnsupportedHost).unwrap();
+
+        interpreter.set_limits(Limits {
+            call_depth: 1,
+            fuel: 8,
+        });
+        assert_eq!(
+            interpreter.invoke_entry(&[]).unwrap_err().kind(),
+            ErrorKind::CallDepthExceeded
+        );
+
+        interpreter.set_limits(Limits {
+            call_depth: 2,
+            fuel: 8,
+        });
+        assert_eq!(interpreter.invoke_entry(&[]), Ok(Some(Value::u64(42))));
+    }
+
+    #[test]
+    fn portable_calls_share_the_domain_call_depth_limit() {
+        let module = portable_call_module();
+        let memory = LinearMemory::new(module.memory_pages()).unwrap();
+        let mut interpreter =
+            Interpreter::with_parts(&module, memory, UnsupportedHost).unwrap();
+
+        interpreter.set_limits(Limits {
+            call_depth: 2,
+            fuel: 9,
+        });
+        assert_eq!(
+            interpreter.invoke_entry(&[]).unwrap_err().kind(),
+            ErrorKind::CallDepthExceeded
+        );
+
+        interpreter.set_limits(Limits {
+            call_depth: 3,
+            fuel: 9,
+        });
+        assert_eq!(interpreter.invoke_entry(&[]), Ok(Some(Value::u64(42))));
+    }
+
     #[test]
     fn executes_integer_function() {
         let _memory = crate::memory::lock_default_memory();
@@ -777,7 +1078,15 @@ mod tests {
         ));
 
         let mut interpreter = Interpreter::new(&module).unwrap();
-        #[cfg(all(feature = "pinned-memory", unix))]
+        #[cfg(all(
+            feature = "pinned-memory",
+            target_os = "linux",
+            any(
+                target_arch = "aarch64",
+                target_arch = "riscv64",
+                target_arch = "x86_64"
+            )
+        ))]
         {
             assert!(interpreter.memory_layout().is_pinned());
             assert_eq!(

@@ -2,6 +2,8 @@ extern crate alloc;
 
 use alloc::{boxed::Box, string::String, vec::Vec};
 
+pub use polyasm::ByteOrder;
+
 /// A basic-block index.
 pub type BlockId = u32;
 
@@ -290,17 +292,20 @@ pub enum Instruction {
         when_false: Register,
     },
     Load {
+        order: ByteOrder,
         ty: ValueType,
         width: MemoryWidth,
         dst: Register,
         address: MemoryAddress,
     },
     Store {
+        order: ByteOrder,
         width: MemoryWidth,
         address: MemoryAddress,
         src: Register,
     },
     Atomic {
+        order: ByteOrder,
         operator: AtomicOperator,
         width: MemoryWidth,
         dst: Register,
@@ -419,6 +424,182 @@ impl Instruction {
             Self::Nop | Self::Store { .. } => {}
         }
     }
+
+    pub(crate) fn try_map_registers<E, F>(&self, mut map: F) -> Result<Self, E>
+    where
+        F: FnMut(Register) -> Result<Register, E>,
+    {
+        Ok(match self {
+            Self::Nop => Self::Nop,
+            Self::Const { dst, value } => Self::Const {
+                dst: map(*dst)?,
+                value: *value,
+            },
+            Self::Move { dst, src } => Self::Move {
+                dst: map(*dst)?,
+                src: map(*src)?,
+            },
+            Self::Unary {
+                operator,
+                ty,
+                dst,
+                src,
+            } => Self::Unary {
+                operator: *operator,
+                ty: *ty,
+                dst: map(*dst)?,
+                src: map(*src)?,
+            },
+            Self::Binary {
+                operator,
+                ty,
+                dst,
+                lhs,
+                rhs,
+            } => Self::Binary {
+                operator: *operator,
+                ty: *ty,
+                dst: map(*dst)?,
+                lhs: try_map_operand(*lhs, &mut map)?,
+                rhs: try_map_operand(*rhs, &mut map)?,
+            },
+            Self::Compare {
+                operator,
+                ty,
+                dst,
+                lhs,
+                rhs,
+            } => Self::Compare {
+                operator: *operator,
+                ty: *ty,
+                dst: map(*dst)?,
+                lhs: try_map_operand(*lhs, &mut map)?,
+                rhs: try_map_operand(*rhs, &mut map)?,
+            },
+            Self::Select {
+                ty,
+                dst,
+                condition,
+                when_true,
+                when_false,
+            } => Self::Select {
+                ty: *ty,
+                dst: map(*dst)?,
+                condition: map(*condition)?,
+                when_true: map(*when_true)?,
+                when_false: map(*when_false)?,
+            },
+            Self::Load {
+                order,
+                ty,
+                width,
+                dst,
+                address,
+            } => Self::Load {
+                order: *order,
+                ty: *ty,
+                width: *width,
+                dst: map(*dst)?,
+                address: try_map_address(*address, &mut map)?,
+            },
+            Self::Store {
+                order,
+                width,
+                address,
+                src,
+            } => Self::Store {
+                order: *order,
+                width: *width,
+                address: try_map_address(*address, &mut map)?,
+                src: map(*src)?,
+            },
+            Self::Atomic {
+                order,
+                operator,
+                width,
+                dst,
+                address,
+                src,
+                expected,
+            } => Self::Atomic {
+                order: *order,
+                operator: *operator,
+                width: *width,
+                dst: map(*dst)?,
+                address: try_map_address(*address, &mut map)?,
+                src: map(*src)?,
+                expected: expected.map(&mut map).transpose()?,
+            },
+            Self::Call {
+                function,
+                args,
+                results,
+            } => Self::Call {
+                function: *function,
+                args: try_map_register_list(args, &mut map)?,
+                results: try_map_register_list(results, &mut map)?,
+            },
+            Self::Syscall {
+                number,
+                args,
+                results,
+            } => Self::Syscall {
+                number: *number,
+                args: try_map_register_list(args, &mut map)?,
+                results: try_map_register_list(results, &mut map)?,
+            },
+            Self::MemoryGrow { dst, pages } => Self::MemoryGrow {
+                dst: map(*dst)?,
+                pages: map(*pages)?,
+            },
+            Self::MemorySize { dst } => Self::MemorySize { dst: map(*dst)? },
+            Self::HeapAlloc { dst, bytes } => Self::HeapAlloc {
+                dst: map(*dst)?,
+                bytes: map(*bytes)?,
+            },
+        })
+    }
+}
+
+fn try_map_address<E, F>(
+    address: MemoryAddress,
+    map: &mut F,
+) -> Result<MemoryAddress, E>
+where
+    F: FnMut(Register) -> Result<Register, E>,
+{
+    match address {
+        MemoryAddress::Register {
+            base,
+            offset,
+            upper_bound,
+        } => Ok(MemoryAddress::Register {
+            base: map(base)?,
+            offset,
+            upper_bound,
+        }),
+        value => Ok(value),
+    }
+}
+
+fn try_map_operand<E, F>(operand: Operand, map: &mut F) -> Result<Operand, E>
+where
+    F: FnMut(Register) -> Result<Register, E>,
+{
+    match operand {
+        Operand::Register(register) => map(register).map(Operand::Register),
+        Operand::Immediate(value) => Ok(Operand::Immediate(value)),
+    }
+}
+
+fn try_map_register_list<E, F>(
+    registers: &[Register],
+    map: &mut F,
+) -> Result<Vec<Register>, E>
+where
+    F: FnMut(Register) -> Result<Register, E>,
+{
+    registers.iter().copied().map(map).collect()
 }
 
 /// A basic-block terminator.
@@ -430,6 +611,10 @@ pub enum Terminator {
         condition: Register,
         when_true: BlockId,
         when_false: BlockId,
+    },
+    /// Transfers the whole function to its linked fixed-memory fallback.
+    PortableFallback {
+        record: u32,
     },
     Unreachable,
 }
@@ -450,7 +635,9 @@ impl Terminator {
                 visit(*when_true);
                 visit(*when_false);
             }
-            Self::Return(_) | Self::Unreachable => {}
+            Self::PortableFallback { .. }
+            | Self::Return(_)
+            | Self::Unreachable => {}
         }
     }
 
@@ -466,7 +653,9 @@ impl Terminator {
                 }
             }
             Self::Branch { condition, .. } => visit(*condition),
-            Self::Jump(_) | Self::Unreachable => {}
+            Self::Jump(_)
+            | Self::PortableFallback { .. }
+            | Self::Unreachable => {}
         }
     }
 }
@@ -554,6 +743,7 @@ pub struct Function {
     pub entry: BlockId,
     /// Opaque keys selecting runtime telemetry for this function.
     pub runtime_hints: Vec<u64>,
+    capability_ceiling: u32,
     call_contracts: Option<Box<[Signature]>>,
     proof_shape: Option<Box<FunctionProofShape>>,
 }
@@ -586,6 +776,7 @@ impl Function {
             blocks: Vec::new(),
             entry: 0,
             runtime_hints: Vec::new(),
+            capability_ceiling: polyasm::ALWAYS_CAPABILITY_MASK,
             call_contracts: None,
             proof_shape: None,
         }
@@ -607,6 +798,7 @@ impl Function {
             blocks,
             entry,
             runtime_hints,
+            capability_ceiling: polyasm::ALWAYS_CAPABILITY_MASK,
             call_contracts: None,
             proof_shape: None,
         };
@@ -623,6 +815,21 @@ impl Function {
             }));
         }
         function
+    }
+
+    /// Returns the fail-closed capability ceiling carried by compiler-issued
+    /// negative `Always` evidence.
+    #[inline]
+    pub(crate) const fn capability_ceiling(&self) -> u32 {
+        self.capability_ceiling
+    }
+
+    /// Intersects this graph with compiler-issued negative evidence. Serialized
+    /// metadata can therefore only remove eligibility and can never forge a
+    /// positive proof.
+    #[inline]
+    pub(crate) fn restrict_capabilities(&mut self, capabilities: u32) {
+        self.capability_ceiling &= capabilities;
     }
 
     pub(crate) fn call_contracts(&self) -> Option<&[Signature]> {

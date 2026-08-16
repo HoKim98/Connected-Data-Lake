@@ -1,45 +1,82 @@
-use std::{format, fs, string::String};
+use alloc::{format, string::String};
+
+#[cfg(test)]
+use alloc::string::ToString;
 
 use polyasm::Module;
 
 pub use crate::error::{Error, Result};
 use crate::{
-    RUST_TARGET_SPEC, args::Command, artifact, example, report, runner, source,
+    args::{Command, Engine},
+    artifact, cloud, example, report, runner, source,
 };
 
 pub const HELP: &str = "\
 PolyASM bytecode compiler and runtime
 
 Usage:
-  polytime <module.poly> [--cost <equation>] [--engine <engine>] [-- <args>...]
-  polytime run <module.poly> [--cost <equation>] [--engine <engine>] [-- <args>...]
-  polytime compile-rust <input.rs> [-o <output.poly>] [--release]
+  polytime <module.poly> [--cost <equation>] [--engine <engine>] [placement options] [-- <args>...]
+  polytime run <module.poly> [--cost <equation>] [--engine <engine>] [--show-placement] [placement options] [-- <args>...]
   polytime compile-c <input.c> [-o <output.poly>] [--release]
   polytime compile-cpp <input.cpp> [-o <output.poly>] [--release]
-  polytime rustc --target polyasm-unknown-unknown <input.rs> [-o <output.poly>]
+  polytime compile-wasm <input.wasm>  (always rejected: conversion is one-way)
   polytime hello [-o <output.poly>]
   polytime validate <module.poly>
   polytime disassemble <module.poly>
   polytime inspect <module.poly>
   polytime recover-source <module.poly> [-o <output>]
   polytime recover-rust <module.poly> [-o <output.rs>]
-  polytime plan <module.poly> [--cost <equation>]
+  polytime plan <module.poly> [--cost <equation>] [placement options]
   polytime emit <module.poly> --target <target> [-o <output>]
-  polytime target-spec
 
 Cost equations:
-  paper-indis-2026 (default), steady-state
+  paper-indis-2026 (default reference equation)
 
 Execution engines:
   auto (default), ebpf (user-space), interpreter
   wasm (PolyASM internal runtime; no Wasmtime)
   --interpreter remains an alias for --engine interpreter
 
+Automatic placement inputs:
+  --queries <count>                   expected positive query count for Cost
+  --input-bytes-per-query <bytes>     input bytes transferred by each query
+  --output-bytes-per-query <bytes>    output bytes transferred by each query
+  --prometheus <file>                 Prometheus/OpenMetrics snapshot
+  --dra-device <class>:<id>@<runtime-digest>:<target>
+                                      claimed, versioned Kubernetes DRA device;
+                                      run fails closed unless its runtime is linked
+                                      (wasm/native and the reserved emulator ID
+                                      are rejected as external devices)
+
+Exact regional optimization telemetry:
+  paper-indis-2026 remains the default/reference equation; its published
+  complete-path constants are never reused as ordinary regional measurements.
+  Every eligible demanded regional candidate needs all three positive metrics:
+  polyasm_execution_setup_ns          once per activation+host startup
+  polyasm_region_preparation_ns       once per exact code region preparation
+  polyasm_region_execution_ns_per_visit
+                                      all repeated time for one region visit;
+                                      device lanes include link+dispatch+device
+  Activation labels: target, optional device, lane, runtime_generation,
+  transport, host, sequence. Linux-kernel and external-device lanes also
+  require runtime_fingerprint. Region metrics additionally require artifact,
+  function, block, queries, input_bytes_per_query, output_bytes_per_query.
+  Exact identity means host/artifact are nonzero lowercase 64-hex values. The unique
+  greatest sequence in every series must be positive. Missing, partial,
+  duplicate, zero, or mismatched data selects portable bootstrap and reports
+  proof=PortableBootstrap optimal=false. Only complete exact telemetry can
+  report proof=ExhaustiveFixedCharge optimal=true. This proves only the
+  exhaustive minimum of the supplied identity-bound metric snapshot; samples
+  have no implicit expiry and do not claim future wall-clock performance.
+
 Emission targets:
   wasm, rust, ebpf, xdp, cxl, cuda, dpa, ptx, p4, llvm-bridge
   verilog:<board>, native:x86_64, native:aarch64, native:riscv64
 FPGA boards:
   xilinx-zynq-7000-100mhz, xilinx-alveo-u250-250mhz, intel-agilex-300mhz
+
+Rust input:
+  cargo build --target polyasm-unknown-unknown
 ";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -73,7 +110,7 @@ pub fn execute(command: Command) -> Result<Output> {
             output,
             release,
         } => {
-            let input_text = fs::read_to_string(&input)
+            let input_text = polyasm_runtime::linux::read_to_string(&input)
                 .map_err(|error| Error::message(format!("{input}: {error}")))?;
             write(&output, &source::compile(&input_text, language, release)?)?;
             Ok(Output::None)
@@ -98,8 +135,15 @@ pub fn execute(command: Command) -> Result<Output> {
         Command::Inspect { input } => with_module!(input, |module| {
             Ok(Output::Text(report::inspect(&module)))
         }),
-        Command::Plan { cost, input } => with_module!(input, |module| {
-            Ok(Output::Text(report::plan(&module, cost)?))
+        Command::Plan {
+            cost,
+            input,
+            placement,
+        } => with_module!(input, |module| {
+            let placement = cloud::placement(&placement)?;
+            Ok(Output::Text(report::plan_with_placement(
+                &module, cost, &placement,
+            )?))
         }),
         Command::RecoverRust { input, output } => {
             with_module!(input, |module| {
@@ -125,17 +169,38 @@ pub fn execute(command: Command) -> Result<Output> {
                 }
             })
         }
+        Command::RejectWasm { input } => Err(Error::message(format!(
+            "Wasm-to-PolyASM conversion is deliberately unsupported: `{input}` cannot carry PolyASM's fixed-memory, source, and Always proof contract"
+        ))),
         Command::Run {
             args,
             cost,
             engine,
             input,
+            placement,
+            show_placement,
         } => with_module!(input, |module| {
-            runner::run(&module, &args, cost, engine).map(Output::Text)
+            if engine == Engine::Auto {
+                let placement = cloud::placement(&placement)?;
+                if show_placement {
+                    runner::run_with_placement_report(
+                        &module, &args, cost, &placement,
+                    )
+                    .map(Output::Text)
+                } else {
+                    runner::run_with_placement(&module, &args, cost, &placement)
+                        .map(Output::Text)
+                }
+            } else if placement.is_specified() {
+                Err(Error::message(
+                    "workload, Prometheus, and DRA placement options require --engine auto",
+                ))
+            } else if show_placement {
+                Err(Error::message("--show-placement requires --engine auto"))
+            } else {
+                runner::run(&module, &args, cost, engine).map(Output::Text)
+            }
         }),
-        Command::TargetSpec => {
-            Ok(Output::Text(format!("{RUST_TARGET_SPEC}\n")))
-        }
         Command::Validate { input } => with_module!(input, |_module| {
             Ok(Output::Text("valid\n".into()))
         }),
@@ -147,13 +212,13 @@ pub fn execute(command: Command) -> Result<Output> {
 }
 
 fn read_module(path: &str) -> Result<Module> {
-    let bytes = fs::read(path)
+    let bytes = polyasm_runtime::linux::read(path)
         .map_err(|error| Error::message(format!("{path}: {error}")))?;
     Ok(polyasm::decode(&bytes)?)
 }
 
 fn write(path: &str, bytes: &[u8]) -> Result<()> {
-    fs::write(path, bytes)
+    polyasm_runtime::linux::write(path, bytes)
         .map_err(|error| Error::message(format!("{path}: {error}")))
 }
 
@@ -166,8 +231,16 @@ mod tests {
         assert_eq!(execute(Command::Help).unwrap().text(), Some(HELP));
         assert!(HELP.contains("--engine <engine>"));
         assert!(HELP.contains("PolyASM internal runtime; no Wasmtime"));
-        let spec = execute(Command::TargetSpec).unwrap();
-        assert!(spec.text().unwrap().contains(crate::RUST_TARGET));
+        assert!(HELP.contains("cargo build --target polyasm-unknown-unknown"));
+        assert!(HELP.contains("polyasm_region_preparation_ns"));
+        assert!(HELP.contains("proof=PortableBootstrap optimal=false"));
+        assert!(HELP.contains("wasm/native and the reserved emulator ID"));
+        assert!(!HELP.contains("compile-rust"));
+        let error = execute(Command::RejectWasm {
+            input: String::from("guest.wasm"),
+        })
+        .unwrap_err();
+        assert!(error.to_string().contains("deliberately unsupported"));
         assert!(
             execute(Command::Version)
                 .unwrap()

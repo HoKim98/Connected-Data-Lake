@@ -20,7 +20,7 @@ Converged Programming Language: AI 가 없던 시대에는 **전문화**를 위�
 11. context 압축하거나 사용자가 새 명령을 전달할 때마다 `LANG.md` 파일을 처음부터 다시 정독해야 한다. 작업은 그 다음에 재개한다.
 12. 사용자의 준수조건은 반드시 지켜야 한다. 사용자의 준수조건들은 그 어떠한 모순도 없는 완벽한 설계다. `LANG.md` 또한 완벽한 명세다.
 13. `LANG.md` 파일은 그 어떠한 경우에도 수정하거나 삭제할 수 없다.
-14. `polyasm` 은 그 자체로 실행할 수 있는 바이트코드이자 언어 역할도 겸한다. 즉, Rust 에겐 `polyasm-unknown-unknown` target 으로 존재해야 하므로 rust 용 target 을 구현해야 한다. 그 반대 방향 트랜스컴파일도 가능하여 Rust 소스코드를 복원할 수 있어야 한다. `polytime` CLI 를 만들어 마치 `wasmtime` 처럼 `.poly` 를 실행할 수 있어야 한다. eBPF, DPA 등 오프로딩가능한 메소드는 Cost 계산을 기준으로 최대한 오프로딩해야 하며, 그 방정식은 `paper-indis-2026` 에서 제시되었다. 모든 JIT/AOT 는 `cranelift` 를 활용해 구현해야 하며, LLVM 이 필요한 경우 `cranelift -> LLVM` 브릿지를 구현해 번역한다. `eBPF` 의 경우 메모리 가드 없이 native 속도로 동작해야 하며, kernel-space 와 userspace 중 어디에서 돌릴지는 `trait Always<LinuxSafe>` 등의 여부에 따라 결정한다. 오프로딩할 수 없는 fallback 파트는 `wasm32-unknown-unknown` 으로 컴파일해야 하며, `wasmtime` 등 외부 런타임은 절대 활용할 수 없다.
+14. `polyasm` 은 그 자체로 실행할 수 있는 바이트코드이자 언어 역할도 겸한다. 즉, Rust 에겐 `polyasm-unknown-unknown` target 으로 존재해야 하므로 rust 용 target 을 구현해야 한다. 그 반대 방향 트랜스컴파일도 가능하여 실행가능한 단일 Rust 소스 파일로도 작성할 수 있어야 한다. `polytime` CLI 를 만들어 마치 `wasmtime` 처럼 `.poly` 를 실행할 수 있어야 한다. eBPF, DPA 등 오프로딩가능한 메소드는 Cost 계산을 기준으로 최대한 오프로딩해야 하며, 그 방정식은 `paper-indis-2026` 에서 제시되었다. 모든 JIT/AOT 는 `cranelift` 를 활용해 구현해야 하며, LLVM 이 필요한 경우 `cranelift -> LLVM` 브릿지를 구현해 번역한다. `eBPF` 의 경우 메모리 가드 없이 native 속도로 동작해야 하며, kernel-space 와 userspace 중 어디에서 돌릴지는 `trait Always<LinuxSafe>` 등의 여부에 따라 결정한다. 오프로딩할 수 없는 fallback 파트는 `wasm32-unknown-unknown` 으로 컴파일해야 하며, `wasmtime` 등 외부 런타임은 절대 활용할 수 없다.
 15. Cost 방정식은 교체할 수 있어야 한다. 즉, `Cost` trait 로서 정의되고 사용되어야 한다. 기본값으로 `paper-indis-2026` 의 방정식을 사용한다. Cost 방정식의 선택은 `polytime` CLI 의 argument 로 입력받아야 하며, 여기서 기본값을 설정할 수 있다.
 16. `.poly` 는 바이트코드 형식만 존중한다. 즉, human-readable 을 신경 쓸 필요는 없다. 어차피 Rust 로 복원할 수 있기 때문이다. 다만 디버깅에 필요하거나 핵심 목적인 `AI-readable` 을 충족하기 위해서 디셈블러, 디버거 등을 자유롭게 구현해 활용하라. 테스트를 위한 추가 기능에는 외부 라이브러리들을 활용할 수 있다. 반대로 메인 코드는 `wasm-direct-core` 및 준-core 라이브러리 (예: `indexmap`) 들만 활용할 수 있으며, `libc` 또한 활용할 수 없다.
 17. 동적 링킹 기능은 필요하지 않다. `eDMA` 와 `epipe` 가 이를 대체한다.
@@ -50,7 +50,7 @@ Converged Programming Language: AI 가 없던 시대에는 **전문화**를 위�
 1. 독자적 바이트코드 (어셈블리)
 2. WASM 으로의 변환은 가능하나, 그 역은 성립하지 않음
 3. eBPF/Verilog 로의 변환은 조건 충족 시 가능. 가령, 특정 함수/메소드에 float 연산이 존재하지 않는 등 eBPF spec 조건을 준수하는 경우에만 eBPF 로 트랜스컴파일이 가능하며, 이는 `trait Always<EBPF>` auto trait 으로 그 충족 여부를 확인할 수 있음.
-4. Rust 로의 상호 변환이 가능: Rust target 이 존재해야 하며, 바이트코드를 다시 Rust target 으로 변환할 수 있어야 함. 변수명 등 자잘한 부분도 바이트코드에 내장된 디버깅 정보를 활용해 복원할 수 있어야 하는데, release profile 에선 디버깅 정보가 없어지므로 이는 debug profile 등에서 유효함. 원본 소스코드를 그대로 저장한 다음, 실행 PC 에 해당하는 코드 위치를 기록하면 됨.
+4. Rust 로의 상호 변환이 가능: Rust target 이 존재해야 하며, 바이트코드를 다시 Rust target 으로 변환할 수 있어야 함. 변수명 등 자잘한 부분도 바이트코드에 내장된 디버깅 정보를 활용해 복원할 수 있어야 하는데, release profile 에선 디버깅 정보가 없어지므로 이는 debug profile 등에서 유효함. `wasm` 등에서 통상적으로 행하는 디버깅 정보 번들링을 따르면 된다.
 5. 컴파일러는 반드시 cranelift 를 활용해 만들 것. LLVM 은 금지된다.
 6. 반드시 Rust 만을 이용해서 개발할 것. asm 이 필요하면 `asm!` 등 Rust 가 지원하는 매크로를 활용할 것.
 7. x86_64, aarch64, RISC-V 아키텍처에서 동작할 수 있어야 함.
@@ -73,3 +73,4 @@ Converged Programming Language: AI 가 없던 시대에는 **전문화**를 위�
 24. Connected Data Lake 논문 시나리오, epipe 시나리오가 eBPF, Verilog, Wasm 등 다양한 기기에서 동작할 수 있어야 한다.
 25. eBPF 조건이 달성되는 경우와 그렇지 않은 경우를 별도 docs md 로 친절하게 튜토리얼로 설명하라. README.md 에선 이를 링크하라.
 26. `Send`, `Sync` trait 처럼 조건 미충족시 특별한 에러 메세지를 띄우도록 하라.
+27. `polyasm-unknown-unknown` 바이트코드는 Little Endian, Big Endian 인지 정의하지 않았다. 즉, byte 캐스팅은 반드시 명시적인 endian 제시를 통해서만 가능하며, 그 외의 모든 시도는 컴파일 시점에서 에러로 규정되어야 한다. Native Endian 은 지원하지 않는다. 바이트코드 자체에는 `wasm32-unknown-unknown` 과 같은 endian 으로 저장한다.

@@ -1,0 +1,53 @@
+[package]
+name = "polyasm-host"
+
+authors = { workspace = true }
+description = "wasm-direct-core numeric host ABI for PolyASM work modules"
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+runtime = [
+    "polyasm-runtime/compiler",
+    "polyasm-runtime/linux-kernel",
+]
+std = []
+
+[dependencies]
+polyasm-runtime = { path = "../polyasm-runtime", default-features = false }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "alloc",
+] }
+
+[dev-dependencies]
+dynstat = { path = "../../crates/dynstat" }
+serde = { workspace = true, features = ["alloc", "derive", "std"] }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "builtins-epipe",
+    "edma-blocking",
+    "epipe-parser",
+    "mmap",
+] }
+
+[[test]]
+name = "epipe_exact_adapter"
+harness = false
+required-features = ["runtime"]
+
+[[test]]
+name = "epipe_guest_replacement"
+required-features = ["runtime"]

@@ -3,7 +3,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use polyasm::{
-    Syscall,
+    ByteOrder, Syscall,
     limits::{MAX_CODE, MAX_FUNCTIONS, MAX_MEMORY_PAGES, MAX_REGISTERS},
 };
 use polyasm_compiler::{
@@ -21,7 +21,11 @@ use crate::{
 const MAGIC_VERSION: &[u8; 8] = b"\0asm\x01\0\0\0";
 #[derive(Copy, Clone)]
 enum InternalOperation {
-    Atomic { operator: AtomicOperator, width: u8 },
+    Atomic {
+        operator: AtomicOperator,
+        width: u8,
+        order: ByteOrder,
+    },
     Syscall(Syscall),
 }
 
@@ -278,12 +282,14 @@ fn decode_expression(
             0x28..=0x2b | 0x2d | 0x2f | 0x31 | 0x33 | 0x35 => {
                 Instruction::Load {
                     align: input.read_u32()?,
+                    guard: super::model::MemoryGuard::Guarded,
                     offset: input.read_u32()?,
                     opcode,
                 }
             }
             0x36..=0x3e => Instruction::Store {
                 align: input.read_u32()?,
+                guard: super::model::MemoryGuard::Guarded,
                 offset: input.read_u32()?,
                 opcode,
             },
@@ -308,7 +314,8 @@ fn decode_expression(
             | 0x9a
             | 0xa0..=0xa3
             | 0xa7
-            | 0xad => Instruction::Numeric(opcode),
+            | 0xad
+            | 0xbc..=0xbf => Instruction::Numeric(opcode),
             _ => return invalid(),
         };
         output.push(instruction);
@@ -337,7 +344,15 @@ fn decode_custom_section(
             if !matches!(width, 4 | 8) {
                 return invalid();
             }
-            Ok(InternalOperation::Atomic { operator, width })
+            let order = u8::try_from(input.read_u32()?)
+                .ok()
+                .and_then(ByteOrder::from_byte)
+                .ok_or_else(wasm_error)?;
+            Ok(InternalOperation::Atomic {
+                operator,
+                width,
+                order,
+            })
         })?;
         return Ok(Some(InternalSection::Atomics(markers)));
     }
@@ -416,13 +431,16 @@ fn apply_function_markers(
             }
             marker.used = true;
             *instruction = match marker.operation {
-                InternalOperation::Atomic { operator, width } => {
-                    Instruction::Atomic {
-                        offset: *offset,
-                        operator,
-                        width,
-                    }
-                }
+                InternalOperation::Atomic {
+                    operator,
+                    width,
+                    order,
+                } => Instruction::Atomic {
+                    offset: *offset,
+                    operator,
+                    width,
+                    order,
+                },
                 InternalOperation::Syscall(operation) => Instruction::Syscall {
                     offset: *offset,
                     operation,
