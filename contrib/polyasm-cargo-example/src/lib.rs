@@ -8,7 +8,7 @@ use core::{
 use polyasm::property::{
     EBPF, LinuxSafe, RuntimeCallable, StaticClock, StaticMemory, TickSample,
     Verilog, Wasm, arch, bind_static_clock, invoke_runtime_faster,
-    invoke_static_faster, invoke_static_faster_proven, require_always,
+    invoke_static_faster_exact, invoke_static_faster_proven, require_always,
     require_not_always, require_statement,
 };
 
@@ -34,11 +34,17 @@ static mut RUNTIME_RIGHT_TICKS: u64 = 1;
 // `only` names the accelerator lane. A proved portable Wasm fallback remains
 // available for every eBPF or Verilog region in this mixed guest.
 #[inline(never)]
-pub fn ebpf_only() -> i32 {
+pub extern "C" fn ebpf_only() -> i8 {
     let a = 42;
     let b = &a as *const i32;
     let c = unsafe { *b };
-    c
+    c as i8
+}
+
+#[inline(never)]
+fn ebpf_only_u32() -> u32 {
+    let value = ebpf_only();
+    if value == 42_i8 { 42_u32 } else { 0_u32 }
 }
 
 #[inline(never)]
@@ -271,6 +277,19 @@ pub fn runtime_capturing_closure_choice(
 
 #[inline(never)]
 pub fn static_function_choice() -> u32 {
+    invoke_static_faster_exact::<
+        _,
+        _,
+        arch::IntelAgilexAt300Mhz,
+        arch::XilinxZynq7000At100Mhz,
+        _,
+        2,
+        2,
+    >(static_fast, static_slow)
+}
+
+#[inline(never)]
+pub fn static_proven_function_choice() -> u32 {
     let fast =
         bind_static_clock::<arch::IntelAgilexAt300Mhz, _, 2>(static_fast);
     let slow =
@@ -280,45 +299,69 @@ pub fn static_function_choice() -> u32 {
 
 #[inline(never)]
 pub fn static_closure_choice() -> u32 {
-    let fast = bind_static_clock::<arch::IntelAgilexAt300Mhz, _, 2>(|| 41_u32);
-    let slow =
-        bind_static_clock::<arch::XilinxZynq7000At100Mhz, _, 2>(|| 43_u32);
-    invoke_static_faster_proven(fast, slow)
+    invoke_static_faster_exact::<
+        _,
+        _,
+        arch::IntelAgilexAt300Mhz,
+        arch::XilinxZynq7000At100Mhz,
+        _,
+        2,
+        2,
+    >(|| 41_u32, || 43_u32)
 }
 
 #[inline(never)]
 pub fn static_current_function_choice() -> u32 {
-    let fast = bind_static_clock::<arch::XilinxAlveoU250At250Mhz, _, 2>(
-        static_current_fast,
-    );
-    let slow = bind_static_clock::<arch::XilinxZynq7000At100Mhz, _, 2>(
-        static_current_slow,
-    );
-    invoke_static_faster_proven(fast, slow)
+    invoke_static_faster_exact::<
+        _,
+        _,
+        arch::XilinxAlveoU250At250Mhz,
+        arch::XilinxZynq7000At100Mhz,
+        _,
+        2,
+        2,
+    >(static_current_fast, static_current_slow)
 }
 
 #[inline(never)]
 pub fn static_current_closure_choice() -> u32 {
-    let fast =
-        bind_static_clock::<arch::XilinxAlveoU250At250Mhz, _, 2>(|| 47_u32);
-    let slow =
-        bind_static_clock::<arch::XilinxZynq7000At100Mhz, _, 2>(|| 53_u32);
-    invoke_static_faster_proven(fast, slow)
+    invoke_static_faster_exact::<
+        _,
+        _,
+        arch::XilinxAlveoU250At250Mhz,
+        arch::XilinxZynq7000At100Mhz,
+        _,
+        2,
+        2,
+    >(|| 47_u32, || 53_u32)
 }
 
 #[inline(never)]
 pub fn static_safe_function_choice() -> u32 {
-    let fast =
-        bind_static_clock::<arch::IntelAgilexAt300Mhz, _, 2>(static_safe_fast);
-    let slow = bind_static_clock::<arch::XilinxZynq7000At100Mhz, _, 2>(
-        static_safe_slow,
-    );
-    invoke_static_faster(fast, slow).unwrap_or(0xbad0_0004_u32)
+    invoke_static_faster_exact::<
+        _,
+        _,
+        arch::IntelAgilexAt300Mhz,
+        arch::XilinxZynq7000At100Mhz,
+        _,
+        2,
+        2,
+    >(static_safe_fast, static_safe_slow)
 }
 
 #[inline(never)]
 pub fn wasm_only() -> f32 {
     1.25_f32 + 2.5_f32
+}
+
+#[inline(never)]
+fn wasm_only_bits() -> u32 {
+    wasm_only().to_bits()
+}
+
+#[inline(never)]
+fn mix_digest(state: u32, tag: u32, value: u32) -> u32 {
+    (state ^ tag ^ value).wrapping_mul(0x0100_0193_u32)
 }
 
 #[inline(never)]
@@ -366,6 +409,7 @@ fn verify_offload_matrix() {
     require_always::<EBPF, arch::Ebpf, _>(generic_registered);
     require_always::<StaticClock, arch::Current, _>(static_current_fast);
     require_always::<StaticClock, arch::Current, _>(static_current_slow);
+    require_always::<Wasm, arch::Wasm32, _>(static_proven_function_choice);
     require_always::<EBPF, arch::Ebpf, _>(|| 23_u32);
     require_not_always::<EBPF, arch::Ebpf, _>(|| 2.5_f32);
 }
@@ -378,7 +422,7 @@ fn panic(_information: &PanicInfo<'_>) -> ! {
 #[inline(never)]
 pub fn polyasm_entry() -> u32 {
     verify_offload_matrix();
-    let kernel = ebpf_only() as u32;
+    let kernel = ebpf_only_u32();
     let user = ebpf_compatible();
     let user_space = ebpf_user_only();
     let fpga = verilog_only(kernel, user);
@@ -388,27 +432,22 @@ pub fn polyasm_entry() -> u32 {
     let current_selected = static_current_function_choice();
     let current_closure_selected = static_current_closure_choice();
     let safe_selected = static_safe_function_choice();
-    let floating = wasm_only().to_bits();
+    let floating = wasm_only_bits();
     let pointer = fixed_pointer_filter();
     let chunk = fixed_chunk_sum();
     let generic = generic_registered();
-    let digest =
-        (0x811c_9dc5_u32 ^ 1_u32 ^ kernel).wrapping_mul(0x0100_0193_u32);
-    let digest = (digest ^ 2_u32 ^ user).wrapping_mul(0x0100_0193_u32);
-    let digest = (digest ^ 3_u32 ^ user_space).wrapping_mul(0x0100_0193_u32);
-    let digest = (digest ^ 4_u32 ^ fpga).wrapping_mul(0x0100_0193_u32);
-    let digest = (digest ^ 5_u32 ^ portable).wrapping_mul(0x0100_0193_u32);
-    let digest = (digest ^ 6_u32 ^ selected).wrapping_mul(0x0100_0193_u32);
-    let digest =
-        (digest ^ 7_u32 ^ closure_selected).wrapping_mul(0x0100_0193_u32);
-    let digest =
-        (digest ^ 8_u32 ^ current_selected).wrapping_mul(0x0100_0193_u32);
-    let digest = (digest ^ 9_u32 ^ current_closure_selected)
-        .wrapping_mul(0x0100_0193_u32);
-    let digest =
-        (digest ^ 10_u32 ^ safe_selected).wrapping_mul(0x0100_0193_u32);
-    let digest = (digest ^ 11_u32 ^ floating).wrapping_mul(0x0100_0193_u32);
-    let digest = (digest ^ 12_u32 ^ pointer).wrapping_mul(0x0100_0193_u32);
-    let digest = (digest ^ 13_u32 ^ chunk).wrapping_mul(0x0100_0193_u32);
-    (digest ^ 14_u32 ^ generic).wrapping_mul(0x0100_0193_u32)
+    let digest = mix_digest(0x811c_9dc5_u32, 1_u32, kernel);
+    let digest = mix_digest(digest, 2_u32, user);
+    let digest = mix_digest(digest, 3_u32, user_space);
+    let digest = mix_digest(digest, 4_u32, fpga);
+    let digest = mix_digest(digest, 5_u32, portable);
+    let digest = mix_digest(digest, 6_u32, selected);
+    let digest = mix_digest(digest, 7_u32, closure_selected);
+    let digest = mix_digest(digest, 8_u32, current_selected);
+    let digest = mix_digest(digest, 9_u32, current_closure_selected);
+    let digest = mix_digest(digest, 10_u32, safe_selected);
+    let digest = mix_digest(digest, 11_u32, floating);
+    let digest = mix_digest(digest, 12_u32, pointer);
+    let digest = mix_digest(digest, 13_u32, chunk);
+    mix_digest(digest, 14_u32, generic)
 }

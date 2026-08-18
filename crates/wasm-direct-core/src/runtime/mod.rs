@@ -42,7 +42,8 @@ cfg_select! {
 
         pub use self::{
             local_runtime::{
-                LocalRuntime, LocalRuntimeGuard, assert_running, spawn_local,
+                ChildLease, ChildLeaseError, LocalRuntime, LocalRuntimeGuard,
+                assert_running, is_running, lease_child, spawn_local,
                 spawn_local_module, spawn_local_work,
             },
             work_module::WorkModule,

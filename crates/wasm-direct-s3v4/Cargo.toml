@@ -23,12 +23,10 @@ workspace = true
 default = []
 runtime = ["wasm-direct-core/runtime", "wasm-direct-http/runtime"]
 std = [
-    "aws-sign-v4/std",
     "hex/std",
     "itertools/use_std",
     "jiff/std",
     "ring/std",
-    "url/std",
     "tracing?/std",
     "wasm-direct-core/std",
     "wasm-direct-http/std",
@@ -46,15 +44,18 @@ wasm-direct-core = { path = "../wasm-direct-core", features = ["alloc"] }
 wasm-direct-http = { path = "../wasm-direct-http" }
 
 # Core
-aws-sign-v4 = { workspace = true }
 hex = { workspace = true, features = ["alloc"] }
 itertools = { workspace = true, features = ["use_alloc"] }
 jiff = { workspace = true, features = ["alloc"] }
-ring = { workspace = true }
-url = { workspace = true }
+ring = { workspace = true, features = ["alloc"] }
 
 # Tracing
 tracing = { workspace = true, optional = true }
+
+[dev-dependencies]
+aws-sign-v4 = { workspace = true }
+url = { workspace = true }
+wasm-direct-core = { path = "../wasm-direct-core", features = ["std"] }
 
 [target.wasm32-unknown-unknown.dependencies]
 ring = { workspace = true, features = ["less-safe-getrandom-custom-or-rdrand"] }

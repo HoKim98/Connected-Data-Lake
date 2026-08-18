@@ -1,5 +1,45 @@
 use crate::test_support::*;
 
+const COMPILER_MARKER_PATHS: &[&[&str]] = &[
+    &[
+        "polyasm",
+        "property",
+        "function",
+        "__polyasm_compiler_bind_static_clock",
+    ],
+    &[
+        "polyasm",
+        "property",
+        "function",
+        "__polyasm_compiler_require_always",
+    ],
+    &[
+        "polyasm",
+        "property",
+        "function",
+        "__polyasm_compiler_require_not_always",
+    ],
+    &[
+        "polyasm",
+        "property",
+        "function",
+        "__polyasm_compiler_require_statement",
+    ],
+    &[
+        "polyasm",
+        "property",
+        "callable",
+        "invoke_static_faster_exact",
+    ],
+    &["polyasm", "property", "callable", "invoke_static_faster_on"],
+    &[
+        "polyasm",
+        "property",
+        "callable",
+        "invoke_static_faster_proven",
+    ],
+];
+
 pub(super) fn direct_source_function<'module>(
     module: &'module polyasm::Module,
     item: &str,
@@ -58,33 +98,10 @@ pub(crate) fn assert_compiler_markers_erased(
     module: &polyasm::Module,
     pulley: &polyasm::pulley::Image,
 ) {
-    const COMPILER_MARKERS: &[&str] = &[
-        "polyasm_bind_static_clock",
-        "polyasm_compiler_bind_static_clock",
-        "polyasm_compiler_require_always",
-        "polyasm_compiler_require_not_always",
-        "polyasm_compiler_require_statement",
-        "polyasm_invoke_static_faster",
-    ];
-    const EVIDENCE_WRAPPERS: &[&str] = &[
-        "register",
-        "register_ebpf",
-        "register_evidence",
-        "register_inner",
-        "invoke_static_faster",
-        "invoke_static_faster_proven",
-        "verify_offload_matrix",
-    ];
-    let is_marker = |name: &str| {
-        COMPILER_MARKERS.iter().any(|marker| name.contains(marker))
-            || EVIDENCE_WRAPPERS
-                .iter()
-                .any(|wrapper| is_direct_source_function(name, wrapper))
-    };
     let domain_functions = module
         .functions()
         .iter()
-        .filter(|function| is_marker(function.name()))
+        .filter(|function| is_compiler_only_item(function.name()))
         .map(polyasm::Function::name)
         .collect::<Vec<_>>();
     assert!(
@@ -108,7 +125,7 @@ pub(crate) fn assert_compiler_markers_erased(
                     )
                 });
             assert!(
-                !is_marker(target.name()),
+                !is_compiler_only_item(target.name()),
                 "domain call still targets compiler-only marker {}",
                 target.name(),
             );
@@ -117,7 +134,7 @@ pub(crate) fn assert_compiler_markers_erased(
     let pulley_markers = pulley
         .functions()
         .iter()
-        .filter(|function| is_marker(function.name()))
+        .filter(|function| is_compiler_only_item(function.name()))
         .map(polyasm::pulley::Function::name)
         .collect::<Vec<_>>();
     assert!(
@@ -131,7 +148,7 @@ pub(crate) fn assert_compiler_markers_erased(
         .chain(pulley.data().iter().flat_map(|data| data.relocations()))
     {
         assert!(
-            !is_marker(relocation.name()),
+            !is_compiler_only_item(relocation.name()),
             "Pulley relocation retained compiler-only marker metadata {}",
             relocation.name(),
         );
@@ -146,7 +163,7 @@ pub(crate) fn assert_compiler_markers_erased(
                     )
                 });
             assert!(
-                !is_marker(target.name()),
+                !is_compiler_only_item(target.name()),
                 "Pulley relocation still targets compiler-only marker {}",
                 target.name(),
             );
@@ -188,6 +205,7 @@ pub(super) fn assert_root_scope(
 pub(super) fn assert_automatic_scopes_exact(
     module: &polyasm::Module,
     function: &polyasm::Function,
+    root_kind: polyasm::AlwaysScopeKind,
 ) {
     module
         .functions()
@@ -220,13 +238,6 @@ pub(super) fn assert_automatic_scopes_exact(
         "{} automatic root/Statement coordinate multiset contains duplicates: {observed:?}",
         function.name(),
     );
-    let root_kind = if function.name().contains("::{closure#")
-        || function.name().contains("::{{closure}}")
-    {
-        polyasm::AlwaysScopeKind::Closure
-    } else {
-        polyasm::AlwaysScopeKind::Function
-    };
     let roots = observed
         .iter()
         .filter(|scope| {
@@ -425,5 +436,337 @@ fn capability_mask(capabilities: &[Capability]) -> u32 {
 }
 
 pub(crate) fn is_direct_source_function(symbol: &str, item: &str) -> bool {
-    symbol == item || symbol.ends_with(&format!("{}{item}", item.len()))
+    symbol == item
+        || rust_v0_value_path(symbol)
+            .and_then(|path| path.last().copied())
+            .is_some_and(|component| component.name == item)
+}
+
+fn is_compiler_only_item(symbol: &str) -> bool {
+    let Some(path) = rust_v0_value_path(symbol) else {
+        return false;
+    };
+    COMPILER_MARKER_PATHS
+        .iter()
+        .any(|expected| rust_v0_path_matches(&path, expected))
+}
+
+fn rust_v0_path_matches(
+    path: &[RustV0Component<'_>],
+    expected: &[&str],
+) -> bool {
+    path.len() == expected.len()
+        && path.iter().zip(expected).enumerate().all(
+            |(index, (component, expected))| {
+                let namespace = if index == 0 {
+                    None
+                } else if index + 1 == path.len() {
+                    Some(b'v')
+                } else {
+                    Some(b't')
+                };
+                component.namespace == namespace
+                    && !component.punycode
+                    && component.name == *expected
+            },
+        )
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+struct RustV0Component<'symbol> {
+    name: &'symbol str,
+    namespace: Option<u8>,
+    punycode: bool,
+}
+
+struct RustV0Path<'symbol> {
+    index: usize,
+    symbol: &'symbol str,
+}
+
+impl<'symbol> RustV0Path<'symbol> {
+    fn path(&mut self, depth: u8) -> Option<Vec<RustV0Component<'symbol>>> {
+        if depth == 64 {
+            return None;
+        }
+        let tag_index = self.index;
+        match self.take()? {
+            b'C' => {
+                self.disambiguator()?;
+                let (name, punycode) = self.identifier()?;
+                Some(vec![RustV0Component {
+                    name,
+                    namespace: None,
+                    punycode,
+                }])
+            }
+            b'N' => {
+                let namespace = self.take()?;
+                if !namespace.is_ascii_alphabetic() {
+                    return None;
+                }
+                let mut path = self.path(depth + 1)?;
+                self.disambiguator()?;
+                let (name, punycode) = self.identifier()?;
+                path.push(RustV0Component {
+                    name,
+                    namespace: Some(namespace),
+                    punycode,
+                });
+                Some(path)
+            }
+            b'I' => self.path(depth + 1),
+            b'B' => {
+                let offset = self.integer_62()?;
+                if offset >= tag_index {
+                    return None;
+                }
+                RustV0Path {
+                    index: offset,
+                    symbol: self.symbol,
+                }
+                .path(depth + 1)
+            }
+            _ => None,
+        }
+    }
+
+    fn disambiguator(&mut self) -> Option<()> {
+        if self.eat(b's') {
+            self.integer_62()?;
+        }
+        Some(())
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        if self.peek() == Some(byte) {
+            self.index += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn identifier(&mut self) -> Option<(&'symbol str, bool)> {
+        let punycode = self.eat(b'u');
+        let mut length = usize::from(self.take()?.checked_sub(b'0')?);
+        if length > 9 {
+            return None;
+        }
+        if length != 0 {
+            while let Some(digit) =
+                self.peek().and_then(|byte| byte.checked_sub(b'0'))
+            {
+                if digit > 9 {
+                    break;
+                }
+                self.index += 1;
+                length =
+                    length.checked_mul(10)?.checked_add(usize::from(digit))?;
+            }
+        }
+        self.eat(b'_');
+        let start = self.index;
+        self.index = self.index.checked_add(length)?;
+        let name = self.symbol.get(start..self.index)?;
+        Some((name, punycode))
+    }
+
+    fn integer_62(&mut self) -> Option<usize> {
+        if self.eat(b'_') {
+            return Some(0);
+        }
+        let mut value = 0_usize;
+        while !self.eat(b'_') {
+            let digit = match self.take()? {
+                byte @ b'0'..=b'9' => usize::from(byte - b'0'),
+                byte @ b'a'..=b'z' => usize::from(byte - b'a') + 10,
+                byte @ b'A'..=b'Z' => usize::from(byte - b'A') + 36,
+                _ => return None,
+            };
+            value = value.checked_mul(62)?.checked_add(digit)?;
+        }
+        value.checked_add(1)
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.symbol.as_bytes().get(self.index).copied()
+    }
+
+    fn take(&mut self) -> Option<u8> {
+        let byte = self.peek()?;
+        self.index += 1;
+        Some(byte)
+    }
+}
+
+fn rust_v0_value_path(symbol: &str) -> Option<Vec<RustV0Component<'_>>> {
+    let symbol = symbol
+        .strip_prefix("__R")
+        .or_else(|| symbol.strip_prefix("_R"))
+        .or_else(|| symbol.strip_prefix('R'))?;
+    if !symbol.is_ascii() {
+        return None;
+    }
+    let path = RustV0Path { index: 0, symbol }.path(0)?;
+    path.last()
+        .is_some_and(|component| {
+            component.namespace == Some(b'v') && !component.punycode
+        })
+        .then_some(path)
+}
+
+#[cfg(test)]
+fn rust_v0_identifier(item: &str) -> String {
+    let separator = item
+        .as_bytes()
+        .first()
+        .is_some_and(|byte| *byte == b'_' || byte.is_ascii_digit())
+        .then_some("_")
+        .unwrap_or("");
+    format!("{}{separator}{item}", item.len())
+}
+
+#[cfg(test)]
+fn generic_v0_symbol(path: &[&str]) -> String {
+    assert!(path.len() >= 2);
+    let mut encoded = format!("Cs123_{}", rust_v0_identifier(path[0]));
+    for module in &path[1..path.len() - 1] {
+        encoded = format!("Nt{encoded}{}", rust_v0_identifier(module));
+    }
+    encoded =
+        format!("Nv{encoded}{}", rust_v0_identifier(path[path.len() - 1]));
+    format!("_RI{encoded}INtCs456_4core6OptionmEECs789_6caller")
+}
+
+#[test]
+fn generic_compiler_marker_functions_are_detected() {
+    for &path in COMPILER_MARKER_PATHS {
+        let symbol = generic_v0_symbol(path);
+        let mut module = polyasm::Module::new(1);
+        module.push_function(polyasm::Function::new(
+            symbol.clone(),
+            vec![],
+            None,
+            vec![],
+            vec![],
+        ));
+        let survivors = module
+            .functions()
+            .iter()
+            .filter(|function| is_compiler_only_item(function.name()))
+            .map(polyasm::Function::name)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            survivors,
+            [symbol.as_str()],
+            "generic compiler marker survived the exact v0 oracle: {symbol}",
+        );
+    }
+}
+
+#[test]
+fn generic_compiler_marker_relocations_are_detected() {
+    for &path in COMPILER_MARKER_PATHS {
+        let symbol = generic_v0_symbol(path);
+        let mut pulley = polyasm::pulley::Image::new(0);
+        pulley.push_function(polyasm::pulley::Function::defined(
+            "safe",
+            polyasm::pulley::Linkage::Local,
+            polyasm::pulley::CallConv::Fast,
+            vec![],
+            vec![],
+            1,
+            vec![0; 4],
+            vec![polyasm::pulley::Relocation::new(
+                0,
+                polyasm::pulley::RelocationKind::Abs4,
+                polyasm::pulley::RelocationTarget::Function,
+                symbol.clone(),
+                0,
+                0,
+                0,
+            )],
+        ));
+        let survivors = pulley
+            .functions()
+            .iter()
+            .flat_map(|function| function.relocations())
+            .filter(|relocation| is_compiler_only_item(relocation.name()))
+            .map(polyasm::pulley::Relocation::name)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            survivors,
+            [symbol.as_str()],
+            "generic compiler marker relocation survived the exact v0 oracle: {symbol}",
+        );
+    }
+}
+
+#[test]
+fn compiler_marker_identity_is_fully_qualified() {
+    let legal_paths: &[&[&str]] = &[
+        &["polyasm_evidence_roots", "register_evidence"],
+        &["evidence_dependency", "register"],
+        &["evidence_dependency", "register_inner"],
+        &["other_crate", "register_evidence"],
+        &["other_crate", "register_ebpf"],
+        &["polyasm", "other", "register"],
+        &["polyasm_cargo_example", "verify_offload_matrix"],
+        &["polyasm", "property", "callable", "invoke_static_faster"],
+        &[
+            "other_crate",
+            "property",
+            "function",
+            "__polyasm_compiler_require_always",
+        ],
+        &[
+            "polyasm",
+            "other",
+            "function",
+            "__polyasm_compiler_require_always",
+        ],
+        &[
+            "polyasm",
+            "property",
+            "other",
+            "invoke_static_faster_proven",
+        ],
+        &["polyasm", "property", "other", "invoke_static_faster_on"],
+    ];
+    for path in legal_paths {
+        let symbol = generic_v0_symbol(path);
+        assert!(
+            !is_compiler_only_item(&symbol),
+            "non-marker v0 path produced a fully-qualified false positive: {symbol}",
+        );
+    }
+    for symbol in [
+        "register",
+        "register_evidence",
+        "register_inner",
+        "verify_offload_matrix",
+    ] {
+        assert!(
+            !is_compiler_only_item(symbol),
+            "unqualified production item produced a false positive: {symbol}",
+        );
+    }
+}
+
+#[test]
+fn rust_v0_path_identity_ignores_nested_generic_substrings() {
+    for symbol in [
+        generic_v0_symbol(&["crate", "register_suffix"]),
+        "_RINvCs123_5crate4safeNtCs456_4core8registerE".into(),
+        "_RINvCs123_5crate4safeINtCs456_4core6OptionNtCs789_4core8registerEE"
+            .into(),
+        "_RINvNtCs123_5crate8register4safemE".into(),
+        "_RINvCs123_8register4safemE".into(),
+    ] {
+        assert!(
+            !is_compiler_only_item(&symbol),
+            "non-marker v0 path produced a substring false positive: {symbol}",
+        );
+    }
 }

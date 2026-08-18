@@ -31,6 +31,7 @@ pub(super) fn reconstruct(
     clif: &ClifFunction,
     memory_pages: u32,
 ) -> Result<Function> {
+    let callable_kind = source.callable_kind();
     let mut layout = clif.layout.blocks();
     let abi = layout
         .next()
@@ -88,6 +89,7 @@ pub(super) fn reconstruct(
         source.runtime_hints.clone(),
         source.call_contracts(),
     );
+    function.set_callable_kind(callable_kind);
     function.restrict_capabilities(source.capability_ceiling());
     Ok(function)
 }

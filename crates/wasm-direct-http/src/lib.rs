@@ -22,8 +22,11 @@ extern crate alloc;
 extern crate std;
 
 mod client;
+#[cfg(any(feature = "serde-urlencoded", feature = "serde-xml"))]
+mod codec;
 mod h1;
 mod server;
+mod url;
 
 use alloc::vec::Vec;
 use core::{
@@ -46,7 +49,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-pub use self::{client::*, h1::Http1Spec, server::*};
+pub use self::{client::*, h1::Http1Spec, server::*, url::Url};
 
 // Re-exports
 #[cfg(feature = "macros")]

@@ -434,6 +434,11 @@ fn authoritative_kernel_verifier_rejects_every_representable_negative_case() {
 #[test]
 #[ignore = "requires passwordless sudo, bpftool, and a writable BPF filesystem"]
 fn emitted_tier1_objects_pass_linux_verifier_and_jit_test_run() {
+    const TEST_NAME: &str = "ebpf::conformance::emitted_tier1_objects_pass_linux_verifier_and_jit_test_run";
+    if !run_as_root(TEST_NAME) {
+        return;
+    }
+
     let socket = returning_function(
         "kernel_socket_conformance",
         ValueType::U32,

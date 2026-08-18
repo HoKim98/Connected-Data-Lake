@@ -4,7 +4,7 @@ use alloc::{format, string::String, vec, vec::Vec};
 
 use polyasm::Module;
 use polyasm_compiler::capability::{
-    Capability, CapabilityReport, Rejection, RejectionReason,
+    Capability, CapabilityReport, Rejection, RejectionReason, ScopeKind,
 };
 
 use crate::error::{Error, Result};
@@ -110,14 +110,15 @@ fn always_violation(
         .map_or((None, None), |rejection| {
             (rejection.block, rejection.instruction)
         });
+    let root_kind = report.scopes().first().map(|scope| scope.kind());
     let scope = match (block, instruction) {
         (Some(block), Some(instruction)) => {
             format!("statement at block {block}, instruction {instruction}")
         }
-        _ if function_name.contains("::{closure#") => String::from("closure"),
+        _ if root_kind == Some(ScopeKind::Closure) => String::from("closure"),
         _ => String::from("function"),
     };
-    let owner = if function_name.contains("::{closure#") {
+    let owner = if root_kind == Some(ScopeKind::Closure) {
         "closure"
     } else {
         "function"
@@ -223,5 +224,57 @@ const fn rejection_reason(rejection: &Rejection) -> &'static str {
         RejectionReason::UnsupportedInstruction => {
             "an instruction has no lowering for this target"
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use polyasm::{AlwaysScope, AlwaysScopeKind, Instruction};
+    use polyasm_compiler::{AnalysisHints, FunctionAnalyzer, lower_module};
+
+    use super::*;
+
+    fn root_violation(name: &str, kind: AlwaysScopeKind) -> String {
+        let mut function = polyasm::Function::new(
+            name,
+            vec![],
+            None,
+            vec![],
+            vec![Instruction::return_void()],
+        );
+        function.push_always_scope(AlwaysScope::new(
+            kind,
+            u32::MAX,
+            u32::MAX,
+            polyasm::ALWAYS_CAPABILITY_MASK,
+        ));
+        let mut module = Module::new(1);
+        module.push_function(function);
+        let lowered = lower_module(&module).unwrap();
+        let report = FunctionAnalyzer
+            .analyze(&lowered.functions[0], AnalysisHints::default())
+            .unwrap();
+        always_violation(
+            &module,
+            0,
+            &report,
+            Capability::StaticClock,
+            "arch::Current",
+        )
+    }
+
+    #[test]
+    fn callable_diagnostic_uses_verified_root_kind_not_symbol_text() {
+        let closure =
+            root_violation("_RNCNvCs_raw_v0_symbol", AlwaysScopeKind::Closure);
+        assert!(closure.contains("owner: closure"), "{closure}");
+        assert!(closure.contains("scope: closure"), "{closure}");
+
+        let function = root_violation(
+            "misleading::{closure#0}",
+            AlwaysScopeKind::Function,
+        );
+        assert!(function.contains("owner: function"), "{function}");
+        assert!(function.contains("scope: function"), "{function}");
     }
 }

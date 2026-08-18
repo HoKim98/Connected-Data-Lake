@@ -21,9 +21,19 @@ workspace = true
 
 [features]
 default = []
+epipe-runtime = [
+    "runtime",
+    "wasm-direct-core/builtins-epipe",
+    "wasm-direct-core/epipe-parser",
+]
 runtime = [
     "polyasm-runtime/compiler",
     "polyasm-runtime/linux-kernel",
+    "wasm-direct-core/builtins-clock",
+    "wasm-direct-core/builtins-fs",
+    "wasm-direct-core/builtins-pipe",
+    "wasm-direct-core/builtins-socket",
+    "wasm-direct-core/edma-blocking",
 ]
 std = []
 

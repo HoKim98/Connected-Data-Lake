@@ -11,7 +11,7 @@ use std::{cell::RefCell, fs, io::Read, mem::size_of};
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]
-use polyasm_host::{CorePortableHost, map_result};
+use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(feature = "polyasm")]
 use polyasm_runtime::{
     MeasuredDemandSnapshot, PolyasmWorkModule, PolyasmWorkTemplate,
@@ -151,7 +151,7 @@ struct Args {
 #[cfg(feature = "polyasm")]
 struct WorkTemplate {
     snapshot: RefCell<Option<MeasuredDemandSnapshot>>,
-    template: PolyasmWorkTemplate<CorePortableHost>,
+    template: PolyasmWorkTemplate<CorePortableHost<LinkedWorkCoreAbi>>,
 }
 
 #[cfg(feature = "polyasm")]
@@ -159,7 +159,10 @@ impl WorkTemplate {
     fn load(_kind: Kind, path: &str) -> Result<Self> {
         let bytes = fs::read(path)?;
         let module = map_result(PolyasmWorkModule::decode(&bytes))?;
-        let host = CorePortableHost::new()?;
+        // SAFETY: every instance owns this provider and its fixed guest
+        // memory through finalization inside one active runtime parent.
+        let abi = unsafe { LinkedWorkCoreAbi::new_for_work() };
+        let host = CorePortableHost::with_abi(abi)?;
         let module = map_result(module.with_host(host))?;
         let id = polyasm_runtime::polyasm::polyasm_format::work::compiler_id(
             "lakehouse",

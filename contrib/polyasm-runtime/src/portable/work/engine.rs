@@ -48,6 +48,11 @@ impl<H> WorkEngine<H>
 where
     H: WorkHost,
 {
+    #[inline]
+    pub(super) fn finalize_host_work(&mut self, cancelled: bool) -> Result<()> {
+        self.host_mut().finalize_work(cancelled)
+    }
+
     pub(super) fn new(input: WorkEngineInput<H>) -> Result<Self> {
         let WorkEngineInput {
             artifact,

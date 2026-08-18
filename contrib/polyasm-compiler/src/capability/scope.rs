@@ -6,7 +6,7 @@ use super::{
     Capability, MachineClockHint, Rejection, RejectionReason,
     facts::{BACKEND_NATIVE, BACKEND_RUST, BACKEND_WASM, InstructionFacts},
 };
-use crate::graph::{BlockId, Function};
+use crate::graph::{BlockId, CallableKind, Function};
 
 /// One compiler scope receiving automatic `Always` derivation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -59,10 +59,9 @@ pub(super) fn derive(
     function_rejections: &[Rejection],
     machine_clock: Option<MachineClockHint>,
 ) -> Vec<ScopeReport> {
-    let kind = if is_closure(function.name.as_str()) {
-        ScopeKind::Closure
-    } else {
-        ScopeKind::Function
+    let kind = match function.callable_kind() {
+        CallableKind::Closure => ScopeKind::Closure,
+        CallableKind::Function => ScopeKind::Function,
     };
     let mut reports = vec![ScopeReport {
         capabilities: function_capabilities,
@@ -99,10 +98,6 @@ pub(super) fn derive(
         }
     }
     reports
-}
-
-fn is_closure(name: &str) -> bool {
-    name.contains("::{closure#") || name.contains("::{{closure}}")
 }
 
 fn statement(
@@ -321,8 +316,8 @@ mod tests {
 
     #[test]
     fn derives_closure_and_each_statement_automatically() {
-        let function = function(
-            "entry::{closure#0}",
+        let mut function = function(
+            "_RNCNvCs_raw_v0_name_without_pretty_closure_text",
             vec![
                 Instruction::Const {
                     dst: 0,
@@ -341,6 +336,7 @@ mod tests {
                 },
             ],
         );
+        function.set_callable_kind(CallableKind::Closure);
         let clock = MachineClockHint::new(100_000_000)
             .with_cycles(InstructionClass::Constant, 1)
             .with_cycles(InstructionClass::Memory, 2);
@@ -367,7 +363,7 @@ mod tests {
 
     #[test]
     fn ordinary_function_scope_is_distinct_from_a_closure() {
-        let function = function("entry", vec![]);
+        let function = function("entry::{closure#forged}", vec![]);
         assert_eq!(
             derive(&function, Capability::Wasm.bit(), &[], None)[0].kind(),
             ScopeKind::Function

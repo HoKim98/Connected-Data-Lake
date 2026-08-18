@@ -11,7 +11,7 @@ path = "src/main.rs"
 
 [dependencies]
 libc = { workspace = true }
-wamr-sys = { path = "../../3rd/wamr-rust-sdk/crates/epipe-wamr-sys" }
+wamr-sys = { path = "../../3rd/contrib/wamr-rust-sdk/crates/epipe-wamr-sys" }
 
 [lints]
 workspace = true

@@ -127,6 +127,18 @@ impl SyscallRequest {
 
 /// An eDMA/ePipe syscall provider.
 pub trait Host {
+    /// Revokes every host operation that may still retain guest memory.
+    ///
+    /// This is called once after a live guest's `Drop` role and before its
+    /// `Dealloc` role. [`ErrorKind::TerminationPending`] is the sole retryable
+    /// result and must leave every retained guest pointer and its cleanup
+    /// authority valid. Every other result must mean that revocation has
+    /// completed, even when it reports a cleanup failure.
+    #[inline]
+    fn finalize_work(&mut self, _cancelled: bool) -> Result<()> {
+        Ok(())
+    }
+
     /// Executes one validated request without a dynamic import ABI.
     ///
     /// `memory` is exactly the range returned by `request.memory()`. Its
@@ -171,6 +183,11 @@ impl<T> Host for &mut T
 where
     T: Host + ?Sized,
 {
+    #[inline]
+    fn finalize_work(&mut self, cancelled: bool) -> Result<()> {
+        T::finalize_work(*self, cancelled)
+    }
+
     #[inline]
     fn syscall(
         &mut self,

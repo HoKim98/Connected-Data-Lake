@@ -275,7 +275,7 @@ coroutine = [
     "panic",
     "std",
 ]
-runtime = []
+runtime = ["alloc"]
 
 # Tracing
 tracing = ["builtins-stdio", "dep:tracing"]
@@ -393,7 +393,7 @@ unwinding = { workspace = true, optional = true, features = [
     "unwinder",
 ] }
 
-[target.'cfg(all(not(target_os = "cuda"), not(target_os = "none")))'.dependencies]
+[target.'cfg(all(not(target_os = "cuda"), not(target_os = "none"), not(all(target_os = "linux", target_pointer_width = "64", any(target_arch = "aarch64", target_arch = "riscv64", target_arch = "x86_64")))))'.dependencies]
 # Allocators
 dlmalloc = { workspace = true, optional = true, features = ["global"] }
 

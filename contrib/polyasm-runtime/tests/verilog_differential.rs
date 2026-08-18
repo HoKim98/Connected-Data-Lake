@@ -143,6 +143,14 @@ fn internal_emulator_and_icarus_match_every_atomic_oracle() {
                             order,
                             operator,
                             compare_matches,
+                            8,
+                            width_mask(if width == MemoryWidth::U32 {
+                                ValueType::U32
+                            } else {
+                                ValueType::U64
+                            })
+                            .wrapping_sub(15),
+                            0x31,
                         );
                     }
                 }
@@ -150,6 +158,98 @@ fn internal_emulator_and_icarus_match_every_atomic_oracle() {
         }
     }
     assert_eq!(cases, 84);
+}
+
+#[test]
+fn final_memory_boundaries_and_both_u32_halves_match_randomized_oracles() {
+    let mut state = 0x243f_6a88_85a3_08d3_u64;
+    let mut cases = 0;
+    for &target in FPGA_TARGET_NAMES {
+        let board = FpgaBoard::from_target(target).unwrap();
+        for (width, address) in [
+            (MemoryWidth::U32, 0),
+            (MemoryWidth::U32, 4),
+            (MemoryWidth::U32, 65_528),
+            (MemoryWidth::U32, 65_532),
+            (MemoryWidth::U64, 0),
+            (MemoryWidth::U64, 65_528),
+        ] {
+            for order in [ByteOrder::Little, ByteOrder::Big] {
+                let initial = next_random(&mut state);
+                let operand = next_random(&mut state);
+                verify_atomic(
+                    target,
+                    board,
+                    width,
+                    order,
+                    AtomicOperator::Xor,
+                    true,
+                    address,
+                    initial,
+                    operand,
+                );
+                cases += 1;
+            }
+        }
+    }
+    assert_eq!(cases, 36);
+}
+
+#[test]
+fn misaligned_and_out_of_bounds_atomics_are_rejected_by_both_layers() {
+    let mut cases = 0;
+    for &target in FPGA_TARGET_NAMES {
+        let board = FpgaBoard::from_target(target).unwrap();
+        for (width, address) in [
+            (MemoryWidth::U32, 2),
+            (MemoryWidth::U32, 65_536),
+            (MemoryWidth::U64, 4),
+            (MemoryWidth::U64, 65_536),
+        ] {
+            let function = atomic_function(
+                AtomicOperator::Add,
+                width,
+                ByteOrder::Little,
+                address,
+            );
+            let error = VerilogEmitter::new(board).emit(&function).unwrap_err();
+            assert_eq!(
+                error.kind(),
+                CompilerErrorKind::TargetIneligible,
+                "{target} {width:?} {address}",
+            );
+            let mut memory = LinearMemory::new(1).unwrap();
+            let error = VerilogEmulator::new(board)
+                .execute(&function, &[value_for_width(width, 1)], &mut memory)
+                .unwrap_err();
+            assert_eq!(
+                error.kind(),
+                RuntimeErrorKind::UnsupportedInstruction,
+                "{target} {width:?} {address}",
+            );
+            cases += 1;
+        }
+    }
+    assert_eq!(cases, 12);
+}
+
+#[test]
+fn held_request_reset_and_back_to_back_protocol_match_the_atomic_oracle() {
+    let function = atomic_function(
+        AtomicOperator::Add,
+        MemoryWidth::U32,
+        ByteOrder::Little,
+        4,
+    );
+    for &target in FPGA_TARGET_NAMES {
+        let board = FpgaBoard::from_target(target).unwrap();
+        let verilog = VerilogEmitter::new(board).emit(&function).unwrap();
+        simulate_atomic_protocol(
+            target,
+            atomic_cycle_oracle(board, 1),
+            &verilog,
+        );
+    }
 }
 
 #[test]
@@ -537,6 +637,9 @@ fn verify_atomic(
     order: ByteOrder,
     operator: AtomicOperator,
     compare_matches: bool,
+    address: u32,
+    initial: u64,
+    operand: u64,
 ) {
     let ty = match width {
         MemoryWidth::U32 => ValueType::U32,
@@ -544,8 +647,8 @@ fn verify_atomic(
         MemoryWidth::U8 | MemoryWidth::U16 => unreachable!(),
     };
     let mask = width_mask(ty);
-    let initial = mask.wrapping_sub(15);
-    let operand = 0x31;
+    let initial = initial & mask;
+    let operand = operand & mask;
     let comparison = if compare_matches {
         initial
     } else {
@@ -555,16 +658,24 @@ fn verify_atomic(
         (operator == AtomicOperator::CompareExchange).then_some(comparison);
     let expected_next =
         atomic_oracle(operator, initial, operand, expected_argument, mask);
-    let function = atomic_function(operator, width, order);
+    let function = atomic_function(operator, width, order, address);
     let mut inputs = vec![value(ty, operand)];
     if let Some(expected) = expected_argument {
         inputs.push(value(ty, expected));
     }
     let mut memory = LinearMemory::new(1).unwrap();
-    memory.as_mut_slice()[8..16]
+    let word_address = address as usize & !7;
+    memory.as_mut_slice()[word_address..word_address + 8]
         .copy_from_slice(&0xa55a_c33c_f00f_9669_u64.to_le_bytes());
-    write_atomic_value(&mut memory, width, order, initial);
-    let initial_word = atomic_word(&memory);
+    write_atomic_value(&mut memory, width, order, address, initial);
+    let initial_word = atomic_word(&memory, address);
+    let expected_final_word = expected_atomic_word(
+        initial_word,
+        width,
+        order,
+        address,
+        expected_next,
+    );
     let verilog = VerilogEmitter::new(board).emit(&function).unwrap();
     let execution = VerilogEmulator::new(board)
         .execute(&function, &inputs, &mut memory)
@@ -572,8 +683,15 @@ fn verify_atomic(
     let expected_cycles = atomic_cycle_oracle(board, 1);
     assert_eq!(execution.cycles(), expected_cycles, "{target}");
     assert_eq!(execution.outputs(), &[value(ty, initial)]);
-    assert_eq!(read_atomic_value(&memory, width, order), expected_next);
-    let final_word = atomic_word(&memory);
+    assert_eq!(
+        read_atomic_value(&memory, width, order, address),
+        expected_next,
+    );
+    assert_eq!(
+        atomic_word(&memory, address),
+        expected_final_word,
+        "{target} {operator:?} {width:?} {order:?} {address}",
+    );
     simulate_atomic(
         target,
         AtomicSimulation {
@@ -581,11 +699,12 @@ fn verify_atomic(
             width,
             order,
             compare_matches,
+            address,
             inputs: &inputs,
             expected_cycles,
             expected_old: initial,
             initial_word,
-            final_word,
+            final_word: expected_final_word,
         },
         &verilog,
     );
@@ -595,6 +714,7 @@ fn atomic_function(
     operator: AtomicOperator,
     width: MemoryWidth,
     order: ByteOrder,
+    address: u32,
 ) -> Function {
     let ty = match width {
         MemoryWidth::U32 => ValueType::U32,
@@ -623,7 +743,7 @@ fn atomic_function(
             operator,
             width,
             dst,
-            address: MemoryAddress::Fixed(8),
+            address: MemoryAddress::Fixed(address),
             src: 0,
             expected,
         }],
@@ -864,6 +984,21 @@ fn value(ty: ValueType, bits: u64) -> Value {
     }
 }
 
+fn value_for_width(width: MemoryWidth, bits: u64) -> Value {
+    match width {
+        MemoryWidth::U32 => Value::u32(bits as u32),
+        MemoryWidth::U64 => Value::u64(bits),
+        MemoryWidth::U8 | MemoryWidth::U16 => unreachable!(),
+    }
+}
+
+fn next_random(state: &mut u64) -> u64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    *state
+}
+
 fn normalize(ty: ValueType, bits: u64) -> u64 {
     bits & width_mask(ty)
 }
@@ -888,9 +1023,12 @@ fn write_atomic_value(
     memory: &mut LinearMemory,
     width: MemoryWidth,
     order: ByteOrder,
+    address: u32,
     value: u64,
 ) {
-    let slot = &mut memory.as_mut_slice()[8..8 + width.bytes() as usize];
+    let start = address as usize;
+    let slot =
+        &mut memory.as_mut_slice()[start..start + width.bytes() as usize];
     match (width, order) {
         (MemoryWidth::U32, ByteOrder::Little) => {
             slot.copy_from_slice(&(value as u32).to_le_bytes());
@@ -912,8 +1050,10 @@ fn read_atomic_value(
     memory: &LinearMemory,
     width: MemoryWidth,
     order: ByteOrder,
+    address: u32,
 ) -> u64 {
-    let slot = &memory.as_slice()[8..8 + width.bytes() as usize];
+    let start = address as usize;
+    let slot = &memory.as_slice()[start..start + width.bytes() as usize];
     match (width, order) {
         (MemoryWidth::U32, ByteOrder::Little) => {
             u32::from_le_bytes(slot.try_into().unwrap()) as u64
@@ -931,8 +1071,36 @@ fn read_atomic_value(
     }
 }
 
-fn atomic_word(memory: &LinearMemory) -> u64 {
-    u64::from_le_bytes(memory.as_slice()[8..16].try_into().unwrap())
+fn atomic_word(memory: &LinearMemory, address: u32) -> u64 {
+    let start = address as usize & !7;
+    u64::from_le_bytes(memory.as_slice()[start..start + 8].try_into().unwrap())
+}
+
+fn expected_atomic_word(
+    initial_word: u64,
+    width: MemoryWidth,
+    order: ByteOrder,
+    address: u32,
+    expected_next: u64,
+) -> u64 {
+    match width {
+        MemoryWidth::U32 => {
+            let stored = match order {
+                ByteOrder::Little => expected_next as u32,
+                ByteOrder::Big => (expected_next as u32).swap_bytes(),
+            };
+            if address & 4 == 0 {
+                initial_word & 0xffff_ffff_0000_0000 | u64::from(stored)
+            } else {
+                initial_word & 0x0000_0000_ffff_ffff | u64::from(stored) << 32
+            }
+        }
+        MemoryWidth::U64 => match order {
+            ByteOrder::Little => expected_next,
+            ByteOrder::Big => expected_next.swap_bytes(),
+        },
+        MemoryWidth::U8 | MemoryWidth::U16 => unreachable!(),
+    }
 }
 
 fn simulate_scalar(
@@ -992,6 +1160,7 @@ fn simulate_scalar(
 }
 
 struct AtomicSimulation<'a> {
+    address: u32,
     operator: AtomicOperator,
     width: MemoryWidth,
     order: ByteOrder,
@@ -1009,6 +1178,7 @@ fn simulate_atomic(
     verilog: &str,
 ) {
     let AtomicSimulation {
+        address,
         operator,
         width,
         order,
@@ -1036,6 +1206,7 @@ fn simulate_atomic(
     } else {
         "single"
     };
+    let word_index = address / 8;
     let mut testbench = format!(
         "{verilog}\nmodule testbench;\nreg clk = 0;\nreg reset_n = 0;\nreg request = 0;\n"
     );
@@ -1059,19 +1230,19 @@ fn simulate_atomic(
     testbench.push_str(", .out_0(out_0), .ready(ready));\n");
     testbench.push_str("always #1 clk = ~clk;\ninitial begin\n");
     testbench.push_str(&format!(
-        "dut.atomic_unit.memory[1] = 64'h{initial_word:016x};\n"
+        "dut.atomic_unit.memory[{word_index}] = 64'h{initial_word:016x};\n"
     ));
     testbench.push_str(
         "repeat (2) @(negedge clk);\nreset_n = 1;\nrequest = 1;\n@(negedge clk);\nrequest = 0;\ncycles = 0;\nrepeat (1024) begin\n@(negedge clk);\ncycles = cycles + 1;\nif (ready) begin\n",
     );
     testbench.push_str(&format!(
-        "if (cycles !== {expected_cycles}) $fatal(1, \"cycles\");\nif (out_0 !== {bits}'h{expected_old:x}) $fatal(1, \"old value\");\nif (dut.atomic_unit.memory[1] !== 64'h{final_word:016x}) $fatal(1, \"memory\");\n"
+        "if (cycles !== {expected_cycles}) $fatal(1, \"cycles\");\nif (out_0 !== {bits}'h{expected_old:x}) $fatal(1, \"old value\");\nif (dut.atomic_unit.memory[{word_index}] !== 64'h{final_word:016x}) $fatal(1, \"memory\");\n"
     ));
     testbench.push_str(
         "$display(\"PASS\");\n$finish;\nend\nend\n$fatal(1, \"ready timeout\");\nend\nendmodule\n",
     );
     let executable = std::env::temp_dir().join(format!(
-        "polyasm-verilog-differential-atomic-{}-{target}-{operator_name}-{bits}-{order_name}-{outcome}",
+        "polyasm-verilog-differential-atomic-{}-{target}-{operator_name}-{bits}-{order_name}-{outcome}-{address}",
         std::process::id(),
     ));
     compile(&testbench, &executable);
@@ -1101,6 +1272,131 @@ fn simulate_atomic_sequence(
         initial_words[1],
         final_words[0],
         final_words[1],
+    );
+    compile(&testbench, &executable);
+    run(target, &executable);
+    fs::remove_file(executable).unwrap();
+}
+
+fn simulate_atomic_protocol(target: &str, expected_cycles: u64, verilog: &str) {
+    let module =
+        format!("polyasm_{}_atomic_differential", target.replace('-', "_"));
+    let executable = std::env::temp_dir().join(format!(
+        "polyasm-verilog-differential-protocol-{}-{target}",
+        std::process::id(),
+    ));
+    let preserved = 0xa55a_9669_u64;
+    let initial = 7_u64;
+    let next = |value, operand| {
+        atomic_oracle(
+            AtomicOperator::Add,
+            value,
+            operand,
+            None,
+            u32::MAX as u64,
+        )
+    };
+    let held = next(initial, 5);
+    let retry = next(initial, 9);
+    let first = next(initial, 3);
+    let second = next(first, 4);
+    let word = |value| (value << 32) | preserved;
+    let initial_word = word(initial);
+    let held_word = word(held);
+    let retry_word = word(retry);
+    let first_word = word(first);
+    let second_word = word(second);
+    let testbench = format!(
+        "{verilog}\nmodule testbench;\n\
+         reg clk = 0;\n\
+         reg reset_n = 0;\n\
+         reg request = 0;\n\
+         reg [31:0] in_0 = 32'd5;\n\
+         wire [31:0] out_0;\n\
+         wire ready;\n\
+         integer cycles;\n\
+         {module} dut(.clk(clk), .reset_n(reset_n), .request(request), .in_0(in_0), .out_0(out_0), .ready(ready));\n\
+         always #1 clk = ~clk;\n\
+         initial begin\n\
+         dut.atomic_unit.memory[0] = 64'h{initial_word:016x};\n\
+         repeat (2) @(negedge clk);\n\
+         reset_n = 1;\n\
+         request = 1;\n\
+         @(negedge clk);\n\
+         cycles = 0;\n\
+         while (!ready && cycles < 1024) begin\n\
+             @(negedge clk);\n\
+             cycles = cycles + 1;\n\
+         end\n\
+         if (!ready) $fatal(1, \"held request timeout\");\n\
+         if (cycles !== {expected_cycles}) $fatal(1, \"held cycles\");\n\
+         if (out_0 !== 32'h{initial:08x}) $fatal(1, \"held old\");\n\
+         if (dut.atomic_unit.memory[0] !== 64'h{held_word:016x}) $fatal(1, \"held memory\");\n\
+         request = 0;\n\
+         @(negedge clk);\n\
+         if (ready) $fatal(1, \"ready did not pulse\");\n\
+         if (dut.atomic_unit.memory[0] !== 64'h{held_word:016x}) $fatal(1, \"held request replayed\");\n\
+         reset_n = 0;\n\
+         repeat (2) @(negedge clk);\n\
+         dut.atomic_unit.memory[0] = 64'h{initial_word:016x};\n\
+         in_0 = 32'd9;\n\
+         reset_n = 1;\n\
+         request = 1;\n\
+         @(negedge clk);\n\
+         request = 0;\n\
+         repeat (2) @(negedge clk);\n\
+         reset_n = 0;\n\
+         repeat (2) @(negedge clk);\n\
+         if (ready) $fatal(1, \"reset produced ready\");\n\
+         if (dut.atomic_unit.memory[0] !== 64'h{initial_word:016x}) $fatal(1, \"reset committed aborted request\");\n\
+         reset_n = 1;\n\
+         request = 1;\n\
+         @(negedge clk);\n\
+         request = 0;\n\
+         cycles = 0;\n\
+         while (!ready && cycles < 1024) begin\n\
+             @(negedge clk);\n\
+             cycles = cycles + 1;\n\
+         end\n\
+         if (!ready) $fatal(1, \"retry timeout\");\n\
+         if (cycles !== {expected_cycles}) $fatal(1, \"retry cycles\");\n\
+         if (out_0 !== 32'h{initial:08x}) $fatal(1, \"retry old\");\n\
+         if (dut.atomic_unit.memory[0] !== 64'h{retry_word:016x}) $fatal(1, \"retry memory\");\n\
+         reset_n = 0;\n\
+         repeat (2) @(negedge clk);\n\
+         dut.atomic_unit.memory[0] = 64'h{initial_word:016x};\n\
+         in_0 = 32'd3;\n\
+         reset_n = 1;\n\
+         request = 1;\n\
+         @(negedge clk);\n\
+         request = 0;\n\
+         cycles = 0;\n\
+         while (!ready && cycles < 1024) begin\n\
+             @(negedge clk);\n\
+             cycles = cycles + 1;\n\
+         end\n\
+         if (!ready) $fatal(1, \"first back-to-back timeout\");\n\
+         if (cycles !== {expected_cycles}) $fatal(1, \"first back-to-back cycles\");\n\
+         if (out_0 !== 32'h{initial:08x}) $fatal(1, \"first back-to-back old\");\n\
+         if (dut.atomic_unit.memory[0] !== 64'h{first_word:016x}) $fatal(1, \"first back-to-back memory\");\n\
+         in_0 = 32'd4;\n\
+         request = 1;\n\
+         @(negedge clk);\n\
+         request = 0;\n\
+         if (ready) $fatal(1, \"ready stuck across back-to-back request\");\n\
+         cycles = 0;\n\
+         while (!ready && cycles < 1024) begin\n\
+             @(negedge clk);\n\
+             cycles = cycles + 1;\n\
+         end\n\
+         if (!ready) $fatal(1, \"second back-to-back timeout\");\n\
+         if (cycles !== {expected_cycles}) $fatal(1, \"second back-to-back cycles\");\n\
+         if (out_0 !== 32'h{first:08x}) $fatal(1, \"second back-to-back old\");\n\
+         if (dut.atomic_unit.memory[0] !== 64'h{second_word:016x}) $fatal(1, \"second back-to-back memory\");\n\
+         $display(\"PASS\");\n\
+         $finish;\n\
+         end\n\
+         endmodule\n"
     );
     compile(&testbench, &executable);
     run(target, &executable);

@@ -77,6 +77,10 @@ pub(super) fn assert_joined_lane(
                 && report_field(line, "lane") == Some(lane.retained_lane)
                 && report_field(line, "target")
                     .is_some_and(|target| lane.retained_target.matches(target))
+                && report_field(line, "generation") == Some("2")
+                && report_field(line, "reference-only") == Some("false")
+                && report_field(line, "regional-accounting")
+                    == Some("ExactPerVisitInclusive")
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -133,7 +137,15 @@ pub(super) fn assert_joined_lane(
         "{} block {block} has no unique execution record:\n{stdout}",
         lane.function,
     );
-    let executed_name = format!("{}__block_{block}", entry.name());
+    let executed_name = if matches!(
+        entry.code(),
+        [instruction]
+            if instruction.opcode == polyasm::Opcode::PortableFallback
+    ) {
+        entry.name().to_owned()
+    } else {
+        format!("{}__block_{block}", entry.name())
+    };
     assert_eq!(
         report_field(executed[0], "name"),
         Some(executed_name.as_str()),

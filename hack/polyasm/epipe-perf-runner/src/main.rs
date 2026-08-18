@@ -7,7 +7,7 @@ use std::{fs, fs::File, os::fd::AsRawFd, path::PathBuf};
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]
-use polyasm_host::{CorePortableHost, map_result};
+use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(feature = "polyasm")]
 use polyasm_runtime::{
     PolyasmWorkModule, WorkDemand, Workload, polyasm_compiler::ExecutionLane,
@@ -209,7 +209,12 @@ async fn run(args: &Args) -> Result<Outcome> {
     if module.ids().collect::<Vec<_>>() != [EPIPE_CONSUME_WORK_ID] {
         bail!(InvalidData, "PolyASM module contains an unexpected work")
     }
-    let module = map_result(module.with_host(CorePortableHost::new()?))?;
+    // SAFETY: this provider is created inside the active parent work, remains
+    // owned by that fixed-memory work, and is finalized before guest memory is
+    // released.
+    let abi = unsafe { LinkedWorkCoreAbi::new_for_work() };
+    let host = CorePortableHost::with_abi(abi)?;
+    let module = map_result(module.with_host(host))?;
     let template = map_result(module.get(EPIPE_CONSUME_WORK_ID))?;
     let work = map_result(template.instantiate_with_workload_and_demand(
         Workload {

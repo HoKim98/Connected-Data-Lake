@@ -21,6 +21,7 @@ mod architecture;
 /// `initial_stack` must satisfy [`polyasm_runtime::linux::arguments`]. This
 /// function must be entered directly from the Linux ELF process entry point.
 #[cfg(not(test))]
+#[unsafe(export_name = "__polyasm_cli_start")]
 pub(super) unsafe extern "C" fn start(initial_stack: *const usize) -> ! {
     let result = run(initial_stack);
     let status = match result {

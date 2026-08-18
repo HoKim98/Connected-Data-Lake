@@ -7,9 +7,9 @@ use crate::{
     CraneliftBridge,
     emit::{EbpfEmitter, canonicalize_aot},
     graph::{
-        AtomicOperator, BasicBlock, ByteOrder, Function, Immediate,
-        Instruction, MemoryAddress, MemoryWidth, Signature, Terminator,
-        ValueType,
+        AtomicOperator, BasicBlock, ByteOrder, CallableKind, Function,
+        Immediate, Instruction, MemoryAddress, MemoryWidth, Signature,
+        Terminator, ValueType,
     },
 };
 
@@ -48,6 +48,17 @@ fn canonical_artifact_is_independent_of_later_source_mutation() {
     let after = EbpfEmitter::default().emit_canonical(&canonical).unwrap();
     assert_eq!(before, after);
     assert_eq!(emitted_immediate(&after), 7);
+}
+
+#[test]
+fn canonical_roundtrip_preserves_verified_callable_kind() {
+    let mut source = constant(7);
+    source.name = "_RNCNvCs_raw_v0_symbol".into();
+    source.set_callable_kind(CallableKind::Closure);
+
+    let canonical = canonicalize_aot(&source, 1).unwrap();
+
+    assert_eq!(canonical.function().callable_kind(), CallableKind::Closure);
 }
 
 #[test]

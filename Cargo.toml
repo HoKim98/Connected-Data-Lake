@@ -28,9 +28,11 @@ members = [
     "contrib/polyasm-cli",
     "contrib/polyasm-compiler",
     "contrib/polyasm-frontend",
+    "contrib/polyasm-host",
     "contrib/polyasm-runtime",
     "crates/*",
     "ebpf/*",
+    "hack/polyasm/epipe-perf-runner",
     "scenarios/*",
     "services/*/*",
 ]
@@ -105,8 +107,8 @@ wasm-direct-kernel = { path = "crates/wasm-direct-kernel" }
 wasm-direct-s3v4 = { path = "crates/wasm-direct-s3v4" }
 wasm-direct-utils = { path = "crates/wasm-direct-utils" }
 
-openark-core = { git = "https://github.com/SmartX-Team/smartx-k8s.git", default-features = false }
-string-combiner = { git = "https://github.com/ulagbulag/string-combiner.git", default-features = false }
+openark-core = { path = "3rd/contrib/openark/crates/openark-core", default-features = false }
+string-combiner = { path = "3rd/contrib/string-combiner", default-features = false }
 
 aws-sign-v4 = { version = "=0.3", default-features = false }
 base64 = { version = "=0.22", default-features = false }
@@ -225,17 +227,21 @@ hound = { version = "=3.5", default-features = false }
 whisper-rs = { version = "=0.16", default-features = false }
 
 [patch.crates-io]
-aws-sign-v4 = { path = "./3rd/aws-sign-v4" }
+aws-sign-v4 = { path = "./3rd/contrib/aws-sign-v4" }
 # aya = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-build = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-log = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-log-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
-cranelift-codegen = { path = "./3rd/wasmtime/cranelift/codegen" }
-cranelift-frontend = { path = "./3rd/wasmtime/cranelift/frontend" }
+cranelift-codegen = { path = "./3rd/contrib/wasmtime/cranelift/codegen" }
+cranelift-frontend = { path = "./3rd/contrib/wasmtime/cranelift/frontend" }
 # darling = { git = "https://github.com/TedDriggs/darling.git", branch = "master" }
 # # io-uring = { path = "./3rd/io-uring" }
-pprof = { git = "https://github.com/xu-cheng/pprof-rs", rev = "307bc7b143bff9405e394dfa079f15bdee582cbb" }
-ring = { git = "https://github.com/briansmith/ring.git", rev = "12e0ad13042c325222f91ae34ad5661914370021" }
-wamr-rust-sdk = { path = "./3rd/wamr-rust-sdk" }
-wasmtime = { path = "./3rd/wasmtime/crates/wasmtime" }
+memchr = { path = "./3rd/contrib/memchr" }
+num-traits = { path = "./3rd/contrib/num-traits" }
+pprof = { path = "./3rd/contrib/pprof" }
+regex-automata = { path = "./3rd/contrib/regex-automata" }
+regex-syntax = { path = "./3rd/contrib/regex-syntax" }
+ring = { path = "./3rd/contrib/ring" }
+wamr-rust-sdk = { path = "./3rd/contrib/wamr-rust-sdk" }
+wasmtime = { path = "./3rd/contrib/wasmtime/crates/wasmtime" }

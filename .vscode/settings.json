@@ -148,5 +148,6 @@
   "[yaml]": {
     "editor.defaultFormatter": "esbenp.prettier-vscode",
     "editor.tabSize": 2
-  }
+  },
+  "git.ignoreLimitWarning": true
 }

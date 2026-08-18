@@ -358,7 +358,7 @@ fn decode_private_object(
         return Ok(None);
     }
     let mut reader = PrivateReader::new(bytes);
-    if reader.bytes(4)? != b"POBJ" || reader.u16()? != 5 || reader.u16()? != 0 {
+    if reader.bytes(4)? != b"POBJ" || reader.u16()? != 7 || reader.u16()? != 0 {
         return Err("unsupported compiler-private object header".to_owned());
     }
     let crate_name = reader.string()?;

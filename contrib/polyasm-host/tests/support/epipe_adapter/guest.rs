@@ -143,8 +143,11 @@ pub(super) fn run() {
             if ids.as_slice() != [EPIPE_CONSUME_WORK_ID] {
                 return Err(invalid_input());
             }
-            let module =
-                map_result(module.with_host(CorePortableHost::new()?))?;
+            // SAFETY: the provider is owned by this fixed-memory work and is
+            // finalized inside the same active runtime parent.
+            let abi = unsafe { LinkedWorkCoreAbi::new_for_work() };
+            let host = CorePortableHost::with_abi(abi)?;
+            let module = map_result(module.with_host(host))?;
             let template = map_result(module.get(EPIPE_CONSUME_WORK_ID))?;
             let work =
                 map_result(template.instantiate_with_workload_and_demand(

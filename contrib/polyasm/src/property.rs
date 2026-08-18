@@ -5,8 +5,9 @@ mod function;
 
 pub use self::callable::{
     RuntimeCallable, StaticCallable, TickSample, bind_static_clock_unchecked,
-    invoke_runtime_faster, invoke_static_faster, invoke_static_faster_proven,
-    runtime_tick_cmp, runtime_tick_eq, static_tick_cmp, static_tick_eq,
+    invoke_runtime_faster, invoke_static_faster, invoke_static_faster_exact,
+    invoke_static_faster_on, invoke_static_faster_proven, runtime_tick_cmp,
+    runtime_tick_eq, static_tick_cmp, static_tick_eq,
 };
 pub use self::function::{
     bind_static_clock, require_always, require_not_always, require_statement,

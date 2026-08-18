@@ -302,6 +302,16 @@ pub(super) fn recover(input: &Path, output: &Path) {
     run_required(&mut command, "Cargo artifact Rust recovery");
 }
 
+pub(super) fn recover_source(input: &Path, output: &Path) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_polytime"));
+    command
+        .arg("recover-source")
+        .arg(input)
+        .arg("-o")
+        .arg(output);
+    run_required(&mut command, "Cargo artifact source recovery");
+}
+
 pub(super) fn run_required(command: &mut Command, context: &str) -> Output {
     let output = command
         .output()

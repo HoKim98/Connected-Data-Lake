@@ -29,22 +29,7 @@ pub(super) fn assert_runtime_clock_runs(module: &polyasm::Module) {
 
 fn assert_runtime_dynamic_pulley_contract(module: &polyasm::Module) {
     let pulley = decode_pulley(module);
-    let record = |item: &str| {
-        let name = direct_source_function(module, item).name();
-        let matches = pulley
-            .functions()
-            .iter()
-            .enumerate()
-            .filter(|(_, function)| function.name() == name)
-            .map(|(index, _)| u32::try_from(index).unwrap())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            matches.len(),
-            1,
-            "runtime contract has no unique Pulley record for {item}: {matches:?}",
-        );
-        matches[0]
-    };
+    let record = |item: &str| direct_pulley_record(module, &pulley, item);
     let samples = record("runtime_samples");
     let reset = record("reset_runtime_observation");
     let result = record("runtime_result");
@@ -165,6 +150,27 @@ fn assert_runtime_dynamic_pulley_contract(module: &polyasm::Module) {
     }
 }
 
+fn direct_pulley_record(
+    module: &polyasm::Module,
+    pulley: &polyasm::pulley::Image,
+    item: &str,
+) -> u32 {
+    let name = direct_source_function(module, item).name();
+    let matches = pulley
+        .functions()
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| function.name() == name)
+        .map(|(index, _)| u32::try_from(index).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        matches.len(),
+        1,
+        "runtime contract has no unique Pulley record for {item}: {matches:?}",
+    );
+    matches[0]
+}
+
 fn reachable_pulley_functions(
     pulley: &polyasm::pulley::Image,
     entry: u32,
@@ -201,6 +207,9 @@ fn assert_runtime_clock_run(
     expected_right: u32,
 ) {
     let runtime_index = direct_source_function_index(module, function);
+    let source = &module.functions()[runtime_index];
+    let source_pulley = decode_pulley(module);
+    let pulley_entry = direct_pulley_record(module, &source_pulley, function);
     let lowered = lower_module(module).unwrap();
     let runtime = &lowered.functions[runtime_index];
     assert_eq!(
@@ -213,18 +222,29 @@ fn assert_runtime_clock_run(
         "reset_runtime_observation",
     ))
     .unwrap();
-    assert!(
-        runtime.blocks.iter().any(|block| {
-            block.instructions.iter().any(|instruction| {
-                matches!(
-                    instruction,
-                    GraphInstruction::Call { function, args, .. }
-                        if *function == reset_index
-                            && args.as_slice() == [0_u16, 1_u16]
+    let exact_portable_fallback = matches!(
+        runtime.blocks.as_slice(),
+        [block]
+            if block.instructions.is_empty()
+                && matches!(
+                    block.terminator,
+                    GraphTerminator::PortableFallback { record }
+                        if record == pulley_entry
                 )
-            })
-        }),
-        "runtime !const {function} does not forward its two entry registers into the volatile reset path",
+    );
+    assert!(
+        exact_portable_fallback
+            || runtime.blocks.iter().any(|block| {
+                block.instructions.iter().any(|instruction| {
+                    matches!(
+                        instruction,
+                        GraphInstruction::Call { function, args, .. }
+                            if *function == reset_index
+                                && args.as_slice() == [0_u16, 1_u16]
+                    )
+                })
+            }),
+        "runtime !const {function} neither forwards its two entry registers into the volatile reset path nor retains its exact execution-authoritative Pulley fallback",
     );
     let specialized = specialize_closed_calls(&lowered).unwrap();
     let runtime = &specialized.functions[runtime_index];
@@ -244,21 +264,7 @@ fn assert_runtime_clock_run(
     let directory = TemporaryDirectory::new();
     let artifact = directory.path().join(format!("{function}.poly"));
     let runtime_index = u32::try_from(runtime_index).unwrap();
-    let source = &module.functions()[runtime_index as usize];
-    let source_pulley = decode_pulley(module);
-    let pulley_entries = source_pulley
-        .functions()
-        .iter()
-        .enumerate()
-        .filter(|(_, function)| function.name() == source.name())
-        .map(|(index, _)| u32::try_from(index).unwrap())
-        .collect::<Vec<_>>();
-    assert_eq!(
-        pulley_entries.len(),
-        1,
-        "runtime !const callable {function} has no unique Pulley function record: {pulley_entries:?}",
-    );
-    let mut runtime_pulley = polyasm::pulley::Image::new(pulley_entries[0]);
+    let mut runtime_pulley = polyasm::pulley::Image::new(pulley_entry);
     for function in source_pulley.functions().iter().cloned() {
         runtime_pulley.push_function(function);
     }

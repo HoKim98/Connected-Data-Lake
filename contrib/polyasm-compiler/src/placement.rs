@@ -9,14 +9,14 @@ mod test_support;
 use alloc::{string::String, vec::Vec};
 
 use crate::{
-    capability::AnalysisHints,
+    capability::{AnalysisHints, FunctionAnalyzer, RejectionReason},
     cost::{
         ActivationIdentity, AdditiveCost, Cost, CostEquation, CostModel,
         PaperEquationEvidence, PaperIndis2026, Placement, PlacementCandidate,
         Workload,
     },
     environment::PlacementEnvironment,
-    error::{ErrorKind, Result},
+    error::{Error, ErrorKind, Result},
     feedback::ModuleDigest,
     graph::Module,
     partition::{
@@ -28,7 +28,10 @@ use crate::{
 pub(crate) use demand::root_multiset_digest;
 pub use demand::validate_measured_root_counters;
 
-use demand::{RootMode, normalize_roots, transitive_invocation_demand};
+use demand::{
+    RootMode, normalize_roots, transitive_function_reachability,
+    transitive_invocation_demand,
+};
 use evidence::{
     graph_assignments, paper_evidence_from_candidates, plan_fingerprint,
 };
@@ -36,6 +39,43 @@ use fixed_charge::{apply_choices, exact_fixed_charge, validate_availability};
 
 const MAX_ACTIVATIONS: usize = 16;
 const MAX_STATE_CANDIDATES: u64 = 4_194_304;
+
+fn can_defer_unreachable_function(
+    function: &crate::graph::Function,
+    hints: AnalysisHints,
+    memory_pages: u32,
+    error: Error,
+) -> bool {
+    if error.kind() == ErrorKind::TargetIneligible {
+        return true;
+    }
+    if error.kind() != ErrorKind::InvalidControlFlow {
+        return false;
+    }
+    let Some(latch) = error.block() else {
+        return false;
+    };
+    let Some(block) = function.blocks.get(latch as usize) else {
+        return false;
+    };
+    if block.loop_bound.is_some_and(|bound| bound != 0) {
+        return false;
+    }
+    let Ok(report) =
+        FunctionAnalyzer.analyze_with_memory(function, hints, memory_pages)
+    else {
+        return false;
+    };
+    report
+        .cfg()
+        .back_edges()
+        .iter()
+        .any(|&(from, _)| from == latch)
+        && report
+            .rejections()
+            .iter()
+            .any(|rejection| rejection.reason == RejectionReason::UnboundedLoop)
+}
 
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct SemanticCandidateKey {
@@ -931,6 +971,7 @@ impl GuestPlacementPlanner {
             .filter(|&entry| (entry as usize) < module.functions.len())
             .ok_or(crate::error::Error::new(ErrorKind::InvalidEntry))?;
         let roots = normalize_roots(module, roots, workload, root_mode)?;
+        let reachable = transitive_function_reachability(module, &roots)?;
         let per_invocation_workload = Workload {
             queries: 1,
             input_bytes_per_query: workload.input_bytes_per_query,
@@ -950,7 +991,22 @@ impl GuestPlacementPlanner {
                 artifact,
                 function,
                 cost,
-            )?;
+            );
+            let graph = match graph {
+                Ok(graph) => graph,
+                Err(error)
+                    if !reachable[function as usize]
+                        && can_defer_unreachable_function(
+                            source,
+                            hints,
+                            module.memory_pages,
+                            error,
+                        ) =>
+                {
+                    GraphPlan::deferred_unreachable(source.entry)
+                }
+                Err(error) => return Err(error.at_function(function)),
+            };
             functions.push(FunctionPlacement { function, graph });
         }
         let invocation_demand = transitive_invocation_demand(

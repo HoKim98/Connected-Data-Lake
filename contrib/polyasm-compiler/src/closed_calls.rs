@@ -132,6 +132,7 @@ impl Specializer<'_> {
             self.states[function] = State::Unavailable;
             return Ok(None);
         }
+        let callable_kind = expanded.callable_kind();
         let Ok(normalized) = crate::normalize::normalize(
             &expanded.signature,
             expanded.registers,
@@ -159,6 +160,7 @@ impl Specializer<'_> {
             expanded.runtime_hints,
             None,
         );
+        expanded.set_callable_kind(callable_kind);
         expanded.restrict_capabilities(capability_ceiling);
         if FunctionAnalyzer
             .analyze(&expanded, AnalysisHints::default())

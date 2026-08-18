@@ -258,7 +258,7 @@ the vendored Cranelift backend:
 
 ```bash
 POLYASM_HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
-cd 3rd/rust
+cd 3rd/contrib/rust
 ./x build src/tools/cargo \
     --src "$PWD" \
     --stage 1 \
@@ -270,6 +270,8 @@ cd 3rd/rust
     --set rust.llvm-bitcode-linker=false \
     --set llvm.download-ci-llvm=false \
     --set build.submodules=false \
+    --set build.locked-deps=true \
+    --set build.vendor=true \
     --set rust.omit-git-hash=true
 ./x build \
     library/std \
@@ -288,6 +290,8 @@ cd 3rd/rust
     --set rust.llvm-bitcode-linker=false \
     --set llvm.download-ci-llvm=false \
     --set build.submodules=false \
+    --set build.locked-deps=true \
+    --set build.vendor=true \
     --set rust.omit-git-hash=true
 ./x test tests/ui/polyasm \
     --src "$PWD" \
@@ -301,11 +305,15 @@ cd 3rd/rust
     --set rust.llvm-bitcode-linker=false \
     --set llvm.download-ci-llvm=false \
     --set build.submodules=false \
+    --set build.locked-deps=true \
+    --set build.vendor=true \
     --set rust.omit-git-hash=true
-cd ../..
+cd ../../..
 ```
 
-The compiler-owned Cargo is built first. The combined library invocation then
+The compiler-owned Cargo is built first. Every bootstrap invocation uses the
+compiler-owned lock and the checksum-verified local vendor while offline. The
+combined library invocation then
 prepares host `std` and `proc_macro` together with target `core`, `alloc`, and
 `compiler_builtins`; the complete PolyASM UI suite is the final `x` invocation.
 Bootstrap installs Cargo whenever it assembles a stage1 sysroot with PolyASM
@@ -328,7 +336,7 @@ need no PolyASM entry in `.cargo/config.toml`:
 
 ```bash
 rustup toolchain link polyasm-stage1 \
-    "$PWD/3rd/rust/build/$POLYASM_HOST_TRIPLE/stage1"
+    "$PWD/3rd/contrib/rust/build/$POLYASM_HOST_TRIPLE/stage1"
 rustup override set polyasm-stage1 --path "$PWD"
 
 cargo build --locked \
@@ -353,16 +361,12 @@ cargo test --locked \
     -- --nocapture --test-threads=1
 ```
 
-The checked-in root `Cargo.lock` is currently stale relative to the restored
-workspace. Running the CLI command above with `--locked --offline` exits before
-compilation because Cargo would remove obsolete `polyasm-host` and
-`polyasm-epipe-perf-runner` lock entries and refresh other workspace resolver
-metadata. The `polyasm-cli` package block itself is unchanged. Independent
-checks therefore generated an auxiliary lock only inside a throwaway source
-shadow; that lock is validation evidence, not a replacement for the immutable
-root lock. Until the repository lock is reconciled by its owner, the checked-in
-`--locked` recipes on this page are reproducible gate definitions rather than
-successful current-root invocations.
+The checked-in root `Cargo.lock` is accepted unchanged by the fresh-source
+Cargo gates. Both the current-architecture selector test and the complete mixed
+artifact test run with `--locked --offline`; neither uses an auxiliary lock or
+allows resolver refresh. The outer host harness uses the ordinary LLVM nightly
+only because its x86_64 assembly entry is outside the PolyASM target, while the
+nested guest builds use the linked `polyasm-stage1` Cranelift toolchain.
 
 The cfg- and macro-free source contains 14 workloads with full CFG provenance.
 Its tagged result oracle is `205499588` (`0x0c3facc4`), not the stale
@@ -378,18 +382,17 @@ mixed-artifact integration test supplies all three exact metrics, asks the
 exhaustive solver to select all four lanes in one run, and requires a one-to-one
 join between every reached preparation, route receipt, and completed backend
 event. Those supplied values are an algorithmic contract fixture scoped to
-`supplied-bound-metric-snapshot`, not a physical-device benchmark. With the
-throwaway auxiliary lock, the fresh Cargo test advances past dependency
-resolution but stops before that run because a debug build cannot discharge the
-exact local pointer's compiler-inserted null assertion. In release, the same
-signed-`i32` function lowers to `PortableFallback` with capability mask zero
-because its semantic and Pulley ABI types disagree. The artifact also retains
-compiler-only static-clock markers, and the positive zero-capture eBPF closure
-loses its eBPF bit. Consequently this guide records no Cargo-artifact four-lane
-receipt pass and no wall-clock performance conclusion. The separately
-constructed runtime module does pass its privileged four-lane
-algorithm/executor regression; that narrower test is not substituted for the
-Cargo-artifact requirement.
+`supplied-bound-metric-snapshot`, not a physical-device benchmark. With a fresh
+current-source compiler, the checked-in lock, and a throwaway source shadow,
+the unchanged debug artifact discharges its local pointer's alignment and null
+assertions. Release preserves the signed `i32` body without
+`PortableFallback`, retains the positive zero-capture closure evidence, and
+passes the exact Cargo-artifact one-run gate. That run selects `EbpfKernel`,
+`EbpfUser`, `VerilogEmulator`, and internal `Wasm`, joins each lane's unique
+preparation, route, and completed backend receipt, and returns `205499588`,
+identical to the interpreter oracle. This is execution evidence for the
+deterministic mixed-artifact contract; it is not a physical-device wall-clock
+benchmark or a paper-scenario performance result.
 
 The equivalent convenience recipes are `just polyasm-target-build`,
 `just polyasm-target-run`, and `just polyasm-target-test`; they do not install a
@@ -398,8 +401,8 @@ but its existence is not evidence of a successful current run. The current
 validation status and immutable scenario blockers are recorded below.
 The [eligible](docs/ebpf-eligible.md) and
 [ineligible](docs/ebpf-ineligible.md) eBPF tutorials independently cover
-accepted panic-free examples, the current local raw-pointer proof and artifact
-blockers, and rejected proof paths; the [placement
+accepted panic-free examples, the working local raw-pointer proof and artifact,
+and rejected proof paths; the [placement
 index](docs/ebpf-eligibility.md) relates those results to runtime selection.
 
 The standalone source frontend is demonstrated with C; Rust goes through the
@@ -688,13 +691,26 @@ slow call edge. The optimizer code-generation test uses the explicitly unsafe
 the MIR tests independently gate the safe marker's function identity, closure
 identity, exact schedule, and mismatch diagnostic. Those two gates do not
 claim that an ordinary host Rust build can create compiler evidence.
-The current fresh Cargo artifact still retains ten compiler-only
-`bind_static_clock` records as `PortableFallback`. Some Domain choices contain
-a direct fast edge, but `static_safe_function_choice` itself remains a Domain
-`PortableFallback`; its Pulley path reaches both bind records and an invoke
-record carrying both fast and slow relocations. The artifact-cleanliness and
-closed-reachability gates therefore fail. A successful returned value does not
-substitute for compiler-side removal of the slow edge.
+
+`invoke_static_faster_on::<_, _, Arch, _>(lhs, rhs)` compares two function
+items or unit-environment closures directly on one architecture. A concrete
+registered FPGA architecture uses its immutable per-class timing table. For
+`arch::Current` on `polyasm-unknown-unknown`, no clock frequency is invented:
+the compiler chooses a side only when its eight normalized timing counts are
+componentwise no greater than the other side's counts (ties choose `lhs`). If
+the profiles cross, ordering depends on the eventual device and compilation
+fails with guidance to name a registered architecture or use
+`invoke_runtime_faster`. The compiler erases the marker and its unselected
+operand and emits one direct call edge; host execution of the marker panics
+instead of silently choosing without compiler timing evidence.
+
+The fresh debug and release Cargo artifacts pass the marker-erasure and
+closed-reachability gates. Each static function or unit-environment closure
+choice contains the selected direct edge, contains no reachable edge to the
+slower operand, and exposes no compiler-only selection marker or
+`PortableFallback` in the selected path. The current-architecture test also
+executes the selected function and closure and returns the independently
+checked value `84`.
 
 Verify both the public const/runtime APIs and the stronger code-generation
 property with:
@@ -1410,11 +1426,11 @@ lower-level results:
 
 - The fresh PolyASM compiler emitted the dedicated positive, negative, closure,
   and statement diagnostics for the independently passing cases. The exact
-  local raw-pointer example itself fails its debug `Always` obligations because
-  the normalized checker cannot discharge rustc's null-pointer assertion; in
-  release its signed-`i32` ABI mismatch produces capability-zero
-  `PortableFallback`. It is therefore not credited as a working eBPF artifact.
-  Byte-order checks rejected
+  local raw-pointer example passes its debug `Always` obligations with rustc's
+  null and alignment checks enabled. Its release artifact preserves the signed
+  `I32` call boundary without `PortableFallback`; the focused gate obtains `42`
+  from the internal user-space eBPF machine and joins the same source-anchored
+  block through the privileged kernel eBPF lane. Byte-order checks rejected
   unspecified and native-endian casts, although one escaped-pointer diagnostic
   is currently anchored to the return terminator rather than the original cast.
 - The internal user-space eBPF suite passed its 13 strict tests, all 313 pinned
@@ -1432,9 +1448,9 @@ The aggregate gate and the three unchanged paper workloads are not currently
 green. Their exact blockers are deliberately reported instead of being replaced
 with fixtures, semantic reimplementations, or generated success records:
 
-- **Connected Data Lake Q6.** Fresh workspace metadata stops before either guest
-  build because the immutable workspace patches `ring` to `../../3rd/ring`,
-  where `Cargo.toml` is absent. The guest manifest also hard-enables
+- **Connected Data Lake Q6.** The pinned `ring` path now names the identical
+  isolated snapshot at `../../3rd/contrib/ring`; that supply-chain prerequisite
+  alone is not a build result. The guest manifest still hard-enables
   `wasm-direct-core/std` and `wasm-direct-http`'s `serde-urlencoded` surface, so
   the unchanged dependency graph is not a PolyASM `no_std` graph. A previously
   produced Wasm artifact exported `lakehouse::q-6` while the runner requested

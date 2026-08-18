@@ -18,10 +18,17 @@ use polyasm_runtime::{
     AutoPlacement, HybridExecutor, LinearMemory, LoopbackHost, PAGE_SIZE,
     RegionPreparation, RegionRoute, Tier1RegionExecutor, Value,
 };
+use std::process::Command;
 
 #[test]
 #[ignore = "requires privileged raw Linux BPF_PROG_LOAD and BPF_PROG_TEST_RUN"]
 fn one_run_globally_places_and_executes_every_tier_one_lane() {
+    const TEST_NAME: &str =
+        "one_run_globally_places_and_executes_every_tier_one_lane";
+    if !run_as_root(TEST_NAME) {
+        return;
+    }
+
     let module = mixed_guest();
     let mut placement = AutoPlacement::local(Workload::queries(1)).unwrap();
     configure_exact_region_measurements(&module, &mut placement);
@@ -159,6 +166,29 @@ fn one_run_globally_places_and_executes_every_tier_one_lane() {
     assert_eq!(executor.last_stats().function_dispatches, 0);
     assert!(executor.last_stats().offloaded_regions != 0);
     assert!(executor.last_stats().fallback_regions != 0);
+}
+
+fn run_as_root(test_name: &str) -> bool {
+    const CHILD: &str = "POLYASM_MIXED_KERNEL_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        return true;
+    }
+    let executable = std::env::current_exe().unwrap();
+    let output = Command::new("sudo")
+        .args(["-n", "env"])
+        .arg(std::format!("{CHILD}=1"))
+        .arg(executable)
+        .arg(test_name)
+        .args(["--exact", "--ignored", "--nocapture"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "privileged mixed execution child failed:\n{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr),
+    );
+    false
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

@@ -106,6 +106,13 @@ pub struct GraphPlan {
 }
 
 impl GraphPlan {
+    pub(crate) fn deferred_unreachable(entry: BlockId) -> Self {
+        Self {
+            entry,
+            regions: Vec::new(),
+        }
+    }
+
     /// Returns the original entry block.
     #[inline]
     pub const fn entry(&self) -> BlockId {

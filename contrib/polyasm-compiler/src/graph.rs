@@ -743,9 +743,17 @@ pub struct Function {
     pub entry: BlockId,
     /// Opaque keys selecting runtime telemetry for this function.
     pub runtime_hints: Vec<u64>,
+    callable_kind: CallableKind,
     capability_ceiling: u32,
     call_contracts: Option<Box<[Signature]>>,
     proof_shape: Option<Box<FunctionProofShape>>,
+}
+
+/// Compiler-preserved source callable identity.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CallableKind {
+    Closure,
+    Function,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -776,6 +784,7 @@ impl Function {
             blocks: Vec::new(),
             entry: 0,
             runtime_hints: Vec::new(),
+            callable_kind: CallableKind::Function,
             capability_ceiling: polyasm::ALWAYS_CAPABILITY_MASK,
             call_contracts: None,
             proof_shape: None,
@@ -798,6 +807,7 @@ impl Function {
             blocks,
             entry,
             runtime_hints,
+            callable_kind: CallableKind::Function,
             capability_ceiling: polyasm::ALWAYS_CAPABILITY_MASK,
             call_contracts: None,
             proof_shape: None,
@@ -815,6 +825,18 @@ impl Function {
             }));
         }
         function
+    }
+
+    /// Returns the callable identity retained by verified bytecode lowering.
+    #[inline]
+    pub(crate) const fn callable_kind(&self) -> CallableKind {
+        self.callable_kind
+    }
+
+    /// Retains a compiler-verified callable identity across graph lowering.
+    #[inline]
+    pub(crate) fn set_callable_kind(&mut self, kind: CallableKind) {
+        self.callable_kind = kind;
     }
 
     /// Returns the fail-closed capability ceiling carried by compiler-issued

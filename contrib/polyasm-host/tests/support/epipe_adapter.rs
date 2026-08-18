@@ -25,7 +25,7 @@ use epipe_cxl::{
     clear_region_capabilities, register_region_capability,
     take_epipe_success_terminal,
 };
-use polyasm_host::{CorePortableHost, map_result};
+use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 use polyasm_runtime::{
     ExecutionScope, PolyasmWorkModule, WorkDemand, Workload,
     polyasm::polyasm_format::work,

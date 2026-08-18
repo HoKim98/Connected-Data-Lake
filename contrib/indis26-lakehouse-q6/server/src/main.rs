@@ -15,7 +15,7 @@ use std::{collections::BTreeMap, mem::size_of};
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]
-use polyasm_host::{CorePortableHost, map_result};
+use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(all(feature = "polyasm", test))]
 use polyasm_runtime::WorkloadGeometry;
 #[cfg(feature = "polyasm")]
@@ -165,7 +165,7 @@ trait GuestHttpWork: GuestWorkHandle {
 }
 
 #[cfg(feature = "polyasm")]
-impl GuestHttpWork for PolyasmWork<CorePortableHost> {
+impl GuestHttpWork for PolyasmWork<CorePortableHost<LinkedWorkCoreAbi>> {
     fn alloc_http(&mut self) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
         map_result(self.alloc_uninit())
     }
@@ -945,7 +945,10 @@ async fn serve_polyasm(
 ) -> Result<()> {
     let bytes = std::fs::read(module_path)?;
     let module = map_result(PolyasmWorkModule::decode(&bytes))?;
-    let host = CorePortableHost::new()?;
+    // SAFETY: every request instance owns this provider and its fixed guest
+    // memory through finalization inside one active runtime parent.
+    let abi = unsafe { LinkedWorkCoreAbi::new_for_work() };
+    let host = CorePortableHost::with_abi(abi)?;
     let module = map_result(module.with_host(host))?;
     let id = polyasm_runtime::polyasm::polyasm_format::work::compiler_id(
         "rpc", "http",

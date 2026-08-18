@@ -26,6 +26,9 @@ root_tests! {
     actual_target_preserves_exact_bom_crlf_and_erases_release_source,
     actual_target_recovers_multiple_debug_sources_as_one_executable_rust_file,
     actual_release_fallback_recovers_and_executes_the_exact_poly_artifact,
+    actual_release_mixed_entry_plans_every_lane_and_runs_once,
+    actual_release_raw_pointer_executes_on_both_ebpf_lanes_without_fallback,
+    current_static_selection_erases_the_marker_and_unselected_edges,
     release_retains_private_evidence_roots_and_prunes_unused_private_code,
     release_preserves_cross_crate_generic_evidence_call_boundary,
 }

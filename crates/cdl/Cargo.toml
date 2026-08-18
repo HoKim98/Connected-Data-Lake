@@ -39,11 +39,8 @@ std = [
 unwind = ["wasm-direct-core/unwind"]
 
 # Serde
-serde-urlencoded = [
-    "wasm-direct-core/serde-urlencoded",
-    "wasm-direct-http/serde-urlencoded",
-]
-serde-xml = ["wasm-direct-core/serde-xml", "wasm-direct-http/serde-xml"]
+serde-urlencoded = ["wasm-direct-http/serde-urlencoded"]
+serde-xml = ["wasm-direct-http/serde-xml"]
 
 # Tracing
 tracing = [
@@ -59,7 +56,6 @@ wasm-direct-core = { workspace = true, features = [
     "builtins-fs",
     "builtins-socket",
     "builtins-time",
-    "getrandom",
     "macros",
     "serde-json",
 ] }
@@ -69,4 +65,4 @@ wasm-direct-s3v4 = { workspace = true }
 itertools = { workspace = true, features = ["use_alloc"] }
 jiff = { workspace = true, features = ["alloc"] }
 serde = { workspace = true, features = ["alloc"] }
-uuid = { workspace = true, features = ["rng-getrandom", "serde", "v7"] }
+uuid = { workspace = true, features = ["serde"] }

@@ -1,4 +1,4 @@
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 
 use polyasm_compiler::{
     emit::{FPGA_TARGET_NAMES, VerilogEmitter},
@@ -9,7 +9,7 @@ use polyasm_compiler::{
     },
 };
 
-use super::{VerilogEmulator, elaborate};
+use super::{VerilogEmulator, elaborate, lexer::Lexer};
 use crate::{ErrorKind, GuestMemory, LinearMemory, Value};
 
 #[test]
@@ -248,6 +248,181 @@ fn elaboration_rejects_an_atomic_primitive_semantic_change() {
         elaborate::parse(&modified, &function).unwrap_err().kind(),
         ErrorKind::InvalidModule,
     );
+}
+
+#[test]
+fn elaboration_rejects_every_atomic_sequence_control_mutation() {
+    let board =
+        polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
+            .unwrap();
+    let function = atomic_function(
+        AtomicOperator::Add,
+        MemoryWidth::U32,
+        polyasm::ByteOrder::Little,
+    );
+    let emitted = VerilogEmitter::new(board).emit(&function).unwrap();
+    let mutations = [
+        (
+            "if (!reset_n) begin\n        ready <= 1'b0;\n        busy <= 1'b0;",
+            "if (!reset_n) begin\n        ready <= 1'b1;\n        busy <= 1'b0;",
+        ),
+        (
+            "busy <= 1'b0;\n        wait_cycles <= 16'd0;",
+            "busy <= 1'b1;\n        wait_cycles <= 16'd0;",
+        ),
+        (
+            "busy <= 1'b0;\n        wait_cycles <= 16'd0;",
+            "busy <= 1'b0;\n        wait_cycles <= 16'd1;",
+        ),
+        (
+            "end else begin\n        ready <= 1'b0;\n        if (!busy && request) begin",
+            "end else begin\n        ready <= 1'b1;\n        if (!busy && request) begin",
+        ),
+        ("if (!busy && request) begin", "if (!busy || request) begin"),
+        (
+            "busy <= 1'b1;\n            wait_cycles <= POLYASM_ATOMIC_CYCLES - 16'd1;",
+            "busy <= 1'b0;\n            wait_cycles <= POLYASM_ATOMIC_CYCLES - 16'd1;",
+        ),
+        (
+            "wait_cycles <= POLYASM_ATOMIC_CYCLES - 16'd1;",
+            "wait_cycles <= POLYASM_ATOMIC_CYCLES - 16'd2;",
+        ),
+        (
+            "captured_operation <= operation;",
+            "captured_operation <= 3'd0;",
+        ),
+        (
+            "captured_width64 <= width64;",
+            "captured_width64 <= big_endian;",
+        ),
+        (
+            "captured_big_endian <= big_endian;",
+            "captured_big_endian <= width64;",
+        ),
+        ("captured_address <= address;", "captured_address <= 16'd0;"),
+        (
+            "captured_operand <= operand;",
+            "captured_operand <= expected;",
+        ),
+        (
+            "captured_expected <= expected;",
+            "captured_expected <= operand;",
+        ),
+        (
+            "captured_valid <= request_valid;",
+            "captured_valid <= 1'b1;",
+        ),
+        ("end else if (busy) begin", "end else if (!busy) begin"),
+        (
+            "if (wait_cycles == 16'd0) begin",
+            "if (wait_cycles == 16'd1) begin",
+        ),
+        (
+            "if (wait_cycles == 16'd0) begin\n                busy <= 1'b0;\n                ready <= 1'b1;",
+            "if (wait_cycles == 16'd0) begin\n                busy <= 1'b1;\n                ready <= 1'b1;",
+        ),
+        (
+            "if (wait_cycles == 16'd0) begin\n                busy <= 1'b0;\n                ready <= 1'b1;",
+            "if (wait_cycles == 16'd0) begin\n                busy <= 1'b0;\n                ready <= 1'b0;",
+        ),
+        (
+            "old_value <= captured_valid ? current_value : 64'd0;",
+            "old_value <= current_value;",
+        ),
+        ("if (write_enable) begin", "if (captured_valid) begin"),
+        ("if (captured_width64)", "if (!captured_width64)"),
+        (
+            "else if (captured_address[2])",
+            "else if (captured_address[1])",
+        ),
+        (
+            "memory[captured_word_address] <= stored_value;",
+            "memory[captured_word_address] <= current_value;",
+        ),
+        (
+            "{stored_value[31:0], captured_word[31:0]};",
+            "{captured_word[31:0], stored_value[31:0]};",
+        ),
+        (
+            "{captured_word[63:32], stored_value[31:0]};",
+            "{stored_value[31:0], captured_word[63:32]};",
+        ),
+        (
+            "wait_cycles <= wait_cycles - 16'd1;",
+            "wait_cycles <= wait_cycles + 16'd1;",
+        ),
+    ];
+    for (original, replacement) in mutations {
+        assert!(emitted.contains(original), "missing mutation: {original}");
+        let modified = emitted.replacen(original, replacement, 1);
+        assert_eq!(
+            elaborate::parse(&modified, &function).unwrap_err().kind(),
+            ErrorKind::InvalidModule,
+            "accepted mutation: {original}",
+        );
+    }
+}
+
+#[test]
+fn elaboration_rejects_misaligned_and_past_end_atomic_launches() {
+    let board =
+        polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
+            .unwrap();
+    for (width, address) in
+        [(MemoryWidth::U32, "16'd6"), (MemoryWidth::U64, "16'd65532")]
+    {
+        let function = atomic_function(
+            AtomicOperator::Add,
+            width,
+            polyasm::ByteOrder::Little,
+        );
+        let emitted = VerilogEmitter::new(board).emit(&function).unwrap();
+        let modified = emitted.replacen("atomic_address <= 16'd8;", address, 1);
+        assert_ne!(emitted, modified);
+        assert_eq!(
+            elaborate::parse(&modified, &function).unwrap_err().kind(),
+            ErrorKind::InvalidModule,
+            "{width:?} {address}",
+        );
+    }
+}
+
+#[test]
+fn emitted_design_parser_rejects_deterministic_random_token_corruption() {
+    let board =
+        polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
+            .unwrap();
+    let function = atomic_function(
+        AtomicOperator::CompareExchange,
+        MemoryWidth::U64,
+        polyasm::ByteOrder::Big,
+    );
+    let emitted = VerilogEmitter::new(board).emit(&function).unwrap();
+    let spans = Lexer::new(&emitted)
+        .map(|token| {
+            let (start, _, end) = token.unwrap();
+            (start, end)
+        })
+        .collect::<Vec<_>>();
+    let mut state = 0x6a09_e667_f3bc_c909_u64;
+    for _ in 0..256 {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let (start, end) = spans[state as usize % spans.len()];
+        let replacement = if &emitted[start..end] == "@" {
+            "#"
+        } else {
+            "@"
+        };
+        let mut modified = emitted.clone();
+        modified.replace_range(start..end, replacement);
+        assert_eq!(
+            elaborate::parse(&modified, &function).unwrap_err().kind(),
+            ErrorKind::InvalidModule,
+            "accepted token mutation at {start}..{end}",
+        );
+    }
 }
 
 fn atomic_function(

@@ -9,6 +9,7 @@ where
     heap_alloc: u32,
     #[cfg(feature = "compiler")]
     heap_dealloc: u32,
+    host_finalized: bool,
     instance: WorkEngine<H>,
     layout: GuestFutureLayout,
     lifecycle: Lifecycle,
@@ -108,6 +109,7 @@ where
             heap_alloc,
             #[cfg(feature = "compiler")]
             heap_dealloc,
+            host_finalized: false,
             instance,
             layout,
             lifecycle: Lifecycle::Unstarted,
@@ -266,6 +268,7 @@ where
         {
             return Err(missing_demand_bounds());
         }
+        self.finalize_host(false)?;
         self.invoke(Role::Dealloc)?;
         self.deallocated = true;
         self.lifecycle = Lifecycle::Trapped { live: false };
@@ -364,6 +367,23 @@ where
         );
     }
 
+    pub(super) fn finalize_host(&mut self, cancelled: bool) -> Result<()> {
+        if self.host_finalized {
+            return Ok(());
+        }
+        let result = self.instance.finalize_host_work(cancelled);
+        if matches!(
+            result,
+            Err(error) if error.kind() == ErrorKind::TerminationPending
+        ) {
+            return result;
+        }
+        // Every non-pending result has revoked guest-memory authority, so it
+        // is recorded exactly once even when it reports cleanup failure.
+        self.host_finalized = true;
+        result
+    }
+
     #[cfg(feature = "compiler")]
     fn complete_execution_inner(
         &mut self,
@@ -393,6 +413,7 @@ where
         } else {
             None
         };
+        self.finalize_host(false)?;
         self.invoke(Role::Dealloc)?;
         self.deallocated = true;
         self.lifecycle = Lifecycle::Trapped { live: false };
@@ -478,6 +499,7 @@ where
             }
         };
         self.deallocated = false;
+        self.host_finalized = false;
         self.layout = layout;
         self.lifecycle = Lifecycle::Unstarted;
         self.state_phy = state_phy;
@@ -619,7 +641,21 @@ where
     H: WorkHost,
 {
     fn drop(&mut self) {
+        let cancelled = self.lifecycle.is_live();
         self.cancel_live();
+        let result = self.finalize_host(cancelled);
+        if matches!(
+            result,
+            Err(error) if error.kind() == ErrorKind::TerminationPending
+        ) {
+            let _ = self.finalize_host(true);
+        }
+        if !self.host_finalized {
+            // A contract-violating provider still retains authority. Skip the
+            // guest Dealloc role so dropping the engine destroys its host and
+            // cleanup token before the fixed memory allocation.
+            return;
+        }
         if !self.deallocated {
             self.deallocated = true;
             let _ = self.invoke(Role::Dealloc);

@@ -114,7 +114,7 @@ if [ "${VALIDATION_ARTIFACT_AVAILABLE_BYTES}" -lt \
 fi
 
 TEMPORARY_DIRECTORY="$(mktemp -d '/tmp/polyasm-validate.XXXXXXXXXX')"
-NO_GIT_DIRECTORY="${REPOSITORY_ROOT}/3rd/rust/src/bootstrap/no-git"
+NO_GIT_DIRECTORY="${REPOSITORY_ROOT}/3rd/contrib/rust/src/bootstrap/no-git"
 GIT_ATTEMPT_LOG="${TEMPORARY_DIRECTORY}/git-attempts.log"
 if [ ! -x "${NO_GIT_DIRECTORY}/git" ]; then
     echo 'Error: the no-Git execution boundary is missing or not executable.' >&2
@@ -436,18 +436,18 @@ trap cleanup EXIT
 # repository hash or a second, hand-maintained source-of-truth manifest.
 PROTECTED_SOURCE_SNAPSHOT="${TEMPORARY_DIRECTORY}/protected-source"
 PROTECTED_SOURCE_PATHS=(
-    3rd/openark
-    3rd/pprof
-    3rd/ring
-    3rd/rust-bio
-    3rd/rust/.cargo/config.toml
-    3rd/rust/compiler/rustc_codegen_cranelift
-    3rd/rust/src/bootstrap/bootstrap.py
-    3rd/rust/src/bootstrap/no-git
-    3rd/rust/src/bootstrap/src
-    3rd/rust/src/build_helper/src
-    3rd/rust/x.py
-    3rd/string-combiner
+    3rd/contrib/openark
+    3rd/contrib/pprof
+    3rd/contrib/ring
+    3rd/contrib/rust-bio
+    3rd/contrib/rust/.cargo/config.toml
+    3rd/contrib/rust/compiler/rustc_codegen_cranelift
+    3rd/contrib/rust/src/bootstrap/bootstrap.py
+    3rd/contrib/rust/src/bootstrap/no-git
+    3rd/contrib/rust/src/bootstrap/src
+    3rd/contrib/rust/src/build_helper/src
+    3rd/contrib/rust/x.py
+    3rd/contrib/string-combiner
     Justfile
     contrib/cxl-experiments
     contrib/demo-cxl-guest-runner
@@ -672,12 +672,12 @@ manifest_roots = (
     "models",
     "scenarios",
     "services",
-    "3rd/openark",
-    "3rd/pprof",
-    "3rd/ring",
-    "3rd/rust-bio",
-    "3rd/rust/compiler/rustc_codegen_cranelift",
-    "3rd/string-combiner",
+    "3rd/contrib/openark",
+    "3rd/contrib/pprof",
+    "3rd/contrib/ring",
+    "3rd/contrib/rust-bio",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift",
+    "3rd/contrib/string-combiner",
 )
 manifests = set()
 for name in manifest_roots:
@@ -693,11 +693,11 @@ for name in manifest_roots:
 manifests.update(
     repository / name
     for name in (
-        "3rd/rust/Cargo.toml",
-        "3rd/rust/library/Cargo.toml",
-        "3rd/rust/library/compiler-builtins/Cargo.toml",
-        "3rd/rust/src/bootstrap/Cargo.toml",
-        "3rd/rust/src/tools/cargo/Cargo.toml",
+        "3rd/contrib/rust/Cargo.toml",
+        "3rd/contrib/rust/library/Cargo.toml",
+        "3rd/contrib/rust/library/compiler-builtins/Cargo.toml",
+        "3rd/contrib/rust/src/bootstrap/Cargo.toml",
+        "3rd/contrib/rust/src/tools/cargo/Cargo.toml",
     )
 )
 
@@ -721,9 +721,9 @@ for manifest in sorted(manifests):
 
 configurations = (
     repository / ".cargo/config.toml",
-    repository / "3rd/rust/.cargo/config.toml",
-    repository / "3rd/rust/library/.cargo/config.toml",
-    repository / "3rd/rust/src/tools/cargo/.cargo/config.toml",
+    repository / "3rd/contrib/rust/.cargo/config.toml",
+    repository / "3rd/contrib/rust/library/.cargo/config.toml",
+    repository / "3rd/contrib/rust/src/tools/cargo/.cargo/config.toml",
     Path.home() / ".cargo/config",
     Path.home() / ".cargo/config.toml",
 )
@@ -744,12 +744,12 @@ for configuration in configurations:
 locks = (
     repository / "Cargo.lock",
     repository / "contrib/indis26-lakehouse-q6/Cargo.lock",
-    repository / "3rd/rust/Cargo.lock",
-    repository / "3rd/rust/compiler/rustc_codegen_cranelift/Cargo.lock",
-    repository / "3rd/rust/compiler/rustc_codegen_cranelift/build_system/Cargo.lock",
-    repository / "3rd/rust/library/Cargo.lock",
-    repository / "3rd/rust/src/bootstrap/Cargo.lock",
-    repository / "3rd/rust/src/tools/cargo/Cargo.lock",
+    repository / "3rd/contrib/rust/Cargo.lock",
+    repository / "3rd/contrib/rust/compiler/rustc_codegen_cranelift/Cargo.lock",
+    repository / "3rd/contrib/rust/compiler/rustc_codegen_cranelift/build_system/Cargo.lock",
+    repository / "3rd/contrib/rust/library/Cargo.lock",
+    repository / "3rd/contrib/rust/src/bootstrap/Cargo.lock",
+    repository / "3rd/contrib/rust/src/tools/cargo/Cargo.lock",
 )
 for lock in locks:
     document = tomllib.loads(lock.read_text(encoding="utf-8"))
@@ -778,22 +778,22 @@ command_patterns = (
     re.compile(r'os\.exec[a-z]*\s*\(\s*["\']git["\']'),
 )
 vendored_build_scripts = (
-    repository / "3rd/rust/vendor/cranelift-codegen-0.134.0/build.rs",
+    repository / "3rd/contrib/rust/vendor/cranelift-codegen-0.134.0/build.rs",
     repository / "3rd/wasmtime/build.rs",
     repository / "3rd/wasmtime/cranelift/codegen/build.rs",
     repository / "3rd/wasmtime/crates/cache/build.rs",
 )
 libssh2_build_script = (
-    repository / "3rd/rust/vendor/libssh2-sys-0.3.2/build.rs"
+    repository / "3rd/contrib/rust/vendor/libssh2-sys-0.3.2/build.rs"
 )
 sources = [
-    repository / "3rd/rust/x.py",
+    repository / "3rd/contrib/rust/x.py",
     *vendored_build_scripts,
     libssh2_build_script,
 ]
 for source_root in (
-    repository / "3rd/rust/src/bootstrap",
-    repository / "3rd/rust/src/build_helper/src",
+    repository / "3rd/contrib/rust/src/bootstrap",
+    repository / "3rd/contrib/rust/src/build_helper/src",
 ):
     sources.extend(source_root.rglob("*"))
 for source in sources:
@@ -861,26 +861,26 @@ for source in (*vendored_build_scripts, libssh2_build_script):
         )
 
 no_git_fragments = {
-    "3rd/rust/x.py": (
+    "3rd/contrib/rust/x.py": (
         'os.environ["PATH"] = no_git_dir + os.pathsep + os.environ.get("PATH", "")',
         'os.environ["CFG_OMIT_GIT_HASH"] = "1"',
     ),
-    "3rd/rust/src/bootstrap/bootstrap.py": (
+    "3rd/contrib/rust/src/bootstrap/bootstrap.py": (
         'def get_latest_commit(self):',
         'return "<commit>"',
     ),
-    "3rd/rust/src/bootstrap/src/core/config/config.rs": (
+    "3rd/contrib/rust/src/bootstrap/src/core/config/config.rs": (
         "let default_src_dir = {",
         "compute_src_directory(flags_src, &exec_ctx)",
         "default_src_dir.clone()",
         "fn compute_src_directory(",
         "src_dir\n}",
     ),
-    "3rd/rust/src/bootstrap/src/utils/helpers.rs": (
+    "3rd/contrib/rust/src/bootstrap/src/utils/helpers.rs": (
         "pub fn git(source_dir: Option<&Path>) -> BootstrapCommand {",
         'panic!("Git execution is disabled by the PolyASM source policy")',
     ),
-    "3rd/rust/src/bootstrap/src/utils/build_stamp.rs": (
+    "3rd/contrib/rust/src/bootstrap/src/utils/build_stamp.rs": (
         "#[cfg(not(test))]\n    let (diff, status) = {",
         "let diff = helpers::git(Some(dir))",
         "let status = helpers::git(Some(dir))",
@@ -888,12 +888,12 @@ no_git_fragments = {
         "(String::new(), String::new())",
         "hasher.update(additional_input);",
     ),
-    "3rd/rust/src/bootstrap/src/core/build_steps/setup/tests.rs": (
+    "3rd/contrib/rust/src/bootstrap/src/core/build_steps/setup/tests.rs": (
         "fn may_update_hashes(value: Option<&str>) -> bool {",
         'value == Some("always")',
         'if may_update_hashes(option_env!("INSTA_UPDATE")) {',
     ),
-    "3rd/rust/src/bootstrap/no-git/git": (
+    "3rd/contrib/rust/src/bootstrap/no-git/git": (
         '${POLYASM_GIT_ATTEMPT_LOG:-}',
         '>>"${POLYASM_GIT_ATTEMPT_LOG}"',
         "exit 86",
@@ -905,20 +905,20 @@ for source_name, fragments in no_git_fragments.items():
         if source.count(fragment) != 1:
             raise SystemExit(f"no-Git bootstrap boundary changed: {source_name}: {fragment}")
 
-stale_git_test = repository / "3rd/rust/src/bootstrap/src/utils/tests/git.rs"
+stale_git_test = repository / "3rd/contrib/rust/src/bootstrap/src/utils/tests/git.rs"
 if stale_git_test.exists():
     raise SystemExit("Git-backed bootstrap test helper must not exist")
 for source_name in (
-    "3rd/rust/src/bootstrap/src/core/builder/tests.rs",
-    "3rd/rust/src/bootstrap/src/core/config/tests.rs",
-    "3rd/rust/src/bootstrap/src/utils/tests/mod.rs",
+    "3rd/contrib/rust/src/bootstrap/src/core/builder/tests.rs",
+    "3rd/contrib/rust/src/bootstrap/src/core/config/tests.rs",
+    "3rd/contrib/rust/src/bootstrap/src/utils/tests/mod.rs",
 ):
     source = (repository / source_name).read_text(encoding="utf-8")
     for stale in ("utils::tests::git", "git_test", "GitCtx"):
         if stale in source:
             raise SystemExit(f"Git-backed bootstrap test remains: {source_name}: {stale}")
 build_helper_tests = (
-    repository / "3rd/rust/src/build_helper/src/git.rs"
+    repository / "3rd/contrib/rust/src/build_helper/src/git.rs"
 ).read_text(encoding="utf-8")
 for test in (
     "freshness_is_unavailable_without_repository_inspection",
@@ -928,38 +928,38 @@ for test in (
         raise SystemExit(f"no-Git build-helper regression test changed: {test}")
 
 pins = {
-    "3rd/openark/UPSTREAM.md": "bbf5f9ec9265072f9186705bfaba688ac5a52333",
-    "3rd/pprof/UPSTREAM.md": "307bc7b143bff9405e394dfa079f15bdee582cbb",
-    "3rd/ring/UPSTREAM.md": "12e0ad13042c325222f91ae34ad5661914370021",
-    "3rd/rust-bio/UPSTREAM.md": "8c6e4b44af1e3c42110616daf569c8129d316ee5",
-    "3rd/string-combiner/UPSTREAM.md": "b0252f55a42412dcf0a72e5ee5a67f9e94dbacdc",
+    "3rd/contrib/openark/UPSTREAM.md": "bbf5f9ec9265072f9186705bfaba688ac5a52333",
+    "3rd/contrib/pprof/UPSTREAM.md": "307bc7b143bff9405e394dfa079f15bdee582cbb",
+    "3rd/contrib/ring/UPSTREAM.md": "12e0ad13042c325222f91ae34ad5661914370021",
+    "3rd/contrib/rust-bio/UPSTREAM.md": "8c6e4b44af1e3c42110616daf569c8129d316ee5",
+    "3rd/contrib/string-combiner/UPSTREAM.md": "b0252f55a42412dcf0a72e5ee5a67f9e94dbacdc",
 }
 for name, commit in pins.items():
     provenance = (repository / name).read_text(encoding="utf-8")
     if provenance.count(commit) != 1:
         raise SystemExit(f"vendored source pin changed: {name}")
 for vendor in (
-    "3rd/openark",
-    "3rd/pprof",
-    "3rd/ring",
-    "3rd/rust-bio",
-    "3rd/string-combiner",
+    "3rd/contrib/openark",
+    "3rd/contrib/pprof",
+    "3rd/contrib/ring",
+    "3rd/contrib/rust-bio",
+    "3rd/contrib/string-combiner",
 ):
     if any(path.name == ".git" for path in (repository / vendor).rglob(".git")):
         raise SystemExit(f"vendored source contains repository metadata: {vendor}")
 
 combiner = tomllib.loads(
-    (repository / "3rd/string-combiner/Cargo.toml").read_text(encoding="utf-8")
+    (repository / "3rd/contrib/string-combiner/Cargo.toml").read_text(encoding="utf-8")
 )
 bio = combiner.get("dependencies", {}).get("bio", {})
 if bio.get("path") != "../rust-bio" or "git" in bio:
     raise SystemExit("string-combiner must use the pinned rust-bio path vendor")
 rust_bio_fuzz = tomllib.loads(
-    (repository / "3rd/rust-bio/fuzz/Cargo.toml").read_text(encoding="utf-8")
+    (repository / "3rd/contrib/rust-bio/fuzz/Cargo.toml").read_text(encoding="utf-8")
 )
 if rust_bio_fuzz.get("dependencies", {}).get("libfuzzer-sys") != "=0.4.12":
     raise SystemExit("rust-bio fuzzing must use the exact registry libfuzzer-sys release")
-rust_bio_provenance = (repository / "3rd/rust-bio/UPSTREAM.md").read_text(
+rust_bio_provenance = (repository / "3rd/contrib/rust-bio/UPSTREAM.md").read_text(
     encoding="utf-8"
 )
 if rust_bio_provenance.count(
@@ -1947,8 +1947,8 @@ verify_responsibility_split(
 )
 
 verify_responsibility_split(
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/object.rs",
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/object",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/object.rs",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/object",
     ("codec", "link", "model", "tests"),
     {
         "impl Object": "codec.rs",
@@ -1959,8 +1959,8 @@ verify_responsibility_split(
 )
 
 verify_responsibility_split(
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/object/codec.rs",
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/object/codec",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/object/codec.rs",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/object/codec",
     ("domain", "io", "work"),
     {
         "pub(super) fn encode_domain": "domain.rs",
@@ -1969,8 +1969,8 @@ verify_responsibility_split(
     },
 )
 verify_responsibility_split(
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/domain.rs",
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/domain",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/domain.rs",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/domain",
     (
         "capability",
         "contract",
@@ -1993,8 +1993,8 @@ verify_responsibility_split(
     },
 )
 verify_responsibility_split(
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/domain/function.rs",
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/domain/function",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/domain/function.rs",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/domain/function",
     ("control", "expression", "place"),
     {
         "pub(super) fn emit_terminator": "control.rs",
@@ -2003,8 +2003,8 @@ verify_responsibility_split(
     },
 )
 verify_responsibility_split(
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley.rs",
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley.rs",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley",
     ("compile", "image", "memory", "model", "module", "tests"),
     {
         "pub(crate) fn compile": "compile.rs",
@@ -2016,8 +2016,8 @@ verify_responsibility_split(
     },
 )
 verify_responsibility_split(
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/image.rs",
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/image",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/image.rs",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/image",
     ("abi", "relocation"),
     {
         "pub(crate) fn function_abi": "abi.rs",
@@ -2025,8 +2025,8 @@ verify_responsibility_split(
     },
 )
 verify_responsibility_split(
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/module.rs",
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/module",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/module.rs",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/module",
     ("backend", "instruction", "state"),
     {
         "impl Module for PulleyModule": "backend.rs",
@@ -2035,8 +2035,8 @@ verify_responsibility_split(
     },
 )
 verify_responsibility_split(
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/memory.rs",
-    "3rd/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/memory",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/memory.rs",
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/memory",
     ("lowering",),
     {
         "pub(in crate::driver::polyasm::pulley) fn build_closed_memory_libcall": "lowering.rs",
@@ -3217,7 +3217,7 @@ require_text README.md \
 require_text README.md \
     'unspecified conversion during compilation with the dedicated endian error' \
     'README must document rejection of unspecified endian conversion'
-ENDIAN_BYPASS_UI='3rd/rust/tests/ui/polyasm/endian-bypasses-rejected.rs'
+ENDIAN_BYPASS_UI='3rd/contrib/rust/tests/ui/polyasm/endian-bypasses-rejected.rs'
 if [ "$(rg -c 'ERROR PolyASM byte conversion requires explicit little or big endian' \
     "${ENDIAN_BYPASS_UI}")" -ne 44 ]; then
     echo 'Error: the endian-bypass UI suite does not retain all 44 dedicated diagnostics.' >&2
@@ -3262,10 +3262,10 @@ require_text README.md \
 require_text README.md \
     'target\.polyasm-unknown-unknown\.optimized-compiler-builtins=false' \
     'README must disable unsupported optimized compiler-builtins for PolyASM'
-require_text 3rd/rust/compiler/rustc_target/src/spec/targets/polyasm_unknown_unknown.rs \
+require_text 3rd/contrib/rust/compiler/rustc_target/src/spec/targets/polyasm_unknown_unknown.rs \
     'std: Some\(false\)' \
     'PolyASM target metadata must declare no std support'
-require_text 3rd/rust/compiler/rustc_target/src/spec/targets/polyasm_unknown_unknown.rs \
+require_text 3rd/contrib/rust/compiler/rustc_target/src/spec/targets/polyasm_unknown_unknown.rs \
     'options\.has_thread_local = false' \
     'PolyASM target must disable inherited Wasm thread-local storage'
 python3 - "${REPOSITORY_ROOT}" <<'PY'
@@ -3365,7 +3365,7 @@ if "mem::transmute::<[::libc::c_char; 256], [u8; 256]>" not in fs_source:
 backend_manifest = tomllib.loads(
     (
         repository
-        / "3rd/rust/compiler/rustc_codegen_cranelift/Cargo.toml"
+        / "3rd/contrib/rust/compiler/rustc_codegen_cranelift/Cargo.toml"
     ).read_text(encoding="utf-8")
 )
 backend_codegen = backend_manifest["dependencies"]["cranelift-codegen"]
@@ -3378,7 +3378,7 @@ if not {"all-native-arch", "pulley"}.issubset(backend_features):
     )
 
 backend_source = (
-    repository / "3rd/rust/compiler/rustc_codegen_cranelift/src/lib.rs"
+    repository / "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/lib.rs"
 ).read_text(encoding="utf-8")
 if not re.search(
     r'if\s+driver::polyasm::is_target\(sess\)\s*\{\s*'
@@ -3392,7 +3392,7 @@ if not re.search(
 
 target_spec = (
     repository
-    / "3rd/rust/compiler/rustc_target/src/spec/targets/polyasm_unknown_unknown.rs"
+    / "3rd/contrib/rust/compiler/rustc_target/src/spec/targets/polyasm_unknown_unknown.rs"
 ).read_text(encoding="utf-8")
 for invariant in (
     'options.default_codegen_backend = Some("cranelift".into());',
@@ -3404,7 +3404,7 @@ for invariant in (
         )
 
 session_source = (
-    repository / "3rd/rust/compiler/rustc_session/src/session.rs"
+    repository / "3rd/contrib/rust/compiler/rustc_session/src/session.rs"
 ).read_text(encoding="utf-8")
 explicit_backend_guard = (
     '.is_some_and(|backend| backend != "cranelift")'
@@ -3514,7 +3514,7 @@ if [ -s "${GIT_ATTEMPT_LOG}" ]; then
 fi
 remove_validation_directory "${POLYASM_CROSS_TARGET_DIRECTORY}"
 
-require_text 3rd/rust/src/build_helper/src/targets.rs \
+require_text 3rd/contrib/rust/src/build_helper/src/targets.rs \
     'target_tuple != "polyasm-unknown-unknown"' \
     'bootstrap and compiletest must classify the exact PolyASM target as no_std'
 require_text hack/polyasm/validate.sh \
@@ -4233,15 +4233,25 @@ if len(x_invocations) != 3:
     raise SystemExit(f"expected exactly three x invocations, got {len(x_invocations)}")
 if not x_invocations[-1].startswith("test tests/ui/polyasm"):
     raise SystemExit("the PolyASM UI suite must be the final x invocation")
-source_argument = '--src "${REPOSITORY_ROOT}/3rd/rust"'
+source_argument = '--src "${REPOSITORY_ROOT}/3rd/contrib/rust"'
 if x_body.count(source_argument) != len(x_invocations):
     raise SystemExit("every x invocation must declare the immutable Rust source root")
+for bootstrap_argument in (
+    "--set build.submodules=false",
+    "--set build.locked-deps=true",
+    "--set build.vendor=true",
+    "--set rust.omit-git-hash=true",
+):
+    if x_body.count(bootstrap_argument) != 1:
+        raise SystemExit(
+            f"the vendored x invocation group must define {bootstrap_argument} once"
+        )
 
 for readme_name in sys.argv[2:]:
     readme = Path(readme_name).read_text(encoding="utf-8")
     documented = re.search(
-        r'```bash\nPOLYASM_HOST_TRIPLE=.*?\n(?P<body>cd 3rd/rust\n.*?)'
-        r'\ncd \.\./\.\.\n```',
+        r'```bash\nPOLYASM_HOST_TRIPLE=.*?\n(?P<body>cd 3rd/contrib/rust\n.*?)'
+        r'\ncd \.\./\.\./\.\.\n```',
         readme,
         re.DOTALL,
     )
@@ -4262,6 +4272,8 @@ for readme_name in sys.argv[2:]:
     for argument in (
         '--src "$PWD"',
         "--set build.submodules=false",
+        "--set build.locked-deps=true",
+        "--set build.vendor=true",
         "--set rust.omit-git-hash=true",
     ):
         if documented_body.count(argument) != len(documented_x):
@@ -4316,7 +4328,7 @@ RUST_BOOTSTRAP_TEST_TARGET="${TEMPORARY_DIRECTORY}/rust-bootstrap-tests-target"
 RUST_BOOTSTRAP_TEST_RUSTC="$(command -v rustc)"
 RUST_BOOTSTRAP_TEST_CARGO="$(command -v cargo)"
 (
-    cd 3rd/rust
+    cd 3rd/contrib/rust
     export CARGO_TARGET_DIR="${RUST_BOOTSTRAP_TEST_TARGET}"
     export INSTA_FORCE_PASS=0
     export INSTA_UPDATE=no
@@ -4330,7 +4342,7 @@ RUST_BOOTSTRAP_TEST_CARGO="$(command -v cargo)"
         --manifest-path src/bootstrap/Cargo.toml \
         --lib
 )
-PENDING_BOOTSTRAP_SNAPSHOT="$(find 3rd/rust/src/bootstrap -type f \
+PENDING_BOOTSTRAP_SNAPSHOT="$(find 3rd/contrib/rust/src/bootstrap -type f \
     \( -name '*.pending-snap' -o -name '*.snap.new' -o -name '*.snap.new.new' \) \
     -print -quit)"
 if [ -n "${PENDING_BOOTSTRAP_SNAPSHOT}" ]; then
@@ -4341,16 +4353,18 @@ remove_validation_directory "${RUST_BOOTSTRAP_TEST_TARGET}"
 
 POLYASM_HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
 (
-    cd 3rd/rust
+    cd 3rd/contrib/rust
     POLYASM_X_NO_GIT_ARGS=(
         --set build.submodules=false
+        --set build.locked-deps=true
+        --set build.vendor=true
         --set rust.omit-git-hash=true
     )
     # Build Cargo before the final target-producing invocation. Upstream x may
     # replace stage1 between invocations, so no x command is allowed after the
     # PolyASM UI suite reconstructs and tests the final sysroot.
     ./x build src/tools/cargo \
-        --src "${REPOSITORY_ROOT}/3rd/rust" \
+        --src "${REPOSITORY_ROOT}/3rd/contrib/rust" \
         --stage 1 \
         --target "${POLYASM_HOST_TRIPLE}" \
         --set 'rust.codegen-backends=["cranelift"]' \
@@ -4366,7 +4380,7 @@ POLYASM_HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
         library/core \
         library/alloc \
         library/compiler-builtins \
-        --src "${REPOSITORY_ROOT}/3rd/rust" \
+        --src "${REPOSITORY_ROOT}/3rd/contrib/rust" \
         --stage 1 \
         --target "${POLYASM_HOST_TRIPLE},polyasm-unknown-unknown" \
         --set 'rust.codegen-backends=["cranelift"]' \
@@ -4379,7 +4393,7 @@ POLYASM_HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
         "${POLYASM_X_NO_GIT_ARGS[@]}"
     ./x test tests/ui/polyasm \
         --force-rerun \
-        --src "${REPOSITORY_ROOT}/3rd/rust" \
+        --src "${REPOSITORY_ROOT}/3rd/contrib/rust" \
         --stage 1 \
         --target polyasm-unknown-unknown \
         --set 'rust.codegen-backends=["cranelift"]' \
@@ -4392,7 +4406,7 @@ POLYASM_HOST_TRIPLE="$(rustc -vV | sed -n 's/^host: //p')"
         "${POLYASM_X_NO_GIT_ARGS[@]}"
 )
 
-POLYASM_STAGE1="${REPOSITORY_ROOT}/3rd/rust/build/${POLYASM_HOST_TRIPLE}/stage1"
+POLYASM_STAGE1="${REPOSITORY_ROOT}/3rd/contrib/rust/build/${POLYASM_HOST_TRIPLE}/stage1"
 if [ ! -x "${POLYASM_STAGE1}/bin/rustc" ]; then
     echo "Error: vendored stage1 rustc is missing: ${POLYASM_STAGE1}/bin/rustc" >&2
     exit 1
@@ -5067,9 +5081,9 @@ cargo test "${POLYASM_CLI_CARGO_ARGS[@]}" \
 cargo test --locked \
     -p polyasm-runtime \
     --no-default-features \
-    --features compiler \
+    --features linux-kernel \
     --test mixed_function_offload \
-    -- --nocapture
+    -- --ignored --nocapture
 
 cargo test --locked \
     -p polyasm-runtime \

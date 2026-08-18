@@ -5,6 +5,8 @@
 
 pub extern crate wasm_direct_core;
 
+mod bucket_uuid;
+
 pub mod prelude {
     pub use cdl_model_s3 as models;
     pub use wasm_direct_core::{self, error::bail, export, fs, result::Result};
@@ -185,15 +187,9 @@ impl<'a> ConnectedDataLake<'a> {
                     let seconds = creation_date.as_second().to_unsigned();
                     let subsec_nanos =
                         creation_date.subsec_nanosecond().to_unsigned();
-                    let counter = 0;
-                    let usable_counter_bits = 0;
-                    let ts = ::uuid::Timestamp::from_unix_time(
-                        seconds,
-                        subsec_nanos,
-                        counter,
-                        usable_counter_bits,
-                    );
-                    Uuid::new_v7(ts)
+                    let mut random = [0; 10];
+                    clock::fill_random(&mut random).await?;
+                    self::bucket_uuid::new_v7(seconds, subsec_nanos, random)
                 };
 
                 // Create an object root directory

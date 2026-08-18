@@ -59,6 +59,43 @@ pub trait CoreAbi {
         pc: u32,
     ) -> polyasm_runtime::Result<u64>;
 
+    /// Executes a call whose availability was just verified by
+    /// [`CoreAbi::supports`].
+    ///
+    /// The default preserves the independently checked [`CoreAbi::call`]
+    /// boundary. Providers may override this only when repeating their
+    /// availability check would add work to the same synchronous dispatch.
+    ///
+    /// # Safety
+    ///
+    /// The caller must have observed `supports(id) == true` on this provider
+    /// in the same thread and must not have changed the provider or its
+    /// ambient execution context since that observation.
+    #[inline]
+    unsafe fn call_supported(
+        &mut self,
+        id: Id,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> polyasm_runtime::Result<u64> {
+        self.call(id, args, memory, function, pc)
+    }
+
+    /// Revokes every operation that may still retain guest memory.
+    ///
+    /// [`polyasm_runtime::ErrorKind::TerminationPending`] is the only result
+    /// that may retain authority for a later call. Every other error must be
+    /// returned only after revocation has completed.
+    #[inline]
+    fn finalize_work(
+        &mut self,
+        _cancelled: bool,
+    ) -> polyasm_runtime::Result<()> {
+        Ok(())
+    }
+
     /// Returns whether this provider implements one numeric core call.
     fn supports(&self, id: Id) -> bool;
 }
@@ -186,7 +223,11 @@ where
                 pc,
             ));
         }
-        let value = self.abi.call(id, args, memory, function, pc)?;
+        // SAFETY: `supports` returned true above on this provider in this
+        // synchronous call. Descriptor validation is pure and neither
+        // changes the provider nor leaves the current execution context.
+        let value =
+            unsafe { self.abi.call_supported(id, args, memory, function, pc)? };
         match descriptor.returns() {
             [] if value == 0 => Ok(0),
             [param] if value_matches(*param, value) => Ok(value),
@@ -203,6 +244,14 @@ impl<A> Host for CorePortableHost<A>
 where
     A: CoreAbi,
 {
+    #[inline]
+    fn finalize_work(
+        &mut self,
+        cancelled: bool,
+    ) -> polyasm_runtime::Result<()> {
+        self.abi.finalize_work(cancelled)
+    }
+
     fn syscall(
         &mut self,
         _request: SyscallRequest,
@@ -300,39 +349,25 @@ mod tests {
     use super::*;
 
     #[derive(Clone, Debug, Default)]
-    struct TestCoreAbi {
+    struct RecordingCoreAbi {
         calls: Vec<Id>,
         result: Option<u64>,
     }
 
-    impl CoreAbi for TestCoreAbi {
+    impl CoreAbi for RecordingCoreAbi {
         fn call(
             &mut self,
             id: Id,
-            args: &[u64],
-            memory: &mut dyn PortableGuestMemory,
-            function: u32,
-            pc: u32,
+            _args: &[u64],
+            _memory: &mut dyn PortableGuestMemory,
+            _function: u32,
+            _pc: u32,
         ) -> polyasm_runtime::Result<u64> {
             self.calls.push(id);
             if let Some(result) = self.result {
                 return Ok(result);
             }
             match id {
-                Id::ClockFillRandomRaw => {
-                    let len = usize::try_from(args[2]).map_err(|_| {
-                        failure(
-                            polyasm_runtime::ErrorKind::NumericOverflow,
-                            function,
-                            pc,
-                        )
-                    })?;
-                    let output = memory.write(args[1], len, function, pc)?;
-                    for (index, byte) in output.iter_mut().enumerate() {
-                        *byte = u8::try_from(index + 1).unwrap_or(u8::MAX);
-                    }
-                    Ok(0)
-                }
                 Id::RuntimeCurrentId => Ok(7),
                 _ => Ok(0),
             }
@@ -361,18 +396,18 @@ mod tests {
     }
 
     #[test]
-    fn explicit_provider_uses_offsets_and_closed_numeric_ids() {
+    fn explicit_provider_uses_only_closed_numeric_ids() {
         let mut host =
-            CorePortableHost::with_abi(TestCoreAbi::default()).unwrap();
+            CorePortableHost::with_abi(RecordingCoreAbi::default()).unwrap();
         let mut memory = TestMemory([0; 16]);
 
         assert_eq!(
-            host.call(Id::ClockFillRandomRaw, &[0, 4, 4], &mut memory, 2, 3,)
+            host.call(Id::RuntimeCurrentId, &[], &mut memory, 2, 3,)
                 .unwrap(),
-            0
+            7
         );
-        assert_eq!(&memory.0[4..8], &[1, 2, 3, 4]);
-        assert_eq!(host.abi().calls, [Id::ClockFillRandomRaw]);
+        assert_eq!(memory.0, [0; 16]);
+        assert_eq!(host.abi().calls, [Id::RuntimeCurrentId]);
 
         assert!(!host.supports(Id::EdmaRead));
         let error = host
@@ -387,7 +422,7 @@ mod tests {
     #[test]
     fn descriptor_arity_and_boolean_encoding_fail_before_provider() {
         let mut host =
-            CorePortableHost::with_abi(TestCoreAbi::default()).unwrap();
+            CorePortableHost::with_abi(RecordingCoreAbi::default()).unwrap();
         let mut memory = TestMemory([0; 16]);
 
         let error = host
@@ -414,7 +449,7 @@ mod tests {
     #[test]
     fn provider_results_must_match_the_declared_numeric_abi() {
         let mut memory = TestMemory([0; 16]);
-        let mut host = CorePortableHost::with_abi(TestCoreAbi {
+        let mut host = CorePortableHost::with_abi(RecordingCoreAbi {
             calls: Vec::new(),
             result: Some(u64::from(u32::MAX) + 1),
         })

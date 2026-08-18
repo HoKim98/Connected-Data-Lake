@@ -1,8 +1,8 @@
 use crate::{
     mixed_artifact::{
         assert_compiler_markers_erased, assert_mixed_module,
-        assert_no_wrapper_sidecar, assert_one_mixed_run,
-        assert_single_cfg_macro_free_lib, decode_pulley,
+        assert_no_wrapper_sidecar, assert_one_reachable_mixed_run,
+        assert_single_cfg_macro_free_lib, decode_pulley, expected_mixed_digest,
         is_direct_source_function,
     },
     test_support::*,
@@ -22,7 +22,7 @@ pub(super) fn vendored_rust_toolchain_builds_one_mixed_module_and_runs_it_once()
     assert_mixed_module(&debug, true);
     assert_no_wrapper_sidecar(&debug);
     let recovered_debug = directory.path().join("debug.rs");
-    recover(&debug, &recovered_debug);
+    recover_source(&debug, &recovered_debug);
     assert_eq!(
         fs::read(&recovered_debug).unwrap(),
         fs::read(&source).unwrap()
@@ -31,7 +31,181 @@ pub(super) fn vendored_rust_toolchain_builds_one_mixed_module_and_runs_it_once()
     cargo_build(&root, &target, true);
     let release = artifact(&target, "release");
     assert_mixed_module(&release, false);
-    assert_one_mixed_run(&release);
+    assert_one_reachable_mixed_run(&release);
+}
+
+pub(super) fn current_static_selection_erases_the_marker_and_unselected_edges()
+{
+    let directory = TemporaryDirectory::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let package = directory.path();
+    let target = package.join("target");
+    fs::create_dir(package.join("src")).unwrap();
+    fs::write(
+        package.join("Cargo.toml"),
+        format!(
+            "[package]\nname = \"polyasm-current-static-selection\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\npolyasm = {{ path = {:?}, default-features = false }}\n",
+            root.join("contrib/polyasm"),
+        ),
+    )
+    .unwrap();
+    fs::write(
+        package.join("src/lib.rs"),
+        r#"#![no_std]
+
+use core::{
+    alloc::{GlobalAlloc, Layout},
+    panic::PanicInfo,
+    ptr,
+};
+use polyasm::property::{arch, invoke_static_faster_on};
+
+struct NoAllocation;
+
+unsafe impl GlobalAlloc for NoAllocation {
+    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
+        ptr::null_mut()
+    }
+
+    unsafe fn dealloc(&self, _pointer: *mut u8, _layout: Layout) {}
+}
+
+#[global_allocator]
+static GUEST_ALLOCATOR: NoAllocation = NoAllocation;
+
+#[panic_handler]
+fn panic(_information: &PanicInfo<'_>) -> ! {
+    loop {}
+}
+
+#[inline(never)]
+fn selected_function() -> u32 {
+    41
+}
+
+#[inline(never)]
+fn unselected_function() -> u32 {
+    let value = 40_u32;
+    value ^ 1_u32
+}
+
+#[inline(never)]
+fn choose_function() -> u32 {
+    invoke_static_faster_on::<_, _, arch::Current, _>(
+        selected_function,
+        unselected_function,
+    )
+}
+
+#[inline(never)]
+fn choose_closure() -> u32 {
+    invoke_static_faster_on::<_, _, arch::Current, _>(
+        || 43_u32,
+        || {
+            let value = 42_u32;
+            value ^ 1_u32
+        },
+    )
+}
+
+pub fn polyasm_entry() -> u32 {
+    choose_function() + choose_closure()
+}
+"#,
+    )
+    .unwrap();
+
+    let mut build = Command::new("cargo");
+    build
+        .current_dir(package)
+        .args([
+            RUST_TOOLCHAIN,
+            "build",
+            "--offline",
+            "--release",
+            "--target",
+            RUST_TARGET,
+            "--target-dir",
+        ])
+        .arg(&target);
+    run_required(&mut build, "current-architecture static selection build");
+
+    let artifact = target
+        .join(RUST_TARGET)
+        .join("release/polyasm_current_static_selection.poly");
+    let module = polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
+    let pulley = decode_pulley(&module);
+    assert!(module.functions().iter().all(|function| {
+        !function.name().contains("invoke_static_faster_on")
+    }));
+    assert!(pulley.functions().iter().all(|function| {
+        !function.name().contains("invoke_static_faster_on")
+    }));
+
+    let domain_index = |item| {
+        let matches = module
+            .functions()
+            .iter()
+            .enumerate()
+            .filter(|(_, function)| {
+                is_direct_source_function(function.name(), item)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 1, "wrong Domain functions for {item}");
+        matches[0].0
+    };
+    let selected = domain_index("selected_function");
+    let choice = &module.functions()[domain_index("choose_function")];
+    let calls = choice
+        .code()
+        .iter()
+        .filter(|instruction| instruction.opcode == polyasm::Opcode::Call)
+        .map(|instruction| usize::try_from(instruction.immediate).unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(calls, [selected]);
+    let closure_choice = &module.functions()[domain_index("choose_closure")];
+    assert_eq!(
+        closure_choice
+            .code()
+            .iter()
+            .filter(|instruction| instruction.opcode == polyasm::Opcode::Call)
+            .count(),
+        1,
+    );
+
+    let pulley_index = |item| {
+        let matches = pulley
+            .functions()
+            .iter()
+            .enumerate()
+            .filter(|(_, function)| {
+                is_direct_source_function(function.name(), item)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(matches.len(), 1, "wrong Pulley functions for {item}");
+        matches[0].0
+    };
+    let selected = u32::try_from(pulley_index("selected_function")).unwrap();
+    let pulley_calls = |item| {
+        pulley.functions()[pulley_index(item)]
+            .relocations()
+            .iter()
+            .filter(|relocation| {
+                relocation.target()
+                    == polyasm::pulley::RelocationTarget::Function
+            })
+            .map(|relocation| relocation.target_index())
+            .collect::<Vec<_>>()
+    };
+    let calls = pulley_calls("choose_function");
+    assert_eq!(calls, [selected]);
+    assert_eq!(pulley_calls("choose_closure").len(), 1);
+
+    let mut run = Command::new(env!("CARGO_BIN_EXE_polytime"));
+    run.arg("run").arg(&artifact);
+    let output =
+        run_required(&mut run, "current-architecture static selection run");
+    assert_eq!(String::from_utf8(output.stdout).unwrap(), "84\n");
 }
 
 pub(super) fn actual_target_preserves_exact_bom_crlf_and_erases_release_source()
@@ -519,6 +693,288 @@ fn portable_only(
         run_required(&mut run, "release fallback recovered Rust execution")
             .stdout;
     assert_eq!(recovered, original);
+}
+
+pub(super) fn actual_release_raw_pointer_executes_on_both_ebpf_lanes_without_fallback()
+ {
+    use polyasm_compiler::{emit::UserEbpfEmitter, lower_function};
+    use polyasm_runtime::{EbpfFixedMemoryExecutor, LinearMemory};
+
+    let directory = TemporaryDirectory::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target = directory.path().join("target");
+    cargo_build(&root, &target, true);
+    let artifact = artifact(&target, "release");
+    let module = polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
+    let (raw_pointer_index, raw_pointer) = module
+        .functions()
+        .iter()
+        .enumerate()
+        .find(|(_, function)| {
+            is_direct_source_function(function.name(), "ebpf_only")
+        })
+        .expect("release artifact lost the exact raw-pointer function");
+    let checked_wrapper = module
+        .functions()
+        .iter()
+        .find(|function| {
+            is_direct_source_function(function.name(), "ebpf_only_u32")
+        })
+        .expect("release artifact lost the checked raw-pointer wrapper");
+
+    assert_eq!(raw_pointer.result(), Some(polyasm::ValueType::I32));
+    assert_eq!(checked_wrapper.result(), Some(polyasm::ValueType::U32));
+    for function in [raw_pointer, checked_wrapper] {
+        assert!(
+            function.code().iter().all(|instruction| {
+                instruction.opcode != polyasm::Opcode::PortableFallback
+            }),
+            "raw-pointer release path retained a portable fallback: {:?}",
+            function.code(),
+        );
+    }
+    assert!(raw_pointer.code().iter().any(|instruction| {
+        instruction.opcode == polyasm::Opcode::Const
+            && instruction.ty == polyasm::ValueType::I32
+            && instruction.immediate == 42
+    }));
+    assert!(raw_pointer.code().iter().any(|instruction| {
+        instruction.opcode == polyasm::Opcode::Const
+            && instruction.ty == polyasm::ValueType::U32
+            && instruction.immediate != 0
+    }));
+    assert!(raw_pointer.code().iter().any(|instruction| {
+        instruction.opcode == polyasm::Opcode::Move
+            && instruction.ty == polyasm::ValueType::I32
+    }));
+
+    let call = checked_wrapper
+        .code()
+        .iter()
+        .find(|instruction| {
+            instruction.opcode == polyasm::Opcode::Call
+                && instruction.immediate == raw_pointer_index as i64
+        })
+        .expect("checked wrapper does not execute the exact raw-pointer body");
+    assert_eq!(call.ty, polyasm::ValueType::I32);
+    let expected = checked_wrapper
+        .code()
+        .iter()
+        .find(|instruction| {
+            instruction.opcode == polyasm::Opcode::Const
+                && instruction.ty == polyasm::ValueType::I32
+                && instruction.immediate == 42
+        })
+        .expect("checked wrapper lost the expected dereference value");
+    assert!(
+        checked_wrapper.code().iter().any(|instruction| {
+            instruction.opcode == polyasm::Opcode::CompareEq
+                && instruction.ty == polyasm::ValueType::I32
+                && ((instruction.src0 == call.dst
+                    && instruction.src1 == expected.dst)
+                    || (instruction.src1 == call.dst
+                        && instruction.src0 == expected.dst))
+        }),
+        "the U32 result is not selected from the executed I32 pointer value"
+    );
+    for expected in [0_i64, 42_i64] {
+        assert!(checked_wrapper.code().iter().any(|instruction| {
+            instruction.opcode == polyasm::Opcode::Const
+                && instruction.ty == polyasm::ValueType::U32
+                && instruction.immediate == expected
+        }));
+    }
+
+    let graph = lower_function(raw_pointer).unwrap();
+    let program = UserEbpfEmitter
+        .emit_with_memory(&graph, module.memory_pages())
+        .unwrap();
+    let mut memory = LinearMemory::new(module.memory_pages()).unwrap();
+    assert_eq!(
+        EbpfFixedMemoryExecutor
+            .execute(&program, &mut memory, 0)
+            .unwrap(),
+        42,
+    );
+
+    // The mixed execution selects this exact source-anchored raw-pointer
+    // block for EbpfKernel and joins its preparation, route, Linux scope, and
+    // completed backend receipt. Unlike the internal machine above, that
+    // path invokes the production raw bpf(2) loader and kernel test-run.
+    assert_one_reachable_mixed_run(&artifact);
+}
+
+pub(super) fn actual_release_mixed_entry_plans_every_lane_and_runs_once() {
+    let directory = TemporaryDirectory::new();
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let target = directory.path().join("target");
+    cargo_build(&root, &target, true);
+    let artifact = artifact(&target, "release");
+    let module = polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
+    let entry_index = usize::try_from(module.entry()).unwrap();
+    let entry = &module.functions()[entry_index];
+    assert!(is_direct_source_function(entry.name(), "polyasm_entry"));
+    assert_eq!(entry.result(), Some(polyasm::ValueType::U32));
+    assert!(entry.code().iter().all(|instruction| {
+        instruction.opcode != polyasm::Opcode::PortableFallback
+    }));
+
+    let source_function = |name: &str| {
+        module
+            .functions()
+            .iter()
+            .enumerate()
+            .find(|(_, function)| {
+                is_direct_source_function(function.name(), name)
+            })
+            .unwrap_or_else(|| panic!("release artifact lost {name}"))
+    };
+    for name in [
+        "ebpf_only_u32",
+        "ebpf_compatible",
+        "ebpf_user_only",
+        "verilog_only",
+        "universal",
+        "static_function_choice",
+        "static_closure_choice",
+        "static_current_function_choice",
+        "static_current_closure_choice",
+        "static_safe_function_choice",
+        "wasm_only_bits",
+        "fixed_pointer_filter",
+        "fixed_chunk_sum",
+        "generic_registered",
+    ] {
+        let (callee, _) = source_function(name);
+        assert!(
+            entry.code().iter().any(|instruction| {
+                instruction.opcode == polyasm::Opcode::Call
+                    && instruction.immediate == callee as i64
+            }),
+            "release entry does not execute {name}"
+        );
+    }
+    let (mix_digest, mix) = source_function("mix_digest");
+    assert!(mix.code().iter().all(|instruction| {
+        instruction.opcode != polyasm::Opcode::PortableFallback
+    }));
+    assert_eq!(
+        entry
+            .code()
+            .iter()
+            .filter(|instruction| {
+                instruction.opcode == polyasm::Opcode::Call
+                    && instruction.immediate == mix_digest as i64
+            })
+            .count(),
+        14,
+        "entry does not consume every tier result through the digest",
+    );
+
+    let (wasm_index, wasm) = source_function("wasm_only_bits");
+    assert!(matches!(
+        wasm.code(),
+        [instruction]
+            if instruction.opcode == polyasm::Opcode::PortableFallback
+                && instruction.immediate == wasm_index as i64
+    ));
+    for name in [
+        "ebpf_only",
+        "ebpf_only_u32",
+        "ebpf_compatible",
+        "ebpf_user_only",
+        "verilog_only",
+        "universal",
+        "wasm_only",
+        "fixed_pointer_filter",
+        "fixed_chunk_sum",
+        "generic_registered",
+    ] {
+        let (_, function) = source_function(name);
+        assert!(
+            function.code().iter().all(|instruction| {
+                instruction.opcode != polyasm::Opcode::PortableFallback
+            }),
+            "{name} survived only as a portable fallback"
+        );
+    }
+
+    let mut plan = Command::new(env!("CARGO_BIN_EXE_polytime"));
+    plan.arg("plan").arg(&artifact);
+    let plan = run_required(&mut plan, "release mixed-artifact plan");
+    let plan = String::from_utf8(plan.stdout).unwrap();
+    assert!(
+        plan.lines()
+            .any(|line| { line == format!("entry: {entry_index}") })
+    );
+    let entry_field = format!("function={entry_index}");
+    for lane in ["EbpfKernel", "EbpfUser", "VerilogEmulator", "Wasm"] {
+        let lane_field = format!("lane={lane}");
+        assert!(
+            plan.lines().any(|line| {
+                line.starts_with("candidate:")
+                    && line
+                        .split_ascii_whitespace()
+                        .any(|field| field == entry_field)
+                    && line
+                        .split_ascii_whitespace()
+                        .any(|field| field == lane_field)
+            }),
+            "release entry has no {lane} placement candidate"
+        );
+    }
+    let wasm_field = format!("function={wasm_index}");
+    let wasm_candidates = plan
+        .lines()
+        .filter(|line| {
+            line.starts_with("candidate:")
+                && line
+                    .split_ascii_whitespace()
+                    .any(|field| field == wasm_field)
+        })
+        .collect::<Vec<_>>();
+    assert!(!wasm_candidates.is_empty());
+    assert!(wasm_candidates.iter().all(|line| {
+        line.split_ascii_whitespace()
+            .any(|field| field == "lane=Wasm")
+    }));
+
+    let panic_index = module
+        .functions()
+        .iter()
+        .position(|function| function.name().contains("rust_begin_unwind"))
+        .expect("release artifact lost its unreachable panic implementation");
+    let panic_field = format!("function={panic_index}");
+    assert!(plan.lines().any(|line| {
+        line.starts_with(&format!("function: index={panic_index} "))
+    }));
+    assert!(
+        plan.lines().all(|line| {
+            !line.starts_with("candidate:")
+                || !line
+                    .split_ascii_whitespace()
+                    .any(|field| field == panic_field)
+        }),
+        "unreachable panic loop was not represented as a deferred graph"
+    );
+
+    let mut automatic = Command::new(env!("CARGO_BIN_EXE_polytime"));
+    automatic.arg("run").arg(&artifact);
+    let automatic =
+        run_required(&mut automatic, "release mixed-artifact automatic run");
+    let mut interpreter = Command::new(env!("CARGO_BIN_EXE_polytime"));
+    interpreter
+        .arg("run")
+        .arg(&artifact)
+        .args(["--engine", "interpreter"]);
+    let interpreter = run_required(
+        &mut interpreter,
+        "release mixed-artifact interpreter oracle",
+    );
+    assert_eq!(automatic.stdout, interpreter.stdout);
+    let expected = format!("{}\n", expected_mixed_digest());
+    assert_eq!(automatic.stdout, expected.as_bytes());
+    assert_one_reachable_mixed_run(&artifact);
 }
 
 pub(super) fn release_retains_private_evidence_roots_and_prunes_unused_private_code()

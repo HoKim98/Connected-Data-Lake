@@ -559,6 +559,42 @@ pub(super) fn specialized_entry_block(
     source_name: &str,
     anchor: OperationAnchor,
 ) -> SourceBlockIdentity {
+    specialized_embedded_block(
+        module,
+        lowered,
+        specialized,
+        specialized.entry.unwrap(),
+        source_name,
+        anchor,
+    )
+}
+
+pub(super) fn specialized_function_block(
+    module: &polyasm::Module,
+    lowered: &polyasm_compiler::graph::Module,
+    specialized: &polyasm_compiler::graph::Module,
+    candidate_name: &str,
+    source_name: &str,
+    anchor: OperationAnchor,
+) -> SourceBlockIdentity {
+    specialized_embedded_block(
+        module,
+        lowered,
+        specialized,
+        direct_source_function_index(module, candidate_name) as u32,
+        source_name,
+        anchor,
+    )
+}
+
+fn specialized_embedded_block(
+    module: &polyasm::Module,
+    lowered: &polyasm_compiler::graph::Module,
+    specialized: &polyasm_compiler::graph::Module,
+    candidate_index: u32,
+    source_name: &str,
+    anchor: OperationAnchor,
+) -> SourceBlockIdentity {
     let source_index = direct_source_function_index(module, source_name);
     let direct = &lowered.functions[source_index];
     assert!(
@@ -589,20 +625,19 @@ pub(super) fn specialized_entry_block(
         "{source_name} has no unique source operation anchor {anchor:?}: {source_blocks:?}",
     );
     let source_block = u32::try_from(source_blocks[0].0).unwrap();
-    let entry_index = specialized.entry.unwrap() as usize;
-    let entry = &specialized.functions[entry_index];
-    let matches = entry
+    let candidate = &specialized.functions[candidate_index as usize];
+    let matches = candidate
         .blocks
         .iter()
         .enumerate()
         .filter_map(|(candidate_entry, _)| {
-            let matched = EmbeddedFunctionMatcher::new(source, entry)
+            let matched = EmbeddedFunctionMatcher::new(source, candidate)
                 .matches(u32::try_from(candidate_entry).unwrap())?;
             let entry_block = *matched
                 .source_to_candidate_block
                 .get(&source_block)
                 .unwrap();
-            entry.blocks[entry_block as usize]
+            candidate.blocks[entry_block as usize]
                 .instructions
                 .iter()
                 .any(|instruction| anchor.matches(instruction))

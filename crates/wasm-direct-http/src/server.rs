@@ -20,7 +20,6 @@ use ring::digest::{self, SHA1_FOR_LEGACY_USE_ONLY};
 
 use futures_async_stream::stream;
 use regex::Regex;
-use url::Url;
 use wasm_direct_core::{
     buf::Buf,
     builtins,
@@ -35,7 +34,7 @@ use wasm_direct_core::{
 
 use crate::{
     HeaderMap, HttpHeaderMap, HttpMethod, HttpState, HttpStatusCode,
-    HttpVersion,
+    HttpVersion, Url,
 };
 
 const WEBSOCKET_MASK_SIZE: usize = 4;
@@ -303,7 +302,8 @@ where
         V: ::serde::de::DeserializeOwned,
     {
         let input = self.query_str().unwrap_or_default();
-        let msg = ::serde_urlencoded::from_str(input)?;
+        let msg = crate::codec::form::from_str(input)
+            .map_err(crate::codec::Error::into_query_core)?;
         Ok(msg)
     }
 
@@ -325,8 +325,8 @@ where
     }
 
     /// Returns an HTTP [`Url`].
-    pub fn url(&self) -> Url {
-        self.url_string().parse().unwrap()
+    pub fn url(&self) -> Url<'_> {
+        Url::from_parts(self.scheme(), self.host(), self.path_raw())
     }
 
     /// Returns an HTTP URL as a string.
@@ -385,7 +385,8 @@ where
         V: ::serde::de::DeserializeOwned,
     {
         let body = self.0.body().await?;
-        let data = ::quick_xml::de::from_reader(body.as_slice())?;
+        let data = crate::codec::xml::from_slice(body.as_slice())
+            .map_err(crate::codec::Error::into_core)?;
         Ok(data)
     }
 }
@@ -1127,7 +1128,8 @@ where
     where
         B: ::serde::Serialize + ?Sized,
     {
-        let s = ::quick_xml::se::to_string(body)?;
+        let s = crate::codec::xml::to_string(body)
+            .map_err(crate::codec::Error::into_core)?;
         self.body(s.into_bytes()).await
     }
 }

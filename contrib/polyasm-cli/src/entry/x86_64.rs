@@ -2,13 +2,13 @@
 core::arch::global_asm!(
     ".global _start",
     ".type _start,@function",
+    ".hidden __polyasm_cli_start",
     "_start:",
     "xor rbp, rbp",
     "mov rdi, rsp",
     "and rsp, -16",
-    "call {start}",
+    "call __polyasm_cli_start",
     "ud2",
-    start = sym super::start,
 );
 
 #[cfg(test)]

@@ -15,9 +15,9 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
         AtomicOperator, BasicBlock, BinaryOperator, BranchLikelihood,
-        CompareOperator, DebugSource, Function, Immediate, Instruction,
-        MemoryWidth, Module, Operand, Signature, SourceMapping, Terminator,
-        UnaryOperator, ValueType,
+        CallableKind, CompareOperator, DebugSource, Function, Immediate,
+        Instruction, MemoryWidth, Module, Operand, Signature, SourceMapping,
+        Terminator, UnaryOperator, ValueType,
     },
 };
 
@@ -216,6 +216,7 @@ fn lower_function_with_memory(
                 | Capability::LlvmBridge.bit()
         },
     );
+    let callable_kind = source_callable_kind(function.always_scopes());
     let mut function = Function::from_verified_parts(
         function.name().to_string(),
         signature,
@@ -225,11 +226,34 @@ fn lower_function_with_memory(
         runtime_hints,
         call_contracts,
     );
+    function.set_callable_kind(callable_kind);
     function.restrict_capabilities(capability_ceiling);
     Ok(LoweredFunction {
         block_map: normalized.block_map,
         function,
     })
+}
+
+fn source_callable_kind(scopes: &[polyasm::AlwaysScope]) -> CallableKind {
+    scopes
+        .iter()
+        .find(|scope| {
+            scope.block() == u32::MAX
+                && scope.instruction() == u32::MAX
+                && matches!(
+                    scope.kind(),
+                    polyasm::AlwaysScopeKind::Closure
+                        | polyasm::AlwaysScopeKind::Function
+                )
+        })
+        .map_or(CallableKind::Function, |scope| match scope.kind() {
+            polyasm::AlwaysScopeKind::Closure => CallableKind::Closure,
+            polyasm::AlwaysScopeKind::Function
+            | polyasm::AlwaysScopeKind::Statement
+            | polyasm::AlwaysScopeKind::StatementRange => {
+                CallableKind::Function
+            }
+        })
 }
 
 fn lower_signature(function: &polyasm::Function) -> Signature {

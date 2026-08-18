@@ -11,9 +11,127 @@ use crate::{
         INTERNAL_VERILOG_EMULATOR_DEVICE, MetricKind, MetricOrigin,
         TelemetrySample, TelemetrySnapshot,
     },
+    error::Error,
+    graph::{
+        BasicBlock, Function as GraphFunction, Module as GraphModule,
+        Signature, Terminator,
+    },
     lower_module,
     target::Target,
 };
+
+fn panic_loop(loop_bound: Option<u64>) -> GraphFunction {
+    let mut function = GraphFunction::new("panic_loop", Signature::default());
+    function
+        .blocks
+        .push(BasicBlock::new(vec![], Terminator::Jump(1)));
+    let mut latch = BasicBlock::new(vec![], Terminator::Jump(1));
+    latch.loop_bound = loop_bound;
+    function.blocks.push(latch);
+    function
+}
+
+fn returning_function() -> GraphFunction {
+    let mut function = GraphFunction::new("entry", Signature::default());
+    function
+        .blocks
+        .push(BasicBlock::new(vec![], Terminator::Return(vec![])));
+    function
+}
+
+fn plan_rooted_graph(
+    graph: &GraphModule,
+    root: u32,
+) -> crate::error::Result<GuestPlacement> {
+    GuestPlacementPlanner.plan_with_cost_and_roots(
+        graph,
+        AnalysisHints::default(),
+        &CostModel::new(target_cost(Target::Wasm, 1)).unwrap(),
+        Workload::queries(1),
+        &PlacementEnvironment::local(),
+        &SharedActivationCost,
+        &[DemandRoot::entry(root)],
+    )
+}
+
+#[test]
+fn unreachable_deferred_guard_matches_only_exact_fail_closed_reasons() {
+    let unbounded = panic_loop(None);
+    assert!(can_defer_unreachable_function(
+        &unbounded,
+        AnalysisHints::default(),
+        1,
+        Error::new(ErrorKind::TargetIneligible),
+    ));
+    assert!(can_defer_unreachable_function(
+        &unbounded,
+        AnalysisHints::default(),
+        1,
+        Error::new(ErrorKind::InvalidControlFlow).at_block(1),
+    ));
+    assert!(can_defer_unreachable_function(
+        &panic_loop(Some(0)),
+        AnalysisHints::default(),
+        1,
+        Error::new(ErrorKind::InvalidControlFlow).at_block(1),
+    ));
+    assert!(!can_defer_unreachable_function(
+        &unbounded,
+        AnalysisHints::default(),
+        1,
+        Error::new(ErrorKind::InvalidControlFlow).at_block(7),
+    ));
+    assert!(!can_defer_unreachable_function(
+        &panic_loop(Some(1)),
+        AnalysisHints::default(),
+        1,
+        Error::new(ErrorKind::InvalidControlFlow).at_block(1),
+    ));
+    assert!(!can_defer_unreachable_function(
+        &returning_function(),
+        AnalysisHints::default(),
+        1,
+        Error::new(ErrorKind::InvalidControlFlow).at_block(0),
+    ));
+}
+
+#[test]
+fn unreachable_unbounded_loop_is_deferred_but_reached_loop_fails_closed() {
+    let mut graph = GraphModule {
+        debug: None,
+        entry: Some(1),
+        functions: vec![panic_loop(None), returning_function()],
+        memory_pages: 1,
+    };
+    let plan = plan_rooted_graph(&graph, 1).unwrap();
+    assert_eq!(plan.functions().len(), 2);
+    assert!(plan.functions()[0].graph().regions().is_empty());
+    assert!(!plan.functions()[1].graph().regions().is_empty());
+
+    graph.entry = Some(0);
+    let error = plan_rooted_graph(&graph, 0).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidControlFlow);
+    assert_eq!(error.function(), Some(0));
+    assert_eq!(error.block(), Some(1));
+}
+
+#[test]
+fn unreachable_structurally_invalid_cfg_is_never_deferred() {
+    let mut invalid =
+        GraphFunction::new("invalid_unreachable", Signature::default());
+    invalid
+        .blocks
+        .push(BasicBlock::new(vec![], Terminator::Jump(7)));
+    let graph = GraphModule {
+        debug: None,
+        entry: Some(1),
+        functions: vec![invalid, returning_function()],
+        memory_pages: 1,
+    };
+    let error = plan_rooted_graph(&graph, 1).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::InvalidControlFlow);
+    assert_eq!(error.function(), Some(0));
+}
 
 #[test]
 fn places_one_bytecode_guest_across_every_required_runtime_lane() {

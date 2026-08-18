@@ -2,7 +2,7 @@ use alloc::vec;
 
 use super::{lower_function, lower_module};
 use crate::{
-    capability::{AnalysisHints, Capability, FunctionAnalyzer},
+    capability::{AnalysisHints, Capability, FunctionAnalyzer, ScopeKind},
     cost::{CostModel, ExecutionCost, TargetCost, TransferCost, Workload},
     emit::{EbpfEmitter, UserEbpfEmitter},
     environment::{
@@ -307,6 +307,47 @@ fn compiler_negative_scope_is_a_fail_closed_target_ceiling() {
             && rejection.reason
                 == crate::capability::RejectionReason::CompilerEvidence
     }));
+}
+
+#[test]
+fn verified_callable_kind_survives_raw_symbol_lowering() {
+    use polyasm::{AlwaysScope, AlwaysScopeKind, Instruction};
+
+    let scoped = |name: &str, kind| {
+        let mut function = polyasm::Function::new(
+            name,
+            vec![],
+            None,
+            vec![],
+            vec![Instruction::return_void()],
+        );
+        function.push_always_scope(AlwaysScope::new(
+            kind,
+            u32::MAX,
+            u32::MAX,
+            polyasm::ALWAYS_CAPABILITY_MASK,
+        ));
+        lower(function, 1)
+    };
+    let closure = scoped("_RNCNvCs_raw_v0_symbol", AlwaysScopeKind::Closure);
+    let function = scoped("misleading::{closure#0}", AlwaysScopeKind::Function);
+
+    assert_eq!(
+        FunctionAnalyzer
+            .analyze(&closure, AnalysisHints::default())
+            .unwrap()
+            .scopes()[0]
+            .kind(),
+        ScopeKind::Closure,
+    );
+    assert_eq!(
+        FunctionAnalyzer
+            .analyze(&function, AnalysisHints::default())
+            .unwrap()
+            .scopes()[0]
+            .kind(),
+        ScopeKind::Function,
+    );
 }
 
 #[test]

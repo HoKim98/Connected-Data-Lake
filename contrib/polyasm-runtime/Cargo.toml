@@ -45,7 +45,7 @@ wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = 
 
 [[test]]
 name = "mixed_function_offload"
-required-features = ["compiler"]
+required-features = ["linux-kernel"]
 
 [[test]]
 name = "verilog_differential"

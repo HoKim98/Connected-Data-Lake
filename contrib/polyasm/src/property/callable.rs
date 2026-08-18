@@ -4,8 +4,9 @@ use core::{
 };
 
 use super::{
-    ClockDelta, ClockEq, ClockOrd, ClockSchedule, CompilerEvidence, Proof,
-    StaticClock, StaticClockArchitecture, StaticClockProof, compare_schedules,
+    Always, Architecture, ClockDelta, ClockEq, ClockOrd, ClockSchedule,
+    CompilerEvidence, CompilerStaticClockEvidence, Proof, StaticClock,
+    StaticClockArchitecture, StaticClockProof, compare_schedules,
 };
 
 /// A runtime observation of `ticks / clock_hz` seconds.
@@ -60,6 +61,10 @@ impl<F> RuntimeCallable<F> {
 }
 
 /// A function or closure carrying verified static-clock evidence.
+#[cfg_attr(
+    target_abi = "polyasm",
+    rustc_diagnostic_item = "polyasm_static_callable"
+)]
 pub struct StaticCallable<F, Arch, const CYCLES: u64>
 where
     Arch: StaticClockArchitecture,
@@ -336,6 +341,96 @@ where
     }
 }
 
+/// Invokes the faster of two callables with compiler-issued exact schedules.
+///
+/// The callable types themselves carry both `Always<StaticClock, Arch>` and
+/// exact cycle evidence. All timing inputs are const generics, so the slower
+/// call edge is removed during monomorphization without constructing runtime
+/// evidence wrappers.
+#[cfg_attr(target_abi = "polyasm", inline(never))]
+#[cfg_attr(not(target_abi = "polyasm"), inline(always))]
+#[cfg_attr(
+    target_abi = "polyasm",
+    rustc_diagnostic_item = "polyasm_invoke_static_faster_exact"
+)]
+pub fn invoke_static_faster_exact<
+    Lhs,
+    Rhs,
+    LhsArch,
+    RhsArch,
+    Output,
+    const LHS_CYCLES: u64,
+    const RHS_CYCLES: u64,
+>(
+    lhs: Lhs,
+    rhs: Rhs,
+) -> Output
+where
+    Lhs: FnOnce() -> Output
+        + Always<StaticClock, LhsArch>
+        + CompilerStaticClockEvidence<LhsArch, LHS_CYCLES>,
+    Rhs: FnOnce() -> Output
+        + Always<StaticClock, RhsArch>
+        + CompilerStaticClockEvidence<RhsArch, RHS_CYCLES>,
+    LhsArch: StaticClockArchitecture,
+    RhsArch: StaticClockArchitecture,
+{
+    let lhs_is_faster = const {
+        let Some(lhs_schedule) =
+            ClockSchedule::new(LHS_CYCLES, LhsArch::CLOCK_HZ)
+        else {
+            panic!("compiler evidence cannot carry a zero-frequency clock")
+        };
+        let Some(rhs_schedule) =
+            ClockSchedule::new(RHS_CYCLES, RhsArch::CLOCK_HZ)
+        else {
+            panic!("compiler evidence cannot carry a zero-frequency clock")
+        };
+        let Some((ordering, _)) = compare_schedules(lhs_schedule, rhs_schedule)
+        else {
+            panic!("registered static-clock schedules are exact")
+        };
+        matches!(ordering, Ordering::Less | Ordering::Equal)
+    };
+    if lhs_is_faster { lhs() } else { rhs() }
+}
+
+/// Invokes the statically faster callable on one compiler-known architecture.
+///
+/// This is the architecture-relative counterpart of
+/// [`invoke_static_faster_exact`]. Both operands must be concrete function
+/// items or closures with a unit environment. On a registered FPGA board the
+/// compiler applies that board's immutable timing table. On a virtual
+/// architecture such as [`super::arch::Current`], it selects a callable only
+/// when all normalized instruction-class counts dominate the other profile.
+/// A device-dependent crossed profile is a compilation error; use
+/// [`invoke_runtime_faster`] when runtime placement must decide it.
+///
+/// The PolyASM compiler erases this marker and emits one direct call edge to
+/// the selected body. An ordinary Rust target has no authoritative normalized
+/// timing graph, so reaching this marker there panics instead of guessing.
+#[inline(never)]
+#[cfg_attr(
+    target_abi = "polyasm",
+    rustc_diagnostic_item = "polyasm_invoke_static_faster_on"
+)]
+pub fn invoke_static_faster_on<Lhs, Rhs, Arch, Output>(
+    _lhs: Lhs,
+    _rhs: Rhs,
+) -> Output
+where
+    Lhs: FnOnce() -> Output + Always<StaticClock, Arch>,
+    Rhs: FnOnce() -> Output + Always<StaticClock, Arch>,
+    Arch: Architecture,
+{
+    #[cfg(target_abi = "polyasm")]
+    loop {}
+    #[cfg(not(target_abi = "polyasm"))]
+    panic!(
+        "invoke_static_faster_on requires compiler-owned PolyASM timing selection"
+    )
+}
+
 /// Compares two runtime tick observations without rounding.
 #[inline]
 pub const fn runtime_tick_cmp(
@@ -431,6 +526,10 @@ mod tests {
         7
     }
 
+    // SAFETY: This test-only witness reaches the ordinary-host marker body to
+    // prove that it fails closed instead of selecting either function.
+    unsafe impl CompilerEvidence<StaticClock, arch::Host> for fn() -> u32 {}
+
     const FAST_CALLABLE: StaticCallable<
         fn() -> u32,
         arch::IntelAgilexAt300Mhz,
@@ -525,6 +624,17 @@ mod tests {
         }
         .unwrap();
         assert_eq!(invoke_static_faster_proven(fast, slow), 42);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "invoke_static_faster_on requires compiler-owned PolyASM timing selection"
+    )]
+    fn architecture_relative_selection_never_guesses_on_an_ordinary_host() {
+        let _ = invoke_static_faster_on::<_, _, arch::Current, _>(
+            fast_value as fn() -> u32,
+            slow_value as fn() -> u32,
+        );
     }
 
     #[test]

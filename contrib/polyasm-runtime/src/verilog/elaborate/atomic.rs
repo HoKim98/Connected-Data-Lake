@@ -13,10 +13,11 @@ use super::{
     support::{
         EventKind, assignment_is, assignment_number, assignment_occurrences,
         assignment_register, assignment_value, atomic_module_ports,
-        block_assignments, declaration, declaration_count, identifier,
-        if_branch, indexed_arms, indexed_register, invalid, local_parameters,
-        number_is, port_matches, range_bounds, range_width, register,
-        register_width, statement_assignment_is, unique_always, unique_case,
+        block_assignments, declaration, declaration_count, expected_if,
+        identifier, if_branch, indexed_arms, indexed_register, invalid,
+        local_parameters, number_is, port_matches, range_bounds, range_width,
+        register, register_width, statement_assignment_is, unique_always,
+        unique_case,
     },
 };
 use crate::Result;
@@ -83,6 +84,17 @@ pub(super) fn parse(
             1 => polyasm::ByteOrder::Big,
             _ => return Err(invalid()),
         };
+        let address = u32::try_from(address.value).map_err(|_| invalid())?;
+        let bytes = u32::from(width.bytes());
+        let memory_bytes =
+            u32::try_from(polyasm::PAGE_SIZE).map_err(|_| invalid())?;
+        if !address.is_multiple_of(bytes)
+            || address
+                .checked_add(bytes)
+                .is_none_or(|end| end > memory_bytes)
+        {
+            return Err(invalid());
+        }
         let destination = completion_destination(&completion, width)?;
         let ty = *registers.get(destination as usize).ok_or_else(invalid)?;
         if ty.width() != width.bytes() * 8
@@ -98,7 +110,7 @@ pub(super) fn parse(
         }
         validate_completion(&completion, index + 1 == launches.len(), index)?;
         output.push(EmittedInstruction::Atomic {
-            address: u32::try_from(address.value).map_err(|_| invalid())?,
+            address,
             dst: destination,
             expected,
             operator,
@@ -423,28 +435,139 @@ fn validate_combination(module: &Module) -> Result<()> {
 
 fn validate_sequence(module: &Module) -> Result<()> {
     let always = unique_always(module, EventKind::Posedge)?;
-    for (target, value) in [
-        ("wait_cycles", "POLYASM_ATOMIC_CYCLES - 16'd1"),
-        ("old_value", "captured_valid ? current_value : 64'd0"),
-        ("memory[captured_word_address]", "stored_value"),
-        (
-            "memory[captured_word_address]",
-            "{stored_value[31:0], captured_word[31:0]}",
-        ),
-        (
-            "memory[captured_word_address]",
-            "{captured_word[63:32], stored_value[31:0]}",
-        ),
-    ] {
-        if assignment_occurrences(
-            &always.statement,
-            &parse_expected_expression(target)?,
-            &parse_expected_expression(value)?,
+    let Statement::Block(root) = &always.statement else {
+        return Err(invalid());
+    };
+    if root.len() != 1 {
+        return Err(invalid());
+    }
+    let (reset, running) = expected_if(&root[0], "!reset_n")?;
+    let reset = block_assignments(reset)?;
+    if reset.len() != 3
+        || !assignment_is(&reset, "ready", true, "1'b0")?
+        || !assignment_is(&reset, "busy", true, "1'b0")?
+        || !assignment_is(&reset, "wait_cycles", true, "16'd0")?
+    {
+        return Err(invalid());
+    }
+
+    let Statement::Block(running) = running.ok_or_else(invalid)? else {
+        return Err(invalid());
+    };
+    if running.len() != 2
+        || !statement_assignment_is(&running[0], "ready", true, "1'b0")?
+    {
+        return Err(invalid());
+    }
+    let (request, busy) = expected_if(&running[1], "!busy && request")?;
+    let request = block_assignments(request)?;
+    if request.len() != 9
+        || !assignment_is(&request, "busy", true, "1'b1")?
+        || !assignment_is(
+            &request,
+            "wait_cycles",
             true,
-        ) != 1
-        {
-            return Err(invalid());
-        }
+            "POLYASM_ATOMIC_CYCLES - 16'd1",
+        )?
+        || !assignment_is(&request, "captured_operation", true, "operation")?
+        || !assignment_is(&request, "captured_width64", true, "width64")?
+        || !assignment_is(&request, "captured_big_endian", true, "big_endian")?
+        || !assignment_is(&request, "captured_address", true, "address")?
+        || !assignment_is(&request, "captured_operand", true, "operand")?
+        || !assignment_is(&request, "captured_expected", true, "expected")?
+        || !assignment_is(&request, "captured_valid", true, "request_valid")?
+    {
+        return Err(invalid());
+    }
+
+    let (busy, otherwise) = expected_if(busy.ok_or_else(invalid)?, "busy")?;
+    if otherwise.is_some() {
+        return Err(invalid());
+    }
+    let Statement::Block(busy) = busy else {
+        return Err(invalid());
+    };
+    if busy.len() != 1 {
+        return Err(invalid());
+    }
+    let (completion, waiting) = expected_if(&busy[0], "wait_cycles == 16'd0")?;
+    let Statement::Block(completion) = completion else {
+        return Err(invalid());
+    };
+    if completion.len() != 4
+        || !statement_assignment_is(&completion[0], "busy", true, "1'b0")?
+        || !statement_assignment_is(&completion[1], "ready", true, "1'b1")?
+        || !statement_assignment_is(
+            &completion[2],
+            "old_value",
+            true,
+            "captured_valid ? current_value : 64'd0",
+        )?
+    {
+        return Err(invalid());
+    }
+    validate_write(&completion[3])?;
+
+    let waiting = block_assignments(waiting.ok_or_else(invalid)?)?;
+    if waiting.len() != 1
+        || !assignment_is(&waiting, "wait_cycles", true, "wait_cycles - 16'd1")?
+    {
+        return Err(invalid());
     }
     Ok(())
+}
+
+fn validate_write(statement: &Statement) -> Result<()> {
+    let (write, otherwise) = expected_if(statement, "write_enable")?;
+    if otherwise.is_some() {
+        return Err(invalid());
+    }
+    let Statement::Block(write) = write else {
+        return Err(invalid());
+    };
+    if write.len() != 1 {
+        return Err(invalid());
+    }
+    let (wide, upper_half) = expected_if(&write[0], "captured_width64")?;
+    if !expression_assignment_is(
+        wide,
+        "memory[captured_word_address]",
+        true,
+        "stored_value",
+    )? {
+        return Err(invalid());
+    }
+    let (upper_half, lower_half) =
+        expected_if(upper_half.ok_or_else(invalid)?, "captured_address[2]")?;
+    if !expression_assignment_is(
+        upper_half,
+        "memory[captured_word_address]",
+        true,
+        "{stored_value[31:0], captured_word[31:0]}",
+    )? || !expression_assignment_is(
+        lower_half.ok_or_else(invalid)?,
+        "memory[captured_word_address]",
+        true,
+        "{captured_word[63:32], stored_value[31:0]}",
+    )? {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+fn expression_assignment_is(
+    statement: &Statement,
+    target: &str,
+    nonblocking: bool,
+    value: &str,
+) -> Result<bool> {
+    let Statement::Assignment(assignment) = statement else {
+        return Ok(false);
+    };
+    let target = parse_expected_expression(target)?;
+    let value = parse_expected_expression(value)?;
+    Ok(assignment.nonblocking == nonblocking
+        && assignment.target == target
+        && assignment.value == value
+        && assignment_occurrences(statement, &target, &value, nonblocking) == 1)
 }

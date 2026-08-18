@@ -8,7 +8,7 @@
 #![cfg_attr(all(feature = "nvme", unix), feature(int_roundings))]
 #![cfg_attr(all(feature = "nvme", unix), feature(ptr_cast_array))]
 #![cfg_attr(all(feature = "pci", unix), feature(int_from_ascii))]
-#![cfg_attr(all(feature = "runtime", feature = "std"), feature(thread_local))]
+#![cfg_attr(feature = "runtime", feature(thread_local))]
 #![cfg_attr(
     all(not(feature = "std"), not(feature = "sys")),
     feature(core_intrinsics)

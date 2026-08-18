@@ -17,6 +17,7 @@ pub enum ErrorKind {
     MissingDemandBounds,
     NumericOverflow,
     OpenEbpfRegion,
+    TerminationPending,
     Trap,
     UnsupportedEbpfAbiType,
     UnsupportedEbpfArity,

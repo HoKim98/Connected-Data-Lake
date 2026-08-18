@@ -78,3 +78,4 @@
 /data/objects/*
 !/data/objects/admin-foo
 /data/warp-benchmark-bucket
+/3rd/contrib/

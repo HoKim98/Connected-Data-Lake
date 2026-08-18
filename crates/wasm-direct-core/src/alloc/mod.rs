@@ -8,6 +8,17 @@ pub use self::slab::{
     RawSlabAlloc, SlabAlloc, SlabDMABuf, SlabGuard, get_capacity_for_slab_alloc,
 };
 
+#[cfg(all(
+    target_os = "linux",
+    target_pointer_width = "64",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+))]
+mod linux;
+
 cfg_select! {
     feature = "std" => {
         extern crate std;
@@ -38,6 +49,20 @@ cfg_select! {
                 unsafe { ::core::arch::nvptx::free(ptr) }
             }
         }
+    }
+    all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "x86_64"
+        )
+    ) => {
+        use self::linux::LinuxAllocator as GlobalAlloc;
+
+        #[global_allocator]
+        pub(crate) static GLOBAL_ALLOC: GlobalAlloc = GlobalAlloc::new();
     }
     not(target_os = "none") => {
         use core::{alloc::Layout, cell::UnsafeCell};

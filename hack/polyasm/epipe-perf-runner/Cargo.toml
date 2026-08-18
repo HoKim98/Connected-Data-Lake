@@ -41,7 +41,7 @@ wasmtime = [
 [dependencies]
 dynstat = { path = "../../../crates/dynstat" }
 polyasm-host = { path = "../../../contrib/polyasm-host", optional = true, features = [
-    "runtime",
+    "epipe-runtime",
 ] }
 polyasm-runtime = { path = "../../../contrib/polyasm-runtime", optional = true, features = [
     "portable",
@@ -52,7 +52,6 @@ wasm-direct-core = { workspace = true, features = [
     "clap",
     "edma-blocking",
     "epipe-parser",
-    "gateway-runtime",
     "macros",
     "mmap",
 ] }

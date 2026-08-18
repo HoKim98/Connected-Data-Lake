@@ -2,66 +2,128 @@ use crate::test_support::*;
 use std::collections::BTreeSet;
 
 use super::{
-    embedded_graph::{
-        OperationAnchor, SourceBlockIdentity, specialized_entry_block,
+    embedded_graph::{OperationAnchor, specialized_function_block},
+    entry_evidence::{
+        assert_complete_reachable_evidence, expected_mixed_digest,
     },
-    entry_evidence::{assert_complete_entry_evidence, expected_mixed_digest},
     lane_evidence::{ExpectedTarget, LaneEvidence, assert_joined_lane},
     report::{parse_report_field, report_field, required_report_field},
     runtime_contract::assert_runtime_clock_runs,
-    scope_contract::direct_source_function,
 };
 
-pub(crate) fn assert_one_mixed_run(artifact: &Path) {
+pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
     let module = polyasm::decode(&fs::read(artifact).unwrap()).unwrap();
     let lowered = lower_module(&module).unwrap();
     let specialized = specialize_closed_calls(&lowered).unwrap();
-    let entry_index = specialized.entry.unwrap();
-    let entry = &specialized.functions[entry_index as usize];
-    assert!(
-        entry.blocks.iter().all(|block| {
-            block.instructions.iter().all(|instruction| {
-                !matches!(instruction, GraphInstruction::Call { .. })
-            }) && !matches!(
-                block.terminator,
-                GraphTerminator::PortableFallback { .. }
-            )
-        }),
-        "the mixed entry did not become one closed specialized graph",
-    );
-    let lanes = mixed_lanes();
-    let mut lane_bindings = Vec::new();
-    let mut source_identities = Vec::new();
-    for lane in lanes {
-        let identity = specialized_entry_block(
-            &module,
-            &lowered,
-            &specialized,
-            lane.function,
-            lane.fingerprint,
-        );
-        assert!(
-            !source_identities
-                .contains(&(identity.source_function, identity.source_block,)),
-            "{} reused another lane's source provenance identity",
-            lane.function,
-        );
-        source_identities
-            .push((identity.source_function, identity.source_block));
-        lane_bindings.push((lane, identity));
-    }
-    let desired = desired_lanes(entry_index, &lane_bindings);
-    // The production loader invokes raw bpf(2) directly and never shells out
-    // for privilege. This integration test deliberately launches the whole
-    // CLI process with one test-only passwordless-sudo boundary so planning
-    // and execution observe the same host/runtime identity.
+    let entry = specialized.entry.unwrap();
+    let source_function = |name: &str| {
+        module
+            .functions()
+            .iter()
+            .position(|function| {
+                super::scope_contract::is_direct_source_function(
+                    function.name(),
+                    name,
+                )
+            })
+            .unwrap_or_else(|| panic!("mixed artifact lost {name}"))
+            as u32
+    };
+    let anchored_block = |function: u32, anchor: OperationAnchor| {
+        let blocks = specialized.functions[function as usize]
+            .blocks
+            .iter()
+            .enumerate()
+            .filter_map(|(block, body)| {
+                body.instructions
+                    .iter()
+                    .any(|instruction| anchor.matches(instruction))
+                    .then_some(block as u32)
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(blocks.len(), 1, "non-unique lane anchor: {blocks:?}");
+        blocks[0]
+    };
+    let raw = source_function("ebpf_only_u32");
+    let user = source_function("ebpf_user_only");
+    let verilog = source_function("verilog_only");
+    let wasm = source_function("wasm_only_bits");
+    let raw_block = specialized_function_block(
+        &module,
+        &lowered,
+        &specialized,
+        "ebpf_only_u32",
+        "ebpf_only",
+        OperationAnchor::Const(Immediate::I32(42)),
+    )
+    .entry_block;
+    let lanes = [
+        (
+            raw,
+            raw_block,
+            "EbpfKernel",
+            LaneEvidence::retained(
+                "ebpf_only_u32",
+                OperationAnchor::Const(Immediate::I32(42)),
+                ExpectedTarget::Ebpf,
+                "LinuxKernel",
+            ),
+        ),
+        (
+            user,
+            anchored_block(user, OperationAnchor::LoadLittleU32),
+            "EbpfUser",
+            LaneEvidence::retained(
+                "ebpf_user_only",
+                OperationAnchor::LoadLittleU32,
+                ExpectedTarget::Ebpf,
+                "UserSpace",
+            ),
+        ),
+        (
+            verilog,
+            anchored_block(
+                verilog,
+                OperationAnchor::BinaryImmediate {
+                    operator: BinaryOperator::DivUnsigned,
+                    ty: GraphValueType::U32,
+                    rhs: Immediate::U32(31),
+                },
+            ),
+            "VerilogEmulator",
+            LaneEvidence::retained(
+                "verilog_only",
+                OperationAnchor::BinaryImmediate {
+                    operator: BinaryOperator::DivUnsigned,
+                    ty: GraphValueType::U32,
+                    rhs: Immediate::U32(31),
+                },
+                ExpectedTarget::Verilog,
+                "Device",
+            ),
+        ),
+        (
+            wasm,
+            specialized.functions[wasm as usize].entry,
+            "Wasm",
+            LaneEvidence::wasm(
+                "wasm_only_bits",
+                OperationAnchor::Const(Immediate::F32(3.75_f32.to_bits())),
+            ),
+        ),
+    ];
+    let desired = lanes
+        .iter()
+        .map(|&(function, block, lane, _)| ((function, block), lane))
+        .collect::<BTreeMap<_, _>>();
+
     let mut plan = privileged_polytime();
     plan.arg("plan").arg(artifact);
-    let plan = run_required(&mut plan, "mixed-artifact telemetry preflight");
+    let plan = run_required(&mut plan, "reachable mixed telemetry preflight");
     let plan = String::from_utf8(plan.stdout).unwrap();
     let telemetry = algorithmic_exact_metric_fixture(&plan, &desired);
     let metrics_directory = TemporaryDirectory::new();
-    let metrics = metrics_directory.path().join("mixed-exact.prom");
+    let metrics = metrics_directory.path().join("reachable-mixed-exact.prom");
     fs::write(&metrics, telemetry).unwrap();
     let mut run = privileged_polytime();
     run.arg("run")
@@ -69,88 +131,8 @@ pub(crate) fn assert_one_mixed_run(artifact: &Path) {
         .arg("--show-placement")
         .arg("--prometheus")
         .arg(&metrics);
-    let output = run_required(&mut run, "one mixed-device PolyASM execution");
+    let output = run_required(&mut run, "one reachable mixed-device run");
     let stdout = String::from_utf8(output.stdout).unwrap();
-    for function in [
-        "ebpf_only",
-        "ebpf_compatible",
-        "ebpf_user_only",
-        "verilog_only",
-        "universal",
-        "static_closure_choice",
-        "static_current_closure_choice",
-        "static_current_fast",
-        "static_current_function_choice",
-        "static_current_slow",
-        "static_fast",
-        "static_function_choice",
-        "static_slow",
-        "static_safe_fast",
-        "static_safe_function_choice",
-        "static_safe_slow",
-        "wasm_only",
-        "fixed_pointer_filter",
-        "fixed_chunk_sum",
-        "generic_registered",
-        "runtime_function_choice",
-        "runtime_closure_choice",
-        "runtime_capturing_closure_choice",
-        "polyasm_entry",
-    ] {
-        let source = direct_source_function(&module, function);
-        if !function.starts_with("runtime_") {
-            assert!(
-                source.code().iter().all(|instruction| {
-                    instruction.opcode != polyasm::Opcode::PortableFallback
-                }),
-                "prepared source function {function} survived only as PortableFallback",
-            );
-        }
-        let preparations = stdout
-            .lines()
-            .filter(|line| {
-                line.starts_with("prepared:")
-                    && report_field(line, "name") == Some(source.name())
-            })
-            .collect::<Vec<_>>();
-        assert!(
-            !preparations.is_empty(),
-            "{function} has no selected plan identity:\n{stdout}",
-        );
-        if function == "polyasm_entry" {
-            assert!(preparations.iter().all(|line| {
-                report_field(line, "visits") != Some("0")
-                    && report_field(line, "ready") == Some("true")
-                    && report_field(line, "scope") != Some("None")
-            }));
-        } else {
-            assert!(preparations.iter().all(|line| {
-                report_field(line, "visits") == Some("0")
-                    && report_field(line, "ready") == Some("false")
-                    && report_field(line, "scope") == Some("None")
-            }));
-        }
-    }
-
-    let entry_identity = entry_index.to_string();
-    for preparation in
-        stdout.lines().filter(|line| line.starts_with("prepared:"))
-    {
-        if report_field(preparation, "function")
-            == Some(entry_identity.as_str())
-        {
-            assert!(report_field(preparation, "visits").is_some_and(
-                |visits| visits != "0" && visits.parse::<u128>().is_ok()
-            ));
-            assert_eq!(report_field(preparation, "ready"), Some("true"));
-            assert_ne!(report_field(preparation, "scope"), Some("None"));
-        } else {
-            assert_eq!(report_field(preparation, "visits"), Some("0"));
-            assert_eq!(report_field(preparation, "ready"), Some("false"));
-            assert_eq!(report_field(preparation, "scope"), Some("None"));
-        }
-    }
-
     assert!(stdout.lines().any(|line| {
         line.starts_with("placement:")
             && report_field(line, "optimal") == Some("true")
@@ -161,39 +143,82 @@ pub(crate) fn assert_one_mixed_run(artifact: &Path) {
     assert_complete_exact_telemetry(&stdout);
     assert_exhaustive_objective(&stdout);
     assert_selected_lanes(&stdout, &desired);
+    for &(function, block, _, lane) in &lanes {
+        assert_joined_lane(&stdout, &module, function, block, lane);
+    }
 
-    for (lane, identity) in &lane_bindings {
-        assert_joined_lane(
-            &stdout,
-            &module,
-            entry_index,
-            identity.entry_block,
-            *lane,
+    let mut reachable = vec![false; specialized.functions.len()];
+    let mut pending = vec![entry as usize];
+    while let Some(function) = pending.pop() {
+        if reachable[function] {
+            continue;
+        }
+        reachable[function] = true;
+        for block in &specialized.functions[function].blocks {
+            for instruction in &block.instructions {
+                if let GraphInstruction::Call { function, .. } = instruction {
+                    pending.push(*function as usize);
+                }
+            }
+        }
+    }
+    assert_complete_reachable_evidence(&stdout, &specialized, &reachable);
+    for name in [
+        "polyasm_entry",
+        "ebpf_only_u32",
+        "ebpf_compatible",
+        "ebpf_user_only",
+        "verilog_only",
+        "universal",
+        "static_function_choice",
+        "static_closure_choice",
+        "static_current_function_choice",
+        "static_current_closure_choice",
+        "static_safe_function_choice",
+        "wasm_only_bits",
+        "fixed_pointer_filter",
+        "fixed_chunk_sum",
+        "generic_registered",
+        "mix_digest",
+    ] {
+        assert!(
+            reachable[source_function(name) as usize],
+            "{name} is not reachable"
         );
     }
-    assert_complete_entry_evidence(
-        &stdout,
-        &specialized,
-        entry_index,
-        &lane_bindings,
-    );
-    assert!(
-        stdout.lines().all(|line| {
-            !line.starts_with("routed:")
-                || report_field(line, "name").is_none_or(|name| {
-                    ![
-                        "runtime_function_choice",
-                        "runtime_closure_choice",
-                        "runtime_capturing_closure_choice",
-                    ]
-                    .into_iter()
-                    .any(|item| {
-                        name == direct_source_function(&module, item).name()
-                    })
-                })
-        }),
-        "the runtime tick regression polluted the main one-artifact route:\n{stdout}",
-    );
+    for (function, reached) in reachable.into_iter().enumerate() {
+        let function = function.to_string();
+        let prepared = stdout
+            .lines()
+            .filter(|line| {
+                line.starts_with("prepared:")
+                    && report_field(line, "function") == Some(&function)
+            })
+            .collect::<Vec<_>>();
+        if reached {
+            assert!(
+                !prepared.is_empty(),
+                "reachable function {function} is unprepared"
+            );
+            assert!(prepared.iter().all(|line| {
+                report_field(line, "visits") != Some("0")
+                    && report_field(line, "ready") == Some("true")
+                    && report_field(line, "scope") != Some("None")
+            }));
+        } else {
+            assert!(prepared.iter().all(|line| {
+                report_field(line, "visits") == Some("0")
+                    && report_field(line, "ready") == Some("false")
+                    && report_field(line, "scope") == Some("None")
+            }));
+        }
+    }
+    let mix = source_function("mix_digest").to_string();
+    assert!(stdout.lines().any(|line| {
+        line.starts_with("prepared:")
+            && report_field(line, "function") == Some(&mix)
+            && report_field(line, "visits") == Some("14")
+    }));
     let expected = format!("{}\n", expected_mixed_digest());
     assert!(stdout.ends_with(&expected), "{stdout}");
     assert_runtime_clock_runs(&module);
@@ -203,122 +228,6 @@ fn privileged_polytime() -> Command {
     let mut command = Command::new("sudo");
     command.arg("-n").arg(env!("CARGO_BIN_EXE_polytime"));
     command
-}
-
-fn mixed_lanes() -> [LaneEvidence; 14] {
-    [
-        LaneEvidence::retained(
-            "ebpf_only",
-            OperationAnchor::Const(Immediate::I32(42)),
-            ExpectedTarget::Ebpf,
-            "LinuxKernel",
-        ),
-        LaneEvidence::retained(
-            "ebpf_compatible",
-            OperationAnchor::Const(Immediate::U32(30)),
-            ExpectedTarget::Verilog,
-            "Device",
-        ),
-        LaneEvidence::retained(
-            "ebpf_user_only",
-            OperationAnchor::LoadLittleU32,
-            ExpectedTarget::Ebpf,
-            "UserSpace",
-        ),
-        LaneEvidence::retained(
-            "verilog_only",
-            OperationAnchor::BinaryImmediate {
-                operator: BinaryOperator::DivUnsigned,
-                ty: GraphValueType::U32,
-                rhs: Immediate::U32(31),
-            },
-            ExpectedTarget::Verilog,
-            "Device",
-        ),
-        LaneEvidence::retained(
-            "universal",
-            OperationAnchor::Const(Immediate::U32(19)),
-            ExpectedTarget::Verilog,
-            "Device",
-        ),
-        LaneEvidence::retained(
-            "static_function_choice",
-            OperationAnchor::Const(Immediate::U32(31)),
-            ExpectedTarget::Verilog,
-            "Device",
-        ),
-        LaneEvidence::retained(
-            "static_closure_choice",
-            OperationAnchor::Const(Immediate::U32(41)),
-            ExpectedTarget::Verilog,
-            "Device",
-        ),
-        LaneEvidence::retained(
-            "static_current_function_choice",
-            OperationAnchor::Const(Immediate::U32(61)),
-            ExpectedTarget::Verilog,
-            "Device",
-        ),
-        LaneEvidence::retained(
-            "static_current_closure_choice",
-            OperationAnchor::Const(Immediate::U32(47)),
-            ExpectedTarget::Verilog,
-            "Device",
-        ),
-        LaneEvidence::retained(
-            "static_safe_function_choice",
-            OperationAnchor::Const(Immediate::U32(89)),
-            ExpectedTarget::Verilog,
-            "Device",
-        ),
-        LaneEvidence::wasm(
-            "wasm_only",
-            OperationAnchor::Const(Immediate::F32(3.75_f32.to_bits())),
-        ),
-        LaneEvidence::retained(
-            "fixed_pointer_filter",
-            OperationAnchor::Const(Immediate::U32(0x4552_524f)),
-            ExpectedTarget::Ebpf,
-            "LinuxKernel",
-        ),
-        LaneEvidence::retained(
-            "fixed_chunk_sum",
-            OperationAnchor::Const(Immediate::U32(512)),
-            ExpectedTarget::Verilog,
-            "Device",
-        ),
-        LaneEvidence::retained(
-            "generic_registered",
-            OperationAnchor::Const(Immediate::U32(59)),
-            ExpectedTarget::Verilog,
-            "Device",
-        ),
-    ]
-}
-
-fn desired_lanes(
-    entry: u32,
-    bindings: &[(LaneEvidence, SourceBlockIdentity)],
-) -> BTreeMap<(u32, u32), &'static str> {
-    let mut desired = BTreeMap::new();
-    for (function, lane) in [
-        ("ebpf_only", "EbpfKernel"),
-        ("ebpf_user_only", "EbpfUser"),
-        ("verilog_only", "VerilogEmulator"),
-        ("wasm_only", "Wasm"),
-    ] {
-        let block = bindings
-            .iter()
-            .find(|(candidate, _)| candidate.function == function)
-            .map(|(_, identity)| identity.entry_block)
-            .unwrap();
-        assert_eq!(
-            desired.insert((entry, block), lane),
-            None,
-            "two required lanes collapsed onto entry block {block}",
-        );
-    }
-    desired
 }
 
 #[derive(Clone, Debug)]

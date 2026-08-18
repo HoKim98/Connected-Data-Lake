@@ -26,5 +26,5 @@ strip = true
 cranelift-codegen = { path = "../../3rd/wasmtime/cranelift/codegen" }
 cranelift-frontend = { path = "../../3rd/wasmtime/cranelift/frontend" }
 iceberg-storage-opendal = { path = "vendor-iceberg-storage-opendal" }
-ring = { path = "../../3rd/ring" }
+ring = { path = "../../3rd/contrib/ring" }
 wasmtime = { path = "../../3rd/wasmtime/crates/wasmtime" }

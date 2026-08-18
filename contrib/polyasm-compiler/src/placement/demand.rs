@@ -243,14 +243,24 @@ pub(super) fn transitive_invocation_demand(
     }
     let count = module.functions.len();
     let mut edges = vec![Vec::<(usize, u128)>::new(); count];
-    for (caller, (source, placement)) in
-        module.functions.iter().zip(functions).enumerate()
-    {
+    let mut reachable = vec![false; count];
+    let mut pending = roots
+        .iter()
+        .map(|root| root.function as usize)
+        .collect::<Vec<_>>();
+    while let Some(caller) = pending.pop() {
+        if reachable[caller] {
+            continue;
+        }
+        reachable[caller] = true;
+        let source = &module.functions[caller];
+        let placement = &functions[caller];
         for region in placement.graph.regions() {
-            let block = source
-                .blocks
-                .get(region.block() as usize)
-                .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
+            let block = source.blocks.get(region.block() as usize).ok_or(
+                Error::new(ErrorKind::InvalidControlFlow)
+                    .at_function(caller as u32)
+                    .at_block(region.block()),
+            )?;
             for instruction in &block.instructions {
                 let Instruction::Call { function, .. } = instruction else {
                     continue;
@@ -273,22 +283,10 @@ pub(super) fn transitive_invocation_demand(
                 } else {
                     edges[caller].push((callee, region.visits()));
                 }
+                pending.push(callee);
             }
         }
         edges[caller].sort_unstable_by_key(|(callee, _)| *callee);
-    }
-
-    let mut reachable = vec![false; count];
-    let mut pending = roots
-        .iter()
-        .map(|root| root.function as usize)
-        .collect::<Vec<_>>();
-    while let Some(function) = pending.pop() {
-        if reachable[function] {
-            continue;
-        }
-        reachable[function] = true;
-        pending.extend(edges[function].iter().map(|(callee, _)| *callee));
     }
     let mut indegree = vec![0_usize; count];
     for (caller, callees) in edges.iter().enumerate() {
@@ -338,4 +336,42 @@ pub(super) fn transitive_invocation_demand(
         }
     }
     Ok(demand)
+}
+
+pub(super) fn transitive_function_reachability(
+    module: &Module,
+    roots: &[DemandRoot],
+) -> Result<Vec<bool>> {
+    let mut reachable = vec![false; module.functions.len()];
+    let mut pending = roots
+        .iter()
+        .map(|root| root.function as usize)
+        .collect::<Vec<_>>();
+    while let Some(function) = pending.pop() {
+        let source = module
+            .functions
+            .get(function)
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+        if reachable[function] {
+            continue;
+        }
+        reachable[function] = true;
+        for block in &source.blocks {
+            for instruction in &block.instructions {
+                let Instruction::Call { function, .. } = instruction else {
+                    continue;
+                };
+                let callee = usize::try_from(*function).map_err(|_| {
+                    Error::new(ErrorKind::UnmodeledGlobalConstraint)
+                })?;
+                if callee >= module.functions.len() {
+                    return Err(Error::new(
+                        ErrorKind::UnmodeledGlobalConstraint,
+                    ));
+                }
+                pending.push(callee);
+            }
+        }
+    }
+    Ok(reachable)
 }

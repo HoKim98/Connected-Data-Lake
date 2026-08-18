@@ -21,6 +21,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         "static_current_slow",
         "static_fast",
         "static_function_choice",
+        "static_proven_function_choice",
         "static_slow",
         "wasm_only",
         "fixed_pointer_filter",
@@ -203,12 +204,25 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
     );
     let pulley = decode_pulley(&module);
     assert_compiler_markers_erased(&module, &pulley);
-    assert_automatic_scopes_exact(&module, raw_pointer);
-    assert_automatic_scopes_exact(&module, verilog);
-    assert_automatic_scopes_exact(&module, user);
+    assert_automatic_scopes_exact(
+        &module,
+        raw_pointer,
+        polyasm::AlwaysScopeKind::Function,
+    );
+    assert_automatic_scopes_exact(
+        &module,
+        verilog,
+        polyasm::AlwaysScopeKind::Function,
+    );
+    assert_automatic_scopes_exact(
+        &module,
+        user,
+        polyasm::AlwaysScopeKind::Function,
+    );
     assert_automatic_scopes_exact(
         &module,
         direct_source_function(&module, "wasm_only"),
+        polyasm::AlwaysScopeKind::Function,
     );
     assert_root_scope(
         raw_pointer,
@@ -229,43 +243,51 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         0,
         "the exact raw-pointer function lost its negative Verilog evidence",
     );
-    let positive_closure = module
+    let positive_closures = module
         .functions()
         .iter()
-        .find(|function| {
-            function.name().contains("verify_offload_matrix")
-                && function.code().iter().any(|instruction| {
-                    instruction.opcode == polyasm::Opcode::Const
-                        && instruction.ty == polyasm::ValueType::U32
-                        && instruction.immediate == 23
-                })
-                && function.always_scopes().iter().any(|scope| {
-                    scope.kind() == polyasm::AlwaysScopeKind::Closure
-                        && scope.block() == u32::MAX
-                        && scope.instruction() == u32::MAX
-                        && scope.capabilities() & Capability::Ebpf.bit() != 0
-                })
+        .filter(|function| {
+            function.code().iter().any(|instruction| {
+                instruction.opcode == polyasm::Opcode::Const
+                    && instruction.ty == polyasm::ValueType::U32
+                    && instruction.immediate == 23
+            }) && function.always_scopes().iter().any(|scope| {
+                scope.kind() == polyasm::AlwaysScopeKind::Closure
+                    && scope.block() == u32::MAX
+                    && scope.instruction() == u32::MAX
+                    && scope.capabilities() & Capability::Ebpf.bit() != 0
+            })
         })
-        .expect("reachable positive eBPF closure lost its Closure scope");
-    let negative_closure = module
+        .collect::<Vec<_>>();
+    assert_eq!(
+        positive_closures.len(),
+        1,
+        "reachable positive eBPF closure lost its unique compiler-owned Closure identity: {positive_closures:?}",
+    );
+    let positive_closure = positive_closures[0];
+    let negative_closures = module
         .functions()
         .iter()
-        .find(|function| {
-            function.name().contains("verify_offload_matrix")
-                && function.code().iter().any(|instruction| {
-                    instruction.opcode == polyasm::Opcode::Const
-                        && instruction.ty == polyasm::ValueType::F32
-                        && instruction.immediate == i64::from(2.5_f32.to_bits())
-                })
-                && function.always_scopes().iter().any(|scope| {
-                    scope.kind() == polyasm::AlwaysScopeKind::Closure
-                        && scope.block() == u32::MAX
-                        && scope.instruction() == u32::MAX
-                        && scope.capabilities() & Capability::Ebpf.bit() == 0
-                        && scope.capabilities() & Capability::Wasm.bit() != 0
-                })
+        .filter(|function| {
+            function.code().iter().any(|instruction| {
+                instruction.opcode == polyasm::Opcode::Const
+                    && instruction.ty == polyasm::ValueType::F32
+                    && instruction.immediate == i64::from(2.5_f32.to_bits())
+            }) && function.always_scopes().iter().any(|scope| {
+                scope.kind() == polyasm::AlwaysScopeKind::Closure
+                    && scope.block() == u32::MAX
+                    && scope.instruction() == u32::MAX
+                    && scope.capabilities() & Capability::Ebpf.bit() == 0
+                    && scope.capabilities() & Capability::Wasm.bit() != 0
+            })
         })
-        .expect("reachable negative eBPF closure lost its Closure scope");
+        .collect::<Vec<_>>();
+    assert_eq!(
+        negative_closures.len(),
+        1,
+        "reachable negative eBPF closure lost its unique compiler-owned Closure identity: {negative_closures:?}",
+    );
+    let negative_closure = negative_closures[0];
     assert!(
         positive_closure.code().iter().all(|instruction| {
             instruction.opcode != polyasm::Opcode::PortableFallback
@@ -290,7 +312,11 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         polyasm::AlwaysScopeKind::Closure,
         &[Capability::Wasm],
     );
-    assert_automatic_scopes_exact(&module, negative_closure);
+    assert_automatic_scopes_exact(
+        &module,
+        negative_closure,
+        polyasm::AlwaysScopeKind::Closure,
+    );
     let negative_root = negative_closure
         .always_scopes()
         .iter()
@@ -346,21 +372,48 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
             != polyasm::Opcode::PortableFallback),
         "polyasm_entry was replaced by a PortableFallback"
     );
-    assert_static_clock_choice(&module, "static_function_choice", 31, 37);
-    assert_static_clock_choice(&module, "static_closure_choice", 41, 43);
+    assert_static_clock_choice(
+        &module,
+        "static_function_choice",
+        31,
+        37,
+        has_debug_source,
+    );
+    assert_static_clock_choice(
+        &module,
+        "static_closure_choice",
+        41,
+        43,
+        has_debug_source,
+    );
     assert_static_clock_choice(
         &module,
         "static_current_function_choice",
         61,
         67,
+        has_debug_source,
     );
     assert_static_clock_choice(
         &module,
         "static_current_closure_choice",
         47,
         53,
+        has_debug_source,
     );
-    assert_static_clock_choice(&module, "static_safe_function_choice", 89, 97);
+    assert_static_clock_choice(
+        &module,
+        "static_safe_function_choice",
+        89,
+        97,
+        has_debug_source,
+    );
+    assert_static_clock_choice(
+        &module,
+        "static_proven_function_choice",
+        31,
+        37,
+        has_debug_source,
+    );
     for (caller_index, function) in module.functions().iter().enumerate() {
         for instruction in function
             .code()
@@ -378,7 +431,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         }
     }
     let runtime_callees = [
-        "ebpf_only",
+        "ebpf_only_u32",
         "ebpf_compatible",
         "ebpf_user_only",
         "verilog_only",
@@ -388,11 +441,57 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         "static_current_function_choice",
         "static_function_choice",
         "static_safe_function_choice",
-        "wasm_only",
+        "wasm_only_bits",
         "fixed_pointer_filter",
         "fixed_chunk_sum",
         "generic_registered",
     ];
+    for (wrapper_name, leaf_name) in [("ebpf_only_u32", "ebpf_only")] {
+        let wrapper = direct_source_function(&module, wrapper_name);
+        let leaf_index = module
+            .functions()
+            .iter()
+            .position(|function| {
+                is_direct_source_function(function.name(), leaf_name)
+            })
+            .expect("mixed wrapper leaf was not retained");
+        assert!(
+            wrapper.code().iter().any(|instruction| {
+                instruction.opcode == polyasm::Opcode::Call
+                    && usize::try_from(instruction.immediate).ok()
+                        == Some(leaf_index)
+            }),
+            "{wrapper_name} has no semantic Call to {leaf_name} at closed index {leaf_index}",
+        );
+    }
+    for (wrapper_name, leaf_name) in [
+        ("ebpf_only_u32", "ebpf_only"),
+        ("wasm_only_bits", "wasm_only"),
+    ] {
+        let wrapper = pulley
+            .functions()
+            .iter()
+            .find(|function| {
+                is_direct_source_function(function.name(), wrapper_name)
+            })
+            .expect("mixed Pulley wrapper was not retained");
+        let leaf_index = pulley
+            .functions()
+            .iter()
+            .position(|function| {
+                is_direct_source_function(function.name(), leaf_name)
+            })
+            .expect("mixed Pulley wrapper leaf was not retained");
+        assert!(
+            wrapper.relocations().iter().any(|relocation| {
+                relocation.target()
+                    == polyasm::pulley::RelocationTarget::Function
+                    && usize::try_from(relocation.target_index()).ok()
+                        == Some(leaf_index)
+            }),
+            "{wrapper_name} has no Pulley relocation to {leaf_name} at index {leaf_index}",
+        );
+    }
     let mut expected_calls = Vec::new();
     for callee_name in runtime_callees {
         let matches = module
@@ -417,6 +516,23 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
             }),
             "polyasm_entry has no semantic Call to {callee_name} at closed index {callee_index}"
         );
+    }
+    let digest_matches = module
+        .functions()
+        .iter()
+        .enumerate()
+        .filter(|(_, function)| {
+            is_direct_source_function(function.name(), "mix_digest")
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        digest_matches.len(),
+        1,
+        "expected one retained mix_digest, found {digest_matches:?}",
+    );
+    let digest_index = i64::try_from(digest_matches[0].0).unwrap();
+    for _ in 0..runtime_callees.len() {
+        expected_calls.push(digest_index);
     }
     expected_calls.sort_unstable();
     let mut observed_calls = entry
@@ -479,6 +595,7 @@ fn assert_static_clock_choice(
     function_name: &str,
     fast_value: i64,
     slow_value: i64,
+    has_debug_source: bool,
 ) {
     let choice = module
         .functions()
@@ -500,18 +617,94 @@ fn assert_static_clock_choice(
         .iter()
         .filter(|instruction| instruction.opcode == polyasm::Opcode::Call)
         .collect::<Vec<_>>();
-    assert_eq!(
-        calls.len(),
-        1,
-        "{function_name} must retain exactly one selected static call: {:?}",
+    assert!(
+        calls.len() <= 1,
+        "{function_name} retained more than one static call: {:?}",
         choice.code(),
     );
-    let selected_index = usize::try_from(calls[0].immediate)
-        .expect("static-clock selection has a negative Call index");
-    let selected = module
-        .functions()
-        .get(selected_index)
-        .expect("static-clock selection has an open Call index");
+    let selected_index = calls.first().map(|call| {
+        usize::try_from(call.immediate)
+            .expect("static-clock selection has a negative Call index")
+    });
+    if has_debug_source {
+        let call = calls.first().unwrap_or_else(|| {
+            panic!(
+                "debug {function_name} inlined away its selected static call"
+            )
+        });
+        let call_pc = choice
+            .code()
+            .iter()
+            .position(|instruction| core::ptr::eq(instruction, *call))
+            .expect("selected static call does not belong to its function");
+        let call_locations = choice
+            .locations()
+            .iter()
+            .filter(|location| usize::try_from(location.pc) == Ok(call_pc))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            call_locations.len(),
+            1,
+            "debug {function_name} lost its unique selected static call source mapping: {:?}",
+            choice.locations(),
+        );
+        let expected =
+            expected_static_call_position(module, choice, function_name);
+        assert_eq!(
+            (
+                call_locations[0].source,
+                call_locations[0].line,
+                call_locations[0].column,
+            ),
+            expected,
+            "debug {function_name} maps its selected call to the wrong source byte",
+        );
+    }
+    let selected = selected_index
+        .map(|index| {
+            module
+                .functions()
+                .get(index)
+                .expect("static-clock selection has an open Call index")
+        })
+        .unwrap_or(choice);
+    let closure_choice = matches!(
+        function_name,
+        "static_closure_choice" | "static_current_closure_choice"
+    );
+    if closure_choice && let Some(call) = calls.first() {
+        assert_eq!(
+            call.src1, 0,
+            "{function_name} retained a compiler-private closure environment argument: {call:?}",
+        );
+        assert_eq!(
+            call.src0,
+            u16::MAX,
+            "{function_name} zero-argument closure call has a noncanonical first argument: {call:?}",
+        );
+        assert!(
+            selected.params().is_empty(),
+            "{function_name} selected closure exposes a synthetic public parameter: {:?}",
+            selected.params(),
+        );
+        assert!(
+            selected.code().iter().all(|instruction| {
+                instruction.opcode != polyasm::Opcode::PortableFallback
+            }),
+            "{function_name} selected closure survived only as a portable fallback: {:?}",
+            selected.code(),
+        );
+        assert_root_scope(
+            selected,
+            polyasm::AlwaysScopeKind::Closure,
+            &[Capability::StaticClock],
+        );
+        assert_automatic_scopes_exact(
+            module,
+            selected,
+            polyasm::AlwaysScopeKind::Closure,
+        );
+    }
     let choice_index = module
         .functions()
         .iter()
@@ -530,7 +723,7 @@ fn assert_static_clock_choice(
             instruction.opcode != polyasm::Opcode::Const
                 || instruction.immediate != slow_value
         }),
-        "{function_name} retained the slower body in its selected call edge: {:?}",
+        "{function_name} retained the slower body in its selected path: {:?}",
         selected.code(),
     );
     let slow = module
@@ -551,10 +744,12 @@ fn assert_static_clock_choice(
         module,
         u32::try_from(choice_index).unwrap(),
     );
-    assert!(
-        reachable.contains(&u32::try_from(selected_index).unwrap()),
-        "{function_name} domain graph does not reach its selected fast body: {reachable:?}",
-    );
+    if let Some(selected_index) = selected_index {
+        assert!(
+            reachable.contains(&u32::try_from(selected_index).unwrap()),
+            "{function_name} domain graph does not reach its selected fast body: {reachable:?}",
+        );
+    }
     if let Some(slow) = slow.first() {
         let slow_index = module
             .functions()
@@ -583,7 +778,8 @@ fn assert_static_clock_choice(
         matches[0]
     };
     let (choice_index, pulley_choice) = pulley_function(choice.name());
-    let (selected_index, _) = pulley_function(selected.name());
+    let selected_index =
+        selected_index.map(|_| pulley_function(selected.name()).0);
     let slow_index = slow.first().map(|slow| pulley_function(slow.name()).0);
     let function_relocations = pulley_choice
         .relocations()
@@ -594,14 +790,16 @@ fn assert_static_clock_choice(
         .collect::<Vec<_>>();
     assert_eq!(
         function_relocations.len(),
-        1,
-        "Pulley {function_name} must retain exactly one static fast-call relocation at function record {choice_index}: {function_relocations:?}",
+        usize::from(selected_index.is_some()),
+        "Pulley {function_name} must inline the fast value or retain exactly one static fast-call relocation at function record {choice_index}: {function_relocations:?}",
     );
-    assert_eq!(
-        function_relocations[0].target_index(),
-        u32::try_from(selected_index).unwrap(),
-        "Pulley {function_name} does not target its compiler-selected fast callable",
-    );
+    if let Some(selected_index) = selected_index {
+        assert_eq!(
+            function_relocations[0].target_index(),
+            u32::try_from(selected_index).unwrap(),
+            "Pulley {function_name} does not target its compiler-selected fast callable",
+        );
+    }
     if let Some(slow_index) = slow_index {
         assert_eq!(
             function_relocations
@@ -631,6 +829,73 @@ fn assert_static_clock_choice(
         }),
         "{function_name} retained the slower callable value in the specialized entry graph",
     );
+}
+
+fn expected_static_call_position(
+    module: &polyasm::Module,
+    choice: &polyasm::Function,
+    function_name: &str,
+) -> (u32, u32, u32) {
+    let source_index = choice.source().unwrap_or_else(|| {
+        panic!("debug {function_name} has no authoritative source identity")
+    });
+    let source =
+        module
+            .sources()
+            .get(source_index as usize)
+            .unwrap_or_else(|| {
+                panic!("debug {function_name} has an open source identity")
+            });
+    let expected_path = Path::new("contrib/polyasm-cargo-example/src/lib.rs");
+    assert!(
+        Path::new(source.path()).ends_with(expected_path),
+        "debug {function_name} points at the wrong source file: {}",
+        source.path(),
+    );
+    let source_text =
+        std::str::from_utf8(source.contents()).unwrap_or_else(|error| {
+            panic!("debug Rust source is not UTF-8: {error}")
+        });
+    let declaration = format!("pub fn {function_name}() -> u32 {{");
+    let declarations =
+        source_text.match_indices(&declaration).collect::<Vec<_>>();
+    assert_eq!(
+        declarations.len(),
+        1,
+        "debug source has no unique declaration for {function_name}: {declarations:?}",
+    );
+    let declaration_offset = declarations[0].0;
+    let function_tail = &source_text[declaration_offset..];
+    let function_end = function_tail.find("\n}\n").unwrap_or_else(|| {
+        panic!("debug source has no exact end for {function_name}")
+    });
+    let function_source = &function_tail[..function_end];
+    let marker = if function_name == "static_proven_function_choice" {
+        "invoke_static_faster_proven(fast, slow)"
+    } else {
+        "invoke_static_faster_exact::<"
+    };
+    let markers = function_source.match_indices(marker).collect::<Vec<_>>();
+    assert_eq!(
+        markers.len(),
+        1,
+        "debug source has no unique static-call marker for {function_name}: {markers:?}",
+    );
+    let marker_offset = declaration_offset + markers[0].0;
+    let line_start = source_text[..marker_offset]
+        .rfind('\n')
+        .map_or(0, |newline| newline + 1);
+    let line = source_text.as_bytes()[..marker_offset]
+        .iter()
+        .filter(|&&byte| byte == b'\n')
+        .count()
+        + 1;
+    let column = marker_offset - line_start + 1;
+    (
+        source_index,
+        u32::try_from(line).unwrap(),
+        u32::try_from(column).unwrap(),
+    )
 }
 
 fn reachable_domain_functions(

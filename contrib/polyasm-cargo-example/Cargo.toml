@@ -10,7 +10,7 @@ keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
 # This package is the compatibility probe for the vendored stage1 compiler.
-# Keep its MSRV at the compiler release carried in `3rd/rust/src/version`.
+# Keep its MSRV at the compiler release carried in `3rd/contrib/rust/src/version`.
 rust-version = { workspace = true }
 homepage = { workspace = true }
 repository = { workspace = true }

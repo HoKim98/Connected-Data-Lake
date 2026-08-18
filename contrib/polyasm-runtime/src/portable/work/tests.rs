@@ -1,5 +1,5 @@
 use alloc::{rc::Rc, vec, vec::Vec};
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 
 #[cfg(feature = "compiler")]
 use polyasm::{
@@ -30,6 +30,8 @@ const START_EVENT: u8 = 20;
 const POLL_EVENT: u8 = 21;
 const DROP_EVENT: u8 = 22;
 const DEALLOC_EVENT: u8 = 23;
+const FINALIZE_CANCELLED_EVENT: u8 = 24;
+const FINALIZE_READY_EVENT: u8 = 25;
 const WORK_ID: u32 = 7;
 
 #[cfg(feature = "compiler")]
@@ -93,6 +95,85 @@ impl Host for CountingHost {
         pc: u32,
     ) -> Result<u64> {
         <Self as PortableHost>::call(self, id, args, memory, function, pc)
+    }
+}
+
+#[derive(Clone)]
+struct FinalizingHost {
+    authority: Rc<Cell<bool>>,
+    fail: bool,
+    inner: CountingHost,
+    pending_once: bool,
+}
+
+impl PortableHost for FinalizingHost {
+    #[inline]
+    fn supports(&self, id: Id) -> bool {
+        self.inner.supports(id)
+    }
+
+    #[inline]
+    fn call(
+        &mut self,
+        id: Id,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> Result<u64> {
+        self.inner.call(id, args, memory, function, pc)
+    }
+}
+
+impl Host for FinalizingHost {
+    fn finalize_work(&mut self, cancelled: bool) -> Result<()> {
+        self.inner.events.borrow_mut().push(if cancelled {
+            FINALIZE_CANCELLED_EVENT
+        } else {
+            FINALIZE_READY_EVENT
+        });
+        if self.pending_once && !cancelled {
+            self.pending_once = false;
+            return Err(Error::new(
+                ErrorKind::TerminationPending,
+                NO_LOCATION,
+                NO_LOCATION,
+            ));
+        }
+        self.authority.set(false);
+        if self.fail {
+            Err(Error::new(ErrorKind::Trap, NO_LOCATION, NO_LOCATION))
+        } else {
+            Ok(())
+        }
+    }
+
+    #[inline]
+    fn syscall(
+        &mut self,
+        request: crate::SyscallRequest,
+        memory: crate::SyscallBuffer<'_>,
+        function: u32,
+        pc: u32,
+    ) -> Result<u64> {
+        self.inner.syscall(request, memory, function, pc)
+    }
+
+    #[inline]
+    fn supports_portable(&self, id: Id) -> bool {
+        self.inner.supports_portable(id)
+    }
+
+    #[inline]
+    fn portable_call(
+        &mut self,
+        id: Id,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> Result<u64> {
+        self.inner.portable_call(id, args, memory, function, pc)
     }
 }
 
@@ -602,6 +683,32 @@ fn counting_module(
     (module, events)
 }
 
+fn finalizing_module(
+    fail: bool,
+    pending_once: bool,
+) -> (
+    PolyasmWorkModule<FinalizingHost>,
+    Rc<Cell<bool>>,
+    Rc<RefCell<Vec<u8>>>,
+) {
+    let authority = Rc::new(Cell::new(true));
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let host = FinalizingHost {
+        authority: authority.clone(),
+        fail,
+        inner: CountingHost {
+            events: events.clone(),
+            trap: None,
+        },
+        pending_once,
+    };
+    let module = PolyasmWorkModule::decode(&counting_artifact(4096))
+        .unwrap()
+        .with_host(host)
+        .unwrap();
+    (module, authority, events)
+}
+
 #[test]
 fn guest_u32_layout_is_decoded_only_as_little_endian_fields() {
     let layout = decode_layout(&wire([8, 4, 4, 4, 16, 8])).unwrap();
@@ -651,6 +758,117 @@ fn numeric_module_runs_the_complete_guest_work_lifecycle() {
     // SAFETY: alloc_raw validated this complete fixed-memory range and
     // the fixed allocation remains alive for the whole work lifetime.
     assert_eq!(unsafe { phy.read() }, 42);
+}
+
+#[test]
+fn host_finalization_is_once_after_drop_and_before_dealloc() {
+    let (module, authority, events) = finalizing_module(false, false);
+    let instantiate = || module.get(WORK_ID).unwrap().instantiate().unwrap();
+
+    let mut cancelled = instantiate();
+    events.borrow_mut().clear();
+    assert_eq!(cancelled.start(), GuestPoll::Pending);
+    drop(cancelled);
+    assert!(!authority.get());
+    assert_eq!(
+        *events.borrow(),
+        [
+            START_EVENT,
+            DROP_EVENT,
+            FINALIZE_CANCELLED_EVENT,
+            DEALLOC_EVENT,
+        ]
+    );
+
+    authority.set(true);
+    events.borrow_mut().clear();
+    let mut ready = instantiate();
+    events.borrow_mut().clear();
+    assert_eq!(ready.start(), GuestPoll::Pending);
+    assert_eq!(ready.poll(), GuestPoll::Ready);
+    drop(ready);
+    assert!(!authority.get());
+    assert_eq!(
+        *events.borrow(),
+        [START_EVENT, POLL_EVENT, FINALIZE_READY_EVENT, DEALLOC_EVENT,]
+    );
+}
+
+#[test]
+fn finalization_error_is_preserved_after_revocation_and_not_retried() {
+    let (module, authority, events) = finalizing_module(true, false);
+    let mut work = module.get(WORK_ID).unwrap().instantiate().unwrap();
+    events.borrow_mut().clear();
+
+    assert_eq!(work.start(), GuestPoll::Pending);
+    work.cancel_live();
+    let error = work.finalize_host(true).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Trap);
+    assert!(!authority.get());
+    drop(work);
+    assert_eq!(
+        *events.borrow(),
+        [
+            START_EVENT,
+            DROP_EVENT,
+            FINALIZE_CANCELLED_EVENT,
+            DEALLOC_EVENT,
+        ]
+    );
+}
+
+#[test]
+fn pending_finalization_retains_authority_and_retries_before_dealloc() {
+    let (module, authority, events) = finalizing_module(false, true);
+    let mut work = module.get(WORK_ID).unwrap().instantiate().unwrap();
+    events.borrow_mut().clear();
+
+    assert_eq!(work.start(), GuestPoll::Pending);
+    assert_eq!(work.poll(), GuestPoll::Ready);
+    let error = work.finalize_host(false).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::TerminationPending);
+    assert!(authority.get());
+    assert_eq!(
+        *events.borrow(),
+        [START_EVENT, POLL_EVENT, FINALIZE_READY_EVENT,]
+    );
+
+    work.finalize_host(false).unwrap();
+    assert!(!authority.get());
+    drop(work);
+    assert_eq!(
+        *events.borrow(),
+        [
+            START_EVENT,
+            POLL_EVENT,
+            FINALIZE_READY_EVENT,
+            FINALIZE_READY_EVENT,
+            DEALLOC_EVENT,
+        ]
+    );
+}
+
+#[test]
+fn drop_cancels_pending_finalization_before_dealloc() {
+    let (module, authority, events) = finalizing_module(false, true);
+    let mut work = module.get(WORK_ID).unwrap().instantiate().unwrap();
+    events.borrow_mut().clear();
+
+    assert_eq!(work.start(), GuestPoll::Pending);
+    assert_eq!(work.poll(), GuestPoll::Ready);
+    drop(work);
+
+    assert!(!authority.get());
+    assert_eq!(
+        *events.borrow(),
+        [
+            START_EVENT,
+            POLL_EVENT,
+            FINALIZE_READY_EVENT,
+            FINALIZE_CANCELLED_EVENT,
+            DEALLOC_EVENT,
+        ]
+    );
 }
 
 #[cfg(feature = "compiler")]

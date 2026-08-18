@@ -102,22 +102,20 @@ This is not permission to dereference an arbitrary integer address. Pointer
 escape, an unknown base, invalid alignment, or an unproved range is rejected as
 shown in the [ineligible tutorial](ebpf-ineligible.md).
 
-The current rolled-back compiler does **not** yet accept this example in an
-ordinary debug build. MIR inserts both alignment and null-pointer assertions;
-the normalized proof discharges the alignment assertion but reports the null
-assertion as an unmodelled panic path at `*b`. Disabling only the compiler's
-`CheckNull` pass makes the unchanged proof compile, whereas disabling only
-`CheckAlignment` does not. That isolation is diagnostic evidence, not a
-supported workaround: the required UB check must stay enabled.
+The current-source compiler accepts this unchanged proof in an ordinary debug
+build with rustc's alignment and null-pointer UB checks enabled. The normalized
+proof discharges both compiler assertions from the local allocation's retained
+provenance; no disabled pass, wrapper, or target-specific source branch is
+needed.
 
-Release has a second compiler-owned defect. The semantic graph classifies the
-Rust result as signed `I32`, while the linked Pulley contract classifies its
-unextended 32-bit ABI value as `U32`; final lowering therefore serializes this
-function with capability mask zero and a `PortableFallback` body. A separate
-`u32` local-pointer function lowers normally, which isolates the problem to the
-signed ABI boundary rather than generic local provenance. Until both compiler
-paths agree, the snippet above documents the required contract and current
-failure; it is not an eBPF preparation or execution success.
+Release preserves the exact signed `I32` result across the semantic graph and
+linked Pulley call boundary. Both this function and its `u32` checking caller
+contain no `PortableFallback`. The focused release gate executes the signed
+body with PolyASM's internal user-space eBPF machine and obtains `42`; the
+privileged mixed-artifact gate executes its source-anchored block through the
+kernel eBPF lane and joins the unique preparation, route, Linux scope, and
+completed backend receipt. These results establish the local round trip above,
+not arbitrary-pointer eligibility.
 
 ## 4. Kernel eBPF versus user-space eBPF
 

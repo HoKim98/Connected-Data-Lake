@@ -17,7 +17,8 @@ mod scope_contract;
 #[path = "mixed_artifact/source_contract.rs"]
 mod source_contract;
 
-pub(super) use execution::assert_one_mixed_run;
+pub(super) use entry_evidence::expected_mixed_digest;
+pub(super) use execution::assert_one_reachable_mixed_run;
 pub(super) use module_contract::assert_mixed_module;
 pub(super) use scope_contract::{
     assert_compiler_markers_erased, decode_pulley, is_direct_source_function,
