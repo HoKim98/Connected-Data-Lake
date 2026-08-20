@@ -1,7 +1,5 @@
 extern crate alloc;
 
-use alloc::vec::Vec;
-
 #[path = "ebpf_elf.rs"]
 mod elf;
 mod encoding;
@@ -11,6 +9,16 @@ mod tests;
 #[path = "ebpf_abi.rs"]
 mod user_abi;
 mod validation;
+
+use alloc::vec::Vec;
+
+use crate::{
+    capability::{AnalysisHints, Capability, FunctionAnalyzer},
+    error::{Error, ErrorKind, Result},
+    graph::Function,
+};
+
+use self::lowering::{lower_program, lower_user_program};
 
 pub(crate) use self::validation::{validate_program, validate_user_program};
 pub use self::{
@@ -23,13 +31,6 @@ pub use self::{
         USER_EBPF_FIRST_PARAMETER_REGISTER, USER_EBPF_MAX_PARAMETERS,
         USER_EBPF_RESULT_REGISTER, UserEbpfAbi,
     },
-};
-
-use self::lowering::{lower_program, lower_user_program};
-use crate::{
-    capability::{AnalysisHints, Capability, FunctionAnalyzer},
-    error::{Error, ErrorKind, Result},
-    graph::Function,
 };
 
 /// Emits a verifier-oriented raw eBPF/XDP instruction stream.
@@ -52,6 +53,7 @@ impl EbpfEmitter {
     }
 
     /// Emits a raw little-endian `struct bpf_insn` stream.
+    #[inline]
     pub fn emit(&self, function: &Function) -> Result<Vec<u8>> {
         self.emit_with_memory(function, 1)
     }
@@ -106,6 +108,7 @@ impl EbpfEmitter {
 }
 
 impl Default for EbpfEmitter {
+    #[inline]
     fn default() -> Self {
         Self::new(EbpfProgramKind::Ebpf)
     }
@@ -122,6 +125,7 @@ pub struct UserEbpfEmitter;
 
 impl UserEbpfEmitter {
     /// Emits a raw little-endian `struct bpf_insn` stream.
+    #[inline]
     pub fn emit(&self, function: &Function) -> Result<Vec<u8>> {
         self.emit_with_memory(function, 1)
     }

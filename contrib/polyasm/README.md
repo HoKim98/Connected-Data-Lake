@@ -369,16 +369,21 @@ only because its x86_64 assembly entry is outside the PolyASM target, while the
 nested guest builds use the linked `polyasm-stage1` Cranelift toolchain.
 
 The cfg- and macro-free source contains 14 workloads with full CFG provenance.
-Its tagged result oracle is `205499588` (`0x0c3facc4`), not the stale
-`1163023682` value, and it exercises function, zero-capture closure, and
-capturing-closure tick APIs with `(2,5)` and `(5,2)` pairs.
+The entry checks every workload against its own exact value and or-s the
+differences, so the run returns `0` if and only if all fourteen are bit-exact,
+and it exercises function, zero-capture closure, and capturing-closure tick
+APIs with `(2,5)` and `(5,2)` pairs.
 
-The commands above do not supply exact timing. Their automatic execution is
-therefore `PortableBootstrap` with `optimal=false`; `87,718,000,000 ns` is the
-generation-1 reference-Wasm equation value, not a measured optimum for this
-host. Kernel-eBPF, user-eBPF, Verilog-emulator, and internal-Wasm candidates can
-all remain visible, but visibility is not execution evidence. The deterministic
-mixed-artifact integration test supplies all three exact metrics, asks the
+The commands above supply no external timing, so that run measures its own
+regions and prints an `ExhaustiveFixedCharge` placement with `optimal=true`.
+`87,718,000,000 ns` stays on `paper-reference:` as the generation-1
+reference-Wasm equation value the measured optimum is compared against, never
+as the optimum itself. Kernel-eBPF, user-eBPF, Verilog-emulator, and
+internal-Wasm candidates can all remain visible, and visibility is still not
+execution evidence: the run executes only the lanes its own objective selected,
+which on this workload are one offload lane and the Wasm fallback. The
+deterministic mixed-artifact integration test instead supplies all three exact
+metrics, asks the
 exhaustive solver to select all four lanes in one run, and requires a one-to-one
 join between every reached preparation, route receipt, and completed backend
 event. Those supplied values are an algorithmic contract fixture scoped to
@@ -389,7 +394,7 @@ assertions. Release preserves the signed `i32` body without
 `PortableFallback`, retains the positive zero-capture closure evidence, and
 passes the exact Cargo-artifact one-run gate. That run selects `EbpfKernel`,
 `EbpfUser`, `VerilogEmulator`, and internal `Wasm`, joins each lane's unique
-preparation, route, and completed backend receipt, and returns `205499588`,
+preparation, route, and completed backend receipt, and returns `0`,
 identical to the interpreter oracle. This is execution evidence for the
 deterministic mixed-artifact contract; it is not a physical-device wall-clock
 benchmark or a paper-scenario performance result.
@@ -558,16 +563,32 @@ cargo build --locked \
 
 For C and C++, `recover-source` reproduces debug source bytes, including
 preprocessor lines. Release bytecode deliberately has no source payload and the
-command fails closed instead of inventing includes:
+command fails closed instead of inventing includes. The `target/add.c` written
+in the quick start above is also a valid C++ translation unit, so one copy
+exercises both frontends:
 
 ```bash
-./target/debug/polytime compile-c input.c -o target/input-c.poly
-./target/debug/polytime recover-source target/input-c.poly -o target/input.c
-cmp input.c target/input.c
+cp target/add.c target/add.cpp
 
-./target/debug/polytime compile-cpp input.cpp -o target/input-cpp.poly
-./target/debug/polytime recover-source target/input-cpp.poly -o target/input.cpp
-cmp input.cpp target/input.cpp
+./target/debug/polytime compile-c target/add.c -o target/add-c.poly
+./target/debug/polytime recover-source target/add-c.poly -o target/add.recovered.c
+cmp target/add.c target/add.recovered.c
+
+./target/debug/polytime compile-cpp target/add.cpp -o target/add-cpp.poly
+./target/debug/polytime recover-source target/add-cpp.poly \
+    -o target/add.recovered.cpp
+cmp target/add.cpp target/add.recovered.cpp
+```
+
+Both `cmp` calls are silent. The release form of the same source keeps no
+payload to recover, so the last command exits non-zero with
+`polytime: module contains no recoverable source` and writes nothing:
+
+```bash
+./target/debug/polytime compile-c target/add.c --release \
+    -o target/add-release.poly
+./target/debug/polytime recover-source target/add-release.poly \
+    -o target/add-release.c
 ```
 
 The frontends intentionally accept a hardware-oriented subset rather than all
@@ -678,15 +699,18 @@ monomorphization. HIR inspection during trait selection is provisional and is
 never reported as board timing; monomorphization and code generation both
 revalidate the exact normalized graph and concrete board type.
 
-`invoke_static_faster` accepts two `StaticCallable` values and preserves an
-`Option` result for explicitly unchecked host evidence.
-`invoke_static_faster_proven` accepts compiler-bound values, whose non-zero
-clocks have already been verified, and returns the selected output directly.
+`invoke_static_faster_proven` accepts two compiler-bound `StaticCallable`
+values, whose non-zero clocks have already been verified, and returns the
+selected output directly. It is the only comparison branch over a pair of
+`StaticCallable` values: an unmarked one would keep both bodies, because the
+`const` condition is not folded at `mir-opt-level` 0, while monomorphization
+already ran over the unfolded branch.
 The PolyASM target records the callable identities at each binding, rechecks
 the exact const schedules at the selection call, and emits one direct call to
-the faster function or zero-capture closure. The decoded debug and release
-Cargo artifacts reject a fallback body, a missing fast call, or a retained
-slow call edge. The optimizer code-generation test uses the explicitly unsafe
+the faster function or zero-capture closure. The rejected callable is proven
+and then never lowered, so the decoded debug and release Cargo artifacts
+reject a fallback body, a missing fast call, or any record of the slower body
+at all. The optimizer code-generation test uses the explicitly unsafe
 `bind_static_clock_unchecked` trust boundary to isolate that folding property;
 the MIR tests independently gate the safe marker's function identity, closure
 identity, exact schedule, and mismatch diagnostic. Those two gates do not
@@ -706,9 +730,9 @@ instead of silently choosing without compiler timing evidence.
 
 The fresh debug and release Cargo artifacts pass the marker-erasure and
 closed-reachability gates. Each static function or unit-environment closure
-choice contains the selected direct edge, contains no reachable edge to the
-slower operand, and exposes no compiler-only selection marker or
-`PortableFallback` in the selected path. The current-architecture test also
+choice contains the selected direct edge, carries no record of the slower
+operand anywhere in the module, and exposes no compiler-only selection marker
+or `PortableFallback` in the selected path. The current-architecture test also
 executes the selected function and closure and returns the independently
 checked value `84`.
 
@@ -723,15 +747,17 @@ cargo test --locked -p polyasm --no-default-features \
 cargo test --locked -p polyasm-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory \
-    --bin polytime \
-    rustc_static_clock_binding -- --nocapture
+    --test cargo_recovery \
+    current_static_selection_erases_the_marker_and_unselected_edges \
+    -- --exact --nocapture --test-threads=1
 ```
 
 The code-generation test compiles real function-item and closure choices with
 `rustc -O --emit=obj`. It reads each caller's symbol-bounded relocations from
 the native object, requires the selected fast call edge to remain, and rejects
-the slow call edge or runtime schedule comparator. The CLI tests invoke the
-real rustc frontend for the compiler-marker checks.
+the slow call edge or runtime schedule comparator. The third command runs the
+compiler-marker check inside the `cargo_recovery` target, which drives the
+linked `+polyasm-stage1` toolchain over a real crate.
 
 ## Emit another target
 
@@ -804,7 +830,7 @@ bytes; no target gets a hand-written substitute.
 
 | Tier 1 route | What is reproduced |
 | --- | --- |
-| eBPF | Cost-planned user/kernel execution, plus a strict ELF64 `EM_BPF` object with `socket`, GPL, BTF, symbol, and terminating `EXIT` records; the Linux gate observes JIT return `42` |
+| eBPF | Cost-planned user/kernel execution, plus a strict ELF64 `EM_BPF` object with `socket`, GPL, BTF, symbol, and terminating `EXIT` records; `bpftool prog run` on the loaded object observes JIT return `2` |
 | XDP | A separate strict ELF64 `EM_BPF` object with an `xdp` section; the Linux verifier/JIT gate observes `2` (`XDP_PASS`) |
 | Wasm | Import- and export-free core Wasm with a typed `polyasm.entry` custom entry record; the internal runtime executes the exact emitted bytes and returns `2` |
 | Rust | `polyasm-unknown-unknown` bytecode, exact debug-source recovery, and structural `#![no_std]` Rust that compiles and executes |
@@ -930,8 +956,9 @@ rustc \
 ```
 
 The focused Tier 1 test also links a small Rust harness against that library,
-allocates the fixed 64 KiB guest memory, calls `polyasm_entry`, and checks that
-it prints `2`.
+allocates the fixed 64 KiB guest memory, calls the emitted `polyasm_fn_0`
+entry body, and checks that it prints `2`. The same file also exposes
+`POLYASM_ENTRY` and the equivalent `polyasm_entry` wrapper.
 
 ### Verilog
 
@@ -968,12 +995,16 @@ test separately checks every supported operation and width:
 
 ```bash
 cargo test --locked -p polyasm-runtime --no-default-features \
-    --lib verilog::tests -- --nocapture
+    --features compiler --lib verilog::tests -- --nocapture
 cargo test --locked -p polyasm-runtime --no-default-features \
-    --test verilog_differential -- --nocapture
+    --features compiler --test verilog_differential -- --nocapture
 cargo test --locked -p polyasm-compiler --no-default-features \
     --test fpga_atomic -- --nocapture
 ```
+
+`polyasm-runtime` gates both its `verilog` module and the
+`verilog_differential` target on `compiler`, so that feature is required for
+either command to select anything.
 
 Run only the complete Tier 1 E2E with:
 
@@ -1041,7 +1072,7 @@ fn check_foo() {
 The Rust target resolves `foo` from authoritative MIR, includes its body in the
 same CFG analysis used for placement, and erases the assertion before runtime.
 The assertion neither consumes a saved report nor permits manual `Proof`
-construction. The [function-item tutorial](docs/ebpf-eligible.md#1-require-the-property-on-a-function-item)
+construction. The [function-item tutorial](docs/ebpf-eligible.md#1-your-first-proof)
 shows the matching compile-pass and compile-fail cases.
 
 On `polyasm-unknown-unknown`, `Always<T, Arch = Current>` is the compiler-owned
@@ -1091,32 +1122,32 @@ follows:
 | forced guarded baseline | 0 | 129 |
 
 Each retained range check contributes three deterministic runtime work ticks,
-so the automatic profile records 384 fewer ticks for this test. One host timing
-test pins the current thread to one allowed CPU, runs four warmup pairs, then
-alternates policy order over 21 samples of one million direct reads. A second
-test compiles both policies into complete import-free Wasm artifacts, uses the
-same CPU-affinity and four-pair warmup contract, then alternates 21 batches of
-20,000 full entry invocations. Both print every raw nanosecond sample plus the
-median and interquartile noise spread, verify the same returned value on every
-invocation, and require the automatic median advantage to exceed the larger
-measured spread. Run all three observations directly:
+so the automatic profile records 384 fewer ticks for this test. Wall-clock
+comparison is a benchmark and not a test, because the test profile would time
+an unoptimized build. `benches/wasm_guard.rs` refuses to run under
+`debug_assertions`, pins the thread to one allowed CPU, and compiles a second
+module — 128 proven load and store pairs plus one runtime-address load — under
+both policies. It runs four warmup pairs, then alternates policy order over 21
+paired samples of 20,000 complete entry invocations each, checking the same
+returned value on every invocation. Every sample prints both raw nanosecond
+totals and their relative saving, and the campaign line prints both medians,
+the saving quartiles, and how many pairs the guard-free artifact won. The
+benchmark fails unless the guard-free side wins a strict three-quarter
+supermajority of pairs, the paired saving's lower quartile stays positive, and
+the median paired saving exceeds the paired sample noise. Run both
+observations directly:
 
 ```bash
 cargo test --locked -p polyasm-runtime --no-default-features --features compiler \
     --lib wasm::tests::static_memory_proof_elides_guards_and_reduces_runtime_ticks \
     -- --exact --nocapture
-cargo test --locked -p polyasm-runtime --no-default-features --features compiler \
-    --lib wasm::protection::tests::wall_clock_observes_the_elided_guard_speedup \
-    -- --exact --nocapture
-cargo test --locked -p polyasm-runtime --no-default-features --features compiler \
-    --lib wasm::tests::complete_wasm_invocation_observes_static_memory_speedup \
-    -- --exact --nocapture
+cargo bench --locked -p polyasm-runtime --no-default-features --features compiler \
+    --bench wasm_guard
 ```
 
-The 21-sample wall-clock checks establish that the improvement is observed
-both at the access boundary and across full internal-Wasm invocations on the
-validation host; they deliberately do not advertise a universal percentage.
-The implementation and counters are in
+The 21 paired samples establish that the improvement is observed across full
+internal-Wasm invocations on the validation host; they deliberately do not
+advertise a universal percentage. The implementation and counters are in
 [`protection.rs`](../polyasm-runtime/src/wasm/protection.rs).
 
 ## Run the slab-backed zero-copy data path
@@ -1276,8 +1307,12 @@ Placement consumes normalized data, not a telemetry wire protocol:
 
 - `PrometheusMetrics::decode` validates and decodes Prometheus/OpenMetrics text
   and labels into the common `MetricStream`.
-- `KprobeRingBuffer::decode` validates the stable `PLYM` v1 binary record and
-  feeds lower-level kprobe/eBPF observations through that same stream.
+- `KprobeRingBuffer::decode` validates the stable `PLYM` v2 binary record and
+  feeds lower-level kprobe/eBPF observations through that same stream. A scope
+  byte selects which of the three boundaries a record publishes — target,
+  activation or closed region — so a probe can name the exact host-bound
+  identities a generation-2 lane is costed on, and `encode`,
+  `encode_activation` and `encode_region` write them back.
 - `OpenTelemetryRelay` forwards normalized observations and preserves their
   origin; OpenTelemetry is a relay, never the compiler protocol.
 - Typed `DeviceClass`, `ResourceSlice`, `Device`, and `ResourceClaim` values
@@ -1376,22 +1411,45 @@ elaborated and simulated.
 
 | Crate | Responsibility |
 | --- | --- |
-| `polyasm` | Bytecode model, fixed encoding, checksum, verifier, disassembler, and proof types |
+| `polyasm-format` | The `.poly` v5 container, its section and FNV-1a checksums, the Pulley32 image, the board ABI, and the closed syscall and work namespaces |
+| `polyasm` | Bytecode model, fixed encoding, verifier, disassembler, and `Always` proof types |
 | `polyasm-cargo-example` | Workspace-only Cargo build, run, and harness-free target test with no third-party runtime dependency |
 | `polyasm-frontend` | Rust, C, and C++ subset parsers and bytecode lowering |
 | `polyasm-compiler` | CFG lowering, capability proofs, Cost planning, telemetry/DRA, and target emitters |
 | `polyasm-runtime` | Interpreter, Cranelift JIT/AOT regions, internal Wasm fallback, memory, and syscall ABI |
+| `polyasm-host` | The numeric core host ABI bridging the runtime onto the linked `wasm-direct-core` builtins |
 | `polyasm-cli` | The `polytime` compiler, inspector, planner, emitter, and runner |
 
-Every crate has `default = []`. No production manifest forwards the
-`wasm-direct-core/std` suite: the compiler, CLI, frontend, host, and runtime
-declare empty compatibility `std` features, while `polyasm/std` only activates
-its optional default-feature-free core dependency. Test-only dev-dependency
-graphs may activate `wasm-direct-core/std` for the libtest harness (directly in
-`polyasm`, CLI, compiler, frontend, and runtime, and through the host's test
-feature union); that does not alter the production feature graph. The
-workspace-only Cargo example has no third-party runtime dependency and exposes
-an empty `std` compatibility feature.
+Those eight are every crate under `contrib/polyasm*`, and every one of them
+declares `default = []`. Exactly one third-party crate is declared by any of
+their production manifests: `cranelift-codegen`, which LANG requires as the
+only code generator. None of the eight declares a `[build-dependencies]` table,
+a parser generator, or a generated parser runtime — the Rust, C, and C++
+frontend and the Verilog emulator both parse with their own recursive descent —
+and `object` and `dynstat` are dev dependencies of `polyasm` and
+`polyasm-host`; everything else in every production graph is `wasm-direct-core`
+and the other PolyASM crates. No PolyASM manifest declares `libc` and no
+PolyASM source file calls it.
+
+One production graph nevertheless reaches `libc`, and never as a PolyASM
+dependency: `polyasm-host`'s `runtime` feature asks `wasm-direct-core` for
+`edma-blocking`, which that crate defines as implying its own `std`, and `std`
+there implies `sys = ["dep:libc"]`. Read it back with
+
+```bash
+cargo tree -e normal -p polyasm-host --no-default-features --features runtime
+```
+
+Every other PolyASM crate resolves `wasm-direct-core` with `alloc` alone —
+`alloc,foreign-lang-items` for the CLI, whose freestanding binary then owns
+the allocator, `panic_impl` and the personality that feature hands it, plus
+`foreign-lang-items` in the compiler, frontend, and runtime test graphs — and
+the same command with `-e normal,dev` shows no `libc` at all for any of them. `wasm-direct-core` stays the only
+boundary permitted to call the operating system. The one further crate named
+`polyasm-*` lives outside `contrib`: the validation-only
+`hack/polyasm/epipe-perf-runner`, which `DESIGN-POLY-CI.md` scopes and which
+links `clap` and the `wasm-direct-core` `std` suite under both of the runtimes
+it times.
 
 ## Verify the implementation
 
@@ -1417,6 +1475,12 @@ It also requires the regular Loghub dataset file
 `/opt/datasets/Thunderbird.log` and at least 26 GB free in `/dev/shm` or
 `/tmp`; neither the ePipe input path nor the generated SF100 Q6 input can be
 replaced by a fixture.
+
+The gate also uses the installed nightly plus `rust-src` to check the no-std
+Cranelift compiler and JIT crates for `aarch64-unknown-linux-gnu` and
+`riscv64gc-unknown-linux-gnu` with an offline, locked `core`/`alloc` sysroot
+build.
+These are compile checks only; they do not link, execute, or emulate AArch64 or RISC-V binaries.
 
 The command is the intended aggregate gate. Its presence does not establish a
 successful run, and no current result is credited unless the corresponding
@@ -1483,6 +1547,58 @@ gateway's conservative bounds and the campaign scripts remain implementation
 intent until the unchanged artifacts build and the full forward/reverse
 campaigns pass on the same host.
 
+### The Wasmtime comparison path
+
+The ePipe comparison is defined by its artifacts, not by a script.
+`contrib/demo-epipe-guest` is the exact eight-scalar `epipe/consume` guest: one
+`#[export(namespace = "epipe", name = "consume")]` function whose entire
+interface is capability, offset, size, chunk size, ring capacity, pool minimum
+chunks, timeout, and fold kind as `u64`. It carries no payload pointer and no
+payload length, so neither engine can be handed a different amount of work
+through its signature. That single source is compiled twice, unmodified, to
+`wasm32-unknown-unknown` and to `polyasm-unknown-unknown` under the same
+profile and the same empty feature selection.
+
+`hack/polyasm/epipe-perf-runner` is likewise one host source compiled twice
+with exactly one engine feature. `polyasm` links `polyasm-host` and
+`polyasm-runtime`; `wasmtime` links `wasm-direct-core/dylib-wasm-wasmtime`.
+Selecting neither or both is a `compile_error!`, so no binary can hold both
+engines and the two dependency closures stay disjoint; the gate builds both
+rejected combinations and requires that exact diagnostic. Both builds present
+the same `clap` interface, install the same numeric capability over the same
+region, register the same `regionsrc` and `noop` elements, consume the same
+`contrib/demo-cxl-guest-runner` producer on the same pinned CPU, and time
+themselves with the linked `crates/dynstat` `TrialTimer` over
+`CLOCK_MONOTONIC_RAW`.
+
+Neither timed region contains module preparation. The Wasmtime build loads an
+ahead-of-time artifact compiled from the same `.wasm` by the same Wasmtime
+version, and the PolyASM build decodes, hosts, and instantiates its `.poly`
+work before the timer starts. Both stop the timer immediately after the identical terminal
+identity check named by `TIMER_BOUNDARY`, so PolyASM's backend-evidence
+verification is outside the boundary and the Wasmtime build performs no
+matching work inside it. Each run prints one `EPIPE_PERF_RESULT` line carrying
+the engine, boundary, timing schema, clock, start, stop, and elapsed
+nanoseconds, run tag, observed bytes, fold, and fold value, and every producer
+terminal, consumer terminal, and payload oracle must agree before a row counts.
+
+Two payload patterns run in a Wasmtime-first campaign and in a
+PolyASM-first reverse campaign, each with two warmups and nine measured
+samples per engine. The gate records every raw row, recomputes every median
+from those rows in a separate replay, and requires
+PolyASM to be strictly faster in all four pattern/order cells;
+an equal median is a failure, not a pass. The Thunderbird
+`log-filter` and `log-filter-sha256` exports apply the same rule over the
+paper's 12-size 512 B through 1 MiB chunk sweep with five warmups and 300
+measured samples per cell in both engine orders: every timed output must match
+the native byte oracle, and both orders require a strictly faster PolyASM
+median. Around both campaigns the gate audits each binary's normal dependency
+closure and `ldd` output for an external WebAssembly or Tier 1 runtime and
+traces the PolyASM process for any `execve` that escapes the internal runtime.
+
+That is the path and its policy. It is not a result. No measurement from either
+campaign is recorded in this guide, and the blockers listed above still stand.
+
 The individual crate commands are:
 
 ```bash
@@ -1506,15 +1622,38 @@ cargo bench --locked -p polyasm-compiler \
     --bench feriver --no-default-features
 ```
 
-[FERIVer](https://arxiv.org/pdf/2504.05284) reports a 5.31 MIPS peak for qsort
-RV32I ISS/RTL cross-verification in section 4.2. The PolyASM number now measures
-the same kind of work: one function-accurate RV32I ISS and one independently
-decoded RTL-style fetch/decode/execute/memory/writeback state machine both
-execute every raw 32-bit instruction, then a lockstep arbiter compares all 32
-GPRs and PC at that instruction boundary. Only an instruction retired by both
-models and followed by all 33 comparisons enters the MIPS numerator. The DUT
-is an internally implemented software RTL FSM with no external execution
-runtime, not a claim that PicoRV32 was synthesized on the benchmark host.
+[FERIVer](https://arxiv.org/pdf/2504.05284) proposes exactly three RV32I
+workloads in section 4.2 — “skew sort (ssort), quick sort (qsort), and message
+digest algorithm 5 (md5)” — and publishes a FERIVer verification speed for
+them in two figures. Figure 6 plots those three workloads on FERIVer,
+Verilator and XSim; it carries no error-rate dimension and precedes section
+4.2's manual “workload.mem” error injection. Figure 7 repeats the same three
+on its “Benchmarks” axis, and its legend names four DUT error rates, “Error
+Rate 0%”, “Error Rate 10%”, “Error Rate 20%” and “Error Rate 50%”. Figure 6
+adds no workload and no error rate outside that matrix, so those twelve
+workload/error-rate cells are every FERIVer verification speed the paper
+plots: figure 5 plots illustrative processing time for a hypothetical
+five-instruction case, not a measured speed, and figure 6's “167 x”, “177 x”,
+“150 x”, “20 x”, “21 x” and “35 x” labels are speed-up ratios over XSim and
+Verilator, not further FERIVer speeds. The paper's two remaining FERIVer
+speeds are prose: the abstract's rounded “5 million instructions per second
+(MIPS)”, which names no workload and is quoted with the 150x XSim and 35x
+Verilator ratios that figure 6 prints on its ssort row, and section 4.2's 5.31
+MIPS qsort peak. The gate below runs every one of the twelve: nothing is
+dropped, and nothing outside the paper is added. Section 4.2 reports that “the
+observed verification speed of FERIVer is up to 5.31 MIPS measured when
+running the qsort benchmark”, so 5.31 MIPS is the highest speed the paper
+reports for any workload at any error rate, and a cell that strictly exceeds
+it strictly exceeds every cell the paper publishes.
+
+The PolyASM number measures the same kind of work: one function-accurate RV32I
+ISS and one independently decoded RTL-style state machine — fetch, decode,
+execute, memory, writeback — both execute every raw 32-bit instruction, then a
+lockstep arbiter compares all 32 GPRs and PC at that instruction boundary. Only
+an instruction retired by both models and followed by all 33 comparisons enters
+the MIPS numerator. The DUT is an internally implemented software RTL FSM with
+no external execution runtime, not a claim that PicoRV32 was synthesized on the
+benchmark host.
 
 The three images execute real algorithms rather than repeated graph shapes.
 Their names follow FERIVer's published cells, but the paper does not publish
@@ -1536,27 +1675,51 @@ like-for-like only at the level the paper makes reproducible: the same three
 published cell labels, actual RV32I instruction execution by two independent
 models, instruction-level architectural-state comparison, the same normalized
 verified-instructions-per-second unit, and the paper's 5.31 MIPS peak as the
-strict threshold. The paper and public sources do not provide a byte-identical
-artifact or same-host rerun, so this is a normalized published-peak comparison,
-not a same-machine speedup ratio. In particular, the `ssort` row is a
-transparent workload proxy, not a claim to reproduce FERIVer's unpublished
-skew-sort program.
+strict threshold. The paper links no artifact, so this is a normalized
+published-peak comparison, not a same-machine speedup ratio. The two numbers
+are also produced on different hardware: FERIVer runs its ISS on the AMD Zynq
+XC7Z020 PS, a dual-core ARM Cortex-A9, with the PicoRV32I DUT in the Artix-7
+PL, while the PolyASM cells are timed on the benchmark host CPU, so part of
+the margin is host speed and is not attributable to the removed stages. In
+particular, the `ssort` row is a transparent workload proxy, not a claim to
+reproduce FERIVer's unpublished skew-sort program.
 
-Every workload runs at 0%, 10%, 20%, and 50% DUT mismatch rates. A fault at
-each 10th, 5th, or 2nd retirement changes a monitored RTL register after the
-DUT transition and before comparison. `FailFast` stops at the first generated
-checkpoint. `FailThrough` retains the checkpoint, restores the DUT from the
-reference architectural state, and verifies the rest of the program. The
-fail-through tests cover all 12 cells, exact mismatch counts, final algorithm
-outputs, and the bounded trace. Separate fail-fast tests cover every cell and
-require the first scheduled checkpoint in faulted cells. The release benchmark
-pins itself to one CPU, performs three untimed warmups, and records 21
-independent wall-clock samples for every cell. Each raw sample processes at
-least 250,000 dual-model instructions, so every cell processes at least 5.25
-million measured instructions. It aborts unless the minimum—not merely the
-median or aggregate—of all 21 samples strictly exceeds 5.31 MIPS. The validator
-independently recomputes every raw throughput, the per-cell minimum and median,
-and the exact 252-sample campaign cardinality:
+FERIVer parameterizes how often the two models are compared: section 3.2's
+`strobe_counter` selects the interleave, and its worked example pauses “after
+every 3 instructions when strobe_counter is set to 3”. The PolyASM path fixes
+that interval at one and compares after every retirement, so none of the
+measured throughput comes from checking less often than the paper's framework
+does, and the MIPS numerator counts only instructions both models retired and
+the arbiter then compared.
+
+Every workload runs at figure 7's four DUT mismatch rates, 0%, 10%, 20% and
+50%. A fault at each 10th, 5th, or 2nd retirement changes a monitored RTL
+register after the DUT transition and before comparison. Section 4.2 injects
+its errors by modifying instructions in `workload.mem` instead, so a cell
+reproduces the paper's mismatch rate, not its injection mechanism: both
+PolyASM models fetch from one immutable image, and `verify` rejects any
+retirement whose two instruction words differ. `FailFast` stops at
+the first generated checkpoint. `FailThrough` retains the checkpoint, restores
+the DUT from the reference architectural state, and verifies the rest of the
+program. The fail-through tests cover all 12 cells, exact mismatch counts,
+final algorithm outputs, and the bounded trace. A separate fail-fast test
+covers every cell and requires the first scheduled checkpoint in faulted
+cells. One further test walks figure 5's illustrative five-instruction
+scenario, where the DUT fails on the fourth instruction, and requires
+detection at exactly that boundary and an identical architectural state in
+both models after the recovery. The release benchmark pins itself to one CPU,
+performs three untimed warmups, and records 21 independent wall-clock samples
+for every cell. Every timed cell runs `FailThrough`, so a faulted cell
+verifies its workload to completion instead of stopping at its first
+checkpoint; `FailFast` truncates a faulted run and is therefore a correctness
+test only, never a timed cell. Each raw sample processes at least 250,000
+dual-model instructions, so every cell processes at least 5.25 million
+measured instructions. It aborts unless the minimum—not merely the median or
+aggregate—of all 21 samples strictly exceeds 5.31 MIPS, and it applies that
+rule to each of the 12 cells separately: the threshold is never averaged over
+cells, and no cell passes on another cell's margin. The validator
+independently recomputes every raw throughput, the per-cell minimum and
+median, and the exact 252-sample campaign cardinality:
 
 | RV32I workload | 0% error | 10% error | 20% error | 50% error |
 | --- | ---: | ---: | ---: | ---: |
@@ -1569,11 +1732,17 @@ path covers FERIVer's published dual-model observation surface and that direct
 in-process state comparison removes the published PCAP, QEMU, replay, and
 reconstruction stages while comparing one additional architectural word.
 Those predicates are not treated as performance evidence; only the CPU-pinned
-raw measurements establish the normalized throughput result. The benchmark
-does not isolate each factor or claim physical-FPGA resource dominance. Both
-models consume
-the same immutable fixed instruction image, keep separate register files and
-fixed memories, and exchange states through a direct shared trace.
+raw measurements establish the normalized throughput result. Section 4.2 names
+reconstruction as the cause of FERIVer's own error-rate degradation — “The
+reduced speed primarily comes from the dominance of the time-consuming
+reconstruction process as the number of mismatches between ISS and RTL
+simulations increases” — and that is the stage the measured path does not
+have: a mismatch here writes one bounded record and restores the DUT from the
+reference architectural state, with no re-simulation, so a faulted column adds
+a fixed per-mismatch cost rather than a growing one. The benchmark does not
+isolate each factor or claim physical-FPGA resource dominance. Both models
+consume the same immutable fixed instruction image, keep separate register
+files and fixed memories, and exchange states through a direct shared trace.
 `workspace_bytes` is the exact `DualModelVerifier` object size; the
 caller-owned immutable program image is intentionally outside that count and
 exposes its raw instruction and initial-memory slices separately. A matching
@@ -1584,7 +1753,7 @@ heap allocations in a 50%-error pass.
 
 | verification-path property | FERIVer paper | PolyASM RV32I path |
 | --- | ---: | ---: |
-| compared architectural state | 31 mutable GPRs + PC | all 32 GPRs + PC |
+| compared architectural state | 31 sampled GPRs + checkpoint PC (32 words) | all 32 GPRs + PC (33 words) |
 | execution models | QEMU ISS + PicoRV32I RTL DUT | direct Rust ISS + independent RTL state machine |
 | FPGA instrumentation | 475 LUT / 9 BRAM36K / 124 FF | unknown and not compared; the software DUT was not synthesized |
 | matching-state transport | PCAP path required | direct fixed trace; zero transport bytes |

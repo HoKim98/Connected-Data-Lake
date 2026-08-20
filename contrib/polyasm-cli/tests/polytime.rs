@@ -96,6 +96,7 @@ fn compiles_validates_recovers_and_executes() {
         success(polytime(&["recover-source", bytecode.to_str().unwrap(),])),
         c
     );
+    let paper = success(polytime(&["plan", bytecode.to_str().unwrap()]));
     let plan = success(polytime(&[
         "plan",
         bytecode.to_str().unwrap(),
@@ -103,6 +104,17 @@ fn compiles_validates_recovers_and_executes() {
         "steady-state",
     ]));
     assert!(plan.contains("cost: steady-state"));
+    // A replaced equation has to reach the solver, not only the echoed name.
+    // `steady-state` is the same measurement without the one-time activation
+    // setup the default charges, so the reported objective has to move.
+    assert!(paper.contains("equation=paper-indis-2026 version=1"));
+    assert!(plan.contains("equation=steady-state version=1"));
+    assert_ne!(placement_field(&paper, "activation-setup-ns"), "0");
+    assert_eq!(placement_field(&plan, "activation-setup-ns"), "0");
+    assert_ne!(
+        placement_field(&paper, "objective-ns"),
+        placement_field(&plan, "objective-ns"),
+    );
     success(polytime(&[
         "emit",
         bytecode.to_str().unwrap(),
@@ -261,22 +273,9 @@ fn auto_reports_non_optimal_bootstrap_without_exact_regional_telemetry() {
 }
 
 fn heterogeneous_guest() -> polyasm::Module {
-    use polyasm::{
-        Function, Instruction, Module, Opcode, Syscall, UNUSED_REGISTER,
-        ValueType,
-    };
+    use polyasm::{Function, Instruction, Module, Opcode, Syscall, ValueType};
 
-    let mut code = vec![
-        Instruction::new(
-            Opcode::Nop,
-            ValueType::I32,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            0,
-        );
-        8
-    ];
+    let mut code = vec![Instruction::nop(); 8];
     code.extend([
         Instruction::branch(9),
         Instruction::constant(ValueType::U64, 0, 1),
@@ -361,6 +360,19 @@ fn recovers_c_and_cpp_includes_from_debug_bytecode() {
     }
 
     fs::remove_dir_all(directory).unwrap();
+}
+
+fn placement_field<'report>(report: &'report str, field: &str) -> &'report str {
+    let line = report
+        .lines()
+        .find(|line| line.starts_with("placement: "))
+        .expect("plan reported no placement");
+    line.split(format!(" {field}=").as_str())
+        .nth(1)
+        .expect("plan reported no such placement field")
+        .split(' ')
+        .next()
+        .unwrap()
 }
 
 fn temporary_directory() -> PathBuf {

@@ -289,7 +289,6 @@ fn assert_runtime_clock_run(
     }
     let artifact_bytes = polyasm::encode(&runtime_module).unwrap();
     fs::write(&artifact, &artifact_bytes).unwrap();
-    let digest = artifact_byte_digest(&artifact_bytes);
     for (left_ticks, right_ticks, expected) in [
         (2_u64, 5_u64, expected_left),
         (5_u64, 2_u64, expected_right),
@@ -298,11 +297,6 @@ fn assert_runtime_clock_run(
         assert_eq!(
             before, artifact_bytes,
             "runtime {function} artifact bytes changed between opposite runtime inputs",
-        );
-        assert_eq!(
-            artifact_byte_digest(&before),
-            digest,
-            "runtime {function} artifact digest changed between opposite runtime inputs",
         );
         let mut run = Command::new(env!("CARGO_BIN_EXE_polytime"));
         run.arg("run")
@@ -362,18 +356,5 @@ fn assert_runtime_clock_run(
             after, artifact_bytes,
             "runtime {function} execution rewrote its artifact bytes",
         );
-        assert_eq!(
-            artifact_byte_digest(&after),
-            digest,
-            "runtime {function} execution changed its artifact digest",
-        );
     }
-}
-
-fn artifact_byte_digest(bytes: &[u8]) -> u64 {
-    bytes
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325_u64, |digest, byte| {
-            (digest ^ u64::from(*byte)).wrapping_mul(0x0000_0100_0000_01b3_u64)
-        })
 }

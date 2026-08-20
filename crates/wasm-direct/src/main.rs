@@ -1,6 +1,9 @@
 #![feature(option_get_or_try_insert_with)]
 
+#[cfg(feature = "bench")]
 mod bench;
+#[cfg(feature = "bench-http")]
+mod bench_http;
 mod gateway;
 mod pipe;
 mod watcher;
@@ -20,7 +23,10 @@ struct Args {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    #[cfg(feature = "bench")]
     Bench(self::bench::Builder),
+    #[cfg(feature = "bench-http")]
+    BenchHttp(self::bench_http::Builder),
     Gateway(self::gateway::Builder),
     Pipe(self::pipe::Builder),
 }
@@ -31,7 +37,10 @@ fn main() {
 
     // handle the selected command
     let result = match command {
+        #[cfg(feature = "bench")]
         Command::Bench(args) => args.handle(rt),
+        #[cfg(feature = "bench-http")]
+        Command::BenchHttp(args) => args.handle(rt),
         Command::Gateway(args) => args.handle(rt),
         Command::Pipe(args) => args.handle(rt),
     };

@@ -6,8 +6,12 @@ use std::{
 };
 
 use polyasm_compiler::{
-    capability::{AnalysisHints, Capability, FunctionAnalyzer},
-    emit::{FPGA_TARGET_NAMES, FpgaBoard, VerilogEmitter},
+    capability::{
+        AnalysisHints, Capability, FunctionAnalyzer, InstructionClass,
+    },
+    emit::{
+        AtomicImplementation, FPGA_TARGET_NAMES, FpgaBoard, VerilogEmitter,
+    },
     graph::{
         AtomicOperator, BasicBlock, BinaryOperator, Function, Immediate,
         Instruction, MemoryAddress, MemoryWidth, Operand, Signature,
@@ -36,7 +40,29 @@ fn every_board_executes_chained_u32_and_u64_atomics() {
 
                 let verilog =
                     VerilogEmitter::new(board).emit(&function).unwrap();
-                simulate(target, width, order, &verilog);
+                // LANG rule 12 separates the boards by their cycle table and
+                // their atomic implementation, so the emitted unit must carry
+                // this board's own atomic latency and, exactly for an
+                // inferred dual-port unit, its block RAM attribute.
+                let primitive = board
+                    .clock()
+                    .cycles(InstructionClass::Atomic)
+                    .expect("every board defines atomic latency");
+                assert!(
+                    verilog.contains(&format!(
+                        "POLYASM_ATOMIC_CYCLES = 16'd{primitive};"
+                    )),
+                    "{target}",
+                );
+                assert_eq!(
+                    verilog.contains("(* ram_style = \"block\" *)"),
+                    board.atomic() == AtomicImplementation::InferredDualPort,
+                    "{target}",
+                );
+                // Both chained operations cross request launch, primitive
+                // acceptance, primitive completion and the outer handshake.
+                let expected_cycles = 2 * (u64::from(primitive) + 3);
+                simulate(target, width, order, expected_cycles, &verilog);
             }
         }
     }
@@ -53,6 +79,8 @@ fn every_atomic_operator_accepts_only_native_atomic_widths() {
             AtomicOperator::Xor,
             AtomicOperator::Exchange,
             AtomicOperator::CompareExchange,
+            AtomicOperator::Load,
+            AtomicOperator::Store,
         ] {
             let function =
                 atomic_function(operator, width, MemoryAddress::Fixed(0));
@@ -125,7 +153,18 @@ fn atomic_function(
     } else {
         None
     };
-    let dst = params.len() as u16;
+    // A load names no source and a store names no destination, so only the
+    // reading operators claim a register beyond the parameters.
+    let dst = if operator.defines_destination() {
+        params.len() as u16
+    } else {
+        polyasm::UNUSED_REGISTER
+    };
+    let src = if operator.reads_source() {
+        0
+    } else {
+        polyasm::UNUSED_REGISTER
+    };
     let mut function = Function::new(
         "atomic",
         Signature {
@@ -133,7 +172,12 @@ fn atomic_function(
             returns: vec![ty],
         },
     );
-    function.registers.push(ty);
+    let result = if operator.defines_destination() {
+        function.registers.push(ty);
+        dst
+    } else {
+        0
+    };
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Atomic {
             order: polyasm::ByteOrder::Little,
@@ -141,10 +185,10 @@ fn atomic_function(
             width,
             dst,
             address,
-            src: 0,
+            src,
             expected,
         }],
-        Terminator::Return(vec![dst]),
+        Terminator::Return(vec![result]),
     ));
     function
 }
@@ -223,6 +267,7 @@ fn simulate(
     target: &str,
     width: MemoryWidth,
     order: polyasm::ByteOrder,
+    expected_cycles: u64,
     verilog: &str,
 ) {
     let width_name = match width {
@@ -277,9 +322,13 @@ module testbench;
         request = 1'b1;
         @(negedge clk);
         request = 1'b0;
-        for (cycles = 0; cycles < 128; cycles = cycles + 1) begin
+        cycles = 0;
+        repeat (128) begin
             @(negedge clk);
+            cycles = cycles + 1;
             if (ready) begin
+                if (cycles !== {expected_cycles})
+                    $fatal(1, "ready cycle mismatch");
                 if (old_add !== {output_width}'d7)
                     $fatal(1, "add old value mismatch");
                 if (old_compare_exchange !== {output_width}'d12)

@@ -15,6 +15,8 @@ where
     #[cfg(feature = "compiler")]
     pub(super) domain: Option<Arc<polyasm::Module>>,
     #[cfg(feature = "compiler")]
+    pub(super) environment: Option<PlacementEnvironment>,
+    #[cfg(feature = "compiler")]
     pub(super) geometry: Option<WorkloadGeometry>,
     pub(super) host: H,
     pub(super) memory: LinearMemory,
@@ -63,6 +65,8 @@ where
             #[cfg(feature = "compiler")]
             domain,
             #[cfg(feature = "compiler")]
+            environment,
+            #[cfg(feature = "compiler")]
             geometry,
             host,
             memory,
@@ -74,7 +78,14 @@ where
         #[cfg(feature = "compiler")]
         if let Some(domain) = domain {
             let demand = demand.ok_or_else(missing_demand_bounds)?;
-            let placement = AutoPlacement::local(workload)?;
+            let mut placement = AutoPlacement::local(workload)?;
+            // A caller-supplied environment is complete: it carries the host
+            // identity, the DRA inventory and every telemetry observation the
+            // solve may read. Merging it into the default would silently mix
+            // two inventories and leave the selected plan unattributable.
+            if let Some(environment) = environment {
+                *placement.environment_mut() = environment;
+            }
             let regions = Tier1RegionExecutor::new(*placement.board());
             let mut executor = match (&demand, geometry, snapshot.as_ref()) {
                 (WorkDemandState::Conservative(demand), None, None) => {
@@ -425,6 +436,7 @@ where
     }
 
     #[cfg(feature = "compiler")]
+    #[inline]
     pub(super) const fn is_hybrid(&self) -> bool {
         matches!(self, Self::Hybrid(_))
     }

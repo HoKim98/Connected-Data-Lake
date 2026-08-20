@@ -7,6 +7,8 @@ use polyasm_compiler::graph::{
     UnaryOperator as GraphUnaryOperator, ValueType,
 };
 
+use crate::Result;
+
 use super::{
     super::{
         model::{EmittedInstruction, EmittedOperand},
@@ -17,7 +19,6 @@ use super::{
         register_width, require_register_width,
     },
 };
-use crate::Result;
 
 pub(super) fn assignments(
     module: &Module,

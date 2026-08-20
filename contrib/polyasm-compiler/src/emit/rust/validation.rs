@@ -34,6 +34,7 @@ impl CanonicalModule {
         })
     }
 
+    #[inline]
     pub(super) fn module(&self) -> &Module {
         &self.module
     }

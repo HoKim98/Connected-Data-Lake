@@ -2,6 +2,8 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 
+use polyasm_format::{decode_container, decode_sections, little_endian_cursor};
+
 use crate::{
     AlwaysScope, AlwaysScopeKind, DebugLocation, Function, Hint, HintKind,
     Instruction, Module, Opcode, Source, SourceLanguage, ValueType,
@@ -14,7 +16,6 @@ use crate::{
     result::Result,
     verify,
 };
-use polyasm_format::{decode_container, decode_sections};
 
 /// A strict `.poly` bytecode decoder.
 #[derive(Copy, Clone, Debug)]
@@ -223,74 +224,14 @@ fn decode_types(
     Ok(types)
 }
 
-#[derive(Copy, Clone, Debug)]
-struct Cursor<'a> {
-    base: usize,
-    bytes: &'a [u8],
-    position: usize,
-}
-
-impl<'a> Cursor<'a> {
-    #[inline]
-    const fn new(bytes: &'a [u8], base: usize) -> Self {
-        Self {
-            base,
-            bytes,
-            position: 0,
-        }
-    }
-
-    #[inline]
-    fn byte(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-
-    #[inline]
-    fn error(&self, kind: ErrorKind) -> Error {
-        Error::at_offset(kind, self.position().min(u32::MAX as usize) as u32)
-    }
-
-    #[inline]
-    fn i64(&mut self) -> Result<i64> {
-        Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
-    }
-
-    #[inline]
-    const fn position(&self) -> usize {
-        self.base + self.position
-    }
-
-    #[inline]
-    const fn remaining(&self) -> usize {
-        self.bytes.len() - self.position
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8]> {
-        let end = self
-            .position
-            .checked_add(len)
-            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
-        let bytes = self
-            .bytes
-            .get(self.position..end)
-            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
-        self.position = end;
-        Ok(bytes)
-    }
-
-    #[inline]
-    fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
-    }
-
-    #[inline]
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
-    }
-
-    #[inline]
-    fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+little_endian_cursor! {
+    #[derive(Copy, Clone, Debug)]
+    struct Cursor {
+        byte,
+        i64,
+        u16,
+        u32,
+        u64,
     }
 }
 
@@ -302,7 +243,6 @@ mod tests {
 
     use super::*;
     use crate::{Function, Instruction, encode};
-    use polyasm_format::checksum;
 
     #[test]
     fn rejects_limit_and_impossible_body_before_allocation() {
@@ -315,17 +255,15 @@ mod tests {
             vec![Instruction::return_void()],
         ));
         let mut bytes = encode(&module).unwrap();
-        bytes[44..48].copy_from_slice(&(MAX_CODE as u32 + 1).to_le_bytes());
-        let payload_checksum = checksum(&bytes[HEADER_SIZE..]);
-        bytes[12..20].copy_from_slice(&payload_checksum.to_le_bytes());
+        let code_len = HEADER_SIZE + 8..HEADER_SIZE + 12;
+        bytes[code_len.clone()]
+            .copy_from_slice(&(MAX_CODE as u32 + 1).to_le_bytes());
         assert_eq!(
             decode(&bytes).unwrap_err().kind(),
             ErrorKind::LimitExceeded
         );
 
-        bytes[44..48].copy_from_slice(&(MAX_CODE as u32).to_le_bytes());
-        let payload_checksum = checksum(&bytes[HEADER_SIZE..]);
-        bytes[12..20].copy_from_slice(&payload_checksum.to_le_bytes());
+        bytes[code_len].copy_from_slice(&(MAX_CODE as u32).to_le_bytes());
         assert_eq!(
             decode(&bytes).unwrap_err().kind(),
             ErrorKind::UnexpectedEnd

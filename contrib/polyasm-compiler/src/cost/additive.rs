@@ -1,11 +1,12 @@
 #[cfg(test)]
 mod tests;
 
+use crate::error::{Error, ErrorKind, Result};
+
 use super::{
     AdditiveCost, BuiltinCost, Cost, CostBreakdown, CostEquation,
     PaperIndis2026, SharedActivationCost, SteadyState, TargetCost, Workload,
 };
-use crate::error::{Error, ErrorKind, Result};
 
 impl AdditiveCost {
     /// Returns this region's non-shared cost for a conservative visit count.

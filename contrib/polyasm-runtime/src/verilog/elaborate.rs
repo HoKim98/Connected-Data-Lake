@@ -8,14 +8,19 @@ mod validation;
 
 use alloc::{format, vec::Vec};
 
-use polyasm_compiler::graph::Function;
+use polyasm_compiler::{
+    capability::InstructionClass,
+    emit::{AtomicImplementation, FpgaBoard},
+    graph::Function,
+};
+
+use crate::Result;
 
 use super::{
     model::EmittedDesign,
     parser::parse_design,
     syntax::{Design, Module},
 };
-use crate::Result;
 
 use self::support::{
     atomic_module_ports, declaration, invalid, local_parameters, parameter,
@@ -24,10 +29,11 @@ use self::support::{
 
 pub(super) fn parse(
     source: &str,
+    board: &FpgaBoard,
     contract: &Function,
 ) -> Result<EmittedDesign> {
     let design = parse_design(source)?;
-    elaborate(design, contract)
+    elaborate(design, board, contract)
 }
 
 pub(super) fn verify_contract(
@@ -37,7 +43,11 @@ pub(super) fn verify_contract(
     contract::verify_design(design, function)
 }
 
-fn elaborate(design: Design, contract: &Function) -> Result<EmittedDesign> {
+fn elaborate(
+    design: Design,
+    board: &FpgaBoard,
+    contract: &Function,
+) -> Result<EmittedDesign> {
     let [main, atomic] = design.modules.as_slice() else {
         return Err(invalid());
     };
@@ -48,7 +58,8 @@ fn elaborate(design: Design, contract: &Function) -> Result<EmittedDesign> {
         return Err(invalid());
     }
     let atomic_cycles = parameter(atomic, "POLYASM_ATOMIC_CYCLES", 16)?;
-    atomic::validate_module(atomic)?;
+    let implementation = atomic::validate_module(atomic)?;
+    verify_board(board, clock_hz, atomic_cycles, implementation)?;
 
     let atomic_main = declaration(main, "atomic_step").is_some();
     contract::validate_main_ports(main, contract, atomic_main)?;
@@ -71,7 +82,7 @@ fn elaborate(design: Design, contract: &Function) -> Result<EmittedDesign> {
     instructions.extend(atomics);
     let returns = contract::returns(main, contract.signature.returns.len())?;
     Ok(EmittedDesign {
-        atomic_cycles: atomic_main.then_some(atomic_cycles),
+        atomic_cycles,
         clock_hz,
         instructions,
         params,
@@ -79,6 +90,30 @@ fn elaborate(design: Design, contract: &Function) -> Result<EmittedDesign> {
         returns,
         static_cycles,
     })
+}
+
+/// Verifies the parsed design is the RTL of exactly one board target.
+///
+/// LANG rule 12 gives every board its own target because its per-class clock
+/// table and its atomic implementation both differ, so a design is bound to
+/// all three: the clock rate, the `Atomic` entry of the board cycle table that
+/// the atomic unit declares, and the implementation its memory array carries.
+/// Another board's RTL is rejected here, never re-timed onto this one.
+fn verify_board(
+    board: &FpgaBoard,
+    clock_hz: u64,
+    atomic_cycles: u64,
+    atomic: AtomicImplementation,
+) -> Result<()> {
+    let clock = board.clock();
+    if clock_hz != clock.clock_hz()
+        || atomic != board.atomic()
+        || clock.cycles(InstructionClass::Atomic)
+            != u16::try_from(atomic_cycles).ok()
+    {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 fn validate_modules(main: &Module, atomic: &Module) -> Result<()> {

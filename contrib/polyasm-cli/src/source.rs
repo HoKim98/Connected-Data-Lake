@@ -35,6 +35,7 @@ pub fn compile(
     let mut module = compile_language!(language;
         C => polyasm_frontend::compile_c,
         Cpp => polyasm_frontend::compile_cpp,
+        Rust => polyasm_frontend::compile_rust,
     )?;
     crate::always::derive_and_preserve(&mut module)?;
     Ok(polyasm::encode(&module)?)

@@ -285,18 +285,47 @@ pub struct TelemetrySnapshot {
     samples: Vec<TelemetrySample>,
 }
 
+/// Replaces the newest observation of one series, or appends a new series.
+///
+/// Every telemetry series is read by greatest sequence and an equal-sequence
+/// pair is ambiguous, so ingestion keeps exactly one record per series.
+macro_rules! update_series {
+    ($series:expr, $sample:ident, |$existing:ident| $matches:block) => {{
+        let latest = $series
+            .iter()
+            .enumerate()
+            .filter(|(_, $existing)| $matches)
+            .max_by_key(|(_, existing)| existing.sequence)
+            .map(|(index, _)| index);
+        match latest {
+            Some(index) if $series[index].sequence >= $sample.sequence => false,
+            Some(index) => {
+                $series[index] = $sample;
+                true
+            }
+            None => {
+                $series.push($sample);
+                true
+            }
+        }
+    }};
+}
+
 impl TelemetrySnapshot {
     /// Appends an observation. Querying always selects the greatest sequence.
+    #[inline]
     pub fn push(&mut self, sample: TelemetrySample) {
         self.samples.push(sample);
     }
 
     /// Appends a full activation-scoped observation.
+    #[inline]
     pub fn push_activation(&mut self, sample: ActivationTelemetrySample) {
         self.activation_samples.push(sample);
     }
 
     /// Appends an exact closed-region observation.
+    #[inline]
     pub fn push_region(&mut self, sample: RegionTelemetrySample) {
         self.region_samples.push(sample);
     }
@@ -306,30 +335,38 @@ impl TelemetrySnapshot {
     /// A series is identified without its transport provenance so external,
     /// kernel-probe, and runtime collectors converge on one planner input.
     pub fn update(&mut self, sample: TelemetrySample) -> bool {
-        let latest = self
-            .samples
-            .iter()
-            .enumerate()
-            .filter(|(_, existing)| {
-                existing.kind == sample.kind
-                    && existing.target == sample.target
-                    && existing.device == sample.device
-            })
-            .max_by_key(|(_, existing)| existing.sequence)
-            .map(|(index, _)| index);
-        match latest {
-            Some(index) if self.samples[index].sequence >= sample.sequence => {
-                false
-            }
-            Some(index) => {
-                self.samples[index] = sample;
-                true
-            }
-            None => {
-                self.samples.push(sample);
-                true
-            }
-        }
+        update_series!(self.samples, sample, |existing| {
+            existing.kind == sample.kind
+                && existing.target == sample.target
+                && existing.device == sample.device
+        })
+    }
+
+    /// Replaces the latest value in one activation-scoped series when newer.
+    ///
+    /// The series is the exact activation, the host authority that measured
+    /// it, and the metric kind, so a repeatedly polled collector never leaves
+    /// two equal-sequence observations that reading must reject as ambiguous.
+    pub fn update_activation(
+        &mut self,
+        sample: ActivationTelemetrySample,
+    ) -> bool {
+        update_series!(self.activation_samples, sample, |existing| {
+            existing.activation == sample.activation
+                && existing.host == sample.host
+                && existing.kind == sample.kind
+        })
+    }
+
+    /// Replaces the latest value in one region-scoped series when newer.
+    ///
+    /// The series is the complete region identity — activation, artifact,
+    /// function, block, host and workload — together with the metric kind,
+    /// which is exactly the key a regional candidate reads back.
+    pub fn update_region(&mut self, sample: RegionTelemetrySample) -> bool {
+        update_series!(self.region_samples, sample, |existing| {
+            existing.region == sample.region && existing.kind == sample.kind
+        })
     }
 
     /// Returns all raw observations without binding to a transport protocol.
@@ -799,6 +836,7 @@ impl PlacementEnvironment {
 }
 
 impl Default for PlacementEnvironment {
+    #[inline]
     fn default() -> Self {
         Self::local()
     }

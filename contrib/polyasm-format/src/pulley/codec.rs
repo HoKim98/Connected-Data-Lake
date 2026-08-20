@@ -3,7 +3,10 @@
 mod reader;
 mod writer;
 
-pub use self::{reader::decode, writer::encode};
+pub use self::{
+    reader::{decode, decode_atomic},
+    writer::{encode, encode_atomic},
+};
 
 pub(super) const ABI_PARAM_SIZE: usize = 8;
 pub(super) const DATA_HEADER_SIZE: usize = 16;

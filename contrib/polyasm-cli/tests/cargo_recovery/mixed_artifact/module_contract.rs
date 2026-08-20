@@ -18,11 +18,9 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         "static_current_closure_choice",
         "static_current_fast",
         "static_current_function_choice",
-        "static_current_slow",
         "static_fast",
         "static_function_choice",
         "static_proven_function_choice",
-        "static_slow",
         "wasm_only",
         "fixed_pointer_filter",
         "fixed_chunk_sum",
@@ -32,7 +30,6 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         "runtime_capturing_closure_choice",
         "static_safe_fast",
         "static_safe_function_choice",
-        "static_safe_slow",
         "polyasm_entry",
     ] {
         assert!(
@@ -41,6 +38,19 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
                 .iter()
                 .any(|item| is_direct_source_function(item.name(), function)),
             "{function} was pruned from {}",
+            artifact.display()
+        );
+    }
+    // LANG rule 17: a static-clock comparison compiles one side. The rejected
+    // callable is proven and then never lowered, so it has no artifact record
+    // at all rather than an unreachable one.
+    for function in ["static_current_slow", "static_safe_slow", "static_slow"] {
+        assert!(
+            module
+                .functions()
+                .iter()
+                .all(|item| !is_direct_source_function(item.name(), function)),
+            "{function} lost its comparison and was compiled into {}",
             artifact.display()
         );
     }
@@ -517,22 +527,22 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
             "polyasm_entry has no semantic Call to {callee_name} at closed index {callee_index}"
         );
     }
-    let digest_matches = module
+    let difference_matches = module
         .functions()
         .iter()
         .enumerate()
         .filter(|(_, function)| {
-            is_direct_source_function(function.name(), "mix_digest")
+            is_direct_source_function(function.name(), "tier_difference")
         })
         .collect::<Vec<_>>();
     assert_eq!(
-        digest_matches.len(),
+        difference_matches.len(),
         1,
-        "expected one retained mix_digest, found {digest_matches:?}",
+        "expected one retained tier_difference, found {difference_matches:?}",
     );
-    let digest_index = i64::try_from(digest_matches[0].0).unwrap();
+    let difference_index = i64::try_from(difference_matches[0].0).unwrap();
     for _ in 0..runtime_callees.len() {
-        expected_calls.push(digest_index);
+        expected_calls.push(difference_index);
     }
     expected_calls.sort_unstable();
     let mut observed_calls = entry
@@ -726,6 +736,8 @@ fn assert_static_clock_choice(
         "{function_name} retained the slower body in its selected path: {:?}",
         selected.code(),
     );
+    // The rejected body is not merely unreachable: no function in the module
+    // carries its value, because the compiler never lowered it.
     let slow = module
         .functions()
         .iter()
@@ -737,8 +749,8 @@ fn assert_static_clock_choice(
         })
         .collect::<Vec<_>>();
     assert!(
-        slow.len() <= 1,
-        "{function_name} has ambiguous slower callable bodies: {slow:?}",
+        slow.is_empty(),
+        "{function_name} compiled its slower callable body: {slow:?}",
     );
     let reachable = reachable_domain_functions(
         module,
@@ -748,17 +760,6 @@ fn assert_static_clock_choice(
         assert!(
             reachable.contains(&u32::try_from(selected_index).unwrap()),
             "{function_name} domain graph does not reach its selected fast body: {reachable:?}",
-        );
-    }
-    if let Some(slow) = slow.first() {
-        let slow_index = module
-            .functions()
-            .iter()
-            .position(|function| core::ptr::eq(function, *slow))
-            .unwrap();
-        assert!(
-            !reachable.contains(&u32::try_from(slow_index).unwrap()),
-            "{function_name} domain graph transitively reaches its slower body: {reachable:?}",
         );
     }
 
@@ -780,7 +781,6 @@ fn assert_static_clock_choice(
     let (choice_index, pulley_choice) = pulley_function(choice.name());
     let selected_index =
         selected_index.map(|_| pulley_function(selected.name()).0);
-    let slow_index = slow.first().map(|slow| pulley_function(slow.name()).0);
     let function_relocations = pulley_choice
         .relocations()
         .iter()
@@ -798,19 +798,6 @@ fn assert_static_clock_choice(
             function_relocations[0].target_index(),
             u32::try_from(selected_index).unwrap(),
             "Pulley {function_name} does not target its compiler-selected fast callable",
-        );
-    }
-    if let Some(slow_index) = slow_index {
-        assert_eq!(
-            function_relocations
-                .iter()
-                .filter(|relocation| {
-                    relocation.target_index()
-                        == u32::try_from(slow_index).unwrap()
-                })
-                .count(),
-            0,
-            "Pulley {function_name} retained a relocation to its slower callable",
         );
     }
 
@@ -870,10 +857,14 @@ fn expected_static_call_position(
         panic!("debug source has no exact end for {function_name}")
     });
     let function_source = &function_tail[..function_end];
-    let marker = if function_name == "static_proven_function_choice" {
-        "invoke_static_faster_proven(fast, slow)"
-    } else {
-        "invoke_static_faster_exact::<"
+    // Each guest comparison names the one selection form it uses: bound proofs,
+    // the current architecture, or a registered board pair.
+    let marker = match function_name {
+        "static_proven_function_choice" => {
+            "invoke_static_faster_proven(fast, slow)"
+        }
+        "static_current_function_choice" => "invoke_static_faster_on::<",
+        _ => "invoke_static_faster_exact::<",
     };
     let markers = function_source.match_indices(marker).collect::<Vec<_>>();
     assert_eq!(

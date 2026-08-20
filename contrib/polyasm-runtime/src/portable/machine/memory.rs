@@ -1,7 +1,30 @@
+use core::sync::atomic::{Ordering, fence};
+
+use polyasm_format::pulley::{
+    ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AtomicOperation, AtomicSpelling,
+    ByteOrder,
+};
+
 use super::{
     EXTENDED_BASE, ErrorKind, FixedMemory, Instruction, PortableHost, Result,
     state::{Machine, POINTER_BYTES, failure},
 };
+
+/// Access widths of the ordinary `o32` suite, indexed by its local opcode:
+/// the six loads first, then the four stores. Every other addressing mode
+/// repeats the same local order.
+const ACCESS_BYTES: [usize; 10] = [1, 1, 2, 2, 4, 8, 1, 2, 4, 8];
+
+/// The width that separates a single-precision float access from a
+/// double-precision one.
+const FLOAT32_BYTES: usize = 4;
+
+/// The first and the last extended opcode `polyasm-format` gives an atomic.
+///
+/// The executor names the table's own bounds rather than numbers of its own,
+/// so an atomic the table gains is dispatched here without a second edit.
+pub(super) const FIRST_ATOMIC_OPCODE: u32 = ATOMIC_OPCODE_BASE as u32;
+pub(super) const LAST_ATOMIC_OPCODE: u32 = ATOMIC_FENCE_OPCODE as u32;
 
 impl<'a, M, H> Machine<'a, M, H>
 where
@@ -14,7 +37,7 @@ where
         function: u32,
     ) -> Result<()> {
         let local = (instruction.opcode - 128) % 10;
-        let len = [1, 1, 2, 2, 4, 8, 1, 2, 4, 8][local as usize];
+        let len = ACCESS_BYTES[local as usize];
         let address = self.address(instruction, len, function)?;
         let register = instruction.regs[0];
         if local < 6 {
@@ -24,13 +47,7 @@ where
                 function,
                 instruction.pc,
             )?;
-            match local {
-                0 | 2 | 4 => self.set32(register, value as u32),
-                1 => self.set32(register, (value as u8 as i8 as i32) as u32),
-                3 => self.set32(register, (value as u16 as i16 as i32) as u32),
-                5 => self.set64(register, value),
-                _ => unreachable!(),
-            }
+            self.extend(register, local, value);
         } else {
             self.memory.store_little(
                 address,
@@ -50,38 +67,9 @@ where
         function: u32,
     ) -> Result<u64> {
         match instruction.opcode {
-            128..=147 => {
-                let base = self.get64(instruction.regs[1]);
-                if instruction.opcode >= 138 && base == 0 {
-                    return Err(failure(
-                        ErrorKind::MemoryOutOfBounds,
-                        function,
-                        instruction.pc,
-                    ));
-                }
-                add_signed(base, instruction.immediate).ok_or_else(|| {
-                    failure(
-                        ErrorKind::MemoryOutOfBounds,
-                        function,
-                        instruction.pc,
-                    )
-                })
-            }
-            148..=157 => {
-                let bits = instruction.aux;
-                let bound = self.get64(((bits >> 21) & 0x1f) as u8);
-                let wasm = u64::from(self.get32(((bits >> 16) & 0x1f) as u8));
-                let offset = u64::from(bits as u16);
-                let address = wasm.checked_add(offset).ok_or_else(|| {
-                    failure(
-                        ErrorKind::MemoryOutOfBounds,
-                        function,
-                        instruction.pc,
-                    )
-                })?;
-                checked_bound(address, len, bound, function, instruction.pc)?;
-                Ok(address)
-            }
+            128..=137 => self.offset_address(instruction, function),
+            138..=147 => self.based_address(instruction, function),
+            148..=157 => self.wasm_address(instruction, len, function),
             158..=167 => {
                 let bits = instruction.aux;
                 let bound_address = self.get64(((bits >> 21) & 0x1f) as u8);
@@ -120,6 +108,87 @@ where
         }
     }
 
+    /// Resolves one `z` address, whose base register may name no memory.
+    ///
+    /// Operating on a null base is the addressing mode's own trap, so it is
+    /// answered before the displacement is even added.
+    fn based_address(
+        &self,
+        instruction: &Instruction,
+        function: u32,
+    ) -> Result<u64> {
+        if self.get64(instruction.regs[1]) == 0 {
+            return Err(failure(
+                ErrorKind::MemoryOutOfBounds,
+                function,
+                instruction.pc,
+            ));
+        }
+        self.offset_address(instruction, function)
+    }
+
+    /// Resolves one `g32` address, whose base, bound and Wasm address share
+    /// a single packed word and whose bounds check is part of the address.
+    fn wasm_address(
+        &self,
+        instruction: &Instruction,
+        len: usize,
+        function: u32,
+    ) -> Result<u64> {
+        let bits = instruction.aux;
+        let bound = self.get64(((bits >> 21) & 0x1f) as u8);
+        let wasm = u64::from(self.get32(((bits >> 16) & 0x1f) as u8));
+        let offset = u64::from(bits as u16);
+        let address = wasm.checked_add(offset).ok_or_else(|| {
+            failure(ErrorKind::MemoryOutOfBounds, function, instruction.pc)
+        })?;
+        checked_bound(address, len, bound, function, instruction.pc)?;
+        Ok(address)
+    }
+
+    fn offset_address(
+        &self,
+        instruction: &Instruction,
+        function: u32,
+    ) -> Result<u64> {
+        add_signed(self.get64(instruction.regs[1]), instruction.immediate)
+            .ok_or_else(|| {
+                failure(ErrorKind::MemoryOutOfBounds, function, instruction.pc)
+            })
+    }
+
+    /// Places one loaded value in the float bank at its own width.
+    ///
+    /// A single-precision destination is written the one way a
+    /// single-precision value is ever written, so a narrow load and a narrow
+    /// constant leave the register alike.
+    fn extend_float(&mut self, register: u8, len: usize, value: u64) {
+        if len == FLOAT32_BYTES {
+            self.set_float_bits32(register, value as u32);
+        } else {
+            self.set_float_bits64(register, value);
+        }
+    }
+
+    /// Reads the float bank at the width one store names.
+    fn float_operand(&self, register: u8, len: usize) -> u64 {
+        if len == FLOAT32_BYTES {
+            u64::from(self.float_bits32(register))
+        } else {
+            self.float_bits64(register)
+        }
+    }
+
+    fn extend(&mut self, register: u8, local: u32, value: u64) {
+        match local {
+            0 | 2 | 4 => self.set32(register, value as u32),
+            1 => self.set32(register, (value as u8 as i8 as i32) as u32),
+            3 => self.set32(register, (value as u16 as i16 as i32) as u32),
+            5 => self.set64(register, value),
+            _ => unreachable!(),
+        }
+    }
+
     pub(super) fn extended_o32(
         &mut self,
         instruction: &Instruction,
@@ -128,19 +197,18 @@ where
         let operation = instruction.opcode - EXTENDED_BASE;
         let len = match operation {
             13 | 14 | 17 => 2,
-            15 | 18 => 4,
-            16 | 19 | 25 | 27 => 8,
+            15 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 34 => 4,
+            16 | 19 | 21 | 23 | 25 | 27 | 29 | 31 | 33 | 35 => 8,
             _ => unreachable!(),
         };
-        let address =
-            add_signed(self.get64(instruction.regs[1]), instruction.immediate)
-                .ok_or_else(|| {
-                    failure(
-                        ErrorKind::MemoryOutOfBounds,
-                        function,
-                        instruction.pc,
-                    )
-                })?;
+        // The three addressing modes carry the same value register and the
+        // same widths; only the address they resolve from differs.
+        let address = match operation {
+            13..=27 => self.offset_address(instruction, function)?,
+            28..=31 => self.based_address(instruction, function)?,
+            32..=35 => self.wasm_address(instruction, len, function)?,
+            _ => unreachable!(),
+        };
         match operation {
             13..=16 => {
                 let value = self.memory.load_big(
@@ -149,16 +217,9 @@ where
                     function,
                     instruction.pc,
                 )?;
-                match operation {
-                    13 => self.set32(instruction.regs[0], value as u32),
-                    14 => self.set32(
-                        instruction.regs[0],
-                        (value as u16 as i16 as i32) as u32,
-                    ),
-                    15 => self.set32(instruction.regs[0], value as u32),
-                    16 => self.set64(instruction.regs[0], value),
-                    _ => unreachable!(),
-                }
+                // The big-endian suite drops the byte-wide accesses, so its
+                // first opcode extends exactly like the third ordinary one.
+                self.extend(instruction.regs[0], operation - 11, value);
             }
             17..=19 => self.memory.store_big(
                 address,
@@ -167,19 +228,35 @@ where
                 function,
                 instruction.pc,
             )?,
-            25 => {
-                self.floating[usize::from(instruction.regs[0])] =
-                    self.memory.load_little(
-                        address,
-                        len,
-                        function,
-                        instruction.pc,
-                    )?;
+            20 | 21 => {
+                let value = self.memory.load_big(
+                    address,
+                    len,
+                    function,
+                    instruction.pc,
+                )?;
+                self.extend_float(instruction.regs[0], len, value);
             }
-            27 => self.memory.store_little(
+            22 | 23 => self.memory.store_big(
                 address,
                 len,
-                self.floating[usize::from(instruction.regs[0])],
+                self.float_operand(instruction.regs[0], len),
+                function,
+                instruction.pc,
+            )?,
+            24 | 25 | 28 | 29 | 32 | 33 => {
+                let value = self.memory.load_little(
+                    address,
+                    len,
+                    function,
+                    instruction.pc,
+                )?;
+                self.extend_float(instruction.regs[0], len, value);
+            }
+            26 | 27 | 30 | 31 | 34 | 35 => self.memory.store_little(
+                address,
+                len,
+                self.float_operand(instruction.regs[0], len),
                 function,
                 instruction.pc,
             )?,
@@ -187,6 +264,73 @@ where
         }
         Ok(())
     }
+
+    /// Executes one PolyASM atomic instruction.
+    ///
+    /// The operation, the width and the byte order come back out of the same
+    /// `polyasm-format` table the emitter encoded the instruction from, so
+    /// this executor cannot name an access the emitter never wrote.
+    pub(super) fn atomic(
+        &mut self,
+        instruction: &Instruction,
+        function: u32,
+    ) -> Result<()> {
+        let opcode = (instruction.opcode - EXTENDED_BASE) as u16;
+        let pc = instruction.pc;
+        if opcode == ATOMIC_FENCE_OPCODE {
+            // A fence names no memory and so no register and no order of its
+            // own: it orders the accesses around it and performs none.
+            fence(Ordering::SeqCst);
+            return Ok(());
+        }
+        let (operation, spelling) = atomic_shape(opcode, function, pc)?;
+        let big = spelling.byte_order() == Some(ByteOrder::Big);
+        let len = spelling.bytes();
+        let address = self.offset_address(instruction, function)?;
+        let [destination, _, source, ..] = instruction.regs;
+        let expected = self.get64(destination);
+        let operand = self.get64(source);
+        let observed = match (operation, big) {
+            (AtomicOperation::Load, false) => {
+                self.memory.atomic_load_little(address, len, function, pc)?
+            }
+            (AtomicOperation::Load, true) => {
+                self.memory.atomic_load_big(address, len, function, pc)?
+            }
+            (AtomicOperation::Store, false) => {
+                self.memory
+                    .atomic_store_little(address, len, operand, function, pc)?;
+                return Ok(());
+            }
+            (AtomicOperation::Store, true) => {
+                self.memory
+                    .atomic_store_big(address, len, operand, function, pc)?;
+                return Ok(());
+            }
+            (_, false) => self.memory.atomic_update_little(
+                address, len, operation, expected, operand, function, pc,
+            )?,
+            (_, true) => self.memory.atomic_update_big(
+                address, len, operation, expected, operand, function, pc,
+            )?,
+        };
+        // Every atomic but the store leaves the value it observed in its
+        // destination, zero-extended: sign extension is an ordinary
+        // instruction and never part of an atomic.
+        self.set64(destination, observed);
+        Ok(())
+    }
+}
+
+/// Names the operation and the spelling one atomic opcode carries.
+fn atomic_shape(
+    opcode: u16,
+    function: u32,
+    pc: u32,
+) -> Result<(AtomicOperation, AtomicSpelling)> {
+    AtomicOperation::from_opcode(opcode)
+        .zip(AtomicSpelling::from_opcode(opcode))
+        .ok_or_else(|| failure(ErrorKind::UnsupportedInstruction, function, pc))
 }
 
 fn checked_bound(
@@ -204,6 +348,7 @@ fn checked_bound(
     Ok(())
 }
 
+#[inline]
 fn add_signed(value: u64, offset: i64) -> Option<u64> {
     u64::try_from(i128::from(value) + i128::from(offset)).ok()
 }

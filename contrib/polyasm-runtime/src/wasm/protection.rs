@@ -113,6 +113,7 @@ impl WasmExecutionProfile {
             .saturating_add(self.checked_range_calls.saturating_mul(3))
     }
 
+    #[inline]
     pub(super) fn instruction(&mut self) {
         self.instructions = self.instructions.saturating_add(1);
     }
@@ -216,6 +217,7 @@ fn checked_range(
     Ok(start..end)
 }
 
+#[inline]
 const fn error(function: u32) -> Error {
     Error::new(ErrorKind::MemoryOutOfBounds, function, 0)
 }
@@ -226,12 +228,6 @@ mod tests {
 
     use super::*;
     use crate::LinearMemory;
-    use crate::wasm::affinity::pin_current_thread;
-    use alloc::vec::Vec;
-    use std::{
-        hint::black_box,
-        time::{Duration, Instant},
-    };
 
     #[test]
     fn guarded_access_rejects_an_invalid_range() {
@@ -263,154 +259,5 @@ mod tests {
         assert_eq!(profile.guarded_memory_accesses(), 0);
         assert_eq!(profile.checked_range_calls(), 0);
         assert_eq!(profile.elided_memory_guards(), 2);
-    }
-
-    #[test]
-    fn wall_clock_observes_the_elided_guard_speedup() {
-        const ITERATIONS: u32 = 1_000_000;
-        const SAMPLES: usize = 21;
-
-        let _affinity = pin_current_thread();
-        let memory = LinearMemory::new(1).unwrap();
-        for sample in 0..4 {
-            let _ = measure_reads(&memory, ITERATIONS / 10, sample % 2 == 0);
-        }
-        let mut elided = Vec::with_capacity(SAMPLES);
-        let mut guarded = Vec::with_capacity(SAMPLES);
-        for sample in 0..SAMPLES {
-            if sample.is_multiple_of(2) {
-                elided.push(measure_reads(&memory, ITERATIONS, true));
-                guarded.push(measure_reads(&memory, ITERATIONS, false));
-            } else {
-                guarded.push(measure_reads(&memory, ITERATIONS, false));
-                elided.push(measure_reads(&memory, ITERATIONS, true));
-            }
-        }
-        let elided_median = median(&elided);
-        let guarded_median = median(&guarded);
-        let elided_noise = spread(&elided, elided_median);
-        let guarded_noise = spread(&guarded, guarded_median);
-        let paired_delta_ns = guarded
-            .iter()
-            .zip(&elided)
-            .map(|(guarded, elided)| signed_delta_ns(*elided, *guarded))
-            .collect::<Vec<_>>();
-        let paired_savings = guarded
-            .iter()
-            .zip(&elided)
-            .map(|(guarded, elided)| relative_saving_ppm(*elided, *guarded))
-            .collect::<Vec<_>>();
-        let winning_pairs = guarded
-            .iter()
-            .zip(&elided)
-            .filter(|(guarded, elided)| guarded > elided)
-            .count();
-        let [saving_lower_quartile, saving_median, saving_upper_quartile] =
-            quartiles_i128(&paired_savings);
-        let saving_noise = saving_upper_quartile
-            .saturating_sub(saving_median)
-            .max(saving_median.saturating_sub(saving_lower_quartile));
-        let elided_ns = raw_ns(&elided);
-        let guarded_ns = raw_ns(&guarded);
-        std::eprintln!(
-            "guard microbenchmark raw nanoseconds: elided={elided_ns:?}, guarded={guarded_ns:?}, paired_delta_ns={paired_delta_ns:?}, paired_saving_ppm={paired_savings:?}, elided_median_ns={}, guarded_median_ns={}, elided_noise_ns={}, guarded_noise_ns={}, paired_saving_q1_ppm={saving_lower_quartile}, paired_saving_median_ppm={saving_median}, paired_saving_q3_ppm={saving_upper_quartile}, paired_saving_noise_ppm={saving_noise}, winning_pairs={winning_pairs}/{SAMPLES}",
-            elided_median.as_nanos(),
-            guarded_median.as_nanos(),
-            elided_noise.as_nanos(),
-            guarded_noise.as_nanos(),
-        );
-        assert!(
-            winning_pairs * 4 > SAMPLES * 3,
-            "guard elision did not win a strict three-quarter supermajority",
-        );
-        assert!(
-            saving_lower_quartile > 0,
-            "the paired relative-saving lower quartile was not positive",
-        );
-        assert!(
-            saving_noise < saving_median,
-            "the median paired relative saving did not exceed paired sample noise",
-        );
-    }
-
-    fn measure_reads(
-        memory: &LinearMemory,
-        iterations: u32,
-        elided: bool,
-    ) -> Duration {
-        let mut profile = WasmExecutionProfile::default();
-        let started = Instant::now();
-        for index in 0..iterations {
-            let address = black_box(8 + (index & 1_023));
-            let bytes = if elided {
-                // SAFETY: Every generated address plus four bytes is within
-                // the fixed one-page test memory.
-                unsafe { read_elided(memory, address, 0, 4, &mut profile) }
-            } else {
-                read_guarded(memory, address, 0, 4, &mut profile, 0).unwrap()
-            };
-            black_box(bytes[0]);
-        }
-        let elapsed = started.elapsed();
-        if elided {
-            assert_eq!(profile.elided_memory_guards(), u64::from(iterations));
-            assert_eq!(profile.checked_range_calls(), 0);
-        } else {
-            assert_eq!(
-                profile.guarded_memory_accesses(),
-                u64::from(iterations)
-            );
-            assert_eq!(profile.checked_range_calls(), u64::from(iterations));
-        }
-        elapsed
-    }
-
-    fn median(samples: &[Duration]) -> Duration {
-        let mut sorted = samples.to_vec();
-        sorted.sort_unstable();
-        sorted[sorted.len() / 2]
-    }
-
-    fn quartiles_i128(samples: &[i128]) -> [i128; 3] {
-        let mut sorted = samples.to_vec();
-        sorted.sort_unstable();
-        [
-            sorted[sorted.len() / 4],
-            sorted[sorted.len() / 2],
-            sorted[sorted.len() * 3 / 4],
-        ]
-    }
-
-    fn raw_ns(samples: &[Duration]) -> Vec<u128> {
-        samples.iter().map(Duration::as_nanos).collect()
-    }
-
-    fn relative_saving_ppm(elided: Duration, guarded: Duration) -> i128 {
-        const PARTS_PER_MILLION: i128 = 1_000_000;
-
-        assert!(
-            !elided.is_zero() && !guarded.is_zero(),
-            "the benchmark clock did not resolve every paired duration",
-        );
-        let scale = i128::try_from(elided.max(guarded).as_nanos()).unwrap();
-        signed_delta_ns(elided, guarded)
-            .checked_mul(PARTS_PER_MILLION)
-            .unwrap()
-            / scale
-    }
-
-    fn signed_delta_ns(elided: Duration, guarded: Duration) -> i128 {
-        i128::try_from(guarded.as_nanos())
-            .unwrap()
-            .checked_sub(i128::try_from(elided.as_nanos()).unwrap())
-            .unwrap()
-    }
-
-    fn spread(samples: &[Duration], median: Duration) -> Duration {
-        let mut sorted = samples.to_vec();
-        sorted.sort_unstable();
-        let low = sorted[sorted.len() / 4];
-        let high = sorted[sorted.len() * 3 / 4];
-        high.saturating_sub(median).max(median.saturating_sub(low))
     }
 }

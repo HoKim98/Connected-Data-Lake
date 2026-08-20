@@ -9,13 +9,14 @@ use polyasm_compiler::{
     target::Target,
 };
 
-use super::{
-    ExecutionScope, HybridExecutor, RegionContext, RegionExecutor,
-    RegionFailurePolicy,
-};
 use crate::{
     Error, ErrorKind, Host, LinearMemory, Result, SyscallBuffer,
     SyscallRequest, UnsupportedHost, Value,
+};
+
+use super::{
+    ExecutionScope, HybridExecutor, RegionContext, RegionExecutor,
+    RegionFailurePolicy,
 };
 
 #[derive(Default)]

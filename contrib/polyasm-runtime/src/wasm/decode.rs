@@ -465,10 +465,12 @@ fn apply_function_markers(
     Ok(())
 }
 
+#[inline]
 fn invalid<T>() -> Result<T> {
     Err(wasm_error())
 }
 
+#[inline]
 const fn wasm_error() -> Error {
     Error::new(ErrorKind::InvalidWasm, u32::MAX, u32::MAX)
 }
@@ -479,18 +481,22 @@ struct Cursor<'bytes> {
 }
 
 impl<'bytes> Cursor<'bytes> {
+    #[inline]
     const fn new(bytes: &'bytes [u8]) -> Self {
         Self { bytes, offset: 0 }
     }
 
+    #[inline]
     fn is_empty(&self) -> bool {
         self.offset == self.bytes.len()
     }
 
+    #[inline]
     const fn position(&self) -> usize {
         self.offset
     }
 
+    #[inline]
     fn read_array<const N: usize>(&mut self) -> Result<[u8; N]> {
         self.read_exact(N)?.try_into().map_err(|_| wasm_error())
     }
@@ -515,10 +521,12 @@ impl<'bytes> Cursor<'bytes> {
         Ok(output)
     }
 
+    #[inline]
     fn read_i32(&mut self) -> Result<i32> {
         self.read_signed(5).map(|value| value as i32)
     }
 
+    #[inline]
     fn read_i64(&mut self) -> Result<i64> {
         self.read_signed(10)
     }
@@ -564,6 +572,7 @@ impl<'bytes> Cursor<'bytes> {
         invalid()
     }
 
+    #[inline]
     fn sub(&mut self, length: usize) -> Result<Self> {
         Ok(Self::new(self.read_exact(length)?))
     }

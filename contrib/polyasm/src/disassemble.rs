@@ -144,7 +144,10 @@ pub fn disassemble(module: &Module) -> String {
                     register(&mut output, instruction.immediate as u16);
                     let _ = write!(output, " {}", type_name(instruction.ty));
                 }
-                Opcode::LoadLittle | Opcode::LoadBig => {
+                Opcode::AtomicLoadLittle
+                | Opcode::AtomicLoadBig
+                | Opcode::LoadLittle
+                | Opcode::LoadBig => {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
                     let _ = write!(
@@ -158,7 +161,10 @@ pub fn disassemble(module: &Module) -> String {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
                 }
-                Opcode::StoreLittle | Opcode::StoreBig => {
+                Opcode::AtomicStoreLittle
+                | Opcode::AtomicStoreBig
+                | Opcode::StoreLittle
+                | Opcode::StoreBig => {
                     register(&mut output, instruction.src0);
                     register(&mut output, instruction.src1);
                     let _ = write!(

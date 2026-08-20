@@ -552,6 +552,7 @@ where
     fn try_default() -> Result<Self> {
         #[allow(unused_mut)]
         let mut this = Self::try_empty()?;
+        #[cfg(feature = "epipe-runtime")]
         super::builtins::link(&mut this);
         Ok(this)
     }
@@ -631,6 +632,7 @@ pub struct EPipeInterpreter<U = usize> {
     parser_seq: super::parser::SeqParser,
 }
 
+#[cfg(feature = "epipe-parser")]
 impl<U> TryDefault for EPipeInterpreter<U>
 where
     U: BigPrimitive + 'static,

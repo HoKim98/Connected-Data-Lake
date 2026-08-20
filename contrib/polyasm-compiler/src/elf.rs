@@ -138,6 +138,7 @@ fn section(output: &mut [u8], offset: usize, section: Section) {
     writer.u64(section.entry_size as u64);
 }
 
+#[inline]
 const fn align(value: usize, alignment: usize) -> usize {
     value.div_ceil(alignment) * alignment
 }
@@ -166,6 +167,7 @@ macro_rules! integers {
 }
 
 impl<'a> Writer<'a> {
+    #[inline]
     const fn new(bytes: &'a mut [u8], offset: usize) -> Self {
         Self { bytes, offset }
     }

@@ -2,8 +2,6 @@ use alloc::{string::String, vec};
 
 use polyasm::{Function, Instruction, Module as BytecodeModule, ValueType};
 
-use super::test_support::*;
-use super::*;
 use crate::{
     cost::{LaneTargetCost, SharedActivationCost},
     environment::{
@@ -19,6 +17,9 @@ use crate::{
     lower_module,
     target::Target,
 };
+
+use super::test_support::*;
+use super::*;
 
 fn panic_loop(loop_bound: Option<u64>) -> GraphFunction {
     let mut function = GraphFunction::new("panic_loop", Signature::default());

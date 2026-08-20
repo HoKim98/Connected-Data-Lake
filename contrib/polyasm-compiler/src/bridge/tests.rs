@@ -1,6 +1,5 @@
 use alloc::vec;
 
-use super::CraneliftBridge;
 use crate::{
     capability::{AnalysisHints, Capability, FunctionAnalyzer},
     graph::{
@@ -9,6 +8,8 @@ use crate::{
     },
     target::Target,
 };
+
+use super::CraneliftBridge;
 
 #[test]
 fn portable_clif_has_hidden_memory_and_is_deterministic() {

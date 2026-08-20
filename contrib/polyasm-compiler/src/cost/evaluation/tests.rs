@@ -1,11 +1,10 @@
 extern crate alloc;
 
-use alloc::{string::String, vec};
+use alloc::{string::String, vec, vec::Vec};
 
-use super::super::test_support::*;
-use super::super::*;
 use crate::{
     ExecutionLane,
+    capability::{Capability, CapabilityReport},
     environment::{
         ActivationTelemetrySample, DeviceClass, DeviceInventory,
         DeviceResource, DraClaim, INTERNAL_VERILOG_EMULATOR_DEVICE, MetricKind,
@@ -15,6 +14,9 @@ use crate::{
     error::ErrorKind,
     target::Target,
 };
+
+use super::super::test_support::*;
+use super::super::*;
 
 #[test]
 fn external_ebpf_inventory_never_impersonates_kernel_or_user_lane() {
@@ -60,6 +62,44 @@ fn external_ebpf_inventory_never_impersonates_kernel_or_user_lane() {
                 ExecutionLane::EbpfKernel | ExecutionLane::EbpfUser
             )
     }));
+}
+
+#[test]
+fn only_a_linux_safe_report_admits_the_kernel_ebpf_lane() {
+    let mut model = CostModel::new(target_cost(Target::Wasm, 100)).unwrap();
+    model.insert(target_cost(Target::Ebpf, 1));
+    let environment = PlacementEnvironment::local();
+    let lanes = |report: &CapabilityReport| {
+        let mut lanes = PlacementPlanner
+            .candidates_with_environment_and_cost(
+                report,
+                &model,
+                Workload::queries(1),
+                &environment,
+                &PaperIndis2026,
+            )
+            .unwrap()
+            .into_iter()
+            .filter(|candidate| candidate.target == Target::Ebpf)
+            .map(|candidate| candidate.lane)
+            .collect::<Vec<_>>();
+        lanes.sort_unstable();
+        lanes
+    };
+
+    // Both reports prove `Ebpf`, so the eBPF target is admitted either way and
+    // `LinuxSafe` is the only fact that separates the two lanes.
+    let kernel = empty_report();
+    let user = user_ebpf_report();
+    assert!(kernel.proves(Capability::Ebpf));
+    assert!(kernel.proves(Capability::LinuxSafe));
+    assert!(user.proves(Capability::Ebpf));
+    assert!(!user.proves(Capability::LinuxSafe));
+    assert_eq!(
+        lanes(&kernel),
+        vec![ExecutionLane::EbpfKernel, ExecutionLane::EbpfUser],
+    );
+    assert_eq!(lanes(&user), vec![ExecutionLane::EbpfUser]);
 }
 
 #[test]

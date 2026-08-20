@@ -1,6 +1,5 @@
 use alloc::{format, vec, vec::Vec};
 
-use super::liveness::registers;
 use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
@@ -8,6 +7,8 @@ use crate::{
         ValueType,
     },
 };
+
+use super::liveness::registers;
 
 struct RegisterMap<'a> {
     source: &'a [ValueType],

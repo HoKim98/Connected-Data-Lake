@@ -2,7 +2,6 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use super::{InstructionClass, validate::call_types};
 use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
@@ -10,6 +9,8 @@ use crate::{
         Operand, UnaryOperator,
     },
 };
+
+use super::{InstructionClass, validate::call_types};
 
 pub(super) const BACKEND_NATIVE: u8 = 1 << 0;
 pub(super) const BACKEND_RUST: u8 = 1 << 1;

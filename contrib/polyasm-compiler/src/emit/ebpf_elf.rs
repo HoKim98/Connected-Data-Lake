@@ -19,7 +19,7 @@ pub(super) fn object(kind: EbpfProgramKind, code: &[u8]) -> Vec<u8> {
             EbpfProgramKind::Xdp => b"xdp",
         },
     );
-    let license_name = name(&mut section_names, b".license");
+    let license_name = name(&mut section_names, b"license");
     let btf_name = name(&mut section_names, b".BTF");
     let section_names_name = name(&mut section_names, b".shstrtab");
     let symbol_names_name = name(&mut section_names, b".strtab");
@@ -194,6 +194,7 @@ fn write_section(output: &mut [u8], offset: usize, section: Section) {
     writer.u64(section.entry_size as u64);
 }
 
+#[inline]
 const fn align(value: usize, alignment: usize) -> usize {
     value.div_ceil(alignment) * alignment
 }
@@ -218,6 +219,7 @@ macro_rules! integers {
 }
 
 impl<'a> Writer<'a> {
+    #[inline]
     const fn new(bytes: &'a mut [u8], offset: usize) -> Self {
         Self { bytes, offset }
     }
@@ -230,6 +232,7 @@ impl<'a> Writer<'a> {
 }
 
 impl PushWriter<'_> {
+    #[inline]
     fn bytes(&mut self, value: &[u8]) {
         self.0.extend_from_slice(value);
     }

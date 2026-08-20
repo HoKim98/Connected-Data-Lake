@@ -145,6 +145,7 @@ impl MemoryLayout {
     }
 
     /// Checks that an allocation still has the captured address and size.
+    #[inline]
     pub fn matches(self, memory: &mut (impl FixedMemory + ?Sized)) -> bool {
         observe(memory) == Some((self.address, self.bytes, self.pinned))
     }
@@ -206,6 +207,7 @@ mod tests {
     }
 
     impl RelocatingMemory {
+        #[inline]
         fn relocate(&mut self) {
             self.active = 1;
         }
@@ -213,15 +215,18 @@ mod tests {
 
     // Deliberately violates the contract to prove the runtime identity check.
     unsafe impl FixedMemory for RelocatingMemory {
+        #[inline]
         fn as_slice(&self) -> &[u8] {
             &self.allocations[self.active]
         }
 
+        #[inline]
         fn as_mut_slice(&mut self) -> &mut [u8] {
             &mut self.allocations[self.active]
         }
     }
 
+    #[inline]
     fn assert_guest_memory<T: GuestMemory>() {}
 
     fn module() -> Module {

@@ -210,6 +210,12 @@ where
                 ));
             }
             let identity = self.execution_identity(function, block)?;
+            if self.measures_region(function, block)
+                && let Some((region, inputs)) =
+                    self.measured_inputs(function, block, &frame)?
+            {
+                self.measure_region(function, &region, &inputs)?;
+            }
             if let Terminator::PortableFallback { record } = terminator {
                 let (
                     activation,
@@ -233,6 +239,12 @@ where
                     call_depth: self.limits.call_depth - depth - 1,
                     fuel: *fuel,
                 };
+                let clock = self
+                    .measurement
+                    .is_some()
+                    .then(|| self.measurement_clock())
+                    .transpose()?;
+                let started = clock.map(|clock| clock()).transpose()?;
                 let invocation = portable.invoke_domain_record(
                     &mut self.memory,
                     &mut self.host,
@@ -248,6 +260,14 @@ where
                     invocation.is_ok(),
                     &activation,
                 );
+                if let (Some(clock), Some(started)) = (clock, started) {
+                    let finished = clock()?;
+                    self.measure_dispatch(
+                        function,
+                        block,
+                        finished.saturating_sub(started),
+                    )?;
+                }
                 self.executions.push(RegionExecution {
                     activation,
                     block,
@@ -297,12 +317,26 @@ where
                     .iter()
                     .map(|&register| frame[register as usize])
                     .collect::<Vec<_>>();
+                let clock = self
+                    .measurement
+                    .is_some()
+                    .then(|| self.measurement_clock())
+                    .transpose()?;
+                let started = clock.map(|clock| clock()).transpose()?;
                 let outputs = self.execute(
                     callee,
                     &inputs,
                     depth.saturating_add(1),
                     fuel,
                 )?;
+                if let (Some(clock), Some(started)) = (clock, started) {
+                    let finished = clock()?;
+                    self.measure_dispatch(
+                        function,
+                        block,
+                        finished.saturating_sub(started),
+                    )?;
+                }
                 if outputs.len() != results.len()
                     || results.iter().zip(&outputs).any(|(&register, value)| {
                         frame[register as usize].ty() != value.ty()
@@ -836,6 +870,7 @@ where
         ))
     }
 
+    #[inline]
     fn validate_memory(&mut self, function: u32, pc: u32) -> Result<()> {
         self.memory.check_linear_identity(function, pc)
     }
@@ -888,7 +923,7 @@ fn scope_for(target: &Target, linux_safe: bool) -> ExecutionScope {
     }
 }
 
-fn snapshot(
+pub(super) fn snapshot(
     memory: &impl GuestMemory,
     function: u32,
     block: u32,
@@ -963,7 +998,10 @@ fn record_visit(visits: &mut u64, function: u32, block: u32) -> Result<()> {
     Ok(())
 }
 
-fn validate_outputs(region: &Region, output: Vec<Value>) -> Result<Vec<Value>> {
+pub(super) fn validate_outputs(
+    region: &Region,
+    output: Vec<Value>,
+) -> Result<Vec<Value>> {
     if output.len() != region.outputs().len()
         || output
             .iter()

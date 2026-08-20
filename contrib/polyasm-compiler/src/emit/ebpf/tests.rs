@@ -1,12 +1,15 @@
 use alloc::{vec, vec::Vec};
 
+use crate::{
+    capability::{AnalysisHints, Capability, FunctionAnalyzer},
+    graph::{
+        BasicBlock, BinaryOperator, Function, Immediate, Instruction,
+        MemoryAddress, MemoryWidth, Operand, Signature, Terminator, ValueType,
+    },
+};
+
 use super::{
     EbpfEmitter, EbpfProgramKind, USER_EBPF_MAX_PARAMETERS, UserEbpfEmitter,
-};
-use crate::capability::{AnalysisHints, Capability, FunctionAnalyzer};
-use crate::graph::{
-    BasicBlock, BinaryOperator, Function, Immediate, Instruction,
-    MemoryAddress, MemoryWidth, Operand, Signature, Terminator, ValueType,
 };
 
 #[test]

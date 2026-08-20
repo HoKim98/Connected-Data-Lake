@@ -1,3 +1,5 @@
+mod affinity;
+
 use std::{hint::black_box, time::Instant};
 
 use polyasm_compiler::performance::{
@@ -7,8 +9,6 @@ use polyasm_compiler::performance::{
 };
 
 use self::affinity::{assert_pinned, pin_to_one_cpu};
-
-mod affinity;
 
 const MIN_SAMPLE_VERIFIED_INSTRUCTIONS: u64 = 250_000;
 const SAMPLE_COUNT: usize = 21;
@@ -24,8 +24,8 @@ fn main() {
     );
     assert!(
         POLYASM_VERIFICATION_ARCHITECTURE
-            .removes_published_host_stages(FERIVER_ARCHITECTURE),
-        "the measured path must remove FERIVer's published host transport, QEMU, replay, and reconstruction stages",
+            .removes_published_framework_stages(FERIVER_ARCHITECTURE),
+        "the measured path must remove FERIVer's published transport, QEMU, replay, and reconstruction stages",
     );
     let mut cells = 0_usize;
     let mut minimum = u128::MAX;

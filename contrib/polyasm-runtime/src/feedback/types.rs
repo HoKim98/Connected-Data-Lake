@@ -40,6 +40,7 @@ impl AdaptiveUpdate {
     }
 }
 
+#[inline]
 pub(super) const fn invalid_feedback() -> Error {
     Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
 }

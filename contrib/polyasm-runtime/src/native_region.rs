@@ -273,6 +273,7 @@ where
 }
 
 impl Default for NativeRegionExecutor {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }
@@ -343,7 +344,8 @@ impl RegionExecutor for NativeRegionExecutor {
             Target::Wasm => CandidateAvailabilityReason::InternalWasm,
             Target::Native(architecture)
                 if scope == ExecutionScope::Native
-                    && NativeArchitecture::current() == Some(architecture) =>
+                    && NativeArchitecture::current() == Some(architecture)
+                    && abi_admits(region.function()) =>
             {
                 CandidateAvailabilityReason::Ready
             }
@@ -363,6 +365,7 @@ impl RegionExecutor for NativeRegionExecutor {
         };
         if scope != ExecutionScope::Native
             || NativeArchitecture::current() != Some(architecture)
+            || !abi_admits(region.function())
         {
             return Ok(false);
         }
@@ -405,14 +408,7 @@ impl RegionExecutor for NativeRegionExecutor {
             return unsupported(region.block());
         }
         let function = region.function();
-        if function.signature.params.len() > 8
-            || function
-                .signature
-                .params
-                .iter()
-                .chain(&function.signature.returns)
-                .any(|ty| !matches!(ty, ValueType::I64 | ValueType::U64))
-            || function.signature.returns.len() != 1
+        if !abi_admits(function)
             || inputs.len() != function.signature.params.len()
         {
             return unsupported(region.block());
@@ -434,6 +430,23 @@ impl RegionExecutor for NativeRegionExecutor {
             result,
         )])
     }
+}
+
+/// Returns whether the all-`u64` native ABI can carry this exact signature.
+///
+/// `invoke` passes every operand through one fixed arity table, so a region
+/// outside that shape can never complete natively. Availability answers with
+/// the same predicate, because a lane offered for a region it cannot enter is
+/// selected as an exhaustive optimum that only ever falls back.
+fn abi_admits(function: &Function) -> bool {
+    function.signature.params.len() <= 8
+        && function.signature.returns.len() == 1
+        && function
+            .signature
+            .params
+            .iter()
+            .chain(&function.signature.returns)
+            .all(|ty| matches!(ty, ValueType::I64 | ValueType::U64))
 }
 
 fn unsupported(block: u32) -> Result<Vec<Value>> {

@@ -23,6 +23,7 @@ impl fmt::Display for Error {
 macro_rules! error_from {
     ($($error:path),+ $(,)?) => { $(
         impl From<$error> for Error {
+            #[inline]
             fn from(error: $error) -> Self {
                 Self(error.to_string())
             }

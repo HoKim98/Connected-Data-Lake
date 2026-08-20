@@ -555,6 +555,13 @@ impl Builder {
         for filename in files {
             match validate_filename(&filename) {
                 Some(ModuleType::Native) => engine.bench_native(filename)?,
+                Some(ModuleType::Polyasm) => {
+                    bail!(
+                        Unsupported,
+                        "the criterion driver has no PolyASM engine: {}",
+                        filename.display()
+                    )
+                }
                 Some(ModuleType::Wasm) => engine.bench_wasm(filename, wasm)?,
                 None => {
                     bail!(

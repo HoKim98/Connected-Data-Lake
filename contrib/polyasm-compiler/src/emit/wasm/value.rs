@@ -2,7 +2,6 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use super::super::binary::{push_i32_leb, push_i64_leb, push_u32_leb};
 use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
@@ -10,6 +9,8 @@ use crate::{
         Operand, ValueType,
     },
 };
+
+use super::super::binary::{push_i32_leb, push_i64_leb, push_u32_leb};
 
 pub(super) fn emit_immediate(value: Immediate, output: &mut Vec<u8>) {
     match value {

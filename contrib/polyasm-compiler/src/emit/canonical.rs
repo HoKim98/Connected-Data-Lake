@@ -7,8 +7,9 @@ mod scalar;
 mod tests;
 mod value;
 
-use self::orchestration::reconstruct;
 use crate::{bridge::ValidatedClif, error::Result, graph::Function};
+
+use self::orchestration::reconstruct;
 
 /// Opaque portable-AOT input reconstructed from verified Cranelift IR.
 ///
@@ -33,6 +34,7 @@ impl CanonicalAotFunction {
         })
     }
 
+    #[inline]
     pub(crate) const fn function(&self) -> &Function {
         &self.function
     }

@@ -2,7 +2,12 @@ extern crate alloc;
 
 use alloc::{format, vec::Vec};
 
-use polyasm_compiler::graph::{AtomicOperator, MemoryWidth, ValueType};
+use polyasm_compiler::{
+    emit::AtomicImplementation,
+    graph::{AtomicOperator, MemoryWidth, ValueType},
+};
+
+use crate::Result;
 
 use super::{
     super::{
@@ -12,15 +17,13 @@ use super::{
     },
     support::{
         EventKind, assignment_is, assignment_number, assignment_occurrences,
-        assignment_register, assignment_value, atomic_module_ports,
-        block_assignments, declaration, declaration_count, expected_if,
-        identifier, if_branch, indexed_arms, indexed_register, invalid,
-        local_parameters, number_is, port_matches, range_bounds, range_width,
-        register, register_width, statement_assignment_is, unique_always,
-        unique_case,
+        assignment_value, atomic_module_ports, block_assignments, declaration,
+        declaration_count, expected_if, identifier, if_branch, indexed_arms,
+        indexed_register, invalid, local_parameters, number_is, port_matches,
+        range_bounds, range_width, register, register_width,
+        statement_assignment_is, unique_always, unique_case,
     },
 };
-use crate::Result;
 
 pub(super) fn parse(
     module: &Module,
@@ -47,14 +50,22 @@ pub(super) fn parse(
         }
         let launch = block_assignments(&launch.1.statement)?;
         let completion = block_assignments(&completion.1.statement)?;
-        if launch.len() != 7 || completion.len() != 3 {
+        if launch.len() != 7 {
             return Err(invalid());
         }
         let operation = assignment_number(&launch, "atomic_operation", true)?;
         let width64 = assignment_number(&launch, "atomic_width64", true)?;
         let address = assignment_number(&launch, "atomic_address", true)?;
         let big_endian = assignment_number(&launch, "atomic_big_endian", true)?;
-        let src = assignment_register(&launch, "atomic_operand", true)?;
+        // An operator that names no register drives the port with a zero
+        // literal, exactly as a non-compare-exchange drives `atomic_expected`.
+        let source_expression =
+            assignment_value(&launch, "atomic_operand", true)?;
+        let src = if number_is(source_expression, 64, 0) {
+            None
+        } else {
+            Some(register(source_expression)?)
+        };
         let expected_expression =
             assignment_value(&launch, "atomic_expected", true)?;
         let expected = if number_is(expected_expression, 64, 0) {
@@ -96,15 +107,26 @@ pub(super) fn parse(
             return Err(invalid());
         }
         let destination = completion_destination(&completion, width)?;
-        let ty = *registers.get(destination as usize).ok_or_else(invalid)?;
-        if ty.width() != width.bytes() * 8
+        // A load names no operand register and a store no result register, so
+        // the scalar width is measured against whichever register exists and
+        // the completion arm loses its `r{dst}` assignment for a store.
+        let ty = destination
+            .or(src)
+            .and_then(|register| registers.get(register as usize).copied())
+            .ok_or_else(invalid)?;
+        let operands = [src, expected]
+            .into_iter()
+            .flatten()
+            .map(|register| register_width(register, registers))
+            .collect::<Result<Vec<_>>>()?;
+        if destination.is_some() != operator.defines_destination()
+            || src.is_some() != operator.reads_source()
+            || completion.len()
+                != 2 + usize::from(operator.defines_destination())
+            || ty.width() != width.bytes() * 8
             || expected.is_some()
                 != (operator == AtomicOperator::CompareExchange)
-            || register_width(src, registers)? != ty.width()
-            || expected
-                .map(|register| register_width(register, registers))
-                .transpose()?
-                .is_some_and(|width| width != ty.width())
+            || operands.iter().any(|&width| width != ty.width())
         {
             return Err(invalid());
         }
@@ -125,7 +147,7 @@ pub(super) fn parse(
 fn completion_destination(
     assignments: &[&Assignment],
     width: MemoryWidth,
-) -> Result<u16> {
+) -> Result<Option<u16>> {
     let mut destination = None;
     for assignment in assignments {
         let Some(name) = identifier(&assignment.target) else {
@@ -148,7 +170,7 @@ fn completion_destination(
             return Err(invalid());
         }
     }
-    destination.ok_or_else(invalid)
+    Ok(destination)
 }
 
 fn validate_completion(
@@ -198,7 +220,7 @@ fn validate_default_arm(statement: &Statement) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate_module(module: &Module) -> Result<()> {
+pub(super) fn validate_module(module: &Module) -> Result<AtomicImplementation> {
     if module.parameters.len() != 1
         || module.parameters[0].name != "ADDRESS_WIDTH"
         || module.parameters[0].range.is_some()
@@ -298,7 +320,7 @@ pub(super) fn validate_module(module: &Module) -> Result<()> {
             return Err(invalid());
         }
     }
-    validate_memory_declaration(module)?;
+    let atomic = validate_memory_declaration(module)?;
     for (name, expected) in [
         (
             "request_valid",
@@ -328,10 +350,19 @@ pub(super) fn validate_module(module: &Module) -> Result<()> {
     }
     validate_combination(module)?;
     validate_sequence(module)?;
-    Ok(())
+    Ok(atomic)
 }
 
-fn validate_memory_declaration(module: &Module) -> Result<()> {
+/// Reads the board atomic implementation the emitted array itself declares.
+///
+/// A serialized unit is one plain single-port array; an inferred dual-port
+/// unit is the same array under `ram_style = "block"`. LANG rule 12 makes the
+/// implementation part of the board target, so the attribute is parsed here
+/// and matched against the board by `super::verify_board` rather than
+/// accepted on either board.
+fn validate_memory_declaration(
+    module: &Module,
+) -> Result<AtomicImplementation> {
     let memory = declaration(module, "memory").ok_or_else(invalid)?;
     if memory.kind != NetKind::Reg
         || memory.range.as_ref().and_then(range_width) != Some(64)
@@ -341,13 +372,18 @@ fn validate_memory_declaration(module: &Module) -> Result<()> {
             .is_none_or(|range| range_bounds(range) != Some((0, 8191)))
         || memory.initial.is_some()
         || memory.attributes.len() > 1
-        || memory.attributes.first().is_some_and(|attribute| {
-            attribute.name != "ram_style" || attribute.value != "block"
-        })
     {
         return Err(invalid());
     }
-    Ok(())
+    match memory.attributes.first() {
+        None => Ok(AtomicImplementation::Serialized),
+        Some(attribute)
+            if attribute.name == "ram_style" && attribute.value == "block" =>
+        {
+            Ok(AtomicImplementation::InferredDualPort)
+        }
+        Some(_) => Err(invalid()),
+    }
 }
 
 fn validate_combination(module: &Module) -> Result<()> {
@@ -374,23 +410,29 @@ fn validate_combination(module: &Module) -> Result<()> {
     let Statement::Case { arms, selector } = &statements[2] else {
         return Err(invalid());
     };
-    if identifier(selector) != Some("captured_operation") || arms.len() != 7 {
+    if identifier(selector) != Some("captured_operation") || arms.len() != 9 {
         return Err(invalid());
     }
+    // Every marker but compare-exchange decodes to a single assignment. The
+    // read-modify-writes, the exchange at 4 and the store at 7 pick a new
+    // value; the load at 6 only holds the write enable low, so the block
+    // default `next_value = current_value` leaves the location untouched.
     let expected = [
-        "current_value + captured_operand",
-        "current_value & captured_operand",
-        "current_value | captured_operand",
-        "current_value ^ captured_operand",
-        "captured_operand",
+        (0, "next_value", "current_value + captured_operand"),
+        (1, "next_value", "current_value & captured_operand"),
+        (2, "next_value", "current_value | captured_operand"),
+        (3, "next_value", "current_value ^ captured_operand"),
+        (4, "next_value", "captured_operand"),
+        (6, "write_enable", "1'b0"),
+        (7, "next_value", "captured_operand"),
     ];
-    for (index, expression) in expected.iter().enumerate() {
+    for (index, target, expression) in expected {
         let arm = arms.get(index).ok_or_else(invalid)?;
         if arm.label.as_ref().is_none_or(|label| {
             label.width != Some(3) || label.value != index as u64
         }) || !statement_assignment_is(
             &arm.statement,
-            "next_value",
+            target,
             false,
             expression,
         )? {
@@ -419,7 +461,7 @@ fn validate_combination(module: &Module) -> Result<()> {
     {
         return Err(invalid());
     }
-    let default = arms.get(6).ok_or_else(invalid)?;
+    let default = arms.get(8).ok_or_else(invalid)?;
     if default.label.is_some()
         || !statement_assignment_is(
             &default.statement,

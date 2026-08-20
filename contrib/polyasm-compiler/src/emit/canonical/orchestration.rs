@@ -10,6 +10,14 @@ use cranelift_codegen::{
     },
 };
 
+use crate::{
+    bridge::{AotSourceKind, decode_aot_source_loc},
+    error::{Error, ErrorKind, Result},
+    graph::{
+        BasicBlock, Function, Instruction, Signature, Terminator, ValueType,
+    },
+};
+
 use super::{
     effect::decode_effect,
     scalar::{
@@ -17,13 +25,6 @@ use super::{
         decode_move, decode_nop, decode_select, decode_unary,
     },
     value::{block_id, decode_load, register_type, value_type_matches_clif},
-};
-use crate::{
-    bridge::{AotSourceKind, decode_aot_source_loc},
-    error::{Error, ErrorKind, Result},
-    graph::{
-        BasicBlock, Function, Instruction, Signature, Terminator, ValueType,
-    },
 };
 
 pub(super) fn reconstruct(

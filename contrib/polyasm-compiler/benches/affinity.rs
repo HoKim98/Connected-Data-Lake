@@ -76,7 +76,7 @@ pub(super) fn pin_to_one_cpu() -> (AffinityGuard, usize) {
     )
 )))]
 pub(super) fn pin_to_one_cpu() -> (AffinityGuard, usize) {
-    panic!("the FERIVer benchmark requires Linux x86_64, AArch64, or RISC-V")
+    panic!("a PolyASM benchmark requires Linux x86_64, AArch64, or RISC-V")
 }
 
 /// Proves that the benchmark thread remains pinned to the selected CPU.

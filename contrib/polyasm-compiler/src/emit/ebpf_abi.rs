@@ -1,6 +1,3 @@
-// Copyright 2026 PolyASM contributors.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Closed scalar ABI for compiler-emitted user-space eBPF regions.
 
 use crate::{

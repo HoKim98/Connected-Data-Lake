@@ -17,7 +17,9 @@ use crate::{CoreAbi, CorePortableHost, UnavailableCoreAbi};
 /// operation begins. Short transfers and failed operations are intentionally
 /// not refunded. Unbounded ePipe work execution and creation calls are not
 /// supported. Cloning retains the configured limits and starts with fresh usage
-/// counters.
+/// counters. Work finalization moves no bytes, so it passes through to the
+/// wrapped provider unbudgeted: a lease that provider still holds is revoked
+/// before the fixed guest memory owning it is deallocated.
 #[derive(Debug)]
 pub struct BudgetedCorePortableHost<A = UnavailableCoreAbi> {
     inner: BudgetedPortableHost<CorePortableHost<A>>,
@@ -146,6 +148,14 @@ where
     A: CoreAbi,
 {
     #[inline]
+    fn finalize_work(
+        &mut self,
+        cancelled: bool,
+    ) -> polyasm_runtime::Result<()> {
+        Host::finalize_work(&mut self.inner, cancelled)
+    }
+
+    #[inline]
     fn syscall(
         &mut self,
         request: SyscallRequest,
@@ -156,22 +166,7 @@ where
         Host::syscall(&mut self.inner, request, memory, function, pc)
     }
 
-    #[inline]
-    fn supports_portable(&self, id: Id) -> bool {
-        PortableHost::supports(self, id)
-    }
-
-    #[inline]
-    fn portable_call(
-        &mut self,
-        id: Id,
-        args: &[u64],
-        memory: &mut dyn PortableGuestMemory,
-        function: u32,
-        pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
-        PortableHost::call(self, id, args, memory, function, pc)
-    }
+    portable_host_override!();
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -333,6 +328,14 @@ impl<H> Host for BudgetedPortableHost<H>
 where
     H: Host,
 {
+    #[inline]
+    fn finalize_work(
+        &mut self,
+        cancelled: bool,
+    ) -> polyasm_runtime::Result<()> {
+        self.host.finalize_work(cancelled)
+    }
+
     fn syscall(
         &mut self,
         request: SyscallRequest,
@@ -537,7 +540,9 @@ mod tests {
     #[derive(Clone, Debug)]
     struct RecordingHost {
         calls: u64,
+        cancellations: u64,
         fail: bool,
+        finalizations: u64,
         host_calls: u64,
         result: u64,
     }
@@ -546,7 +551,9 @@ mod tests {
         fn default() -> Self {
             Self {
                 calls: 0,
+                cancellations: 0,
                 fail: false,
+                finalizations: 0,
                 host_calls: 0,
                 result: 1,
             }
@@ -588,6 +595,19 @@ mod tests {
             PortableHost::call(self, id, args, memory, function, pc)
         }
 
+        fn finalize_work(
+            &mut self,
+            cancelled: bool,
+        ) -> polyasm_runtime::Result<()> {
+            self.finalizations += 1;
+            self.cancellations += u64::from(cancelled);
+            if self.fail {
+                Err(failure(polyasm_runtime::ErrorKind::Trap, 0, 0))
+            } else {
+                Ok(())
+            }
+        }
+
         #[inline]
         fn supports(&self, id: Id) -> bool {
             PortableHost::supports(self, id)
@@ -595,6 +615,14 @@ mod tests {
     }
 
     impl Host for RecordingHost {
+        #[inline]
+        fn finalize_work(
+            &mut self,
+            cancelled: bool,
+        ) -> polyasm_runtime::Result<()> {
+            CoreAbi::finalize_work(self, cancelled)
+        }
+
         fn syscall(
             &mut self,
             _request: SyscallRequest,
@@ -1077,6 +1105,30 @@ mod tests {
         assert_eq!(host.host.host_calls, 2);
     }
 
+    #[test]
+    fn work_finalization_reaches_the_wrapped_core_abi() {
+        // The gateway leases child work through its ABI and revokes every
+        // retained guest pointer with exactly this call, so a budget wrapper
+        // that swallowed it would deallocate fixed memory a lease still owns.
+        let mut host =
+            BudgetedCorePortableHost::with_abi(RecordingHost::default(), 1, 1)
+                .unwrap();
+        assert!(Host::finalize_work(&mut host, false).is_ok());
+        assert!(Host::finalize_work(&mut host, true).is_ok());
+        assert_eq!(host.inner.host.abi().finalizations, 2);
+        assert_eq!(host.inner.host.abi().cancellations, 1);
+
+        // A cleanup failure is reported, never hidden by the wrapper.
+        host.inner.host.abi_mut().fail = true;
+        let error = Host::finalize_work(&mut host, false).unwrap_err();
+        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::Trap);
+        assert_eq!(host.inner.host.abi().finalizations, 3);
+
+        // Finalization is not an I/O transfer and charges no request budget.
+        assert_eq!(host.input_bytes_used(), 0);
+        assert_eq!(host.output_bytes_used(), 0);
+    }
+
     fn transport_request(operation: Syscall, len: usize) -> SyscallRequest {
         let memory = 0..len;
         match operation {
@@ -1096,80 +1148,5 @@ mod tests {
         }
     }
 
-    #[repr(align(8))]
-    struct TestMemory([u8; 8]);
-
-    impl PortableGuestMemory for TestMemory {
-        fn linear_base_ptr(&self) -> *const u8 {
-            self.0.as_ptr()
-        }
-
-        fn linear_base_mut_ptr(&mut self) -> *mut u8 {
-            self.0.as_mut_ptr()
-        }
-
-        fn len(&self) -> usize {
-            self.0.len()
-        }
-
-        fn read(
-            &self,
-            address: u64,
-            len: usize,
-            function: u32,
-            pc: u32,
-        ) -> polyasm_runtime::Result<&[u8]> {
-            let start = usize::try_from(address).map_err(|_| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })?;
-            let end = start.checked_add(len).ok_or_else(|| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })?;
-            self.0.get(start..end).ok_or_else(|| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })
-        }
-
-        fn write(
-            &mut self,
-            address: u64,
-            len: usize,
-            function: u32,
-            pc: u32,
-        ) -> polyasm_runtime::Result<&mut [u8]> {
-            let start = usize::try_from(address).map_err(|_| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })?;
-            let end = start.checked_add(len).ok_or_else(|| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })?;
-            self.0.get_mut(start..end).ok_or_else(|| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })
-        }
-    }
+    fixed_test_memory!(TestMemory, 8);
 }

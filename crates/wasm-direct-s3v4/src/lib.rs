@@ -167,6 +167,15 @@ fn canonical_request(
     )
 }
 
+/// Returns the hexadecimal `SHA-256` digest of one payload.
+///
+/// The value is what an `x-amz-content-sha256` header carries when the payload
+/// is signed as one blob, and what one streaming chunk contributes.
+#[inline]
+pub fn payload_hash(payload: &[u8]) -> String {
+    ::hex::encode(digest::digest(&digest::SHA256, payload).as_ref())
+}
+
 /// A decomposed credential.
 #[derive(Debug)]
 struct Credential<'a> {
@@ -191,6 +200,121 @@ impl<'a> Auth<'a> {
     #[inline]
     pub const fn access_key(&'a self) -> &'a str {
         self.credential.access_key
+    }
+}
+
+/// A client-side `AWS4-HMAC-SHA256` signature.
+#[derive(Debug)]
+pub struct Signature {
+    authorization: String,
+    signature: String,
+}
+
+impl Signature {
+    /// Returns an `authorization` header value.
+    #[inline]
+    pub fn authorization(&self) -> &str {
+        &self.authorization
+    }
+
+    /// Returns a seed signature the payload chunks continue from.
+    #[inline]
+    pub fn signature(&self) -> &str {
+        &self.signature
+    }
+}
+
+/// A client-side `AWS4-HMAC-SHA256` signer.
+///
+/// [`login`] rebuilds every string this type signs from the same four private
+/// helpers, so a signer and its verifier cannot canonicalize differently.
+#[derive(Debug)]
+pub struct Signer<'a> {
+    /// An access key naming the credential.
+    pub access_key: &'a str,
+    /// A signing instant. Its `x-amz-date` header keeps the caller's own
+    /// spelling, and only the scope and the string to sign reformat it.
+    pub datetime: Timestamp,
+    /// A signing region.
+    pub region: &'a str,
+    /// A secret key.
+    pub secret_key: &'a str,
+    /// A signing service.
+    pub service: &'a str,
+}
+
+impl Signer<'_> {
+    /// Returns an `AWS4-HMAC-SHA256-PAYLOAD` signature of one payload chunk.
+    ///
+    /// `previous` is the seed signature for the first chunk and the preceding
+    /// chunk signature afterwards, so the chunks form one chain.
+    pub fn sign_chunk(&self, previous: &str, chunk: &[u8]) -> String {
+        let zoned = self.datetime.to_zoned(TimeZone::UTC);
+        let string_to_sign = format!(
+            "AWS4-HMAC-SHA256-PAYLOAD\n{datetime}\n{scope}\n{previous}\n{unsigned_headers}\n{payload}",
+            datetime = zoned.strftime(LONG_DATETIME),
+            scope = scope_string(&self.datetime, self.region, self.service),
+            unsigned_headers = payload_hash(&[]),
+            payload = payload_hash(chunk),
+        );
+        self.sign_string(&string_to_sign)
+    }
+
+    /// Returns a [`Signature`] of one request.
+    ///
+    /// `headers` holds every header the request sends except `authorization`,
+    /// each name already lower-cased and each value already trimmed.
+    pub fn sign_request(
+        &self,
+        url: &Url<'_>,
+        method: &HttpMethod,
+        headers: &[(&str, &str)],
+        payload_hash: &str,
+    ) -> Signature {
+        let mut headers = headers.to_vec();
+        headers.sort_unstable();
+        let signed_headers = headers.iter().map(|(name, _)| *name).join(";");
+        let canonical_headers = headers
+            .iter()
+            .map(|(name, value)| format!("{name}:{value}"))
+            .join("\n");
+
+        let canonical_request = canonical_request(
+            url,
+            method,
+            &canonical_headers,
+            &signed_headers,
+            payload_hash,
+        );
+        let string_to_sign = string_to_sign(
+            &self.datetime,
+            self.region,
+            &canonical_request,
+            self.service,
+        );
+        let signature = self.sign_string(&string_to_sign);
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential={access_key}/{scope},SignedHeaders={signed_headers},Signature={signature}",
+            access_key = self.access_key,
+            scope = scope_string(&self.datetime, self.region, self.service),
+        );
+        Signature {
+            authorization,
+            signature,
+        }
+    }
+
+    /// Signs one already composed string to sign.
+    #[inline]
+    fn sign_string(&self, string_to_sign: &str) -> String {
+        let signing_key = signing_key(
+            &self.datetime,
+            self.secret_key,
+            self.region,
+            self.service,
+        );
+        let key = hmac::Key::new(hmac::HMAC_SHA256, &signing_key);
+        hex::encode(hmac::sign(&key, string_to_sign.as_bytes()).as_ref())
     }
 }
 
@@ -515,6 +639,100 @@ mod tests {
         ))
         .unwrap();
         assert_eq!(result.access_key(), "test-access");
+    }
+
+    fn signer() -> Signer<'static> {
+        Signer {
+            access_key: "admin",
+            datetime: "2026-08-09T00:00:00Z".parse().unwrap(),
+            region: "us-east-1",
+            secret_key: "password",
+            service: "s3",
+        }
+    }
+
+    #[test]
+    fn login_accepts_a_signature_this_crate_produced() {
+        const DATETIME: &str = "2026-08-09T00:00:00Z";
+        const HOST: &str = "127.0.0.1:9000";
+        const PAYLOAD: &str = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD";
+
+        let signer = signer();
+        let url = Url::from_parts("http", HOST, "/polyasmtest?list-type=2");
+        let headers = [
+            ("content-length", "86"),
+            ("host", HOST),
+            ("x-amz-content-sha256", PAYLOAD),
+            ("x-amz-date", DATETIME),
+        ];
+        let signature =
+            signer.sign_request(&url, &HttpMethod::PUT, &headers, PAYLOAD);
+
+        let values = [
+            ("authorization", signature.authorization()),
+            ("content-length", "86"),
+            ("host", HOST),
+            ("x-amz-content-sha256", PAYLOAD),
+            ("x-amz-date", DATETIME),
+        ];
+        let result = ready(login(
+            &url,
+            &HttpMethod::PUT,
+            TestHeaders(&values),
+            |access_key| async move {
+                assert_eq!(access_key, "admin");
+                Some(String::from("password"))
+            },
+        ))
+        .unwrap();
+        assert_eq!(result.access_key(), "admin");
+        assert!(signature.authorization().contains(signature.signature()),);
+    }
+
+    #[test]
+    fn login_refuses_a_signature_of_another_secret_key() {
+        const DATETIME: &str = "2026-08-09T00:00:00Z";
+        const HOST: &str = "127.0.0.1:9000";
+        const PAYLOAD: &str = "UNSIGNED-PAYLOAD";
+
+        let signer = signer();
+        let url = Url::from_parts("http", HOST, "/polyasmtest");
+        let headers = [
+            ("host", HOST),
+            ("x-amz-content-sha256", PAYLOAD),
+            ("x-amz-date", DATETIME),
+        ];
+        let signature =
+            signer.sign_request(&url, &HttpMethod::GET, &headers, PAYLOAD);
+
+        let values = [
+            ("authorization", signature.authorization()),
+            ("host", HOST),
+            ("x-amz-content-sha256", PAYLOAD),
+            ("x-amz-date", DATETIME),
+        ];
+        let result = ready(login(
+            &url,
+            &HttpMethod::GET,
+            TestHeaders(&values),
+            |_| async move { Some(String::from("another")) },
+        ));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_chunk_signature_chain_depends_on_its_whole_history() {
+        let signer = signer();
+        let seed = "0".repeat(64);
+
+        let first = signer.sign_chunk(&seed, b"first");
+        let second = signer.sign_chunk(&first, b"second");
+        assert_eq!(first.len(), 64);
+        assert_eq!(second.len(), 64);
+        assert_eq!(signer.sign_chunk(&seed, b"first"), first);
+        assert_ne!(signer.sign_chunk(&seed, b"second"), second);
+        assert_ne!(signer.sign_chunk(&first, b"first"), second);
+        assert_ne!(signer.sign_chunk(&first, &[]), second);
     }
 
     fn measure_candidate_signing(target: &str, iterations: usize) -> u128 {

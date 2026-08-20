@@ -1,7 +1,10 @@
 use alloc::{vec, vec::Vec};
 
 use polyasm_compiler::{
-    emit::{FPGA_TARGET_NAMES, VerilogEmitter},
+    capability::InstructionClass,
+    emit::{
+        AtomicImplementation, FPGA_TARGET_NAMES, FpgaBoard, VerilogEmitter,
+    },
     graph::{
         AtomicOperator, BasicBlock, BinaryOperator, CompareOperator, Function,
         Immediate, Instruction, MemoryAddress, MemoryWidth, Operand, Signature,
@@ -9,8 +12,9 @@ use polyasm_compiler::{
     },
 };
 
-use super::{VerilogEmulator, elaborate, lexer::Lexer};
 use crate::{ErrorKind, GuestMemory, LinearMemory, Value};
+
+use super::{VerilogEmulator, elaborate, lexer::Lexer};
 
 #[test]
 fn executes_the_complete_combinational_subset_with_static_cycles() {
@@ -78,6 +82,8 @@ fn every_board_and_atomic_operator_matches_fpga_memory_semantics() {
                     AtomicOperator::Xor,
                     AtomicOperator::Exchange,
                     AtomicOperator::CompareExchange,
+                    AtomicOperator::Load,
+                    AtomicOperator::Store,
                 ] {
                     let function = atomic_function(operator, width, order);
                     let mut memory = LinearMemory::new(1).unwrap();
@@ -99,7 +105,11 @@ fn every_board_and_atomic_operator_matches_fpga_memory_semantics() {
                     };
                     memory.as_mut_slice()[8..8 + initial.len()]
                         .copy_from_slice(initial);
-                    let mut inputs = vec![Value::u64(5)];
+                    let mut inputs = if operator.reads_source() {
+                        vec![Value::u64(5)]
+                    } else {
+                        Vec::new()
+                    };
                     if operator == AtomicOperator::CompareExchange {
                         inputs.push(Value::u64(7));
                     }
@@ -112,18 +122,28 @@ fn every_board_and_atomic_operator_matches_fpga_memory_semantics() {
                     let execution = VerilogEmulator::new(board)
                         .execute(&function, &inputs, &mut memory)
                         .unwrap();
-                    assert_eq!(
-                        execution.outputs()[0].bits(),
-                        7,
-                        "{target} {order:?}",
-                    );
+                    if operator.defines_destination() {
+                        assert_eq!(
+                            execution.outputs()[0].bits(),
+                            7,
+                            "{target} {order:?}",
+                        );
+                    } else {
+                        assert!(
+                            execution.outputs().is_empty(),
+                            "{target} {order:?}",
+                        );
+                    }
                     let expected = match operator {
                         AtomicOperator::Add => 12,
                         AtomicOperator::And => 5,
                         AtomicOperator::Or => 7,
                         AtomicOperator::Xor => 2,
                         AtomicOperator::Exchange
-                        | AtomicOperator::CompareExchange => 5,
+                        | AtomicOperator::CompareExchange
+                        | AtomicOperator::Store => 5,
+                        // A load must leave the location untouched.
+                        AtomicOperator::Load => 7,
                     };
                     let actual = match (width, order) {
                         (MemoryWidth::U32, polyasm::ByteOrder::Little) => {
@@ -199,7 +219,7 @@ fn elaboration_executes_the_emitted_text_not_the_source_instruction() {
     let emitted = VerilogEmitter::new(board).emit(&function).unwrap();
     let modified = emitted.replacen("32'h0000002a", "32'h0000002b", 1);
     assert_ne!(emitted, modified);
-    let design = elaborate::parse(&modified, &function).unwrap();
+    let design = elaborate::parse(&modified, &board, &function).unwrap();
     let mut registers = vec![0; design.registers.len()];
     let mut initialized = vec![false; design.registers.len()];
     let mut memory = LinearMemory::new(1).unwrap();
@@ -224,7 +244,87 @@ fn generated_elaboration_is_independent_of_emitter_whitespace() {
         .replace("3'd0: next_value", "3'd0:\n next_value")
         .replace("atomic_request <= 1'b1;", "atomic_request\n<=\n1'b1;");
     assert_ne!(emitted, modified);
-    elaborate::parse(&modified, &function).unwrap();
+    elaborate::parse(&modified, &board, &function).unwrap();
+}
+
+#[test]
+fn elaboration_binds_each_board_to_its_own_clock_table_and_atomic_unit() {
+    let function = atomic_function(
+        AtomicOperator::Add,
+        MemoryWidth::U32,
+        polyasm::ByteOrder::Little,
+    );
+    let boards = FPGA_TARGET_NAMES
+        .iter()
+        .map(|&target| FpgaBoard::from_target(target).unwrap())
+        .collect::<Vec<_>>();
+    let attribute = "(* ram_style = \"block\" *)\n";
+    let mut rejected = 0;
+    for (index, board) in boards.iter().enumerate() {
+        let emitted = VerilogEmitter::new(*board).emit(&function).unwrap();
+        let cycles = board.clock().cycles(InstructionClass::Atomic).unwrap();
+        // The design an emitter produces carries that board's own atomic
+        // cycle entry and, exactly for an inferred dual-port unit, its block
+        // RAM attribute; elaboration reads both back.
+        assert_eq!(
+            elaborate::parse(&emitted, board, &function)
+                .unwrap()
+                .atomic_cycles,
+            u64::from(cycles),
+            "{}",
+            board.target(),
+        );
+        assert_eq!(
+            emitted.contains(attribute),
+            board.atomic() == AtomicImplementation::InferredDualPort,
+            "{}",
+            board.target(),
+        );
+        // No other board accepts it, and neither discriminator is redundant:
+        // re-timing the atomic unit or swapping its implementation alone is
+        // already a different board.
+        let retimed = emitted.replace(
+            &alloc::format!("POLYASM_ATOMIC_CYCLES = 16'd{cycles};"),
+            &alloc::format!("POLYASM_ATOMIC_CYCLES = 16'd{};", cycles + 1),
+        );
+        let reimplemented = if emitted.contains(attribute) {
+            emitted.replace(attribute, "")
+        } else {
+            emitted.replace(
+                "reg [63:0] memory [0:8191];",
+                &alloc::format!("{attribute}reg [63:0] memory [0:8191];"),
+            )
+        };
+        for modified in [retimed, reimplemented] {
+            assert_ne!(emitted, modified, "{}", board.target());
+            assert_eq!(
+                elaborate::parse(&modified, board, &function)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::InvalidModule,
+                "{}",
+                board.target(),
+            );
+            rejected += 1;
+        }
+        for other in boards
+            .iter()
+            .enumerate()
+            .filter_map(|(other, board)| (other != index).then_some(board))
+        {
+            assert_eq!(
+                elaborate::parse(&emitted, other, &function)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::InvalidModule,
+                "{} on {}",
+                board.target(),
+                other.target(),
+            );
+            rejected += 1;
+        }
+    }
+    assert_eq!(rejected, 12);
 }
 
 #[test]
@@ -245,7 +345,9 @@ fn elaboration_rejects_an_atomic_primitive_semantic_change() {
     );
     assert_ne!(emitted, modified);
     assert_eq!(
-        elaborate::parse(&modified, &function).unwrap_err().kind(),
+        elaborate::parse(&modified, &board, &function)
+            .unwrap_err()
+            .kind(),
         ErrorKind::InvalidModule,
     );
 }
@@ -356,7 +458,9 @@ fn elaboration_rejects_every_atomic_sequence_control_mutation() {
         assert!(emitted.contains(original), "missing mutation: {original}");
         let modified = emitted.replacen(original, replacement, 1);
         assert_eq!(
-            elaborate::parse(&modified, &function).unwrap_err().kind(),
+            elaborate::parse(&modified, &board, &function)
+                .unwrap_err()
+                .kind(),
             ErrorKind::InvalidModule,
             "accepted mutation: {original}",
         );
@@ -380,7 +484,9 @@ fn elaboration_rejects_misaligned_and_past_end_atomic_launches() {
         let modified = emitted.replacen("atomic_address <= 16'd8;", address, 1);
         assert_ne!(emitted, modified);
         assert_eq!(
-            elaborate::parse(&modified, &function).unwrap_err().kind(),
+            elaborate::parse(&modified, &board, &function)
+                .unwrap_err()
+                .kind(),
             ErrorKind::InvalidModule,
             "{width:?} {address}",
         );
@@ -418,7 +524,9 @@ fn emitted_design_parser_rejects_deterministic_random_token_corruption() {
         let mut modified = emitted.clone();
         modified.replace_range(start..end, replacement);
         assert_eq!(
-            elaborate::parse(&modified, &function).unwrap_err().kind(),
+            elaborate::parse(&modified, &board, &function)
+                .unwrap_err()
+                .kind(),
             ErrorKind::InvalidModule,
             "accepted token mutation at {start}..{end}",
         );
@@ -440,19 +548,30 @@ fn atomic_function(
     } else {
         None
     };
-    let mut params = vec![ty];
+    // A load names no operand register and a store no result register, so the
+    // parameter list and the return list each shrink by one for those.
+    let mut params = if operator.reads_source() {
+        vec![ty]
+    } else {
+        Vec::new()
+    };
     if expected.is_some() {
         params.push(ty);
     }
-    let dst = params.len() as u16;
-    let mut function = Function::new(
-        "atomic",
-        Signature {
-            params,
-            returns: vec![ty],
-        },
-    );
-    function.registers.push(ty);
+    let src = if operator.reads_source() {
+        0
+    } else {
+        polyasm::UNUSED_REGISTER
+    };
+    let (dst, returns) = if operator.defines_destination() {
+        (params.len() as u16, vec![ty])
+    } else {
+        (polyasm::UNUSED_REGISTER, Vec::new())
+    };
+    let mut function = Function::new("atomic", Signature { params, returns });
+    if operator.defines_destination() {
+        function.registers.push(ty);
+    }
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Atomic {
             order,
@@ -460,10 +579,14 @@ fn atomic_function(
             width,
             dst,
             address: MemoryAddress::Fixed(8),
-            src: 0,
+            src,
             expected,
         }],
-        Terminator::Return(vec![dst]),
+        Terminator::Return(if operator.defines_destination() {
+            vec![dst]
+        } else {
+            Vec::new()
+        }),
     ));
     function
 }

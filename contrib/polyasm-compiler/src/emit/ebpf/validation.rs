@@ -2,18 +2,19 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
-use super::{
-    encoding::{EbpfProgramKind, STACK_BYTES},
-    lowering::{lower_program, lower_user_program},
-    user_abi::UserEbpfAbi,
-};
 use crate::{
     capability::FunctionCfg,
     error::{Error, ErrorKind, Result},
     graph::{
-        BinaryOperator, Function, Instruction, MemoryAddress, Terminator,
-        ValueType,
+        AtomicOperator, BinaryOperator, Function, Instruction, MemoryAddress,
+        Terminator, ValueType,
     },
+};
+
+use super::{
+    encoding::{EbpfProgramKind, STACK_BYTES},
+    lowering::{lower_program, lower_user_program},
+    user_abi::UserEbpfAbi,
 };
 
 pub(crate) fn validate_program(
@@ -194,9 +195,17 @@ fn validate_instruction_memory(
         Instruction::Store { address, width, .. } => {
             (*address, *width, false, true)
         }
-        Instruction::Atomic { address, width, .. } => {
-            (*address, *width, true, true)
-        }
+        Instruction::Atomic {
+            operator,
+            address,
+            width,
+            ..
+        } => (
+            *address,
+            *width,
+            *operator != AtomicOperator::Store,
+            *operator != AtomicOperator::Load,
+        ),
         Instruction::Binary {
             operator:
                 BinaryOperator::DivSigned

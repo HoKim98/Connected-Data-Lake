@@ -1,11 +1,9 @@
 use alloc::{string::String, vec};
 
 use polyasm::{
-    Function, Instruction, Module as BytecodeModule, Opcode, Syscall,
-    UNUSED_REGISTER, ValueType,
+    Function, Instruction, Module as BytecodeModule, Opcode, Syscall, ValueType,
 };
 
-use super::ExecutionLane;
 use crate::{
     capability::AnalysisHints,
     cost::{
@@ -21,6 +19,8 @@ use crate::{
     lower_module,
     target::Target,
 };
+
+use super::ExecutionLane;
 
 pub(super) const FPGA: &str = "xilinx-alveo-u250-250mhz";
 
@@ -42,70 +42,14 @@ pub(super) fn mixed_guest() -> BytecodeModule {
             ValueType::F32,
         ],
         vec![
-            Instruction::new(
-                Opcode::Nop,
-                ValueType::I32,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                0,
-            ),
-            Instruction::new(
-                Opcode::Nop,
-                ValueType::I32,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                0,
-            ),
-            Instruction::new(
-                Opcode::Nop,
-                ValueType::I32,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                0,
-            ),
-            Instruction::new(
-                Opcode::Nop,
-                ValueType::I32,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                0,
-            ),
-            Instruction::new(
-                Opcode::Nop,
-                ValueType::I32,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                0,
-            ),
-            Instruction::new(
-                Opcode::Nop,
-                ValueType::I32,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                0,
-            ),
-            Instruction::new(
-                Opcode::Nop,
-                ValueType::I32,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                0,
-            ),
-            Instruction::new(
-                Opcode::Nop,
-                ValueType::I32,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                0,
-            ),
+            Instruction::nop(),
+            Instruction::nop(),
+            Instruction::nop(),
+            Instruction::nop(),
+            Instruction::nop(),
+            Instruction::nop(),
+            Instruction::nop(),
+            Instruction::nop(),
             Instruction::branch(9),
             Instruction::constant(ValueType::U64, 0, 1),
             Instruction::constant(ValueType::U64, 1, 0),

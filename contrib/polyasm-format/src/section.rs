@@ -15,7 +15,7 @@ stable_enum! {
     from_number(u16), "Decodes a standardized section number."
 }
 
-/// One checksummed v5 container section.
+/// One kind-, version- and length-tagged v5 container section.
 ///
 /// Unknown kinds are preserved so tooling can inspect and round-trip future
 /// sections. Consumers grant execution authority only to explicitly supported

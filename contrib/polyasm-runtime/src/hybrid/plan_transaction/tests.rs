@@ -2,7 +2,7 @@ use alloc::{rc::Rc, vec, vec::Vec};
 use core::cell::Cell;
 
 use polyasm::{
-    Function, Instruction, Module, Opcode, UNUSED_REGISTER, ValueType,
+    Function, Instruction, Module, ValueType,
     polyasm_format::pulley::{
         self, AbiParam, AbiType, CallConv, Function as PulleyFunction, Image,
         Linkage,
@@ -16,9 +16,10 @@ use polyasm_compiler::{
     target::Target,
 };
 
+use crate::{Error, ErrorKind, LinearMemory, Result, UnsupportedHost, Value};
+
 use super::super::test_support::*;
 use super::super::*;
-use crate::{Error, ErrorKind, LinearMemory, Result, UnsupportedHost, Value};
 
 struct DemandTrackingExecutor {
     begun_kernel_regions: Rc<Cell<usize>>,
@@ -111,14 +112,7 @@ fn zero_demand_kernel_selection_is_retained_but_never_prepared_or_run() {
         vec![],
         Some(ValueType::U32),
         vec![],
-        vec![Instruction::new(
-            Opcode::PortableFallback,
-            ValueType::I32,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            0,
-        )],
+        vec![Instruction::portable_fallback(0)],
     ));
     module.push_function(Function::new(
         "wasm-region",
@@ -208,7 +202,7 @@ fn zero_demand_kernel_selection_is_retained_but_never_prepared_or_run() {
             && candidate.available
             && candidate.reason == CandidateAvailabilityReason::Ready
     }));
-    let plan_fingerprint = executor.placement_evidence().plan_fingerprint;
+    let committed_plan = executor.placement_evidence().clone();
     assert_eq!(begun_kernel_regions.get(), 0);
     assert_eq!(preparations.get(), 0);
     assert_eq!(retained_kernel_regions.get(), 0);
@@ -228,10 +222,7 @@ fn zero_demand_kernel_selection_is_retained_but_never_prepared_or_run() {
     assert_eq!(preparations.get(), 0);
     assert_eq!(retained_kernel_regions.get(), 0);
     assert_eq!(invocations.get(), 0);
-    assert_eq!(
-        executor.placement_evidence().plan_fingerprint,
-        plan_fingerprint,
-    );
+    assert_eq!(executor.placement_evidence(), &committed_plan);
 }
 
 #[test]
@@ -279,16 +270,23 @@ fn bootstrap_reachability_is_canonical_bound_and_omissions_fail_closed() {
     ));
     assert!(omitted.placement_evidence().demand_roots.is_empty());
     assert!(!omitted.placement_evidence().optimal);
-    let omitted_fingerprint = omitted.placement_evidence().plan_fingerprint;
     let error = omitted.invoke(independent, &[]).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidModule);
     assert_eq!(error.function(), independent);
     assert_eq!(error.pc(), 0);
 
     let mut complete = bootstrap(&[entry, independent]).unwrap();
-    assert_ne!(
-        complete.placement_evidence().plan_fingerprint,
-        omitted_fingerprint,
+    assert!(
+        complete
+            .preparations()
+            .iter()
+            .any(|prepared| prepared.function == independent)
+    );
+    assert!(
+        !omitted
+            .preparations()
+            .iter()
+            .any(|prepared| prepared.function == independent)
     );
     assert_eq!(complete.invoke(independent, &[]), Ok(vec![Value::i64(9)]));
 }

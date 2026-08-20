@@ -2,7 +2,6 @@ use alloc::{vec, vec::Vec};
 
 use cranelift_codegen::ir::{InstructionData, Opcode, SourceLoc};
 
-use super::CanonicalAotFunction;
 use crate::{
     CraneliftBridge,
     emit::{EbpfEmitter, canonicalize_aot},
@@ -12,6 +11,8 @@ use crate::{
         Terminator, ValueType,
     },
 };
+
+use super::CanonicalAotFunction;
 
 fn constant(value: i64) -> Function {
     let mut function = Function::new(

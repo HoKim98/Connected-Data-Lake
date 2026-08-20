@@ -58,16 +58,16 @@ impl WorkExecutionEvidence {
         &self.backend
     }
 
-    /// Returns reached graph regions accumulated by completed role calls.
-    #[inline]
-    pub fn region_executions(&self) -> &[RegionExecution] {
-        &self.executions
-    }
-
     /// Returns immutable role-invocation evidence in lifecycle order.
     #[inline]
     pub fn invocations(&self) -> &[WorkInvocationEvidence] {
         &self.invocations
+    }
+
+    /// Returns reached graph regions accumulated by completed role calls.
+    #[inline]
+    pub fn region_executions(&self) -> &[RegionExecution] {
+        &self.executions
     }
 
     pub(super) fn verify(&self) -> Result<WorkExecutionSummary> {
@@ -486,7 +486,7 @@ fn demand_evidence_matches(
     {
         return false;
     }
-    let digest = demand_root_digest(roots);
+    let digest = polyasm_compiler::root_multiset_digest(roots);
     match placement.demand {
         DemandEvidence::Conservative {
             derivation,
@@ -539,43 +539,6 @@ fn demand_evidence_matches(
         }
         DemandEvidence::Bootstrap { .. } => false,
     }
-}
-
-#[cfg(feature = "compiler")]
-pub(super) fn demand_root_digest(roots: &[DemandRoot]) -> ModuleDigest {
-    let mut roots = roots.to_vec();
-    roots.sort_unstable();
-    let mut bytes = Vec::with_capacity(roots.len().saturating_mul(64));
-    for root in roots {
-        bytes.extend_from_slice(&root.function.to_le_bytes());
-        bytes.extend_from_slice(&root.invocations_per_query.to_le_bytes());
-        match root.provenance {
-            DemandRootProvenance::EntryOnce => bytes.push(0),
-            DemandRootProvenance::EnforcedUpperBound {
-                calls_per_unit,
-                equation_name,
-                equation_version,
-                fixed_calls,
-                input_units,
-                workload_input_bytes_per_query,
-            } => {
-                bytes.push(1);
-                bytes.extend_from_slice(
-                    &(equation_name.len() as u64).to_le_bytes(),
-                );
-                bytes.extend_from_slice(equation_name.as_bytes());
-                bytes.extend_from_slice(&equation_version.to_le_bytes());
-                bytes.extend_from_slice(
-                    &workload_input_bytes_per_query.to_le_bytes(),
-                );
-                bytes.extend_from_slice(&input_units.to_le_bytes());
-                bytes.extend_from_slice(&calls_per_unit.to_le_bytes());
-                bytes.extend_from_slice(&fixed_calls.to_le_bytes());
-            }
-            DemandRootProvenance::MeasuredComplete => bytes.push(2),
-        }
-    }
-    ModuleDigest::from_bytes(&bytes)
 }
 
 #[cfg(feature = "compiler")]

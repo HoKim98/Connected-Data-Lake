@@ -93,7 +93,11 @@ fn valid_root_provenance(
     }
 }
 
-pub(crate) fn root_multiset_digest(roots: &[DemandRoot]) -> ModuleDigest {
+/// Returns the order-independent identity of one demand-root multiset.
+///
+/// This is the only definition; `polyasm-runtime` binds published
+/// `DemandEvidence` to real roots by calling it, never by copying it.
+pub fn root_multiset_digest(roots: &[DemandRoot]) -> ModuleDigest {
     let mut roots = roots.to_vec();
     roots.sort_unstable();
     let mut bytes = Vec::with_capacity(roots.len().saturating_mul(64));

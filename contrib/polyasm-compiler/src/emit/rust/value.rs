@@ -38,7 +38,7 @@ pub(super) fn rust_binary(
         BinaryOperator::DivUnsigned => {
             let unsigned = rust_unsigned(ty)?;
             format!(
-                "((({lhs}) as {unsigned}).wrapping_div(({rhs}) as {unsigned})) as {})",
+                "(((({lhs}) as {unsigned}).wrapping_div(({rhs}) as {unsigned})) as {})",
                 rust_type(ty)
             )
         }
@@ -46,7 +46,7 @@ pub(super) fn rust_binary(
         BinaryOperator::RemUnsigned => {
             let unsigned = rust_unsigned(ty)?;
             format!(
-                "((({lhs}) as {unsigned}).wrapping_rem(({rhs}) as {unsigned})) as {})",
+                "(((({lhs}) as {unsigned}).wrapping_rem(({rhs}) as {unsigned})) as {})",
                 rust_type(ty)
             )
         }
@@ -62,7 +62,7 @@ pub(super) fn rust_binary(
         BinaryOperator::ShiftRightUnsigned => {
             let unsigned = rust_unsigned(ty)?;
             format!(
-                "((({lhs}) as {unsigned}).wrapping_shr(({rhs}) as u32)) as {})",
+                "(((({lhs}) as {unsigned}).wrapping_shr(({rhs}) as u32)) as {})",
                 rust_type(ty)
             )
         }

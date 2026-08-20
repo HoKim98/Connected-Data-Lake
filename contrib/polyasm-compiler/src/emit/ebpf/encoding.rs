@@ -246,11 +246,10 @@ pub(super) fn emit_atomic(
         return Err(Error::new(ErrorKind::UnsupportedOpcode));
     }
     let (base, offset) = memory_address(memory)?;
-    let dst = register(dst)?;
-    let src = register(src)?;
     let ty = integer_type(width);
     match operator {
         AtomicOperator::Add => {
+            let (dst, src) = (register(dst)?, register(src)?);
             if expected.is_some() {
                 return Err(Error::new(ErrorKind::InvalidSignature));
             }
@@ -296,6 +295,7 @@ pub(super) fn emit_atomic(
             emit_byte_order(dst, width, order, output);
         }
         AtomicOperator::CompareExchange => {
+            let (dst, src) = (register(dst)?, register(src)?);
             let expected =
                 expected.ok_or(Error::new(ErrorKind::InvalidSignature))?;
             emit_mov_register(TEMP_REGISTER, src, ty, output)?;
@@ -312,7 +312,40 @@ pub(super) fn emit_atomic(
             emit_mov_register(dst, 0, ty, output)?;
             emit_byte_order(dst, width, order, output);
         }
+        // eBPF owns no atomic load or store encoding, and it owns no fence
+        // either. A naturally aligned word access is the whole primitive the
+        // kernel verifier admits, and the atomic alignment rule already holds.
+        AtomicOperator::Load => {
+            let dst = register(dst)?;
+            if expected.is_some() {
+                return Err(Error::new(ErrorKind::InvalidSignature));
+            }
+            output.push(insn(
+                BPF_LDX | BPF_MEM | size(width),
+                dst,
+                base,
+                offset,
+                0,
+            ));
+            emit_byte_order(dst, width, order, output);
+        }
+        AtomicOperator::Store => {
+            let src = register(src)?;
+            if expected.is_some() {
+                return Err(Error::new(ErrorKind::InvalidSignature));
+            }
+            emit_mov_register(TEMP_REGISTER, src, ty, output)?;
+            emit_byte_order(TEMP_REGISTER, width, order, output);
+            output.push(insn(
+                BPF_STX | BPF_MEM | size(width),
+                base,
+                TEMP_REGISTER,
+                offset,
+                0,
+            ));
+        }
         _ => {
+            let (dst, src) = (register(dst)?, register(src)?);
             if expected.is_some() {
                 return Err(Error::new(ErrorKind::InvalidSignature));
             }
@@ -323,7 +356,10 @@ pub(super) fn emit_atomic(
                 AtomicOperator::Or => i32::from(BPF_OR) | BPF_FETCH,
                 AtomicOperator::Xor => i32::from(BPF_XOR) | BPF_FETCH,
                 AtomicOperator::Exchange => BPF_XCHG,
-                AtomicOperator::Add | AtomicOperator::CompareExchange => {
+                AtomicOperator::Add
+                | AtomicOperator::CompareExchange
+                | AtomicOperator::Load
+                | AtomicOperator::Store => {
                     return Err(Error::new(ErrorKind::InvalidSignature));
                 }
             };

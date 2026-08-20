@@ -266,22 +266,7 @@ where
         ))
     }
 
-    #[inline]
-    fn supports_portable(&self, id: Id) -> bool {
-        PortableHost::supports(self, id)
-    }
-
-    #[inline]
-    fn portable_call(
-        &mut self,
-        id: Id,
-        args: &[u64],
-        memory: &mut dyn PortableGuestMemory,
-        function: u32,
-        pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
-        PortableHost::call(self, id, args, memory, function, pc)
-    }
+    portable_host_override!();
 }
 
 fn validate_inventory() -> CoreResult<()> {
@@ -484,80 +469,5 @@ mod tests {
         }
     }
 
-    #[repr(align(8))]
-    struct TestMemory([u8; 16]);
-
-    impl PortableGuestMemory for TestMemory {
-        fn linear_base_ptr(&self) -> *const u8 {
-            self.0.as_ptr()
-        }
-
-        fn linear_base_mut_ptr(&mut self) -> *mut u8 {
-            self.0.as_mut_ptr()
-        }
-
-        fn len(&self) -> usize {
-            self.0.len()
-        }
-
-        fn read(
-            &self,
-            address: u64,
-            len: usize,
-            function: u32,
-            pc: u32,
-        ) -> polyasm_runtime::Result<&[u8]> {
-            let start = usize::try_from(address).map_err(|_| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })?;
-            let end = start.checked_add(len).ok_or_else(|| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })?;
-            self.0.get(start..end).ok_or_else(|| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })
-        }
-
-        fn write(
-            &mut self,
-            address: u64,
-            len: usize,
-            function: u32,
-            pc: u32,
-        ) -> polyasm_runtime::Result<&mut [u8]> {
-            let start = usize::try_from(address).map_err(|_| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })?;
-            let end = start.checked_add(len).ok_or_else(|| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })?;
-            self.0.get_mut(start..end).ok_or_else(|| {
-                failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
-                    function,
-                    pc,
-                )
-            })
-        }
-    }
+    fixed_test_memory!(TestMemory, 16);
 }

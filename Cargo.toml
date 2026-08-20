@@ -98,6 +98,7 @@ fio-sys = { path = "contrib/fio-sys" }
 polyasm = { path = "contrib/polyasm" }
 polyasm-compiler = { path = "contrib/polyasm-compiler" }
 polyasm-frontend = { path = "contrib/polyasm-frontend" }
+polyasm-host = { path = "contrib/polyasm-host" }
 polyasm-runtime = { path = "contrib/polyasm-runtime" }
 wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
 wasm-direct-core = { path = "crates/wasm-direct-core" }
@@ -123,10 +124,10 @@ getrandom = { version = "=0.4", default-features = false }
 hex = { version = "=0.4", default-features = false }
 httparse = { version = "=1.10", default-features = false }
 itertools = { version = "=0.15", default-features = false }
+jiff = { version = "=0.2", default-features = false }
 lalrpop = { version = "=0.23", default-features = false }
 lalrpop-util = { version = "=0.23", default-features = false }
 libc = { version = "=0.2", default-features = false }
-jiff = { version = "*", default-features = false }
 notify = { version = "=8.2", default-features = false, features = [
     "macos_fsevent",
 ] }
@@ -227,6 +228,7 @@ hound = { version = "=3.5", default-features = false }
 whisper-rs = { version = "=0.16", default-features = false }
 
 [patch.crates-io]
+aho-corasick = { path = "./3rd/contrib/aho-corasick" }
 aws-sign-v4 = { path = "./3rd/contrib/aws-sign-v4" }
 # aya = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-build = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
@@ -236,12 +238,18 @@ aws-sign-v4 = { path = "./3rd/contrib/aws-sign-v4" }
 cranelift-codegen = { path = "./3rd/contrib/wasmtime/cranelift/codegen" }
 cranelift-frontend = { path = "./3rd/contrib/wasmtime/cranelift/frontend" }
 # darling = { git = "https://github.com/TedDriggs/darling.git", branch = "master" }
-# # io-uring = { path = "./3rd/io-uring" }
+getrandom = { path = "./3rd/contrib/getrandom" }
+httparse = { path = "./3rd/contrib/httparse" }
+# io-uring = { path = "./3rd/io-uring" }
 memchr = { path = "./3rd/contrib/memchr" }
 num-traits = { path = "./3rd/contrib/num-traits" }
+portable-atomic = { path = "./3rd/contrib/portable-atomic" }
 pprof = { path = "./3rd/contrib/pprof" }
 regex-automata = { path = "./3rd/contrib/regex-automata" }
 regex-syntax = { path = "./3rd/contrib/regex-syntax" }
 ring = { path = "./3rd/contrib/ring" }
 wamr-rust-sdk = { path = "./3rd/contrib/wamr-rust-sdk" }
 wasmtime = { path = "./3rd/contrib/wasmtime/crates/wasmtime" }
+zerocopy = { path = "./3rd/contrib/zerocopy" }
+zerocopy-derive = { path = "./3rd/contrib/zerocopy-derive" }
+zmij = { path = "./3rd/contrib/zmij" }

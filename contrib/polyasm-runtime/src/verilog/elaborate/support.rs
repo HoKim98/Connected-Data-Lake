@@ -4,6 +4,8 @@ use alloc::vec::Vec;
 
 use polyasm_compiler::graph::ValueType;
 
+use crate::{ErrorKind, Result};
+
 use super::super::{
     failure,
     parser::parse_expression as parse_expected_expression,
@@ -12,7 +14,6 @@ use super::super::{
         Item, Module, NetKind, Number, Port, Radix, Range, Statement,
     },
 };
-use crate::{ErrorKind, Result};
 
 pub(super) struct ExpectedPort {
     direction: Direction,
@@ -280,14 +281,6 @@ pub(super) fn assignment_number<'a>(
     number(assignment_value(assignments, target, nonblocking)?)
 }
 
-pub(super) fn assignment_register(
-    assignments: &[&Assignment],
-    target: &str,
-    nonblocking: bool,
-) -> Result<u16> {
-    register(assignment_value(assignments, target, nonblocking)?)
-}
-
 pub(super) fn assignment_is(
     assignments: &[&Assignment],
     target: &str,
@@ -442,10 +435,12 @@ pub(super) fn register(expression: &Expression) -> Result<u16> {
         .ok_or_else(invalid)
 }
 
+#[inline]
 pub(super) fn indexed_register(name: &str) -> Option<u16> {
     name.strip_prefix('r')?.parse().ok()
 }
 
+#[inline]
 pub(super) fn indexed_name(name: &str, prefix: &str) -> Option<usize> {
     name.strip_prefix(prefix)?.parse().ok()
 }

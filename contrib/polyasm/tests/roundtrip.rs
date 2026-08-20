@@ -43,13 +43,16 @@ fn module() -> Module {
 }
 
 #[test]
-fn checksum_rejects_mutation() {
-    let mut bytes = encode(&module()).unwrap();
-    *bytes.last_mut().unwrap() ^= 1;
+fn truncation_and_trailing_bytes_are_rejected() {
+    let bytes = encode(&module()).unwrap();
     assert_eq!(
-        decode(&bytes).unwrap_err().kind(),
-        ErrorKind::ChecksumMismatch
+        decode(&bytes[..bytes.len() - 1]).unwrap_err().kind(),
+        ErrorKind::UnexpectedEnd
     );
+
+    let mut bytes = bytes;
+    bytes.push(0);
+    assert_eq!(decode(&bytes).unwrap_err().kind(), ErrorKind::TrailingData);
 }
 
 #[test]
@@ -112,6 +115,22 @@ fn explicit_byte_order_roundtrips() {
                 1,
                 12,
             ),
+            Instruction::atomic_load(
+                ByteOrder::Little,
+                ValueType::U32,
+                2,
+                0,
+                16,
+            ),
+            Instruction::atomic_store(
+                ByteOrder::Little,
+                ValueType::U32,
+                0,
+                1,
+                20,
+            ),
+            Instruction::atomic_load(ByteOrder::Big, ValueType::U32, 2, 0, 24),
+            Instruction::atomic_store(ByteOrder::Big, ValueType::U32, 0, 1, 28),
             Instruction::return_(ValueType::U32, 2),
         ],
     ));
@@ -125,6 +144,14 @@ fn explicit_byte_order_roundtrips() {
     assert_eq!(load.opcode.byte_order(), Some(ByteOrder::Big));
     assert_eq!(code[2].opcode.byte_order(), Some(ByteOrder::Little),);
     assert_eq!(code[3].opcode.byte_order(), Some(ByteOrder::Big));
+    assert_eq!(code[4].opcode, Opcode::AtomicLoadLittle);
+    assert_eq!(code[4].opcode.byte_order(), Some(ByteOrder::Little));
+    assert_eq!(code[5].opcode, Opcode::AtomicStoreLittle);
+    assert_eq!(code[5].opcode.byte_order(), Some(ByteOrder::Little));
+    assert_eq!(code[6].opcode, Opcode::AtomicLoadBig);
+    assert_eq!(code[6].opcode.byte_order(), Some(ByteOrder::Big));
+    assert_eq!(code[7].opcode, Opcode::AtomicStoreBig);
+    assert_eq!(code[7].opcode.byte_order(), Some(ByteOrder::Big));
 
     let text = disassemble(&decoded);
     for opcode in [
@@ -132,6 +159,10 @@ fn explicit_byte_order_roundtrips() {
         "LoadBig",
         "AtomicXorLittle",
         "AtomicExchangeBig",
+        "AtomicLoadLittle",
+        "AtomicStoreLittle",
+        "AtomicLoadBig",
+        "AtomicStoreBig",
     ] {
         assert!(text.contains(opcode), "missing {opcode} in {text}");
     }
@@ -153,7 +184,7 @@ fn bytecode_container_is_wasm_little_endian() {
 
     let bytes = encode(&module).unwrap();
     assert_eq!(&bytes[4..6], &FORMAT_VERSION.to_le_bytes());
-    let instruction = 36 + 28 + "bits".len() + 1;
+    let instruction = 28 + 28 + "bits".len() + 1;
     assert_eq!(
         &bytes[instruction + 8..instruction + 16],
         &0x0102_0304_0506_0708_i64.to_le_bytes(),

@@ -14,26 +14,23 @@ use polyasm_compiler::{
     environment::PlacementEnvironment,
     target::Target,
 };
-
 #[cfg(test)]
 use polyasm_compiler::{CandidateAvailabilityReason, Region};
 
 use crate::ebpf::EbpfCacheCheckpoint;
-use crate::{
-    EbpfUserSpaceExecutor, Error, ErrorKind, ExecutionScope,
-    PreparedDeviceRuntime, VerilogEmulator, hybrid::ExecutionIdentity,
-};
-
 #[cfg(test)]
 use crate::{
     DevicePreparation, RegionContext, RegionFailurePolicy, Result, Value,
 };
-
+use crate::{
+    EbpfUserSpaceExecutor, Error, ErrorKind, ExecutionScope,
+    PreparedDeviceRuntime, VerilogEmulator, hybrid::ExecutionIdentity,
+};
 #[cfg(feature = "jit")]
 use crate::{NativeRegionExecutor, native_region::NativeCacheCheckpoint};
 
 #[cfg(test)]
-use defaults::local_target_cost;
+use self::defaults::local_target_cost;
 
 const KERNEL_PACKET_BYTES_PER_VISIT: u64 = 64;
 const KERNEL_PACKET_NS_PER_VISIT: u64 = 6_400_000;

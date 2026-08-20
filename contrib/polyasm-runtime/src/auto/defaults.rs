@@ -10,12 +10,13 @@ use polyasm_compiler::{
     target::Target,
 };
 
+use crate::Result;
+
 use super::{
     AutoPlacement, KERNEL_PACKET_BYTES_PER_VISIT, KERNEL_PACKET_NS_PER_VISIT,
     OFFLOAD_BANDWIDTH_BYTES_PER_SECOND, PAPER_OFFLOAD_ELAPSED_NS,
     PAPER_SYNC_LATENCY_NS, PAPER_SYNC_SETUP_NS, invalid_module,
 };
-use crate::Result;
 
 impl AutoPlacement {
     /// Builds the deterministic local configuration used by `polytime auto`.
@@ -329,6 +330,7 @@ pub(super) fn local_target_cost(
 /// transport, dispatch, and device execution for the exact region/workload.
 /// Keeping the configured transfer local/zero prevents the reference-only
 /// paper bandwidth from being charged a second time in production search.
+#[inline]
 fn exact_remote_region_target_cost(target: Target) -> TargetCost {
     local_target_cost(target, 0)
 }

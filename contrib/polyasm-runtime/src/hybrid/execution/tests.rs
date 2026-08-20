@@ -8,13 +8,14 @@ use polyasm_compiler::{
     target::Target,
 };
 
-use super::super::test_support::*;
-use super::super::*;
-use super::{GraphInstruction, record_visit, scope_for};
 use crate::{
     ErrorKind, GuestMemory, Limits, LinearMemory, PAGE_SIZE, SyscallRequest,
     UnsupportedHost, Value,
 };
+
+use super::super::test_support::*;
+use super::super::*;
+use super::{GraphInstruction, record_visit, scope_for};
 
 #[test]
 fn visit_counter_overflow_fails_closed() {

@@ -2,6 +2,12 @@ extern crate alloc;
 
 use alloc::vec;
 
+use crate::{
+    error::Result,
+    graph::{Function, Terminator, ValueType},
+    target::Target,
+};
+
 use super::proof::AnalysisMetadata;
 use super::{
     AnalysisHints, ArchitectureEligibility, Capability, CapabilityMarker,
@@ -12,11 +18,6 @@ use super::{
         validate_native_memory, validate_static_memory_upper,
     },
     scope, validate,
-};
-use crate::{
-    error::Result,
-    graph::{Function, Terminator, ValueType},
-    target::Target,
 };
 
 macro_rules! reject_capabilities {
@@ -379,33 +380,47 @@ impl FunctionAnalyzer {
         } else {
             RejectionReason::UnsupportedInstruction
         };
+        // Each tier-2 and tier-3 dialect sits below the accelerator gate, so
+        // an unproven one inherits that gate's reason instead of carrying
+        // none: a rejection the gate never recorded would reach the caller as
+        // an unlocated property, not as the operation that rejected it.
+        let dialect_reason = if accelerator {
+            RejectionReason::UnsupportedInstruction
+        } else {
+            accelerator_reason
+        };
+        let integer_only_reason = if !accelerator {
+            accelerator_reason
+        } else if has_float {
+            RejectionReason::Float
+        } else {
+            RejectionReason::UnsupportedInstruction
+        };
         prove_capabilities!(
             capabilities,
             rejections;
             Accelerator => accelerator => accelerator_reason,
-        );
-        if accelerator {
-            prove_capabilities!(
-                capabilities,
-                rejections;
-                Cuda => crate::emit::accelerator::validate_target(
+            Cuda => accelerator
+                && crate::emit::accelerator::validate_target(
                     function,
                     &Target::Cuda,
-                ).is_ok() => RejectionReason::UnsupportedInstruction,
-                Dpa => crate::emit::accelerator::validate_target(
+                ).is_ok() => dialect_reason,
+            Dpa => accelerator
+                && crate::emit::accelerator::validate_target(
                     function,
                     &Target::Dpa,
-                ).is_ok() => RejectionReason::UnsupportedInstruction,
-                Ptx => crate::emit::accelerator::validate_target(
+                ).is_ok() => dialect_reason,
+            Ptx => accelerator
+                && crate::emit::accelerator::validate_target(
                     function,
                     &Target::Ptx,
-                ).is_ok() => RejectionReason::UnsupportedInstruction,
-                P4 => crate::emit::accelerator::validate_target(
+                ).is_ok() => integer_only_reason,
+            P4 => accelerator
+                && crate::emit::accelerator::validate_target(
                     function,
                     &Target::P4,
-                ).is_ok() => RejectionReason::UnsupportedInstruction,
-            );
-        }
+                ).is_ok() => integer_only_reason,
+        );
 
         let ceiling = function.capability_ceiling();
         for capability in Capability::ALL {

@@ -346,7 +346,7 @@ cfg_select! {
     _ => {},
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "std"))]
 mod tests {
     extern crate std;
 

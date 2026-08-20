@@ -227,6 +227,9 @@ epipe-parser = [
 ]
 epipe-runtime = ["epipe", "serde?/derive"]
 
+# Lang items
+foreign-lang-items = [] # the linked artifact owns `panic_impl` and the allocator
+
 # Macros
 derive = []
 macros = []

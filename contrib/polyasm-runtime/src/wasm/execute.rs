@@ -265,7 +265,13 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
         } else {
             None
         };
-        let value = frame.pop_integer(width)?;
+        // The emitter pushes no value operand for an atomic load, so the
+        // marked stack shape stays `(address, value?, expected?)`.
+        let value = if operator.reads_source() {
+            frame.pop_integer(width)?
+        } else {
+            0
+        };
         let address = frame.pop_i32()?;
         let operation = match operator {
             WasmAtomicOperator::Add => AtomicOperation::Add,
@@ -280,6 +286,8 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
                     })?,
                 }
             }
+            WasmAtomicOperator::Load => AtomicOperation::Load,
+            WasmAtomicOperator::Store => AtomicOperation::Store,
         };
         let previous = memory::atomic(
             self.memory,
@@ -290,11 +298,16 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
             order,
             memory::AccessLocation::new(frame.function, offset),
         )?;
-        frame.stack.push(match width {
+        let previous = match width {
             4 => Scalar::I32(previous as u32),
             8 => Scalar::I64(previous),
             _ => return Err(error(ErrorKind::InvalidWasm, frame.function)),
-        });
+        };
+        // An atomic store observes no previous value and leaves the operand
+        // stack empty for the marked instruction.
+        if operator.defines_destination() {
+            frame.stack.push(previous);
+        }
         Ok(())
     }
 
@@ -752,18 +765,22 @@ integer_division!(unsigned_div_i64, I64, u64, wrapping_div);
 integer_division!(unsigned_rem_i32, I32, u32, wrapping_rem);
 integer_division!(unsigned_rem_i64, I64, u64, wrapping_rem);
 
+#[inline]
 fn signed_div_i32(frame: &mut Frame) -> Result<()> {
     signed_division(frame, ValueType::I32, false)
 }
 
+#[inline]
 fn signed_div_i64(frame: &mut Frame) -> Result<()> {
     signed_division(frame, ValueType::I64, false)
 }
 
+#[inline]
 fn signed_rem_i32(frame: &mut Frame) -> Result<()> {
     signed_division(frame, ValueType::I32, true)
 }
 
+#[inline]
 fn signed_rem_i64(frame: &mut Frame) -> Result<()> {
     signed_division(frame, ValueType::I64, true)
 }
@@ -830,6 +847,7 @@ const fn scalar_bits(value: Scalar) -> u64 {
     }
 }
 
+#[inline]
 const fn error(kind: ErrorKind, function: u32) -> Error {
     Error::new(kind, function, 0)
 }

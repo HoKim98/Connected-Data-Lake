@@ -1,5 +1,12 @@
 extern crate alloc;
 
+mod eligibility;
+mod lowering;
+mod source;
+#[cfg(test)]
+mod tests;
+mod value;
+
 use alloc::string::{String, ToString};
 
 use cranelift_codegen::{
@@ -12,22 +19,15 @@ use crate::{
     graph::Function,
 };
 
-mod eligibility;
-mod lowering;
-mod source;
-mod value;
-
-#[cfg(test)]
-mod tests;
-
-pub(crate) use eligibility::validate_llvm_eligibility;
-pub(crate) use lowering::{GuestMemory, memory_flags};
-pub(crate) use source::{AotSourceKind, decode_aot_source_loc};
-
-use lowering::{MemoryEncoding, lower_graph};
-
 #[cfg(feature = "cranelift")]
-use lowering::uses_guest_memory;
+use self::lowering::uses_guest_memory;
+use self::lowering::{MemoryEncoding, lower_graph};
+
+pub(crate) use self::{
+    eligibility::validate_llvm_eligibility,
+    lowering::{GuestMemory, memory_flags},
+    source::{AotSourceKind, decode_aot_source_loc},
+};
 
 /// A Cranelift function whose graph and IR invariants have both been checked.
 #[derive(Clone)]
@@ -57,11 +57,13 @@ impl ValidatedClif {
     }
 
     #[cfg(test)]
+    #[inline]
     pub(crate) fn function_mut(&mut self) -> &mut ClifFunction {
         &mut self.function
     }
 
     #[cfg(feature = "cranelift")]
+    #[inline]
     pub(crate) fn into_function(self) -> ClifFunction {
         self.function
     }

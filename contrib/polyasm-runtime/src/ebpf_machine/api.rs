@@ -1,3 +1,8 @@
+use crate::{
+    error::{Error, ErrorKind, Result},
+    hybrid::RegionContext,
+};
+
 use super::super::region_abi::UserRegionAbi;
 use super::{
     model::{
@@ -5,10 +10,6 @@ use super::{
         Machine, NUM_REGISTERS, STACK_BASE, STACK_STORAGE_BYTES,
     },
     validation::validate_code_for_abi,
-};
-use crate::{
-    error::{Error, ErrorKind, Result},
-    hybrid::RegionContext,
 };
 
 impl<'code, 'context> Machine<'code, 'context> {
@@ -155,11 +156,13 @@ impl<'code, 'context> Machine<'code, 'context> {
         })
     }
 
+    #[inline]
     pub(in crate::ebpf) fn run(mut self) -> Result<u64> {
         self.run_inner().map(|(result, _)| result)
     }
 
     #[cfg(test)]
+    #[inline]
     pub(in crate::ebpf) fn run_observed(mut self) -> Result<(u64, usize)> {
         self.run_inner()
     }

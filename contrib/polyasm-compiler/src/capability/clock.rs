@@ -1,14 +1,16 @@
 extern crate alloc;
 
 use alloc::{vec, vec::Vec};
+
 pub use polyasm_format::board::InstructionClass;
 use polyasm_format::board::{FpgaBoard, INSTRUCTION_CLASS_COUNT};
 
-use super::FunctionCfg;
 use crate::{
     error::{Error, ErrorKind, Result},
     graph::{BlockId, Function},
 };
+
+use super::FunctionCfg;
 
 /// A static, predictable target clock description.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

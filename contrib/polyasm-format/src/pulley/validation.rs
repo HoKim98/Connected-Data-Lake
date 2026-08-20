@@ -11,8 +11,9 @@ use crate::{
 };
 
 use super::model::{
-    AbiExtension, AbiParam, AbiPurpose, AbiType, Data, Function, Image,
-    Linkage, Relocation, RelocationKind, RelocationTarget,
+    AbiExtension, AbiParam, AbiPurpose, AbiType, AtomicInstruction, Data,
+    Function, Image, Linkage, REGISTER_COUNT, Relocation, RelocationKind,
+    RelocationTarget,
 };
 
 /// Verifies canonical ordering, record consistency, and relocation bounds.
@@ -88,6 +89,31 @@ pub fn verify(image: &Image) -> Result<()> {
             &image.data,
             RelocationContents::Data,
         )?;
+    }
+    Ok(())
+}
+
+/// Verifies the operand shape and register range of one atomic instruction.
+///
+/// The encoding carries no bound and no alignment, exactly as the ordinary
+/// `o32` load and store carry none, so both stay with the executor. An operand
+/// the operation does not name is absent from the encoding and must therefore
+/// be zero, which keeps one instruction to one encoding.
+pub fn verify_atomic(instruction: AtomicInstruction) -> Result<()> {
+    let access = match instruction {
+        AtomicInstruction::Access(access) => access,
+        AtomicInstruction::Fence => return Ok(()),
+    };
+    let unnamed_destination =
+        !access.operation.names_destination() && access.destination != 0;
+    let unnamed_source = !access.operation.names_source() && access.source != 0;
+    if access.base >= REGISTER_COUNT
+        || access.destination >= REGISTER_COUNT
+        || access.source >= REGISTER_COUNT
+        || unnamed_destination
+        || unnamed_source
+    {
+        return Err(Error::module(ErrorKind::InvalidSection));
     }
     Ok(())
 }

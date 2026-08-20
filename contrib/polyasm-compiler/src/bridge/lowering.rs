@@ -13,18 +13,19 @@ use cranelift_codegen::{
     isa::CallConv,
 };
 
-use super::{
-    source::{AotSourceKind, aot_instruction_kind, aot_source_loc},
-    value::{
-        binary, clif_type, float_condition, immediate, int_condition, load,
-        operand, register_stack_alignment, store, zero,
-    },
-};
 use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
         AtomicOperator, ByteOrder, Function, Instruction, MemoryAddress,
         MemoryWidth, Terminator, UnaryOperator, ValueType,
+    },
+};
+
+use super::{
+    source::{AotSourceKind, aot_instruction_kind, aot_source_loc},
+    value::{
+        binary, clif_type, float_condition, immediate, int_condition, load,
+        operand, register_stack_alignment, store, zero,
     },
 };
 
@@ -547,40 +548,56 @@ fn lower_instruction(
                 cursor.ins().iadd_imm(address, i64::from(offset))
             };
             let value_type = integer_type_for_width(*width);
-            let source = narrow_integer(
-                load(function, *src, slots, cursor),
-                function.registers[*src as usize],
-                value_type,
-                cursor,
-            )?;
             let flags = memory_flags(*order);
-            let old = match operator {
-                AtomicOperator::CompareExchange => {
-                    let expected = expected
-                        .ok_or(Error::new(ErrorKind::InvalidSignature))?;
-                    let expected = narrow_integer(
-                        load(function, expected, slots, cursor),
-                        function.registers[expected as usize],
-                        value_type,
-                        cursor,
-                    )?;
-                    cursor.ins().atomic_cas(flags, address, expected, source)
-                }
-                _ => cursor.ins().atomic_rmw(
+            // A load names no source register, and a store leaves the previous
+            // value behind instead of naming a destination register.
+            let old = if *operator == AtomicOperator::Load {
+                Some(cursor.ins().atomic_load(value_type, flags, address))
+            } else {
+                let source = narrow_integer(
+                    load(function, *src, slots, cursor),
+                    function.registers[*src as usize],
                     value_type,
-                    flags,
-                    atomic_operator(*operator)?,
-                    address,
-                    source,
-                ),
+                    cursor,
+                )?;
+                match operator {
+                    AtomicOperator::CompareExchange => {
+                        let expected = expected
+                            .ok_or(Error::new(ErrorKind::InvalidSignature))?;
+                        let expected = narrow_integer(
+                            load(function, expected, slots, cursor),
+                            function.registers[expected as usize],
+                            value_type,
+                            cursor,
+                        )?;
+                        Some(
+                            cursor
+                                .ins()
+                                .atomic_cas(flags, address, expected, source),
+                        )
+                    }
+                    AtomicOperator::Store => {
+                        cursor.ins().atomic_store(flags, source, address);
+                        None
+                    }
+                    _ => Some(cursor.ins().atomic_rmw(
+                        value_type,
+                        flags,
+                        atomic_operator(*operator)?,
+                        address,
+                        source,
+                    )),
+                }
             };
-            let old = widen_integer(
-                old,
-                value_type,
-                function.registers[*dst as usize],
-                cursor,
-            )?;
-            store(*dst, old, slots, cursor);
+            if let Some(old) = old {
+                let old = widen_integer(
+                    old,
+                    value_type,
+                    function.registers[*dst as usize],
+                    cursor,
+                )?;
+                store(*dst, old, slots, cursor);
+            }
         }
         Instruction::Call {
             function: callee,
@@ -706,9 +723,11 @@ const fn atomic_operator(operator: AtomicOperator) -> Result<AtomicRmwOp> {
         AtomicOperator::Or => Ok(AtomicRmwOp::Or),
         AtomicOperator::Xor => Ok(AtomicRmwOp::Xor),
         AtomicOperator::Exchange => Ok(AtomicRmwOp::Xchg),
-        AtomicOperator::CompareExchange => {
-            Err(Error::new(ErrorKind::InvalidSignature))
-        }
+        // Cranelift keeps compare-exchange, load and store outside the
+        // read-modify-write opcode, so each is lowered at its own call site.
+        AtomicOperator::CompareExchange
+        | AtomicOperator::Load
+        | AtomicOperator::Store => Err(Error::new(ErrorKind::InvalidSignature)),
     }
 }
 

@@ -1,6 +1,3 @@
-use object::{
-    Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolKind,
-};
 use std::{
     collections::BTreeSet,
     fs,
@@ -8,6 +5,10 @@ use std::{
     path::{Path, PathBuf},
     process::{Command, Stdio},
     sync::atomic::{AtomicU64, Ordering},
+};
+
+use object::{
+    Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolKind,
 };
 
 static ARTIFACT_ID: AtomicU64 = AtomicU64::new(0);

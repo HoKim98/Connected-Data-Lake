@@ -3,6 +3,10 @@ use wasm_direct_core::error::{Error, ErrorKind};
 use super::Result;
 
 #[cfg(target_arch = "x86_64")]
+pub(super) const CLOCK_GET_TIME: usize = 228;
+#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
+pub(super) const CLOCK_GET_TIME: usize = 113;
+#[cfg(target_arch = "x86_64")]
 pub(crate) const CLOSE: usize = 3;
 #[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
 pub(crate) const CLOSE: usize = 57;

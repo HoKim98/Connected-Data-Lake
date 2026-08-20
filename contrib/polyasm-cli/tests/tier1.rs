@@ -278,7 +278,7 @@ fn validate_ebpf_elf<'a>(bytes: &'a [u8], program_name: &str) -> &'a [u8] {
         [
             "",
             program_name,
-            ".license",
+            "license",
             ".BTF",
             ".shstrtab",
             ".strtab",

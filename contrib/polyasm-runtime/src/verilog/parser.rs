@@ -17,11 +17,13 @@ use super::{
 type SpannedToken = (usize, Token, usize);
 
 /// Parses a complete emitted design with the internal Verilog parser.
+#[inline]
 pub(super) fn parse_design(source: &str) -> Result<Design> {
     Parser::new(source)?.parse_design()
 }
 
 /// Parses one canonical expression for structural conformance checks.
+#[inline]
 pub(super) fn parse_expression(source: &str) -> Result<Expression> {
     Parser::new(source)?.parse_complete_expression()
 }
@@ -408,6 +410,7 @@ impl<'source> Parser<'source> {
         self.parse_postfix_suffix(expression)
     }
 
+    #[inline]
     fn parse_expression(&mut self) -> Result<Expression> {
         self.parse_conditional_expression()
     }
@@ -618,6 +621,7 @@ impl<'source> Parser<'source> {
         Number::parse(&self.source[start..end], start)
     }
 
+    #[inline]
     fn peek(&self) -> Option<Token> {
         self.tokens.get(self.cursor).map(|token| token.1)
     }
@@ -656,22 +660,27 @@ impl<'source> Parser<'source> {
     }
 }
 
+#[inline]
 fn logical_or_operator(token: Token) -> Option<BinaryOperator> {
     (token == Token::LogicalOr).then_some(BinaryOperator::LogicalOr)
 }
 
+#[inline]
 fn logical_and_operator(token: Token) -> Option<BinaryOperator> {
     (token == Token::LogicalAnd).then_some(BinaryOperator::LogicalAnd)
 }
 
+#[inline]
 fn bit_or_operator(token: Token) -> Option<BinaryOperator> {
     (token == Token::Pipe).then_some(BinaryOperator::BitOr)
 }
 
+#[inline]
 fn bit_xor_operator(token: Token) -> Option<BinaryOperator> {
     (token == Token::Caret).then_some(BinaryOperator::BitXor)
 }
 
+#[inline]
 fn bit_and_operator(token: Token) -> Option<BinaryOperator> {
     (token == Token::Ampersand).then_some(BinaryOperator::BitAnd)
 }

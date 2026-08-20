@@ -1,3 +1,4 @@
+#![feature(core_float_math)]
 #![no_std]
 
 #[cfg(all(
@@ -17,8 +18,6 @@ compile_error!(
 );
 
 extern crate alloc;
-#[cfg(feature = "std")]
-extern crate std;
 
 pub extern crate polyasm;
 #[cfg(feature = "compiler")]
@@ -39,6 +38,16 @@ mod fixed;
 #[cfg(feature = "compiler")]
 mod hybrid;
 mod interpreter;
+#[cfg(all(
+    feature = "jit",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+))]
+mod jit;
 mod limits;
 #[cfg(all(
     target_os = "linux",
@@ -51,10 +60,21 @@ mod limits;
 pub mod linux;
 mod loopback;
 mod memory;
+#[cfg(all(
+    feature = "jit",
+    target_os = "linux",
+    any(
+        target_arch = "aarch64",
+        target_arch = "riscv64",
+        target_arch = "x86_64"
+    )
+))]
+mod native_region;
 mod portable;
 #[cfg(feature = "compiler")]
 mod static_transfer;
 mod syscall;
+mod value;
 #[cfg(feature = "compiler")]
 mod verilog;
 #[cfg(all(
@@ -69,27 +89,6 @@ mod verilog;
 mod virtual_memory;
 #[cfg(feature = "compiler")]
 mod wasm;
-
-#[cfg(all(
-    feature = "jit",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-mod jit;
-#[cfg(all(
-    feature = "jit",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-mod native_region;
 
 pub use self::{
     direct::{
@@ -122,7 +121,8 @@ pub use self::{
     feedback::{AdaptiveError, AdaptiveUpdate, RuntimeOptimizer},
     hybrid::{
         ExecutionIdentity, ExecutionScope, ExecutionStats, HybridExecutor,
-        RegionContext, RegionExecution, RegionExecutor, RegionFailurePolicy,
+        LaneMeasurement, LaneMeasurements, MonotonicClock, RegionContext,
+        RegionExecution, RegionExecutor, RegionFailurePolicy,
         RegionPreparation, RegionRoute, UnsupportedRegionExecutor,
     },
     portable::{
@@ -139,9 +139,10 @@ pub use self::{
 
 #[cfg(feature = "compiler")]
 pub use polyasm_compiler::{
-    CandidateAvailability, DemandEvidence, GlobalPlacementEvidence,
-    MeasuredDemandSnapshot, MeasuredRegionCounter, MetricStream, ModuleDigest,
-    RegionTelemetryIdentity, RegionTelemetrySample, Workload, WorkloadGeometry,
+    ActivationIdentity, ActivationTelemetrySample, CandidateAvailability,
+    DemandEvidence, GlobalPlacementEvidence, MeasuredDemandSnapshot,
+    MeasuredRegionCounter, MetricStream, ModuleDigest, RegionTelemetryIdentity,
+    RegionTelemetrySample, Workload, WorkloadGeometry,
 };
 
 #[cfg(all(
@@ -175,5 +176,3 @@ pub use self::jit::JitFunction;
     )
 ))]
 pub use self::native_region::NativeRegionExecutor;
-
-mod value;

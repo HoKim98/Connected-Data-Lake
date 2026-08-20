@@ -3,6 +3,14 @@ use alloc::vec::Vec;
 use polyasm::ValueType;
 use polyasm_compiler::{emit::WasmEmitter, graph, lower_module};
 
+use crate::{
+    error::{Error, ErrorKind, Result},
+    limits::Limits,
+    memory::GuestMemory,
+    syscall::{Host, UnsupportedHost},
+    value::Value,
+};
+
 use super::{
     decode, execute, model,
     protection::{
@@ -10,13 +18,6 @@ use super::{
         WasmProtectionPlan,
     },
     static_memory::{derive_static_memory, invalid_wasm, protection_plan},
-};
-use crate::{
-    error::{Error, ErrorKind, Result},
-    limits::Limits,
-    memory::GuestMemory,
-    syscall::{Host, UnsupportedHost},
-    value::Value,
 };
 
 /// A validated import-free Wasm fallback compiled from PolyASM.
@@ -125,6 +126,7 @@ impl WasmArtifact {
     }
 
     /// Returns the concrete bounds-check paths in the runtime plan.
+    #[inline]
     pub fn protection_plan(&self) -> WasmProtectionPlan {
         protection_plan(&self.module)
     }
@@ -323,10 +325,12 @@ const fn wasm_type(ty: ValueType) -> model::ValueType {
     }
 }
 
+#[inline]
 const fn invalid_module() -> Error {
     Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
 }
 
+#[inline]
 const fn unsupported(function: u32) -> Error {
     Error::new(ErrorKind::UnsupportedInstruction, function, 0)
 }

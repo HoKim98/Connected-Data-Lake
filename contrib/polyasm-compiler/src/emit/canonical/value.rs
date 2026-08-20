@@ -225,6 +225,7 @@ pub(super) fn register_ty(
         .ok_or(Error::new(ErrorKind::InvalidRegister))
 }
 
+#[inline]
 pub(super) fn value_type(ty: cranelift_codegen::ir::Type) -> Result<ValueType> {
     value_type_with_sign(ty, true)
 }

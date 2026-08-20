@@ -28,19 +28,20 @@ std = []
 
 [dependencies]
 polyasm = { path = "../polyasm", default-features = false }
-polyasm-compiler = { path = "../polyasm-compiler", default-features = false, features = ["cranelift"] }
+polyasm-compiler = { path = "../polyasm-compiler", default-features = false, features = [
+    "cranelift",
+] }
 polyasm-frontend = { path = "../polyasm-frontend", default-features = false }
 polyasm-runtime = { path = "../polyasm-runtime", default-features = false }
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["alloc", "unwind"] }
-
-[dev-dependencies]
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["std"] }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "alloc",
+    "foreign-lang-items",
+] }
 
 [[bin]]
 name = "polytime"
 path = "src/main.rs"
 required-features = ["hosted", "jit", "pinned-memory"]
-test = false
 
 [[test]]
 name = "cargo_recovery"
@@ -55,6 +56,11 @@ required-features = ["hosted", "jit", "pinned-memory"]
 [[test]]
 name = "tier1"
 path = "tests/tier1.rs"
+required-features = ["hosted", "jit", "pinned-memory"]
+
+[[test]]
+name = "tier2"
+path = "tests/tier2.rs"
 required-features = ["hosted", "jit", "pinned-memory"]
 
 [[test]]

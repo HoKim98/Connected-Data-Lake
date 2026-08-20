@@ -6,13 +6,14 @@ use polyasm_compiler::emit::ebpf::{
     USER_EBPF_STORE_BIG_HELPER, USER_EBPF_STORE_HELPER,
 };
 
-use super::super::isa::Instruction;
-use super::model::Machine;
 use crate::{
     error::{ErrorKind, Result},
     syscall::{SyscallBuffer, SyscallRequest},
     value::Value,
 };
+
+use super::super::isa::Instruction;
+use super::model::Machine;
 
 impl<'code, 'context> Machine<'code, 'context> {
     pub(super) fn helper(

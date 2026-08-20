@@ -134,6 +134,7 @@ impl GraphPlan {
             .map(|index| &self.regions[index])
     }
 
+    #[inline]
     pub(crate) fn regions_mut(&mut self) -> &mut [Region] {
         &mut self.regions
     }

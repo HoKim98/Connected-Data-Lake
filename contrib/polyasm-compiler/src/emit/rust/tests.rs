@@ -1,14 +1,16 @@
-#[cfg(feature = "std")]
-use alloc::format;
-use alloc::{string::String, vec, vec::Vec};
+extern crate std;
 
-use super::{CanonicalModule, RustEmitMode, RustEmitter, emit_structural};
+use alloc::{format, string::String, vec, vec::Vec};
+
 use crate::graph::{
     BasicBlock, BinaryOperator, CompareOperator, DebugSource, Function,
-    Immediate, Instruction, Module, Operand, Signature, Terminator, ValueType,
+    Immediate, Instruction, MemoryAddress, MemoryWidth, Module, Operand,
+    Signature, SourceMapping, Terminator, ValueType,
 };
-#[cfg(feature = "std")]
-use crate::graph::{MemoryAddress, MemoryWidth};
+
+use super::{
+    CanonicalModule, RegisterNames, RustEmitMode, RustEmitter, emit_structural,
+};
 
 #[test]
 fn exact_mode_preserves_source_bytes() {
@@ -81,12 +83,13 @@ fn structural_mode_reads_only_the_canonical_module() {
         value: Immediate::I32(41),
     };
 
-    let emitted = emit_structural(canonical.module()).unwrap();
+    let emitted =
+        emit_structural(canonical.module(), &RegisterNames::recover(&source))
+            .unwrap();
     assert!(emitted.contains("r0 = 7_i32;"));
     assert!(!emitted.contains("r0 = 41_i32;"));
 }
 
-#[cfg(feature = "std")]
 #[test]
 fn structural_reassigned_parameter_and_symbol_comment_compile() {
     let mut function = Function::new(
@@ -229,7 +232,6 @@ fn structural_syscall_uses_a_directional_host_trait() {
     ));
 }
 
-#[cfg(feature = "std")]
 #[test]
 #[rustfmt::skip]
 fn structural_memory_is_safe_and_compiles() {
@@ -282,7 +284,105 @@ fn structural_memory_is_safe_and_compiles() {
     assert_rustc_accepts(&source, "memory");
 }
 
-#[cfg(feature = "std")]
+#[test]
+fn structural_mode_restores_debug_let_identifiers() {
+    let rust = b"pub fn entry() -> i32 {\n    let answer = 7;\n    answer\n}\n"
+        .to_vec();
+    let binding =
+        rust.windows(3).position(|window| window == b"let").unwrap() as u32;
+    let mut function = Function::new(
+        "entry",
+        Signature {
+            params: vec![],
+            returns: vec![ValueType::I32],
+        },
+    );
+    function.registers.push(ValueType::I32);
+    function.blocks.push(BasicBlock::new(
+        vec![Instruction::Const {
+            dst: 0,
+            value: Immediate::I32(7),
+        }],
+        Terminator::Return(vec![0]),
+    ));
+    let source = RustEmitter
+        .emit(
+            &Module {
+                functions: vec![function],
+                entry: Some(0),
+                memory_pages: 1,
+                debug: Some(DebugSource {
+                    rust,
+                    mappings: vec![SourceMapping {
+                        function: 0,
+                        block: 0,
+                        instruction: 0,
+                        source_start: binding,
+                        source_end: binding + 1,
+                    }],
+                }),
+            },
+            RustEmitMode::Structural,
+        )
+        .unwrap();
+    assert!(source.contains("let mut answer: i32 = 0_i32;"), "{source}");
+    assert!(source.contains("answer = 7_i32;"), "{source}");
+    assert!(!source.contains("r0"), "{source}");
+    assert_rustc_accepts(&source, "restored-let-identifier");
+}
+
+#[test]
+fn structural_mode_keeps_registers_for_ambiguous_debug_names() {
+    let rust =
+        b"pub fn entry() -> i32 {\n    let first = 7;\n    let second = 7;\n    first\n}\n"
+            .to_vec();
+    let mut bindings = rust
+        .windows(3)
+        .enumerate()
+        .filter(|(_, window)| *window == b"let")
+        .map(|(offset, _)| offset as u32);
+    let mut function = Function::new(
+        "entry",
+        Signature {
+            params: vec![],
+            returns: vec![ValueType::I32],
+        },
+    );
+    function.registers.push(ValueType::I32);
+    function.blocks.push(BasicBlock::new(
+        vec![Instruction::Const {
+            dst: 0,
+            value: Immediate::I32(7),
+        }],
+        Terminator::Return(vec![0]),
+    ));
+    let mappings = bindings
+        .by_ref()
+        .map(|binding| SourceMapping {
+            function: 0,
+            block: 0,
+            instruction: 0,
+            source_start: binding,
+            source_end: binding + 1,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(mappings.len(), 2);
+    let source = RustEmitter
+        .emit(
+            &Module {
+                functions: vec![function],
+                entry: Some(0),
+                memory_pages: 1,
+                debug: Some(DebugSource { rust, mappings }),
+            },
+            RustEmitMode::Structural,
+        )
+        .unwrap();
+    assert!(source.contains("r0 = 7_i32;"), "{source}");
+    assert!(!source.contains("first"), "{source}");
+    assert!(!source.contains("second"), "{source}");
+}
+
 fn assert_rustc_accepts(source: &str, name: &str) {
     use std::{fs, process::Command};
 

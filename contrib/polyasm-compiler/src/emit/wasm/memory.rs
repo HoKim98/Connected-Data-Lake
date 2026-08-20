@@ -2,13 +2,14 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use super::value::{
-    emit_i32_const, emit_i64_const, emit_local_get, emit_local_set,
-    emit_local_tee, emit_memarg,
-};
 use crate::{
     error::{Error, ErrorKind, Result},
     graph::{Function, MemoryAddress, MemoryWidth, ValueType},
+};
+
+use super::value::{
+    emit_i32_const, emit_i64_const, emit_local_get, emit_local_set,
+    emit_local_tee, emit_memarg,
 };
 
 pub(super) fn emit_address(
@@ -189,6 +190,7 @@ const fn integer_carrier(ty: ValueType) -> ValueType {
     }
 }
 
+#[inline]
 fn emit_trap_if(output: &mut Vec<u8>) {
     output.extend_from_slice(&[0x04, 0x40, 0x00, 0x0b]);
 }

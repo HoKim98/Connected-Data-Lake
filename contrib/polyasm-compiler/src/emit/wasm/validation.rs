@@ -1,4 +1,3 @@
-use super::model::WASM_MAX_PAGES;
 use crate::{
     capability::{
         AnalysisHints, FunctionAnalyzer, validate_module_call_types,
@@ -10,6 +9,8 @@ use crate::{
         Module, ValueType,
     },
 };
+
+use super::model::WASM_MAX_PAGES;
 
 pub(super) fn validate_module(module: &Module) -> Result<()> {
     if module.functions.is_empty() {
@@ -88,8 +89,19 @@ fn validate_instruction(
             expected,
             ..
         } => {
-            let ty = function.registers.get(*dst as usize).copied();
-            let source = function.registers.get(*src as usize).copied();
+            // A load names no source and a store names no destination, so the
+            // shared type is taken from whichever register the operator uses.
+            let value = if operator.defines_destination() {
+                dst
+            } else {
+                src
+            };
+            let ty = function.registers.get(*value as usize).copied();
+            let source = if operator.reads_source() {
+                function.registers.get(*src as usize).copied()
+            } else {
+                ty
+            };
             let expected_ty = expected
                 .and_then(|register| function.registers.get(register as usize))
                 .copied();

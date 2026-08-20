@@ -91,14 +91,10 @@ impl SyscallRequest {
         }
     }
 
-    /// Returns the validated guest-memory range.
+    /// Returns whether the request transfers no bytes.
     #[inline]
-    pub fn memory(&self) -> Range<usize> {
-        match self {
-            Self::Edma { memory, .. } | Self::Epipe { memory, .. } => {
-                memory.clone()
-            }
-        }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
     }
 
     /// Returns the requested transfer length.
@@ -108,10 +104,14 @@ impl SyscallRequest {
         memory.end - memory.start
     }
 
-    /// Returns whether the request transfers no bytes.
+    /// Returns the validated guest-memory range.
     #[inline]
-    pub fn is_empty(&self) -> bool {
-        self.len() == 0
+    pub fn memory(&self) -> Range<usize> {
+        match self {
+            Self::Edma { memory, .. } | Self::Epipe { memory, .. } => {
+                memory.clone()
+            }
+        }
     }
 
     /// Returns the stable PolyASM syscall operation.
@@ -139,29 +139,6 @@ pub trait Host {
         Ok(())
     }
 
-    /// Executes one validated request without a dynamic import ABI.
-    ///
-    /// `memory` is exactly the range returned by `request.memory()`. Its
-    /// variant enforces the transfer direction. The
-    /// returned transferred-byte count must not exceed `request.len()`.
-    fn syscall(
-        &mut self,
-        request: SyscallRequest,
-        memory: SyscallBuffer<'_>,
-        function: u32,
-        pc: u32,
-    ) -> Result<u64>;
-
-    /// Returns whether the same provider implements one linked Pulley call.
-    ///
-    /// The default exposes only PolyASM's closed eDMA/ePipe transport ABI.
-    /// Hosted providers may override this method to expose the wider numeric
-    /// `wasm-direct-core` table without introducing dynamic imports.
-    #[inline]
-    fn supports_portable(&self, id: PortableSyscall) -> bool {
-        crate::portable::supports_host(id)
-    }
-
     /// Executes one linked Pulley call against the canonical fixed memory.
     ///
     /// The default maps the four transport IDs back to [`Self::syscall`]. A
@@ -177,6 +154,29 @@ pub trait Host {
     ) -> Result<u64> {
         crate::portable::call_host(self, id, args, memory, function, pc)
     }
+
+    /// Returns whether the same provider implements one linked Pulley call.
+    ///
+    /// The default exposes only PolyASM's closed eDMA/ePipe transport ABI.
+    /// Hosted providers may override this method to expose the wider numeric
+    /// `wasm-direct-core` table without introducing dynamic imports.
+    #[inline]
+    fn supports_portable(&self, id: PortableSyscall) -> bool {
+        crate::portable::supports_host(id)
+    }
+
+    /// Executes one validated request without a dynamic import ABI.
+    ///
+    /// `memory` is exactly the range returned by `request.memory()`. Its
+    /// variant enforces the transfer direction. The
+    /// returned transferred-byte count must not exceed `request.len()`.
+    fn syscall(
+        &mut self,
+        request: SyscallRequest,
+        memory: SyscallBuffer<'_>,
+        function: u32,
+        pc: u32,
+    ) -> Result<u64>;
 }
 
 impl<T> Host for &mut T

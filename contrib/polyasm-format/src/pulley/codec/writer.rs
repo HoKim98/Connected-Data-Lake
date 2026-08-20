@@ -13,9 +13,10 @@ use crate::{
 
 use super::super::{
     model::{
-        AbiParam, Data, Function, Image, NO_SYSCALL_ID, Relocation, VERSION,
+        AbiParam, AtomicInstruction, Data, EXTENDED_OPCODE_ESCAPE, Function,
+        Image, NO_SYSCALL_ID, Relocation, VERSION,
     },
-    validation::{verify, verify_name_or_empty},
+    validation::{verify, verify_atomic, verify_name_or_empty},
 };
 use super::{
     ABI_PARAM_SIZE, DATA_HEADER_SIZE, FUNCTION_HEADER_SIZE, HEADER_SIZE,
@@ -51,6 +52,26 @@ pub fn encode(image: &Image) -> Result<Section> {
         VERSION,
         writer.0,
     ))
+}
+
+/// Encodes one PolyASM atomic instruction.
+pub fn encode_atomic(instruction: AtomicInstruction) -> Result<Vec<u8>> {
+    verify_atomic(instruction)?;
+    let mut writer = Writer::default();
+    writer.byte(EXTENDED_OPCODE_ESCAPE);
+    writer.u16(instruction.opcode());
+    if let AtomicInstruction::Access(access) = instruction {
+        if access.operation().names_destination() {
+            writer.byte(access.destination());
+        }
+        writer.byte(access.base());
+        writer.i32(access.offset());
+        if access.operation().names_source() {
+            writer.byte(access.source());
+        }
+    }
+    debug_assert_eq!(writer.0.len(), instruction.encoded_len());
+    Ok(writer.0)
 }
 
 fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
@@ -132,25 +153,18 @@ fn encode_relocation(
     Ok(())
 }
 
-#[derive(Debug, Default)]
-struct Writer(Vec<u8>);
+little_endian_writer! {
+    #[derive(Debug, Default)]
+    struct Writer {
+        byte,
+        i32,
+        i64,
+        u16,
+        u32,
+    }
+}
 
 impl Writer {
-    #[inline]
-    fn byte(&mut self, value: u8) {
-        self.0.push(value)
-    }
-
-    #[inline]
-    fn bytes(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes)
-    }
-
-    #[inline]
-    fn i64(&mut self, value: i64) {
-        self.bytes(&value.to_le_bytes())
-    }
-
     fn name_len(&self, name: &str) -> Result<u16> {
         verify_name_or_empty(name)?;
         u16::try_from(name.len())
@@ -158,19 +172,11 @@ impl Writer {
     }
 
     #[inline]
-    fn u16(&mut self, value: u16) {
-        self.bytes(&value.to_le_bytes())
-    }
-
     fn u16_len(&self, len: usize) -> Result<u16> {
         u16::try_from(len).map_err(|_| Error::module(ErrorKind::LimitExceeded))
     }
 
     #[inline]
-    fn u32(&mut self, value: u32) {
-        self.bytes(&value.to_le_bytes())
-    }
-
     fn u32_len(&self, len: usize) -> Result<u32> {
         u32::try_from(len).map_err(|_| Error::module(ErrorKind::LimitExceeded))
     }

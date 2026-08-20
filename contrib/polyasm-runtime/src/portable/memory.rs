@@ -3,6 +3,9 @@ extern crate alloc;
 use alloc::{boxed::Box, vec::Vec};
 use core::{mem, ops::Range};
 
+use polyasm_format::pulley::AtomicOperation;
+use wasm_direct_core::atomic::{self, AccessMode};
+
 use crate::{
     error::{Error, ErrorKind, Result},
     fixed::{FixedMemory, MemoryLayout},
@@ -13,6 +16,24 @@ pub const PORTABLE_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 /// Virtual base used only for the private Pulley execution stack.
 pub const PORTABLE_STACK_BASE: u64 = 1 << 63;
+
+/// The single discipline every atomic Pulley access shares: one sequentially
+/// consistent total order over the whole fixed guest memory.
+const SEQ_CST: AccessMode = AccessMode::AtomicSeqCst;
+
+/// The host alignment one indivisible access of the widest Pulley atomic width
+/// needs, and therefore the alignment both memory bases already carry.
+const ATOMIC_ALIGNMENT: usize = mem::size_of::<u64>();
+
+const _: () = {
+    // One guest cell is named three ways: as an offset, as
+    // `LINEAR_MEMORY_BASE + offset`, and as `PORTABLE_STACK_BASE + offset`.
+    // The three spellings agree on alignment only while both virtual bases are
+    // multiples of the widest width, which is what lets the guest address
+    // alone decide an atomic's alignment.
+    assert!(polyasm::LINEAR_MEMORY_BASE.is_multiple_of(ATOMIC_ALIGNMENT));
+    assert!(PORTABLE_STACK_BASE.is_multiple_of(ATOMIC_ALIGNMENT as u64));
+};
 
 /// A permission-checked view of fixed PolyASM guest memory.
 pub trait PortableGuestMemory {
@@ -56,6 +77,178 @@ pub(crate) struct Memory<M> {
     read_only: Vec<Range<usize>>,
     stack: Vec<u8>,
     stack_address: usize,
+    stack_bytes: usize,
+}
+
+/// Folds one read-modify-write over the value one atomic access observed.
+///
+/// `$fold` carries the checked slot, the operation and the two values the
+/// instruction named. The stored value is read and written in the named byte
+/// order, and the signed spelling exists only for the signed minimum and
+/// maximum, the two operations that order a value rather than combine it.
+macro_rules! atomic_fold {
+    ($fold:expr, $from:ident, $to:ident, $unsigned:ty, $signed:ty) => {{
+        let (slot, operation, expected, operand) = $fold;
+        let expected = expected as $unsigned;
+        let operand = operand as $unsigned;
+        // SAFETY: identical to the atomic load and store beside this, and
+        // `atomic_slot` additionally proved the slot is writable.
+        let outcome = unsafe {
+            atomic::update::<SEQ_CST, $unsigned, _>(slot.cast(), |stored| {
+                let previous = <$unsigned>::$from(stored);
+                let next = match operation {
+                    AtomicOperation::Add => previous.wrapping_add(operand),
+                    AtomicOperation::And => previous & operand,
+                    AtomicOperation::CompareAndSwap if previous != expected => {
+                        return None;
+                    }
+                    AtomicOperation::CompareAndSwap
+                    | AtomicOperation::Exchange => operand,
+                    AtomicOperation::Nand => !(previous & operand),
+                    AtomicOperation::Or => previous | operand,
+                    AtomicOperation::SignedMax => {
+                        let previous = previous as $signed;
+                        previous.max(operand as $signed) as $unsigned
+                    }
+                    AtomicOperation::SignedMin => {
+                        let previous = previous as $signed;
+                        previous.min(operand as $signed) as $unsigned
+                    }
+                    AtomicOperation::Sub => previous.wrapping_sub(operand),
+                    AtomicOperation::UnsignedMax => previous.max(operand),
+                    AtomicOperation::UnsignedMin => previous.min(operand),
+                    AtomicOperation::Xor => previous ^ operand,
+                    // The caller refuses a load and a store before reaching
+                    // here, because neither is a read-modify-write.
+                    AtomicOperation::Load | AtomicOperation::Store => {
+                        return None;
+                    }
+                };
+                Some(next.$to())
+            })
+        };
+        // A compare-and-swap reports the value it observed whether or not it
+        // replaced it, so both outcomes carry that value back.
+        match outcome {
+            Ok(stored) | Err(stored) => u64::from(<$unsigned>::$from(stored)),
+        }
+    }};
+}
+
+/// Defines one atomic load, one atomic store and one atomic read-modify-write
+/// for one named byte order. Each performs a single indivisible access of the
+/// requested width and then names its byte order through the `$from`/`$to`
+/// host conversions, exactly as the plain accesses beside them name theirs.
+/// Only a compare-and-swap reads `expected`, and it reports the value it
+/// observed whether or not it replaced it, so a refused exchange is not an
+/// error.
+macro_rules! impl_atomic_accesses {
+    [ $(
+        { $load:ident, $store:ident, $update:ident, $from:ident, $to:ident }
+    ),* $(,)? ] => {
+        $(
+            pub(super) fn $load(
+                &mut self,
+                address: u64,
+                len: usize,
+                function: u32,
+                pc: u32,
+            ) -> Result<u64> {
+                let slot =
+                    self.atomic_slot(address, len, false, function, pc)?;
+                // SAFETY: `atomic_slot` proves the slot is owned, in bounds,
+                // and naturally aligned for `len`, and every atomic access in
+                // this engine shares one discipline.
+                Ok(unsafe {
+                    match len {
+                        1 => u64::from(u8::$from(
+                            atomic::load::<SEQ_CST, u8>(slot),
+                        )),
+                        2 => u64::from(u16::$from(
+                            atomic::load::<SEQ_CST, u16>(slot.cast()),
+                        )),
+                        4 => u64::from(u32::$from(
+                            atomic::load::<SEQ_CST, u32>(slot.cast()),
+                        )),
+                        _ => u64::$from(
+                            atomic::load::<SEQ_CST, u64>(slot.cast()),
+                        ),
+                    }
+                })
+            }
+
+            pub(super) fn $store(
+                &mut self,
+                address: u64,
+                len: usize,
+                value: u64,
+                function: u32,
+                pc: u32,
+            ) -> Result<()> {
+                let slot =
+                    self.atomic_slot(address, len, true, function, pc)?;
+                // SAFETY: identical to the atomic load above, and
+                // `atomic_slot` additionally proved the slot is writable.
+                unsafe {
+                    match len {
+                        1 => atomic::store::<SEQ_CST, u8>(
+                            slot,
+                            (value as u8).$to(),
+                        ),
+                        2 => atomic::store::<SEQ_CST, u16>(
+                            slot.cast(),
+                            (value as u16).$to(),
+                        ),
+                        4 => atomic::store::<SEQ_CST, u32>(
+                            slot.cast(),
+                            (value as u32).$to(),
+                        ),
+                        _ => atomic::store::<SEQ_CST, u64>(
+                            slot.cast(),
+                            value.$to(),
+                        ),
+                    }
+                }
+                Ok(())
+            }
+
+            // One atomic names more values than Clippy's argument count
+            // allows, and the narrowing and the widening around the accessed
+            // width both vanish at the widest one.
+            #[allow(
+                clippy::too_many_arguments,
+                clippy::unnecessary_cast,
+                clippy::useless_conversion
+            )]
+            pub(super) fn $update(
+                &mut self,
+                address: u64,
+                len: usize,
+                operation: AtomicOperation,
+                expected: u64,
+                operand: u64,
+                function: u32,
+                pc: u32,
+            ) -> Result<u64> {
+                // A load names no source and a store no destination, so
+                // neither is a read-modify-write and neither belongs here.
+                if !operation.names_destination() || !operation.names_source()
+                {
+                    let kind = ErrorKind::InvalidArgument;
+                    return Err(failure(kind, function, pc));
+                }
+                let slot =
+                    self.atomic_slot(address, len, true, function, pc)?;
+                let fold = (slot, operation, expected, operand);
+                Ok(match len {
+                    1 => atomic_fold!(fold, $from, $to, u8, i8),
+                    2 => atomic_fold!(fold, $from, $to, u16, i16),
+                    4 => atomic_fold!(fold, $from, $to, u32, i32),
+                    _ => atomic_fold!(fold, $from, $to, u64, i64),
+                })
+            }
+        )*
+    };
 }
 
 impl<M> Memory<M>
@@ -106,13 +299,32 @@ where
         }
         bytes[..initialized.len()].copy_from_slice(initialized);
 
+        // A domain carrying no linked Pulley image runs no Pulley code and
+        // therefore owns no private stack; it is exactly as complete over its
+        // linear memory as one that does, so the extent is captured here and
+        // `observe` names that capture instead of the constant.
         let mut stack = Vec::new();
-        let stack_len = if with_stack { PORTABLE_STACK_BYTES } else { 0 };
-        stack.try_reserve_exact(stack_len).map_err(|_| {
+        let stack_bytes = if with_stack { PORTABLE_STACK_BYTES } else { 0 };
+        stack.try_reserve_exact(stack_bytes).map_err(|_| {
             failure(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
         })?;
-        stack.resize(stack_len, 0);
+        stack.resize(stack_bytes, 0);
         let stack_address = stack.as_ptr() as usize;
+        // LANG rule 12 makes an atomic unconditional, so an instance exists
+        // only over memory an atomic can be performed on: every base it has
+        // carries `ATOMIC_ALIGNMENT`. `observe` re-proves both pointers
+        // against exactly the values checked here, so `atomic_slot` decides on
+        // the guest address and never on where the host placed the memory.
+        if !layout.address().is_multiple_of(ATOMIC_ALIGNMENT)
+            || (stack_bytes > 0
+                && !stack_address.is_multiple_of(ATOMIC_ALIGNMENT))
+        {
+            return Err(failure(
+                ErrorKind::MemoryUnavailable,
+                u32::MAX,
+                u32::MAX,
+            ));
+        }
 
         Ok(Self {
             layout,
@@ -120,6 +332,7 @@ where
             read_only: read_only.to_vec(),
             stack,
             stack_address,
+            stack_bytes,
         })
     }
 
@@ -155,6 +368,9 @@ where
         pc: u32,
     ) -> Result<()> {
         self.check_linear_identity(function, pc)?;
+        // Only the Pulley machine calls this, and it executes on the private
+        // stack, so here the instance must both own that stack and still hold
+        // the extent captured for it.
         if self.stack.as_ptr() as usize != self.stack_address
             || self.stack.len() != PORTABLE_STACK_BYTES
         {
@@ -244,12 +460,75 @@ where
         Ok(())
     }
 
+    impl_atomic_accesses![
+        {
+            atomic_load_little,
+            atomic_store_little,
+            atomic_update_little,
+            from_le,
+            to_le
+        },
+        {
+            atomic_load_big,
+            atomic_store_big,
+            atomic_update_big,
+            from_be,
+            to_be
+        },
+    ];
+
+    fn atomic_slot(
+        &mut self,
+        address: u64,
+        len: usize,
+        write: bool,
+        function: u32,
+        pc: u32,
+    ) -> Result<*mut u8> {
+        if !len.is_power_of_two() || len > mem::size_of::<u64>() {
+            return Err(failure(ErrorKind::InvalidArgument, function, pc));
+        }
+        // No machine an FPGA board can synthesize keeps an access that
+        // straddles its own width indivisible, so a misaligned address is
+        // refused exactly as an address outside the memory is. The guest
+        // address alone decides that: `build` proved both bases carry
+        // `ATOMIC_ALIGNMENT`, so the host slot of an accepted address is
+        // aligned wherever the allocator placed the region.
+        if !address.is_multiple_of(len as u64) {
+            return Err(failure(ErrorKind::MemoryOutOfBounds, function, pc));
+        }
+        let slot = match self.region(address, len, function, pc)? {
+            Region::Linear(range) => {
+                if write && self.is_read_only(&range) {
+                    return Err(failure(
+                        ErrorKind::MemoryReadOnly,
+                        function,
+                        pc,
+                    ));
+                }
+                self.linear.as_mut_slice()[range].as_mut_ptr()
+            }
+            Region::Stack(range) => self.stack[range].as_mut_ptr(),
+        };
+        Ok(slot)
+    }
+
+    fn is_read_only(&self, range: &Range<usize>) -> bool {
+        self.read_only
+            .iter()
+            .any(|item| item.start < range.end && range.start < item.end)
+    }
+
     fn observe(&self) -> bool {
+        // The captured stack extent is `PORTABLE_STACK_BYTES` where the
+        // instance owns the private stack and zero where it does not, so a
+        // domain built without one serves its linear memory while a stack that
+        // moved or changed length still fails closed.
         self.linear.as_slice().as_ptr() as usize == self.layout.address()
             && self.linear.as_slice().len() == self.layout.bytes()
             && self.linear.is_pinned() == self.layout.is_pinned()
             && self.stack.as_ptr() as usize == self.stack_address
-            && self.stack.len() == PORTABLE_STACK_BYTES
+            && self.stack.len() == self.stack_bytes
     }
 
     fn region(
@@ -342,9 +621,7 @@ where
     ) -> Result<&mut [u8]> {
         match self.region(address, len, function, pc)? {
             Region::Linear(range) => {
-                if self.read_only.iter().any(|item| {
-                    item.start < range.end && range.start < item.end
-                }) {
+                if self.is_read_only(&range) {
                     return Err(failure(
                         ErrorKind::MemoryReadOnly,
                         function,
@@ -417,6 +694,34 @@ mod tests {
         }
     }
 
+    // Places the guest base at a chosen residue of `ATOMIC_ALIGNMENT`, which
+    // is the one thing an atomic's outcome must never depend on.
+    struct Skewed {
+        bytes: Vec<u8>,
+        skew: usize,
+    }
+
+    impl Skewed {
+        fn new(residue: usize) -> Self {
+            let bytes = vec![0; PAGE_SIZE + ATOMIC_ALIGNMENT];
+            let base = bytes.as_ptr() as usize;
+            let skew = (ATOMIC_ALIGNMENT + residue - base % ATOMIC_ALIGNMENT)
+                % ATOMIC_ALIGNMENT;
+            Self { bytes, skew }
+        }
+    }
+
+    // SAFETY: the buffer is allocated once and the view never moves or resizes.
+    unsafe impl FixedMemory for Skewed {
+        fn as_slice(&self) -> &[u8] {
+            &self.bytes[self.skew..self.skew + PAGE_SIZE]
+        }
+
+        fn as_mut_slice(&mut self) -> &mut [u8] {
+            &mut self.bytes[self.skew..self.skew + PAGE_SIZE]
+        }
+    }
+
     #[test]
     fn allocation_identity_and_explicit_endian_are_stable() {
         let mut memory =
@@ -435,6 +740,148 @@ mod tests {
             PORTABLE_STACK_BASE + PORTABLE_STACK_BYTES as u64
         );
         memory.check_identity(1, 7).unwrap();
+    }
+
+    #[test]
+    fn atomic_accesses_name_their_byte_order_and_refuse_misalignment() {
+        let read_only = 4..8;
+        let mut memory = Memory::new(
+            [0_u8; PAGE_SIZE],
+            1,
+            &[0; 8],
+            core::slice::from_ref(&read_only),
+        )
+        .unwrap();
+
+        memory.atomic_store_little(8, 4, 0x0102_0304, 1, 2).unwrap();
+        memory.atomic_store_big(16, 8, 0x0102_0304, 1, 3).unwrap();
+
+        assert_eq!(memory.read(8, 4, 1, 4).unwrap(), &[4, 3, 2, 1]);
+        assert_eq!(
+            memory.read(16, 8, 1, 5).unwrap(),
+            &[0, 0, 0, 0, 1, 2, 3, 4]
+        );
+        assert_eq!(memory.atomic_load_little(8, 4, 1, 6).unwrap(), 0x0102_0304);
+        assert_eq!(memory.atomic_load_big(16, 8, 1, 7).unwrap(), 0x0102_0304);
+        // The atomic load must leave the location exactly as it found it.
+        assert_eq!(memory.load_little(8, 4, 1, 8).unwrap(), 0x0102_0304);
+        // A read-only range carries the plain permissions: readable, never
+        // writable.
+        assert_eq!(memory.atomic_load_little(4, 4, 1, 9).unwrap(), 0);
+        assert_eq!(
+            memory
+                .atomic_store_little(4, 4, 1, 1, 10)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::MemoryReadOnly
+        );
+        assert_eq!(
+            memory.atomic_load_big(10, 4, 1, 11).unwrap_err().kind(),
+            ErrorKind::MemoryOutOfBounds
+        );
+        assert_eq!(
+            memory
+                .atomic_store_little(PAGE_SIZE as u64, 4, 0, 1, 12)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::MemoryOutOfBounds
+        );
+        assert_eq!(
+            memory.atomic_load_little(0, 3, 1, 13).unwrap_err().kind(),
+            ErrorKind::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn atomic_alignment_follows_the_guest_address_not_the_host_base() {
+        // A base an indivisible widest access cannot be performed on is
+        // refused before one instruction runs, so no accepted instance can
+        // let host placement decide an atomic. Judging the host slot instead
+        // would have accepted guest address 4 at width 8 on a base congruent
+        // to 4, and refused guest address 8 on the very same base.
+        for residue in 1..ATOMIC_ALIGNMENT {
+            let Err(error) = Memory::new(Skewed::new(residue), 1, &[], &[])
+            else {
+                panic!("residue {residue} was accepted");
+            };
+            assert_eq!(error.kind(), ErrorKind::MemoryUnavailable);
+        }
+
+        let provider = Skewed::new(0);
+        let base = provider.as_slice().as_ptr() as usize;
+        assert!(base.is_multiple_of(ATOMIC_ALIGNMENT));
+        let mut memory = Memory::new(provider, 1, &[], &[]).unwrap();
+
+        for len in [2, 4, 8] {
+            let width = len as u64;
+            for address in 1..width {
+                assert_eq!(
+                    memory
+                        .atomic_load_big(address, len, 1, 2)
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::MemoryOutOfBounds
+                );
+                assert_eq!(
+                    memory
+                        .atomic_store_little(address, len, 1, 1, 3)
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::MemoryOutOfBounds
+                );
+                assert_eq!(
+                    memory
+                        .atomic_update_little(
+                            address,
+                            len,
+                            AtomicOperation::Add,
+                            0,
+                            1,
+                            1,
+                            4,
+                        )
+                        .unwrap_err()
+                        .kind(),
+                    ErrorKind::MemoryOutOfBounds
+                );
+            }
+
+            // Every aligned neighbour of those refusals is served, and the
+            // private stack answers the same way as linear memory.
+            memory.atomic_store_little(0, len, 3, 1, 5).unwrap();
+            assert_eq!(memory.atomic_load_little(0, len, 1, 6).unwrap(), 3);
+            assert_eq!(
+                memory
+                    .atomic_update_big(
+                        width,
+                        len,
+                        AtomicOperation::Add,
+                        0,
+                        5,
+                        1,
+                        7,
+                    )
+                    .unwrap(),
+                0
+            );
+            assert_eq!(memory.atomic_load_big(width, len, 1, 8).unwrap(), 5);
+            assert_eq!(
+                memory
+                    .atomic_load_little(PORTABLE_STACK_BASE + 1, len, 1, 9)
+                    .unwrap_err()
+                    .kind(),
+                ErrorKind::MemoryOutOfBounds
+            );
+            memory
+                .atomic_store_big(PORTABLE_STACK_BASE + width, len, 9, 1, 10)
+                .unwrap();
+            assert_eq!(
+                memory
+                    .atomic_load_big(PORTABLE_STACK_BASE + width, len, 1, 11)
+                    .unwrap(),
+                9
+            );
+        }
     }
 
     #[test]

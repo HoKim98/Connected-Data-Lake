@@ -1,6 +1,7 @@
 extern crate alloc;
 
 mod execution;
+mod lane_measurement;
 mod measured;
 mod plan_transaction;
 #[cfg(test)]
@@ -29,6 +30,10 @@ pub(crate) struct RuntimePlanReplacement {
     pub(crate) workload: Workload,
     pub(crate) workload_geometry: WorkloadGeometry,
 }
+
+pub use self::lane_measurement::{
+    LaneMeasurement, LaneMeasurements, MonotonicClock,
+};
 
 use crate::{
     error::{Error, ErrorKind, Result},
@@ -393,6 +398,7 @@ pub struct HybridExecutor<
     memory: DomainMemory<M>,
     memory_layout: MemoryLayout,
     measured_counters: Option<Vec<MeasuredRegionCounter>>,
+    measurement: Option<lane_measurement::LaneMeasurementPass>,
     module_digest: ModuleDigest,
     workload_geometry: WorkloadGeometry,
     candidate_availability: Vec<CandidateAvailability>,
@@ -554,6 +560,7 @@ where
         &mut self.host
     }
 
+    #[inline]
     pub(crate) fn portable_memory(&self) -> &dyn crate::PortableGuestMemory {
         &self.memory
     }
@@ -582,11 +589,13 @@ where
         self.limits = limits;
     }
 
+    #[inline]
     pub(crate) const fn source_graph_module(&self) -> &GraphModule {
         &self.source_graph
     }
 }
 
+#[inline]
 const fn invalid_module() -> Error {
     Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
 }

@@ -5,16 +5,15 @@ extern crate alloc;
 use alloc::{string::String, vec::Vec};
 use core::convert::Infallible;
 
-use super::{MetricStream, wire};
 use crate::{
-    ActivationIdentity, ExecutionLane, ModuleDigest, Workload,
+    ActivationIdentity, ModuleDigest, Workload,
     environment::{
-        ActivationTelemetrySample, INTERNAL_VERILOG_EMULATOR_DEVICE,
-        MetricKind, MetricOrigin, RegionTelemetryIdentity,
-        RegionTelemetrySample, TelemetrySample,
+        ActivationTelemetrySample, MetricKind, MetricOrigin,
+        RegionTelemetryIdentity, RegionTelemetrySample, TelemetrySample,
     },
-    target::Target,
 };
+
+use super::{MetricStream, wire};
 
 /// A rejected Prometheus/OpenMetrics document.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -36,6 +35,7 @@ impl PrometheusError {
         self.line
     }
 
+    #[inline]
     const fn new(kind: PrometheusErrorKind, line: u32) -> Self {
         Self { kind, line }
     }
@@ -150,6 +150,7 @@ impl PrometheusMetrics {
     }
 
     /// Returns all validated samples in exposition order.
+    #[inline]
     pub fn samples(&self) -> impl DoubleEndedIterator<Item = &TelemetrySample> {
         self.samples.iter().rev()
     }
@@ -175,6 +176,20 @@ impl MetricStream for PrometheusMetrics {
     #[inline]
     fn next_sample(&mut self) -> Result<Option<TelemetrySample>, Self::Error> {
         Ok(self.samples.pop())
+    }
+
+    #[inline]
+    fn next_activation_sample(
+        &mut self,
+    ) -> Result<Option<ActivationTelemetrySample>, Self::Error> {
+        Ok(self.activation_samples.pop())
+    }
+
+    #[inline]
+    fn next_region_sample(
+        &mut self,
+    ) -> Result<Option<RegionTelemetrySample>, Self::Error> {
+        Ok(self.region_samples.pop())
     }
 }
 
@@ -330,223 +345,90 @@ fn parse_sample(
                 line_number,
             ));
         }
+        let invalid = || {
+            PrometheusError::new(PrometheusErrorKind::InvalidLabel, line_number)
+        };
         let lane = labels
             .lane
             .as_deref()
-            .and_then(parse_lane)
-            .filter(|lane| {
-                lane_matches_target(*lane, &target, labels.device.as_deref())
-            })
-            .ok_or_else(|| {
-                PrometheusError::new(
-                    PrometheusErrorKind::InvalidLabel,
-                    line_number,
-                )
-            })?;
+            .and_then(wire::parse_lane)
+            .ok_or_else(invalid)?;
         let runtime_generation = labels
             .runtime_generation
             .as_deref()
             .and_then(|value| value.parse().ok())
-            .ok_or_else(|| {
-                PrometheusError::new(
-                    PrometheusErrorKind::InvalidLabel,
-                    line_number,
-                )
-            })?;
-        if runtime_generation < 2
-            && matches!(
-                kind,
-                MetricKind::ExecutionSetupNs
-                    | MetricKind::RegionExecutionNsPerVisit
-                    | MetricKind::RegionPreparationNs
-            )
-        {
-            return Err(PrometheusError::new(
-                PrometheusErrorKind::InvalidLabel,
-                line_number,
-            ));
-        }
-        let runtime_fingerprint_present = labels.runtime_fingerprint.is_some();
-        let runtime_fingerprint = labels
-            .runtime_fingerprint
-            .as_deref()
-            .and_then(parse_artifact)
-            .filter(|fingerprint| *fingerprint != ModuleDigest::ZERO);
-        if runtime_fingerprint_present && runtime_fingerprint.is_none() {
-            return Err(PrometheusError::new(
-                PrometheusErrorKind::InvalidLabel,
-                line_number,
-            ));
-        }
-        let runtime_fingerprint_required = runtime_generation >= 2
-            && (lane == ExecutionLane::EbpfKernel
-                || (labels.device.is_some()
-                    && matches!(
-                        lane,
-                        ExecutionLane::OtherDevice
-                            | ExecutionLane::VerilogDevice
-                    )));
-        if runtime_fingerprint_required != runtime_fingerprint_present {
-            return Err(PrometheusError::new(
-                PrometheusErrorKind::MissingLabel,
-                line_number,
-            ));
-        }
-        let transport = labels
-            .transport
-            .filter(|value| !value.is_empty())
-            .ok_or_else(|| {
-                PrometheusError::new(
-                    PrometheusErrorKind::InvalidLabel,
-                    line_number,
-                )
-            })?;
+            .ok_or_else(invalid)?;
+        let runtime_fingerprint = match labels.runtime_fingerprint.as_deref() {
+            Some(fingerprint) => {
+                Some(parse_artifact(fingerprint).ok_or_else(invalid)?)
+            }
+            None => None,
+        };
         let activation = ActivationIdentity {
             device: labels.device,
             lane,
             runtime_fingerprint,
             runtime_generation,
             target,
-            transport,
+            transport: labels.transport.unwrap_or_default(),
         };
+        wire::admit_activation(&activation, kind)
+            .map_err(|rejection| reject(rejection, line_number))?;
         if region_labels.iter().all(|present| *present) {
-            if !matches!(
-                kind,
-                MetricKind::RegionExecutionNsPerVisit
-                    | MetricKind::RegionPreparationNs
-            ) {
-                return Err(PrometheusError::new(
-                    PrometheusErrorKind::InvalidMetric,
-                    line_number,
-                ));
-            }
-            if value == 0 {
-                return Err(PrometheusError::new(
-                    PrometheusErrorKind::InvalidValue,
-                    line_number,
-                ));
-            }
+            wire::admit_region_scope(kind, value)
+                .map_err(|rejection| reject(rejection, line_number))?;
             let number = |value: Option<String>| {
                 value
                     .as_deref()
                     .and_then(|value| value.parse::<u64>().ok())
-                    .ok_or_else(|| {
-                        PrometheusError::new(
-                            PrometheusErrorKind::InvalidLabel,
-                            line_number,
-                        )
-                    })
+                    .ok_or_else(invalid)
             };
             let artifact = labels
                 .artifact
                 .as_deref()
                 .and_then(parse_artifact)
-                .filter(|artifact| *artifact != ModuleDigest::ZERO)
-                .ok_or_else(|| {
-                    PrometheusError::new(
-                        PrometheusErrorKind::InvalidLabel,
-                        line_number,
-                    )
-                })?;
-            let block = u32::try_from(number(labels.block)?).map_err(|_| {
-                PrometheusError::new(
-                    PrometheusErrorKind::InvalidLabel,
-                    line_number,
-                )
-            })?;
-            let function =
-                u32::try_from(number(labels.function)?).map_err(|_| {
-                    PrometheusError::new(
-                        PrometheusErrorKind::InvalidLabel,
-                        line_number,
-                    )
-                })?;
+                .ok_or_else(invalid)?;
+            let block =
+                u32::try_from(number(labels.block)?).map_err(|_| invalid())?;
+            let function = u32::try_from(number(labels.function)?)
+                .map_err(|_| invalid())?;
             let host = labels
                 .host
                 .as_deref()
                 .and_then(parse_artifact)
-                .filter(|host| *host != ModuleDigest::ZERO)
-                .ok_or_else(|| {
-                    PrometheusError::new(
-                        PrometheusErrorKind::InvalidLabel,
-                        line_number,
-                    )
-                })?;
-            let queries = number(labels.queries)?;
-            if queries == 0 {
-                return Err(PrometheusError::new(
-                    PrometheusErrorKind::InvalidLabel,
-                    line_number,
-                ));
-            }
-            return Ok(PrometheusSample::Region(RegionTelemetrySample {
-                region: RegionTelemetryIdentity {
-                    activation,
-                    artifact,
-                    block,
-                    function,
-                    host,
-                    workload: Workload {
-                        queries,
-                        input_bytes_per_query: number(
-                            labels.input_bytes_per_query,
-                        )?,
-                        output_bytes_per_query: number(
-                            labels.output_bytes_per_query,
-                        )?,
-                    },
+                .ok_or_else(invalid)?;
+            let region = RegionTelemetryIdentity {
+                activation,
+                artifact,
+                block,
+                function,
+                host,
+                workload: Workload {
+                    queries: number(labels.queries)?,
+                    input_bytes_per_query: number(
+                        labels.input_bytes_per_query,
+                    )?,
+                    output_bytes_per_query: number(
+                        labels.output_bytes_per_query,
+                    )?,
                 },
+            };
+            wire::admit_region_identity(&region)
+                .map_err(|rejection| reject(rejection, line_number))?;
+            return Ok(PrometheusSample::Region(RegionTelemetrySample {
+                region,
                 kind,
                 origin: MetricOrigin::External,
                 sequence,
                 value,
             }));
         }
-        if matches!(
-            kind,
-            MetricKind::RegionExecutionNsPerVisit
-                | MetricKind::RegionPreparationNs
-        ) {
-            return Err(PrometheusError::new(
-                PrometheusErrorKind::MissingLabel,
-                line_number,
-            ));
-        }
         let host = match labels.host.as_deref() {
-            Some(host) => Some(
-                parse_artifact(host)
-                    .filter(|host| *host != ModuleDigest::ZERO)
-                    .ok_or_else(|| {
-                        PrometheusError::new(
-                            PrometheusErrorKind::InvalidLabel,
-                            line_number,
-                        )
-                    })?,
-            ),
+            Some(host) => Some(parse_artifact(host).ok_or_else(invalid)?),
             None => None,
         };
-        match (kind, host) {
-            (MetricKind::ExecutionSetupNs, None) => {
-                return Err(PrometheusError::new(
-                    PrometheusErrorKind::MissingLabel,
-                    line_number,
-                ));
-            }
-            (MetricKind::ExecutionSetupNs, Some(_)) if value == 0 => {
-                return Err(PrometheusError::new(
-                    PrometheusErrorKind::InvalidValue,
-                    line_number,
-                ));
-            }
-            (MetricKind::ExecutionSetupNs, Some(_)) => {}
-            (_, Some(_)) => {
-                return Err(PrometheusError::new(
-                    PrometheusErrorKind::InvalidMetric,
-                    line_number,
-                ));
-            }
-            (_, None) => {}
-        }
+        wire::admit_activation_scope(kind, host, value)
+            .map_err(|rejection| reject(rejection, line_number))?;
         return Ok(PrometheusSample::Activation(ActivationTelemetrySample {
             activation,
             host,
@@ -596,44 +478,16 @@ fn parse_artifact(value: &str) -> Option<ModuleDigest> {
     Some(ModuleDigest::from_words(words))
 }
 
-fn parse_lane(value: &str) -> Option<ExecutionLane> {
-    match value {
-        "ebpf-kernel" => Some(ExecutionLane::EbpfKernel),
-        "ebpf-user" => Some(ExecutionLane::EbpfUser),
-        "other-device" => Some(ExecutionLane::OtherDevice),
-        "verilog-device" => Some(ExecutionLane::VerilogDevice),
-        "verilog-emulator" => Some(ExecutionLane::VerilogEmulator),
-        "wasm" => Some(ExecutionLane::Wasm),
-        _ => None,
-    }
-}
-
-fn lane_matches_target(
-    lane: ExecutionLane,
-    target: &Target,
-    device: Option<&str>,
-) -> bool {
-    match lane {
-        ExecutionLane::EbpfKernel => {
-            device.is_none() && matches!(target, Target::Ebpf | Target::Xdp)
-        }
-        ExecutionLane::EbpfUser => device.is_none() && *target == Target::Ebpf,
-        ExecutionLane::VerilogEmulator => {
-            device == Some(INTERNAL_VERILOG_EMULATOR_DEVICE)
-                && matches!(target, Target::Verilog(_))
-        }
-        ExecutionLane::VerilogDevice => {
-            device.is_some() && matches!(target, Target::Verilog(_))
-        }
-        ExecutionLane::Wasm => device.is_none() && *target == Target::Wasm,
-        ExecutionLane::OtherDevice => match target {
-            Target::Ebpf | Target::Xdp => device.is_some(),
-            Target::Native(_) => device.is_none(),
-            Target::Rust => true,
-            Target::Verilog(_) | Target::Wasm => false,
-            _ => device.is_some(),
+fn reject(rejection: wire::ScopeRejection, line: u32) -> PrometheusError {
+    PrometheusError::new(
+        match rejection {
+            wire::ScopeRejection::Identity => PrometheusErrorKind::InvalidLabel,
+            wire::ScopeRejection::Metric => PrometheusErrorKind::InvalidMetric,
+            wire::ScopeRejection::Missing => PrometheusErrorKind::MissingLabel,
+            wire::ScopeRejection::Value => PrometheusErrorKind::InvalidValue,
         },
-    }
+        line,
+    )
 }
 
 fn parse_labels(input: &str) -> Result<Labels, PrometheusErrorKind> {
@@ -837,6 +691,54 @@ mod tests {
             }
         );
         assert_eq!(region.value, 9);
+    }
+
+    #[test]
+    fn one_exposition_streams_all_three_snapshot_boundaries() {
+        let text = concat!(
+            "polyasm_execution_ns_per_query{target=\"ebpf\",",
+            "sequence=\"1\"} 11\n",
+            "polyasm_execution_setup_ns{target=\"ebpf\",lane=\"ebpf-user\",",
+            "runtime_generation=\"2\",transport=\"user-region\",",
+            "host=\"00000000000000050000000000000006",
+            "00000000000000070000000000000008\",sequence=\"2\"} 12\n",
+            "polyasm_region_execution_ns_per_visit{target=\"ebpf\",",
+            "lane=\"ebpf-user\",runtime_generation=\"2\",",
+            "transport=\"user-region\",",
+            "artifact=\"00000000000000010000000000000002",
+            "00000000000000030000000000000004\",",
+            "host=\"00000000000000050000000000000006",
+            "00000000000000070000000000000008\",",
+            "function=\"3\",block=\"4\",queries=\"5\",",
+            "input_bytes_per_query=\"6\",",
+            "output_bytes_per_query=\"7\",sequence=\"3\"} 13\n",
+            "# EOF\n",
+        );
+        // One validated document is one epoch: the same source answers every
+        // boundary, so a collector never has to choose a transport per scope.
+        let mut snapshot = crate::environment::TelemetrySnapshot::default();
+        collect_metrics(
+            &mut snapshot,
+            &mut PrometheusMetrics::decode(text).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(snapshot.samples().len(), 1);
+        assert_eq!(snapshot.activation_samples().len(), 1);
+        assert_eq!(snapshot.region_samples().len(), 1);
+        assert_eq!(snapshot.activation_samples()[0].value, 12);
+        assert_eq!(snapshot.region_samples()[0].value, 13);
+        assert_eq!(
+            snapshot.region_samples()[0].region.host,
+            ModuleDigest::from_words([5, 6, 7, 8])
+        );
+
+        let mut metrics = PrometheusMetrics::decode(text).unwrap();
+        assert!(metrics.next_sample().unwrap().is_some());
+        assert!(metrics.next_sample().unwrap().is_none());
+        assert!(metrics.next_activation_sample().unwrap().is_some());
+        assert!(metrics.next_activation_sample().unwrap().is_none());
+        assert!(metrics.next_region_sample().unwrap().is_some());
+        assert!(metrics.next_region_sample().unwrap().is_none());
     }
 
     #[test]

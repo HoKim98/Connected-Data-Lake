@@ -49,6 +49,26 @@ where
     }
 
     #[inline]
+    pub(super) fn float32(&self, register: u8) -> f32 {
+        f32::from_bits(self.float_bits32(register))
+    }
+
+    #[inline]
+    pub(super) fn float64(&self, register: u8) -> f64 {
+        f64::from_bits(self.float_bits64(register))
+    }
+
+    #[inline]
+    pub(super) fn float_bits32(&self, register: u8) -> u32 {
+        self.floating[register as usize] as u32
+    }
+
+    #[inline]
+    pub(super) fn float_bits64(&self, register: u8) -> u64 {
+        self.floating[register as usize]
+    }
+
+    #[inline]
     pub(super) fn set32(&mut self, register: u8, value: u32) {
         let register = &mut self.registers[register as usize];
         *register = (*register & 0xffff_ffff_0000_0000) | u64::from(value);
@@ -63,6 +83,29 @@ where
     pub(super) fn set128(&mut self, low: u8, high: u8, value: u128) {
         self.set64(low, value as u64);
         self.set64(high, (value >> 64) as u64);
+    }
+
+    #[inline]
+    pub(super) fn set_float32(&mut self, register: u8, value: f32) {
+        self.set_float_bits32(register, value.to_bits())
+    }
+
+    #[inline]
+    pub(super) fn set_float64(&mut self, register: u8, value: f64) {
+        self.set_float_bits64(register, value.to_bits())
+    }
+
+    /// Writes a slot's low half, which is where a single-precision value
+    /// lives, leaving the half a double-precision value would occupy alone.
+    #[inline]
+    pub(super) fn set_float_bits32(&mut self, register: u8, value: u32) {
+        let slot = &mut self.floating[register as usize];
+        *slot = (*slot & (u64::from(u32::MAX) << 32)) | u64::from(value);
+    }
+
+    #[inline]
+    pub(super) fn set_float_bits64(&mut self, register: u8, value: u64) {
+        self.floating[register as usize] = value;
     }
 }
 

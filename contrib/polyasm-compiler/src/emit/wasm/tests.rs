@@ -1,19 +1,21 @@
 extern crate std;
 
 use alloc::{vec, vec::Vec};
-use polyasm::Syscall;
 use std::{
     io::Write,
     process::{Command, Stdio},
     string::String,
 };
 
-use super::{ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION, WasmEmitter};
+use polyasm::Syscall;
+
 use crate::graph::{
     AtomicOperator, BasicBlock, BinaryOperator, Function, Instruction,
     MemoryAddress, MemoryWidth, Module, Operand, Signature, Terminator,
     ValueType,
 };
+
+use super::{ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION, WasmEmitter};
 
 #[test]
 fn emits_import_free_fixed_memory_module() {

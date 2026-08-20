@@ -133,12 +133,13 @@ static CLASSES: [Class; CLASS_SIZES.len()] = [
 /// or highly aligned allocations own one mapping and return it to the kernel
 /// when deallocated. No C ABI or external allocator is involved.
 #[derive_const(Default)]
-pub(crate) struct LinuxAllocator {
+pub struct LinuxAllocator {
     _private: (),
 }
 
 impl LinuxAllocator {
-    pub(crate) const fn new() -> Self {
+    /// Answers the allocator an artifact owning the lang items installs.
+    pub const fn new() -> Self {
         Self { _private: () }
     }
 

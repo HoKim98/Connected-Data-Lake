@@ -63,7 +63,7 @@ fn dual_model_iteration_uses_only_the_fixed_shared_trace() {
     assert!(!polyasm.reconstruction_required);
     assert_eq!(polyasm.fpga_luts, None);
     assert!(polyasm.covers_observation_surface(FERIVER_ARCHITECTURE));
-    assert!(polyasm.removes_published_host_stages(FERIVER_ARCHITECTURE));
+    assert!(polyasm.removes_published_framework_stages(FERIVER_ARCHITECTURE));
 
     let program = FeriverWorkload::Md5.program();
     let mut verifier =

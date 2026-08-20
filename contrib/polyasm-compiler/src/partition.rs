@@ -11,6 +11,7 @@ mod tests;
 
 #[cfg(test)]
 use self::closing::close_region;
+
 pub(crate) use self::measured::apply_function_invocation_demand;
 pub use self::{
     measured::apply_measured_region_counters,

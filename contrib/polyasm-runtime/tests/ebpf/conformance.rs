@@ -2,6 +2,13 @@
 
 extern crate std;
 
+#[path = "corpus.rs"]
+mod corpus;
+#[path = "negative_corpus.rs"]
+mod negative_corpus;
+#[path = "negative_source.rs"]
+mod negative_source;
+
 use alloc::{string::String, vec::Vec};
 use std::collections::BTreeSet;
 #[cfg(target_os = "linux")]
@@ -25,38 +32,21 @@ use crate::{EbpfFixedMemoryExecutor, ErrorKind, GuestMemory, LinearMemory};
 #[cfg(target_os = "linux")]
 use crate::{HybridExecutor, UnsupportedHost, Value};
 
-#[path = "corpus.rs"]
-mod corpus;
-
-#[path = "negative_corpus.rs"]
-mod negative_corpus;
-
-#[path = "negative_source.rs"]
-mod negative_source;
-
 const CORPUS: &str = corpus::CORPUS;
 const CORPUS_SOURCE: &str = "https://github.com/Alan-Jowett/bpf_conformance/tree/5ec6ba9e02fcecb568e617855578710d1fedad87/tests";
 const NEGATIVE_CORPUS: &str = negative_corpus::CORPUS;
 const NEGATIVE_CORPUS_SOURCE: &str = "https://github.com/Alan-Jowett/bpf_conformance/tree/5ec6ba9e02fcecb568e617855578710d1fedad87/negative";
 
 // These values pin the GitHub API commit/tree response observed on
-// 2026-08-10. The API-manifest digests are SHA-256 over sorted
-// `path|git-blob-id|size\n` records for every `.data` blob in the respective
-// subtree. The normalized-manifest digests are SHA-256 over sorted embedded
-// rows, including each upstream ID and every normalized content field.
+// 2026-08-10. `hack/polyasm/verify_bpf_conformance_import.py` is the
+// authoritative import gate: it extracts the pinned upstream bundle, derives
+// each blob's real identity, and re-imports every case with the upstream
+// parser. This test is the offline half and compares real rows, not a seal.
 const BPF_CONFORMANCE_COMMIT: &str = "5ec6ba9e02fcecb568e617855578710d1fedad87";
 const BPF_CONFORMANCE_COMMIT_DATE: &str = "2026-08-10T18:56:18Z";
 const BPF_CONFORMANCE_ROOT_TREE: &str =
     "c3f450737158df04273ad339d66ebadb3a6ae998";
-const NEGATIVE_API_MANIFEST_SHA256: &str =
-    "740e12a7de372f4e3e37538bded2569a10e55c188b332c947e51ebd0b8290c35";
-const NEGATIVE_NORMALIZED_MANIFEST_SHA256: &str =
-    "0a900c70cd88521547b6f505b19fb2c7bbcf522e304290ff5ca031e7137ffd81";
 const NEGATIVE_TREE: &str = "d5b39122fe03e3d43326dc071e8e14b29d2507fc";
-const POSITIVE_API_MANIFEST_SHA256: &str =
-    "2e0f3a0163f59d1b3ea58b0446d5086ffaff8ce256da58a07f5606d184e364b5";
-const POSITIVE_NORMALIZED_MANIFEST_SHA256: &str =
-    "f90dba2597a3194a84e7f341931939133df996dd8bca84cc2c22e0271f3ee420";
 const POSITIVE_TREE: &str = "b89766067f4726a519cb8b6c2d06821bff687adf";
 
 const KERNEL_EMITTER_OPCODES: &[u8] = &[
@@ -93,13 +83,6 @@ struct Case {
 
 #[test]
 fn pinned_upstream_inventory_matches_every_embedded_row_offline() {
-    let mut sha256_control = Sha256::new();
-    sha256_control.update(b"abc");
-    assert_eq!(
-        hex_digest(sha256_control.finish()),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
-        "the dependency-free manifest hasher failed its public test vector",
-    );
     assert_sha1(BPF_CONFORMANCE_COMMIT);
     assert_eq!(BPF_CONFORMANCE_COMMIT_DATE, "2026-08-10T18:56:18Z");
     assert_sha1(BPF_CONFORMANCE_ROOT_TREE);
@@ -113,24 +96,12 @@ fn pinned_upstream_inventory_matches_every_embedded_row_offline() {
     assert!(negative_corpus::CORPUS.contains(NEGATIVE_TREE));
     assert!(negative_source::CORPUS.contains(BPF_CONFORMANCE_COMMIT));
     assert!(negative_source::CORPUS.contains(NEGATIVE_TREE));
-    assert_sha256(POSITIVE_API_MANIFEST_SHA256);
-    assert_sha256(NEGATIVE_API_MANIFEST_SHA256);
 
     let upstream_positive = upstream_manifest(corpus::UPSTREAM_MANIFEST);
     let upstream_negative =
         upstream_manifest(negative_corpus::UPSTREAM_MANIFEST);
     assert_eq!(upstream_positive.len(), 313);
     assert_eq!(upstream_negative.len(), 60);
-    assert_eq!(
-        normalized_manifest_sha256(&upstream_positive),
-        POSITIVE_API_MANIFEST_SHA256,
-        "the pinned upstream positive path/blob/size manifest drifted",
-    );
-    assert_eq!(
-        normalized_manifest_sha256(&upstream_negative),
-        NEGATIVE_API_MANIFEST_SHA256,
-        "the pinned upstream negative path/blob/size manifest drifted",
-    );
 
     let positive = manifest_rows(&[CORPUS]);
     let negative = manifest_rows(&[NEGATIVE_CORPUS, negative_source::CORPUS]);
@@ -145,16 +116,6 @@ fn pinned_upstream_inventory_matches_every_embedded_row_offline() {
         manifest_ids(&negative, ""),
         manifest_ids(&upstream_negative, "negative/"),
         "the embedded negative IDs do not exactly cover the pinned tree",
-    );
-    assert_eq!(
-        normalized_manifest_sha256(&positive),
-        POSITIVE_NORMALIZED_MANIFEST_SHA256,
-        "the embedded positive ID/content manifest drifted from the pinned upstream import",
-    );
-    assert_eq!(
-        normalized_manifest_sha256(&negative),
-        NEGATIVE_NORMALIZED_MANIFEST_SHA256,
-        "the embedded negative ID/content manifest drifted from the pinned upstream import",
     );
 }
 
@@ -422,6 +383,14 @@ fn authoritative_kernel_verifier_rejects_every_representable_negative_case() {
                 );
                 represented += 1;
             }
+            // The remaining 12 cases carry no program the kernel could
+            // take. Upstream `lib/src/bpf_assembler.cc` throws before it
+            // appends one `ebpf_inst` for all 10 assembler rejects, and
+            // `lib/src/bpf_test_parser.cc` prints `Skipping: Unknown
+            // directive` and returns `{}` for the data reject. The result
+            // mismatch is a program the verifier accepts by design: its
+            // upstream `-- result` differs from the true value only above
+            // bit 31, and `BPF_PROG_TEST_RUN` reports a `__u32 retval`.
             negative_source::ExpectedOutcome::AssemblerReject(_)
             | negative_source::ExpectedOutcome::DataReject(_)
             | negative_source::ExpectedOutcome::ResultMismatch(_) => {}
@@ -566,6 +535,10 @@ fn kernel_load(code: &[u8]) -> core::result::Result<(), String> {
 ))]
 fn run_as_root(test_name: &str) -> bool {
     const CHILD: &str = "POLYASM_EBPF_NEGATIVE_KERNEL_CHILD";
+    // A filter matching nothing still leaves the harness at exit 0 with
+    // `test result: ok. 0 passed`, so the child's own count is the proof
+    // that the privileged case ran instead of being filtered away.
+    const EXECUTED: &str = "test result: ok. 1 passed; 0 failed;";
     if std::env::var_os(CHILD).is_some() {
         return true;
     }
@@ -578,10 +551,10 @@ fn run_as_root(test_name: &str) -> bool {
         .args(["--exact", "--ignored", "--nocapture"])
         .output()
         .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
-        "privileged kernel verifier child failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        output.status.success() && stdout.contains(EXECUTED),
+        "privileged kernel verifier child failed:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr),
     );
     false
@@ -722,16 +695,6 @@ fn integer(value: &str) -> u64 {
         .unwrap_or_else(|| value.parse().unwrap())
 }
 
-fn assert_sha256(value: &str) {
-    assert_eq!(value.len(), 64);
-    assert!(
-        value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')),
-        "invalid lowercase SHA-256: {value}",
-    );
-}
-
 fn assert_sha1(value: &str) {
     assert_eq!(value.len(), 40);
     assert!(
@@ -787,205 +750,4 @@ fn manifest_ids<'a>(rows: &'a [&'a str], prefix: &str) -> BTreeSet<&'a str> {
                 .unwrap_or_else(|| panic!("manifest ID lacks {prefix}: {row}"))
         })
         .collect()
-}
-
-fn normalized_manifest_sha256(rows: &[&str]) -> String {
-    let mut digest = Sha256::new();
-    for row in rows {
-        digest.update(row.as_bytes());
-        digest.update(b"\n");
-    }
-    hex_digest(digest.finish())
-}
-
-fn hex_digest(digest: [u8; 32]) -> String {
-    let mut output = String::with_capacity(64);
-    for byte in digest {
-        use core::fmt::Write as _;
-        write!(output, "{byte:02x}").unwrap();
-    }
-    output
-}
-
-struct Sha256 {
-    buffer: [u8; 64],
-    buffered: usize,
-    length: u64,
-    state: [u32; 8],
-}
-
-impl Sha256 {
-    const fn new() -> Self {
-        Self {
-            buffer: [0; 64],
-            buffered: 0,
-            length: 0,
-            state: [
-                0x6a09_e667,
-                0xbb67_ae85,
-                0x3c6e_f372,
-                0xa54f_f53a,
-                0x510e_527f,
-                0x9b05_688c,
-                0x1f83_d9ab,
-                0x5be0_cd19,
-            ],
-        }
-    }
-
-    fn finish(mut self) -> [u8; 32] {
-        let bit_length = self.length.checked_mul(8).unwrap();
-        self.buffer[self.buffered] = 0x80;
-        self.buffered += 1;
-        if self.buffered > 56 {
-            self.buffer[self.buffered..].fill(0);
-            self.compress();
-            self.buffered = 0;
-        }
-        self.buffer[self.buffered..56].fill(0);
-        self.buffer[56..].copy_from_slice(&bit_length.to_be_bytes());
-        self.compress();
-        let mut output = [0_u8; 32];
-        for (bytes, word) in
-            output.as_chunks_mut::<4>().0.iter_mut().zip(self.state)
-        {
-            *bytes = word.to_be_bytes();
-        }
-        output
-    }
-
-    fn update(&mut self, mut input: &[u8]) {
-        self.length = self
-            .length
-            .checked_add(input.len() as u64)
-            .expect("SHA-256 input length overflow");
-        while !input.is_empty() {
-            let copied = core::cmp::min(64 - self.buffered, input.len());
-            self.buffer[self.buffered..self.buffered + copied]
-                .copy_from_slice(&input[..copied]);
-            self.buffered += copied;
-            input = &input[copied..];
-            if self.buffered == 64 {
-                self.compress();
-                self.buffered = 0;
-            }
-        }
-    }
-
-    fn compress(&mut self) {
-        const K: [u32; 64] = [
-            0x428a_2f98,
-            0x7137_4491,
-            0xb5c0_fbcf,
-            0xe9b5_dba5,
-            0x3956_c25b,
-            0x59f1_11f1,
-            0x923f_82a4,
-            0xab1c_5ed5,
-            0xd807_aa98,
-            0x1283_5b01,
-            0x2431_85be,
-            0x550c_7dc3,
-            0x72be_5d74,
-            0x80de_b1fe,
-            0x9bdc_06a7,
-            0xc19b_f174,
-            0xe49b_69c1,
-            0xefbe_4786,
-            0x0fc1_9dc6,
-            0x240c_a1cc,
-            0x2de9_2c6f,
-            0x4a74_84aa,
-            0x5cb0_a9dc,
-            0x76f9_88da,
-            0x983e_5152,
-            0xa831_c66d,
-            0xb003_27c8,
-            0xbf59_7fc7,
-            0xc6e0_0bf3,
-            0xd5a7_9147,
-            0x06ca_6351,
-            0x1429_2967,
-            0x27b7_0a85,
-            0x2e1b_2138,
-            0x4d2c_6dfc,
-            0x5338_0d13,
-            0x650a_7354,
-            0x766a_0abb,
-            0x81c2_c92e,
-            0x9272_2c85,
-            0xa2bf_e8a1,
-            0xa81a_664b,
-            0xc24b_8b70,
-            0xc76c_51a3,
-            0xd192_e819,
-            0xd699_0624,
-            0xf40e_3585,
-            0x106a_a070,
-            0x19a4_c116,
-            0x1e37_6c08,
-            0x2748_774c,
-            0x34b0_bcb5,
-            0x391c_0cb3,
-            0x4ed8_aa4a,
-            0x5b9c_ca4f,
-            0x682e_6ff3,
-            0x748f_82ee,
-            0x78a5_636f,
-            0x84c8_7814,
-            0x8cc7_0208,
-            0x90be_fffa,
-            0xa450_6ceb,
-            0xbef9_a3f7,
-            0xc671_78f2,
-        ];
-
-        let mut words = [0_u32; 64];
-        for (word, bytes) in
-            words[..16].iter_mut().zip(self.buffer.as_chunks::<4>().0)
-        {
-            *word = u32::from_be_bytes(*bytes);
-        }
-        for index in 16..64 {
-            let s0 = words[index - 15].rotate_right(7)
-                ^ words[index - 15].rotate_right(18)
-                ^ (words[index - 15] >> 3);
-            let s1 = words[index - 2].rotate_right(17)
-                ^ words[index - 2].rotate_right(19)
-                ^ (words[index - 2] >> 10);
-            words[index] = words[index - 16]
-                .wrapping_add(s0)
-                .wrapping_add(words[index - 7])
-                .wrapping_add(s1);
-        }
-        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] =
-            self.state;
-        for index in 0..64 {
-            let sigma1 =
-                e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let choice = (e & f) ^ (!e & g);
-            let first = h
-                .wrapping_add(sigma1)
-                .wrapping_add(choice)
-                .wrapping_add(K[index])
-                .wrapping_add(words[index]);
-            let sigma0 =
-                a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let majority = (a & b) ^ (a & c) ^ (b & c);
-            let second = sigma0.wrapping_add(majority);
-            h = g;
-            g = f;
-            f = e;
-            e = d.wrapping_add(first);
-            d = c;
-            c = b;
-            b = a;
-            a = first.wrapping_add(second);
-        }
-        for (state, value) in
-            self.state.iter_mut().zip([a, b, c, d, e, f, g, h])
-        {
-            *state = state.wrapping_add(value);
-        }
-    }
 }

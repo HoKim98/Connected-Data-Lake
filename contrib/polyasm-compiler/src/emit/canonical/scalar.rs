@@ -3,14 +3,15 @@ use cranelift_codegen::ir::{
     condcodes::IntCC,
 };
 
+use crate::{
+    error::{Error, ErrorKind, Result},
+    graph::{BinaryOperator, Instruction, ValueType},
+};
+
 use super::value::{
     decode_load, decode_operand_as, decode_store, float_comparison,
     immediate_as, immediate_from_u32, int_comparison, operand_type,
     register_ty, value_type, verify_binary_inputs,
-};
-use crate::{
-    error::{Error, ErrorKind, Result},
-    graph::{BinaryOperator, Instruction, ValueType},
 };
 
 pub(super) fn decode_nop(

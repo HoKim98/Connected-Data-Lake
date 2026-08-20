@@ -59,9 +59,9 @@ cfg_select! {
             target_arch = "x86_64"
         )
     ) => {
-        use self::linux::LinuxAllocator as GlobalAlloc;
+        pub use self::linux::LinuxAllocator as GlobalAlloc;
 
-        #[global_allocator]
+        #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
         pub(crate) static GLOBAL_ALLOC: GlobalAlloc = GlobalAlloc::new();
     }
     not(target_os = "none") => {

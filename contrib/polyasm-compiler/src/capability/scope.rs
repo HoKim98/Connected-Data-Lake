@@ -2,11 +2,12 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
+use crate::graph::{BlockId, CallableKind, Function};
+
 use super::{
     Capability, MachineClockHint, Rejection, RejectionReason,
     facts::{BACKEND_NATIVE, BACKEND_RUST, BACKEND_WASM, InstructionFacts},
 };
-use crate::graph::{BlockId, CallableKind, Function};
 
 /// One compiler scope receiving automatic `Always` derivation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

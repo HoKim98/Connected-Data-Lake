@@ -1,5 +1,8 @@
 use crate::{
-    environment::MetricKind,
+    ActivationIdentity, ExecutionLane, ModuleDigest,
+    environment::{
+        INTERNAL_VERILOG_EMULATOR_DEVICE, MetricKind, RegionTelemetryIdentity,
+    },
     target::{NativeArchitecture, Target},
 };
 
@@ -114,6 +117,189 @@ scalar_metrics! {
     "polyasm_region_preparation_ns" => 8 => RegionPreparationNs,
 }
 
+macro_rules! scalar_lanes {
+    ($($name:literal => $tag:literal => $variant:ident),+ $(,)?) => {
+        pub(super) fn parse_lane(value: &str) -> Option<ExecutionLane> {
+            match value {
+                $($name => Some(ExecutionLane::$variant),)+
+                _ => None,
+            }
+        }
+
+        pub(super) fn decode_lane(tag: u8) -> Option<ExecutionLane> {
+            match tag {
+                $($tag => Some(ExecutionLane::$variant),)+
+                _ => None,
+            }
+        }
+
+        pub(super) const fn encode_lane(lane: ExecutionLane) -> u8 {
+            match lane {
+                $(ExecutionLane::$variant => $tag,)+
+            }
+        }
+    };
+}
+
+scalar_lanes! {
+    "ebpf-kernel" => 0 => EbpfKernel,
+    "ebpf-user" => 1 => EbpfUser,
+    "other-device" => 2 => OtherDevice,
+    "verilog-device" => 3 => VerilogDevice,
+    "verilog-emulator" => 4 => VerilogEmulator,
+    "wasm" => 5 => Wasm,
+}
+
+/// Why one scoped observation is not an admissible planner input.
+///
+/// Each transport decodes only its own syntax and then admits the decoded
+/// identity here, so the activation and region rules exist exactly once and a
+/// Prometheus document and a kprobe record can never disagree about what the
+/// planner is allowed to read back.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub(super) enum ScopeRejection {
+    Identity,
+    Metric,
+    Missing,
+    Value,
+}
+
+/// Admits the activation identity a scoped observation was measured on.
+pub(super) fn admit_activation(
+    activation: &ActivationIdentity,
+    kind: MetricKind,
+) -> Result<(), ScopeRejection> {
+    if !lane_matches_target(
+        activation.lane,
+        &activation.target,
+        activation.device.as_deref(),
+    ) {
+        return Err(ScopeRejection::Identity);
+    }
+    // A generation-1 activation publishes no exact per-activation timing: it
+    // cannot separate kernel eBPF from user eBPF or one runtime generation
+    // from the next, so a setup or region interval claimed against it is not
+    // the series a regional candidate reads back.
+    if activation.runtime_generation < 2
+        && matches!(
+            kind,
+            MetricKind::ExecutionSetupNs
+                | MetricKind::RegionExecutionNsPerVisit
+                | MetricKind::RegionPreparationNs
+        )
+    {
+        return Err(ScopeRejection::Identity);
+    }
+    if activation.runtime_fingerprint == Some(ModuleDigest::ZERO) {
+        return Err(ScopeRejection::Identity);
+    }
+    if requires_runtime_fingerprint(activation)
+        != activation.runtime_fingerprint.is_some()
+    {
+        return Err(ScopeRejection::Missing);
+    }
+    if activation.transport.is_empty() {
+        return Err(ScopeRejection::Identity);
+    }
+    Ok(())
+}
+
+/// Admits one observation scoped to an activation and to no closed region.
+pub(super) fn admit_activation_scope(
+    kind: MetricKind,
+    host: Option<ModuleDigest>,
+    value: u64,
+) -> Result<(), ScopeRejection> {
+    if matches!(
+        kind,
+        MetricKind::RegionExecutionNsPerVisit | MetricKind::RegionPreparationNs
+    ) {
+        return Err(ScopeRejection::Missing);
+    }
+    if host == Some(ModuleDigest::ZERO) {
+        return Err(ScopeRejection::Identity);
+    }
+    match (kind, host) {
+        (MetricKind::ExecutionSetupNs, None) => Err(ScopeRejection::Missing),
+        (MetricKind::ExecutionSetupNs, Some(_)) if value == 0 => {
+            Err(ScopeRejection::Value)
+        }
+        (MetricKind::ExecutionSetupNs, Some(_)) | (_, None) => Ok(()),
+        (_, Some(_)) => Err(ScopeRejection::Metric),
+    }
+}
+
+/// Admits one closed-region observation before its identity is decoded.
+pub(super) fn admit_region_scope(
+    kind: MetricKind,
+    value: u64,
+) -> Result<(), ScopeRejection> {
+    if !matches!(
+        kind,
+        MetricKind::RegionExecutionNsPerVisit | MetricKind::RegionPreparationNs
+    ) {
+        return Err(ScopeRejection::Metric);
+    }
+    // A zero is not a measurement here: the exhaustive fixed-charge solve
+    // reads this back as a real per-visit or preparation interval and would
+    // price a lane that nothing ever timed.
+    if value == 0 {
+        return Err(ScopeRejection::Value);
+    }
+    Ok(())
+}
+
+/// Admits the decoded closed-region identity a candidate reads back.
+pub(super) fn admit_region_identity(
+    region: &RegionTelemetryIdentity,
+) -> Result<(), ScopeRejection> {
+    if region.artifact == ModuleDigest::ZERO
+        || region.host == ModuleDigest::ZERO
+        || region.workload.queries == 0
+    {
+        return Err(ScopeRejection::Identity);
+    }
+    Ok(())
+}
+
+fn lane_matches_target(
+    lane: ExecutionLane,
+    target: &Target,
+    device: Option<&str>,
+) -> bool {
+    match lane {
+        ExecutionLane::EbpfKernel => {
+            device.is_none() && matches!(target, Target::Ebpf | Target::Xdp)
+        }
+        ExecutionLane::EbpfUser => device.is_none() && *target == Target::Ebpf,
+        ExecutionLane::VerilogEmulator => {
+            device == Some(INTERNAL_VERILOG_EMULATOR_DEVICE)
+                && matches!(target, Target::Verilog(_))
+        }
+        ExecutionLane::VerilogDevice => {
+            device.is_some() && matches!(target, Target::Verilog(_))
+        }
+        ExecutionLane::Wasm => device.is_none() && *target == Target::Wasm,
+        ExecutionLane::OtherDevice => match target {
+            Target::Ebpf | Target::Xdp => device.is_some(),
+            Target::Native(_) => device.is_none(),
+            Target::Rust => true,
+            Target::Verilog(_) | Target::Wasm => false,
+            _ => device.is_some(),
+        },
+    }
+}
+
+fn requires_runtime_fingerprint(activation: &ActivationIdentity) -> bool {
+    activation.runtime_generation >= 2
+        && (activation.lane == ExecutionLane::EbpfKernel
+            || (activation.device.is_some()
+                && matches!(
+                    activation.lane,
+                    ExecutionLane::OtherDevice | ExecutionLane::VerilogDevice
+                )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{decode_metric, decode_target, encode_metric, encode_target};
@@ -146,5 +332,25 @@ mod tests {
             let (tag, hint) = encode_metric(kind);
             assert_eq!(decode_metric(tag, hint), Some(kind));
         }
+    }
+
+    #[test]
+    fn lane_mappings_are_bidirectional() {
+        use super::{decode_lane, encode_lane, parse_lane};
+        use crate::ExecutionLane;
+
+        for (name, lane) in [
+            ("ebpf-kernel", ExecutionLane::EbpfKernel),
+            ("ebpf-user", ExecutionLane::EbpfUser),
+            ("other-device", ExecutionLane::OtherDevice),
+            ("verilog-device", ExecutionLane::VerilogDevice),
+            ("verilog-emulator", ExecutionLane::VerilogEmulator),
+            ("wasm", ExecutionLane::Wasm),
+        ] {
+            assert_eq!(parse_lane(name), Some(lane));
+            assert_eq!(decode_lane(encode_lane(lane)), Some(lane));
+        }
+        assert_eq!(parse_lane("kernel"), None);
+        assert_eq!(decode_lane(6), None);
     }
 }

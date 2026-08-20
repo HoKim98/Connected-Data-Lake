@@ -4,39 +4,8 @@
 #![no_std]
 
 extern crate alloc;
-#[cfg(feature = "std")]
-extern crate std;
 
 pub extern crate polyasm_format;
-#[cfg(feature = "std")]
-pub extern crate wasm_direct_core;
-
-macro_rules! stable_enum {
-    (
-        $(#[$attribute:meta])*
-        pub enum $name:ident: $repr:ty {
-            $($variant:ident = $value:literal),+ $(,)?
-        }
-        $decoder:ident($input:ty), $documentation:literal
-    ) => {
-        $(#[$attribute])*
-        #[repr($repr)]
-        pub enum $name {
-            $($variant = $value),+
-        }
-
-        impl $name {
-            #[doc = $documentation]
-            #[inline]
-            pub const fn $decoder(value: $input) -> Option<Self> {
-                match value {
-                    $($value => Some(Self::$variant),)+
-                    _ => None,
-                }
-            }
-        }
-    };
-}
 
 // Bytecode
 mod decode;
@@ -57,7 +26,6 @@ pub mod result {
 // Static properties
 pub mod property;
 
-pub use self::result::Result;
 pub use self::{
     decode::{Decoder, decode},
     disassemble::disassemble,
@@ -71,7 +39,8 @@ pub use self::{
         AlwaysScope, AlwaysScopeKind, DebugLocation, Function, Hint, HintKind,
         Module, Source, SourceLanguage,
     },
-    verify::verify,
+    result::Result,
+    verify::{always_block_starts, verify},
 };
 pub use polyasm_format::{
     FORMAT_VERSION, HAS_SECTIONS, MAGIC, Section, SectionKind, pulley,

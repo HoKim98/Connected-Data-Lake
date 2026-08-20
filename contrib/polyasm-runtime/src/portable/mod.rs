@@ -2,6 +2,14 @@
 
 extern crate alloc;
 
+mod container;
+mod decode;
+mod hostcall;
+mod link;
+mod machine;
+mod memory;
+mod work;
+
 use alloc::vec::Vec;
 use core::ops::Range;
 
@@ -14,13 +22,7 @@ use crate::{
     limits::Limits,
 };
 
-mod container;
-mod decode;
-mod hostcall;
-mod link;
-mod machine;
-mod memory;
-mod work;
+use self::{decode::Program, link::LinkedImage, memory::Memory};
 
 #[cfg(feature = "compiler")]
 pub use self::work::{
@@ -32,10 +34,10 @@ pub use self::{
     memory::{PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES, PortableGuestMemory},
     work::{PolyasmWork, PolyasmWorkModule, PolyasmWorkTemplate, WorkHost},
 };
-
-pub(crate) use self::hostcall::{call_host, supports_host};
-pub(crate) use self::memory::Memory as DomainMemory;
-use self::{decode::Program, link::LinkedImage, memory::Memory};
+pub(crate) use self::{
+    hostcall::{call_host, supports_host},
+    memory::Memory as DomainMemory,
+};
 
 /// A verified, numerically linked Pulley execution image.
 #[derive(Clone, Debug)]
@@ -183,6 +185,7 @@ impl PortableArtifact {
         &self.imports
     }
 
+    #[inline]
     fn lifecycle(&self) -> Option<&polyasm_format::work::Table> {
         self.lifecycle.as_ref()
     }
@@ -306,14 +309,63 @@ mod tests {
 
     use polyasm::{ByteOrder, Function, Instruction, ValueType};
     use polyasm_format::pulley::{
-        AbiParam, AbiType, CallConv, Data, Function as PulleyFunction, Image,
-        Linkage, Relocation, RelocationKind, RelocationTarget,
+        AbiParam, AbiType, AtomicOperation, CallConv, Data,
+        Function as PulleyFunction, Image, Linkage, Relocation, RelocationKind,
+        RelocationTarget,
     };
 
     use super::*;
     use crate::{
         Interpreter, Value, memory::LinearMemory, syscall::UnsupportedHost,
     };
+
+    #[test]
+    fn domain_without_a_linked_image_serves_its_linear_memory() {
+        let mut module = Module::new(1);
+        module.push_function(Function::new(
+            "entry",
+            Vec::new(),
+            Some(ValueType::U32),
+            vec![ValueType::U32],
+            vec![
+                Instruction::constant(ValueType::U32, 0, 7),
+                Instruction::return_(ValueType::U32, 0),
+            ],
+        ));
+        // No `PortableFallback` opcode and no initialized data, so the module
+        // carries no linked image, and the domain the interpreter and the
+        // hybrid executor then build owns no private stack.
+        assert!(PortableArtifact::for_domain(&module).unwrap().is_none());
+        let mut memory = Memory::preserving(
+            LinearMemory::new(1).unwrap(),
+            module.memory_pages(),
+            &[],
+            &[],
+            false,
+        )
+        .unwrap();
+
+        memory
+            .write(8, 4, 1, 2)
+            .unwrap()
+            .copy_from_slice(&[1, 2, 3, 4]);
+        assert_eq!(memory.read(8, 4, 1, 3).unwrap(), &[1, 2, 3, 4]);
+        assert_eq!(
+            memory
+                .atomic_update_little(16, 4, AtomicOperation::Add, 0, 5, 1, 4)
+                .unwrap(),
+            0
+        );
+        assert_eq!(memory.atomic_load_little(16, 4, 1, 5).unwrap(), 5);
+        // The private stack is the one region such a domain does not have.
+        assert_eq!(
+            memory
+                .read(PORTABLE_STACK_BASE, 4, 1, 6)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::MemoryOutOfBounds
+        );
+    }
 
     #[test]
     fn preserves_relocated_initialized_data_without_a_portable_fallback() {

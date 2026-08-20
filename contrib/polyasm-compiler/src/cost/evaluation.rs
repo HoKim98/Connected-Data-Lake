@@ -5,13 +5,6 @@ mod tests;
 
 use alloc::{string::String, vec::Vec};
 
-use super::{
-    ActivationIdentity, AdditiveCost, Cost, CostBreakdown, CostModel,
-    ExecutionCost, LaneTargetCost, PaperEquationEvidence, PaperIndis2026,
-    Placement, PlacementCandidate, PlacementPlanner,
-    RegionalExecutionAccounting, TargetCost, TransferCost, TransferMode,
-    Workload,
-};
 use crate::{
     capability::{Capability, CapabilityReport},
     environment::{
@@ -20,6 +13,14 @@ use crate::{
     error::{Error, ErrorKind, Result},
     feedback::ModuleDigest,
     target::Target,
+};
+
+use super::{
+    ActivationIdentity, AdditiveCost, Cost, CostBreakdown, CostModel,
+    ExecutionCost, LaneTargetCost, PaperEquationEvidence, PaperIndis2026,
+    Placement, PlacementCandidate, PlacementPlanner,
+    RegionalExecutionAccounting, TargetCost, TransferCost, TransferMode,
+    Workload,
 };
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
@@ -96,6 +97,7 @@ impl ExecutionCost {
 
 impl TargetCost {
     /// Evaluates with the default [`PaperIndis2026`] equation.
+    #[inline]
     pub fn evaluate(&self, workload: Workload) -> Result<CostBreakdown> {
         PaperIndis2026.evaluate(self, workload)
     }
@@ -518,8 +520,8 @@ impl PlacementPlanner {
         )
     }
 
-    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
+    #[cfg(test)]
     pub(crate) fn plan_region_with_candidates_and_cost<C>(
         &self,
         report: &CapabilityReport,

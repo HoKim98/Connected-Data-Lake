@@ -277,7 +277,7 @@ fn emit_atomic(instruction: &Instruction, output: &mut String) -> Result<()> {
         ByteOrder::Little => "__polyasm_atomic",
         ByteOrder::Big => "__polyasm_atomic_big",
     };
-    let (operator, expected) = match operator {
+    let (marker, expected) = match operator {
         AtomicOperator::Add => (0, String::from("None")),
         AtomicOperator::And => (1, String::from("None")),
         AtomicOperator::Or => (2, String::from("None")),
@@ -288,10 +288,24 @@ fn emit_atomic(instruction: &Instruction, output: &mut String) -> Result<()> {
                 expected.ok_or(Error::new(ErrorKind::InvalidSignature))?;
             (5, format!("Some(r{expected} as u64)"))
         }
+        AtomicOperator::Load => (6, String::from("None")),
+        AtomicOperator::Store => (7, String::from("None")),
+    };
+    // A load names no source operand and a store names no destination, so the
+    // generated call drops exactly the half the operator never uses.
+    let value = if operator.reads_source() {
+        format!("r{src} as u64")
+    } else {
+        String::from("0")
+    };
+    let (binding, cast) = if operator.defines_destination() {
+        (format!("r{dst} = "), " as _")
+    } else {
+        (String::new(), "")
     };
     writeln!(
         output,
-        "                r{dst} = {atomic}(__memory, {address}, {}, r{src} as u64, {expected}, {operator}) as _;",
+        "                {binding}{atomic}(__memory, {address}, {}, {value}, {expected}, {marker}){cast};",
         width.bytes(),
     )
     .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;

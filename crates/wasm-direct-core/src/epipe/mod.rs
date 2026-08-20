@@ -42,7 +42,9 @@ pub use self::policy::EPipeResourcePolicy;
 #[cfg(feature = "builtins-epipe")]
 mod handle;
 #[cfg(feature = "builtins-epipe")]
-pub use self::handle::{EPipeCommand, EPipeHandle, spawn_unchecked};
+pub use self::handle::{EPipeHandle, spawn_unchecked};
+#[cfg(all(feature = "builtins-epipe", feature = "epipe-parser"))]
+pub use self::handle::EPipeCommand;
 
 // Module
 #[cfg(all(
@@ -65,7 +67,6 @@ mod parser;
 pub use self::parser::{ArgsParser, SeqParser};
 
 // Runtime
-#[cfg(feature = "epipe-runtime")]
 mod runtime;
 #[cfg(feature = "epipe-parser")]
 pub use self::runtime::EPipeInterpreter;

@@ -115,63 +115,15 @@ pub fn plan_with_placement(
         placement.workload().output_bytes_per_query,
     );
     let _ = writeln!(output, "entry: {entry}");
-    let _ = writeln!(
-        output,
-        "placement: equation={} version={} proof={:?} optimal={} objective-scope=supplied-bound-metric-snapshot demand={:?} roots={:?} initial-states={} available-states={} initial-evaluations={} available-evaluations={} activation-setup-ns={} activation-variable-ns={} activation-ns={} region-ns={} objective-ns={} fingerprint={} queries={} input-bytes-per-query={} output-bytes-per-query={}",
-        evidence.equation.name,
-        evidence.equation.version,
-        evidence.proof,
-        evidence.optimal,
-        evidence.demand,
-        evidence.demand_roots,
-        evidence.initial_states_examined,
-        evidence.states_examined,
-        evidence.initial_candidate_evaluations,
-        evidence.candidate_evaluations,
-        evidence.activation_setup_ns,
-        evidence.activation_variable_ns,
-        evidence.activation_cost_ns,
-        evidence.region_cost_ns,
-        evidence.objective_ns,
-        evidence.plan_fingerprint,
-        evidence.workload.queries,
-        evidence.workload.input_bytes_per_query,
-        evidence.workload.output_bytes_per_query,
-    );
+    placement_text::placement_record(&mut output, evidence)?;
     if let Some(paper) = placement
         .model()
         .configured_base_paper_reference(placement.workload())?
     {
-        let _ = writeln!(
-            output,
-            "paper-reference: equation={} version={} S={} L={} Eoffload={} sync-total={} offload-total={} queries={} input-bytes-per-query={} output-bytes-per-query={}",
-            paper.equation_name,
-            paper.equation_version,
-            paper.sync_setup_ns,
-            paper.sync_latency_ns,
-            paper.offload_elapsed_ns,
-            paper.sync_total_ns,
-            paper.offload_total_ns,
-            paper.workload.queries,
-            paper.workload.input_bytes_per_query,
-            paper.workload.output_bytes_per_query,
-        );
+        placement_text::paper_record(&mut output, "paper-reference", &paper)?;
     }
     if let Some(paper) = evidence.paper {
-        let _ = writeln!(
-            output,
-            "paper-cost: equation={} version={} S={} L={} Eoffload={} sync-total={} offload-total={} queries={} input-bytes-per-query={} output-bytes-per-query={}",
-            paper.equation_name,
-            paper.equation_version,
-            paper.sync_setup_ns,
-            paper.sync_latency_ns,
-            paper.offload_elapsed_ns,
-            paper.sync_total_ns,
-            paper.offload_total_ns,
-            paper.workload.queries,
-            paper.workload.input_bytes_per_query,
-            paper.workload.output_bytes_per_query,
-        );
+        placement_text::paper_record(&mut output, "paper-cost", &paper)?;
     }
     let _ = writeln!(output, "functions: {}", execution_graph.functions.len());
     let _ = writeln!(
@@ -191,93 +143,16 @@ pub fn plan_with_placement(
         "dra-resources: {}",
         placement.environment().devices.resources().len(),
     );
-    for candidate in executor.candidate_availability() {
-        let retained = executor
-            .preparations()
-            .iter()
-            .find(|prepared| {
-                prepared.function == candidate.function
-                    && prepared.block == candidate.block
-            })
-            .and_then(|prepared| {
-                prepared.candidates.iter().find(|retained| {
-                    retained.activation == candidate.activation
-                })
-            })
-            .ok_or_else(|| {
-                Error::message("candidate cost evidence is missing")
-            })?;
-        let additive = retained.additive.ok_or_else(|| {
-            Error::message("candidate additive evidence is missing")
-        })?;
-        let region = placement_text::region_telemetry_fields(
-            retained.region_telemetry.as_ref(),
-        );
-        let _ = writeln!(
-            output,
-            "candidate: function={} block={} available={} reason={:?} target={:?} lane={:?} device={:?} runtime-fingerprint={} generation={} transport={} configured-total-ns={} activation-setup-ns={} activation-variable-ns-per-query={} region-setup-ns={} variable-ns-per-visit={} regional-accounting={:?} abi-bytes-per-visit={} activation-execution={} guest-path-boundary={} reference-only={} region-artifact={} region-host={} region-function={} region-block={} region-queries={} region-input-bytes-per-query={} region-output-bytes-per-query={} region-telemetry-available={}",
-            candidate.function,
-            candidate.block,
-            candidate.available,
-            candidate.reason,
-            candidate.activation.target,
-            candidate.activation.lane,
-            candidate.activation.device,
-            placement_text::host_identity(
-                candidate.activation.runtime_fingerprint,
-            ),
-            candidate.activation.runtime_generation,
-            candidate.activation.transport,
-            retained.cost.total_ns,
-            additive.activation_setup_ns,
-            additive.activation_variable_ns_per_query,
-            additive.region_setup_ns,
-            additive.variable_ns_per_visit,
-            retained.regional_execution_accounting,
-            retained.abi_bytes_per_visit,
-            retained.activation_execution,
-            retained.guest_path_boundary,
-            retained.reference_only,
-            region.artifact,
-            region.host,
-            region.function,
-            region.block,
-            region.queries,
-            region.input_bytes_per_query,
-            region.output_bytes_per_query,
-            retained.region_telemetry_available,
-        );
-    }
-    for prepared in executor.preparations() {
-        let name = module
-            .functions()
-            .get(prepared.function as usize)
-            .map(polyasm::Function::name)
-            .unwrap_or("<invalid>");
-        let _ = writeln!(
-            output,
-            "prepared: invocation={} epoch={} sequence={} function={} name={} block={} visits={} ready={} target={:?} activation-target={:?} lane={:?} scope={:?} device={:?} activation-device={:?} runtime-fingerprint={} generation={} transport={}",
-            prepared.invocation_id,
-            prepared.plan_epoch,
-            prepared.region_sequence,
-            prepared.function,
-            name,
-            prepared.block,
-            prepared.visits,
-            prepared.ready,
-            prepared.target,
-            prepared.activation.target,
-            prepared.activation.lane,
-            prepared.scope,
-            prepared.device,
-            prepared.activation.device,
-            placement_text::host_identity(
-                prepared.activation.runtime_fingerprint,
-            ),
-            prepared.activation.runtime_generation,
-            prepared.activation.transport,
-        );
-    }
+    placement_text::candidate_records(
+        &mut output,
+        executor.candidate_availability(),
+        executor.preparations(),
+    )?;
+    placement_text::prepared_records(
+        &mut output,
+        module,
+        executor.preparations(),
+    )?;
     for (function_index, function) in source_graph.functions.iter().enumerate()
     {
         let execution = execution_graph
@@ -474,7 +349,7 @@ mod tests {
     fn plan_exposes_automatic_closure_and_statement_proofs() {
         let _memory = crate::runner::lock_memory();
         let mut module = Module::new(1);
-        module.push_function(polyasm::Function::new(
+        let mut function = polyasm::Function::new(
             "entry::{closure#0}",
             alloc::vec![],
             Some(ValueType::U64),
@@ -483,7 +358,22 @@ mod tests {
                 polyasm::Instruction::constant(ValueType::U64, 0, 42),
                 polyasm::Instruction::return_(ValueType::U64, 0),
             ],
+        );
+        // The closure marker is a preserved root scope, never the name: the
+        // one non-terminator instruction needs its statement scope as well.
+        function.push_always_scope(polyasm::AlwaysScope::new(
+            polyasm::AlwaysScopeKind::Closure,
+            u32::MAX,
+            u32::MAX,
+            0,
         ));
+        function.push_always_scope(polyasm::AlwaysScope::new(
+            polyasm::AlwaysScopeKind::Statement,
+            0,
+            0,
+            0,
+        ));
+        module.push_function(function);
 
         let planned = plan(&module, BuiltinCost::default()).unwrap();
         assert!(planned.contains("kind=Closure proofs:"));

@@ -38,12 +38,23 @@ impl Artifact {
 }
 
 macro_rules! text_function_emitters {
-    ($target:expr, $function:expr; $(
-        $name:literal => $emitter:expr
+    ($module:expr, $index:expr, $target:expr, $function:expr; $(
+        $name:literal => $emitter:expr, $capability:ident, $architecture:literal
     ),+ $(,)?) => {
         match $target {
             $(
-                $name => Some(Artifact::Text(($emitter).emit($function)?)),
+                $name => {
+                    let report = FunctionAnalyzer
+                        .analyze($function, AnalysisHints::default())?;
+                    diagnostic::require_always(
+                        $module,
+                        $index,
+                        &report,
+                        Capability::$capability,
+                        $architecture,
+                    )?;
+                    Some(Artifact::Text(($emitter).emit($function)?))
+                }
             )+
             _ => None,
         }
@@ -63,11 +74,12 @@ pub fn emit(module: &Module, target: &str) -> Result<Artifact> {
         .get(function_index as usize)
         .ok_or_else(|| Error::message("module has no entry function"))?;
 
-    if let Some(artifact) = text_function_emitters!(target, function;
-        "cuda" => CudaEmitter,
-        "dpa" => DpaEmitter,
-        "p4" => P4Emitter,
-        "ptx" => PtxEmitter,
+    if let Some(artifact) = text_function_emitters!(
+        module, function_index, target, function;
+        "cuda" => CudaEmitter, Cuda, "arch::Cuda",
+        "dpa" => DpaEmitter, Dpa, "arch::Dpa",
+        "p4" => P4Emitter, P4, "arch::P4",
+        "ptx" => PtxEmitter, Ptx, "arch::Ptx",
     ) {
         return Ok(artifact);
     }
@@ -123,6 +135,18 @@ pub fn emit(module: &Module, target: &str) -> Result<Artifact> {
         )),
         target if target.starts_with("native:") => {
             let architecture = native_architecture(&target["native:".len()..])?;
+            let report = FunctionAnalyzer.analyze_with_memory(
+                function,
+                AnalysisHints::default(),
+                module.memory_pages(),
+            )?;
+            diagnostic::require_always(
+                module,
+                function_index,
+                &report,
+                Capability::Native,
+                &format!("arch::{}", architecture.cranelift_name()),
+            )?;
             let artifact = NativeAotCompiler::new()
                 .with_memory_pages(module.memory_pages())
                 .compile(function, architecture)?;
@@ -157,6 +181,7 @@ pub fn emit(module: &Module, target: &str) -> Result<Artifact> {
     }
 }
 
+#[inline]
 fn emit_wasm(graph: polyasm_compiler::graph::Module) -> Result<Vec<u8>> {
     Ok(WasmEmitter.emit(&graph)?)
 }
@@ -180,6 +205,7 @@ pub fn default_machine_clock() -> MachineClockHint {
 }
 
 #[cfg(test)]
+#[inline]
 pub fn host_architecture() -> NativeArchitecture {
     NativeArchitecture::current().expect("unsupported PolyASM host")
 }
@@ -253,6 +279,29 @@ mod tests {
             error.contains("function, closure, and normalized statement"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn accelerator_targets_name_their_own_rejected_property() {
+        let source = "pub fn rejected(value: f32) -> f32 {\n    value + 1.0\n}";
+        let module = rust_module(source, false);
+        for (target, property) in
+            [("p4", "P4, arch::P4"), ("ptx", "PTX, arch::Ptx")]
+        {
+            let error =
+                alloc::format!("{}", emit(&module, target).unwrap_err());
+            assert!(
+                error.contains(&alloc::format!("Always<{property}>")),
+                "{target}: {error}"
+            );
+            assert!(
+                error.contains("reason: a floating-point operation"),
+                "{target}: {error}"
+            );
+        }
+        for target in ["cuda", "dpa"] {
+            assert!(emit(&module, target).is_ok(), "{target}");
+        }
     }
 
     #[test]

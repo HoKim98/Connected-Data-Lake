@@ -1,3 +1,15 @@
+mod abi;
+mod arithmetic;
+mod control;
+mod convert;
+mod float;
+mod host;
+mod memory;
+mod stack;
+mod state;
+#[cfg(test)]
+mod tests;
+
 use polyasm_format::{
     pulley::{AbiParam, AbiPurpose, AbiType},
     syscall::{self, Id},
@@ -14,17 +26,6 @@ use super::{
     hostcall::PortableHost,
     memory::{Memory, PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES},
 };
-
-mod abi;
-mod arithmetic;
-mod control;
-mod convert;
-mod host;
-mod memory;
-mod stack;
-mod state;
-#[cfg(test)]
-mod tests;
 
 #[cfg(test)]
 use self::abi::{FLOAT_ARGUMENT_REGISTERS, INTEGER_ARGUMENT_REGISTERS};

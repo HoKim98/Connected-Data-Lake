@@ -238,15 +238,22 @@ pub(crate) fn instruction_types(
             store_types(function, *width, *src).is_ok()
         }
         Instruction::Atomic {
+            operator,
             width,
             dst,
             src,
             expected,
             ..
         } => {
-            let ty = register_type(*dst);
+            // A load names no source and a store names no destination, so the
+            // width is measured against whichever register the operator uses.
+            let ty = register_type(if operator.defines_destination() {
+                *dst
+            } else {
+                *src
+            });
             !ty.is_float()
-                && register_type(*src) == ty
+                && (!operator.reads_source() || register_type(*src) == ty)
                 && width.bytes() == ty.width() / 8
                 && expected.is_none_or(|register| register_type(register) == ty)
         }

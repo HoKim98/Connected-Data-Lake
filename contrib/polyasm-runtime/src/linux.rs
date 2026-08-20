@@ -1,5 +1,7 @@
 extern crate alloc;
 
+pub(crate) mod syscall;
+
 use alloc::{string::String, vec::Vec};
 use core::{ffi::c_char, slice};
 
@@ -8,18 +10,25 @@ use wasm_direct_core::{
     path::PathBuf,
 };
 
-pub(crate) mod syscall;
-
 /// A Linux host operation result.
 pub type Result<T> = core::result::Result<T, Error>;
 
 const AT_FDCWD: usize = (-100_isize) as usize;
+const CLOCK_MONOTONIC: usize = 1;
+const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 const O_CLOEXEC: usize = 0o2_000_000;
 const O_CREAT: usize = 0o100;
 const O_RDONLY: usize = 0;
 const O_TRUNC: usize = 0o1_000;
 const O_WRONLY: usize = 1;
 const WRITE_MODE: usize = 0o666;
+
+/// The Linux `struct timespec` written by `clock_gettime`.
+#[repr(C)]
+struct Timespec {
+    seconds: i64,
+    nanoseconds: i64,
+}
 
 /// Borrowed process arguments decoded from the Linux initial stack.
 #[derive(Debug)]
@@ -82,6 +91,43 @@ pub unsafe fn arguments<'a>(
         )
     };
     Ok(Arguments { index: 0, pointers })
+}
+
+/// Reads the monotonic Linux clock, in nanoseconds since an unspecified but
+/// fixed origin.
+///
+/// This is the only wall-clock source the runtime publishes. It exists so a
+/// measurement pass reports elapsed execution instead of a configured
+/// constant, and it never names a calendar date.
+pub fn monotonic_ns() -> Result<u64> {
+    let mut time = Timespec {
+        seconds: 0,
+        nanoseconds: 0,
+    };
+    // SAFETY: `clock_gettime` writes exactly one live `Timespec` through the
+    // supplied pointer and reads no other memory.
+    let result = unsafe {
+        syscall::call(
+            syscall::CLOCK_GET_TIME,
+            [
+                CLOCK_MONOTONIC,
+                core::ptr::from_mut(&mut time) as usize,
+                0,
+                0,
+                0,
+                0,
+            ],
+        )
+    };
+    syscall::decode(result)?;
+    let seconds = u64::try_from(time.seconds)
+        .map_err(|_| Error::from_kind(ErrorKind::InvalidData))?;
+    let nanoseconds = u64::try_from(time.nanoseconds)
+        .map_err(|_| Error::from_kind(ErrorKind::InvalidData))?;
+    seconds
+        .checked_mul(NANOSECONDS_PER_SECOND)
+        .and_then(|seconds| seconds.checked_add(nanoseconds))
+        .ok_or_else(|| Error::from_kind(ErrorKind::InvalidData))
 }
 
 /// Reads the complete contents of a Linux host file.

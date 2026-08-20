@@ -1,5 +1,7 @@
 use polyasm_compiler::emit::ebpf::USER_EBPF_RESULT_REGISTER;
 
+use crate::error::{ErrorKind, Result};
+
 use super::super::isa::{
     self, BPF_CALL, BPF_CLASS, BPF_EXIT, BPF_JA, BPF_JMP, BPF_JMP32, BPF_X,
     INSTRUCTION_BYTES, Instruction,
@@ -11,7 +13,6 @@ use super::{
         STACK_BYTES, STACK_STORAGE_BYTES,
     },
 };
-use crate::error::{ErrorKind, Result};
 
 impl<'code, 'context> Machine<'code, 'context> {
     pub(super) fn jump(

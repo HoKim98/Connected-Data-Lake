@@ -1,14 +1,13 @@
-use alloc::{format, string::String};
-
 #[cfg(test)]
 use alloc::string::ToString;
+use alloc::{format, string::String};
 
 use polyasm::Module;
 
 pub use crate::error::{Error, Result};
 use crate::{
     args::{Command, Engine},
-    artifact, cloud, example, report, runner, source,
+    artifact, cloud, example, report, runner, source, work,
 };
 
 pub const HELP: &str = "\
@@ -19,6 +18,7 @@ Usage:
   polytime run <module.poly> [--cost <equation>] [--engine <engine>] [--show-placement] [placement options] [-- <args>...]
   polytime compile-c <input.c> [-o <output.poly>] [--release]
   polytime compile-cpp <input.cpp> [-o <output.poly>] [--release]
+  polytime compile-rust <input.rs> [-o <output.poly>] [--release]
   polytime compile-wasm <input.wasm>  (always rejected: conversion is one-way)
   polytime hello [-o <output.poly>]
   polytime validate <module.poly>
@@ -31,6 +31,7 @@ Usage:
 
 Cost equations:
   paper-indis-2026 (default reference equation)
+  steady-state (the same equation without one-time activation setup)
 
 Execution engines:
   auto (default), ebpf (user-space), interpreter
@@ -41,12 +42,21 @@ Automatic placement inputs:
   --queries <count>                   expected positive query count for Cost
   --input-bytes-per-query <bytes>     input bytes transferred by each query
   --output-bytes-per-query <bytes>    output bytes transferred by each query
-  --prometheus <file>                 Prometheus/OpenMetrics snapshot
+  --prometheus <file>                 Prometheus/OpenMetrics snapshot from above
+  --kprobe <file>                     kprobe ring-buffer records from below;
+                                      both reach one unified telemetry access
   --dra-device <class>:<id>@<runtime-digest>:<target>
                                       claimed, versioned Kubernetes DRA device;
                                       run fails closed unless its runtime is linked
                                       (wasm/native and the reserved emulator ID
                                       are rejected as external devices)
+  --work <id>                         numeric work identity, decimal or 0x hex
+  --work-budget <polls>:<allocs>:<deallocs>
+                                      execution-enforced per-query lifecycle
+                                      call bounds; an artifact carrying a
+                                      work-lifecycle table is planned and run
+                                      as work, never as a module entry, and run
+                                      needs one `() -> ()` work future
 
 Exact regional optimization telemetry:
   paper-indis-2026 remains the default/reference equation; its published
@@ -139,12 +149,19 @@ pub fn execute(command: Command) -> Result<Output> {
             cost,
             input,
             placement,
-        } => with_module!(input, |module| {
-            let placement = cloud::placement(&placement)?;
+        } => {
+            let bytes = read(&input)?;
+            let sources = placement;
+            let placement = cloud::placement(&sources)?;
+            if let Some(text) = work::plan(&bytes, cost, &placement, &sources)?
+            {
+                return Ok(Output::Text(text));
+            }
+            let module = polyasm::decode(&bytes)?;
             Ok(Output::Text(report::plan_with_placement(
                 &module, cost, &placement,
             )?))
-        }),
+        }
         Command::RecoverRust { input, output } => {
             with_module!(input, |module| {
                 let source = source::recover_rust(&module)?;
@@ -179,10 +196,23 @@ pub fn execute(command: Command) -> Result<Output> {
             input,
             placement,
             show_placement,
-        } => with_module!(input, |module| {
+        } => {
+            let bytes = read(&input)?;
             if engine == Engine::Auto {
-                let placement = cloud::placement(&placement)?;
-                if show_placement {
+                let sources = placement;
+                let placement = cloud::placement(&sources)?;
+                if let Some(text) = work::run(
+                    &bytes,
+                    &args,
+                    cost,
+                    &placement,
+                    &sources,
+                    show_placement,
+                )? {
+                    return Ok(Output::Text(text));
+                }
+                let module = polyasm::decode(&bytes)?;
+                return if show_placement {
                     runner::run_with_placement_report(
                         &module, &args, cost, &placement,
                     )
@@ -190,17 +220,19 @@ pub fn execute(command: Command) -> Result<Output> {
                 } else {
                     runner::run_with_placement(&module, &args, cost, &placement)
                         .map(Output::Text)
-                }
-            } else if placement.is_specified() {
+                };
+            }
+            let module = polyasm::decode(&bytes)?;
+            if placement.is_specified() {
                 Err(Error::message(
-                    "workload, Prometheus, and DRA placement options require --engine auto",
+                    "workload, work, Prometheus, and DRA placement options require --engine auto",
                 ))
             } else if show_placement {
                 Err(Error::message("--show-placement requires --engine auto"))
             } else {
                 runner::run(&module, &args, cost, engine).map(Output::Text)
             }
-        }),
+        }
         Command::Validate { input } => with_module!(input, |_module| {
             Ok(Output::Text("valid\n".into()))
         }),
@@ -211,10 +243,14 @@ pub fn execute(command: Command) -> Result<Output> {
     }
 }
 
+fn read(path: &str) -> Result<alloc::vec::Vec<u8>> {
+    polyasm_runtime::linux::read(path)
+        .map_err(|error| Error::message(format!("{path}: {error}")))
+}
+
+#[inline]
 fn read_module(path: &str) -> Result<Module> {
-    let bytes = polyasm_runtime::linux::read(path)
-        .map_err(|error| Error::message(format!("{path}: {error}")))?;
-    Ok(polyasm::decode(&bytes)?)
+    Ok(polyasm::decode(&read(path)?)?)
 }
 
 fn write(path: &str, bytes: &[u8]) -> Result<()> {
@@ -235,7 +271,10 @@ mod tests {
         assert!(HELP.contains("polyasm_region_preparation_ns"));
         assert!(HELP.contains("proof=PortableBootstrap optimal=false"));
         assert!(HELP.contains("wasm/native and the reserved emulator ID"));
-        assert!(!HELP.contains("compile-rust"));
+        assert!(HELP.contains("--work-budget <polls>:<allocs>:<deallocs>"));
+        assert!(HELP.contains("never as a module entry"));
+        assert!(HELP.contains("steady-state (the same equation"));
+        assert!(HELP.contains("polytime compile-rust <input.rs>"));
         let error = execute(Command::RejectWasm {
             input: String::from("guest.wasm"),
         })

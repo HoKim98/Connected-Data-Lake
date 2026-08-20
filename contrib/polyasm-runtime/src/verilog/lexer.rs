@@ -67,6 +67,7 @@ pub(super) enum Token {
 }
 
 impl fmt::Display for Token {
+    #[inline]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         fmt::Debug::fmt(self, formatter)
     }

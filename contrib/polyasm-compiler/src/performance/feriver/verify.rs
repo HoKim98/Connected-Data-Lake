@@ -1,8 +1,9 @@
+use crate::error::{Error, ErrorKind, Result};
+
 use super::{
     FeriverErrorRate, FeriverProgram, FunctionalIss, RV32_STATE_WORDS,
     RtlMachine, Rv32State,
 };
-use crate::error::{Error, ErrorKind, Result};
 
 /// Maximum mismatch records retained without allocating or reconstructing.
 pub const CHECKPOINT_CAPACITY: usize = 64;

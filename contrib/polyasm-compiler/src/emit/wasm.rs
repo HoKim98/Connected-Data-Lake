@@ -1,7 +1,5 @@
 extern crate alloc;
 
-use alloc::vec::Vec;
-
 mod function;
 mod instruction;
 mod memory;
@@ -12,7 +10,11 @@ mod tests;
 mod validation;
 mod value;
 
-pub use self::model::{ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION};
+use alloc::vec::Vec;
+
+use crate::{error::Result, graph::Module};
+
+use super::binary::push_u32_leb;
 
 use self::{
     model::{WASM_MAGIC, WASM_VERSION},
@@ -23,8 +25,8 @@ use self::{
     },
     validation::validate_module,
 };
-use super::binary::push_u32_leb;
-use crate::{error::Result, graph::Module};
+
+pub use self::model::{ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION};
 
 /// Emits a deterministic Wasm fallback module without imports.
 #[derive(Copy, Clone, Debug, Default)]
@@ -59,6 +61,7 @@ impl WasmEmission {
 
 impl WasmEmitter {
     /// Emits a valid core Wasm binary with a fixed min=max linear memory.
+    #[inline]
     pub fn emit(&self, module: &Module) -> Result<Vec<u8>> {
         Ok(self.emit_with_graph(module)?.into_parts().0)
     }

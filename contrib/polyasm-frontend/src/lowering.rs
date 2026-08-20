@@ -7,15 +7,18 @@ use alloc::{string::String, vec::Vec};
 use polyasm::SourceLanguage;
 use wasm_direct_core::{error::bail, result::Result};
 
-use crate::ast::{
-    Block, Expression, ExpressionKind, Function, Program, ScalarType,
-    Statement, StatementKind, UnaryOperator,
+use crate::{
+    ast::{
+        Block, Expression, ExpressionKind, Function, Program, ScalarType,
+        Statement, StatementKind, UnaryOperator,
+    },
+    hint::{BranchPrediction, LoweredHint},
+    ir::{
+        Instruction, LoweredFunction, LoweredParameter, LoweredProgram,
+        Register,
+    },
+    loop_bound::{self, Counter},
 };
-use crate::hint::{BranchPrediction, LoweredHint};
-use crate::ir::{
-    Instruction, LoweredFunction, LoweredParameter, LoweredProgram, Register,
-};
-use crate::loop_bound::{self, Counter};
 
 #[derive(Clone)]
 struct Signature {

@@ -2,6 +2,7 @@ extern crate alloc;
 
 use alloc::{format, string::String, vec};
 use core::fmt::Write;
+
 use polyasm_format::board::{self, FpgaBoard as BoardAbi};
 pub use polyasm_format::board::{AtomicImplementation, FPGA_TARGET_NAMES};
 
@@ -215,11 +216,7 @@ impl VerilogEmitter {
         emit_atomic_module(
             &module_name,
             self.board.clock().clock_hz(),
-            self.board
-                .clock()
-                .cycles(InstructionClass::Atomic)
-                .filter(|&cycles| cycles != 0)
-                .unwrap_or(1),
+            self.board.abi().cycles(InstructionClass::Atomic),
             self.board.atomic(),
             &mut output,
         )?;
@@ -270,12 +267,16 @@ fn validate_ssa_instruction(
             width,
             dst,
             address,
+            src,
             expected,
             ..
         } => {
             validate_atomic(
-                function, *operator, *width, *dst, *address, *expected,
+                function, *operator, *width, *dst, *address, *src, *expected,
             )?;
+            if !operator.defines_destination() {
+                return Ok(());
+            }
             *dst
         }
         _ => verilog_instruction(instruction)?.0,
@@ -309,6 +310,7 @@ fn validate_atomic(
     width: MemoryWidth,
     dst: u16,
     address: MemoryAddress,
+    src: u16,
     expected: Option<u16>,
 ) -> Result<()> {
     let bytes = match width {
@@ -332,7 +334,14 @@ fn validate_atomic(
     if expected.is_some() != expected_required {
         return Err(Error::new(ErrorKind::InvalidRegister));
     }
-    let ty = function.registers[dst as usize];
+    // A load names no source and a store names no destination, so the width is
+    // measured against whichever register the operator actually uses.
+    let value = if operator.defines_destination() {
+        dst
+    } else {
+        src
+    };
+    let ty = function.registers[value as usize];
     if !matches!(
         ty,
         crate::graph::ValueType::U32 | crate::graph::ValueType::U64
@@ -618,7 +627,9 @@ fn emit_atomic_function(
 
     let mut atomic_destinations = vec![false; function.registers.len()];
     for instruction in &atomics {
-        if let Instruction::Atomic { dst, .. } = instruction {
+        if let Instruction::Atomic { operator, dst, .. } = instruction
+            && operator.defines_destination()
+        {
             atomic_destinations[*dst as usize] = true;
         }
     }
@@ -725,15 +736,23 @@ fn emit_atomic_function(
     emitln!(&mut output, "        end else if (atomic_ready) begin")?;
     emitln!(&mut output, "            case (atomic_step)")?;
     for (step, instruction) in atomics.iter().enumerate() {
-        let Instruction::Atomic { width, dst, .. } = instruction else {
+        let Instruction::Atomic {
+            operator,
+            width,
+            dst,
+            ..
+        } = instruction
+        else {
             unreachable!();
         };
         emitln!(&mut output, "                32'd{step}: begin")?;
-        emitln!(
-            &mut output,
-            "                    r{dst} <= atomic_old_value[{}:0];",
-            width.bytes() * 8 - 1
-        )?;
+        if operator.defines_destination() {
+            emitln!(
+                &mut output,
+                "                    r{dst} <= atomic_old_value[{}:0];",
+                width.bytes() * 8 - 1
+            )?;
+        }
         if step + 1 < atomics.len() {
             emitln!(
                 &mut output,
@@ -761,11 +780,7 @@ fn emit_atomic_function(
     emit_atomic_module(
         module_name,
         board.clock().clock_hz(),
-        board
-            .clock()
-            .cycles(InstructionClass::Atomic)
-            .filter(|&cycles| cycles != 0)
-            .unwrap_or(1),
+        board.abi().cycles(InstructionClass::Atomic),
         board.atomic(),
         &mut output,
     )?;
@@ -806,7 +821,11 @@ fn emit_atomic_launch(
         "{padding}atomic_big_endian <= 1'b{};",
         u8::from(*order == ByteOrder::Big)
     )?;
-    emitln!(output, "{padding}atomic_operand <= r{src};")?;
+    if operator.reads_source() {
+        emitln!(output, "{padding}atomic_operand <= r{src};")?;
+    } else {
+        emitln!(output, "{padding}atomic_operand <= 64'd0;")?;
+    }
     if let Some(expected) = expected {
         emitln!(output, "{padding}atomic_expected <= r{expected};")?;
     } else {
@@ -914,6 +933,8 @@ fn emit_atomic_module(
         "            write_enable = captured_valid && (current_value == captured_expected);"
     )?;
     emitln!(output, "        end")?;
+    emitln!(output, "        3'd6: write_enable = 1'b0;")?;
+    emitln!(output, "        3'd7: next_value = captured_operand;")?;
     emitln!(output, "        default: write_enable = 1'b0;")?;
     emitln!(output, "    endcase")?;
     emitln!(output, "end")?;

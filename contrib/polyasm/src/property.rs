@@ -1,13 +1,13 @@
-use core::{cmp::Ordering, marker::PhantomData};
-
 mod callable;
 mod function;
 
+use core::{cmp::Ordering, marker::PhantomData};
+
 pub use self::callable::{
     RuntimeCallable, StaticCallable, TickSample, bind_static_clock_unchecked,
-    invoke_runtime_faster, invoke_static_faster, invoke_static_faster_exact,
-    invoke_static_faster_on, invoke_static_faster_proven, runtime_tick_cmp,
-    runtime_tick_eq, static_tick_cmp, static_tick_eq,
+    invoke_runtime_faster, invoke_static_faster_exact, invoke_static_faster_on,
+    invoke_static_faster_proven, runtime_tick_cmp, runtime_tick_eq,
+    static_tick_cmp, static_tick_eq,
 };
 pub use self::function::{
     bind_static_clock, require_always, require_not_always, require_statement,
@@ -45,8 +45,8 @@ pub mod arch {
     macro_rules! architecture {
         ($($name:ident => $diagnostic:literal),+ $(,)?) => {
             $(
-                #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
                 #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = $diagnostic)]
+                #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
                 pub struct $name;
 
                 impl Architecture for $name {}
@@ -80,8 +80,8 @@ pub mod arch {
             }
         ),+ $(,)?) => {
             $(
-                #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
                 #[cfg_attr(target_abi = "polyasm", rustc_diagnostic_item = $diagnostic)]
+                #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
                 pub struct $name;
 
                 impl Architecture for $name {}
@@ -197,12 +197,12 @@ pub unsafe trait CompilerStaticClockEvidence<
 /// // Evidence for another property cannot be substituted.
 /// require::<Proof<StaticClock, arch::Polyasm>>();
 /// ```
+#[cfg(not(target_abi = "polyasm"))]
 #[diagnostic::on_unimplemented(
     message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
     label = "this code does not satisfy the requested PolyASM property",
     note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation"
 )]
-#[cfg(not(target_abi = "polyasm"))]
 pub trait Always<T: Property, Arch: Architecture = Current>:
     CompilerEvidence<T, Arch>
 {
@@ -223,12 +223,12 @@ where
 /// implemented only when rustc's normalized MIR analysis proves `T` for the
 /// concrete function item or closure on `Arch`.
 #[cfg(target_abi = "polyasm")]
-#[lang = "polyasm_always"]
 #[diagnostic::on_unimplemented(
     message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
     label = "this code does not satisfy the requested PolyASM property",
     note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation"
 )]
+#[lang = "polyasm_always"]
 pub auto trait Always<T: Property, Arch: Architecture = Current> {}
 
 /// Compiler-issued evidence that a scope does not satisfy `Always<T, Arch>`.
@@ -363,16 +363,16 @@ impl ClockSchedule {
         }
     }
 
-    /// Returns the statically bounded cycle count.
-    #[inline]
-    pub const fn cycles(&self) -> u64 {
-        self.cycles
-    }
-
     /// Returns the target clock rate.
     #[inline]
     pub const fn clock_hz(&self) -> u64 {
         self.clock_hz
+    }
+
+    /// Returns the statically bounded cycle count.
+    #[inline]
+    pub const fn cycles(&self) -> u64 {
+        self.cycles
     }
 
     /// Returns the conservative whole-nanosecond execution bound.
@@ -450,16 +450,16 @@ impl ClockDelta {
         self.denominator
     }
 
-    /// Returns the absolute numerator in seconds.
-    #[inline]
-    pub const fn numerator(&self) -> u128 {
-        self.numerator
-    }
-
     /// Returns whether both schedules have identical elapsed time.
     #[inline]
     pub const fn is_zero(&self) -> bool {
         self.numerator == 0
+    }
+
+    /// Returns the absolute numerator in seconds.
+    #[inline]
+    pub const fn numerator(&self) -> u128 {
+        self.numerator
     }
 }
 

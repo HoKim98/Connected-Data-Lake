@@ -10,8 +10,9 @@ use polyasm_compiler::{
     graph,
 };
 
-use super::{model, protection::WasmProtectionPlan};
 use crate::error::{Error, ErrorKind, Result};
+
+use super::{model, protection::WasmProtectionPlan};
 
 pub(super) fn derive_static_memory(
     source: &graph::Module,
@@ -140,6 +141,7 @@ where
 {
 }
 
+#[inline]
 pub(super) const fn invalid_wasm() -> Error {
     Error::new(ErrorKind::InvalidWasm, u32::MAX, u32::MAX)
 }

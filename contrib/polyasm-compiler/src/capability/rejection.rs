@@ -2,8 +2,9 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use super::{Capability, Rejection, RejectionReason};
 use crate::graph::BlockId;
+
+use super::{Capability, Rejection, RejectionReason};
 
 #[derive(Default)]
 pub(super) struct RejectionCollector {

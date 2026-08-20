@@ -26,8 +26,8 @@ use polyasm_runtime::LinearMemory;
 ))]
 use polyasm_runtime::PinnedMemory;
 use polyasm_runtime::{
-    AutoPlacement, HybridExecutor, Interpreter, LoopbackHost, PAGE_SIZE,
-    Tier1RegionExecutor, Value,
+    AutoPlacement, HybridExecutor, Interpreter, LaneMeasurements, LoopbackHost,
+    PAGE_SIZE, Tier1RegionExecutor, Value,
 };
 
 use crate::{
@@ -78,6 +78,7 @@ pub(crate) fn lock_memory() -> MemoryTestGuard {
 
 #[cfg(test)]
 impl Drop for MemoryTestGuard {
+    #[inline]
     fn drop(&mut self) {
         MEMORY_TEST_LOCK.store(false, Ordering::Release);
     }
@@ -142,6 +143,183 @@ pub fn run(
     execution_text(executor.host_mut().output(), values)
 }
 
+/// Reads the one monotonic clock every measured elapsed time comes from.
+fn monotonic_ns() -> polyasm_runtime::Result<u64> {
+    polyasm_runtime::linux::monotonic_ns().map_err(|_| {
+        polyasm_runtime::Error::new(
+            polyasm_runtime::ErrorKind::MemoryUnavailable,
+            u32::MAX,
+            u32::MAX,
+        )
+    })
+}
+
+/// Executes one throwaway guest that times every lane of every demanded
+/// region, then publishes those elapsed times as runtime telemetry.
+///
+/// The measurement guest owns its own fixed memory, `LoopbackHost` and lane
+/// set, and is dropped before the reported placement runs, so no eDMA/ePipe
+/// effect and no prepared artifact of the measurement survives into it.
+fn measured_placement(
+    module: &Module,
+    values: &[Value],
+    cost: BuiltinCost,
+    placement: &AutoPlacement,
+) -> Result<AutoPlacement> {
+    let measured = {
+        let mut executor = HybridExecutor::with_parts_and_cost(
+            module,
+            memory(module)?,
+            host()?,
+            Tier1RegionExecutor::new(*placement.board()),
+            placement.model(),
+            placement.workload(),
+            placement.environment(),
+            placement.hints(),
+            &cost,
+        )?;
+        executor.measure_entry(module, values, monotonic_ns)?
+    };
+    let mut placement = placement.clone();
+    publish_measurements(placement.environment_mut(), &measured)?;
+    Ok(placement)
+}
+
+/// One bounded epoch of runtime-measured lane intervals.
+///
+/// The runtime's own measurements are a transport like any other, so they
+/// reach the planner through the one `collect_metrics` access a Prometheus
+/// exposition and a kprobe record use, under `RuntimeMetrics`' origin stamp.
+struct MeasuredMetrics {
+    activations: alloc::vec::Vec<
+        polyasm_compiler::environment::ActivationTelemetrySample,
+    >,
+    regions:
+        alloc::vec::Vec<polyasm_compiler::environment::RegionTelemetrySample>,
+}
+
+impl polyasm_compiler::telemetry::MetricStream for MeasuredMetrics {
+    type Error = core::convert::Infallible;
+
+    #[inline]
+    fn next_sample(
+        &mut self,
+    ) -> core::result::Result<
+        Option<polyasm_compiler::environment::TelemetrySample>,
+        Self::Error,
+    > {
+        Ok(None)
+    }
+
+    #[inline]
+    fn next_activation_sample(
+        &mut self,
+    ) -> core::result::Result<
+        Option<polyasm_compiler::environment::ActivationTelemetrySample>,
+        Self::Error,
+    > {
+        Ok(self.activations.pop())
+    }
+
+    #[inline]
+    fn next_region_sample(
+        &mut self,
+    ) -> core::result::Result<
+        Option<polyasm_compiler::environment::RegionTelemetrySample>,
+        Self::Error,
+    > {
+        Ok(self.regions.pop())
+    }
+}
+
+/// Publishes one measured elapsed time per exact telemetry series.
+fn publish_measurements(
+    environment: &mut polyasm_compiler::environment::PlacementEnvironment,
+    measured: &LaneMeasurements,
+) -> Result<()> {
+    use polyasm_compiler::{
+        environment::{
+            ActivationTelemetrySample, MetricKind, MetricOrigin,
+            RegionTelemetrySample,
+        },
+        telemetry::{RuntimeMetrics, collect_metrics},
+    };
+
+    let mut epoch = MeasuredMetrics {
+        activations: Vec::new(),
+        regions: Vec::new(),
+    };
+    let mut sequence = environment
+        .telemetry
+        .activation_samples()
+        .iter()
+        .map(|sample| sample.sequence)
+        .chain(
+            environment
+                .telemetry
+                .region_samples()
+                .iter()
+                .map(|sample| sample.sequence),
+        )
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| Error::message("telemetry sequence overflowed"))?;
+    for activation in &measured.unavailable {
+        epoch.activations.push(ActivationTelemetrySample {
+            activation: activation.clone(),
+            host: None,
+            kind: MetricKind::Available,
+            origin: MetricOrigin::Runtime,
+            sequence,
+            value: 0,
+        });
+        sequence += 1;
+    }
+    let mut activations = Vec::new();
+    for measurement in &measured.measurements {
+        let region = &measurement.region;
+        if !activations.contains(&region.activation) {
+            activations.push(region.activation.clone());
+            epoch.activations.push(ActivationTelemetrySample {
+                activation: region.activation.clone(),
+                host: Some(region.host),
+                kind: MetricKind::ExecutionSetupNs,
+                origin: MetricOrigin::Runtime,
+                sequence,
+                value: measurement.activation_setup_ns,
+            });
+            sequence += 1;
+        }
+        for (kind, value) in [
+            (MetricKind::RegionPreparationNs, measurement.preparation_ns),
+            (
+                MetricKind::RegionExecutionNsPerVisit,
+                measurement.execution_ns,
+            ),
+        ] {
+            epoch.regions.push(RegionTelemetrySample {
+                region: region.clone(),
+                kind,
+                origin: MetricOrigin::Runtime,
+                sequence,
+                value,
+            });
+            sequence += 1;
+        }
+    }
+    // A pull-based stream drains from the end, so publish order is preserved.
+    epoch.activations.reverse();
+    epoch.regions.reverse();
+    match collect_metrics(
+        &mut environment.telemetry,
+        &mut RuntimeMetrics(epoch),
+    ) {
+        Ok(()) => Ok(()),
+        Err(error) => match error {},
+    }
+}
+
 /// Runs the automatic engine with the exact environment used by `plan`.
 pub fn run_with_placement(
     module: &Module,
@@ -156,6 +334,7 @@ pub fn run_with_placement(
         placement,
         Tier1RegionExecutor::new(*placement.board()),
         false,
+        true,
     )
 }
 
@@ -175,6 +354,7 @@ pub fn run_with_placement_report(
         placement,
         Tier1RegionExecutor::new(*placement.board()),
         true,
+        true,
     )
 }
 
@@ -185,12 +365,19 @@ fn run_with_placement_output(
     placement: &AutoPlacement,
     regions: Tier1RegionExecutor,
     show_placement: bool,
+    measure: bool,
 ) -> Result<String> {
     let function = module
         .functions()
         .get(module.entry() as usize)
         .ok_or_else(|| Error::message("entry function is missing"))?;
     let values = parse_values(function, args)?;
+    let measured = if measure {
+        Some(measured_placement(module, &values, cost, placement)?)
+    } else {
+        None
+    };
+    let placement = measured.as_ref().unwrap_or(placement);
     let mut executor = if regions.registered_device_runtimes() == 0 {
         prepare_with_placement(module, cost, placement)?
     } else {
@@ -208,31 +395,10 @@ fn run_with_placement_output(
     };
     let mut text = String::new();
     if show_placement {
-        let evidence = executor.placement_evidence();
-        writeln!(
-            text,
-            "placement: equation={} version={} proof={:?} optimal={} objective-scope=supplied-bound-metric-snapshot demand={:?} roots={:?} initial-states={} available-states={} initial-evaluations={} available-evaluations={} activation-setup-ns={} activation-variable-ns={} activation-ns={} region-ns={} objective-ns={} fingerprint={} queries={} input-bytes-per-query={} output-bytes-per-query={}",
-            evidence.equation.name,
-            evidence.equation.version,
-            evidence.proof,
-            evidence.optimal,
-            evidence.demand,
-            evidence.demand_roots,
-            evidence.initial_states_examined,
-            evidence.states_examined,
-            evidence.initial_candidate_evaluations,
-            evidence.candidate_evaluations,
-            evidence.activation_setup_ns,
-            evidence.activation_variable_ns,
-            evidence.activation_cost_ns,
-            evidence.region_cost_ns,
-            evidence.objective_ns,
-            evidence.plan_fingerprint,
-            evidence.workload.queries,
-            evidence.workload.input_bytes_per_query,
-            evidence.workload.output_bytes_per_query,
-        )
-        .map_err(|_| Error::message("placement report allocation failed"))?;
+        placement_text::placement_record(
+            &mut text,
+            executor.placement_evidence(),
+        )?;
         writeln!(
             text,
             "host-identity: {}",
@@ -245,218 +411,33 @@ fn run_with_placement_output(
             .model()
             .configured_base_paper_reference(placement.workload())?
         {
-            writeln!(
-                text,
-                "paper-reference: equation={} version={} S={} L={} Eoffload={} sync-total={} offload-total={} queries={} input-bytes-per-query={} output-bytes-per-query={}",
-                paper.equation_name,
-                paper.equation_version,
-                paper.sync_setup_ns,
-                paper.sync_latency_ns,
-                paper.offload_elapsed_ns,
-                paper.sync_total_ns,
-                paper.offload_total_ns,
-                paper.workload.queries,
-                paper.workload.input_bytes_per_query,
-                paper.workload.output_bytes_per_query,
-            )
-            .map_err(|_| {
-                Error::message("placement report allocation failed")
-            })?;
+            placement_text::paper_record(&mut text, "paper-reference", &paper)?;
         }
-        if let Some(paper) = evidence.paper {
-            writeln!(
-                text,
-                "paper-cost: equation={} version={} S={} L={} Eoffload={} sync-total={} offload-total={} queries={} input-bytes-per-query={} output-bytes-per-query={}",
-                paper.equation_name,
-                paper.equation_version,
-                paper.sync_setup_ns,
-                paper.sync_latency_ns,
-                paper.offload_elapsed_ns,
-                paper.sync_total_ns,
-                paper.offload_total_ns,
-                paper.workload.queries,
-                paper.workload.input_bytes_per_query,
-                paper.workload.output_bytes_per_query,
-            )
-            .map_err(|_| {
-                Error::message("placement report allocation failed")
-            })?;
+        if let Some(paper) = executor.placement_evidence().paper {
+            placement_text::paper_record(&mut text, "paper-cost", &paper)?;
         }
-        for candidate in executor.candidate_availability() {
-            let retained = executor
-                .preparations()
-                .iter()
-                .find(|prepared| {
-                    prepared.function == candidate.function
-                        && prepared.block == candidate.block
-                })
-                .and_then(|prepared| {
-                    prepared.candidates.iter().find(|retained| {
-                        retained.activation == candidate.activation
-                    })
-                })
-                .ok_or_else(|| {
-                    Error::message("candidate cost evidence is missing")
-                })?;
-            let additive = retained.additive.ok_or_else(|| {
-                Error::message("candidate additive evidence is missing")
-            })?;
-            let region = placement_text::region_telemetry_fields(
-                retained.region_telemetry.as_ref(),
-            );
-            writeln!(
-                text,
-                "candidate: function={} block={} available={} reason={:?} target={:?} lane={:?} device={:?} runtime-fingerprint={} generation={} transport={} configured-total-ns={} activation-setup-ns={} activation-variable-ns-per-query={} region-setup-ns={} variable-ns-per-visit={} regional-accounting={:?} abi-bytes-per-visit={} activation-execution={} guest-path-boundary={} reference-only={} region-artifact={} region-host={} region-function={} region-block={} region-queries={} region-input-bytes-per-query={} region-output-bytes-per-query={} region-telemetry-available={}",
-                candidate.function,
-                candidate.block,
-                candidate.available,
-                candidate.reason,
-                candidate.activation.target,
-                candidate.activation.lane,
-                candidate.activation.device,
-                placement_text::host_identity(
-                    candidate.activation.runtime_fingerprint,
-                ),
-                candidate.activation.runtime_generation,
-                candidate.activation.transport,
-                retained.cost.total_ns,
-                additive.activation_setup_ns,
-                additive.activation_variable_ns_per_query,
-                additive.region_setup_ns,
-                additive.variable_ns_per_visit,
-                retained.regional_execution_accounting,
-                retained.abi_bytes_per_visit,
-                retained.activation_execution,
-                retained.guest_path_boundary,
-                retained.reference_only,
-                region.artifact,
-                region.host,
-                region.function,
-                region.block,
-                region.queries,
-                region.input_bytes_per_query,
-                region.output_bytes_per_query,
-                retained.region_telemetry_available,
-            )
-            .map_err(|_| {
-                Error::message("placement report allocation failed")
-            })?;
-        }
-        for prepared in executor.preparations() {
-            let name = module
-                .functions()
-                .get(prepared.function as usize)
-                .map(Function::name)
-                .unwrap_or("<invalid>");
-            writeln!(
-                text,
-                "prepared: invocation={} epoch={} sequence={} function={} name={} block={} visits={} ready={} target={:?} activation-target={:?} lane={:?} scope={:?} device={:?} activation-device={:?} runtime-fingerprint={} generation={} transport={}",
-                prepared.invocation_id,
-                prepared.plan_epoch,
-                prepared.region_sequence,
-                prepared.function,
-                name,
-                prepared.block,
-                prepared.visits,
-                prepared.ready,
-                prepared.target,
-                prepared.activation.target,
-                prepared.activation.lane,
-                prepared.scope,
-                prepared.device,
-                prepared.activation.device,
-                placement_text::host_identity(
-                    prepared.activation.runtime_fingerprint,
-                ),
-                prepared.activation.runtime_generation,
-                prepared.activation.transport,
-            )
-            .map_err(|_| Error::message("placement report allocation failed"))?;
-        }
+        placement_text::candidate_records(
+            &mut text,
+            executor.candidate_availability(),
+            executor.preparations(),
+        )?;
+        placement_text::prepared_records(
+            &mut text,
+            module,
+            executor.preparations(),
+        )?;
     }
     let results = executor.invoke_entry(&values)?;
     if show_placement {
-        for event in executor.region_executor().events() {
-            writeln!(
-                text,
-                "executed: invocation={} epoch={} sequence={} function={} name={} block={} completed={} target={:?} activation-target={:?} lane={:?} scope={:?} device={:?} activation-device={:?} runtime-fingerprint={} generation={} transport={} cycles={:?}",
-                event.invocation_id,
-                event.plan_epoch,
-                event.region_sequence,
-                event.function_index,
-                event.function,
-                event.block,
-                event.completed,
-                event.target,
-                event.activation.target,
-                event.activation.lane,
-                event.scope,
-                event.device,
-                event.activation.device,
-                placement_text::host_identity(
-                    event.activation.runtime_fingerprint,
-                ),
-                event.activation.runtime_generation,
-                event.activation.transport,
-                event.cycles,
-            )
-            .map_err(|_| Error::message("execution report allocation failed"))?;
-        }
-        for execution in executor.region_executions() {
-            let route = match execution.route {
-                polyasm_runtime::RegionRoute::Control => "control",
-                polyasm_runtime::RegionRoute::Call => "call",
-                polyasm_runtime::RegionRoute::Backend => {
-                    if execution.offload_completed {
-                        "offload"
-                    } else if execution.offload_attempted
-                        && execution.fallback_completed
-                    {
-                        "fallback-after-failure"
-                    } else if !execution.prepared
-                        && execution.fallback_completed
-                    {
-                        "fallback-unavailable"
-                    } else if execution.fallback_completed {
-                        "wasm"
-                    } else {
-                        "failed"
-                    }
-                }
-            };
-            writeln!(
-                text,
-                "routed: invocation={} epoch={} sequence={} function={} name={} block={} prepared={} offload-attempted={} offload-completed={} fallback-completed={} route={:?} outcome={} target={:?} activation-target={:?} lane={:?} scope={:?} device={:?} activation-device={:?} runtime-fingerprint={} generation={} transport={}",
-                execution.invocation_id,
-                execution.plan_epoch,
-                execution.region_sequence,
-                execution.function,
-                module
-                    .functions()
-                    .get(execution.function as usize)
-                    .map(Function::name)
-                    .unwrap_or("<invalid>"),
-                execution.block,
-                execution.prepared,
-                execution.offload_attempted,
-                execution.offload_completed,
-                execution.fallback_completed,
-                execution.route,
-                route,
-                execution.target,
-                execution.activation.target,
-                execution.activation.lane,
-                execution.scope,
-                execution.device,
-                execution.activation.device,
-                placement_text::host_identity(
-                    execution.activation.runtime_fingerprint,
-                ),
-                execution.activation.runtime_generation,
-                execution.activation.transport,
-            )
-            .map_err(|_| Error::message("execution report allocation failed"))?;
-        }
+        placement_text::executed_records(
+            &mut text,
+            executor.region_executor().events(),
+        )?;
+        placement_text::routed_records(
+            &mut text,
+            module,
+            executor.region_executions(),
+        )?;
         let stats = executor.last_stats();
         writeln!(
             text,
@@ -476,7 +457,11 @@ fn run_with_placement_output(
     Ok(text)
 }
 
-fn execution_text(output: &[u8], values: &[Value]) -> Result<String> {
+/// Renders the ePipe byte stream and the one optional returned scalar.
+pub(crate) fn execution_text(
+    output: &[u8],
+    values: &[Value],
+) -> Result<String> {
     let output = core::str::from_utf8(output)
         .map_err(|_| Error::message("ePipe output is not UTF-8"))?;
     let mut text = String::from(output);
@@ -484,7 +469,8 @@ fn execution_text(output: &[u8], values: &[Value]) -> Result<String> {
     Ok(text)
 }
 
-fn host() -> Result<LoopbackHost> {
+/// Creates the one eDMA endpoint and ePipe channel every engine shares.
+pub(crate) fn host() -> Result<LoopbackHost> {
     LoopbackHost::new(1, 1, PAGE_SIZE)
         .ok_or_else(|| Error::message("eDMA endpoint allocation failed"))
 }
@@ -596,7 +582,7 @@ mod tests {
     use alloc::{string::String, vec};
 
     use polyasm::{
-        Instruction, Opcode, UNUSED_REGISTER,
+        Instruction,
         polyasm_format::pulley::{
             self, AbiParam, AbiType, CallConv, Function as PulleyFunction,
             Image, Linkage,
@@ -687,14 +673,7 @@ mod tests {
             vec![],
             Some(ValueType::U32),
             vec![],
-            vec![Instruction::new(
-                Opcode::PortableFallback,
-                ValueType::I32,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                UNUSED_REGISTER,
-                0,
-            )],
+            vec![Instruction::portable_fallback(0)],
         ));
         module.push_function(Function::new(
             "wasm-region",
@@ -952,6 +931,7 @@ mod tests {
             &placement,
             regions,
             true,
+            false,
         )
         .unwrap();
 

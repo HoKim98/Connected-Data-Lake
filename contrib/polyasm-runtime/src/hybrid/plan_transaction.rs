@@ -316,12 +316,6 @@ where
         executor.placement_evidence.paper = None;
         executor.placement_evidence.proof =
             polyasm_compiler::GlobalPlacementProof::PortableBootstrap;
-        executor.placement_evidence.plan_fingerprint = bootstrap_fingerprint(
-            executor.placement_evidence.plan_fingerprint,
-            executor.module_digest,
-            geometry,
-            reachability_functions,
-        );
         executor.workload_geometry = geometry;
         Ok(executor)
     }
@@ -564,6 +558,7 @@ where
             memory,
             memory_layout,
             measured_counters: None,
+            measurement: None,
             module_digest,
             workload_geometry,
             candidate_availability,
@@ -1061,7 +1056,7 @@ fn demanded_regions(graphs: &[GraphPlan]) -> Vec<Region> {
         .collect()
 }
 
-fn region_fallback(
+pub(super) fn region_fallback(
     module: &GraphModule,
     region: &Region,
 ) -> Result<Option<WasmArtifact>> {
@@ -1081,36 +1076,6 @@ fn region_fallback(
         debug: None,
     };
     WasmArtifact::compile_graph(&module, 0).map(Some)
-}
-
-fn bootstrap_fingerprint(
-    base: u64,
-    module: ModuleDigest,
-    geometry: WorkloadGeometry,
-    reachability_functions: &[u32],
-) -> u64 {
-    let mut hash = base ^ 0x6273_7472_6170_0001;
-    let mut absorb = |bytes: &[u8]| {
-        for &byte in bytes {
-            hash ^= u64::from(byte);
-            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-    };
-    for word in module.words() {
-        absorb(&word.to_le_bytes());
-    }
-    for word in geometry.dimension_digest().words() {
-        absorb(&word.to_le_bytes());
-    }
-    let workload = geometry.workload();
-    absorb(&workload.queries.to_le_bytes());
-    absorb(&workload.input_bytes_per_query.to_le_bytes());
-    absorb(&workload.output_bytes_per_query.to_le_bytes());
-    absorb(&(reachability_functions.len() as u64).to_le_bytes());
-    for function in reachability_functions {
-        absorb(&function.to_le_bytes());
-    }
-    hash
 }
 
 fn bootstrap_reachability_roots(

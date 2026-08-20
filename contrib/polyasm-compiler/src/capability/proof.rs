@@ -3,13 +3,14 @@ extern crate alloc;
 use alloc::vec::Vec;
 use core::marker::PhantomData;
 
-use super::{
-    Capability, FunctionCfg, MachineClockHint, Rejection, ScopeReport,
-};
 use crate::{
     error::{Error, ErrorKind, Result},
     graph::Function,
     target::Target,
+};
+
+use super::{
+    Capability, FunctionCfg, MachineClockHint, Rejection, ScopeReport,
 };
 
 /// A complete set of conservative function proofs.
@@ -235,6 +236,7 @@ impl CapabilityReport {
         static_memory_upper_proof: StaticMemoryUpper => StaticMemoryUpper,
     );
 
+    #[inline]
     pub(super) fn proof_error(&self, capability: Capability) -> Error {
         proof_error(&self.rejections, capability)
     }
@@ -567,8 +569,8 @@ mod tests {
     use crate::{
         capability::{AnalysisHints, Capability, FunctionAnalyzer, ScopeKind},
         graph::{
-            BasicBlock, Function, Immediate, Instruction, Signature,
-            Terminator, ValueType,
+            BasicBlock, CallableKind, Function, Immediate, Instruction,
+            Signature, Terminator, ValueType,
         },
     };
 
@@ -610,6 +612,7 @@ mod tests {
                 returns: vec![ValueType::U64],
             },
         );
+        function.set_callable_kind(CallableKind::Closure);
         function.registers.push(ValueType::U64);
         function.blocks.push(BasicBlock::new(
             vec![Instruction::Const {

@@ -1,21 +1,34 @@
+#[cfg(feature = "polyasm-engine")]
+mod polyasm;
+
 use std::{mem, pin::Pin};
 
 use clap::Parser;
+#[cfg(feature = "gateway-wasmtime")]
+use wasm_direct_core::dylib::wasmtime::{
+    WasmtimeEngine, WasmtimeEngineBuilder,
+};
+#[cfg(not(all(
+    feature = "gateway-wasmtime",
+    feature = "polyasm-engine"
+)))]
+use wasm_direct_core::error::bail;
 use wasm_direct_core::{
     RuntimeBuilder,
     dylib::{
         handle::{GuestWorkHandleExt, TypedGuestWork, TypedGuestWorkCall},
         native::NativeWorkModule,
-        wasmtime::{WasmtimeEngine, WasmtimeEngineBuilder},
     },
     futures::{FutureExt, select},
     path::PathBuf,
     result::Result,
     signal::SignalFd,
 };
+#[cfg(feature = "gateway-wasmtime")]
+use wasm_direct_http::LazyHttpHandle;
 use wasm_direct_http::{
     HttpHandle, HttpRoutePatternOwned, HttpServerPool, HttpServerPoolBuilder,
-    LazyHttpHandle, StaticHttpRouter,
+    StaticHttpRouter,
 };
 
 use crate::watcher::{ModuleType, WatchEvent};
@@ -40,6 +53,11 @@ const unsafe fn erase_lifetime<'a, Params, Results, H>(
 #[derive(Debug, Parser)]
 #[group(skip)]
 struct EngineSetBuilder {
+    #[cfg(feature = "polyasm-engine")]
+    #[command(flatten)]
+    polyasm: self::polyasm::EngineBuilder,
+
+    #[cfg(feature = "gateway-wasmtime")]
     #[command(flatten)]
     wasmtime: WasmtimeEngineBuilder,
 }
@@ -47,14 +65,26 @@ struct EngineSetBuilder {
 impl EngineSetBuilder {
     /// Creates an [`EngineSet`].
     fn build(self) -> Result<EngineSet> {
-        let Self { wasmtime } = self;
+        let Self {
+            #[cfg(feature = "polyasm-engine")]
+            polyasm,
+            #[cfg(feature = "gateway-wasmtime")]
+            wasmtime,
+        } = self;
         Ok(EngineSet {
+            #[cfg(feature = "polyasm-engine")]
+            polyasm: polyasm.build()?,
+            #[cfg(feature = "gateway-wasmtime")]
             wasmtime: wasmtime.build()?,
         })
     }
 }
 
 struct EngineSet {
+    #[cfg(feature = "polyasm-engine")]
+    polyasm: self::polyasm::Engine,
+
+    #[cfg(feature = "gateway-wasmtime")]
     wasmtime: WasmtimeEngine,
 }
 
@@ -111,6 +141,7 @@ impl EngineSet {
         Ok(())
     }
 
+    #[cfg(feature = "gateway-wasmtime")]
     async fn build_http_handle_wasmtime(
         &self,
         server: &HttpServerPool<HttpRouter>,
@@ -183,11 +214,30 @@ impl EngineSet {
             ModuleType::Native => {
                 self.build_http_handle_native(server, filename).await
             }
+            #[cfg(feature = "polyasm-engine")]
+            ModuleType::Polyasm => {
+                self.polyasm.build_http_handle(server, filename).await
+            }
+            #[cfg(not(feature = "polyasm-engine"))]
+            ModuleType::Polyasm => unsupported(&filename),
+            #[cfg(feature = "gateway-wasmtime")]
             ModuleType::Wasm => {
                 self.build_http_handle_wasmtime(server, filename).await
             }
+            #[cfg(not(feature = "gateway-wasmtime"))]
+            ModuleType::Wasm => unsupported(&filename),
         }
     }
+}
+
+/// Refuses a module kind this build carries no execution engine for.
+#[cfg(not(all(feature = "gateway-wasmtime", feature = "polyasm-engine")))]
+fn unsupported(filename: &PathBuf) -> Result<()> {
+    bail!(
+        Unsupported,
+        "this build has no engine for the module: {}",
+        filename.to_std().display()
+    )
 }
 
 async fn handle_event(

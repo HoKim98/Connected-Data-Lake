@@ -12,9 +12,6 @@ use super::memory::PortableGuestMemory;
 
 /// A closed, numeric Pulley host-operation provider.
 pub trait PortableHost {
-    /// Returns whether this provider implements `id`.
-    fn supports(&self, id: Id) -> bool;
-
     /// Executes one validated operation using only its stable numeric ID.
     fn call(
         &mut self,
@@ -24,6 +21,9 @@ pub trait PortableHost {
         function: u32,
         pc: u32,
     ) -> Result<u64>;
+
+    /// Returns whether this provider implements `id`.
+    fn supports(&self, id: Id) -> bool;
 }
 
 impl<T> PortableHost for &mut T
@@ -49,6 +49,10 @@ where
 }
 
 /// Adapts the core eDMA/ePipe [`Host`] ABI to numeric Pulley host calls.
+///
+/// The adapter also forwards [`Host`] itself, so wrapping any eDMA/ePipe
+/// provider yields one value that satisfies [`crate::WorkHost`] and can back a
+/// graph-unit work lifecycle and its linked Pulley fallback at the same time.
 #[derive(Clone, Debug, Default)]
 pub struct HostAdapter<H> {
     host: H,
@@ -77,6 +81,44 @@ impl<H> HostAdapter<H> {
     #[inline]
     pub fn into_inner(self) -> H {
         self.host
+    }
+}
+
+impl<H> Host for HostAdapter<H>
+where
+    H: Host,
+{
+    #[inline]
+    fn finalize_work(&mut self, cancelled: bool) -> Result<()> {
+        self.host.finalize_work(cancelled)
+    }
+
+    #[inline]
+    fn syscall(
+        &mut self,
+        request: SyscallRequest,
+        memory: SyscallBuffer<'_>,
+        function: u32,
+        pc: u32,
+    ) -> Result<u64> {
+        self.host.syscall(request, memory, function, pc)
+    }
+
+    #[inline]
+    fn supports_portable(&self, id: Id) -> bool {
+        self.host.supports_portable(id)
+    }
+
+    #[inline]
+    fn portable_call(
+        &mut self,
+        id: Id,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> Result<u64> {
+        self.host.portable_call(id, args, memory, function, pc)
     }
 }
 
@@ -304,6 +346,35 @@ mod tests {
             }
             Ok(request.len() as u64 + u64::from(self.overflow))
         }
+    }
+
+    #[test]
+    fn adapted_hosts_are_complete_work_providers() {
+        fn work_host<H>(host: H) -> H
+        where
+            H: crate::WorkHost,
+        {
+            host
+        }
+
+        let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut adapter = work_host(HostAdapter::new(RecordingHost::default()));
+
+        assert!(Host::supports_portable(&adapter, Id::EpipeSend));
+        assert!(PortableHost::supports(&adapter, Id::EpipeSend));
+        assert_eq!(
+            Host::portable_call(
+                &mut adapter,
+                Id::EpipeSend,
+                &[7, 16, 3],
+                &mut memory,
+                2,
+                3,
+            )
+            .unwrap(),
+            3
+        );
+        assert!(adapter.host().read);
     }
 
     #[test]

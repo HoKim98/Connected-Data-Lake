@@ -4,6 +4,7 @@ use core::range::Range;
     feature = "std",
     all(
         feature = "unwind",
+        not(feature = "foreign-lang-items"),
         not(target_os = "none"),
         not(target_os = "unknown"),
     ),
@@ -17,6 +18,7 @@ cfg_select! {
     },
     all(
         feature = "unwind",
+        not(feature = "foreign-lang-items"),
         not(target_os = "none"),
         not(target_os = "unknown"),
     ) => {
@@ -33,6 +35,7 @@ cfg_select! {
         }
     },
     _ => {
+        #[cfg(not(any(feature = "foreign-lang-items", test)))]
         mod imp_abort;
     }
 }
@@ -134,6 +137,7 @@ where
         },
         all(
             feature = "unwind",
+            not(feature = "foreign-lang-items"),
             not(target_os = "none"),
             not(target_os = "unknown"),
         ) => {
@@ -170,6 +174,7 @@ where
             feature = "std",
             all(
                 feature = "unwind",
+                not(feature = "foreign-lang-items"),
                 not(target_os = "none"),
                 not(target_os = "unknown"),
             ),

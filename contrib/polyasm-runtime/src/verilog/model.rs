@@ -9,7 +9,7 @@ use polyasm_compiler::graph::{
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct EmittedDesign {
-    pub(super) atomic_cycles: Option<u64>,
+    pub(super) atomic_cycles: u64,
     pub(super) clock_hz: u64,
     pub(super) instructions: Vec<EmittedInstruction>,
     pub(super) params: Vec<ValueType>,
@@ -20,13 +20,18 @@ pub(super) struct EmittedDesign {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) enum EmittedInstruction {
+    /// An atomic unit request.
+    ///
+    /// `dst` is named exactly when the operator defines a destination and
+    /// `src` exactly when it reads a source operand, so an atomic load names
+    /// no operand register and an atomic store names no result register.
     Atomic {
         address: u32,
-        dst: u16,
+        dst: Option<u16>,
         expected: Option<u16>,
         operator: AtomicOperator,
         order: polyasm::ByteOrder,
-        src: u16,
+        src: Option<u16>,
         width: MemoryWidth,
     },
     Binary {

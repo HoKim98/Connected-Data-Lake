@@ -1,11 +1,10 @@
-use crate::test_support::*;
 use std::collections::BTreeSet;
+
+use crate::test_support::*;
 
 use super::{
     embedded_graph::{OperationAnchor, specialized_function_block},
-    entry_evidence::{
-        assert_complete_reachable_evidence, expected_mixed_digest,
-    },
+    entry_evidence::assert_complete_reachable_evidence,
     lane_evidence::{ExpectedTarget, LaneEvidence, assert_joined_lane},
     report::{parse_report_field, report_field, required_report_field},
     runtime_contract::assert_runtime_clock_runs,
@@ -179,7 +178,7 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
         "fixed_pointer_filter",
         "fixed_chunk_sum",
         "generic_registered",
-        "mix_digest",
+        "tier_difference",
     ] {
         assert!(
             reachable[source_function(name) as usize],
@@ -213,14 +212,17 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
             }));
         }
     }
-    let mix = source_function("mix_digest").to_string();
+    let difference = source_function("tier_difference").to_string();
     assert!(stdout.lines().any(|line| {
         line.starts_with("prepared:")
-            && report_field(line, "function") == Some(&mix)
+            && report_field(line, "function") == Some(&difference)
             && report_field(line, "visits") == Some("14")
     }));
-    let expected = format!("{}\n", expected_mixed_digest());
-    assert!(stdout.ends_with(&expected), "{stdout}");
+    assert_eq!(
+        stdout.lines().next_back(),
+        Some("0"),
+        "a mixed tier returned something other than its own exact value:\n{stdout}",
+    );
     assert_runtime_clock_runs(&module);
 }
 

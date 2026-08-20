@@ -403,6 +403,18 @@ impl Data {
         &self.bytes
     }
 
+    /// Returns whether this object is thread-local.
+    #[inline]
+    pub const fn is_tls(&self) -> bool {
+        self.tls
+    }
+
+    /// Returns whether guest code may mutate this object.
+    #[inline]
+    pub const fn is_writable(&self) -> bool {
+        self.writable
+    }
+
     /// Returns retained linkage metadata.
     #[inline]
     pub const fn linkage(&self) -> Linkage {
@@ -419,18 +431,6 @@ impl Data {
     #[inline]
     pub fn relocations(&self) -> &[Relocation] {
         &self.relocations
-    }
-
-    /// Returns whether this object is thread-local.
-    #[inline]
-    pub const fn is_tls(&self) -> bool {
-        self.tls
-    }
-
-    /// Returns whether guest code may mutate this object.
-    #[inline]
-    pub const fn is_writable(&self) -> bool {
-        self.writable
     }
 }
 
@@ -481,5 +481,326 @@ impl Image {
     #[inline]
     pub fn push_function(&mut self, function: Function) {
         self.functions.push(function)
+    }
+}
+
+/// The escape byte that introduces one extended Pulley opcode.
+pub const EXTENDED_OPCODE_ESCAPE: u8 = 220;
+
+/// The first extended Pulley opcode PolyASM claims for its own instructions.
+///
+/// Upstream Pulley fills the extended space through 322 and PolyASM claims no
+/// base opcode at all, so a later upstream release cannot collide with one.
+pub const ATOMIC_OPCODE_BASE: u16 = 323;
+
+/// The extended Pulley opcode of the sequentially consistent fence.
+///
+/// The fence follows the last atomic access, so PolyASM owns exactly
+/// `ATOMIC_OPCODE_BASE..=ATOMIC_FENCE_OPCODE` and nothing else.
+pub const ATOMIC_FENCE_OPCODE: u16 =
+    ATOMIC_OPCODE_BASE + ATOMIC_OPERATIONS * ATOMIC_SPELLINGS;
+
+/// The number of Pulley integer registers one instruction operand may name.
+pub const REGISTER_COUNT: u8 = 32;
+
+const ATOMIC_ADDRESS_SIZE: usize = 5;
+const ATOMIC_HEADER_SIZE: usize = 3;
+const ATOMIC_OPERATIONS: u16 = 14;
+const ATOMIC_SPELLINGS: u16 = 7;
+
+const fn atomic_index(opcode: u16) -> Option<u16> {
+    if opcode < ATOMIC_OPCODE_BASE || opcode >= ATOMIC_FENCE_OPCODE {
+        return None;
+    }
+    Some(opcode - ATOMIC_OPCODE_BASE)
+}
+
+stable_enum! {
+    /// An explicit byte order named by one Pulley opcode.
+    ///
+    /// PolyASM publishes no native byte order, so a multi-byte access selects
+    /// one of these two portable orders, and the selection is opcode identity
+    /// rather than an operand a machine could fill in for itself.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ByteOrder: u8 {
+        Little = 0,
+        Big = 1
+    }
+    from_byte(u8), "Decodes a stable explicit byte-order tag."
+}
+
+stable_enum! {
+    /// One atomic guest-memory operation.
+    ///
+    /// The tags are the opcode order: an atomic opcode is derived from this
+    /// operation and its spelling, never remembered as a table of numbers.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum AtomicOperation: u8 {
+        Load = 0,
+        Store = 1,
+        CompareAndSwap = 2,
+        Add = 3,
+        Sub = 4,
+        And = 5,
+        Nand = 6,
+        Or = 7,
+        Xor = 8,
+        Exchange = 9,
+        SignedMin = 10,
+        SignedMax = 11,
+        UnsignedMin = 12,
+        UnsignedMax = 13
+    }
+    from_byte(u8), "Decodes a stable atomic operation tag."
+}
+
+impl AtomicOperation {
+    /// Decodes the operation named by one extended Pulley opcode.
+    #[inline]
+    pub const fn from_opcode(opcode: u16) -> Option<Self> {
+        match atomic_index(opcode) {
+            Some(index) => Self::from_byte((index / ATOMIC_SPELLINGS) as u8),
+            None => None,
+        }
+    }
+
+    /// Returns whether this operation names a destination register.
+    ///
+    /// Only a store leaves the loaded value unnamed.
+    #[inline]
+    pub const fn names_destination(self) -> bool {
+        !matches!(self, Self::Store)
+    }
+
+    /// Returns whether this operation names a source register.
+    ///
+    /// Only a load observes no previous value.
+    #[inline]
+    pub const fn names_source(self) -> bool {
+        !matches!(self, Self::Load)
+    }
+}
+
+stable_enum! {
+    /// The width and explicit byte order of one atomic guest-memory access.
+    ///
+    /// One byte has no byte order, so an 8-bit access is a single spelling and
+    /// every wider width is a little and a big pair, exactly as the ordinary
+    /// load and store spell their own widths.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum AtomicSpelling: u8 {
+        I8 = 0,
+        I16Little = 1,
+        I16Big = 2,
+        I32Little = 3,
+        I32Big = 4,
+        I64Little = 5,
+        I64Big = 6
+    }
+    from_byte(u8), "Decodes a stable atomic width-and-byte-order tag."
+}
+
+impl AtomicSpelling {
+    /// Decodes the width and byte order named by one extended Pulley opcode.
+    #[inline]
+    pub const fn from_opcode(opcode: u16) -> Option<Self> {
+        match atomic_index(opcode) {
+            Some(index) => Self::from_byte((index % ATOMIC_SPELLINGS) as u8),
+            None => None,
+        }
+    }
+
+    /// Returns the explicit byte order, absent only for a one-byte access.
+    #[inline]
+    pub const fn byte_order(self) -> Option<ByteOrder> {
+        match self {
+            Self::I8 => None,
+            Self::I16Little | Self::I32Little | Self::I64Little => {
+                Some(ByteOrder::Little)
+            }
+            Self::I16Big | Self::I32Big | Self::I64Big => Some(ByteOrder::Big),
+        }
+    }
+
+    /// Returns the access width in bytes.
+    #[inline]
+    pub const fn bytes(self) -> usize {
+        match self {
+            Self::I8 => 1,
+            Self::I16Big | Self::I16Little => 2,
+            Self::I32Big | Self::I32Little => 4,
+            Self::I64Big | Self::I64Little => 8,
+        }
+    }
+}
+
+/// One atomic guest-memory access in a Pulley32 instruction stream.
+///
+/// The ordinary Pulley load and store shape is kept exactly: the value
+/// register comes first for a load and last for a store, and the address is
+/// one `o32` operand, a base register and a signed 32-bit displacement in five
+/// bytes. That operand carries no bound, so an atomic is bounded where an
+/// ordinary load and store are, by the executor's guest-memory region check,
+/// and alignment belongs to the executor too. A read-modify-write and a
+/// compare-and-swap name both registers; a compare-and-swap reads its expected
+/// value from the destination register and its replacement from the source
+/// register, and leaves the loaded value in the destination.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AtomicAccess {
+    pub(super) base: u8,
+    pub(super) destination: u8,
+    pub(super) offset: i32,
+    pub(super) operation: AtomicOperation,
+    pub(super) source: u8,
+    pub(super) spelling: AtomicSpelling,
+}
+
+impl AtomicAccess {
+    /// Creates an atomic load, which observes no previous value.
+    #[inline]
+    pub const fn load(
+        spelling: AtomicSpelling,
+        destination: u8,
+        base: u8,
+        offset: i32,
+    ) -> Self {
+        Self::new(
+            AtomicOperation::Load,
+            spelling,
+            destination,
+            base,
+            offset,
+            0,
+        )
+    }
+
+    /// Creates a fully specified atomic access.
+    #[inline]
+    pub const fn new(
+        operation: AtomicOperation,
+        spelling: AtomicSpelling,
+        destination: u8,
+        base: u8,
+        offset: i32,
+        source: u8,
+    ) -> Self {
+        Self {
+            base,
+            destination,
+            offset,
+            operation,
+            source,
+            spelling,
+        }
+    }
+
+    /// Creates an atomic store, which names no destination register.
+    #[inline]
+    pub const fn store(
+        spelling: AtomicSpelling,
+        base: u8,
+        offset: i32,
+        source: u8,
+    ) -> Self {
+        Self::new(AtomicOperation::Store, spelling, 0, base, offset, source)
+    }
+
+    /// Returns the address base register.
+    #[inline]
+    pub const fn base(self) -> u8 {
+        self.base
+    }
+
+    /// Returns the destination register, zero when none is named.
+    #[inline]
+    pub const fn destination(self) -> u8 {
+        self.destination
+    }
+
+    /// Returns the signed displacement added to the base register.
+    #[inline]
+    pub const fn offset(self) -> i32 {
+        self.offset
+    }
+
+    /// Returns the extended Pulley opcode naming this access.
+    #[inline]
+    pub const fn opcode(self) -> u16 {
+        ATOMIC_OPCODE_BASE
+            + self.operation as u16 * ATOMIC_SPELLINGS
+            + self.spelling as u16
+    }
+
+    /// Returns the atomic operation.
+    #[inline]
+    pub const fn operation(self) -> AtomicOperation {
+        self.operation
+    }
+
+    /// Returns the source register, zero when none is named.
+    #[inline]
+    pub const fn source(self) -> u8 {
+        self.source
+    }
+
+    /// Returns the access width and its explicit byte order.
+    #[inline]
+    pub const fn spelling(self) -> AtomicSpelling {
+        self.spelling
+    }
+}
+
+const _: () = assert!(
+    AtomicAccess::load(AtomicSpelling::I8, 0, 0, 0).opcode()
+        == ATOMIC_OPCODE_BASE
+);
+const _: () = assert!(
+    AtomicAccess::new(
+        AtomicOperation::UnsignedMax,
+        AtomicSpelling::I64Big,
+        0,
+        0,
+        0,
+        0,
+    )
+    .opcode()
+        == ATOMIC_FENCE_OPCODE - 1
+);
+
+/// One PolyASM atomic instruction in a Pulley32 instruction stream.
+///
+/// Upstream Pulley names no atomic and no fence, so PolyASM defines its own in
+/// the free extended opcode space. Every one is the extended escape byte, the
+/// extended opcode as a little-endian `u16`, then the operands.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum AtomicInstruction {
+    /// A sequentially consistent guest-memory access.
+    Access(AtomicAccess),
+    /// A sequentially consistent fence, which names no memory and no order.
+    Fence,
+}
+
+impl AtomicInstruction {
+    /// Returns the encoded byte length of this instruction.
+    #[inline]
+    pub const fn encoded_len(self) -> usize {
+        match self {
+            Self::Access(access) => {
+                ATOMIC_HEADER_SIZE
+                    + ATOMIC_ADDRESS_SIZE
+                    + access.operation.names_destination() as usize
+                    + access.operation.names_source() as usize
+            }
+            Self::Fence => ATOMIC_HEADER_SIZE,
+        }
+    }
+
+    /// Returns the extended Pulley opcode naming this instruction.
+    #[inline]
+    pub const fn opcode(self) -> u16 {
+        match self {
+            Self::Access(access) => access.opcode(),
+            Self::Fence => ATOMIC_FENCE_OPCODE,
+        }
     }
 }

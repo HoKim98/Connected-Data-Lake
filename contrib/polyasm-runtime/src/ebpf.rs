@@ -1,5 +1,14 @@
 extern crate alloc;
 
+#[path = "ebpf_isa.rs"]
+mod isa;
+#[path = "ebpf_kernel.rs"]
+mod kernel;
+#[path = "ebpf_machine.rs"]
+mod machine;
+#[path = "ebpf_region_abi.rs"]
+mod region_abi;
+
 use alloc::{string::String, vec, vec::Vec};
 use core::fmt;
 
@@ -27,19 +36,10 @@ use crate::{
     value::Value,
 };
 
-#[path = "ebpf_isa.rs"]
-mod isa;
-
-#[path = "ebpf_kernel.rs"]
-mod kernel;
-
-#[path = "ebpf_machine.rs"]
-mod machine;
-#[path = "ebpf_region_abi.rs"]
-mod region_abi;
-
-use self::machine::{Machine, validate_code};
-use self::region_abi::UserRegionAbi;
+use self::{
+    machine::{Machine, validate_code},
+    region_abi::UserRegionAbi,
+};
 
 /// Executes standard raw eBPF against one caller-owned fixed memory window.
 ///
@@ -182,6 +182,7 @@ impl EbpfUserSpaceExecutor {
     }
 
     #[cfg(test)]
+    #[inline]
     pub(crate) fn cache_snapshot(&self) -> Vec<CachedProgram> {
         self.cache.clone()
     }
@@ -319,6 +320,7 @@ impl EbpfUserSpaceExecutor {
 }
 
 impl Default for EbpfUserSpaceExecutor {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }
@@ -446,9 +448,11 @@ impl RegionExecutor for EbpfUserSpaceExecutor {
                 CandidateAvailabilityReason::Ready
             }
             // Emitting a kernel object is not proof that a privileged loader,
-            // the running kernel verifier, and attach point are ready.
+            // the running kernel verifier, and attach point are ready, and no
+            // loader carries a region whose ABI the boundary cannot express.
             (Target::Ebpf | Target::Xdp, ExecutionScope::LinuxKernel)
-                if kernel::loader_available() =>
+                if kernel::loader_available()
+                    && kernel::loadable_signature(region.function()) =>
             {
                 CandidateAvailabilityReason::Ready
             }
@@ -470,7 +474,7 @@ impl RegionExecutor for EbpfUserSpaceExecutor {
         };
         match scope {
             ExecutionScope::LinuxKernel => {
-                if !region.function().signature.params.is_empty() {
+                if !kernel::loadable_signature(region.function()) {
                     return Ok(false);
                 }
                 match self.compile_kernel(region, kind) {
@@ -1258,6 +1262,66 @@ mod tests {
         .run();
 
         assert_eq!(result, Ok(0x0102_0305));
+    }
+
+    #[test]
+    fn user_ebpf_runs_atomic_load_and_store_on_both_byte_orders() {
+        for order in [polyasm::ByteOrder::Little, polyasm::ByteOrder::Big] {
+            let mut function = Function::new(
+                "atomic_load_store",
+                Signature {
+                    params: vec![],
+                    returns: vec![GraphValueType::U32],
+                },
+            );
+            function.registers.extend([GraphValueType::U32; 2]);
+            function.blocks.push(BasicBlock::new(
+                vec![
+                    Instruction::Const {
+                        dst: 0,
+                        value: Immediate::U32(0x0102_0304),
+                    },
+                    // eBPF owns no atomic load or store encoding, so both
+                    // lower to the naturally aligned word access the kernel
+                    // verifier admits; the pair must still round-trip.
+                    Instruction::Atomic {
+                        order,
+                        operator: AtomicOperator::Store,
+                        width: MemoryWidth::U32,
+                        dst: polyasm::UNUSED_REGISTER,
+                        address: MemoryAddress::Stack(-4),
+                        src: 0,
+                        expected: None,
+                    },
+                    Instruction::Atomic {
+                        order,
+                        operator: AtomicOperator::Load,
+                        width: MemoryWidth::U32,
+                        dst: 1,
+                        address: MemoryAddress::Stack(-4),
+                        src: polyasm::UNUSED_REGISTER,
+                        expected: None,
+                    },
+                ],
+                Terminator::Return(vec![1]),
+            ));
+            let code = UserEbpfEmitter.emit(&function).unwrap();
+            let mut memory = LinearMemory::new(1).unwrap();
+            let mut host = UnsupportedHost;
+            let result = Machine::new(
+                &code,
+                RegionContext {
+                    function: 0,
+                    host: &mut host,
+                    memory: &mut memory,
+                },
+                0,
+            )
+            .unwrap()
+            .run();
+
+            assert_eq!(result, Ok(0x0102_0304), "{order:?}");
+        }
     }
 
     #[test]

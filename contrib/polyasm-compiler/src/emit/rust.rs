@@ -1,21 +1,24 @@
 extern crate alloc;
 
+mod instruction;
+mod names;
+mod orchestration;
+#[cfg(test)]
+mod tests;
+mod validation;
+mod value;
+
 use alloc::string::String;
 
 use crate::{error::Result, graph::Module};
 
 use super::canonicalize_aot;
 
-mod instruction;
-mod orchestration;
-mod validation;
-mod value;
-
-#[cfg(test)]
-mod tests;
-
-use orchestration::emit_structural;
-use validation::{CanonicalModule, emit_exact};
+use self::{
+    names::RegisterNames,
+    orchestration::emit_structural,
+    validation::{CanonicalModule, emit_exact},
+};
 
 /// Reverse Rust emission mode.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -36,8 +39,9 @@ impl RustEmitter {
         match mode {
             RustEmitMode::ExactDebug => emit_exact(module),
             RustEmitMode::Structural => {
+                let names = RegisterNames::recover(module);
                 let canonical = CanonicalModule::new(module)?;
-                emit_structural(canonical.module())
+                emit_structural(canonical.module(), &names)
             }
         }
     }

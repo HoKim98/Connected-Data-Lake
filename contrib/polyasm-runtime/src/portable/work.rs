@@ -2,6 +2,13 @@
 
 extern crate alloc;
 
+#[cfg(feature = "compiler")]
+mod demand;
+mod engine;
+#[cfg(feature = "compiler")]
+mod evidence;
+mod lifecycle;
+
 use alloc::{sync::Arc, vec::Vec};
 #[cfg(feature = "compiler")]
 use core::fmt;
@@ -18,19 +25,12 @@ use polyasm_compiler::{
     DemandRoot, DemandRootProvenance, ExecutionLane, GlobalPlacementEvidence,
     GlobalPlacementProof, MeasuredDemandSnapshot, MetricStream, ModuleDigest,
     PaperIndis2026, RegionAssignment, Workload, WorkloadGeometry,
-    target::Target,
+    environment::PlacementEnvironment, target::Target,
 };
 use polyasm_format::work::{Role, Work};
 use wasm_direct_core::dylib::{
     abi::{GuestFutureLayout, GuestPoll},
     handle::GuestWorkHandle,
-};
-
-use crate::{
-    error::{Error, ErrorKind, Result},
-    limits::Limits,
-    memory::LinearMemory,
-    syscall::Host,
 };
 
 #[cfg(feature = "compiler")]
@@ -39,37 +39,34 @@ use crate::{
     ExecutionScope, HybridExecutor, RegionExecution, RegionPreparation,
     RegionRoute, RuntimeOptimizer, Tier1RegionExecutor,
 };
+use crate::{
+    error::{Error, ErrorKind, Result},
+    limits::Limits,
+    memory::LinearMemory,
+    syscall::Host,
+};
 
 use super::{
     PortableArtifact, PortableGuestMemory, PortableHost, PortableInstance,
     UnsupportedPortableHost,
 };
 
+#[cfg(feature = "compiler")]
+use self::demand::{MeasuredWorkBudget, WorkDemandBudget, WorkDemandState};
+#[cfg(feature = "compiler")]
+pub use self::demand::{WorkDemand, WorkPollDemand};
+use self::engine::WorkEngine;
+#[cfg(feature = "compiler")]
+pub use self::evidence::{
+    WorkExecutionEvidence, WorkExecutionSummary, WorkInvocationEvidence,
+};
+pub use self::lifecycle::PolyasmWork;
+#[cfg(test)]
+use self::lifecycle::decode_layout;
+
 const GUEST_LAYOUT_ALIGN: usize = 4;
 const GUEST_LAYOUT_BYTES: usize = 6 * size_of::<u32>();
 const NO_LOCATION: u32 = u32::MAX;
-
-#[cfg(feature = "compiler")]
-mod demand;
-mod engine;
-#[cfg(feature = "compiler")]
-mod evidence;
-mod lifecycle;
-
-#[cfg(feature = "compiler")]
-use demand::{MeasuredWorkBudget, WorkDemandBudget, WorkDemandState};
-#[cfg(feature = "compiler")]
-pub use demand::{WorkDemand, WorkPollDemand};
-use engine::WorkEngine;
-#[cfg(all(feature = "compiler", test))]
-use evidence::demand_root_digest;
-#[cfg(feature = "compiler")]
-pub use evidence::{
-    WorkExecutionEvidence, WorkExecutionSummary, WorkInvocationEvidence,
-};
-pub use lifecycle::PolyasmWork;
-#[cfg(test)]
-use lifecycle::decode_layout;
 
 /// A single provider shared by graph regions and linked Pulley fallbacks.
 pub trait WorkHost: Host + PortableHost {}
@@ -82,6 +79,8 @@ pub struct PolyasmWorkModule<H = UnsupportedPortableHost> {
     artifact: Arc<PortableArtifact>,
     #[cfg(feature = "compiler")]
     domain: Option<Arc<polyasm::Module>>,
+    #[cfg(feature = "compiler")]
+    environment: Option<PlacementEnvironment>,
     host: H,
     limits: Limits,
 }
@@ -97,6 +96,8 @@ impl PolyasmWorkModule<UnsupportedPortableHost> {
             artifact: Arc::new(artifact),
             #[cfg(feature = "compiler")]
             domain: polyasm::decode(bytes).ok().map(Arc::new),
+            #[cfg(feature = "compiler")]
+            environment: None,
             host: UnsupportedPortableHost,
             limits: Limits::default(),
         })
@@ -126,6 +127,8 @@ where
             artifact: self.artifact,
             #[cfg(feature = "compiler")]
             domain: self.domain,
+            #[cfg(feature = "compiler")]
+            environment: self.environment,
             host,
             limits: self.limits,
         })
@@ -135,6 +138,28 @@ where
     #[inline]
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Replaces the placement environment every graph-unit solve reads.
+    ///
+    /// The default local environment carries no host identity, so no region
+    /// candidate acquires the `RegionTelemetryIdentity` a generation-2 lane
+    /// needs, and every region keeps the reference-only internal-Wasm
+    /// candidate. This runtime has no clock and cannot measure that cost
+    /// itself, so the caller supplies the host identity together with the
+    /// DRA, kernel-probe or Prometheus observations bound to it. The exact
+    /// identities to observe are published as each candidate's
+    /// `region_telemetry` by [`PolyasmWork::region_preparations`], and later
+    /// observations of those identities re-enter the running work through
+    /// [`PolyasmWork::refresh_placement`].
+    #[cfg(feature = "compiler")]
+    #[inline]
+    pub fn with_placement_environment(
+        mut self,
+        environment: PlacementEnvironment,
+    ) -> Self {
+        self.environment = Some(environment);
         self
     }
 }
@@ -151,6 +176,8 @@ where
             artifact: self.artifact.clone(),
             #[cfg(feature = "compiler")]
             domain: self.domain.clone(),
+            #[cfg(feature = "compiler")]
+            environment: self.environment.clone(),
             heap_alloc: table.heap_alloc(),
             heap_dealloc: table.heap_dealloc(),
             host: self.host.clone(),
@@ -166,6 +193,8 @@ pub struct PolyasmWorkTemplate<H> {
     artifact: Arc<PortableArtifact>,
     #[cfg(feature = "compiler")]
     domain: Option<Arc<polyasm::Module>>,
+    #[cfg(feature = "compiler")]
+    environment: Option<PlacementEnvironment>,
     heap_alloc: u32,
     heap_dealloc: u32,
     host: H,
@@ -307,6 +336,8 @@ where
             #[cfg(feature = "compiler")]
             domain: self.domain.clone(),
             #[cfg(feature = "compiler")]
+            environment: self.environment.clone(),
+            #[cfg(feature = "compiler")]
             geometry,
             host: self.host.clone(),
             memory,
@@ -351,6 +382,7 @@ fn memory_unavailable() -> Error {
 }
 
 #[cfg(feature = "compiler")]
+#[inline]
 fn missing_demand_bounds() -> Error {
     Error::new(ErrorKind::MissingDemandBounds, NO_LOCATION, NO_LOCATION)
 }

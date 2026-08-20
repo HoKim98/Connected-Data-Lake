@@ -3,7 +3,7 @@ use core::cell::{Cell, RefCell};
 
 #[cfg(feature = "compiler")]
 use polyasm::{
-    ByteOrder, Function as DomainFunction, Instruction, Module, Opcode,
+    ByteOrder, Function as DomainFunction, Instruction, Module,
     UNUSED_REGISTER, ValueType,
 };
 #[cfg(feature = "compiler")]
@@ -21,8 +21,9 @@ use wasm_direct_core::{
     dylib::handle::GuestWorkHandleExt, edma::result::Return,
 };
 
-use super::*;
 use crate::PortableGuestMemory;
+
+use super::*;
 
 const ALLOC_EVENT: u8 = 10;
 const HEAP_DEALLOC_EVENT: u8 = 11;
@@ -345,34 +346,10 @@ fn hybrid_artifact() -> Vec<u8> {
         Some(ValueType::U32),
         vec![ValueType::U32; 5],
         vec![
-            Instruction::call(
-                ValueType::U32,
-                1,
-                polyasm::UNUSED_REGISTER,
-                0,
-                7,
-            ),
-            Instruction::call(
-                ValueType::U32,
-                2,
-                polyasm::UNUSED_REGISTER,
-                0,
-                8,
-            ),
-            Instruction::call(
-                ValueType::U32,
-                3,
-                polyasm::UNUSED_REGISTER,
-                0,
-                9,
-            ),
-            Instruction::call(
-                ValueType::U32,
-                4,
-                polyasm::UNUSED_REGISTER,
-                0,
-                10,
-            ),
+            Instruction::call(ValueType::U32, 1, UNUSED_REGISTER, 0, 7),
+            Instruction::call(ValueType::U32, 2, UNUSED_REGISTER, 0, 8),
+            Instruction::call(ValueType::U32, 3, UNUSED_REGISTER, 0, 9),
+            Instruction::call(ValueType::U32, 4, UNUSED_REGISTER, 0, 10),
             Instruction::return_(ValueType::U32, 4),
         ],
     ));
@@ -395,17 +372,7 @@ fn hybrid_artifact() -> Vec<u8> {
             vec![Instruction::portable_fallback(record)],
         ));
     }
-    let mut kernel_code = vec![
-        Instruction::new(
-            Opcode::Nop,
-            ValueType::I32,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            0,
-        );
-        8
-    ];
+    let mut kernel_code = vec![Instruction::nop(); 8];
     kernel_code.extend([
         Instruction::branch(9),
         Instruction::constant(ValueType::U32, 0, 1),
@@ -924,6 +891,59 @@ fn domain_work_records_tier_one_candidates_and_runs_the_global_optimum() {
 
 #[cfg(feature = "compiler")]
 #[test]
+fn a_supplied_placement_environment_publishes_exact_region_identities() {
+    let bytes = hybrid_artifact();
+    let workload = Workload::queries(1);
+    let mut work = PolyasmWorkModule::decode(&bytes)
+        .unwrap()
+        .get(WORK_ID)
+        .unwrap()
+        .instantiate_with_workload_and_demand(workload, TEST_WORK_DEMAND)
+        .unwrap();
+    assert_eq!(work.start(), GuestPoll::Ready);
+    // The default local environment has no host identity, so no candidate can
+    // name a region a collector could ever observe.
+    assert!(work.region_preparations().iter().all(|prepared| {
+        prepared
+            .candidates
+            .iter()
+            .all(|candidate| candidate.region_telemetry.is_none())
+    }));
+
+    let host = ModuleDigest::from_bytes(b"polyasm-work-environment-test-host");
+    let mut placement = AutoPlacement::local(workload).unwrap();
+    placement.environment_mut().host_identity = Some(host);
+    let mut work = PolyasmWorkModule::decode(&bytes)
+        .unwrap()
+        .with_placement_environment(placement.environment().clone())
+        .get(WORK_ID)
+        .unwrap()
+        .instantiate_with_workload_and_demand(workload, TEST_WORK_DEMAND)
+        .unwrap();
+    assert_eq!(work.start(), GuestPoll::Ready);
+    let mut observable = 0_usize;
+    for prepared in work.region_preparations() {
+        for candidate in &prepared.candidates {
+            // A reference-only lane prices a complete guest path, never this
+            // closed region, so it stays unobservable by construction.
+            if candidate.reference_only {
+                assert!(candidate.region_telemetry.is_none());
+                continue;
+            }
+            let region = candidate.region_telemetry.as_ref().unwrap();
+            assert_eq!(region.activation, candidate.activation);
+            assert_eq!(region.block, prepared.block);
+            assert_eq!(region.function, prepared.function);
+            assert_eq!(region.host, host);
+            assert_eq!(region.workload, workload);
+            observable = observable.checked_add(1).unwrap();
+        }
+    }
+    assert!(observable != 0);
+}
+
+#[cfg(feature = "compiler")]
+#[test]
 fn hybrid_work_requires_and_enforces_complete_lifecycle_demand() {
     let module = PolyasmWorkModule::decode(&hybrid_artifact()).unwrap();
     let template = module.get(WORK_ID).unwrap();
@@ -1056,7 +1076,7 @@ fn conservative_completion_consumes_dealloc_once_and_rejects_unready_work() {
         )
         .unwrap();
     let plan_epoch = work.plan_epoch();
-    let plan_fingerprint = work.placement_evidence().unwrap().plan_fingerprint;
+    let committed_plan = work.placement_evidence().unwrap().clone();
     let preparations = preparation_plan(work.region_preparations());
 
     assert_eq!(
@@ -1080,10 +1100,7 @@ fn conservative_completion_consumes_dealloc_once_and_rejects_unready_work() {
         work.role_function(Role::Dealloc),
     );
     assert_eq!(work.plan_epoch(), plan_epoch);
-    assert_eq!(
-        work.placement_evidence().unwrap().plan_fingerprint,
-        plan_fingerprint,
-    );
+    assert_eq!(work.placement_evidence().unwrap(), &committed_plan);
     assert_eq!(preparation_plan(work.region_preparations()), preparations,);
     assert_eq!(
         work.complete_execution().unwrap_err().kind(),
@@ -1103,10 +1120,7 @@ fn conservative_completion_consumes_dealloc_once_and_rejects_unready_work() {
     let second_summary = work.complete_execution().unwrap();
     assert_eq!(second_summary, first_summary);
     assert_eq!(work.plan_epoch(), plan_epoch);
-    assert_eq!(
-        work.placement_evidence().unwrap().plan_fingerprint,
-        plan_fingerprint,
-    );
+    assert_eq!(work.placement_evidence().unwrap(), &committed_plan);
     assert_eq!(preparation_plan(work.region_preparations()), preparations,);
 
     assert_eq!(work.start(), GuestPoll::Pending);
@@ -1437,7 +1451,19 @@ fn request_workload_replans_transactionally_without_input_only_target_claims() {
         .instantiate_with_workload_and_demand(workload(256), TEST_WORK_DEMAND)
         .unwrap();
     let small_epoch = work.plan_epoch();
-    let small_fingerprint = work.placement_evidence().unwrap().plan_fingerprint;
+    let plan_values = |evidence: &GlobalPlacementEvidence| {
+        (
+            evidence.activation_setup_ns,
+            evidence.activation_variable_ns,
+            evidence.demand,
+            evidence.entry,
+            evidence.equation,
+            evidence.objective_ns,
+            evidence.region_cost_ns,
+            evidence.workload,
+        )
+    };
+    let small_plan_values = plan_values(work.placement_evidence().unwrap());
     let small_preparations = work.region_preparations().to_vec();
     let selected_plan = |preparations: &[RegionPreparation]| {
         preparations
@@ -1485,8 +1511,8 @@ fn request_workload_replans_transactionally_without_input_only_target_claims() {
     let _ = small_again_update.invalidated_regions();
     assert!(work.plan_epoch() > large_epoch);
     assert_eq!(
-        work.placement_evidence().unwrap().plan_fingerprint,
-        small_fingerprint
+        plan_values(work.placement_evidence().unwrap()),
+        small_plan_values
     );
     assert_eq!(
         selected_plan(work.region_preparations()),
@@ -1895,7 +1921,8 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     entry_once_root.demand_roots[0].invocations_per_query = 1;
     entry_once_root.demand_roots[0].provenance =
         DemandRootProvenance::EntryOnce;
-    let digest = demand_root_digest(&entry_once_root.demand_roots);
+    let digest =
+        polyasm_compiler::root_multiset_digest(&entry_once_root.demand_roots);
     let placement = entry_once_root.placement.as_mut().unwrap();
     placement.demand_roots = entry_once_root.demand_roots.clone();
     let DemandEvidence::Conservative {

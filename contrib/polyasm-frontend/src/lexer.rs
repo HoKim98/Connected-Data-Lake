@@ -1,8 +1,6 @@
-use core::fmt;
-
 use wasm_direct_core::error::{Error, error};
 
-/// An external token consumed by the generated LALRPOP parser.
+/// A lexical token consumed by the recursive-descent source parser.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Token {
     Ampersand,
@@ -66,16 +64,11 @@ pub(crate) enum Token {
     Wrap,
 }
 
-impl fmt::Display for Token {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        fmt::Debug::fmt(self, formatter)
-    }
-}
-
 /// A deterministic, allocation-free token source.
 ///
 /// This lexer performs no grammar reductions and constructs no AST nodes.
-/// Those operations belong exclusively to the generated LALRPOP parser.
+/// Those operations belong exclusively to `parser.rs` and its expression
+/// module.
 pub(crate) struct Lexer<'input> {
     bytes: &'input [u8],
     cursor: usize,

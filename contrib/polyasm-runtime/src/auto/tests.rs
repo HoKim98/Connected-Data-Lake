@@ -3,7 +3,7 @@ use core::cell::{Cell, RefCell};
 
 use polyasm::{
     ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
-    Instruction, Module, Opcode, Syscall, UNUSED_REGISTER, ValueType,
+    Instruction, Module, Opcode, Syscall, ValueType,
 };
 use polyasm_compiler::{
     BuiltinCost, Capability, DemandRoot, ExecutionLane, GlobalPlacementProof,
@@ -16,11 +16,12 @@ use polyasm_compiler::{
     lower_module, specialize_closed_calls,
 };
 
-use super::*;
 use crate::{
     HybridExecutor, LinearMemory, LoopbackHost, PAGE_SIZE, RegionExecutor,
     RuntimeOptimizer,
 };
+
+use super::*;
 
 const TEST_DEVICE_RUNTIME_FINGERPRINT: ModuleDigest =
     ModuleDigest::from_words([0x7465_7374, 1, 2, 3]);
@@ -35,17 +36,7 @@ fn generation_two_exact(
 }
 
 fn guest() -> Module {
-    let mut code = vec![
-        Instruction::new(
-            Opcode::Nop,
-            ValueType::I32,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            0,
-        );
-        8
-    ];
+    let mut code = vec![Instruction::nop(); 8];
     code.extend([
         Instruction::branch(9),
         Instruction::constant(ValueType::U64, 0, 1),
@@ -1012,10 +1003,6 @@ fn regional_cost_ignores_broad_activation_execution_telemetry() {
     });
     let kernel = placement.plan(&module, &BuiltinCost::default()).unwrap();
     assert_eq!(kernel.assignments()[0].lane, ExecutionLane::EbpfKernel);
-    assert_ne!(
-        user.evidence().plan_fingerprint,
-        kernel.evidence().plan_fingerprint,
-    );
 }
 
 #[test]

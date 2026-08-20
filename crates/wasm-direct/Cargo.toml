@@ -20,8 +20,32 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["tracing", "wasmer-full"]
+default = ["bench", "gateway-wasmtime", "tracing"]
 full = ["builtins-extra", "opentelemetry-otlp"]
+
+# Benchmarks
+bench = [
+    "dep:criterion",
+    "dep:jiff",
+    "dep:pprof",
+    "dep:regex",
+    "dep:tempfile",
+    "gateway-wasmtime",
+    "wasm-direct-core/criterion",
+    "wasm-direct-core/dylib-wasm-wasmer",
+    "wasm-direct-core/object",
+    "wasmer-full",
+]
+
+# The signed S3 measurement client. It carries no execution engine at all:
+# the compared gateways are separate one-engine binaries, and one identical
+# client measures both.
+bench-http = [
+    "dep:httparse",
+    "dep:jiff",
+    "dep:wasm-direct-s3v4",
+    "wasm-direct-s3v4/std",
+]
 
 # Builtin extra rings
 builtins-extra = ["wasm-direct-core/builtins-extra"]
@@ -39,6 +63,10 @@ wasmer-runtime-wamr = ["wasm-direct-core/wasmer-runtime-wamr"]
 # Debugging
 debug-counter = ["wasm-direct-core/debug-counter"]
 
+# Gateway engines
+gateway-wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
+polyasm-engine = ["dep:polyasm-host", "dep:polyasm-runtime"]
+
 # OpenTelemetry
 opentelemetry-otlp = ["tracing", "wasm-direct-core/opentelemetry-otlp"]
 
@@ -55,11 +83,18 @@ tracing-debug = ["wasm-direct-core/tracing-debug"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = [
-    "criterion",
-    "object",
+    "atomic-cas",
+    "builtins-full",
+    "coroutine",
+    "dylib-native",
+    "edma-full",
+    "epipe-full",
+    "hw",
+    "macros",
+    "mmap",
     "panic",
+    "runtime",
     "serde-json",
-    "standalone",
     "std",
 ] }
 wasm-direct-http = { workspace = true, features = [
@@ -68,10 +103,14 @@ wasm-direct-http = { workspace = true, features = [
     "serde",
     "std",
 ] }
+wasm-direct-s3v4 = { workspace = true, optional = true }
 
 # Benchmark
-criterion = { workspace = true, features = ["async", "plotters"] }
-pprof = { workspace = true, features = [
+criterion = { workspace = true, optional = true, features = [
+    "async",
+    "plotters",
+] }
+pprof = { workspace = true, optional = true, features = [
     "cpp",
     "criterion",
     "flamegraph",
@@ -91,9 +130,14 @@ clap = { workspace = true, features = [
     "unicode",
     "usage",
 ] }
-jiff = { workspace = true, features = ["std"] }
-regex = { workspace = true, features = ["std"] }
-tempfile = { workspace = true }
+httparse = { workspace = true, optional = true, features = ["std"] }
+jiff = { workspace = true, optional = true, features = ["std"] }
+regex = { workspace = true, optional = true, features = ["std"] }
+tempfile = { workspace = true, optional = true }
+
+# PolyASM
+polyasm-host = { workspace = true, optional = true, features = ["runtime"] }
+polyasm-runtime = { workspace = true, optional = true, features = ["portable"] }
 
 # Tracing
 tracing = { workspace = true, optional = true, features = ["std"] }

@@ -38,6 +38,7 @@ pub const fn compiler_id(namespace: &str, name: &str) -> u32 {
     HASHED_ID | (hash & !HASHED_ID)
 }
 
+#[inline]
 const fn hash_byte(hash: u32, byte: u8) -> u32 {
     (hash ^ byte as u32).wrapping_mul(FNV_PRIME)
 }
@@ -221,7 +222,7 @@ pub fn decode(section: &Section) -> Result<Table> {
     {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
     }
-    let mut cursor = Cursor::new(section.contents());
+    let mut cursor = Cursor::new(section.contents(), 0);
     let heap_alloc = cursor.u32()?;
     let heap_dealloc = cursor.u32()?;
     let work_count = cursor.count(MAX_WORKS)?;
@@ -322,80 +323,20 @@ fn verify_manifest(manifest: &[u8]) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug)]
-struct Writer(Vec<u8>);
-
-impl Writer {
-    fn with_capacity(capacity: usize) -> Result<Self> {
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(capacity)
-            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-        Ok(Self(bytes))
-    }
-
-    #[inline]
-    fn bytes(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes)
-    }
-
-    #[inline]
-    fn u32(&mut self, value: u32) {
-        self.bytes(&value.to_le_bytes())
+little_endian_writer! {
+    #[derive(Debug)]
+    struct Writer {
+        u32,
+        with_capacity,
     }
 }
 
-#[derive(Copy, Clone, Debug)]
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
-
-impl<'a> Cursor<'a> {
-    #[inline]
-    const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, position: 0 }
-    }
-
-    fn count(&mut self, maximum: usize) -> Result<usize> {
-        let count = self.len()?;
-        if count > maximum {
-            return Err(self.error(ErrorKind::LimitExceeded));
-        }
-        Ok(count)
-    }
-
-    #[inline]
-    fn error(&self, kind: ErrorKind) -> Error {
-        Error::at_offset(kind, self.position.min(u32::MAX as usize) as u32)
-    }
-
-    fn len(&mut self) -> Result<usize> {
-        usize::try_from(self.u32()?)
-            .map_err(|_| self.error(ErrorKind::LimitExceeded))
-    }
-
-    #[inline]
-    const fn remaining(&self) -> usize {
-        self.bytes.len() - self.position
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8]> {
-        let end = self
-            .position
-            .checked_add(len)
-            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
-        let bytes = self
-            .bytes
-            .get(self.position..end)
-            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
-        self.position = end;
-        Ok(bytes)
-    }
-
-    #[inline]
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+little_endian_cursor! {
+    #[derive(Copy, Clone, Debug)]
+    struct Cursor {
+        count,
+        len,
+        u32,
     }
 }
 

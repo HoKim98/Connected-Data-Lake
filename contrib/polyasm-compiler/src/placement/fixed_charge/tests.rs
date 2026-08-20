@@ -2,9 +2,6 @@ use alloc::{string::String, vec, vec::Vec};
 
 use polyasm::{Function, Instruction, Module as BytecodeModule, ValueType};
 
-use super::super::test_support::*;
-use super::super::*;
-use super::*;
 use crate::{
     cost::{LaneTargetCost, SharedActivationCost, TransferCost},
     environment::{
@@ -15,6 +12,10 @@ use crate::{
     partition::Region,
     target::Target,
 };
+
+use super::super::test_support::*;
+use super::super::*;
+use super::*;
 
 #[test]
 fn unavailable_candidates_do_not_consume_the_exact_search_limit() {
@@ -132,10 +133,6 @@ fn zero_demand_regions_defer_readiness_setup_but_keep_plan_identity() {
     assert_eq!(
         eight.evidence().objective_ns - seven.evidence().objective_ns,
         reached,
-    );
-    assert_ne!(
-        seven.evidence().plan_fingerprint,
-        eight.evidence().plan_fingerprint,
     );
 }
 

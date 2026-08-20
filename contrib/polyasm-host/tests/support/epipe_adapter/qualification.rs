@@ -17,7 +17,9 @@ use polyasm_runtime::{
 };
 use wasm_direct_core::error::{Error, ErrorKind};
 
-use super::{DEFAULT_CAPABILITY, environment_u64, invalid_input};
+use super::{
+    DEFAULT_CAPABILITY, environment_u64, host_identity, invalid_input,
+};
 
 const QUALIFICATION_VALUE: &str = "POLYASM_EPIPE_QUALIFICATION_VALUE";
 const QUALIFICATION_ACTIVATION_SETUP_NS: u64 = 1;
@@ -31,7 +33,7 @@ pub(super) fn run_lane_qualifications() -> Result<(), Error> {
     let challenge =
         u32::try_from(environment_u64(QUALIFICATION_VALUE, DEFAULT_CAPABILITY))
             .map_err(|_| invalid_input())?;
-    let host = qualification_host_identity()?;
+    let host = host_identity()?;
     println!(
         "POLYASM_EPIPE_LANE_QUALIFICATION_EVIDENCE v=1 \
          telemetry=deterministic-supplied-algorithmic-fixture \
@@ -392,15 +394,6 @@ fn execution_matches(
         && execution.region_sequence == prepared.region_sequence
         && execution.scope == prepared.scope
         && execution.target == prepared.target
-}
-
-fn qualification_host_identity() -> Result<ModuleDigest, Error> {
-    let executable = std::env::current_exe().map_err(|_| invalid_input())?;
-    let bytes = std::fs::read(executable).map_err(|_| invalid_input())?;
-    let host = ModuleDigest::from_bytes(&bytes);
-    (host != ModuleDigest::ZERO)
-        .then_some(host)
-        .ok_or_else(invalid_input)
 }
 
 fn reference_activation(lane: ExecutionLane) -> ActivationIdentity {

@@ -6,23 +6,33 @@ mod tests;
 
 use alloc::{string::ToString, vec, vec::Vec};
 
-use ranges::{
-    ValueRange, analyze_ranges, exact_register, memory_address, transfer_ranges,
-};
-
 use crate::{
     capability::Capability,
     error::{Error, ErrorKind, Result},
     graph::{
-        AtomicOperator, BasicBlock, BinaryOperator, BranchLikelihood,
+        AtomicOperator, BasicBlock, BinaryOperator, BlockId, BranchLikelihood,
         CallableKind, CompareOperator, DebugSource, Function, Immediate,
         Instruction, MemoryWidth, Module, Operand, Signature, SourceMapping,
         Terminator, UnaryOperator, ValueType,
     },
 };
 
+use self::ranges::{
+    ValueRange, analyze_ranges, exact_register, memory_address, transfer_ranges,
+};
+
 /// Lowers the executable `polyasm` bytecode model into compiler CFGs.
+#[inline]
 pub fn lower_module(module: &polyasm::Module) -> Result<Module> {
+    lower_module_with_block_starts(module).map(|(module, _)| module)
+}
+
+/// Lowers the module and reports the bytecode program counter beginning each
+/// retained block, so a caller can restate a graph proof in the bytecode
+/// statement coordinates [`polyasm::always_block_starts`] partitions.
+pub fn lower_module_with_block_starts(
+    module: &polyasm::Module,
+) -> Result<(Module, Vec<Vec<u32>>)> {
     polyasm::verify(module).map_err(|error| {
         let mut output = Error::new(ErrorKind::InvalidControlFlow);
         if let Some(function) = error.function() {
@@ -50,15 +60,31 @@ pub fn lower_module(module: &polyasm::Module) -> Result<Module> {
         );
     }
     let debug = rust_debug_source(module, &lowered)?;
-    Ok(Module {
-        functions: lowered.into_iter().map(|item| item.function).collect(),
-        entry: Some(module.entry()),
-        memory_pages: module.memory_pages(),
-        debug,
-    })
+    let block_starts = lowered.iter().map(retained_block_starts).collect();
+    Ok((
+        Module {
+            functions: lowered.into_iter().map(|item| item.function).collect(),
+            entry: Some(module.entry()),
+            memory_pages: module.memory_pages(),
+            debug,
+        },
+        block_starts,
+    ))
+}
+
+fn retained_block_starts(lowered: &LoweredFunction) -> Vec<u32> {
+    let mut starts = vec![0_u32; lowered.function.blocks.len()];
+    for (block, &start) in lowered.starts.iter().enumerate() {
+        if let Some(retained) = lowered.block_map.get(block).copied().flatten()
+        {
+            starts[retained as usize] = start;
+        }
+    }
+    starts
 }
 
 /// Lowers one verified linear bytecode function into basic blocks.
+#[inline]
 pub fn lower_function(function: &polyasm::Function) -> Result<Function> {
     lower_function_with_memory(function, None, None).map(|item| item.function)
 }
@@ -66,6 +92,7 @@ pub fn lower_function(function: &polyasm::Function) -> Result<Function> {
 struct LoweredFunction {
     block_map: Vec<Option<u32>>,
     function: Function,
+    starts: Vec<u32>,
 }
 
 fn lower_function_with_memory(
@@ -231,6 +258,7 @@ fn lower_function_with_memory(
     Ok(LoweredFunction {
         block_map: normalized.block_map,
         function,
+        starts,
     })
 }
 
@@ -269,7 +297,8 @@ fn lower_signature(function: &polyasm::Function) -> Signature {
 }
 
 fn block_starts(function: &polyasm::Function) -> Result<Vec<u32>> {
-    let mut starts = vec![0_u32];
+    let mut starts = polyasm::always_block_starts(function)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidControlFlow))?;
     for range in function
         .always_scopes()
         .iter()
@@ -284,33 +313,13 @@ fn block_starts(function: &polyasm::Function) -> Result<Vec<u32>> {
         }
     }
     for (pc, instruction) in function.code().iter().enumerate() {
-        let next = pc + 1;
+        // A call is the offload boundary section 6 partitions regions on, so
+        // the lowered partition refines the bytecode one at every call site.
         if instruction.opcode == polyasm::Opcode::Call {
             starts.push(pc as u32);
-            if next < function.code().len() {
-                starts.push(next as u32);
+            if pc + 1 < function.code().len() {
+                starts.push(pc as u32 + 1);
             }
-        }
-        if matches!(
-            instruction.opcode,
-            polyasm::Opcode::Branch | polyasm::Opcode::BranchIf
-        ) {
-            starts.push(
-                u32::try_from(instruction.immediate)
-                    .map_err(|_| Error::new(ErrorKind::InvalidControlFlow))?,
-            );
-        }
-        if next < function.code().len()
-            && matches!(
-                instruction.opcode,
-                polyasm::Opcode::Branch
-                    | polyasm::Opcode::BranchIf
-                    | polyasm::Opcode::PortableFallback
-                    | polyasm::Opcode::Return
-                    | polyasm::Opcode::Trap
-            )
-        {
-            starts.push(next as u32);
         }
     }
     starts.sort_unstable();
@@ -434,7 +443,9 @@ fn lower_hints(
                 continue;
             }
             match hint.kind {
-                polyasm::HintKind::Machine => {
+                polyasm::HintKind::Machine
+                    if is_latch(block, block_index as BlockId) =>
+                {
                     block.loop_bound = Some(
                         block
                             .loop_bound
@@ -449,10 +460,23 @@ fn lower_hints(
                     block.branch_likelihood =
                         Some(BranchLikelihood::from_hint(hint.value));
                 }
-                polyasm::HintKind::Compiler | polyasm::HintKind::Runtime => {}
+                polyasm::HintKind::Machine
+                | polyasm::HintKind::Compiler
+                | polyasm::HintKind::Runtime => {}
             }
         }
     }
+}
+
+/// Returns whether the block closes a loop, so a machine hint bounds how many
+/// times it runs. Every consumer reads a loop bound from the latch of a back
+/// edge, and a loop header runs once more than its latch does.
+fn is_latch(block: &BasicBlock, block_index: BlockId) -> bool {
+    let mut latch = false;
+    block
+        .terminator
+        .visit_successors(|successor| latch |= successor <= block_index);
+    latch
 }
 
 fn fold_exact_definition(
@@ -635,8 +659,12 @@ fn lower_instruction(
         | P::AtomicAndBig
         | P::AtomicExchangeLittle
         | P::AtomicExchangeBig
+        | P::AtomicLoadLittle
+        | P::AtomicLoadBig
         | P::AtomicOrLittle
         | P::AtomicOrBig
+        | P::AtomicStoreLittle
+        | P::AtomicStoreBig
         | P::AtomicXorLittle
         | P::AtomicXorBig => Instruction::Atomic {
             order: instruction
@@ -649,7 +677,11 @@ fn lower_instruction(
                 P::AtomicExchangeLittle | P::AtomicExchangeBig => {
                     AtomicOperator::Exchange
                 }
+                P::AtomicLoadLittle | P::AtomicLoadBig => AtomicOperator::Load,
                 P::AtomicOrLittle | P::AtomicOrBig => AtomicOperator::Or,
+                P::AtomicStoreLittle | P::AtomicStoreBig => {
+                    AtomicOperator::Store
+                }
                 P::AtomicXorLittle | P::AtomicXorBig => AtomicOperator::Xor,
                 _ => unreachable!(),
             },

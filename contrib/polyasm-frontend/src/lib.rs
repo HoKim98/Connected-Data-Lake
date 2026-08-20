@@ -1,4 +1,4 @@
-//! LALRPOP-generated no-std Rust, C, and C++ source frontend for PolyASM.
+//! Self-authored no-std Rust, C, and C++ source frontend for PolyASM.
 //!
 //! Debug source records are transport-neutral correlation metadata. Metrics
 //! and telemetry transports, heterogeneous-device selection, and architecture
@@ -8,8 +8,6 @@
 #![no_std]
 
 extern crate alloc;
-#[cfg(feature = "std")]
-extern crate std;
 
 pub extern crate polyasm;
 pub extern crate wasm_direct_core;
@@ -45,16 +43,19 @@ use polyasm::Module;
 use wasm_direct_core::result::Result;
 
 /// Compiles a dependency-free C translation unit into a PolyASM module.
+#[inline]
 pub fn compile_c(source: &str, options: CompileOptions) -> Result<Module> {
     self::compile(source, SourceLanguage::C, options)
 }
 
 /// Compiles a dependency-free C++ translation unit into a PolyASM module.
+#[inline]
 pub fn compile_cpp(source: &str, options: CompileOptions) -> Result<Module> {
     self::compile(source, SourceLanguage::Cpp, options)
 }
 
 /// Compiles a dependency-free Rust source unit into a PolyASM module.
+#[inline]
 pub fn compile_rust(source: &str, options: CompileOptions) -> Result<Module> {
     self::compile(source, SourceLanguage::Rust, options)
 }

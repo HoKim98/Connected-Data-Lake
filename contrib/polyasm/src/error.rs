@@ -3,7 +3,6 @@ use core::fmt;
 /// A PolyASM validation or decoding failure category.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
-    ChecksumMismatch,
     DuplicateFunction,
     InvalidBranch,
     InvalidCall,
@@ -115,27 +114,11 @@ impl fmt::Display for Error {
     }
 }
 
-#[cfg(feature = "std")]
-impl From<Error> for wasm_direct_core::error::Error {
-    fn from(error: Error) -> Self {
-        use wasm_direct_core::error::ErrorKind as CoreErrorKind;
-
-        let kind = match error.kind {
-            ErrorKind::LimitExceeded => CoreErrorKind::OutOfMemory,
-            ErrorKind::UnsupportedInstruction
-            | ErrorKind::UnsupportedVersion => CoreErrorKind::Unsupported,
-            _ => CoreErrorKind::InvalidData,
-        };
-        Self::from_kind(kind)
-    }
-}
-
 impl From<polyasm_format::Error> for Error {
     fn from(error: polyasm_format::Error) -> Self {
         use polyasm_format::ErrorKind as WireErrorKind;
 
         let kind = match error.kind() {
-            WireErrorKind::ChecksumMismatch => ErrorKind::ChecksumMismatch,
             WireErrorKind::InvalidEntry => ErrorKind::InvalidEntry,
             WireErrorKind::InvalidHeader | WireErrorKind::InvalidSection => {
                 ErrorKind::InvalidSection

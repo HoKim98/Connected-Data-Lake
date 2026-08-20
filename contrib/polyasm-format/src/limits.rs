@@ -15,7 +15,7 @@ pub const MAX_PULLEY_DATA: usize = u16::MAX as usize;
 /// Maximum relocations attached to one Pulley32 function or data object.
 pub const MAX_PULLEY_RELOCATIONS: usize = 16_777_216;
 
-/// Maximum bytes in one independently checksummed section.
+/// Maximum bytes in one independently bounded section.
 pub const MAX_SECTION_BYTES: usize = 1_073_741_824;
 
 /// Maximum sections in one module.

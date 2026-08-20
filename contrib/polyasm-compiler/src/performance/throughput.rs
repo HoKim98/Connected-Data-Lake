@@ -58,10 +58,17 @@ impl<const SAMPLES: usize> VerificationCampaign<SAMPLES> {
         Self { samples }
     }
 
-    /// Returns the raw samples in collection order.
-    #[inline]
-    pub const fn samples(&self) -> &[VerificationThroughput; SAMPLES] {
-        &self.samples
+    /// Returns the median observed throughput for an odd, non-empty campaign.
+    pub fn median_instructions_per_second(&self) -> Option<u128> {
+        if SAMPLES == 0 || SAMPLES.is_multiple_of(2) {
+            return None;
+        }
+        let mut values = [0_u128; SAMPLES];
+        for (value, sample) in values.iter_mut().zip(&self.samples) {
+            *value = sample.instructions_per_second()?;
+        }
+        values.sort_unstable();
+        Some(values[SAMPLES / 2])
     }
 
     /// Returns the minimum observed throughput.
@@ -75,17 +82,10 @@ impl<const SAMPLES: usize> VerificationCampaign<SAMPLES> {
             .filter(|_| SAMPLES != 0)
     }
 
-    /// Returns the median observed throughput for an odd, non-empty campaign.
-    pub fn median_instructions_per_second(&self) -> Option<u128> {
-        if SAMPLES == 0 || SAMPLES.is_multiple_of(2) {
-            return None;
-        }
-        let mut values = [0_u128; SAMPLES];
-        for (value, sample) in values.iter_mut().zip(&self.samples) {
-            *value = sample.instructions_per_second()?;
-        }
-        values.sort_unstable();
-        Some(values[SAMPLES / 2])
+    /// Returns the raw samples in collection order.
+    #[inline]
+    pub const fn samples(&self) -> &[VerificationThroughput; SAMPLES] {
+        &self.samples
     }
 
     /// Returns whether every independent sample strictly exceeds FERIVer's

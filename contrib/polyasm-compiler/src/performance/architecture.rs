@@ -49,12 +49,12 @@ impl VerificationArchitecture {
             && other.checkpoint_on_mismatch
     }
 
-    /// Returns whether this path removes FERIVer's published host-side
-    /// transport, replay, QEMU, and reconstruction stages.
+    /// Returns whether this path removes FERIVer's published transport,
+    /// replay, QEMU, and reconstruction stages.
     ///
     /// This is an implementation-path fact only. It is not converted into a
     /// performance result without wall-clock samples.
-    pub const fn removes_published_host_stages(self, other: Self) -> bool {
+    pub const fn removes_published_framework_stages(self, other: Self) -> bool {
         self.shared_fixed_trace
             && !other.shared_fixed_trace
             && !self.transport_required
@@ -160,8 +160,12 @@ mod tests {
         assert!(!polyasm.model_replay_required);
         assert_eq!(polyasm.fpga_luts, None);
         assert!(polyasm.covers_observation_surface(FERIVER_ARCHITECTURE));
-        assert!(polyasm.removes_published_host_stages(FERIVER_ARCHITECTURE));
+        assert!(
+            polyasm.removes_published_framework_stages(FERIVER_ARCHITECTURE)
+        );
         assert!(!FERIVER_ARCHITECTURE.covers_observation_surface(polyasm));
-        assert!(!FERIVER_ARCHITECTURE.removes_published_host_stages(polyasm));
+        assert!(
+            !FERIVER_ARCHITECTURE.removes_published_framework_stages(polyasm)
+        );
     }
 }

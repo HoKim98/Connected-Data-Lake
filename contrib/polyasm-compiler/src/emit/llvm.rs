@@ -13,6 +13,7 @@ pub struct LlvmBridgeEmitter;
 
 impl LlvmBridgeEmitter {
     /// Emits an LLVM textual module without loading or executing LLVM.
+    #[inline]
     pub fn emit(&self, module: &Module) -> Result<String> {
         enabled::emit_module(module)
     }
@@ -711,6 +712,7 @@ mod enabled {
             }
         }
 
+        #[inline]
         fn is_pointer(&self, value: Value) -> bool {
             self.pointers.contains(&value)
         }
@@ -845,6 +847,7 @@ mod enabled {
         }
     }
 
+    #[inline]
     fn fmt_error(_: core::fmt::Error) -> Error {
         Error::new(ErrorKind::ArithmeticOverflow)
     }

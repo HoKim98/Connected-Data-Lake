@@ -10,7 +10,6 @@ use cranelift_codegen::{
     },
 };
 
-use super::value::{decode_load, decode_store, register_ty};
 use crate::{
     bridge::{AotSourceKind, memory_flags},
     error::{Error, ErrorKind, Result},
@@ -19,6 +18,8 @@ use crate::{
         MemoryUpperBound, MemoryWidth, ValueType,
     },
 };
+
+use super::value::{decode_load, decode_store, register_ty};
 
 pub(super) fn decode_effect(
     annotations: &Function,
@@ -231,25 +232,14 @@ fn decode_atomic(
         .find(|&inst| {
             matches!(
                 clif.dfg.insts[inst].opcode(),
-                Opcode::AtomicRmw | Opcode::AtomicCas
+                Opcode::AtomicCas
+                    | Opcode::AtomicLoad
+                    | Opcode::AtomicRmw
+                    | Opcode::AtomicStore
             )
         })
         .ok_or(Error::new(ErrorKind::UnsupportedOpcode))?;
-    let store = group
-        .last()
-        .copied()
-        .ok_or(Error::new(ErrorKind::UnsupportedOpcode))?;
-    let (dst, stored) = decode_store(clif, store)?;
-    let atomic_result = clif
-        .dfg
-        .inst_results(atomic)
-        .first()
-        .copied()
-        .ok_or(Error::new(ErrorKind::InvalidSignature))?;
-    if stored != atomic_result {
-        return Err(Error::new(ErrorKind::UnsupportedOpcode));
-    }
-    let mut used = vec![atomic, store];
+    let mut used = vec![atomic];
     let proof = memory_proof(annotations, block, index);
     let (order, operator, address, source, expected) =
         match clif.dfg.insts[atomic] {
@@ -262,7 +252,7 @@ fn decode_atomic(
                 byte_order(flags)?,
                 atomic_operator(op)?,
                 args[0],
-                args[1],
+                Some(args[1]),
                 None,
             ),
             InstructionData::AtomicCas {
@@ -273,19 +263,70 @@ fn decode_atomic(
                 byte_order(flags)?,
                 AtomicOperator::CompareExchange,
                 args[0],
-                args[2],
+                Some(args[2]),
                 Some(args[1]),
+            ),
+            InstructionData::LoadNoOffset {
+                opcode: Opcode::AtomicLoad,
+                arg,
+                flags,
+            } => (byte_order(flags)?, AtomicOperator::Load, arg, None, None),
+            InstructionData::StoreNoOffset {
+                opcode: Opcode::AtomicStore,
+                args,
+                flags,
+            } => (
+                byte_order(flags)?,
+                AtomicOperator::Store,
+                args[1],
+                Some(args[0]),
+                None,
             ),
             _ => return Err(Error::new(ErrorKind::UnsupportedOpcode)),
         };
-    let src = decode_register_value(clif, source, group, &mut used)?;
+    let src = match source {
+        Some(value) => decode_register_value(clif, value, group, &mut used)?,
+        None => polyasm::UNUSED_REGISTER,
+    };
     let expected = expected
         .map(|value| decode_register_value(clif, value, group, &mut used))
         .transpose()?;
-    let width = memory_width(clif.dfg.value_type(atomic_result))?;
-    let ty = register_ty(registers, dst)?;
+    // A store leaves no result to spill, so only the reading operators close
+    // the group with the stack store naming the destination register.
+    let (dst, width) = if operator.defines_destination() {
+        let store = group
+            .last()
+            .copied()
+            .ok_or(Error::new(ErrorKind::UnsupportedOpcode))?;
+        let (dst, stored) = decode_store(clif, store)?;
+        let result = clif
+            .dfg
+            .inst_results(atomic)
+            .first()
+            .copied()
+            .ok_or(Error::new(ErrorKind::InvalidSignature))?;
+        if stored != result {
+            return Err(Error::new(ErrorKind::UnsupportedOpcode));
+        }
+        mark(&mut used, store);
+        (dst, memory_width(clif.dfg.value_type(result))?)
+    } else {
+        let stored = source.ok_or(Error::new(ErrorKind::InvalidSignature))?;
+        (
+            polyasm::UNUSED_REGISTER,
+            memory_width(clif.dfg.value_type(stored))?,
+        )
+    };
+    let ty = register_ty(
+        registers,
+        if operator.defines_destination() {
+            dst
+        } else {
+            src
+        },
+    )?;
     if width.bytes() != ty.width() / 8
-        || register_ty(registers, src)? != ty
+        || (operator.reads_source() && register_ty(registers, src)? != ty)
         || expected.is_some_and(|register| {
             register_ty(registers, register).ok() != Some(ty)
         })

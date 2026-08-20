@@ -1,13 +1,14 @@
 use alloc::{string::ToString, vec};
 
+use crate::graph::{
+    BasicBlock, BinaryOperator, CallableKind, Function, Immediate, Instruction,
+    MemoryAddress, MemoryUpperBound, MemoryWidth, Operand, Signature,
+    Terminator, ValueType,
+};
+
 use super::{
     AnalysisHints, Capability, FunctionAnalyzer, InstructionClass,
     MachineClockHint, RejectionReason, ScopeKind, arch, marker,
-};
-use crate::graph::{
-    BasicBlock, BinaryOperator, Function, Immediate, Instruction,
-    MemoryAddress, MemoryUpperBound, MemoryWidth, Operand, Signature,
-    Terminator, ValueType,
 };
 
 fn add_function() -> Function {
@@ -329,7 +330,7 @@ fn automatically_verifies_function_closure_and_statement_scopes() {
     }
 
     let mut function = ebpf_function();
-    function.name = "entry::{closure#0}".into();
+    function.set_callable_kind(CallableKind::Closure);
     let report = FunctionAnalyzer
         .analyze(&function, AnalysisHints::default())
         .unwrap();

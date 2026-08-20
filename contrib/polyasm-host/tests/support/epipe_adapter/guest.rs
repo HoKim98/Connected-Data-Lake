@@ -148,14 +148,22 @@ pub(super) fn run() {
             let abi = unsafe { LinkedWorkCoreAbi::new_for_work() };
             let host = CorePortableHost::with_abi(abi)?;
             let module = map_result(module.with_host(host))?;
+            let workload = Workload {
+                queries: 1,
+                input_bytes_per_query: arguments.expected_bytes,
+                output_bytes_per_query: size_of::<u32>() as u64,
+            };
+            // Name the host this guest's regions are costed on. Without it no
+            // candidate carries a `RegionTelemetryIdentity`, so no collector
+            // can observe this scenario and every region keeps the
+            // reference-only internal-Wasm candidate regardless of its proofs.
+            let module = module.with_placement_environment(
+                host_placement_environment(workload)?,
+            );
             let template = map_result(module.get(EPIPE_CONSUME_WORK_ID))?;
             let work =
                 map_result(template.instantiate_with_workload_and_demand(
-                    Workload {
-                        queries: 1,
-                        input_bytes_per_query: arguments.expected_bytes,
-                        output_bytes_per_query: size_of::<u32>() as u64,
-                    },
+                    workload,
                     WorkDemand::input_chunks(
                         "epipe-chunk-poll-budget",
                         1,
@@ -199,6 +207,34 @@ pub(super) fn run() {
                 .flat_map(|invocation| invocation.candidate_availability())
                 .collect::<Vec<_>>();
             if backend.is_empty() || executions.is_empty() {
+                return Err(invalid_input());
+            }
+            // Every costed lane of this exact guest must now name the region a
+            // collector observes, bound to this host and this workload.
+            let observed_host = host_identity()?;
+            let mut observable = 0_usize;
+            for prepared in &preparations {
+                for candidate in &prepared.candidates {
+                    if candidate.reference_only {
+                        continue;
+                    }
+                    let Some(region) = candidate.region_telemetry.as_ref()
+                    else {
+                        return Err(invalid_input());
+                    };
+                    if region.activation != candidate.activation
+                        || region.block != prepared.block
+                        || region.function != prepared.function
+                        || region.host != observed_host
+                        || region.workload != workload
+                    {
+                        return Err(invalid_input());
+                    }
+                    observable =
+                        observable.checked_add(1).ok_or_else(invalid_input)?;
+                }
+            }
+            if observable == 0 {
                 return Err(invalid_input());
             }
 

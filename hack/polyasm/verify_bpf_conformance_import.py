@@ -17,6 +17,8 @@ from pathlib import Path, PurePosixPath
 ARCHIVE = Path("hack/polyasm/bpf_conformance-5ec6ba9e-essential.tar.gz.b64")
 ARCHIVE_SHA256 = "90ba7e47bb822a93744181eaeea6cbfdca73621a234cb0b8776436fd1d09228e"
 COMMIT = "5ec6ba9e02fcecb568e617855578710d1fedad87"
+NEGATIVE_TREE = "d5b39122fe03e3d43326dc071e8e14b29d2507fc"
+POSITIVE_TREE = "b89766067f4726a519cb8b6c2d06821bff687adf"
 POSITIVE = Path("contrib/polyasm-runtime/tests/ebpf/corpus.rs")
 NEGATIVE_RAW = Path("contrib/polyasm-runtime/tests/ebpf/negative_corpus.rs")
 NEGATIVE_SOURCE = Path("contrib/polyasm-runtime/tests/ebpf/negative_source.rs")
@@ -72,6 +74,18 @@ def git_blob(data: bytes) -> str:
     return hashlib.sha1(header + data).hexdigest()
 
 
+def git_tree(directory: Path) -> str:
+    body = b""
+    for file in sorted(directory.iterdir(), key=lambda entry: entry.name):
+        if not file.is_file():
+            raise VerificationError(f"unexpected pinned tree entry: {file}")
+        mode = b"100755" if file.stat().st_mode & 0o111 else b"100644"
+        entry = bytes.fromhex(git_blob(file.read_bytes()))
+        body += mode + b" " + file.name.encode() + b"\0" + entry
+    header = f"tree {len(body)}\0".encode()
+    return hashlib.sha1(header + body).hexdigest()
+
+
 def safe_extract(archive: bytes, destination: Path) -> None:
     allowed = {"LICENSE", "lib", "negative", "tests"}
     with tarfile.open(fileobj=io.BytesIO(archive), mode="r:gz") as bundle:
@@ -99,6 +113,7 @@ def safe_extract(archive: bytes, destination: Path) -> None:
             if source is None:
                 raise VerificationError(f"cannot read source bundle member: {member.name}")
             output.write_bytes(source.read())
+            output.chmod(0o755 if member.mode & 0o111 else 0o644)
 
 
 def verify_upstream_manifest(
@@ -120,6 +135,19 @@ def verify_upstream_manifest(
         data = (source_root / relative).read_bytes()
         if len(data) != expected_size or git_blob(data) != expected_blob:
             raise VerificationError(f"pinned upstream blob mismatch: {relative}")
+
+
+def verify_upstream_trees(source_root: Path) -> None:
+    for directory, expected in (
+        ("negative", NEGATIVE_TREE),
+        ("tests", POSITIVE_TREE),
+    ):
+        actual = git_tree(source_root / directory)
+        if actual != expected:
+            raise VerificationError(
+                f"pinned upstream {directory} tree mismatch: "
+                f"{actual} is not {expected}"
+            )
 
 
 def verify_tool_source_manifest(source_root: Path) -> None:
@@ -479,6 +507,7 @@ def main() -> None:
     if len(expected_manifest) != 373:
         raise VerificationError("the embedded upstream inventory must contain 373 cases")
     verify_upstream_manifest(source_root, expected_manifest)
+    verify_upstream_trees(source_root)
     verify_tool_source_manifest(source_root)
 
     importer = compile_importer(repo, source_root, work, args.cxx)

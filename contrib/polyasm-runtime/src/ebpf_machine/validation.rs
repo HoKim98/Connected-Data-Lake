@@ -1,10 +1,11 @@
+use crate::error::{Error, ErrorKind, Result};
+
 use super::super::isa::{
     self, BPF_ALU, BPF_ALU64, BPF_ATOMIC, BPF_CALL, BPF_CLASS, BPF_DIV, BPF_DW,
     BPF_EXIT, BPF_IMM, BPF_JA, BPF_JMP, BPF_JMP32, BPF_LD, BPF_LDX, BPF_MEM,
     BPF_MEMSX, BPF_MOV, BPF_ST, BPF_STX, BPF_X, INSTRUCTION_BYTES, Instruction,
 };
 use super::model::MAX_INSTRUCTIONS;
-use crate::error::{Error, ErrorKind, Result};
 
 pub(super) fn decode(
     code: &[u8],
@@ -29,6 +30,7 @@ pub(super) fn decode(
     })
 }
 
+#[inline]
 pub(in crate::ebpf) fn validate_code(code: &[u8], block: u32) -> Result<usize> {
     validate_code_for_abi(code, block, false)
 }

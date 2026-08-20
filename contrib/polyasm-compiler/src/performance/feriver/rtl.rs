@@ -1,5 +1,6 @@
-use super::{FeriverProgram, RV32_MEMORY_BYTES, Rv32State};
 use crate::error::{Error, ErrorKind, Result};
+
+use super::{FeriverProgram, RV32_MEMORY_BYTES, Rv32State};
 
 /// Dependency-free RTL-style RV32I fetch/decode/execute state machine.
 #[derive(Clone, Debug, Eq, PartialEq)]

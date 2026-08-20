@@ -1,3 +1,7 @@
+#[allow(clippy::chunks_exact_to_as_chunks, dead_code)]
+#[path = "../../../demo-cxl-guest-runner/src/epipe_cxl.rs"]
+mod epipe_cxl;
+
 use std::{
     env,
     ffi::CString,
@@ -16,21 +20,14 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[allow(clippy::chunks_exact_to_as_chunks, dead_code)]
-#[path = "../../../demo-cxl-guest-runner/src/epipe_cxl.rs"]
-mod epipe_cxl;
-
-use epipe_cxl::{
-    EPipeTerminalRole, RegionsrcBuilder, clear_epipe_success_terminal,
-    clear_region_capabilities, register_region_capability,
-    take_epipe_success_terminal,
-};
 use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 use polyasm_runtime::{
-    ExecutionScope, PolyasmWorkModule, WorkDemand, Workload,
+    AutoPlacement, ExecutionScope, ModuleDigest, PolyasmWorkModule, WorkDemand,
+    Workload,
     polyasm::polyasm_format::work,
     polyasm_compiler::{
-        CandidateAvailabilityReason, ExecutionLane, target::Target,
+        CandidateAvailabilityReason, ExecutionLane,
+        environment::PlacementEnvironment, target::Target,
     },
 };
 use wasm_direct_core::{
@@ -43,6 +40,12 @@ use wasm_direct_core::{
         take_epipe_rejection,
     },
     error::{Error, ErrorKind},
+};
+
+use self::epipe_cxl::{
+    EPipeTerminalRole, RegionsrcBuilder, clear_epipe_success_terminal,
+    clear_region_capabilities, register_region_capability,
+    take_epipe_success_terminal,
 };
 
 const DEFAULT_CAPABILITY: u64 = 23;
@@ -127,11 +130,11 @@ mod profile;
 #[path = "epipe_adapter/qualification.rs"]
 mod qualification;
 
-use clock::run_dynstat_clock;
-use diagnostic::{run_diagnostic, run_futex_control};
-use futex::run_futex_supervisor;
-use profile::run_profile_supervisor;
-use qualification::run_lane_qualifications;
+use self::clock::run_dynstat_clock;
+use self::diagnostic::{run_diagnostic, run_futex_control};
+use self::futex::run_futex_supervisor;
+use self::profile::run_profile_supervisor;
+use self::qualification::run_lane_qualifications;
 
 pub fn run() {
     guest::run();
@@ -226,4 +229,26 @@ fn required_path(name: &str) -> std::path::PathBuf {
 
 const fn invalid_input() -> Error {
     Error::from_kind(ErrorKind::InvalidInput)
+}
+
+/// Binds this adapter process as the host every region cost is measured on.
+///
+/// A `RegionTelemetryIdentity` exists only for a named host, so without this
+/// the ePipe guest's own regions cannot be observed by any collector and each
+/// one keeps the reference-only internal-Wasm candidate.
+fn host_identity() -> Result<ModuleDigest, Error> {
+    let executable = env::current_exe().map_err(|_| invalid_input())?;
+    let bytes = fs::read(executable).map_err(|_| invalid_input())?;
+    let host = ModuleDigest::from_bytes(&bytes);
+    (host != ModuleDigest::ZERO)
+        .then_some(host)
+        .ok_or_else(invalid_input)
+}
+
+fn host_placement_environment(
+    workload: Workload,
+) -> Result<PlacementEnvironment, Error> {
+    let mut placement = map_result(AutoPlacement::local(workload))?;
+    placement.environment_mut().host_identity = Some(host_identity()?);
+    Ok(placement.environment().clone())
 }

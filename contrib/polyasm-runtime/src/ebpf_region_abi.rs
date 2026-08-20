@@ -1,6 +1,3 @@
-// Copyright 2026 PolyASM contributors.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Typed boundary between closed graph regions and the user-space eBPF machine.
 
 extern crate alloc;
@@ -130,6 +127,7 @@ fn compiler_error(kind: polyasm_compiler::ErrorKind, block: u32) -> Error {
     error(kind, block)
 }
 
+#[inline]
 const fn error(kind: ErrorKind, block: u32) -> Error {
     Error::new(kind, u32::MAX, block)
 }

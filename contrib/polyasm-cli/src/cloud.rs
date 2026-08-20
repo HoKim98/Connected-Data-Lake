@@ -1,14 +1,17 @@
 use alloc::{format, string::String, vec, vec::Vec};
+use core::convert::Infallible;
 
 use polyasm_compiler::{
     ModuleDigest, Workload,
     environment::{DeviceClass, DraClaim},
     target::{NativeArchitecture, Target},
     telemetry::{
+        ExternalMetrics, KernelProbeMetrics, MetricStream, collect_metrics,
         dra::{
             Device as DraDevice, DeviceClass as DraDeviceClass, KubernetesDra,
             ResourceClaim, ResourceSlice,
         },
+        kernel::KprobeRingBuffer,
         prometheus::PrometheusMetrics,
     },
 };
@@ -35,6 +38,11 @@ pub fn placement(sources: &PlacementSources) -> Result<AutoPlacement> {
         let input = polyasm_runtime::linux::read_to_string(path)
             .map_err(|error| Error::message(format!("{path}: {error}")))?;
         apply_prometheus(&mut placement, &input)?;
+    }
+    if let Some(path) = &sources.kprobe {
+        let input = polyasm_runtime::linux::read(path)
+            .map_err(|error| Error::message(format!("{path}: {error}")))?;
+        apply_kprobe(&mut placement, &input)?;
     }
     let mut dra = KubernetesDra::default();
     for (index, source) in sources.dra_devices.iter().enumerate() {
@@ -128,6 +136,7 @@ fn stable_cpu_identity() -> Option<Vec<u8>> {
     (!identity.is_empty()).then_some(identity)
 }
 
+/// Ingests one Prometheus exposition supplied from above the runtime.
 fn apply_prometheus(placement: &mut AutoPlacement, input: &str) -> Result<()> {
     let metrics = PrometheusMetrics::decode(input).map_err(|error| {
         Error::message(format!(
@@ -136,22 +145,36 @@ fn apply_prometheus(placement: &mut AutoPlacement, input: &str) -> Result<()> {
             error.kind(),
         ))
     })?;
-    for sample in metrics.samples() {
-        placement.environment_mut().telemetry.push(sample.clone());
-    }
-    for sample in metrics.activation_samples() {
-        placement
-            .environment_mut()
-            .telemetry
-            .push_activation(sample.clone());
-    }
-    for sample in metrics.region_samples() {
-        placement
-            .environment_mut()
-            .telemetry
-            .push_region(sample.clone());
-    }
+    collect(placement, &mut ExternalMetrics(metrics));
     Ok(())
+}
+
+/// Ingests one kprobe ring-buffer dump supplied from below the runtime.
+fn apply_kprobe(placement: &mut AutoPlacement, input: &[u8]) -> Result<()> {
+    let records = KprobeRingBuffer::decode(input).map_err(|error| {
+        Error::message(format!(
+            "invalid kprobe telemetry at offset {}: {:?}",
+            error.offset(),
+            error.kind(),
+        ))
+    })?;
+    collect(placement, &mut KernelProbeMetrics(records));
+    Ok(())
+}
+
+/// Drains one normalized transport through the single telemetry access.
+///
+/// Every transport reaches the planner exactly here, so an exposition read
+/// from above and a ring-buffer record read from below are the same three
+/// snapshot boundaries under one origin stamp.
+fn collect<S>(placement: &mut AutoPlacement, source: &mut S)
+where
+    S: MetricStream<Error = Infallible>,
+{
+    match collect_metrics(&mut placement.environment_mut().telemetry, source) {
+        Ok(()) => (),
+        Err(error) => match error {},
+    }
 }
 
 fn apply_dra_device(
@@ -354,6 +377,53 @@ mod tests {
         )
         .unwrap();
         assert_eq!(placement.environment().telemetry.samples().len(), 1);
+    }
+
+    #[test]
+    fn both_transports_reach_one_access_under_their_own_origin() {
+        use polyasm_compiler::environment::{
+            MetricKind, MetricOrigin, TelemetrySample,
+        };
+
+        let mut placement = AutoPlacement::local(Workload::queries(1)).unwrap();
+        apply_prometheus(
+            &mut placement,
+            concat!(
+                "polyasm_execution_ns_per_query{target=\"ebpf\",sequence=\"7\"} 3\n",
+                "# EOF\n",
+            ),
+        )
+        .unwrap();
+        // The payload claims a runtime origin; the transport it arrived on
+        // decides, so a relayed record can never impersonate another source.
+        let record = KprobeRingBuffer::encode(&TelemetrySample {
+            sequence: 8,
+            origin: MetricOrigin::Runtime,
+            kind: MetricKind::ExecutionNsPerQuery,
+            target: Target::Ebpf,
+            device: None,
+            value: 2,
+        })
+        .unwrap();
+        apply_kprobe(&mut placement, &record).unwrap();
+
+        let samples = placement.environment().telemetry.samples();
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0].origin, MetricOrigin::External);
+        assert_eq!(samples[1].origin, MetricOrigin::KernelProbe);
+        assert_eq!(samples[1].value, 2);
+    }
+
+    #[test]
+    fn a_malformed_kprobe_record_is_located_and_fails_closed() {
+        let mut placement = AutoPlacement::local(Workload::queries(1)).unwrap();
+        let error = apply_kprobe(&mut placement, b"not-a-record").unwrap_err();
+        let message = format!("{error}");
+        assert!(
+            message.starts_with("invalid kprobe telemetry at offset 0"),
+            "{message}",
+        );
+        assert!(placement.environment().telemetry.samples().is_empty());
     }
 
     #[test]

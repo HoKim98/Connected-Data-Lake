@@ -1,11 +1,5 @@
 use alloc::vec::Vec;
 
-use super::{
-    closing::close_region,
-    demand::conservative_visits,
-    liveness::{Liveness, registers},
-    model::{GraphPlan, Region},
-};
 use crate::{
     capability::{AnalysisHints, CapabilityReport, FunctionAnalyzer},
     cost::{Cost, CostModel, PaperIndis2026, PlacementPlanner, Workload},
@@ -13,6 +7,13 @@ use crate::{
     error::{Error, ErrorKind, Result},
     feedback::ModuleDigest,
     graph::{BlockId, Function},
+};
+
+use super::{
+    closing::close_region,
+    demand::conservative_visits,
+    liveness::{Liveness, registers},
+    model::{GraphPlan, Region},
 };
 
 /// Partitions a CFG into closed block subgraphs and places each independently.

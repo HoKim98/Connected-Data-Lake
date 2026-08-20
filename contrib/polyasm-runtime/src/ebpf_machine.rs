@@ -1,6 +1,3 @@
-// Copyright 2026 PolyASM contributors.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Fixed-memory eBPF machine, call frames, and helper dispatch.
 
 extern crate alloc;

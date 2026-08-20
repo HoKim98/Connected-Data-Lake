@@ -127,6 +127,8 @@ fn internal_emulator_and_icarus_match_every_atomic_oracle() {
                     AtomicOperator::Xor,
                     AtomicOperator::Exchange,
                     AtomicOperator::CompareExchange,
+                    AtomicOperator::Load,
+                    AtomicOperator::Store,
                 ] {
                     let outcomes =
                         if operator == AtomicOperator::CompareExchange {
@@ -157,7 +159,7 @@ fn internal_emulator_and_icarus_match_every_atomic_oracle() {
             }
         }
     }
-    assert_eq!(cases, 84);
+    assert_eq!(cases, 108);
 }
 
 #[test]
@@ -659,7 +661,12 @@ fn verify_atomic(
     let expected_next =
         atomic_oracle(operator, initial, operand, expected_argument, mask);
     let function = atomic_function(operator, width, order, address);
-    let mut inputs = vec![value(ty, operand)];
+    // A load names no operand register, so it drives no input port.
+    let mut inputs = if operator.reads_source() {
+        vec![value(ty, operand)]
+    } else {
+        Vec::new()
+    };
     if let Some(expected) = expected_argument {
         inputs.push(value(ty, expected));
     }
@@ -682,7 +689,11 @@ fn verify_atomic(
         .unwrap();
     let expected_cycles = atomic_cycle_oracle(board, 1);
     assert_eq!(execution.cycles(), expected_cycles, "{target}");
-    assert_eq!(execution.outputs(), &[value(ty, initial)]);
+    if operator.defines_destination() {
+        assert_eq!(execution.outputs(), &[value(ty, initial)]);
+    } else {
+        assert!(execution.outputs().is_empty(), "{target}");
+    }
     assert_eq!(
         read_atomic_value(&memory, width, order, address),
         expected_next,
@@ -721,22 +732,34 @@ fn atomic_function(
         MemoryWidth::U64 => ValueType::U64,
         MemoryWidth::U8 | MemoryWidth::U16 => unreachable!(),
     };
-    let mut params = vec![ty];
+    // A load names no operand register and a store no result register, so the
+    // parameter and return lists each lose one entry for those operators.
+    let mut params = if operator.reads_source() {
+        vec![ty]
+    } else {
+        Vec::new()
+    };
     let expected = if operator == AtomicOperator::CompareExchange {
         params.push(ty);
         Some(1)
     } else {
         None
     };
-    let dst = params.len() as u16;
-    let mut function = Function::new(
-        "atomic_differential",
-        Signature {
-            params,
-            returns: vec![ty],
-        },
-    );
-    function.registers.push(ty);
+    let src = if operator.reads_source() {
+        0
+    } else {
+        polyasm::UNUSED_REGISTER
+    };
+    let (dst, returns) = if operator.defines_destination() {
+        (params.len() as u16, vec![ty])
+    } else {
+        (polyasm::UNUSED_REGISTER, Vec::new())
+    };
+    let mut function =
+        Function::new("atomic_differential", Signature { params, returns });
+    if operator.defines_destination() {
+        function.registers.push(ty);
+    }
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Atomic {
             order,
@@ -744,10 +767,14 @@ fn atomic_function(
             width,
             dst,
             address: MemoryAddress::Fixed(address),
-            src: 0,
+            src,
             expected,
         }],
-        Terminator::Return(vec![dst]),
+        Terminator::Return(if operator.defines_destination() {
+            vec![dst]
+        } else {
+            Vec::new()
+        }),
     ));
     function
 }
@@ -953,7 +980,7 @@ fn atomic_oracle(
         AtomicOperator::And => initial & operand,
         AtomicOperator::Or => initial | operand,
         AtomicOperator::Xor => initial ^ operand,
-        AtomicOperator::Exchange => operand,
+        AtomicOperator::Exchange | AtomicOperator::Store => operand,
         AtomicOperator::CompareExchange => {
             if expected == Some(initial) {
                 operand
@@ -961,6 +988,7 @@ fn atomic_oracle(
                 initial
             }
         }
+        AtomicOperator::Load => initial,
     }
 }
 
@@ -1217,17 +1245,23 @@ fn simulate_atomic(
             value.bits(),
         ));
     }
-    testbench.push_str(&format!(
-        "wire [{}:0] out_0;\nwire ready;\ninteger cycles;\n",
-        bits - 1,
-    ));
+    // A store defines no result register, so the emitted module exposes no
+    // `out_0` port to declare, connect, or check.
+    let result = operator.defines_destination();
+    if result {
+        testbench.push_str(&format!("wire [{}:0] out_0;\n", bits - 1));
+    }
+    testbench.push_str("wire ready;\ninteger cycles;\n");
     testbench.push_str(&format!(
         "{module} dut(.clk(clk), .reset_n(reset_n), .request(request)"
     ));
     for index in 0..inputs.len() {
         testbench.push_str(&format!(", .in_{index}(in_{index})"));
     }
-    testbench.push_str(", .out_0(out_0), .ready(ready));\n");
+    if result {
+        testbench.push_str(", .out_0(out_0)");
+    }
+    testbench.push_str(", .ready(ready));\n");
     testbench.push_str("always #1 clk = ~clk;\ninitial begin\n");
     testbench.push_str(&format!(
         "dut.atomic_unit.memory[{word_index}] = 64'h{initial_word:016x};\n"
@@ -1235,8 +1269,15 @@ fn simulate_atomic(
     testbench.push_str(
         "repeat (2) @(negedge clk);\nreset_n = 1;\nrequest = 1;\n@(negedge clk);\nrequest = 0;\ncycles = 0;\nrepeat (1024) begin\n@(negedge clk);\ncycles = cycles + 1;\nif (ready) begin\n",
     );
+    let old_value = if result {
+        format!(
+            "if (out_0 !== {bits}'h{expected_old:x}) $fatal(1, \"old value\");\n"
+        )
+    } else {
+        String::new()
+    };
     testbench.push_str(&format!(
-        "if (cycles !== {expected_cycles}) $fatal(1, \"cycles\");\nif (out_0 !== {bits}'h{expected_old:x}) $fatal(1, \"old value\");\nif (dut.atomic_unit.memory[{word_index}] !== 64'h{final_word:016x}) $fatal(1, \"memory\");\n"
+        "if (cycles !== {expected_cycles}) $fatal(1, \"cycles\");\n{old_value}if (dut.atomic_unit.memory[{word_index}] !== 64'h{final_word:016x}) $fatal(1, \"memory\");\n"
     ));
     testbench.push_str(
         "$display(\"PASS\");\n$finish;\nend\nend\n$fatal(1, \"ready timeout\");\nend\nendmodule\n",
@@ -1411,6 +1452,8 @@ fn atomic_name(operator: AtomicOperator) -> &'static str {
         AtomicOperator::Xor => "xor",
         AtomicOperator::Exchange => "exchange",
         AtomicOperator::CompareExchange => "compare-exchange",
+        AtomicOperator::Load => "load",
+        AtomicOperator::Store => "store",
     }
 }
 

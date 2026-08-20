@@ -212,7 +212,7 @@ impl MemoryAddress {
     }
 }
 
-/// An atomic read-modify-write operation.
+/// An atomic memory operation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum AtomicOperator {
     Add,
@@ -221,9 +221,17 @@ pub enum AtomicOperator {
     Xor,
     Exchange,
     CompareExchange,
+    Load,
+    Store,
 }
 
 impl AtomicOperator {
+    /// Returns whether the previous value is written to the destination.
+    #[inline]
+    pub const fn defines_destination(self) -> bool {
+        !matches!(self, Self::Store)
+    }
+
     /// Decodes the stable internal-Wasm marker number.
     #[inline]
     pub const fn from_wasm_marker(number: u32) -> Option<Self> {
@@ -234,8 +242,16 @@ impl AtomicOperator {
             3 => Some(Self::Xor),
             4 => Some(Self::Exchange),
             5 => Some(Self::CompareExchange),
+            6 => Some(Self::Load),
+            7 => Some(Self::Store),
             _ => None,
         }
+    }
+
+    /// Returns whether the source operand register is read.
+    #[inline]
+    pub const fn reads_source(self) -> bool {
+        !matches!(self, Self::Load)
     }
 
     /// Returns the stable internal-Wasm marker number.
@@ -248,6 +264,8 @@ impl AtomicOperator {
             Self::Xor => 3,
             Self::Exchange => 4,
             Self::CompareExchange => 5,
+            Self::Load => 6,
+            Self::Store => 7,
         }
     }
 }
@@ -376,6 +394,7 @@ impl Instruction {
                 visit(*src);
             }
             Self::Atomic {
+                operator,
                 address,
                 src,
                 expected,
@@ -384,7 +403,9 @@ impl Instruction {
                 if let Some(base) = address.base() {
                     visit(base);
                 }
-                visit(*src);
+                if operator.reads_source() {
+                    visit(*src);
+                }
                 if let Some(expected) = expected {
                     visit(*expected);
                 }
@@ -412,10 +433,14 @@ impl Instruction {
             | Self::Compare { dst, .. }
             | Self::Select { dst, .. }
             | Self::Load { dst, .. }
-            | Self::Atomic { dst, .. }
             | Self::MemoryGrow { dst, .. }
             | Self::MemorySize { dst }
             | Self::HeapAlloc { dst, .. } => visit(*dst),
+            Self::Atomic { operator, dst, .. } => {
+                if operator.defines_destination() {
+                    visit(*dst);
+                }
+            }
             Self::Call { results, .. } | Self::Syscall { results, .. } => {
                 for register in results {
                     visit(*register);
@@ -525,9 +550,17 @@ impl Instruction {
                 order: *order,
                 operator: *operator,
                 width: *width,
-                dst: map(*dst)?,
+                dst: if operator.defines_destination() {
+                    map(*dst)?
+                } else {
+                    *dst
+                },
                 address: try_map_address(*address, &mut map)?,
-                src: map(*src)?,
+                src: if operator.reads_source() {
+                    map(*src)?
+                } else {
+                    *src
+                },
                 expected: expected.map(&mut map).transpose()?,
             },
             Self::Call {
@@ -854,14 +887,17 @@ impl Function {
         self.capability_ceiling &= capabilities;
     }
 
+    #[inline]
     pub(crate) fn call_contracts(&self) -> Option<&[Signature]> {
         self.call_contracts.as_deref()
     }
 
+    #[inline]
     pub(crate) fn call_contracts_valid(&self) -> bool {
         self.call_contracts.is_none() || self.proof_shape_matches()
     }
 
+    #[inline]
     pub(crate) fn memory_proofs_valid(&self) -> bool {
         !self.has_memory_proofs() || self.proof_shape_matches()
     }

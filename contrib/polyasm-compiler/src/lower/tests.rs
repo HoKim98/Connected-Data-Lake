@@ -1,6 +1,5 @@
 use alloc::vec;
 
-use super::{lower_function, lower_module};
 use crate::{
     capability::{AnalysisHints, Capability, FunctionAnalyzer, ScopeKind},
     cost::{CostModel, ExecutionCost, TargetCost, TransferCost, Workload},
@@ -18,6 +17,8 @@ use crate::{
     placement::{ExecutionLane, GuestPlacementPlanner},
     target::Target,
 };
+
+use super::{lower_function, lower_module};
 
 fn lower(
     function: polyasm::Function,
@@ -166,26 +167,12 @@ fn folds_raw_pointer_guards_into_a_kernel_ebpf_function() {
             Instruction::constant(ValueType::U32, 9, 0),
             Instruction::binary(Opcode::CompareEq, ValueType::U32, 5, 4, 9),
             Instruction::branch_if(5, 9),
-            Instruction::new(
-                Opcode::Trap,
-                ValueType::I32,
-                polyasm::UNUSED_REGISTER,
-                polyasm::UNUSED_REGISTER,
-                polyasm::UNUSED_REGISTER,
-                0,
-            ),
+            Instruction::trap(),
             Instruction::constant(ValueType::U32, 10, 0),
             Instruction::binary(Opcode::CompareEq, ValueType::U32, 6, 3, 10),
             Instruction::unary(Opcode::Not, ValueType::U32, 7, 6),
             Instruction::branch_if(7, 14),
-            Instruction::new(
-                Opcode::Trap,
-                ValueType::I32,
-                polyasm::UNUSED_REGISTER,
-                polyasm::UNUSED_REGISTER,
-                polyasm::UNUSED_REGISTER,
-                0,
-            ),
+            Instruction::trap(),
             Instruction::unary(Opcode::Move, ValueType::U32, 0, 1),
             Instruction::return_(ValueType::U32, 0),
         ],
@@ -384,14 +371,7 @@ fn lowers_portable_fallback_as_an_opaque_terminal() {
         vec![],
         None,
         vec![],
-        vec![polyasm::Instruction::new(
-            polyasm::Opcode::PortableFallback,
-            polyasm::ValueType::I32,
-            polyasm::UNUSED_REGISTER,
-            polyasm::UNUSED_REGISTER,
-            polyasm::UNUSED_REGISTER,
-            17,
-        )],
+        vec![polyasm::Instruction::portable_fallback(17)],
     );
     let lowered = lower_function(&function).unwrap();
     assert!(lowered.blocks[0].instructions.is_empty());
@@ -506,14 +486,7 @@ fn remaps_debug_locations_after_impossible_blocks_are_removed() {
         vec![
             polyasm::Instruction::constant(polyasm::ValueType::U32, 0, 1),
             polyasm::Instruction::branch_if(0, 3),
-            polyasm::Instruction::new(
-                polyasm::Opcode::Trap,
-                polyasm::ValueType::I32,
-                polyasm::UNUSED_REGISTER,
-                polyasm::UNUSED_REGISTER,
-                polyasm::UNUSED_REGISTER,
-                0,
-            ),
+            polyasm::Instruction::trap(),
             polyasm::Instruction::constant(polyasm::ValueType::U32, 1, 42),
             polyasm::Instruction::return_(polyasm::ValueType::U32, 1),
         ],

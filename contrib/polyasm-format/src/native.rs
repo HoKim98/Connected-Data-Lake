@@ -228,7 +228,7 @@ pub fn decode(section: &Section) -> Result<Image> {
         .and_then(Architecture::from_section_kind)
         .filter(|_| section.version() == VERSION)
         .ok_or_else(|| Error::at_offset(ErrorKind::InvalidSection, 0))?;
-    let mut cursor = Cursor::new(section.contents());
+    let mut cursor = Cursor::new(section.contents(), 0);
     if cursor.byte()? != 8
         || cursor.byte()? != 0
         || cursor.u16()? != 0
@@ -300,92 +300,23 @@ fn verify_alignment(alignment: u32) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug)]
-struct Writer(Vec<u8>);
-
-impl Writer {
-    fn with_capacity(capacity: usize) -> Result<Self> {
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(capacity)
-            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-        Ok(Self(bytes))
-    }
-
-    #[inline]
-    fn byte(&mut self, value: u8) {
-        self.0.push(value)
-    }
-
-    #[inline]
-    fn bytes(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes)
-    }
-
-    #[inline]
-    fn u16(&mut self, value: u16) {
-        self.bytes(&value.to_le_bytes())
-    }
-
-    #[inline]
-    fn u32(&mut self, value: u32) {
-        self.bytes(&value.to_le_bytes())
+little_endian_writer! {
+    #[derive(Debug)]
+    struct Writer {
+        byte,
+        u16,
+        u32,
+        with_capacity,
     }
 }
 
-#[derive(Copy, Clone, Debug)]
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
-
-impl<'a> Cursor<'a> {
-    #[inline]
-    const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, position: 0 }
-    }
-
-    #[inline]
-    fn byte(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-
-    #[inline]
-    fn error(&self, kind: ErrorKind) -> Error {
-        Error::at_offset(kind, self.position.min(u32::MAX as usize) as u32)
-    }
-
-    fn len(&mut self) -> Result<usize> {
-        usize::try_from(self.u32()?)
-            .map_err(|_| self.error(ErrorKind::LimitExceeded))
-    }
-
-    #[inline]
-    const fn remaining(&self) -> usize {
-        self.bytes.len() - self.position
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8]> {
-        let end = self
-            .position
-            .checked_add(len)
-            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
-        let bytes = self
-            .bytes
-            .get(self.position..end)
-            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
-        self.position = end;
-        Ok(bytes)
-    }
-
-    #[inline]
-    fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
-    }
-
-    #[inline]
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+little_endian_cursor! {
+    #[derive(Copy, Clone, Debug)]
+    struct Cursor {
+        byte,
+        len,
+        u16,
+        u32,
     }
 }
 

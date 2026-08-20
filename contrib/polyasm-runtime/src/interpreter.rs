@@ -132,6 +132,7 @@ where
         self.fuel = self.fuel.min(limits.fuel);
     }
 
+    #[inline]
     fn validate_memory(&mut self, function: u32, pc: u32) -> Result<()> {
         self.memory.check_linear_identity(function, pc)
     }
@@ -361,21 +362,17 @@ where
                 Opcode::AtomicAddLittle
                 | Opcode::AtomicAndLittle
                 | Opcode::AtomicExchangeLittle
+                | Opcode::AtomicLoadLittle
                 | Opcode::AtomicOrLittle
+                | Opcode::AtomicStoreLittle
                 | Opcode::AtomicXorLittle
                 | Opcode::AtomicAddBig
                 | Opcode::AtomicAndBig
                 | Opcode::AtomicExchangeBig
+                | Opcode::AtomicLoadBig
                 | Opcode::AtomicOrBig
+                | Opcode::AtomicStoreBig
                 | Opcode::AtomicXorBig => {
-                    let base = read_register!(instruction.src0);
-                    let value = read_register!(instruction.src1);
-                    let address = effective_address(
-                        base.bits(),
-                        instruction.immediate,
-                        function_index,
-                        pc,
-                    )?;
                     let operation = memory::AtomicOperation::from_opcode(
                         instruction.opcode,
                     )
@@ -386,11 +383,25 @@ where
                             pc,
                         )
                     })?;
+                    let base = read_register!(instruction.src0);
+                    // An atomic load names no value operand and an atomic
+                    // store names no destination register.
+                    let value = if operation == memory::AtomicOperation::Load {
+                        0
+                    } else {
+                        read_register!(instruction.src1).bits()
+                    };
+                    let address = effective_address(
+                        base.bits(),
+                        instruction.immediate,
+                        function_index,
+                        pc,
+                    )?;
                     let previous = memory::atomic(
                         &mut self.memory,
                         address,
                         instruction.ty.bytes(),
-                        value.bits(),
+                        value,
                         operation,
                         instruction.opcode.byte_order().ok_or_else(|| {
                             Error::new(
@@ -401,10 +412,12 @@ where
                         })?,
                         memory::AccessLocation::new(function_index, pc),
                     )?;
-                    write_register!(
-                        instruction.dst,
-                        Value::from_bits(instruction.ty, previous)
-                    );
+                    if operation != memory::AtomicOperation::Store {
+                        write_register!(
+                            instruction.dst,
+                            Value::from_bits(instruction.ty, previous)
+                        );
+                    }
                 }
                 Opcode::Branch => {
                     pc = instruction.immediate as u32;

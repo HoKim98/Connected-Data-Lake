@@ -2,6 +2,8 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use polyasm_format::{Header, encode_container, little_endian_writer};
+
 use crate::{
     Function, INSTRUCTION_SIZE, Module,
     error::{Error, ErrorKind},
@@ -12,7 +14,6 @@ use crate::{
     result::Result,
     verify,
 };
-use polyasm_format::{Header, encode_container};
 
 /// A deterministic `.poly` encoder.
 #[derive(Copy, Clone, Debug, Default)]
@@ -136,37 +137,13 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     Ok(())
 }
 
-#[derive(Debug, Default)]
-struct Writer(Vec<u8>);
-
-impl Writer {
-    #[inline]
-    fn byte(&mut self, value: u8) {
-        self.0.push(value)
-    }
-
-    #[inline]
-    fn bytes(&mut self, value: &[u8]) {
-        self.0.extend_from_slice(value)
-    }
-
-    #[inline]
-    fn i64(&mut self, value: i64) {
-        self.bytes(&value.to_le_bytes())
-    }
-
-    #[inline]
-    fn u16(&mut self, value: u16) {
-        self.bytes(&value.to_le_bytes())
-    }
-
-    #[inline]
-    fn u32(&mut self, value: u32) {
-        self.bytes(&value.to_le_bytes())
-    }
-
-    #[inline]
-    fn u64(&mut self, value: u64) {
-        self.bytes(&value.to_le_bytes())
+little_endian_writer! {
+    #[derive(Debug, Default)]
+    struct Writer {
+        byte,
+        i64,
+        u16,
+        u32,
+        u64,
     }
 }

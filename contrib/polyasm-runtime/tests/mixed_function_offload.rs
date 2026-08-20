@@ -1,3 +1,5 @@
+use std::process::Command;
+
 use polyasm::{
     ByteOrder, Function, Instruction, Module, Opcode, Syscall, ValueType,
 };
@@ -18,7 +20,6 @@ use polyasm_runtime::{
     AutoPlacement, HybridExecutor, LinearMemory, LoopbackHost, PAGE_SIZE,
     RegionPreparation, RegionRoute, Tier1RegionExecutor, Value,
 };
-use std::process::Command;
 
 #[test]
 #[ignore = "requires privileged raw Linux BPF_PROG_LOAD and BPF_PROG_TEST_RUN"]
@@ -170,6 +171,10 @@ fn one_run_globally_places_and_executes_every_tier_one_lane() {
 
 fn run_as_root(test_name: &str) -> bool {
     const CHILD: &str = "POLYASM_MIXED_KERNEL_CHILD";
+    // A filter matching nothing still leaves the harness at exit 0 with
+    // `test result: ok. 0 passed`, so the child's own count is the proof
+    // that the privileged case ran instead of being filtered away.
+    const EXECUTED: &str = "test result: ok. 1 passed; 0 failed;";
     if std::env::var_os(CHILD).is_some() {
         return true;
     }
@@ -182,10 +187,10 @@ fn run_as_root(test_name: &str) -> bool {
         .args(["--exact", "--ignored", "--nocapture"])
         .output()
         .unwrap();
+    let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        output.status.success(),
-        "privileged mixed execution child failed:\n{}\n{}",
-        String::from_utf8_lossy(&output.stdout),
+        output.status.success() && stdout.contains(EXECUTED),
+        "privileged mixed execution child failed:\n{stdout}\n{}",
         String::from_utf8_lossy(&output.stderr),
     );
     false

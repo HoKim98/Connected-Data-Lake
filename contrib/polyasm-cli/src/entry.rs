@@ -1,9 +1,3 @@
-#[cfg(not(test))]
-use alloc::{format, vec::Vec};
-
-#[cfg(not(test))]
-use crate::error::{Error, Result};
-
 #[cfg(target_arch = "aarch64")]
 #[path = "entry/aarch64.rs"]
 mod architecture;
@@ -13,6 +7,12 @@ mod architecture;
 #[cfg(target_arch = "x86_64")]
 #[path = "entry/x86_64.rs"]
 mod architecture;
+
+#[cfg(not(test))]
+use alloc::{format, vec::Vec};
+
+#[cfg(not(test))]
+use crate::error::{Error, Result};
 
 /// Executes the CLI from the Linux process entry stack and terminates it.
 ///

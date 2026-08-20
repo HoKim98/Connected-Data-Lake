@@ -2,10 +2,10 @@
 name = "polyasm-frontend"
 
 authors = { workspace = true }
-description = "LALRPOP-generated no_std Rust, C, and C++ frontend for PolyASM"
+description = "Self-authored no_std Rust, C, and C++ frontend for PolyASM"
 documentation = { workspace = true }
 edition = { workspace = true }
-include = ["Cargo.toml", "build.rs", "src/**/*.lalrpop", "src/**/*.rs"]
+include = ["Cargo.toml", "src/**/*.rs"]
 keywords = { workspace = true }
 license = { workspace = true }
 readme = { workspace = true }
@@ -23,11 +23,7 @@ workspace = true
 default = []
 std = []
 
-[build-dependencies]
-lalrpop = { workspace = true }
-
 [dependencies]
-lalrpop-util = { workspace = true }
 polyasm = { path = "../polyasm", default-features = false }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
     "alloc",
@@ -36,4 +32,6 @@ wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = 
 [dev-dependencies]
 polyasm-compiler = { path = "../polyasm-compiler", default-features = false }
 polyasm-runtime = { path = "../polyasm-runtime", default-features = false }
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["std"] }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "foreign-lang-items",
+] }

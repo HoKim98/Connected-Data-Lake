@@ -24,6 +24,7 @@ pub(crate) struct VirtualMemory {
 impl VirtualMemory {
     /// Maps one anonymous read-write region at an arbitrary address.
     #[cfg(feature = "jit")]
+    #[inline]
     pub(crate) fn anonymous(len: usize) -> Result<Self> {
         Self::map(core::ptr::null_mut(), len, false)
     }
@@ -251,6 +252,7 @@ const fn syscall_number(syscall: Syscall) -> usize {
     }
 }
 
+#[inline]
 fn syscall_error(result: isize) -> Option<i32> {
     (-4095..0).contains(&result).then_some((-result) as i32)
 }

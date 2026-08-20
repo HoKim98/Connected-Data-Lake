@@ -4,6 +4,8 @@ use alloc::{format, vec::Vec};
 
 use polyasm_compiler::graph::ValueType;
 
+use crate::Result;
+
 use super::{
     super::{
         model::EmittedInstruction,
@@ -16,7 +18,6 @@ use super::{
         unique_always,
     },
 };
-use crate::Result;
 
 pub(super) fn validate_combinational_main(
     module: &Module,
@@ -147,7 +148,9 @@ pub(super) fn validate_main_items(
             }
         }
         for instruction in atomics {
-            let EmittedInstruction::Atomic { dst, .. } = instruction else {
+            // An atomic store defines no register, so it contributes none.
+            let EmittedInstruction::Atomic { dst: Some(dst), .. } = instruction
+            else {
                 continue;
             };
             if declaration(module, &format!("r{dst}"))
@@ -160,7 +163,7 @@ pub(super) fn validate_main_items(
             let declaration = declaration(module, &format!("r{index}"))
                 .ok_or_else(invalid)?;
             let is_atomic = atomics.iter().any(|instruction| {
-                matches!(instruction, EmittedInstruction::Atomic { dst, .. } if usize::from(*dst) == index)
+                matches!(instruction, EmittedInstruction::Atomic { dst: Some(dst), .. } if usize::from(*dst) == index)
             });
             let expected_kind = if index < params || is_atomic {
                 NetKind::Reg
@@ -205,7 +208,9 @@ fn validate_atomic_main_sequence(
         let EmittedInstruction::Atomic { dst, .. } = instruction else {
             return Err(invalid());
         };
-        if !atomic_destinations.contains(dst) {
+        if let Some(dst) = dst
+            && !atomic_destinations.contains(dst)
+        {
             atomic_destinations.push(*dst);
         }
     }

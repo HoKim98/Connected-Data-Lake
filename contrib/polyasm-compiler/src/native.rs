@@ -93,6 +93,7 @@ impl NativeAotCompiler {
 }
 
 impl Default for NativeAotCompiler {
+    #[inline]
     fn default() -> Self {
         Self::new()
     }

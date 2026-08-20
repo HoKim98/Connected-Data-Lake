@@ -1,6 +1,3 @@
-// Copyright 2026 PolyASM contributors.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Pure eBPF instruction semantics shared by the production executor.
 
 use core::mem;

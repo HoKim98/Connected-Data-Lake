@@ -25,17 +25,60 @@ use crate::{
     target::Target,
 };
 
-pub(crate) use demand::root_multiset_digest;
-pub use demand::validate_measured_root_counters;
+use self::{
+    demand::{
+        RootMode, normalize_roots, transitive_function_reachability,
+        transitive_invocation_demand,
+    },
+    evidence::{
+        graph_assignments, paper_evidence_from_candidates, plan_fingerprint,
+    },
+    fixed_charge::{apply_choices, exact_fixed_charge, validate_availability},
+};
 
-use demand::{
-    RootMode, normalize_roots, transitive_function_reachability,
-    transitive_invocation_demand,
-};
-use evidence::{
-    graph_assignments, paper_evidence_from_candidates, plan_fingerprint,
-};
-use fixed_charge::{apply_choices, exact_fixed_charge, validate_availability};
+pub use self::demand::{root_multiset_digest, validate_measured_root_counters};
+
+/// Defines the rooted candidate-graph entry points. They differ only in root
+/// provenance and in whether the partition binds one exact serialized guest
+/// artifact, so the shared body is written once here.
+macro_rules! define_candidate_graph_roots {
+    ($(
+        $(#[$meta:meta])*
+        $name:ident($mode:ident $(, $artifact:ident)?);
+    )*) => { $(
+        $(#[$meta])*
+        #[allow(clippy::too_many_arguments)]
+        pub fn $name<C>(
+            &self,
+            module: &Module,
+            hints: AnalysisHints,
+            model: &CostModel,
+            workload: Workload,
+            environment: &PlacementEnvironment,
+            cost: &C,
+            roots: &[DemandRoot],
+            $($artifact: ModuleDigest,)?
+        ) -> Result<GuestCandidateGraphs>
+        where
+            C: Cost + ?Sized,
+        {
+            self.candidate_graphs_with_constraints_and_roots_mode(
+                module,
+                hints,
+                model,
+                workload,
+                environment,
+                cost,
+                GlobalPlacementConstraints::default(),
+                roots,
+                RootMode::$mode,
+                define_candidate_graph_roots!(@digest $($artifact)?),
+            )
+        }
+    )* };
+    (@digest) => { None };
+    (@digest $artifact:ident) => { Some($artifact) };
+}
 
 const MAX_ACTIVATIONS: usize = 16;
 const MAX_STATE_CANDIDATES: u64 = 4_194_304;
@@ -1033,124 +1076,25 @@ impl GuestPlacementPlanner {
         })
     }
 
-    /// Partitions rooted static candidate graphs without running the global
-    /// subset search before executor availability is known.
-    #[allow(clippy::too_many_arguments)]
-    pub fn candidate_graphs_with_cost_and_roots<C>(
-        &self,
-        module: &Module,
-        hints: AnalysisHints,
-        model: &CostModel,
-        workload: Workload,
-        environment: &PlacementEnvironment,
-        cost: &C,
-        roots: &[DemandRoot],
-    ) -> Result<GuestCandidateGraphs>
-    where
-        C: Cost + ?Sized,
-    {
-        self.candidate_graphs_with_constraints_and_roots_mode(
-            module,
-            hints,
-            model,
-            workload,
-            environment,
-            cost,
-            GlobalPlacementConstraints::default(),
-            roots,
-            RootMode::Static,
-            None,
-        )
-    }
+    define_candidate_graph_roots! {
+        /// Partitions rooted static candidate graphs without running the
+        /// global subset search before executor availability is known.
+        candidate_graphs_with_cost_and_roots(Static);
 
-    /// Partitions candidates bound to one exact serialized guest artifact.
-    #[allow(clippy::too_many_arguments)]
-    pub fn candidate_graphs_with_cost_and_roots_for_artifact<C>(
-        &self,
-        module: &Module,
-        hints: AnalysisHints,
-        model: &CostModel,
-        workload: Workload,
-        environment: &PlacementEnvironment,
-        cost: &C,
-        roots: &[DemandRoot],
-        artifact: ModuleDigest,
-    ) -> Result<GuestCandidateGraphs>
-    where
-        C: Cost + ?Sized,
-    {
-        self.candidate_graphs_with_constraints_and_roots_mode(
-            module,
-            hints,
-            model,
-            workload,
-            environment,
-            cost,
-            GlobalPlacementConstraints::default(),
-            roots,
-            RootMode::Static,
-            Some(artifact),
-        )
-    }
+        /// Partitions candidates bound to one exact serialized guest artifact.
+        candidate_graphs_with_cost_and_roots_for_artifact(Static, artifact);
 
-    /// Partitions candidate graphs for an executor-authoritative measured root
-    /// multiset without publishing a pre-counter optimum as plan evidence.
-    #[allow(clippy::too_many_arguments)]
-    pub fn candidate_graphs_with_cost_and_measured_roots<C>(
-        &self,
-        module: &Module,
-        hints: AnalysisHints,
-        model: &CostModel,
-        workload: Workload,
-        environment: &PlacementEnvironment,
-        cost: &C,
-        roots: &[DemandRoot],
-    ) -> Result<GuestCandidateGraphs>
-    where
-        C: Cost + ?Sized,
-    {
-        self.candidate_graphs_with_constraints_and_roots_mode(
-            module,
-            hints,
-            model,
-            workload,
-            environment,
-            cost,
-            GlobalPlacementConstraints::default(),
-            roots,
-            RootMode::Measured,
-            None,
-        )
-    }
+        /// Partitions candidate graphs for an executor-authoritative measured
+        /// root multiset without publishing a pre-counter optimum as plan
+        /// evidence.
+        candidate_graphs_with_cost_and_measured_roots(Measured);
 
-    /// Partitions measured-root candidates for an exact serialized artifact.
-    #[allow(clippy::too_many_arguments)]
-    pub fn candidate_graphs_with_cost_and_measured_roots_for_artifact<C>(
-        &self,
-        module: &Module,
-        hints: AnalysisHints,
-        model: &CostModel,
-        workload: Workload,
-        environment: &PlacementEnvironment,
-        cost: &C,
-        roots: &[DemandRoot],
-        artifact: ModuleDigest,
-    ) -> Result<GuestCandidateGraphs>
-    where
-        C: Cost + ?Sized,
-    {
-        self.candidate_graphs_with_constraints_and_roots_mode(
-            module,
-            hints,
-            model,
-            workload,
-            environment,
-            cost,
-            GlobalPlacementConstraints::default(),
-            roots,
-            RootMode::Measured,
-            Some(artifact),
-        )
+        /// Partitions measured-root candidates for an exact serialized
+        /// artifact.
+        candidate_graphs_with_cost_and_measured_roots_for_artifact(
+            Measured,
+            artifact
+        );
     }
 
     /// Reselects already-partitioned graphs using actual executor availability.

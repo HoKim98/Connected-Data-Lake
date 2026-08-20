@@ -1,41 +1,623 @@
 extern crate alloc;
 
-::lalrpop_util::lalrpop_mod!(grammar);
+mod expression;
+
+use alloc::{
+    boxed::Box,
+    string::{String, ToString},
+    vec,
+    vec::Vec,
+};
 
 use polyasm::SourceLanguage;
-use wasm_direct_core::{error::Error, result::Result};
+use wasm_direct_core::{
+    error::{Error, error},
+    result::Result,
+};
 
 use crate::{
-    ast::{Parameter, Program},
+    ast::{
+        Block, Expression, ExpressionKind, Function, Parameter, Program,
+        ScalarType, Statement, StatementKind,
+    },
     lexer::{Lexer, Token},
 };
 
-type GeneratedError = ::lalrpop_util::ParseError<usize, Token, Error>;
+type SpannedToken = (usize, Token, usize);
 
-/// Parses a source translation unit with the generated LALRPOP parser.
+/// Parses a source translation unit with the internal source parser.
+#[inline]
 pub(crate) fn parse(source: &str, language: SourceLanguage) -> Result<Program> {
-    let lexer = Lexer::new(source);
-    match language {
-        SourceLanguage::Rust => grammar::RustProgramParser::new()
-            .parse(source, language, lexer)
-            .map_err(normalize_error),
-        SourceLanguage::C | SourceLanguage::Cpp => {
-            grammar::CProgramParser::new()
-                .parse(source, language, lexer)
-                .map_err(normalize_error)
-        }
-    }
+    Parser::new(source, language)?.parse_program()
 }
 
+/// A block item that is either a statement or the Rust tail expression.
+enum BlockItem {
+    Statement(Statement),
+    Tail(Expression),
+}
+
+/// A Rust conditional reduced before its statement or expression role is known.
+enum Conditional {
+    Select(Expression),
+    Statement(Statement),
+}
+
+/// A word that only participates in a multi-word C integer type.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(super) enum CTypeWord {
+enum CTypeWord {
     Int,
     Long,
     Signed,
     Unsigned,
 }
 
-pub(super) fn validate_c_type(words: &[CTypeWord]) -> Result<(bool, bool)> {
+/// Fail-closed recursive-descent parser for the exact accepted source subset.
+///
+/// Tokenization, syntax reduction, and AST construction are implemented in
+/// this crate. No parser generator, generated runtime, build hook, or host
+/// library participates in production parsing.
+struct Parser<'source> {
+    cursor: usize,
+    language: SourceLanguage,
+    source: &'source str,
+    tokens: Vec<SpannedToken>,
+}
+
+impl<'source> Parser<'source> {
+    fn new(source: &'source str, language: SourceLanguage) -> Result<Self> {
+        let tokens = Lexer::new(source).collect::<Result<Vec<_>>>()?;
+        Ok(Self {
+            cursor: 0,
+            language,
+            source,
+            tokens,
+        })
+    }
+
+    fn parse_program(mut self) -> Result<Program> {
+        let mut functions = Vec::new();
+        while self.peek().is_some() {
+            functions.push(match self.language {
+                SourceLanguage::Rust => self.parse_rust_function()?,
+                SourceLanguage::C | SourceLanguage::Cpp => {
+                    self.parse_c_function()?
+                }
+            });
+        }
+        if functions.is_empty() {
+            return Err(self.invalid());
+        }
+        Ok(Program { functions })
+    }
+
+    fn parse_rust_function(&mut self) -> Result<Function> {
+        let offset = self.offset();
+        let wrapped = self.parse_rust_qualifiers();
+        self.expect(Token::Fn)?;
+        let name = self.parse_identifier()?;
+        self.expect(Token::LeftParenthesis)?;
+        let parameters = self.parse_rust_parameters()?;
+        self.expect(Token::RightParenthesis)?;
+        let result = if self.take(Token::Arrow) {
+            Some(self.parse_scalar_type()?)
+        } else {
+            None
+        };
+        let body = self.parse_rust_block()?;
+        validate_parameters(&parameters)?;
+        Ok(Function {
+            body,
+            name,
+            offset,
+            parameters,
+            result,
+            wrapped,
+        })
+    }
+
+    fn parse_rust_qualifiers(&mut self) -> bool {
+        let mut public = false;
+        let mut wrapped = false;
+        loop {
+            match self.peek() {
+                Some(Token::Pub) if !public => public = true,
+                Some(Token::Wrap) if !wrapped => wrapped = true,
+                _ => return wrapped,
+            }
+            self.cursor += 1;
+        }
+    }
+
+    fn parse_rust_parameters(&mut self) -> Result<Vec<Parameter>> {
+        let mut parameters = Vec::new();
+        if self.peek() == Some(Token::RightParenthesis) {
+            return Ok(parameters);
+        }
+        parameters.push(self.parse_rust_parameter()?);
+        while self.take(Token::Comma) {
+            if self.peek() == Some(Token::RightParenthesis) {
+                break;
+            }
+            parameters.push(self.parse_rust_parameter()?);
+        }
+        Ok(parameters)
+    }
+
+    fn parse_rust_parameter(&mut self) -> Result<Parameter> {
+        let mutable = self.take(Token::Mut);
+        let name = self.parse_identifier()?;
+        self.expect(Token::Colon)?;
+        let ty = self.parse_scalar_type()?;
+        Ok(Parameter { mutable, name, ty })
+    }
+
+    fn parse_rust_block(&mut self) -> Result<Block> {
+        self.expect(Token::LeftBrace)?;
+        let mut statements = Vec::new();
+        let mut tail = None;
+        while !self.take(Token::RightBrace) {
+            if tail.is_some() {
+                return Err(self.invalid());
+            }
+            match self.parse_rust_block_item()? {
+                BlockItem::Statement(statement) => statements.push(statement),
+                BlockItem::Tail(expression) => tail = Some(expression),
+            }
+        }
+        Ok(Block { statements, tail })
+    }
+
+    fn parse_rust_statement_block(&mut self) -> Result<Block> {
+        let block = self.parse_rust_block()?;
+        if block.tail.is_some() {
+            return Err(self.invalid());
+        }
+        Ok(block)
+    }
+
+    fn parse_rust_block_item(&mut self) -> Result<BlockItem> {
+        let offset = self.offset();
+        let kind = match self.peek() {
+            Some(Token::Return) => {
+                self.cursor += 1;
+                let value = if self.peek() == Some(Token::Semicolon) {
+                    None
+                } else {
+                    Some(self.parse_expression()?)
+                };
+                self.expect(Token::Semicolon)?;
+                StatementKind::Return(value)
+            }
+            Some(Token::Let) => {
+                self.cursor += 1;
+                let mutable = self.take(Token::Mut);
+                let name = self.parse_identifier()?;
+                let ty = if self.take(Token::Colon) {
+                    Some(self.parse_scalar_type()?)
+                } else {
+                    None
+                };
+                self.expect(Token::Assign)?;
+                let value = self.parse_expression()?;
+                self.expect(Token::Semicolon)?;
+                StatementKind::Let {
+                    mutable,
+                    name,
+                    ty,
+                    value,
+                }
+            }
+            Some(Token::While) => {
+                self.cursor += 1;
+                let condition = self.parse_expression()?;
+                let body = self.parse_rust_statement_block()?;
+                StatementKind::While { body, condition }
+            }
+            Some(Token::If) => match self.parse_rust_conditional()? {
+                Conditional::Statement(statement) => {
+                    return Ok(BlockItem::Statement(statement));
+                }
+                Conditional::Select(expression) => {
+                    let expression = self.parse_binary_from(expression, 0)?;
+                    return self.finish_expression_item(expression);
+                }
+            },
+            Some(Token::Identifier)
+                if self.peek_at(1) == Some(Token::Assign) =>
+            {
+                let name = self.parse_identifier()?;
+                self.cursor += 1;
+                let value = self.parse_expression()?;
+                self.expect(Token::Semicolon)?;
+                StatementKind::Assign { name, value }
+            }
+            _ => {
+                let expression = self.parse_expression()?;
+                return self.finish_expression_item(expression);
+            }
+        };
+        Ok(BlockItem::Statement(Statement { kind, offset }))
+    }
+
+    fn finish_expression_item(
+        &mut self,
+        expression: Expression,
+    ) -> Result<BlockItem> {
+        if self.take(Token::Semicolon) {
+            let offset = expression.offset;
+            return Ok(BlockItem::Statement(Statement {
+                kind: StatementKind::Expression(expression),
+                offset,
+            }));
+        }
+        if self.peek() != Some(Token::RightBrace) {
+            return Err(self.invalid());
+        }
+        Ok(BlockItem::Tail(expression))
+    }
+
+    /// Reduces one Rust `if`, then classifies it by the shape of its blocks.
+    ///
+    /// A statement conditional carries no tail anywhere; a select carries a
+    /// tail and no statement in both of its two blocks. Every mixed shape is
+    /// rejected instead of being coerced into either role.
+    fn parse_rust_conditional(&mut self) -> Result<Conditional> {
+        let offset = self.offset();
+        self.expect(Token::If)?;
+        let condition = self.parse_expression()?;
+        let then_block = self.parse_rust_block()?;
+        let else_block = if self.take(Token::Else) {
+            Some(if self.peek() == Some(Token::If) {
+                match self.parse_rust_conditional()? {
+                    Conditional::Statement(statement) => Block {
+                        statements: vec![statement],
+                        tail: None,
+                    },
+                    Conditional::Select(_) => return Err(self.invalid()),
+                }
+            } else {
+                self.parse_rust_block()?
+            })
+        } else {
+            None
+        };
+        if then_block.tail.is_none() {
+            if else_block
+                .as_ref()
+                .is_some_and(|block| block.tail.is_some())
+            {
+                return Err(self.invalid());
+            }
+            return Ok(Conditional::Statement(Statement {
+                kind: StatementKind::If {
+                    condition,
+                    else_block,
+                    then_block,
+                },
+                offset,
+            }));
+        }
+        let (Some(when_true), Some(when_false)) = (
+            select_branch(then_block),
+            else_block.and_then(select_branch),
+        ) else {
+            return Err(self.invalid());
+        };
+        Ok(Conditional::Select(Expression {
+            kind: ExpressionKind::Select {
+                condition: Box::new(condition),
+                when_false: Box::new(when_false),
+                when_true: Box::new(when_true),
+            },
+            offset,
+        }))
+    }
+
+    fn parse_c_function(&mut self) -> Result<Function> {
+        let offset = self.offset();
+        while matches!(
+            self.peek(),
+            Some(
+                Token::Const
+                    | Token::Constexpr
+                    | Token::Extern
+                    | Token::Inline
+                    | Token::Static
+            )
+        ) {
+            self.cursor += 1;
+        }
+        let result = if self.take(Token::Void) {
+            None
+        } else {
+            Some(self.parse_c_type()?)
+        };
+        let name = self.parse_identifier()?;
+        self.expect(Token::LeftParenthesis)?;
+        let parameters = self.parse_c_parameters()?;
+        self.expect(Token::RightParenthesis)?;
+        let noexcept = self.take(Token::Noexcept);
+        let body = self.parse_c_block()?;
+        if noexcept && self.language == SourceLanguage::C {
+            return Err(error!(
+                InvalidInput,
+                "C++ noexcept qualifier is invalid in C source"
+            ));
+        }
+        validate_parameters(&parameters)?;
+        Ok(Function {
+            body,
+            name,
+            offset,
+            parameters,
+            result,
+            wrapped: false,
+        })
+    }
+
+    fn parse_c_parameters(&mut self) -> Result<Vec<Parameter>> {
+        let mut parameters = Vec::new();
+        if self.peek() == Some(Token::RightParenthesis) {
+            return Ok(parameters);
+        }
+        if self.peek() == Some(Token::Void)
+            && self.peek_at(1) == Some(Token::RightParenthesis)
+        {
+            self.cursor += 1;
+            return Ok(parameters);
+        }
+        parameters.push(self.parse_c_parameter()?);
+        while self.take(Token::Comma) {
+            parameters.push(self.parse_c_parameter()?);
+        }
+        Ok(parameters)
+    }
+
+    fn parse_c_parameter(&mut self) -> Result<Parameter> {
+        let constant = self.take(Token::Const);
+        let ty = self.parse_c_type()?;
+        let name = self.parse_identifier()?;
+        Ok(Parameter {
+            mutable: !constant,
+            name,
+            ty,
+        })
+    }
+
+    fn parse_c_type(&mut self) -> Result<ScalarType> {
+        if let Some(ty) = self.take_scalar_type() {
+            return Ok(ty);
+        }
+        let mut words = Vec::new();
+        while let Some(word) = self.peek().and_then(c_type_word) {
+            self.cursor += 1;
+            words.push(word);
+        }
+        if words.is_empty() {
+            return Err(self.invalid());
+        }
+        Ok(match validate_c_type(&words)? {
+            (false, false) => ScalarType::I32,
+            (false, true) => ScalarType::I64,
+            (true, false) => ScalarType::U32,
+            (true, true) => ScalarType::U64,
+        })
+    }
+
+    fn parse_c_block(&mut self) -> Result<Block> {
+        self.expect(Token::LeftBrace)?;
+        let mut statements = Vec::new();
+        while !self.take(Token::RightBrace) {
+            statements.push(self.parse_c_statement()?);
+        }
+        Ok(Block {
+            statements,
+            tail: None,
+        })
+    }
+
+    fn parse_c_statement(&mut self) -> Result<Statement> {
+        let offset = self.offset();
+        let kind = match self.peek() {
+            Some(Token::Return) => {
+                self.cursor += 1;
+                let value = if self.peek() == Some(Token::Semicolon) {
+                    None
+                } else {
+                    Some(self.parse_expression()?)
+                };
+                self.expect(Token::Semicolon)?;
+                StatementKind::Return(value)
+            }
+            Some(Token::While) => {
+                self.cursor += 1;
+                self.expect(Token::LeftParenthesis)?;
+                let condition = self.parse_expression()?;
+                self.expect(Token::RightParenthesis)?;
+                let body = self.parse_c_block()?;
+                StatementKind::While { body, condition }
+            }
+            Some(Token::If) => return self.parse_c_if_statement(),
+            Some(token) if is_c_declaration(token) => {
+                let constant = self.take(Token::Const);
+                let ty = self.parse_c_type()?;
+                let name = self.parse_identifier()?;
+                self.expect(Token::Assign)?;
+                let value = self.parse_expression()?;
+                self.expect(Token::Semicolon)?;
+                StatementKind::Let {
+                    mutable: !constant,
+                    name,
+                    ty: Some(ty),
+                    value,
+                }
+            }
+            Some(Token::Identifier)
+                if self.peek_at(1) == Some(Token::Assign) =>
+            {
+                let name = self.parse_identifier()?;
+                self.cursor += 1;
+                let value = self.parse_expression()?;
+                self.expect(Token::Semicolon)?;
+                StatementKind::Assign { name, value }
+            }
+            _ => {
+                let expression = self.parse_expression()?;
+                self.expect(Token::Semicolon)?;
+                let offset = expression.offset;
+                return Ok(Statement {
+                    kind: StatementKind::Expression(expression),
+                    offset,
+                });
+            }
+        };
+        Ok(Statement { kind, offset })
+    }
+
+    fn parse_c_if_statement(&mut self) -> Result<Statement> {
+        let offset = self.offset();
+        self.expect(Token::If)?;
+        self.expect(Token::LeftParenthesis)?;
+        let condition = self.parse_expression()?;
+        self.expect(Token::RightParenthesis)?;
+        let then_block = self.parse_c_block()?;
+        let else_block = if self.take(Token::Else) {
+            Some(if self.peek() == Some(Token::If) {
+                let statement = self.parse_c_if_statement()?;
+                Block {
+                    statements: vec![statement],
+                    tail: None,
+                }
+            } else {
+                self.parse_c_block()?
+            })
+        } else {
+            None
+        };
+        Ok(Statement {
+            kind: StatementKind::If {
+                condition,
+                else_block,
+                then_block,
+            },
+            offset,
+        })
+    }
+
+    fn parse_scalar_type(&mut self) -> Result<ScalarType> {
+        match self.take_scalar_type() {
+            Some(ty) => Ok(ty),
+            None => Err(self.invalid()),
+        }
+    }
+
+    fn take_scalar_type(&mut self) -> Option<ScalarType> {
+        let ty = match self.peek()? {
+            Token::F32 => ScalarType::F32,
+            Token::F64 => ScalarType::F64,
+            Token::I32 => ScalarType::I32,
+            Token::I64 => ScalarType::I64,
+            Token::U32 => ScalarType::U32,
+            Token::U64 => ScalarType::U64,
+            _ => return None,
+        };
+        self.cursor += 1;
+        Some(ty)
+    }
+
+    fn parse_identifier(&mut self) -> Result<String> {
+        let (start, _, end) = self.expect(Token::Identifier)?;
+        Ok(self.source[start..end].to_string())
+    }
+
+    #[inline]
+    fn peek(&self) -> Option<Token> {
+        self.peek_at(0)
+    }
+
+    #[inline]
+    fn peek_at(&self, ahead: usize) -> Option<Token> {
+        self.tokens.get(self.cursor + ahead).map(|token| token.1)
+    }
+
+    #[inline]
+    fn offset(&self) -> usize {
+        self.tokens
+            .get(self.cursor)
+            .map_or(self.source.len(), |token| token.0)
+    }
+
+    fn take(&mut self, expected: Token) -> bool {
+        if self.peek() != Some(expected) {
+            return false;
+        }
+        self.cursor += 1;
+        true
+    }
+
+    fn expect(&mut self, expected: Token) -> Result<SpannedToken> {
+        let token = self
+            .tokens
+            .get(self.cursor)
+            .copied()
+            .ok_or_else(|| self.invalid())?;
+        if token.1 != expected {
+            return Err(self.invalid());
+        }
+        self.cursor += 1;
+        Ok(token)
+    }
+
+    fn invalid(&self) -> Error {
+        match self.tokens.get(self.cursor) {
+            Some(&(offset, _, _)) => {
+                error!(
+                    InvalidInput,
+                    "unexpected token at source offset {offset}"
+                )
+            }
+            None => error!(
+                InvalidInput,
+                "unexpected end of source at offset {}",
+                self.source.len()
+            ),
+        }
+    }
+}
+
+fn select_branch(block: Block) -> Option<Expression> {
+    block.statements.is_empty().then_some(block.tail?)
+}
+
+const fn is_c_declaration(token: Token) -> bool {
+    matches!(
+        token,
+        Token::Const
+            | Token::F32
+            | Token::F64
+            | Token::I32
+            | Token::I64
+            | Token::Int
+            | Token::Long
+            | Token::Signed
+            | Token::U32
+            | Token::U64
+            | Token::Unsigned
+    )
+}
+
+const fn c_type_word(token: Token) -> Option<CTypeWord> {
+    Some(match token {
+        Token::Int => CTypeWord::Int,
+        Token::Long => CTypeWord::Long,
+        Token::Signed => CTypeWord::Signed,
+        Token::Unsigned => CTypeWord::Unsigned,
+        _ => return None,
+    })
+}
+
+fn validate_c_type(words: &[CTypeWord]) -> Result<(bool, bool)> {
     let mut int_count = 0;
     let mut long_count = 0;
     let mut signed_count = 0;
@@ -49,25 +631,25 @@ pub(super) fn validate_c_type(words: &[CTypeWord]) -> Result<(bool, bool)> {
         }
     }
     if int_count > 1 {
-        return Err(wasm_direct_core::error::error!(
+        return Err(error!(
             InvalidInput,
             "C integer type contains duplicate int words"
         ));
     }
     if long_count > 2 {
-        return Err(wasm_direct_core::error::error!(
+        return Err(error!(
             InvalidInput,
             "C integer type contains too many long words"
         ));
     }
     if signed_count > 1 || unsigned_count > 1 {
-        return Err(wasm_direct_core::error::error!(
+        return Err(error!(
             InvalidInput,
             "C integer type contains a duplicate signedness word"
         ));
     }
     if signed_count != 0 && unsigned_count != 0 {
-        return Err(wasm_direct_core::error::error!(
+        return Err(error!(
             InvalidInput,
             "C integer type cannot be both signed and unsigned"
         ));
@@ -75,61 +657,19 @@ pub(super) fn validate_c_type(words: &[CTypeWord]) -> Result<(bool, bool)> {
     Ok((unsigned_count != 0, long_count > 0))
 }
 
-pub(super) fn validate_c_function(
-    language: SourceLanguage,
-    noexcept: bool,
-) -> Result<()> {
-    if language == SourceLanguage::C && noexcept {
-        return Err(wasm_direct_core::error::error!(
-            InvalidInput,
-            "C++ noexcept qualifier is invalid in C source"
-        ));
-    }
-    Ok(())
-}
-
-pub(super) fn validate_parameters(parameters: &[Parameter]) -> Result<()> {
+fn validate_parameters(parameters: &[Parameter]) -> Result<()> {
     for (index, parameter) in parameters.iter().enumerate() {
         if parameters[..index]
             .iter()
             .any(|existing| existing.name == parameter.name)
         {
-            return Err(wasm_direct_core::error::error!(
+            return Err(error!(
                 InvalidInput,
-                "duplicate parameter {:?}",
-                parameter.name
+                "duplicate parameter {:?}", parameter.name
             ));
         }
     }
     Ok(())
-}
-
-fn normalize_error(error: GeneratedError) -> Error {
-    match error {
-        GeneratedError::User { error } => error,
-        GeneratedError::InvalidToken { location } => {
-            wasm_direct_core::error::error!(
-                InvalidInput,
-                "invalid token at source offset {location}"
-            )
-        }
-        GeneratedError::UnrecognizedEof { location, .. } => {
-            wasm_direct_core::error::error!(
-                InvalidInput,
-                "unexpected end of source at offset {location}"
-            )
-        }
-        GeneratedError::UnrecognizedToken {
-            token: (location, _, _),
-            ..
-        }
-        | GeneratedError::ExtraToken {
-            token: (location, _, _),
-        } => wasm_direct_core::error::error!(
-            InvalidInput,
-            "unexpected token at source offset {location}"
-        ),
-    }
 }
 
 #[cfg(test)]
@@ -251,5 +791,73 @@ mod tests {
         );
         parse("int f(void) noexcept { return 1; }", SourceLanguage::Cpp)
             .unwrap();
+    }
+
+    #[test]
+    fn a_rust_conditional_takes_its_role_from_both_of_its_blocks() {
+        let program = parse(
+            "fn f(a: i32) -> i32 { if a { return 1; } else { return 2; } }",
+            SourceLanguage::Rust,
+        )
+        .unwrap();
+        assert!(matches!(
+            program.functions[0].body.statements[0].kind,
+            StatementKind::If { .. }
+        ));
+        let program = parse(
+            "fn f(a: i32) -> i32 { if a { 1 } else { 2 } }",
+            SourceLanguage::Rust,
+        )
+        .unwrap();
+        assert!(matches!(
+            program.functions[0].body.tail.as_ref().unwrap().kind,
+            ExpressionKind::Select { .. }
+        ));
+        for source in [
+            "fn f(a: i32) -> i32 { if a { 1; } else { 2 } }",
+            "fn f(a: i32) -> i32 { if a { 1 } else { 2; } }",
+            "fn f(a: i32) -> i32 { if a { 1 } }",
+            "fn f(a: i32) -> i32 { if a { 1 } else if a { 2 } else { 3 } }",
+            "fn f(a: i32) -> i32 { 1 2 }",
+        ] {
+            assert!(parse(source, SourceLanguage::Rust).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn parameter_and_argument_commas_follow_their_own_language() {
+        parse(
+            "fn f(a: i32, b: i32,) -> i32 { g(a, b) }",
+            SourceLanguage::Rust,
+        )
+        .unwrap();
+        for source in [
+            "fn f(a: i32,, b: i32) -> i32 { a }",
+            "fn f(a: i32) -> i32 { g(a,) }",
+            "fn f(,) -> i32 { 1 }",
+        ] {
+            assert!(parse(source, SourceLanguage::Rust).is_err(), "{source}");
+        }
+        for source in [
+            "int f(int a,) { return a; }",
+            "int f(void, int a) { return a; }",
+            "int f(int a) { return g(a,); }",
+        ] {
+            assert!(parse(source, SourceLanguage::C).is_err(), "{source}");
+        }
+    }
+
+    #[test]
+    fn malformed_c_types_and_truncated_sources_fail_closed() {
+        for source in [
+            "signed unsigned int f(void) { return 1; }",
+            "int int f(void) { return 1; }",
+            "long long long f(void) { return 1; }",
+            "int f(void) { return 1; ",
+            "int f(void) { return 1 }",
+            "",
+        ] {
+            assert!(parse(source, SourceLanguage::C).is_err(), "{source}");
+        }
     }
 }

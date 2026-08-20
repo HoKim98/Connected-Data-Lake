@@ -42,7 +42,7 @@ use httparse::Header;
 use wasm_direct_core::{
     buf::{Buf, BufMut},
     builtins,
-    error::error,
+    error::{Error, bail, error},
     fd::{AsRawFd, RawFd},
     futures::Stream,
     primitive::{Primitive, SignedPrimitive, U64Primitive},
@@ -91,6 +91,24 @@ impl fmt::Display for HttpMethod {
     #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.as_str().fmt(f)
+    }
+}
+
+impl ::core::str::FromStr for HttpMethod {
+    type Err = Error;
+
+    #[inline]
+    fn from_str(s: &str) -> Result<Self> {
+        match s {
+            "DELETE" => Ok(Self::DELETE),
+            "GET" => Ok(Self::GET),
+            "HEAD" => Ok(Self::HEAD),
+            "OPTIONS" => Ok(Self::OPTIONS),
+            "PATCH" => Ok(Self::PATCH),
+            "POST" => Ok(Self::POST),
+            "PUT" => Ok(Self::PUT),
+            _ => bail!(InvalidInput, "invalid HTTP method: {s}"),
+        }
     }
 }
 
@@ -1085,14 +1103,8 @@ where
 
                     // parse method
                     *method = match request.method {
-                        Some("DELETE") => HttpMethod::DELETE,
-                        Some("GET") | None => HttpMethod::GET,
-                        Some("HEAD") => HttpMethod::HEAD,
-                        Some("OPTIONS") => HttpMethod::OPTIONS,
-                        Some("PATCH") => HttpMethod::PATCH,
-                        Some("POST") => HttpMethod::POST,
-                        Some("PUT") => HttpMethod::PUT,
-                        _ => HttpMethod::UNKNOWN,
+                        Some(name) => name.parse().unwrap_or_default(),
+                        None => HttpMethod::GET,
                     };
 
                     // store headers

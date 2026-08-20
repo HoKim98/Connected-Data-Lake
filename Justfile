@@ -176,12 +176,15 @@ bench-module *ARGS: install-dev
         --target 'x86_64-unknown-linux-gnu' --target 'wasm32-unknown-unknown' \
         {{ ARGS }}
 
+bench-module-polyasm *ARGS:
+    @./hack/polyasm/bench-module-replacement.sh 'production' {{ ARGS }}
+
 bench-s3:
     @./hack/benchmark.sh
 
 build-benchmark-artifacts: install-dev
     # Build an HTTP gateway
-    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct --no-default-features
+    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct --no-default-features --features gateway-wasmtime
 
     # Build `dynstat`
     just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package dynstat
@@ -272,7 +275,7 @@ dev-test *ARGS: install-dev
     @just _cargo_run "miri nextest run --package 'wasm-direct-core' --features 'builtins-extra,standalone'" {{ ARGS }}
 
 polyasm-target-build:
-    @cargo build --locked \
+    @cargo +polyasm-stage1 build --locked \
         --package polyasm-cargo-example \
         --no-default-features \
         --target polyasm-unknown-unknown

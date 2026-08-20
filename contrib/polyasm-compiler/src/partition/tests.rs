@@ -1,8 +1,5 @@
 use alloc::{string::String, vec, vec::Vec};
 
-use super::{
-    GraphPartitioner, Region, apply_measured_region_counters, close_region,
-};
 use crate::{
     capability::{AnalysisHints, Capability, FunctionAnalyzer},
     cost::{CostModel, ExecutionCost, TargetCost, TransferCost, Workload},
@@ -16,6 +13,10 @@ use crate::{
     },
     lower::lower_module,
     target::{NativeArchitecture, Target},
+};
+
+use super::{
+    GraphPartitioner, Region, apply_measured_region_counters, close_region,
 };
 
 fn cost(target: Target, ns_per_query: u64) -> TargetCost {

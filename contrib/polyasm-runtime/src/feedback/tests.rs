@@ -3,22 +3,24 @@ use core::convert::Infallible;
 
 use polyasm::{Function, Hint, HintKind, Instruction, Module, ValueType};
 use polyasm_compiler::{
-    AnalysisHints, DemandEvidence, MeasuredDemandSnapshot,
-    MeasuredRegionCounter, ModuleDigest, PaperIndis2026, Region,
-    WorkloadGeometry,
+    AnalysisHints, DemandEvidence, ExecutionLane, LaneTargetCost,
+    MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleDigest,
+    PaperIndis2026, Region, WorkloadGeometry,
     cost::{CostModel, ExecutionCost, TargetCost, TransferCost, Workload},
     environment::{
-        MetricKind, MetricOrigin, PlacementEnvironment, TelemetrySample,
+        ActivationTelemetrySample, MetricKind, MetricOrigin,
+        PlacementEnvironment, RegionTelemetrySample, TelemetrySample,
     },
     target::Target,
     telemetry::MetricStream,
 };
 
-use super::RuntimeOptimizer;
 use crate::{
     ExecutionScope, HybridExecutor, LinearMemory, RegionContext,
     RegionExecutor, RegionFailurePolicy, Result, UnsupportedHost, Value,
 };
+
+use super::RuntimeOptimizer;
 
 struct Samples(Vec<TelemetrySample>);
 
@@ -29,6 +31,36 @@ impl MetricStream for Samples {
         &mut self,
     ) -> core::result::Result<Option<TelemetrySample>, Self::Error> {
         Ok(self.0.pop())
+    }
+}
+
+/// A collector that publishes only the two exact-identity boundaries.
+#[derive(Default)]
+struct ExactSamples {
+    activation: Vec<ActivationTelemetrySample>,
+    region: Vec<RegionTelemetrySample>,
+}
+
+impl MetricStream for ExactSamples {
+    type Error = Infallible;
+
+    fn next_sample(
+        &mut self,
+    ) -> core::result::Result<Option<TelemetrySample>, Self::Error> {
+        Ok(None)
+    }
+
+    fn next_activation_sample(
+        &mut self,
+    ) -> core::result::Result<Option<ActivationTelemetrySample>, Self::Error>
+    {
+        Ok(self.activation.pop())
+    }
+
+    fn next_region_sample(
+        &mut self,
+    ) -> core::result::Result<Option<RegionTelemetrySample>, Self::Error> {
+        Ok(self.region.pop())
     }
 }
 
@@ -228,6 +260,154 @@ fn target(target: Target, ns_per_query: u64) -> TargetCost {
 }
 
 #[test]
+fn exact_region_telemetry_reaches_the_solve_and_moves_the_committed_lane() {
+    let module = module();
+    let host = ModuleDigest::from_bytes(b"runtime-region-inlet-host");
+    let mut model = CostModel::new(target(Target::Wasm, 100)).unwrap();
+    model.insert_lane(
+        LaneTargetCost::new(
+            ExecutionLane::Wasm,
+            target(Target::Wasm, 100),
+            1,
+            "region-inlet-test-fixed-memory",
+        )
+        .with_activation_execution()
+        .as_reference_only(),
+    );
+    model.insert(target(Target::Ebpf, 1_000));
+    model.insert_lane(
+        LaneTargetCost::new(
+            ExecutionLane::EbpfUser,
+            target(Target::Ebpf, 0),
+            2,
+            "region-inclusive-test-v1",
+        )
+        .requiring_region_telemetry(),
+    );
+    let mut environment = PlacementEnvironment::local();
+    environment.host_identity = Some(host);
+    let mut executor = HybridExecutor::with_parts(
+        &module,
+        LinearMemory::new(1).unwrap(),
+        UnsupportedHost,
+        RecordingRegion::default(),
+        &model,
+        Workload::queries(1),
+        &environment,
+        AnalysisHints::default(),
+    )
+    .unwrap();
+    let mut optimizer = RuntimeOptimizer::new();
+    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+
+    // Nothing has been observed yet, so the exact regional lane is uncosted
+    // and every committed region stays on the internal Wasm target. The
+    // identities a collector must report are published here.
+    assert!(
+        executor
+            .preparations()
+            .iter()
+            .all(|prepared| prepared.target == Target::Wasm)
+    );
+    let regions = executor
+        .preparations()
+        .iter()
+        .flat_map(|prepared| prepared.candidates.iter())
+        .filter(|candidate| candidate.lane == ExecutionLane::EbpfUser)
+        .filter_map(|candidate| candidate.region_telemetry.clone())
+        .collect::<Vec<_>>();
+    assert!(!regions.is_empty());
+    assert!(regions.iter().all(|region| {
+        region.host == host && region.artifact == executor.module_digest()
+    }));
+
+    let mut exact = ExactSamples::default();
+    let mut sequence = 0_u64;
+    for region in &regions {
+        for (kind, activation) in [
+            (MetricKind::ExecutionSetupNs, true),
+            (MetricKind::RegionPreparationNs, false),
+            (MetricKind::RegionExecutionNsPerVisit, false),
+        ] {
+            sequence += 1;
+            if activation {
+                exact.activation.push(ActivationTelemetrySample {
+                    activation: region.activation.clone(),
+                    host: Some(host),
+                    kind,
+                    origin: MetricOrigin::Runtime,
+                    sequence,
+                    value: 1,
+                });
+            } else {
+                exact.region.push(RegionTelemetrySample {
+                    region: region.clone(),
+                    kind,
+                    origin: MetricOrigin::Runtime,
+                    sequence,
+                    value: 1,
+                });
+            }
+        }
+    }
+
+    let update = optimizer
+        .refresh(
+            &mut executor,
+            &mut exact,
+            &model,
+            Workload::queries(1),
+            &mut environment,
+            AnalysisHints::default(),
+            &PaperIndis2026,
+        )
+        .unwrap()
+        .unwrap();
+    assert_eq!(update.newest_sequence(), sequence);
+    assert!(update.invalidated_regions() != 0);
+    assert!(
+        executor
+            .preparations()
+            .iter()
+            .any(|prepared| prepared.target == Target::Ebpf)
+    );
+    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+
+    // The same epoch replayed is not newer, so no series gains a second,
+    // ambiguous equal-sequence record and no plan is rebuilt.
+    let mut replay = ExactSamples::default();
+    for region in &regions {
+        replay.region.push(RegionTelemetrySample {
+            region: region.clone(),
+            kind: MetricKind::RegionExecutionNsPerVisit,
+            origin: MetricOrigin::Runtime,
+            sequence: 1,
+            value: 999,
+        });
+    }
+    assert!(
+        optimizer
+            .refresh(
+                &mut executor,
+                &mut replay,
+                &model,
+                Workload::queries(1),
+                &mut environment,
+                AnalysisHints::default(),
+                &PaperIndis2026,
+            )
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        executor
+            .preparations()
+            .iter()
+            .any(|prepared| prepared.target == Target::Ebpf)
+    );
+}
+
+#[test]
 fn target_wide_execution_samples_never_reprice_closed_regions() {
     let module = module();
     let mut model = CostModel::new(target(Target::Wasm, 100)).unwrap();
@@ -336,7 +516,7 @@ fn target_wide_execution_samples_never_reprice_closed_regions() {
 }
 
 #[test]
-fn measured_replan_binds_digest_epoch_complete_counters_and_fingerprint() {
+fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
     let module = module();
     let mut model = CostModel::new(target(Target::Wasm, 100)).unwrap();
     model.insert(target(Target::Ebpf, 10));
@@ -361,8 +541,7 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_fingerprint() {
     assert_eq!(measured.counters().len(), 1);
     assert_eq!(measured.counters()[0].visits, 1);
     let selected_activation = executor.preparations()[0].activation.clone();
-    let conservative_fingerprint =
-        executor.placement_evidence().plan_fingerprint;
+    let conservative_plan = executor.placement_evidence().clone();
     RuntimeOptimizer::new()
         .replan_measured(
             &mut executor,
@@ -413,10 +592,7 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_fingerprint() {
     ));
     assert_eq!(executor.placement_evidence(), &before_measured_refresh,);
     assert_eq!(measured_environment, before_measured_environment);
-    assert_ne!(
-        executor.placement_evidence().plan_fingerprint,
-        conservative_fingerprint,
-    );
+    assert_ne!(executor.placement_evidence(), &conservative_plan);
     assert_eq!(executor.preparations()[0].activation, selected_activation);
     assert!(executor.measured_demand_snapshot().is_err());
 
@@ -431,7 +607,7 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_fingerprint() {
             visits: 0,
         }],
     );
-    let measured_fingerprint = executor.placement_evidence().plan_fingerprint;
+    let measured_plan = executor.placement_evidence().clone();
     assert!(
         RuntimeOptimizer::new()
             .replan_measured(
@@ -445,10 +621,7 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_fingerprint() {
             )
             .is_err()
     );
-    assert_eq!(
-        executor.placement_evidence().plan_fingerprint,
-        measured_fingerprint,
-    );
+    assert_eq!(executor.placement_evidence(), &measured_plan);
     assert_eq!(executor.preparations()[0].activation, selected_activation);
 
     let valid_counter = MeasuredRegionCounter {

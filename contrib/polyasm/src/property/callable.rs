@@ -246,55 +246,27 @@ where
     }
 }
 
-/// Invokes only the faster statically verified function or closure.
-///
-/// All schedule inputs are const generics. After monomorphization the branch
-/// is constant and the slower call edge is removed before backend lowering.
-/// Equal schedules deterministically select the left callable.
-#[inline(always)]
-pub fn invoke_static_faster<
-    Lhs,
-    Rhs,
-    LhsArch,
-    RhsArch,
-    Output,
-    const LHS_CYCLES: u64,
-    const RHS_CYCLES: u64,
->(
-    lhs: StaticCallable<Lhs, LhsArch, LHS_CYCLES>,
-    rhs: StaticCallable<Rhs, RhsArch, RHS_CYCLES>,
-) -> Option<Output>
-where
-    Lhs: FnOnce() -> Output,
-    Rhs: FnOnce() -> Output,
-    LhsArch: StaticClockArchitecture,
-    RhsArch: StaticClockArchitecture,
-{
-    let lhs_schedule = ClockSchedule::new(LHS_CYCLES, LhsArch::CLOCK_HZ)?;
-    let rhs_schedule = ClockSchedule::new(RHS_CYCLES, RhsArch::CLOCK_HZ)?;
-    let lhs_is_faster = matches!(
-        compare_schedules(lhs_schedule, rhs_schedule)?.0,
-        Ordering::Less | Ordering::Equal
-    );
-    if lhs_is_faster {
-        Some((lhs.function)())
-    } else {
-        Some((rhs.function)())
-    }
-}
-
 /// Invokes only the faster compiler-proven static function or closure.
 ///
-/// Unlike [`invoke_static_faster`], this form cannot return `None`: its
-/// [`StaticCallable`] inputs already carry compiler-validated, non-zero clock
-/// schedules. The PolyASM target recognizes this call before scalar lowering
-/// and emits one direct call edge to the faster body. The slower body is not
-/// reachable from the resulting bytecode function.
-#[inline(always)]
+/// This form cannot fail: its [`StaticCallable`] inputs already carry
+/// compiler-validated, non-zero clock schedules, so the `const` comparison
+/// below is total. That block only fixes the answer; the elimination itself
+/// belongs to the compiler, which recognizes this diagnostic item before
+/// scalar lowering, never walks this body, and roots only the selected
+/// callable. The slower body is proven and then never lowered, so the
+/// artifact holds no record of it. Equal schedules select the left callable.
+///
+/// A comparison of two `Always<StaticClock>` callables is expressible only
+/// through this marker, [`invoke_static_faster_exact`] or
+/// [`invoke_static_faster_on`]. An ordinary Rust branch over the same
+/// schedules would leave both bodies reachable: the `const` condition alone
+/// is folded by a MIR pass that does not run at `mir-opt-level` 0, so an
+/// unoptimized build would still collect and lower the rejected callable.
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_invoke_static_faster"
 )]
+#[inline(always)]
 pub fn invoke_static_faster_proven<
     Lhs,
     Rhs,
@@ -345,8 +317,8 @@ where
 ///
 /// The callable types themselves carry both `Always<StaticClock, Arch>` and
 /// exact cycle evidence. All timing inputs are const generics, so the slower
-/// call edge is removed during monomorphization without constructing runtime
-/// evidence wrappers.
+/// callable is dropped during monomorphization, without constructing runtime
+/// evidence wrappers and without reaching code generation at all.
 #[cfg_attr(target_abi = "polyasm", inline(never))]
 #[cfg_attr(not(target_abi = "polyasm"), inline(always))]
 #[cfg_attr(
@@ -407,13 +379,14 @@ where
 /// [`invoke_runtime_faster`] when runtime placement must decide it.
 ///
 /// The PolyASM compiler erases this marker and emits one direct call edge to
-/// the selected body. An ordinary Rust target has no authoritative normalized
-/// timing graph, so reaching this marker there panics instead of guessing.
-#[inline(never)]
+/// the selected body; the rejected body is never lowered. An ordinary Rust
+/// target has no authoritative normalized timing graph, so reaching this
+/// marker there panics instead of guessing.
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_invoke_static_faster_on"
 )]
+#[inline(never)]
 pub fn invoke_static_faster_on<Lhs, Rhs, Arch, Output>(
     _lhs: Lhs,
     _rhs: Rhs,
@@ -602,28 +575,9 @@ mod tests {
             )
         }
         .unwrap();
-        assert_eq!(invoke_static_faster(fast, slow), Some(42));
+        assert_eq!(invoke_static_faster_proven(fast, slow), 42);
         assert_eq!(fast_calls.get(), 1);
         assert_eq!(slow_calls.get(), 0);
-    }
-
-    #[test]
-    fn proven_static_selection_returns_the_faster_output_directly() {
-        let fast = unsafe {
-            bind_static_clock_unchecked::<_, arch::IntelAgilexAt300Mhz, 3>(
-                || 42,
-                proof(3, 300_000_000),
-            )
-        }
-        .unwrap();
-        let slow = unsafe {
-            bind_static_clock_unchecked::<_, arch::XilinxZynq7000At100Mhz, 3>(
-                || 7,
-                proof(3, 100_000_000),
-            )
-        }
-        .unwrap();
-        assert_eq!(invoke_static_faster_proven(fast, slow), 42);
     }
 
     #[test]
@@ -671,7 +625,7 @@ mod tests {
             )
         }
         .unwrap();
-        assert_eq!(invoke_static_faster(left, right), Some(42));
+        assert_eq!(invoke_static_faster_proven(left, right), 42);
         assert_eq!(left_calls.get(), 0);
         assert_eq!(right_calls.get(), 1);
     }

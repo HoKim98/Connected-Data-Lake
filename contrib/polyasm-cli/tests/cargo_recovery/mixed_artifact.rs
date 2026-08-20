@@ -17,12 +17,11 @@ mod scope_contract;
 #[path = "mixed_artifact/source_contract.rs"]
 mod source_contract;
 
-pub(super) use entry_evidence::expected_mixed_digest;
-pub(super) use execution::assert_one_reachable_mixed_run;
-pub(super) use module_contract::assert_mixed_module;
-pub(super) use scope_contract::{
+pub(super) use self::execution::assert_one_reachable_mixed_run;
+pub(super) use self::module_contract::assert_mixed_module;
+pub(super) use self::scope_contract::{
     assert_compiler_markers_erased, decode_pulley, is_direct_source_function,
 };
-pub(super) use source_contract::{
+pub(super) use self::source_contract::{
     assert_no_wrapper_sidecar, assert_single_cfg_macro_free_lib,
 };

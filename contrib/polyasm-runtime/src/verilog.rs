@@ -95,10 +95,7 @@ impl VerilogEmulator {
         let source = VerilogEmitter::new(self.board)
             .emit(function)
             .map_err(|_| failure(ErrorKind::UnsupportedInstruction, 0))?;
-        let design = elaborate::parse(&source, function)?;
-        if design.clock_hz != self.board.clock().clock_hz() {
-            return Err(failure(ErrorKind::InvalidModule, 0));
-        }
+        let design = elaborate::parse(&source, &self.board, function)?;
         elaborate::verify_contract(&design, function)?;
         let (cycles, outputs) =
             execution::execute(&design, function, inputs, memory)?;

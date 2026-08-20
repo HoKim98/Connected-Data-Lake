@@ -4,6 +4,8 @@ use alloc::{format, vec::Vec};
 
 use polyasm_compiler::graph::{Function, ValueType};
 
+use crate::Result;
+
 use super::{
     super::{
         model::EmittedDesign,
@@ -14,7 +16,6 @@ use super::{
         port_matches, range_width, register,
     },
 };
-use crate::Result;
 
 pub(super) fn verify_design(
     design: &EmittedDesign,
@@ -202,7 +203,7 @@ mod tests {
             },
         );
         let mut design = EmittedDesign {
-            atomic_cycles: None,
+            atomic_cycles: 1,
             clock_hz: 1,
             instructions: Vec::<EmittedInstruction>::new(),
             params: vec![ValueType::U32],

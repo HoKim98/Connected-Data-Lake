@@ -1,3 +1,5 @@
+use crate::error::{ErrorKind, Result};
+
 use super::super::isa::{
     self, BPF_ADD, BPF_AND, BPF_ATOMIC, BPF_CMPXCHG, BPF_FETCH, BPF_LDX,
     BPF_MEM, BPF_MEMSX, BPF_ST, BPF_STX, BPF_XCHG, BPF_XOR, Instruction,
@@ -8,7 +10,6 @@ use super::{
     },
     validation::decode,
 };
-use crate::error::{ErrorKind, Result};
 
 #[derive(Clone)]
 enum MemoryLocation {

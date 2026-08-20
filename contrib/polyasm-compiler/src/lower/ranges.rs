@@ -272,6 +272,8 @@ pub(super) fn transfer_ranges(
         | P::AtomicAndBig
         | P::AtomicExchangeLittle
         | P::AtomicExchangeBig
+        | P::AtomicLoadLittle
+        | P::AtomicLoadBig
         | P::AtomicOrLittle
         | P::AtomicOrBig
         | P::AtomicXorLittle
@@ -290,6 +292,8 @@ pub(super) fn transfer_ranges(
         P::Nop
         | P::StoreLittle
         | P::StoreBig
+        | P::AtomicStoreLittle
+        | P::AtomicStoreBig
         | P::Branch
         | P::BranchIf
         | P::PortableFallback

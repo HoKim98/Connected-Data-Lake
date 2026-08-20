@@ -1,8 +1,8 @@
 [package]
 name = "polyasm-compiler"
 
-autobenches = false
 authors = { workspace = true }
+autobenches = false
 description = { workspace = true }
 documentation = { workspace = true }
 edition = { workspace = true }
@@ -30,14 +30,17 @@ cranelift = [
 std = []
 
 [dependencies]
+cranelift-codegen = { workspace = true, features = ["core"] }
 polyasm = { path = "../polyasm", default-features = false }
 polyasm-format = { path = "../polyasm-format", default-features = false }
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["alloc"] }
-
-cranelift-codegen = { workspace = true, features = ["core"] }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "alloc",
+] }
 
 [dev-dependencies]
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["std"] }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "foreign-lang-items",
+] }
 
 [[bench]]
 name = "feriver"

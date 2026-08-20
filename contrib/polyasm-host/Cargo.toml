@@ -45,7 +45,6 @@ wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = 
 
 [dev-dependencies]
 dynstat = { path = "../../crates/dynstat" }
-serde = { workspace = true, features = ["alloc", "derive", "std"] }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
     "builtins-epipe",
     "edma-blocking",

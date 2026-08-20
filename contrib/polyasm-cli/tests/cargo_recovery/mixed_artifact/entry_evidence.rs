@@ -264,29 +264,3 @@ fn reachable_graph_blocks(
     reachable.sort_unstable();
     reachable
 }
-
-pub(crate) fn expected_mixed_digest() -> u32 {
-    let digest = [
-        42_u32,
-        30_u32,
-        7_u32,
-        75_u32,
-        19_u32,
-        31_u32,
-        41_u32,
-        61_u32,
-        47_u32,
-        89_u32,
-        3.75_f32.to_bits(),
-        0x4552_524f_u32,
-        512_u32,
-        59_u32,
-    ]
-    .into_iter()
-    .enumerate()
-    .fold(0x811c_9dc5_u32, |digest, (index, value)| {
-        (digest ^ (index as u32 + 1_u32) ^ value).wrapping_mul(0x0100_0193_u32)
-    });
-    assert_eq!(digest, 205_499_588_u32);
-    digest
-}

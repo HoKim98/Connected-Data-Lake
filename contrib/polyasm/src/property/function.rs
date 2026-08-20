@@ -5,11 +5,11 @@ use super::{
 
 /// Compiler-only function-item marker retained in authoritative rustc MIR.
 #[doc(hidden)]
-#[inline(never)]
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_require_always"
 )]
+#[inline(never)]
 pub fn __polyasm_compiler_require_always<P, Arch, F>(_function: F)
 where
     P: Property,
@@ -21,11 +21,11 @@ where
 /// Compiler-only negative function-item marker retained in authoritative
 /// rustc MIR.
 #[doc(hidden)]
-#[inline(never)]
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_require_not_always"
 )]
+#[inline(never)]
 pub fn __polyasm_compiler_require_not_always<P, Arch, F>(_function: F)
 where
     P: Property,
@@ -36,11 +36,11 @@ where
 
 /// Compiler-only source-statement marker retained in authoritative rustc MIR.
 #[doc(hidden)]
-#[inline(never)]
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_require_statement"
 )]
+#[inline(never)]
 pub fn __polyasm_compiler_require_statement<P, Arch, T>(value: T) -> T
 where
     P: Property,
@@ -52,11 +52,11 @@ where
 /// Compiler-only static-clock binding marker retained in authoritative rustc
 /// MIR.
 #[doc(hidden)]
-#[inline(always)]
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_bind_static_clock"
 )]
+#[inline(always)]
 pub fn __polyasm_compiler_bind_static_clock<Arch, F, const CYCLES: u64>(
     function: F,
 ) -> StaticCallable<F, Arch, CYCLES>
@@ -124,5 +124,6 @@ pub use __polyasm_compiler_require_statement as require_statement;
 /// function pointer is intentionally rejected because it has lost the body
 /// identity required by this check. Generic [`super::arch::Fpga`] is not a
 /// static-clock architecture; select one concrete board architecture
-/// instead.
+/// instead. Binding measures a body without running it, so a bound
+/// callable is lowered only where something actually calls it.
 pub use __polyasm_compiler_bind_static_clock as bind_static_clock;

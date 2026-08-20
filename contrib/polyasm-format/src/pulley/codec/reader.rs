@@ -13,11 +13,12 @@ use crate::{
 
 use super::super::{
     model::{
-        AbiExtension, AbiParam, AbiPurpose, AbiType, CallConv, Data, Function,
-        Image, Linkage, NO_SYSCALL_ID, Relocation, RelocationKind,
-        RelocationTarget, VERSION,
+        ATOMIC_FENCE_OPCODE, AbiExtension, AbiParam, AbiPurpose, AbiType,
+        AtomicAccess, AtomicInstruction, AtomicOperation, AtomicSpelling,
+        CallConv, Data, EXTENDED_OPCODE_ESCAPE, Function, Image, Linkage,
+        NO_SYSCALL_ID, Relocation, RelocationKind, RelocationTarget, VERSION,
     },
-    validation::verify,
+    validation::{verify, verify_atomic},
 };
 use super::{ABI_PARAM_SIZE, RELOCATION_HEADER_SIZE};
 
@@ -28,7 +29,7 @@ pub fn decode(section: &Section) -> Result<Image> {
     {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
     }
-    let mut cursor = Cursor::new(section.contents());
+    let mut cursor = Cursor::new(section.contents(), 0);
     if cursor.byte()? != 4 || cursor.byte()? != 0 || cursor.u16()? != 0 {
         return Err(cursor.error(ErrorKind::InvalidSection));
     }
@@ -47,6 +48,52 @@ pub fn decode(section: &Section) -> Result<Image> {
     }
     verify(&image)?;
     Ok(image)
+}
+
+/// Decodes one PolyASM atomic instruction.
+pub fn decode_atomic(bytes: &[u8]) -> Result<AtomicInstruction> {
+    let mut cursor = Cursor::new(bytes, 0);
+    if cursor.byte()? != EXTENDED_OPCODE_ESCAPE {
+        return Err(cursor.error(ErrorKind::InvalidSection));
+    }
+    let opcode = cursor.u16()?;
+    let instruction = if opcode == ATOMIC_FENCE_OPCODE {
+        AtomicInstruction::Fence
+    } else {
+        AtomicInstruction::Access(decode_access(&mut cursor, opcode)?)
+    };
+    if cursor.remaining() != 0 {
+        return Err(cursor.error(ErrorKind::TrailingData));
+    }
+    verify_atomic(instruction)?;
+    Ok(instruction)
+}
+
+fn decode_access(cursor: &mut Cursor<'_>, opcode: u16) -> Result<AtomicAccess> {
+    let operation = AtomicOperation::from_opcode(opcode)
+        .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
+    let spelling = AtomicSpelling::from_opcode(opcode)
+        .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
+    let destination = if operation.names_destination() {
+        cursor.byte()?
+    } else {
+        0
+    };
+    let base = cursor.byte()?;
+    let offset = cursor.i32()?;
+    let source = if operation.names_source() {
+        cursor.byte()?
+    } else {
+        0
+    };
+    Ok(AtomicAccess::new(
+        operation,
+        spelling,
+        destination,
+        base,
+        offset,
+        source,
+    ))
 }
 
 fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
@@ -184,76 +231,16 @@ fn decode_relocations(
     Ok(relocations)
 }
 
-#[derive(Copy, Clone, Debug)]
-struct Cursor<'a> {
-    bytes: &'a [u8],
-    position: usize,
-}
-
-impl<'a> Cursor<'a> {
-    #[inline]
-    const fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, position: 0 }
-    }
-
-    #[inline]
-    fn byte(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
-    }
-
-    fn count(&mut self, maximum: usize) -> Result<usize> {
-        let count = self.len()?;
-        if count > maximum {
-            return Err(self.error(ErrorKind::LimitExceeded));
-        }
-        Ok(count)
-    }
-
-    #[inline]
-    fn error(&self, kind: ErrorKind) -> Error {
-        Error::at_offset(kind, self.position.min(u32::MAX as usize) as u32)
-    }
-
-    #[inline]
-    fn i64(&mut self) -> Result<i64> {
-        Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
-    }
-
-    fn len(&mut self) -> Result<usize> {
-        usize::try_from(self.u32()?)
-            .map_err(|_| self.error(ErrorKind::LimitExceeded))
-    }
-
-    #[inline]
-    const fn remaining(&self) -> usize {
-        self.bytes.len() - self.position
-    }
-
-    fn string(&mut self, len: usize) -> Result<String> {
-        String::from_utf8(self.take(len)?.to_vec())
-            .map_err(|_| self.error(ErrorKind::InvalidSection))
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8]> {
-        let end = self
-            .position
-            .checked_add(len)
-            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
-        let bytes = self
-            .bytes
-            .get(self.position..end)
-            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
-        self.position = end;
-        Ok(bytes)
-    }
-
-    #[inline]
-    fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
-    }
-
-    #[inline]
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+little_endian_cursor! {
+    #[derive(Copy, Clone, Debug)]
+    struct Cursor {
+        byte,
+        count,
+        i32,
+        i64,
+        len,
+        string,
+        u16,
+        u32,
     }
 }

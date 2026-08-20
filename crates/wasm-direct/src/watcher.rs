@@ -21,6 +21,7 @@ use wasm_direct_core::{
 
 pub(crate) fn validate_filename(path: &Path) -> Option<ModuleType> {
     match path.extension()?.to_str()? {
+        "poly" => Some(ModuleType::Polyasm),
         "so" => Some(ModuleType::Native),
         "wasm" => Some(ModuleType::Wasm),
         _ => None,
@@ -30,6 +31,7 @@ pub(crate) fn validate_filename(path: &Path) -> Option<ModuleType> {
 #[derive(Copy, Clone, Debug)]
 pub(crate) enum ModuleType {
     Native,
+    Polyasm,
     Wasm,
 }
 

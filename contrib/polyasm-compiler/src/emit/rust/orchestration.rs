@@ -13,10 +13,14 @@ use crate::{
 
 use super::{
     instruction::{emit_instruction, emit_terminator},
+    names::RegisterNames,
     value::{rust_type, rust_zero},
 };
 
-pub(super) fn emit_structural(module: &Module) -> Result<String> {
+pub(super) fn emit_structural(
+    module: &Module,
+    names: &[RegisterNames],
+) -> Result<String> {
     if module.functions.is_empty() {
         return Err(Error::new(ErrorKind::EmptyModule));
     }
@@ -27,10 +31,10 @@ pub(super) fn emit_structural(module: &Module) -> Result<String> {
         "#![no_std]\n\nuse core::convert::TryFrom;\n\nconst __POLYASM_MEMORY_LEN: usize = {memory_len};\n\n"
     );
     output.push_str(
-        "#[inline]\nfn __polyasm_address(base: u64, offset: i64) -> usize {\n    let address = if offset >= 0 { base.checked_add(offset as u64) } else { base.checked_sub(offset.unsigned_abs()) }.expect(\"PolyASM address overflow\");\n    usize::try_from(address).expect(\"PolyASM address exceeds usize\")\n}\n\n#[inline]\nfn __polyasm_range(memory: &[u8], address: usize, width: usize) -> core::ops::Range<usize> {\n    assert_eq!(memory.len(), __POLYASM_MEMORY_LEN, \"invalid fixed PolyASM memory\");\n    let end = address.checked_add(width).expect(\"PolyASM address overflow\");\n    assert!(end <= memory.len(), \"PolyASM memory access out of bounds\");\n    address..end\n}\n\n#[inline]\nfn __polyasm_load(memory: &[u8], address: usize, width: usize) -> u64 {\n    let range = __polyasm_range(memory, address, width);\n    let mut value = 0_u64;\n    for (shift, byte) in memory[range].iter().enumerate() { value |= u64::from(*byte) << (shift * 8); }\n    value\n}\n\n#[inline]\nfn __polyasm_store(memory: &mut [u8], address: usize, width: usize, value: u64) {\n    let range = __polyasm_range(memory, address, width);\n    memory[range].copy_from_slice(&value.to_le_bytes()[..width]);\n}\n\n#[inline]\nfn __polyasm_atomic(memory: &mut [u8], address: usize, width: usize, value: u64, expected: Option<u64>, operator: u8) -> u64 {\n    assert!(matches!(width, 4 | 8) && address % width == 0, \"unaligned PolyASM atomic\");\n    let previous = __polyasm_load(memory, address, width);\n    let next = match operator { 0 => previous.wrapping_add(value), 1 => previous & value, 2 => previous | value, 3 => previous ^ value, 4 | 5 => value, _ => core::unreachable!() };\n    if !matches!(expected, Some(expected) if expected != previous) { __polyasm_store(memory, address, width, next); }\n    previous\n}\n\n",
+        "#[inline]\nfn __polyasm_address(base: u64, offset: i64) -> usize {\n    let address = if offset >= 0 { base.checked_add(offset as u64) } else { base.checked_sub(offset.unsigned_abs()) }.expect(\"PolyASM address overflow\");\n    usize::try_from(address).expect(\"PolyASM address exceeds usize\")\n}\n\n#[inline]\nfn __polyasm_range(memory: &[u8], address: usize, width: usize) -> core::ops::Range<usize> {\n    assert_eq!(memory.len(), __POLYASM_MEMORY_LEN, \"invalid fixed PolyASM memory\");\n    let end = address.checked_add(width).expect(\"PolyASM address overflow\");\n    assert!(end <= memory.len(), \"PolyASM memory access out of bounds\");\n    address..end\n}\n\n#[inline]\nfn __polyasm_load(memory: &[u8], address: usize, width: usize) -> u64 {\n    let range = __polyasm_range(memory, address, width);\n    let mut value = 0_u64;\n    for (shift, byte) in memory[range].iter().enumerate() { value |= u64::from(*byte) << (shift * 8); }\n    value\n}\n\n#[inline]\nfn __polyasm_store(memory: &mut [u8], address: usize, width: usize, value: u64) {\n    let range = __polyasm_range(memory, address, width);\n    memory[range].copy_from_slice(&value.to_le_bytes()[..width]);\n}\n\n#[inline]\nfn __polyasm_atomic(memory: &mut [u8], address: usize, width: usize, value: u64, expected: Option<u64>, operator: u8) -> u64 {\n    assert!(matches!(width, 4 | 8) && address % width == 0, \"unaligned PolyASM atomic\");\n    let previous = __polyasm_load(memory, address, width);\n    let next = match operator { 0 => previous.wrapping_add(value), 1 => previous & value, 2 => previous | value, 3 => previous ^ value, 4 | 5 | 7 => value, 6 => previous, _ => core::unreachable!() };\n    if operator != 6 && !matches!(expected, Some(expected) if expected != previous) { __polyasm_store(memory, address, width, next); }\n    previous\n}\n\n",
     );
     output.push_str(
-        "#[inline]\nfn __polyasm_load_big(memory: &[u8], address: usize, width: usize) -> u64 {\n    let range = __polyasm_range(memory, address, width);\n    let mut bytes = [0_u8; 8];\n    bytes[8 - width..].copy_from_slice(&memory[range]);\n    u64::from_be_bytes(bytes)\n}\n\n#[inline]\nfn __polyasm_store_big(memory: &mut [u8], address: usize, width: usize, value: u64) {\n    let range = __polyasm_range(memory, address, width);\n    let bytes = value.to_be_bytes();\n    memory[range].copy_from_slice(&bytes[8 - width..]);\n}\n\n#[inline]\nfn __polyasm_atomic_big(memory: &mut [u8], address: usize, width: usize, value: u64, expected: Option<u64>, operator: u8) -> u64 {\n    assert!(matches!(width, 4 | 8) && address % width == 0, \"unaligned PolyASM atomic\");\n    let previous = __polyasm_load_big(memory, address, width);\n    let next = match operator { 0 => previous.wrapping_add(value), 1 => previous & value, 2 => previous | value, 3 => previous ^ value, 4 | 5 => value, _ => core::unreachable!() };\n    if !matches!(expected, Some(expected) if expected != previous) { __polyasm_store_big(memory, address, width, next); }\n    previous\n}\n\n",
+        "#[inline]\nfn __polyasm_load_big(memory: &[u8], address: usize, width: usize) -> u64 {\n    let range = __polyasm_range(memory, address, width);\n    let mut bytes = [0_u8; 8];\n    bytes[8 - width..].copy_from_slice(&memory[range]);\n    u64::from_be_bytes(bytes)\n}\n\n#[inline]\nfn __polyasm_store_big(memory: &mut [u8], address: usize, width: usize, value: u64) {\n    let range = __polyasm_range(memory, address, width);\n    let bytes = value.to_be_bytes();\n    memory[range].copy_from_slice(&bytes[8 - width..]);\n}\n\n#[inline]\nfn __polyasm_atomic_big(memory: &mut [u8], address: usize, width: usize, value: u64, expected: Option<u64>, operator: u8) -> u64 {\n    assert!(matches!(width, 4 | 8) && address % width == 0, \"unaligned PolyASM atomic\");\n    let previous = __polyasm_load_big(memory, address, width);\n    let next = match operator { 0 => previous.wrapping_add(value), 1 => previous & value, 2 => previous | value, 3 => previous ^ value, 4 | 5 | 7 => value, 6 => previous, _ => core::unreachable!() };\n    if operator != 6 && !matches!(expected, Some(expected) if expected != previous) { __polyasm_store_big(memory, address, width, next); }\n    previous\n}\n\n",
     );
     let host_functions = host_functions(module)?;
     if host_functions.iter().any(|&required| required) {
@@ -47,6 +51,7 @@ pub(super) fn emit_structural(module: &Module) -> Result<String> {
             &host_functions,
             function_index,
             function,
+            names.get(function_index),
             &mut output,
         )?;
     }
@@ -147,14 +152,17 @@ fn emit_function(
     host_functions: &[bool],
     function_index: usize,
     function: &Function,
-    output: &mut String,
+    names: Option<&RegisterNames>,
+    emitted: &mut String,
 ) -> Result<()> {
     writeln!(
-        output,
+        emitted,
         "// Original symbol: {}",
         function.name.escape_debug()
     )
     .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
+    let mut body = String::new();
+    let output = &mut body;
     write!(
         output,
         "pub fn polyasm_fn_{function_index}{}__memory: &mut [u8]",
@@ -228,6 +236,11 @@ fn emit_function(
     output.push_str(
         "            _ => core::unreachable!(),\n        }\n    }\n}\n\n",
     );
+    let recovered = match names {
+        Some(names) => names.apply(&body),
+        None => body,
+    };
+    emitted.push_str(&recovered);
     Ok(())
 }
 

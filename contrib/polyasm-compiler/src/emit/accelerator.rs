@@ -419,8 +419,9 @@ fn pure_expression(
             };
             let expression = if flavor == Flavor::P4 {
                 let result = function.registers[*dst as usize];
+                let width = result.width();
                 format!(
-                    "{}<32>({comparison} ? 32w1 : 32w0)",
+                    "{}<{width}>({comparison} ? {width}w1 : {width}w0)",
                     if result.is_signed() { "int" } else { "bit" }
                 )
             } else {
@@ -548,8 +549,12 @@ fn emit_ptx_instruction(
                 ptx_operand(*rhs)?
             )
             .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
-            writeln!(output, "    selp.u32 %r{dst}, 1, 0, {predicate};")
-                .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
+            writeln!(
+                output,
+                "    selp.{} %r{dst}, 1, 0, {predicate};",
+                ptx_bits(function.registers[*dst as usize])?
+            )
+            .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
         }
         Instruction::Select {
             ty,
@@ -558,8 +563,12 @@ fn emit_ptx_instruction(
             when_true,
             when_false,
         } => {
-            writeln!(output, "    setp.ne.u32 %p{dst}, %r{condition}, 0;")
-                .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
+            writeln!(
+                output,
+                "    setp.ne.u{} %p{dst}, %r{condition}, 0;",
+                function.registers[*condition as usize].width()
+            )
+            .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
             writeln!(
                 output,
                 "    selp.b{} %r{dst}, %r{when_true}, %r{when_false}, %p{dst};",
@@ -821,6 +830,38 @@ fn accelerator_operand(operand: Operand, flavor: Flavor) -> Result<String> {
     }
 }
 
+/// Writes one IEEE-754 bit pattern as an exact C hexadecimal float literal.
+macro_rules! c_hex_float {
+    ($bits:expr, $mantissa:literal, $exponent:literal, $suffix:literal) => {{
+        let mantissa_bits: usize = $mantissa;
+        let exponent_bits: usize = $exponent;
+        let bits = u64::from($bits);
+        let limit = (1_u64 << exponent_bits) - 1;
+        let exponent = (bits >> mantissa_bits) & limit;
+        if exponent == limit {
+            return Err(Error::new(ErrorKind::UnsupportedOpcode));
+        }
+        let bias = (1_i32 << (exponent_bits - 1)) - 1;
+        let (leading, power) = if exponent == 0 {
+            (0, 1 - bias)
+        } else {
+            (1, exponent as i32 - bias)
+        };
+        let digits = mantissa_bits.div_ceil(4);
+        let fraction = (bits & ((1_u64 << mantissa_bits) - 1))
+            << (digits * 4 - mantissa_bits);
+        let sign = if bits >> (mantissa_bits + exponent_bits) == 0 {
+            ""
+        } else {
+            "-"
+        };
+        let suffix = $suffix;
+        Ok(format!(
+            "{sign}0x{leading}.{fraction:0digits$x}p{power:+}{suffix}"
+        ))
+    }};
+}
+
 fn accelerator_immediate(value: Immediate, flavor: Flavor) -> Result<String> {
     match (value, flavor) {
         (Immediate::I32(value), Flavor::C) => {
@@ -839,7 +880,9 @@ fn accelerator_immediate(value: Immediate, flavor: Flavor) -> Result<String> {
         }
         (Immediate::U32(value), Flavor::P4) => Ok(format!("32w0x{value:08x}")),
         (Immediate::U64(value), Flavor::P4) => Ok(format!("64w0x{value:016x}")),
-        (Immediate::F32(_), _) | (Immediate::F64(_), _) => {
+        (Immediate::F32(bits), Flavor::C) => c_hex_float!(bits, 23, 8, "f"),
+        (Immediate::F64(bits), Flavor::C) => c_hex_float!(bits, 52, 11, ""),
+        (Immediate::F32(_), Flavor::P4) | (Immediate::F64(_), Flavor::P4) => {
             Err(Error::new(ErrorKind::UnsupportedOpcode))
         }
     }
@@ -936,8 +979,8 @@ mod tests {
     use crate::{
         capability::{AnalysisHints, Capability, FunctionAnalyzer},
         graph::{
-            BasicBlock, BinaryOperator, CompareOperator, Function, Instruction,
-            Operand, Signature, Terminator, ValueType,
+            BasicBlock, BinaryOperator, CompareOperator, Function, Immediate,
+            Instruction, Operand, Signature, Terminator, ValueType,
         },
         target::Target,
     };
@@ -1027,6 +1070,36 @@ mod tests {
     }
 
     #[test]
+    fn wide_select_compares_its_condition_at_its_own_width() {
+        let mut function = Function::new(
+            "pick",
+            Signature {
+                params: vec![ValueType::U64, ValueType::U64],
+                returns: vec![ValueType::U64],
+            },
+        );
+        function.registers.push(ValueType::U64);
+        function.blocks.push(BasicBlock::new(
+            vec![Instruction::Select {
+                ty: ValueType::U64,
+                dst: 2,
+                condition: 0,
+                when_true: 0,
+                when_false: 1,
+            }],
+            Terminator::Return(vec![2]),
+        ));
+        let ptx = PtxEmitter.emit(&function).unwrap();
+        assert!(ptx.contains("setp.ne.u64 %p2, %r0, 0;"), "{ptx}");
+        assert!(ptx.contains("selp.b64 %r2, %r0, %r1, %p2;"), "{ptx}");
+        let p4 = P4Emitter.emit(&function).unwrap();
+        assert!(
+            p4.contains("meta.r2 = ((meta.r0 != 0) ? meta.r0 : meta.r1);"),
+            "{p4}"
+        );
+    }
+
+    #[test]
     fn rejects_dynamic_division_without_an_error_abi() {
         let function = integer_binary(BinaryOperator::DivUnsigned);
         let report = FunctionAnalyzer
@@ -1040,6 +1113,59 @@ mod tests {
         assert!(DpaEmitter.emit(&function).is_err());
         assert!(PtxEmitter.emit(&function).is_err());
         assert!(P4Emitter.emit(&function).is_err());
+    }
+
+    fn float_constant(ty: ValueType, value: Immediate) -> Function {
+        let mut function = Function::new(
+            "constant",
+            Signature {
+                params: vec![],
+                returns: vec![ty],
+            },
+        );
+        function.registers.push(ty);
+        function.blocks.push(BasicBlock::new(
+            vec![Instruction::Const { dst: 0, value }],
+            Terminator::Return(vec![0]),
+        ));
+        function
+    }
+
+    #[test]
+    fn dpa_writes_exact_hexadecimal_float_literals_p4_writes_none() {
+        for (ty, value, literal) in [
+            (
+                ValueType::F32,
+                Immediate::F32(0x3f80_0000),
+                "0x1.000000p+0f",
+            ),
+            (
+                ValueType::F32,
+                Immediate::F32(0xc0c0_0000),
+                "-0x1.800000p+2f",
+            ),
+            (ValueType::F32, Immediate::F32(0), "0x0.000000p-126f"),
+            (ValueType::F32, Immediate::F32(1), "0x0.000002p-126f"),
+            (
+                ValueType::F64,
+                Immediate::F64(0x3fe0_0000_0000_0000),
+                "0x1.0000000000000p-1",
+            ),
+        ] {
+            let function = float_constant(ty, value);
+            let source = DpaEmitter.emit(&function).unwrap();
+            assert!(source.contains(literal), "{literal}: {source}");
+            validate_dpa_c(&source);
+            assert!(P4Emitter.emit(&function).is_err(), "{literal}");
+        }
+        assert!(
+            DpaEmitter
+                .emit(&float_constant(
+                    ValueType::F32,
+                    Immediate::F32(0x7f80_0000)
+                ))
+                .is_err()
+        );
     }
 
     fn integer_binary(operator: BinaryOperator) -> Function {

@@ -295,3 +295,68 @@ impl<'de> de::Deserialize<'de> for Number {
         ::serde_json::Number::deserialize(deserializer).map(Self::Fixed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_pipeline_becomes_one_plan_per_stage_in_order() {
+        let plans = SeqParser::new()
+            .parse("src path=/var/log/a.log ! call id=3 ! sink")
+            .unwrap();
+
+        assert_eq!(plans.len(), 3);
+        assert_eq!(plans[0].kind, "src");
+        assert_eq!(plans[1].kind, "call");
+        assert_eq!(plans[2].kind, "sink");
+        assert!(plans.iter().all(|plan| !plan.ptr));
+        match plans[0].args.get("path") {
+            Some(Value::String(text)) => {
+                assert_eq!(text.as_str(), "/var/log/a.log")
+            }
+            other => panic!("unexpected source path: {other:?}"),
+        }
+        match plans[1].args.get("id") {
+            Some(Value::Number(Number::Dynamic(text))) => {
+                assert_eq!(text.as_str(), "3")
+            }
+            other => panic!("unexpected handler identifier: {other:?}"),
+        }
+        assert!(plans[2].args.is_empty());
+    }
+
+    #[test]
+    fn a_quoted_argument_keeps_a_stage_separator_as_data() {
+        let plans = SeqParser::new().parse("src path='a!b' ! sink").unwrap();
+
+        assert_eq!(plans.len(), 2);
+        match plans[0].args.get("path") {
+            Some(Value::String(text)) => assert_eq!(text.as_str(), "a!b"),
+            other => panic!("unexpected source path: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_reference_plan_is_marked_and_carries_no_arguments() {
+        let plans = SeqParser::new().parse("src ! echo.").unwrap();
+
+        assert_eq!(plans.len(), 2);
+        assert!(!plans[0].ptr);
+        assert!(plans[1].ptr);
+        assert_eq!(plans[1].kind, "echo");
+        assert!(plans[1].args.is_empty());
+    }
+
+    #[test]
+    fn arguments_parse_on_their_own_and_reject_a_malformed_key() {
+        let args = ArgsParser::new().parse("id=3, name='a b'").unwrap();
+
+        assert_eq!(args.len(), 2);
+        match args.get("name") {
+            Some(Value::String(text)) => assert_eq!(text.as_str(), "a b"),
+            other => panic!("unexpected name argument: {other:?}"),
+        }
+        assert!(ArgsParser::new().parse("Id=3").is_err());
+    }
+}

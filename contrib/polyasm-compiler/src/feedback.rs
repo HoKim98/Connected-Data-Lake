@@ -6,7 +6,10 @@ use alloc::{string::String, vec::Vec};
 
 use crate::{
     cost::{CostModel, Workload},
-    environment::{MetricKind, PlacementEnvironment, TelemetrySample},
+    environment::{
+        ActivationTelemetrySample, MetricKind, PlacementEnvironment,
+        RegionTelemetrySample, TelemetrySample,
+    },
     error::{Error, ErrorKind, Result},
     graph::Module,
     placement::{DemandRoot, DemandRootProvenance, root_multiset_digest},
@@ -105,6 +108,7 @@ impl WorkloadGeometry {
     }
 
     /// Creates the ordinary entry-invocation geometry used outside scenarios.
+    #[inline]
     pub fn entry(workload: Workload) -> Result<Self> {
         Self::new(workload, b"polyasm-entry-workload-v1")
     }
@@ -197,6 +201,7 @@ impl MeasuredDemandSnapshot {
     }
 
     /// Returns an order-independent digest of the measured root multiset.
+    #[inline]
     pub fn root_digest(&self) -> ModuleDigest {
         root_multiset_digest(&self.roots)
     }
@@ -349,7 +354,12 @@ impl RuntimeHintFeedback {
     ///
     /// Newer cost or availability observations replan every function that can
     /// use their target. `RuntimeHint` observations remain narrowed to the
-    /// functions carrying the matching opaque hint key.
+    /// functions carrying the matching opaque hint key. An activation-scoped
+    /// observation reaches the same functions as its target but is accepted
+    /// only from this host, and a closed-region observation reaches exactly
+    /// the one function its identity names. Every generation-2 regional lane
+    /// therefore acquires its measurements through this one epoch, on the
+    /// same commit boundary as every other planner input.
     pub fn ingest<S>(
         &mut self,
         environment: &mut PlacementEnvironment,
@@ -363,18 +373,28 @@ impl RuntimeHintFeedback {
     where
         S: MetricStream,
     {
-        let mut samples = Vec::new();
-        loop {
-            let sample =
-                source.next_sample().map_err(RuntimeFeedbackError::Source)?;
-            let Some(sample) = sample else {
-                break;
-            };
-            if samples.len() == MAX_RUNTIME_SAMPLES_PER_EPOCH {
-                return Err(RuntimeFeedbackError::LimitExceeded);
-            }
-            samples.push(sample);
+        macro_rules! drain {
+            ($boundary:ident) => {{
+                let mut samples = Vec::new();
+                loop {
+                    let sample = source
+                        .$boundary()
+                        .map_err(RuntimeFeedbackError::Source)?;
+                    let Some(sample) = sample else {
+                        break;
+                    };
+                    if samples.len() == MAX_RUNTIME_SAMPLES_PER_EPOCH {
+                        return Err(RuntimeFeedbackError::LimitExceeded);
+                    }
+                    samples.push(sample);
+                }
+                samples
+            }};
         }
+
+        let samples = drain!(next_sample);
+        let activation_samples = drain!(next_activation_sample);
+        let region_samples = drain!(next_region_sample);
 
         let mut affected_functions = Vec::new();
         let mut candidate_environment = environment.clone();
@@ -401,11 +421,44 @@ impl RuntimeHintFeedback {
                 continue;
             }
             newest_sequence = newest_sequence.max(sample.sequence);
-            for function in functions {
-                if !affected_functions.contains(&function) {
-                    affected_functions.push(function);
-                }
+            record(&mut affected_functions, functions);
+        }
+        for sample in activation_samples {
+            let functions = relevant_activation_functions(
+                &sample,
+                graph,
+                model,
+                &candidate_environment,
+            );
+            if functions.is_empty() {
+                continue;
             }
+            let changed = candidate_environment
+                .telemetry
+                .update_activation(sample.clone());
+            if !changed {
+                continue;
+            }
+            newest_sequence = newest_sequence.max(sample.sequence);
+            record(&mut affected_functions, functions);
+        }
+        for sample in region_samples {
+            let Some(function) = relevant_region_function(
+                &sample,
+                graph,
+                model,
+                &candidate_environment,
+            ) else {
+                continue;
+            };
+            let changed = candidate_environment
+                .telemetry
+                .update_region(sample.clone());
+            if !changed {
+                continue;
+            }
+            newest_sequence = newest_sequence.max(sample.sequence);
+            record(&mut affected_functions, [function]);
         }
         affected_functions.sort_unstable();
         *environment = candidate_environment;
@@ -452,37 +505,130 @@ impl RuntimeHintFeedback {
     }
 }
 
+fn record(
+    affected_functions: &mut Vec<u32>,
+    functions: impl IntoIterator<Item = u32>,
+) {
+    for function in functions {
+        if !affected_functions.contains(&function) {
+            affected_functions.push(function);
+        }
+    }
+}
+
 fn relevant_functions(
     sample: &TelemetrySample,
     graph: &Module,
     model: &CostModel,
     environment: &PlacementEnvironment,
 ) -> Vec<u32> {
-    if sample.kind == MetricKind::Available && sample.target == Target::Wasm {
+    if !observable_scope(
+        model,
+        environment,
+        sample.kind,
+        &sample.target,
+        sample.device.as_deref(),
+    ) {
         return Vec::new();
     }
-    let modeled = model
-        .targets()
-        .iter()
-        .any(|cost| cost.target == sample.target);
-    let declared = if sample.kind == MetricKind::Available {
-        environment.declares_scope(&sample.target, sample.device.as_deref())
+    kind_functions(graph, sample.kind)
+}
+
+fn relevant_activation_functions(
+    sample: &ActivationTelemetrySample,
+    graph: &Module,
+    model: &CostModel,
+    environment: &PlacementEnvironment,
+) -> Vec<u32> {
+    // An activation snapshot carries no opaque `wrap fn` key: a runtime-hint
+    // profile is a target-wide series and is read back only from there.
+    if matches!(sample.kind, MetricKind::RuntimeHint(_))
+        || !measuring_host(sample.host, environment)
+        || !observable_scope(
+            model,
+            environment,
+            sample.kind,
+            &sample.activation.target,
+            sample.activation.device.as_deref(),
+        )
+    {
+        return Vec::new();
+    }
+    kind_functions(graph, sample.kind)
+}
+
+fn relevant_region_function(
+    sample: &RegionTelemetrySample,
+    graph: &Module,
+    model: &CostModel,
+    environment: &PlacementEnvironment,
+) -> Option<u32> {
+    // A region series is read back under these two kinds alone, and only for
+    // a code artifact and host authority a candidate here can name. Anything
+    // else can never change a solve and is not a replanning cause. A
+    // zero-query workload is kept: that is the explicit invalidation of one
+    // stale reading, not a measurement.
+    let region = &sample.region;
+    if !matches!(
+        sample.kind,
+        MetricKind::RegionExecutionNsPerVisit | MetricKind::RegionPreparationNs
+    ) || region.artifact == ModuleDigest::ZERO
+        || !measuring_host(Some(region.host), environment)
+        || !observable_scope(
+            model,
+            environment,
+            sample.kind,
+            &region.activation.target,
+            region.activation.device.as_deref(),
+        )
+    {
+        return None;
+    }
+    let index = usize::try_from(region.function).ok()?;
+    (index < graph.functions.len()).then_some(region.function)
+}
+
+fn measuring_host(
+    host: Option<ModuleDigest>,
+    environment: &PlacementEnvironment,
+) -> bool {
+    match host {
+        // Target-wide availability and compatibility carry no host authority.
+        None => true,
+        Some(host) => {
+            host != ModuleDigest::ZERO
+                && environment.host_identity == Some(host)
+        }
+    }
+}
+
+fn observable_scope(
+    model: &CostModel,
+    environment: &PlacementEnvironment,
+    kind: MetricKind,
+    target: &Target,
+    device: Option<&str>,
+) -> bool {
+    if kind == MetricKind::Available && *target == Target::Wasm {
+        return false;
+    }
+    let modeled = model.targets().iter().any(|cost| cost.target == *target);
+    let declared = if kind == MetricKind::Available {
+        environment.declares_scope(target, device)
     } else {
-        environment.candidates(&sample.target).any(|device| {
-            sample
-                .device
-                .as_deref()
-                .is_none_or(|expected| device == Some(expected))
+        environment.candidates(target).any(|candidate| {
+            device.is_none_or(|expected| candidate == Some(expected))
         })
     };
-    if !modeled || !declared {
-        return Vec::new();
-    }
+    modeled && declared
+}
+
+fn kind_functions(graph: &Module, kind: MetricKind) -> Vec<u32> {
     graph
         .functions
         .iter()
         .enumerate()
-        .filter(|(_, function)| match sample.kind {
+        .filter(|(_, function)| match kind {
             MetricKind::RuntimeHint(key) => {
                 function.runtime_hints.contains(&key)
             }
@@ -618,12 +764,17 @@ mod tests {
         assert!(MeasuredDemandSnapshot::merge(&[unmeasured]).is_err());
     }
     use crate::{
-        cost::{CostModel, ExecutionCost, TargetCost, TransferCost},
+        cost::{
+            ActivationIdentity, CostModel, ExecutionCost, TargetCost,
+            TransferCost,
+        },
         environment::{
-            DeviceClass, DeviceResource, MetricKind, MetricOrigin,
-            PlacementEnvironment, TelemetrySample,
+            ActivationTelemetrySample, DeviceClass, DeviceResource, MetricKind,
+            MetricOrigin, PlacementEnvironment, RegionTelemetryIdentity,
+            RegionTelemetrySample, TelemetrySample,
         },
         graph::{Function, Module, Signature},
+        placement::ExecutionLane,
         target::Target,
         telemetry::MetricStream,
     };
@@ -638,6 +789,71 @@ mod tests {
         ) -> core::result::Result<Option<TelemetrySample>, Self::Error>
         {
             Ok(self.0.pop())
+        }
+    }
+
+    /// A source that publishes only the two exact-identity boundaries.
+    struct ExactSamples {
+        activation: Vec<ActivationTelemetrySample>,
+        region: Vec<RegionTelemetrySample>,
+    }
+
+    impl MetricStream for ExactSamples {
+        type Error = Infallible;
+
+        fn next_sample(
+            &mut self,
+        ) -> core::result::Result<Option<TelemetrySample>, Self::Error>
+        {
+            Ok(None)
+        }
+
+        fn next_activation_sample(
+            &mut self,
+        ) -> core::result::Result<Option<ActivationTelemetrySample>, Self::Error>
+        {
+            Ok(self.activation.pop())
+        }
+
+        fn next_region_sample(
+            &mut self,
+        ) -> core::result::Result<Option<RegionTelemetrySample>, Self::Error>
+        {
+            Ok(self.region.pop())
+        }
+    }
+
+    fn regional_activation() -> ActivationIdentity {
+        ActivationIdentity {
+            device: None,
+            lane: ExecutionLane::EbpfUser,
+            runtime_fingerprint: None,
+            runtime_generation: 2,
+            target: Target::Ebpf,
+            transport: String::from("internal-user-ebpf-region-v1"),
+        }
+    }
+
+    fn regional_model() -> CostModel {
+        let mut model = model();
+        model.insert(TargetCost {
+            target: Target::Ebpf,
+            transfer: TransferCost::LOCAL,
+            execute: ExecutionCost {
+                setup_ns: 0,
+                ns_per_query: 1,
+            },
+        });
+        model
+    }
+
+    fn two_function_graph() -> Module {
+        Module {
+            functions: vec![
+                Function::new("entry", Signature::default()),
+                Function::new("region", Signature::default()),
+            ],
+            ..Module::default()
         }
     }
 
@@ -816,6 +1032,162 @@ mod tests {
                 .iter()
                 .any(|sample| { sample.device.as_deref() == Some("unknown") })
         );
+    }
+
+    #[test]
+    fn exact_activation_and_region_epochs_reach_a_running_solve() {
+        let host = ModuleDigest::from_bytes(b"feedback-ingest-host");
+        let artifact = ModuleDigest::from_bytes(b"feedback-ingest-artifact");
+        let region = RegionTelemetryIdentity {
+            activation: regional_activation(),
+            artifact,
+            block: 0,
+            function: 1,
+            host,
+            workload: Workload::queries(1),
+        };
+        let setup = ActivationTelemetrySample {
+            activation: regional_activation(),
+            host: Some(host),
+            kind: MetricKind::ExecutionSetupNs,
+            origin: MetricOrigin::External,
+            sequence: 1,
+            value: 5,
+        };
+        let visit = RegionTelemetrySample {
+            region: region.clone(),
+            kind: MetricKind::RegionExecutionNsPerVisit,
+            origin: MetricOrigin::External,
+            sequence: 2,
+            value: 9,
+        };
+        let mut feedback = RuntimeHintFeedback::new();
+        let mut environment = PlacementEnvironment::local();
+        environment.host_identity = Some(host);
+        let graph = two_function_graph();
+        let model = regional_model();
+
+        // An activation-scoped setup cost reaches every function that can use
+        // its target; an exact region observation reaches only the one
+        // function its identity names.
+        let update = feedback
+            .ingest(
+                &mut environment,
+                &mut ExactSamples {
+                    activation: vec![setup.clone()],
+                    region: vec![visit.clone()],
+                },
+                &graph,
+                &model,
+            )
+            .unwrap()
+            .unwrap();
+        assert_eq!(update.affected_functions(), [0, 1]);
+        assert_eq!(update.newest_sequence(), 2);
+        assert_eq!(environment.telemetry.activation_samples(), [setup.clone()]);
+        assert_eq!(environment.telemetry.region_samples(), [visit.clone()]);
+
+        // Replaying the same epoch is not newer, so nothing is replanned and
+        // neither series gains a second, ambiguous equal-sequence record.
+        assert!(
+            feedback
+                .ingest(
+                    &mut environment,
+                    &mut ExactSamples {
+                        activation: vec![setup],
+                        region: vec![visit.clone()],
+                    },
+                    &graph,
+                    &model,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(environment.telemetry.activation_samples().len(), 1);
+        assert_eq!(environment.telemetry.region_samples().len(), 1);
+    }
+
+    #[test]
+    fn exact_observations_of_another_host_never_enter_this_solve() {
+        let host = ModuleDigest::from_bytes(b"feedback-ingest-local-host");
+        let foreign = ModuleDigest::from_bytes(b"feedback-ingest-other-host");
+        let artifact = ModuleDigest::from_bytes(b"feedback-ingest-artifact");
+        let mut feedback = RuntimeHintFeedback::new();
+        let mut environment = PlacementEnvironment::local();
+        environment.host_identity = Some(host);
+        let graph = two_function_graph();
+        let model = regional_model();
+
+        // Region and activation costs are bound to the exact host that
+        // produced them, so another host's measurements are inert here and
+        // must not be reported as a cause for replanning.
+        assert!(
+            feedback
+                .ingest(
+                    &mut environment,
+                    &mut ExactSamples {
+                        activation: vec![ActivationTelemetrySample {
+                            activation: regional_activation(),
+                            host: Some(foreign),
+                            kind: MetricKind::ExecutionSetupNs,
+                            origin: MetricOrigin::External,
+                            sequence: 3,
+                            value: 5,
+                        }],
+                        region: vec![RegionTelemetrySample {
+                            region: RegionTelemetryIdentity {
+                                activation: regional_activation(),
+                                artifact,
+                                block: 0,
+                                function: 1,
+                                host: foreign,
+                                workload: Workload::queries(1),
+                            },
+                            kind: MetricKind::RegionExecutionNsPerVisit,
+                            origin: MetricOrigin::External,
+                            sequence: 4,
+                            value: 9,
+                        }],
+                    },
+                    &graph,
+                    &model,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(environment.telemetry.activation_samples().is_empty());
+        assert!(environment.telemetry.region_samples().is_empty());
+
+        // A region naming a function this graph does not have is equally
+        // inert: no candidate here can ever read it back.
+        assert!(
+            feedback
+                .ingest(
+                    &mut environment,
+                    &mut ExactSamples {
+                        activation: Vec::new(),
+                        region: vec![RegionTelemetrySample {
+                            region: RegionTelemetryIdentity {
+                                activation: regional_activation(),
+                                artifact,
+                                block: 0,
+                                function: 7,
+                                host,
+                                workload: Workload::queries(1),
+                            },
+                            kind: MetricKind::RegionPreparationNs,
+                            origin: MetricOrigin::External,
+                            sequence: 5,
+                            value: 1,
+                        }],
+                    },
+                    &graph,
+                    &model,
+                )
+                .unwrap()
+                .is_none()
+        );
+        assert!(environment.telemetry.region_samples().is_empty());
     }
 
     #[test]

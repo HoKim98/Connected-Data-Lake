@@ -141,13 +141,6 @@ pub struct PaperEquationEvidence {
 
 /// A replaceable placement-cost equation.
 pub trait Cost {
-    /// Evaluates one measured target for the supplied workload.
-    fn evaluate(
-        &self,
-        target: &TargetCost,
-        workload: Workload,
-    ) -> Result<CostBreakdown>;
-
     /// Decomposes a target for exact guest-wide fixed-charge optimization.
     ///
     /// Opaque custom equations deliberately return `None` by default. A
@@ -167,6 +160,13 @@ pub trait Cost {
     fn equation(&self) -> Option<CostEquation> {
         None
     }
+
+    /// Evaluates one measured target for the supplied workload.
+    fn evaluate(
+        &self,
+        target: &TargetCost,
+        workload: Workload,
+    ) -> Result<CostBreakdown>;
 }
 
 /// The default `paper-indis-2026` end-to-end elapsed-time equation.

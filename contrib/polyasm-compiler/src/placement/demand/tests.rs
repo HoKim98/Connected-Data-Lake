@@ -1,8 +1,5 @@
 use alloc::vec::Vec;
 
-use super::super::test_support::*;
-use super::super::*;
-use super::*;
 use crate::{
     cost::SharedActivationCost,
     environment::{
@@ -11,6 +8,10 @@ use crate::{
     },
     target::Target,
 };
+
+use super::super::test_support::*;
+use super::super::*;
+use super::*;
 
 #[test]
 fn roots_charge_two_calls_and_leave_unused_variable_demand_zero() {
@@ -84,8 +85,18 @@ fn roots_charge_two_calls_and_leave_unused_variable_demand_zero() {
     assert_eq!(plan.demand_roots(), profiled.demand_roots());
     assert_eq!(plan.evidence().demand, profiled.evidence().demand);
     assert_ne!(
-        plan.evidence().plan_fingerprint,
-        profiled.evidence().plan_fingerprint,
+        (
+            plan.assignments(),
+            plan.evidence().activation_setup_ns,
+            plan.evidence().activation_variable_ns,
+            plan.evidence().region_cost_ns,
+        ),
+        (
+            profiled.assignments(),
+            profiled.evidence().activation_setup_ns,
+            profiled.evidence().activation_variable_ns,
+            profiled.evidence().region_cost_ns,
+        ),
     );
 }
 

@@ -45,6 +45,7 @@ impl FeriverProgram {
     }
 
     /// Validates the algorithm-specific result left by a completed model.
+    #[inline]
     pub fn validates(&self, memory: &[u8; RV32_MEMORY_BYTES]) -> bool {
         self.expected.validates(memory)
     }
@@ -89,18 +90,22 @@ impl Assembler {
         }
     }
 
+    #[inline]
     fn add(&mut self, rd: u8, rs1: u8, rs2: u8) {
         self.emit(r_type(0x00, rs2, rs1, 0x0, rd));
     }
 
+    #[inline]
     fn addi(&mut self, rd: u8, rs1: u8, immediate: i32) {
         self.emit(i_type(immediate, rs1, 0x0, rd, 0x13));
     }
 
+    #[inline]
     fn and(&mut self, rd: u8, rs1: u8, rs2: u8) {
         self.emit(r_type(0x00, rs2, rs1, 0x7, rd));
     }
 
+    #[inline]
     fn andi(&mut self, rd: u8, rs1: u8, immediate: i32) {
         self.emit(i_type(immediate, rs1, 0x7, rd, 0x13));
     }
@@ -111,6 +116,7 @@ impl Assembler {
         at
     }
 
+    #[inline]
     fn ebreak(&mut self) {
         self.emit(EBREAK);
     }
@@ -121,6 +127,7 @@ impl Assembler {
         self.len += 1;
     }
 
+    #[inline]
     const fn label(&self) -> usize {
         self.len
     }
@@ -131,6 +138,7 @@ impl Assembler {
         at
     }
 
+    #[inline]
     fn lbu(&mut self, rd: u8, rs1: u8, immediate: i32) {
         self.emit(i_type(immediate, rs1, 0x4, rd, 0x03));
     }
@@ -145,10 +153,12 @@ impl Assembler {
         self.addi(rd, rd, value.wrapping_sub(upper) as i32);
     }
 
+    #[inline]
     fn lw(&mut self, rd: u8, rs1: u8, immediate: i32) {
         self.emit(i_type(immediate, rs1, 0x2, rd, 0x03));
     }
 
+    #[inline]
     fn or(&mut self, rd: u8, rs1: u8, rs2: u8) {
         self.emit(r_type(0x00, rs2, rs1, 0x6, rd));
     }
@@ -169,30 +179,37 @@ impl Assembler {
         self.code[at] = j_type((target as i32 - at as i32) * 4, rd);
     }
 
+    #[inline]
     fn sll(&mut self, rd: u8, rs1: u8, rs2: u8) {
         self.emit(r_type(0x00, rs2, rs1, 0x1, rd));
     }
 
+    #[inline]
     fn slli(&mut self, rd: u8, rs1: u8, amount: u8) {
         self.emit(i_type(i32::from(amount), rs1, 0x1, rd, 0x13));
     }
 
+    #[inline]
     fn srl(&mut self, rd: u8, rs1: u8, rs2: u8) {
         self.emit(r_type(0x00, rs2, rs1, 0x5, rd));
     }
 
+    #[inline]
     fn sub(&mut self, rd: u8, rs1: u8, rs2: u8) {
         self.emit(r_type(0x20, rs2, rs1, 0x0, rd));
     }
 
+    #[inline]
     fn sw(&mut self, rs2: u8, rs1: u8, immediate: i32) {
         self.emit(s_type(immediate, rs2, rs1, 0x2));
     }
 
+    #[inline]
     fn xor(&mut self, rd: u8, rs1: u8, rs2: u8) {
         self.emit(r_type(0x00, rs2, rs1, 0x4, rd));
     }
 
+    #[inline]
     fn xori(&mut self, rd: u8, rs1: u8, immediate: i32) {
         self.emit(i_type(immediate, rs1, 0x4, rd, 0x13));
     }
@@ -499,6 +516,7 @@ fn words(memory: &[u8], offset: usize, expected: &[u32]) -> bool {
     })
 }
 
+#[inline]
 fn write_word(memory: &mut [u8], offset: usize, value: u32) {
     memory[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
 }
@@ -558,6 +576,7 @@ const fn s_type(immediate: i32, rs2: u8, rs1: u8, funct3: u32) -> u32 {
         | 0x23
 }
 
+#[inline]
 const fn u_type(immediate: u32, rd: u8, opcode: u32) -> u32 {
     immediate & 0xffff_f000 | (rd as u32) << 7 | opcode
 }

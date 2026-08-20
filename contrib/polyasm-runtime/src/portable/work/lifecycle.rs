@@ -203,6 +203,14 @@ where
     }
 
     /// Polls one bounded telemetry epoch and atomically updates the next plan.
+    ///
+    /// One source publishes all three boundaries of that epoch: the
+    /// target-scoped series, the activation-scoped setup observations every
+    /// generation-2 lane requires, and the closed-region observations bound
+    /// to the exact identities [`Self::region_preparations`] publishes as
+    /// each candidate's `region_telemetry`. A region no collector observed
+    /// keeps its reference-only internal-Wasm candidate, so a lane changes
+    /// only on measurements that actually arrived.
     #[cfg(feature = "compiler")]
     pub fn refresh_placement<S>(
         &mut self,

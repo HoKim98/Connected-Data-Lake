@@ -1,5 +1,6 @@
 use super::{
     EXTENDED_BASE, ErrorKind, FixedMemory, Instruction, PortableHost, Result,
+    memory::{FIRST_ATOMIC_OPCODE, LAST_ATOMIC_OPCODE},
     state::{Machine, failure, target},
 };
 
@@ -324,20 +325,19 @@ where
                     u64::MAX
                 },
             ),
-            13..=19 | 25 | 27 => self.extended_o32(instruction, function)?,
-            42 => {
-                self.floating[usize::from(instruction.regs[0])] =
-                    self.floating[usize::from(instruction.regs[1])]
-            }
-            44 => self.set32(
-                instruction.regs[0],
-                self.floating[usize::from(instruction.regs[1])] as u32,
-            ),
-            48 => self.set_float32(instruction.regs[0], instruction.aux),
-            49 => {
-                self.floating[usize::from(instruction.regs[0])] =
-                    instruction.immediate as u64
-            }
+            13..=35 => self.extended_o32(instruction, function)?,
+            42
+            | 44..=89
+            | 91
+            | 93
+            | 95..=97
+            | 100
+            | 103
+            | 106..=107
+            | 110
+            | 112..=116
+            | 118..=123
+            | 126..=128 => self.float(instruction, function)?,
             306 => {
                 let [dst_lo, dst_hi, lhs_lo, lhs_hi, rhs_lo, rhs_hi] =
                     instruction.regs;
@@ -364,6 +364,9 @@ where
                 let rhs = u128::from(self.get64(rhs));
                 self.set128(dst_lo, dst_hi, lhs.wrapping_mul(rhs));
             }
+            FIRST_ATOMIC_OPCODE..=LAST_ATOMIC_OPCODE => {
+                self.atomic(instruction, function)?
+            }
             _ => {
                 return Err(failure(
                     ErrorKind::UnsupportedInstruction,
@@ -373,12 +376,6 @@ where
             }
         }
         Ok(())
-    }
-
-    #[inline]
-    fn set_float32(&mut self, register: u8, value: u32) {
-        let slot = &mut self.floating[usize::from(register)];
-        *slot = (*slot & (u64::from(u32::MAX) << 32)) | u64::from(value);
     }
 }
 

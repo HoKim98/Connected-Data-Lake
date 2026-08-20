@@ -375,7 +375,12 @@ fn verify_always_scopes(
     Ok(())
 }
 
-fn always_block_starts(function: &Function) -> Option<Vec<u32>> {
+/// Returns the program counter beginning each `Always` statement-scope block.
+///
+/// This is the only partition a serialized [`crate::AlwaysScope`] coordinate
+/// names, so a consumer refining it restates its own proofs in these
+/// coordinates before they are written back.
+pub fn always_block_starts(function: &Function) -> Option<Vec<u32>> {
     let mut starts = vec![0_u32];
     for (pc, instruction) in function.code().iter().enumerate() {
         let next = pc.checked_add(1)?;
@@ -501,6 +506,18 @@ fn verify_instruction(
             require_integer(address, error)?;
             register(function, instruction.src1, ty, error)?;
         }
+        Opcode::AtomicLoadLittle | Opcode::AtomicLoadBig => {
+            require_integer(ty, error)?;
+            register(function, instruction.dst, ty, error)?;
+            let address = register_type(function, instruction.src0, error)?;
+            require_integer(address, error)?;
+        }
+        Opcode::AtomicStoreLittle | Opcode::AtomicStoreBig => {
+            require_integer(ty, error)?;
+            let address = register_type(function, instruction.src0, error)?;
+            require_integer(address, error)?;
+            register(function, instruction.src1, ty, error)?;
+        }
         Opcode::Branch => branch(function, instruction.immediate, error)?,
         Opcode::BranchIf => {
             let condition = register_type(function, instruction.src0, error)?;
@@ -603,13 +620,19 @@ fn canonical(
         | Opcode::CompareLe
         | Opcode::CompareLt
         | Opcode::CompareNe => instruction.immediate == 0,
-        Opcode::LoadLittle | Opcode::LoadBig => instruction.src1 == unused,
+        Opcode::AtomicLoadLittle
+        | Opcode::AtomicLoadBig
+        | Opcode::LoadLittle
+        | Opcode::LoadBig => instruction.src1 == unused,
         Opcode::MemorySize => {
             instruction.src0 == unused
                 && instruction.src1 == unused
                 && instruction.immediate == 0
         }
-        Opcode::StoreLittle | Opcode::StoreBig => instruction.dst == unused,
+        Opcode::AtomicStoreLittle
+        | Opcode::AtomicStoreBig
+        | Opcode::StoreLittle
+        | Opcode::StoreBig => instruction.dst == unused,
         Opcode::Branch => {
             instruction.ty == ValueType::I32
                 && instruction.dst == unused

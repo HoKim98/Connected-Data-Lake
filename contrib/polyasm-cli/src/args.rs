@@ -6,6 +6,7 @@ use polyasm_compiler::BuiltinCost;
 pub enum Language {
     C,
     Cpp,
+    Rust,
 }
 
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
@@ -17,14 +18,25 @@ pub enum Engine {
     Wasm,
 }
 
+/// Execution-enforced per-query call bounds for one guest-work lifecycle.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct WorkBudget {
+    pub heap_allocs: u64,
+    pub heap_deallocs: u64,
+    pub polls: u64,
+}
+
 /// External placement inputs consumed only by automatic planning/execution.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacementSources {
     pub dra_devices: Vec<String>,
     pub input_bytes_per_query: u64,
+    pub kprobe: Option<String>,
     pub output_bytes_per_query: u64,
     pub prometheus: Option<String>,
     pub queries: u64,
+    pub work: Option<u32>,
+    pub work_budget: Option<WorkBudget>,
     specified: bool,
 }
 
@@ -34,9 +46,12 @@ impl Default for PlacementSources {
         Self {
             dra_devices: Vec::new(),
             input_bytes_per_query: 0,
+            kprobe: None,
             output_bytes_per_query: 0,
             prometheus: None,
             queries: 1,
+            work: None,
+            work_budget: None,
             specified: false,
         }
     }
@@ -103,6 +118,9 @@ pub enum Command {
     Version,
 }
 
+const WORK_BUDGET_USAGE: &str =
+    "--work-budget requires <polls>:<allocs>:<deallocs> u64 bounds";
+
 macro_rules! compile_command {
     ($arguments:expr, $language:ident) => {
         parse_compile($arguments, Language::$language)
@@ -150,6 +168,8 @@ where
         "--version" | "-V" | "version" => no_arguments(rest, Command::Version),
         "compile-c" => compile_command!(rest, C),
         "compile-cpp" => compile_command!(rest, Cpp),
+        "compile-rust" => compile_command!(rest, Rust),
+        "compile-wasm" => single_input!(rest, RejectWasm, "compile-wasm"),
         "disassemble" => single_input!(rest, Disassemble, "disassemble"),
         "emit" => parse_emit(rest),
         "hello" => parse_hello(rest),
@@ -157,7 +177,6 @@ where
         "plan" => parse_plan(rest),
         "recover-rust" => parse_recover(rest, true),
         "recover-source" => parse_recover(rest, false),
-        "compile-wasm" => single_input!(rest, RejectWasm, "compile-wasm"),
         "run" => parse_run(rest, None),
         "validate" => single_input!(rest, Validate, "validate"),
         _ if extension(&command) == Some(crate::BYTECODE_EXTENSION) => {
@@ -389,7 +408,14 @@ fn placement_option(
     sources: &mut PlacementSources,
 ) -> Result<bool, String> {
     if argument == "--prometheus" {
-        set_prometheus(sources, arguments.value("--prometheus")?)?;
+        let path = arguments.value("--prometheus")?;
+        set_path(&mut sources.prometheus, "--prometheus", path)?;
+        sources.specified = true;
+        return Ok(true);
+    }
+    if argument == "--kprobe" {
+        let path = arguments.value("--kprobe")?;
+        set_path(&mut sources.kprobe, "--kprobe", path)?;
         sources.specified = true;
         return Ok(true);
     }
@@ -420,7 +446,12 @@ fn placement_option(
         return Ok(true);
     }
     if let Some(path) = argument.strip_prefix("--prometheus=") {
-        set_prometheus(sources, path.to_owned())?;
+        set_path(&mut sources.prometheus, "--prometheus", path.to_owned())?;
+        sources.specified = true;
+        return Ok(true);
+    }
+    if let Some(path) = argument.strip_prefix("--kprobe=") {
+        set_path(&mut sources.kprobe, "--kprobe", path.to_owned())?;
         sources.specified = true;
         return Ok(true);
     }
@@ -449,7 +480,59 @@ fn placement_option(
         sources.specified = true;
         return Ok(true);
     }
+    if argument == "--work" {
+        sources.work = Some(parse_work(&arguments.value("--work")?)?);
+        sources.specified = true;
+        return Ok(true);
+    }
+    if let Some(id) = argument.strip_prefix("--work=") {
+        sources.work = Some(parse_work(id)?);
+        sources.specified = true;
+        return Ok(true);
+    }
+    if argument == "--work-budget" {
+        sources.work_budget =
+            Some(parse_work_budget(&arguments.value("--work-budget")?)?);
+        sources.specified = true;
+        return Ok(true);
+    }
+    if let Some(budget) = argument.strip_prefix("--work-budget=") {
+        sources.work_budget = Some(parse_work_budget(budget)?);
+        sources.specified = true;
+        return Ok(true);
+    }
     Ok(false)
+}
+
+fn parse_work(value: &str) -> Result<u32, String> {
+    let parsed = match value.strip_prefix("0x") {
+        Some(hexadecimal) => u32::from_str_radix(hexadecimal, 16),
+        None => value.parse::<u32>(),
+    };
+    parsed.map_err(|_| {
+        format!("--work requires a decimal or 0x u32 identity: {value}")
+    })
+}
+
+fn parse_work_budget(value: &str) -> Result<WorkBudget, String> {
+    let mut fields = value.split(':');
+    let polls = parse_work_bound(fields.next())?;
+    let heap_allocs = parse_work_bound(fields.next())?;
+    let heap_deallocs = parse_work_bound(fields.next())?;
+    if fields.next().is_some() {
+        return Err(WORK_BUDGET_USAGE.into());
+    }
+    Ok(WorkBudget {
+        heap_allocs,
+        heap_deallocs,
+        polls,
+    })
+}
+
+fn parse_work_bound(field: Option<&str>) -> Result<u64, String> {
+    field
+        .and_then(|field| field.parse::<u64>().ok())
+        .ok_or_else(|| WORK_BUDGET_USAGE.into())
 }
 
 fn parse_bytes(value: &str, option: &str) -> Result<u64, String> {
@@ -466,15 +549,17 @@ fn parse_queries(value: &str) -> Result<u64, String> {
         .ok_or_else(|| "--queries requires a positive u64".into())
 }
 
-fn set_prometheus(
-    sources: &mut PlacementSources,
+/// Records one single-valued telemetry transport path for `name`.
+fn set_path(
+    slot: &mut Option<String>,
+    name: &str,
     path: String,
 ) -> Result<(), String> {
     if path.is_empty() {
-        return Err("--prometheus requires a value".into());
+        return Err(format!("{name} requires a value"));
     }
-    if sources.prometheus.replace(path).is_some() {
-        return Err("--prometheus may be specified only once".into());
+    if slot.replace(path).is_some() {
+        return Err(format!("{name} may be specified only once"));
     }
     Ok(())
 }
@@ -556,6 +641,7 @@ impl Arguments {
         }
     }
 
+    #[inline]
     fn next(&mut self) -> Result<Option<String>, String> {
         Ok(self.args.next())
     }
@@ -590,10 +676,60 @@ mod tests {
     }
 
     #[test]
-    fn rust_source_requires_the_builtin_cargo_target() {
+    fn work_options_are_auto_placement_inputs() {
+        let command = parse(args(&[
+            "polytime",
+            "plan",
+            "input.poly",
+            "--work=0xfa6cae43",
+            "--work-budget",
+            "8:1024:1024",
+        ]))
+        .unwrap();
+        let Command::Plan { placement, .. } = command else {
+            panic!("work options did not reach the plan placement inputs");
+        };
+        assert!(placement.is_specified());
+        assert_eq!(placement.work, Some(0xfa6c_ae43));
         assert_eq!(
-            parse(args(&["polytime", "compile-rust", "input.rs"])).unwrap_err(),
-            "unknown subcommand: compile-rust"
+            placement.work_budget,
+            Some(WorkBudget {
+                heap_allocs: 1024,
+                heap_deallocs: 1024,
+                polls: 8,
+            })
+        );
+    }
+
+    #[test]
+    fn work_identity_and_budget_fail_closed() {
+        for arguments in [
+            vec!["polytime", "plan", "input.poly", "--work", "zero"],
+            vec!["polytime", "plan", "input.poly", "--work-budget", "8:1024"],
+            vec!["polytime", "plan", "input.poly", "--work-budget", "8:1:2:3"],
+            vec!["polytime", "plan", "input.poly", "--work-budget", "a:1:2"],
+        ] {
+            assert!(
+                parse(args(&arguments)).is_err(),
+                "accepted an unbounded work selection: {arguments:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn rust_source_compiles_through_the_frontend() {
+        assert_eq!(
+            parse(args(&["polytime", "compile-rust", "input.rs"])).unwrap(),
+            Command::Compile {
+                input: String::from("input.rs"),
+                language: Language::Rust,
+                output: String::from("input.poly"),
+                release: false,
+            },
+        );
+        assert_eq!(
+            parse(args(&["polytime", "compile-ada", "input.adb"])).unwrap_err(),
+            "unknown subcommand: compile-ada"
         );
     }
 
@@ -875,9 +1011,12 @@ mod tests {
                 "verilog:xilinx-zynq-7000-100mhz",
             ))],
             input_bytes_per_query: 4096,
+            kprobe: Some(String::from("records.kprobe")),
             output_bytes_per_query: 512,
             prometheus: Some(String::from("metrics.prom")),
             queries: 32,
+            work: None,
+            work_budget: None,
             specified: true,
         };
         assert!(matches!(
@@ -886,6 +1025,7 @@ mod tests {
                 "plan",
                 "module.poly",
                 "--prometheus=metrics.prom",
+                "--kprobe=records.kprobe",
                 "--dra-device",
                 concat!(
                     "fpga:fpga0@00000000000000000000000000000000",
@@ -912,6 +1052,8 @@ mod tests {
                 ),
                 "--prometheus",
                 "metrics.prom",
+                "--kprobe",
+                "records.kprobe",
                 "--queries",
                 "32",
                 "--input-bytes-per-query",
@@ -950,6 +1092,20 @@ mod tests {
                 "--prometheus=b",
             ]))
             .is_err()
+        );
+        assert!(
+            parse(args(&[
+                "polytime",
+                "plan",
+                "module.poly",
+                "--kprobe=a",
+                "--kprobe=b",
+            ]))
+            .is_err()
+        );
+        assert!(
+            parse(args(&["polytime", "plan", "module.poly", "--kprobe="]))
+                .is_err()
         );
         assert!(
             parse(args(&["polytime", "plan", "module.poly", "--queries=0",]))

@@ -1,8 +1,172 @@
 #![no_std]
 
-#[cfg(feature = "std")]
-extern crate std;
+/// Declares a little-endian cursor over one borrowed byte slice.
+///
+/// The container stores its integers little-endian, so every canonical
+/// decoder reads one fail-closed cursor whose bounds and reported offsets
+/// are described exactly once. A site names only the accessors it reads, so
+/// no decoder carries a reader it never calls.
+#[macro_export]
+macro_rules! little_endian_cursor {
+    (
+        $(#[$attribute:meta])*
+        struct $name:ident {
+            $($accessor:ident),* $(,)?
+        }
+    ) => {
+        $(#[$attribute])*
+        struct $name<'a> {
+            base: usize,
+            bytes: &'a [u8],
+            position: usize,
+        }
 
+        impl<'a> $name<'a> {
+            #[inline]
+            const fn new(bytes: &'a [u8], base: usize) -> Self {
+                Self {
+                    base,
+                    bytes,
+                    position: 0,
+                }
+            }
+
+            #[inline]
+            fn error(&self, kind: ErrorKind) -> Error {
+                Error::at_offset(
+                    kind,
+                    self.position().min(u32::MAX as usize) as u32,
+                )
+            }
+
+            #[inline]
+            const fn position(&self) -> usize {
+                self.base + self.position
+            }
+
+            #[inline]
+            const fn remaining(&self) -> usize {
+                self.bytes.len() - self.position
+            }
+
+            fn take(&mut self, len: usize) -> Result<&'a [u8]> {
+                let end = self
+                    .position
+                    .checked_add(len)
+                    .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
+                let bytes = self
+                    .bytes
+                    .get(self.position..end)
+                    .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
+                self.position = end;
+                Ok(bytes)
+            }
+
+            $($crate::little_endian_cursor!(@accessor $accessor);)*
+        }
+    };
+    (@accessor byte) => {
+        #[inline]
+        fn byte(&mut self) -> Result<u8> {
+            Ok(self.take(1)?[0])
+        }
+    };
+    (@accessor count) => {
+        fn count(&mut self, maximum: usize) -> Result<usize> {
+            let count = self.len()?;
+            if count > maximum {
+                return Err(self.error(ErrorKind::LimitExceeded));
+            }
+            Ok(count)
+        }
+    };
+    (@accessor i32) => { $crate::little_endian_cursor!(@integer i32, 4); };
+    (@accessor i64) => { $crate::little_endian_cursor!(@integer i64, 8); };
+    (@accessor len) => {
+        fn len(&mut self) -> Result<usize> {
+            usize::try_from(self.u32()?)
+                .map_err(|_| self.error(ErrorKind::LimitExceeded))
+        }
+    };
+    (@accessor string) => {
+        fn string(&mut self, len: usize) -> Result<String> {
+            String::from_utf8(self.take(len)?.to_vec())
+                .map_err(|_| self.error(ErrorKind::InvalidSection))
+        }
+    };
+    (@accessor u16) => { $crate::little_endian_cursor!(@integer u16, 2); };
+    (@accessor u32) => { $crate::little_endian_cursor!(@integer u32, 4); };
+    (@accessor u64) => { $crate::little_endian_cursor!(@integer u64, 8); };
+    (@integer $integer:ident, $size:literal) => {
+        #[inline]
+        fn $integer(&mut self) -> Result<$integer> {
+            Ok($integer::from_le_bytes(
+                self.take($size)?.try_into().unwrap(),
+            ))
+        }
+    };
+}
+
+/// Declares a little-endian writer over one owned byte buffer.
+///
+/// The encoding counterpart of [`little_endian_cursor`]: one appending
+/// buffer whose integer spellings are declared exactly once, and whose
+/// `with_capacity` reserves fallibly so an oversized section fails closed
+/// before any byte is written.
+#[macro_export]
+macro_rules! little_endian_writer {
+    (
+        $(#[$attribute:meta])*
+        struct $name:ident {
+            $($accessor:ident),* $(,)?
+        }
+    ) => {
+        $(#[$attribute])*
+        struct $name(Vec<u8>);
+
+        impl $name {
+            #[inline]
+            fn bytes(&mut self, bytes: &[u8]) {
+                self.0.extend_from_slice(bytes)
+            }
+
+            $($crate::little_endian_writer!(@accessor $accessor);)*
+        }
+    };
+    (@accessor byte) => {
+        #[inline]
+        fn byte(&mut self, value: u8) {
+            self.0.push(value)
+        }
+    };
+    (@accessor i32) => { $crate::little_endian_writer!(@integer i32); };
+    (@accessor i64) => { $crate::little_endian_writer!(@integer i64); };
+    (@accessor u16) => { $crate::little_endian_writer!(@integer u16); };
+    (@accessor u32) => { $crate::little_endian_writer!(@integer u32); };
+    (@accessor u64) => { $crate::little_endian_writer!(@integer u64); };
+    (@accessor with_capacity) => {
+        fn with_capacity(capacity: usize) -> Result<Self> {
+            let mut bytes = Vec::new();
+            bytes
+                .try_reserve_exact(capacity)
+                .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+            Ok(Self(bytes))
+        }
+    };
+    (@integer $integer:ident) => {
+        #[inline]
+        fn $integer(&mut self, value: $integer) {
+            self.bytes(&value.to_le_bytes())
+        }
+    };
+}
+
+/// Declares a stable bytecode enum beside its byte-tag decoder.
+///
+/// Every PolyASM crate consumes this one definition, so a tag stays
+/// described exactly once for the container format and the instruction
+/// set alike.
+#[macro_export]
 macro_rules! stable_enum {
     (
         $(#[$attribute:meta])*
@@ -31,7 +195,6 @@ macro_rules! stable_enum {
 }
 
 pub mod board;
-mod checksum;
 pub mod container;
 pub mod error;
 pub mod limits;
@@ -48,7 +211,6 @@ pub mod result {
 }
 
 pub use self::{
-    checksum::checksum,
     container::{
         HEADER_SIZE, Header, SECTION_HEADER_SIZE, View, decode_container,
         decode_sections, encode_container, encode_sections,

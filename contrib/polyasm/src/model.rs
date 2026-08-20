@@ -2,6 +2,8 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 
+use polyasm_format::stable_enum;
+
 use crate::{Instruction, Section, ValueType};
 
 stable_enum! {
@@ -393,7 +395,7 @@ impl Module {
         index
     }
 
-    /// Appends a checksummed executable or metadata section.
+    /// Appends an executable or metadata section.
     pub fn push_section(&mut self, section: Section) -> u32 {
         let index = self.sections.len() as u32;
         self.sections.push(section);

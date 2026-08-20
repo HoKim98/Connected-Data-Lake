@@ -1,16 +1,20 @@
 //! wasm-direct-core ABI provider backed by the currently linked runtime.
 
 use alloc::vec::Vec;
-use core::{alloc::Layout, mem};
-
 #[cfg(feature = "epipe-runtime")]
 use core::cell::UnsafeCell;
-
+use core::{alloc::Layout, mem};
 #[cfg(test)]
 use core::{pin::Pin, task::Poll};
 
 use polyasm_runtime::{
     PortableGuestMemory, polyasm::polyasm_format::syscall::Id,
+};
+#[cfg(feature = "epipe-runtime")]
+use wasm_direct_core::{
+    builtins::epipe,
+    epipe::{EPipeEntry, EPipeSize, RawLazyGraph},
+    ring::RawGuestRing,
 };
 use wasm_direct_core::{
     builtins::{clock, fs, fs_stream, pipe, socket},
@@ -20,13 +24,6 @@ use wasm_direct_core::{
     fs::{DirEntry, File, FileMetadata, FileOptions},
     runtime::{self, ChildLease, ChildLeaseError, WorkId},
     time::Duration,
-};
-
-#[cfg(feature = "epipe-runtime")]
-use wasm_direct_core::{
-    builtins::epipe,
-    epipe::{EPipeEntry, EPipeSize, RawLazyGraph},
-    ring::RawGuestRing,
 };
 
 use crate::CoreAbi;
@@ -249,6 +246,10 @@ impl LinkedCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_blocking` validated the return slot and every
+            // guest range against this one fixed allocation, so
+            // both pointers stay inside it for the exact length
+            // passed.
             |ret, base| unsafe {
                 clock::__fill_random_raw(
                     ret,
@@ -280,6 +281,10 @@ impl LinkedCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_blocking` validated the return slot and every
+            // guest range against this one fixed allocation, so
+            // both pointers stay inside it for the exact length
+            // passed.
             |ret, base| unsafe {
                 fs::__statx_raw(
                     ret,
@@ -310,6 +315,9 @@ impl LinkedCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_blocking` validated the return slot against this
+            // one fixed allocation, and this entry maps no guest range of its
+            // own.
             |ret, _base| unsafe { clock::__wall_clock_now_raw(ret) },
         )
     }
@@ -543,6 +551,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 pipe::__read_raw(
                     ret,
@@ -579,6 +592,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 pipe::__write_raw(
                     ret,
@@ -799,6 +817,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 fs_stream::__listdir_raw(
                     ret,
@@ -835,6 +858,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 fs::__mkdir_raw(
                     ret,
@@ -870,6 +898,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 fs::__open_file_raw(
                     ret,
@@ -904,6 +937,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 fs::__open_file_with_statx_raw(
                     ret,
@@ -940,6 +978,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 pipe::__pread_raw(
                     ret,
@@ -978,6 +1021,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 pipe::__pwrite_raw(
                     ret,
@@ -1046,6 +1094,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 socket::__send_raw(
                     ret,
@@ -1081,6 +1134,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 epipe::__run_host_raw(
                     ret,
@@ -1153,6 +1211,10 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_exclusive_escaping` validated the return slot and
+            // every guest range against this one fixed allocation and holds it
+            // exclusively for the leased child, so no mapped pointer outlives
+            // the memory it addresses.
             |ret, base| unsafe {
                 epipe::__spawn_raw(
                     ret,
@@ -1192,6 +1254,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 fs::__statx_raw(
                     ret,
@@ -1224,6 +1291,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 fs::__unlink_raw(
                     ret,
@@ -1258,6 +1330,11 @@ impl LinkedWorkCoreAbi {
             memory,
             function,
             pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
             |ret, base| unsafe {
                 socket::__recv_raw(
                     ret,

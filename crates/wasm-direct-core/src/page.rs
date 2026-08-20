@@ -1,8 +1,8 @@
 pub const PAGE_EXP: usize = cfg_select! {
     target_family = "wasm" => 16, // 65536
     any(target_arch = "x86", target_arch = "x86_64") => 12, // 4096
-    _ => match env!("PAGE_EXP") {
-        "12" => 12, // 4096
+    _ => match option_env!("PAGE_EXP") {
+        None | Some("12") => 12, // 4096
         _ => panic!("unsupported page size"),
     },
 };

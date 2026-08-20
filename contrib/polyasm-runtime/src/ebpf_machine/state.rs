@@ -1,5 +1,6 @@
-use super::model::{Machine, NUM_REGISTERS};
 use crate::error::{Error, ErrorKind, Result};
+
+use super::model::{Machine, NUM_REGISTERS};
 
 impl<'code, 'context> Machine<'code, 'context> {
     pub(super) fn read(&self, register: u8, pc: usize) -> Result<u64> {
@@ -25,6 +26,7 @@ impl<'code, 'context> Machine<'code, 'context> {
         Ok(())
     }
 
+    #[inline]
     pub(super) fn error(&self, kind: ErrorKind, pc: usize) -> Error {
         Error::new(kind, u32::MAX, pc as u32)
     }

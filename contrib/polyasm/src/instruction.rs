@@ -1,3 +1,5 @@
+use polyasm_format::stable_enum;
+
 /// A PolyASM virtual register index.
 pub type Register = u16;
 
@@ -112,6 +114,8 @@ stable_enum! {
         AtomicExchangeLittle = 0x3a,
         AtomicOrLittle = 0x3b,
         AtomicXorLittle = 0x3c,
+        AtomicLoadLittle = 0x3d,
+        AtomicStoreLittle = 0x3e,
         Branch = 0x40,
         BranchIf = 0x41,
         Call = 0x42,
@@ -124,6 +128,8 @@ stable_enum! {
         AtomicExchangeBig = 0x52,
         AtomicOrBig = 0x53,
         AtomicXorBig = 0x54,
+        AtomicLoadBig = 0x55,
+        AtomicStoreBig = 0x56,
     }
     from_byte(u8), "Decodes a stable bytecode opcode."
 }
@@ -193,7 +199,56 @@ pub struct Instruction {
 
 const _: () = assert!(size_of::<Instruction>() == INSTRUCTION_SIZE);
 
+macro_rules! operandless_instruction {
+    ($name:ident, $opcode:ident, $documentation:literal) => {
+        #[doc = $documentation]
+        #[inline]
+        pub const fn $name() -> Self {
+            Self::new(
+                Opcode::$opcode,
+                ValueType::I32,
+                UNUSED_REGISTER,
+                UNUSED_REGISTER,
+                UNUSED_REGISTER,
+                0,
+            )
+        }
+    };
+}
+
 impl Instruction {
+    /// Creates an atomic linear-memory load.
+    #[inline]
+    pub const fn atomic_load(
+        order: ByteOrder,
+        ty: ValueType,
+        dst: Register,
+        address: Register,
+        offset: i64,
+    ) -> Self {
+        let opcode = match order {
+            ByteOrder::Little => Opcode::AtomicLoadLittle,
+            ByteOrder::Big => Opcode::AtomicLoadBig,
+        };
+        Self::new(opcode, ty, dst, address, UNUSED_REGISTER, offset)
+    }
+
+    /// Creates an atomic linear-memory store.
+    #[inline]
+    pub const fn atomic_store(
+        order: ByteOrder,
+        ty: ValueType,
+        address: Register,
+        value: Register,
+        offset: i64,
+    ) -> Self {
+        let opcode = match order {
+            ByteOrder::Little => Opcode::AtomicStoreLittle,
+            ByteOrder::Big => Opcode::AtomicStoreBig,
+        };
+        Self::new(opcode, ty, UNUSED_REGISTER, address, value, offset)
+    }
+
     /// Creates a binary register operation.
     #[inline]
     pub const fn binary(
@@ -298,6 +353,8 @@ impl Instruction {
         }
     }
 
+    operandless_instruction!(nop, Nop, "Creates a no-operation instruction.");
+
     /// Creates a cross-section transfer to the Pulley function at the same
     /// dense function index.
     #[inline]
@@ -318,18 +375,11 @@ impl Instruction {
         Self::new(Opcode::Return, ty, UNUSED_REGISTER, src, UNUSED_REGISTER, 0)
     }
 
-    /// Creates a return instruction without a result.
-    #[inline]
-    pub const fn return_void() -> Self {
-        Self::new(
-            Opcode::Return,
-            ValueType::I32,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            UNUSED_REGISTER,
-            0,
-        )
-    }
+    operandless_instruction!(
+        return_void,
+        Return,
+        "Creates a return instruction without a result."
+    );
 
     /// Creates a linear-memory store.
     #[inline]
@@ -364,6 +414,8 @@ impl Instruction {
         )
     }
 
+    operandless_instruction!(trap, Trap, "Creates a trap instruction.");
+
     /// Creates a unary register operation.
     #[inline]
     pub const fn unary(
@@ -386,14 +438,18 @@ impl Opcode {
             | Self::AtomicAddLittle
             | Self::AtomicAndLittle
             | Self::AtomicExchangeLittle
+            | Self::AtomicLoadLittle
             | Self::AtomicOrLittle
+            | Self::AtomicStoreLittle
             | Self::AtomicXorLittle => Some(ByteOrder::Little),
             Self::LoadBig
             | Self::StoreBig
             | Self::AtomicAddBig
             | Self::AtomicAndBig
             | Self::AtomicExchangeBig
+            | Self::AtomicLoadBig
             | Self::AtomicOrBig
+            | Self::AtomicStoreBig
             | Self::AtomicXorBig => Some(ByteOrder::Big),
             _ => None,
         }
@@ -410,8 +466,12 @@ impl Opcode {
                 | Self::AtomicAndBig
                 | Self::AtomicExchangeLittle
                 | Self::AtomicExchangeBig
+                | Self::AtomicLoadLittle
+                | Self::AtomicLoadBig
                 | Self::AtomicOrLittle
                 | Self::AtomicOrBig
+                | Self::AtomicStoreLittle
+                | Self::AtomicStoreBig
                 | Self::AtomicXorLittle
                 | Self::AtomicXorBig
         )
@@ -432,7 +492,31 @@ impl Opcode {
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteOrder, Instruction, Opcode, ValueType};
+    use super::{ByteOrder, Instruction, Opcode, UNUSED_REGISTER, ValueType};
+
+    #[test]
+    fn atomic_memory_instructions_carry_explicit_byte_order() {
+        let little = Instruction::atomic_load(
+            ByteOrder::Little,
+            ValueType::U32,
+            1,
+            0,
+            4,
+        );
+        let big =
+            Instruction::atomic_store(ByteOrder::Big, ValueType::U32, 0, 1, 8);
+
+        assert_eq!(little.opcode, Opcode::AtomicLoadLittle);
+        assert_eq!(little.opcode.byte_order(), Some(ByteOrder::Little));
+        assert_eq!(little.src1, UNUSED_REGISTER);
+        assert_eq!(big.opcode, Opcode::AtomicStoreBig);
+        assert_eq!(big.opcode.byte_order(), Some(ByteOrder::Big));
+        assert_eq!(big.dst, UNUSED_REGISTER);
+        assert!(little.opcode.is_atomic());
+        assert!(big.opcode.is_atomic());
+        assert!(!little.opcode.is_load());
+        assert!(!big.opcode.is_store());
+    }
 
     #[test]
     fn guest_memory_instructions_carry_explicit_byte_order() {

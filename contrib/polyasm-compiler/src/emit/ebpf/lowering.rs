@@ -2,6 +2,14 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
+use crate::{
+    error::{Error, ErrorKind, Result},
+    graph::{
+        ByteOrder, Function, Immediate, Instruction, MemoryAddress,
+        UnaryOperator,
+    },
+};
+
 use super::{
     encoding::{
         BPF_CALL, BPF_JMP, BPF_K, BPF_LDX, BPF_MEM, BPF_NEG, BPF_STX, BPF_XOR,
@@ -13,13 +21,6 @@ use super::{
         integer_type, memory_address, register, size,
     },
     user_abi::USER_EBPF_RESULT_REGISTER,
-};
-use crate::{
-    error::{Error, ErrorKind, Result},
-    graph::{
-        ByteOrder, Function, Immediate, Instruction, MemoryAddress,
-        UnaryOperator,
-    },
 };
 
 pub(super) fn lower_program(

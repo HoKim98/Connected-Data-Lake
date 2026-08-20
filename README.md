@@ -82,8 +82,10 @@ cost or availability.
 
 The [complete guide](contrib/polyasm/README.md) covers the bytecode and runtime
 in depth. The eBPF guide is split into an [eligible-function
-tutorial](contrib/polyasm/docs/ebpf-eligible.md) and an [ineligible-function
-tutorial](contrib/polyasm/docs/ebpf-ineligible.md), with a short [placement
+tutorial](contrib/polyasm/docs/ebpf-eligible.md), which builds a package from
+an empty directory and proves its function `Always<EBPF, arch::Ebpf>`, and an
+[ineligible-function tutorial](contrib/polyasm/docs/ebpf-ineligible.md), which
+reads the resulting rejection apart and repairs it, with a short [placement
 index](contrib/polyasm/docs/ebpf-eligibility.md). Together they show strict
 kernel evidence, user-space eBPF evidence, fixed-memory fallback, and the
 dedicated `Always` diagnostic.
@@ -119,7 +121,7 @@ fixed-memory eDMA endpoint, reads it back, and sends it to ePipe. The loopback
 host copies into owned endpoint and pipe buffers, so this first example proves
 the ABI and engine parity; it is not the zero-copy result described below.
 
-### Use the actual Rust target
+### Add, build, run, and test the actual Rust target
 
 `polyasm-unknown-unknown` is built into the vendored rustc. It is not a target
 JSON file and is not installed by `rustup target add`. Build its stage1 sysroot
@@ -202,7 +204,8 @@ the real
 native byte order is fabricated. A build script that attempts to link a native
 C artifact therefore fails instead of silently producing an incompatible
 binary. Compile supported C and C++ sources explicitly with `polytime
-compile-c` or `polytime compile-cpp`, as shown below. The target itself reports
+compile-c` or `polytime compile-cpp`; the Tier 1 route below uses
+`compile-c`. The target itself reports
 `getrandom_backend="custom"`, so unchanged Wasm-oriented Rust dependencies
 compile without a `.cargo/config.toml` PolyASM entry. Link that compiler as a
 standard Rust toolchain, then use ordinary Cargo:
@@ -228,6 +231,19 @@ cargo build --locked \
     --target polyasm-unknown-unknown
 ```
 
+A directory override selects that compiler for every command run anywhere
+under the repository, so release it once the target artifact exists:
+
+```bash
+rustup override unset --path "$PWD"
+```
+
+Every later command here, including the gate, then runs on the pinned
+`rust-toolchain.toml` nightly again. A retained override keeps the linked
+stage1 sysroot selected instead, and `cargo fmt` and `cargo clippy`, which the
+gate runs over the whole workspace, report that a custom toolchain carries
+neither component.
+
 Cargo publishes one canonical, unhashed bytecode path and an identical
 unhashed copy under `deps/`. Use the canonical path for tools and scripts:
 
@@ -238,9 +254,9 @@ POLYASM_MODULE='target/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly'
 ./target/debug/polytime run "$POLYASM_MODULE" --show-placement
 ```
 
-The one-run tagged oracle returns `205499588` (`0x0c3facc4`), while the stale
-value `1163023682` is explicitly rejected. One cfg- and macro-free library
-contains 14 workloads with full CFG provenance. Its regression compares the
+The one-run entry checks each workload against its own exact value and or-s
+the differences, so it returns `0` only when all fourteen are bit-exact. One
+cfg- and macro-free library contains 14 workloads with full CFG provenance. Its regression compares the
 canonical bytes with `debug/deps/polyasm_cargo_example.poly`, rejects a hashed
 substitute, and verifies the exact preparation/route/backend identity multiset.
 The identical runtime artifact also executes function, zero-capture closure,
@@ -260,10 +276,16 @@ cargo test --locked \
     -- --nocapture --test-threads=1
 ```
 
+This harness also links the compiler and runtime libraries into a `std` test
+binary. `wasm-direct-core` is taken with `foreign-lang-items`, so the library
+owns no lang item and nothing collides with the harness's own `std`.
+
 After linking `polyasm-stage1`, the equivalent convenience entry points are
 `just polyasm-target-build`, `just polyasm-target-run`, and
-`just polyasm-target-test`. They invoke the Cargo commands above; they are not
-a Cargo runner or compiler wrapper.
+`just polyasm-target-test`. They invoke the Cargo commands above and name the
+linked toolchain with rustup's own `+polyasm-stage1` selector, so they need no
+override and leave the repository on its pinned nightly; they are not a Cargo
+runner or compiler wrapper.
 
 The same actual-target suite compiles an ordinary local raw-pointer round trip:
 
@@ -273,9 +295,10 @@ let b = &a as *const i32;
 let c = unsafe { *b };
 ```
 
-The same unfiltered suite also accepts explicit little/big byte conversion and rejects native or unspecified conversion during compilation with the dedicated endian error. It compiles a temporary host procedural-macro crate, loads it
-through host `proc_macro`, and proves that its expansion is consumed by a
-PolyASM `#![no_std]` target crate without installing target `proc_macro`.
+The same unfiltered suite also accepts explicit little/big byte conversion and rejects native or unspecified conversion during compilation with the dedicated endian error. The `cargo_recovery` integration test above separately compiles a
+temporary host procedural-macro crate, loads it through host `proc_macro`, and
+proves that its expansion is consumed by a PolyASM `#![no_std]` target crate
+without installing target `proc_macro`.
 
 ### Require `Always` at compilation time
 
@@ -333,13 +356,14 @@ let answer = invoke_runtime_faster(
 );
 ```
 
-`invoke_static_faster` preserves an `Option` result for unchecked host-side
-evidence. `invoke_static_faster_proven` accepts compiler-bound
-`Always<StaticClock>` callables whose clocks are already valid. On the PolyASM
-target, rustc emits one direct call to the faster function or zero-capture
-closure and no call edge to the slower body. The actual debug and release
-Cargo artifacts are decoded to enforce this property. Runtime selection
-invokes only the callable with the lower observed `ticks / clock_hz` value.
+`invoke_static_faster_proven` accepts compiler-bound `Always<StaticClock>`
+callables whose clocks are already valid, and is the only branch available
+over a pair of `StaticCallable` values. On the PolyASM target, rustc emits one
+direct call to the faster function or zero-capture closure and no call edge to
+the slower body, and monomorphization roots only that side, so the rejected
+body never reaches the artifact. The actual debug and release Cargo artifacts
+are decoded to enforce this property. Runtime selection invokes only the
+callable with the lower observed `ticks / clock_hz` value.
 
 `invoke_static_faster_on::<_, _, Arch, _>(lhs, rhs)` performs the same
 compile-time selection directly on function items or unit-environment
@@ -353,15 +377,23 @@ a concrete architecture or use `invoke_runtime_faster`.
 
 The same Cargo source deliberately contains kernel-eBPF-compatible,
 user-eBPF-only, Verilog-only, universal, Wasm-only, Connected Data Lake, and
-ePipe functions. No package-wide target switch splits them. With the default
-one-query workload, the positive-demand Wasm-only region makes the shared Wasm
-activation mandatory. The exact fixed-charge optimum is therefore all-Wasm at
-`87,718,000,000 ns`; adding kernel eBPF, user eBPF, or Verilog would pay another
-positive complete-path activation without removing the Wasm activation.
-`polytime run --show-placement` reports those three lanes as retained
-candidates, reports the specialized-away source functions as deferred with
-`visits=0`, `ready=false`, and `scope=None`, and joins every reached entry
-region's selected Wasm preparation to its completed backend and route event.
+ePipe functions. No package-wide target switch splits them. One `polytime run`
+places that single module across devices. `polytime run --show-placement`
+reports the kernel-eBPF, user-eBPF, Verilog-emulator, and Wasm lanes as
+retained candidates, reports the specialized-away source functions as deferred
+with `visits=0`, `ready=false`, and `scope=None`, and joins every reached
+region's selected preparation to its completed backend and route event. The
+reached set spans several functions and more than one lane: the one invocation
+offloads regions onto an accelerator lane and completes the rest on the Wasm
+fallback, each within the conservative visit bound the plan selected on.
+
+The exhaustive fixed-charge optimum is re-derived from that run's own rows —
+one fixed charge per distinct selected activation, plus every selected region's
+exact per-visit cost — and each selected region is the cheapest available
+candidate under those paid activations. With the default one-query workload,
+the same equation charges `87,718,000,000 ns` for the all-Wasm complete-path
+reference it prints on `paper-reference:`, and the measured objective comes in
+strictly under it. That gap is what placing one module across devices buys.
 
 Actual execution of each retained lane is a separate claim. The qualification
 gate runs four isolated optimal plans for kernel eBPF, user eBPF, the internally
@@ -369,34 +401,43 @@ implemented Verilog emulator, and Wasm. Production uses no external Verilog
 simulator, process, or `libc`; Icarus is only an independent test oracle.
 
 The smaller runtime regression separately asserts the exact capability matrix,
-retained eBPF and Verilog availability, the all-Wasm objective, and completed
-Wasm execution from one guest:
+retained eBPF and Verilog availability, an exhaustively minimal objective, and
+one completed execution on every tier-1 lane from one guest:
 
 ```bash
 cargo test --locked \
     -p polyasm-runtime \
     --no-default-features \
-    --features compiler \
+    --features linux-kernel \
     --test mixed_function_offload \
-    -- --nocapture
+    -- --ignored --nocapture
 ```
+
+That target declares `required-features = ["linux-kernel"]`, and its single
+case is `#[ignore]`d because it re-executes itself through `sudo -n` for the
+privileged `BPF_PROG_LOAD` and `BPF_PROG_TEST_RUN` path, so `--ignored` is
+required for the case to run at all.
 
 ### Reproduce every Tier 1 route
 
-Save this as `target/polyasm-tier1/tier1.c`:
+Create the directory first, then save this source as
+`target/polyasm-tier1/tier1.c`:
 
-```c
+```bash
+mkdir -p target/polyasm-tier1
+cat > target/polyasm-tier1/tier1.c <<'POLYASM_TIER1_C'
 #include <stdint.h>
 
 uint32_t polyasm_entry(void) {
     return 1U + 1U;
 }
+POLYASM_TIER1_C
 ```
 
+The single source function is the module entry, so no `main` is required.
 Compile it once and run the same bytecode on all portable engines:
 
 ```bash
-mkdir -p target/polyasm-tier1
 ./target/debug/polytime compile-c \
     target/polyasm-tier1/tier1.c \
     -o target/polyasm-tier1/tier1.poly
@@ -407,8 +448,8 @@ mkdir -p target/polyasm-tier1
 ```
 
 All three print `2`. Emit strict eBPF and XDP objects, validate the emitted
-Wasm, compile recovered structural Rust, and elaborate all board-specific
-Verilog:
+Wasm, compile and execute recovered structural Rust, and elaborate and
+simulate all board-specific Verilog:
 
 ```bash
 ./target/debug/polytime emit target/polyasm-tier1/tier1.poly \
@@ -427,6 +468,18 @@ wasm-tools validate target/polyasm-tier1/tier1.wasm
 rustc --crate-name polyasm_tier1 --crate-type rlib \
     target/polyasm-tier1/tier1.generated.rs \
     -o target/polyasm-tier1/libpolyasm_tier1.rlib
+cat > target/polyasm-tier1/harness.rs <<'POLYASM_TIER1_RS'
+extern crate polyasm_tier1;
+
+fn main() {
+    let mut memory = vec![0_u8; 65536];
+    println!("{}", polyasm_tier1::polyasm_entry(&mut memory));
+}
+POLYASM_TIER1_RS
+rustc target/polyasm-tier1/harness.rs \
+    --extern polyasm_tier1=target/polyasm-tier1/libpolyasm_tier1.rlib \
+    -o target/polyasm-tier1/harness
+./target/polyasm-tier1/harness
 
 for POLYASM_BOARD in \
     xilinx-zynq-7000-100mhz \
@@ -436,14 +489,87 @@ do
     ./target/debug/polytime emit target/polyasm-tier1/tier1.poly \
         --target "verilog:$POLYASM_BOARD" \
         -o "target/polyasm-tier1/$POLYASM_BOARD.v"
-    iverilog -g2012 -tnull "target/polyasm-tier1/$POLYASM_BOARD.v"
+    POLYASM_RTL="polyasm_$(printf '%s' "$POLYASM_BOARD" | tr - _)_polyasm_entry"
+    cat > "target/polyasm-tier1/$POLYASM_BOARD.tb.v" <<POLYASM_TIER1_TB
+module testbench;
+  wire [31:0] result;
+  $POLYASM_RTL dut (.clk(1'b0), .reset_n(1'b1), .out_0(result));
+  initial begin
+    #1 \$display("%0d", result);
+    \$finish(0);
+  end
+endmodule
+POLYASM_TIER1_TB
+    iverilog -g2012 -s testbench \
+        -o "target/polyasm-tier1/$POLYASM_BOARD.vvp" \
+        "target/polyasm-tier1/$POLYASM_BOARD.v" \
+        "target/polyasm-tier1/$POLYASM_BOARD.tb.v"
+    vvp "target/polyasm-tier1/$POLYASM_BOARD.vvp"
 done
 ```
+
+The recovered Rust crate is `#![no_std]`, contains no `unsafe`, and exposes
+`polyasm_entry(&mut [u8]) -> u32` over the module's fixed 65,536-byte guest
+memory, which is why the harness allocates exactly that length; the crate
+asserts the length on entry. The frontend folds `1U + 1U` into one constant,
+so the structural body keeps a single register `r0` whose zero initialization
+is immediately overwritten by `r0 = 2_u32;`; `rustc` therefore reports exactly
+one `unused_assignments` warning and still produces the `rlib`.
+The harness is an ordinary `std` binary that only links that artifact, and it
+prints `2`.
+
+The emitted register-transfer module is named
+`polyasm_<board>_<function>` with every `-` replaced by `_`, so the three
+board simulations instantiate
+`polyasm_xilinx_zynq_7000_100mhz_polyasm_entry`,
+`polyasm_xilinx_alveo_u250_250mhz_polyasm_entry`, and
+`polyasm_intel_agilex_300mhz_polyasm_entry`. Each simulation prints exactly
+`2`, the same value the eBPF, interpreter, Wasm, and recovered-Rust routes
+print. The testbench is a local oracle only; the emitted `.v` file is the
+artifact, and Icarus is never part of production.
+
+Both emitted kernel objects also execute in the real Linux verifier and JIT.
+`BPF_PROG_LOAD` and `BPF_PROG_TEST_RUN` need BPF privileges, so this route
+runs under `sudo`:
+
+```bash
+head -c 64 /dev/zero > target/polyasm-tier1/packet.bin
+sudo bpftool prog load target/polyasm-tier1/tier1.ebpf.o \
+    /sys/fs/bpf/polyasm_tier1_ebpf type socket
+sudo bpftool prog load target/polyasm-tier1/tier1.xdp.o \
+    /sys/fs/bpf/polyasm_tier1_xdp type xdp
+sudo bpftool prog run pinned /sys/fs/bpf/polyasm_tier1_ebpf \
+    data_in target/polyasm-tier1/packet.bin repeat 1
+sudo bpftool prog run pinned /sys/fs/bpf/polyasm_tier1_xdp \
+    data_in target/polyasm-tier1/packet.bin repeat 1
+sudo rm -f /sys/fs/bpf/polyasm_tier1_ebpf /sys/fs/bpf/polyasm_tier1_xdp
+```
+
+Both runs print `Return value: 2`, so the socket-filter and XDP programs
+return what the portable routes print. The emitted objects name their license
+section exactly `license`, the name `libbpf` reads, so both load without a
+skipped-section warning. `bpftool` only issues the two `bpf(2)` commands; the
+kernel verifier and JIT execute the emitted instructions, and no user-space
+eBPF machine is involved.
+
+One bytecode module therefore produces all five Tier 1 artifacts, and each of
+those five executes here and agrees on `2`. User-space eBPF, the internal Wasm
+engine, recovered Rust, and the three board Verilog simulations run
+unprivileged; the socket-filter eBPF and XDP objects run in the kernel under
+`sudo`, because an XDP region is ready only under
+`ExecutionScope::LinuxKernel`. The complete gate repeats that privileged path
+under `sudo -n` and test-runs both kernel program types through the real Linux
+verifier/JIT.
 
 The independent Tier 1 test executes the Rust harness and Icarus simulation,
 validates ELF/BTF/Wasm structure, and checks that strict kernel eBPF and
 user-space eBPF remain disjoint. The complete gate additionally loads both
 kernel objects through the real Linux verifier/JIT.
+
+Both tier suites link the compiler and runtime libraries into a `std` harness,
+which keeps `std`'s own `panic_impl` and allocator because `wasm-direct-core`
+is taken with `foreign-lang-items` and defines neither. The shipped `polytime`
+binary owns both itself and stays freestanding.
 
 ```bash
 cargo test --locked \
@@ -451,6 +577,145 @@ cargo test --locked \
     --no-default-features \
     --features hosted,jit,pinned-memory \
     --test tier1 \
+    -- --nocapture
+```
+
+### Reproduce every Tier 2 and Tier 3 route
+
+Tier 2 is CUDA and DPA, Tier 3 is PTX and P4. Each of the four requires the
+pure, straight-line region `Always<Accelerator>` proves and then adds its own
+rule on top. This source satisfies all four, so save it as
+`target/polyasm-tier2/tier2.c`:
+
+```bash
+mkdir -p target/polyasm-tier2
+cat > target/polyasm-tier2/tier2.c <<'POLYASM_TIER2_C'
+#include <stdint.h>
+
+int tier2(int a, int b) {
+    int m = (a < b) ? a : b;
+    return ((a + b) * 3) ^ (m << 4);
+}
+POLYASM_TIER2_C
+```
+
+The single source function is the module entry, and it takes two arguments,
+so `run` forwards them after `--`. Compile once and fix the reference value
+on the Tier 1 engines:
+
+```bash
+./target/debug/polytime compile-c \
+    target/polyasm-tier2/tier2.c \
+    --release \
+    -o target/polyasm-tier2/tier2.poly
+
+./target/debug/polytime run target/polyasm-tier2/tier2.poly \
+    --engine interpreter -- 7 11
+./target/debug/polytime run target/polyasm-tier2/tier2.poly \
+    --engine wasm -- 7 11
+./target/debug/polytime run target/polyasm-tier2/tier2.poly \
+    --engine ebpf -- 7 11
+```
+
+All three print `70`. Emit the four accelerator dialects from that one
+bytecode. CUDA is NVVM text produced by the `cranelift -> LLVM` bridge, never
+by LLVM as the compiler, so `llvm-as` and `llc` only read it back; PTX is
+written directly, without CUDA, LLVM, or a driver:
+
+```bash
+./target/debug/polytime emit target/polyasm-tier2/tier2.poly \
+    --target cuda -o target/polyasm-tier2/tier2.ll
+./target/debug/polytime emit target/polyasm-tier2/tier2.poly \
+    --target ptx -o target/polyasm-tier2/tier2.ptx
+./target/debug/polytime emit target/polyasm-tier2/tier2.poly \
+    --target dpa -o target/polyasm-tier2/tier2.dpa.c
+./target/debug/polytime emit target/polyasm-tier2/tier2.poly \
+    --target p4 -o target/polyasm-tier2/tier2.p4
+
+llvm-as -o target/polyasm-tier2/tier2.bc target/polyasm-tier2/tier2.ll
+llc -mcpu=sm_70 \
+    -o target/polyasm-tier2/tier2.cuda.ptx target/polyasm-tier2/tier2.ll
+ptxas -arch=sm_70 \
+    -o target/polyasm-tier2/tier2.cuda.cubin \
+    target/polyasm-tier2/tier2.cuda.ptx
+ptxas -arch=sm_70 \
+    -o target/polyasm-tier2/tier2.ptx.cubin target/polyasm-tier2/tier2.ptx
+grep -c '\.visible \.entry polyasm_cuda_kernel' \
+    target/polyasm-tier2/tier2.cuda.ptx
+```
+
+`llvm-as` accepts the module, `llc` lowers it for `nvptx64-nvidia-cuda` into
+one `.visible .entry polyasm_cuda_kernel`, and `ptxas` assembles both that
+lowered PTX and the directly written PTX into `sm_70` cubins. The DPA kernel
+is portable C over `stdint.h` alone, and names its SDK entry qualifier through
+`POLYASM_DPA_GLOBAL`, so a host C compiler runs it here and prints the same
+`70`:
+
+```bash
+cat > target/polyasm-tier2/harness.c <<'POLYASM_TIER2_DPA'
+#include <stdio.h>
+#define POLYASM_DPA_GLOBAL
+#include "tier2.dpa.c"
+
+int main(void) {
+    uint32_t out = 0;
+    polyasm_function(7U, 11U, &out);
+    printf("%u\n", out);
+    return 0;
+}
+POLYASM_TIER2_DPA
+c++ -x c -std=c11 -Wall -Werror \
+    -I target/polyasm-tier2 \
+    -o target/polyasm-tier2/harness target/polyasm-tier2/harness.c
+./target/polyasm-tier2/harness
+```
+
+Each dialect keeps its own admission rule, so the four are not interchangeable.
+A signed remainder is one measured difference: CUDA, DPA, and PTX accept it,
+and P4 alone refuses it and writes no artifact.
+
+```bash
+cat > target/polyasm-tier2/remainder.c <<'POLYASM_TIER2_REM'
+#include <stdint.h>
+
+int remainder7(int a, int b) {
+    return (a + b) % 7;
+}
+POLYASM_TIER2_REM
+./target/debug/polytime compile-c \
+    target/polyasm-tier2/remainder.c \
+    --release \
+    -o target/polyasm-tier2/remainder.poly
+
+for POLYASM_TARGET in cuda dpa ptx
+do
+    ./target/debug/polytime emit target/polyasm-tier2/remainder.poly \
+        --target "$POLYASM_TARGET" \
+        -o "target/polyasm-tier2/remainder.$POLYASM_TARGET"
+done
+./target/debug/polytime emit target/polyasm-tier2/remainder.poly \
+    --target p4 -o target/polyasm-tier2/remainder.p4
+```
+
+The last command exits non-zero with an `error[E0277]` diagnostic that cannot
+prove `Always<P4, arch::P4>` for `remainder7`, whose reason line reads `an
+instruction has no lowering for this target`, and
+`target/polyasm-tier2/remainder.p4` is never created, because the P4 dialect
+admits no integer division or remainder to lower onto. The other three dialects
+write their artifact from the same bytecode.
+
+The independent Tier 2 test emits all four dialects from one bytecode,
+compares each against the in-process emitter, assembles CUDA and PTX with
+`llvm-as`, `llc`, and `ptxas`, compiles and executes the DPA kernel, checks
+each width-typed PTX instruction and each cast P4 assignment against its
+declared operand width, and re-checks the P4 refusal above.
+
+```bash
+cargo test --locked \
+    -p polyasm-cli \
+    --no-default-features \
+    --features hosted,jit,pinned-memory \
+    --test tier2 \
     -- --nocapture
 ```
 
@@ -636,8 +901,13 @@ docker pull harbor.mobilex.kr/ulagbulag/wasm-direct:latest
 cargo build --release --target wasm32-wasip2 --package 'wasm-direct-service-s3-*'
 
 # Open an gateway
-just dev-opt gateway --fs-local-root ./data
+just dev-opt gateway
 ```
+
+The gateway exposes no object-root option. Every S3 guest resolves its
+buckets, KMS records, and objects under the fixed `./data` directory relative
+to the gateway's working directory, so the container example mounts the host
+tree onto the image's `/usr/local/bin` working directory.
 
 The PolyASM-only gateway requires all five nonzero service boundaries. This
 example admits at most 1,000,000 Poll/heap calls and 64 MiB in each I/O
@@ -655,7 +925,6 @@ cargo run --locked --profile production \
     --features polyasm-engine \
     --bin wasm-direct -- \
     gateway \
-    --fs-local-root ./data \
     --watcher-dir ./target/polyasm-unknown-unknown/production \
     --edma-kind blocking \
     --polyasm-max-poll-calls-per-request 1000000 \
@@ -679,9 +948,8 @@ If you want to run it with containers
 docker run \
         --rm \
         --net host \
-        --volume $(pwd)/data:/data:rw \
+        --volume $(pwd)/data:/usr/local/bin/data:rw \
     "harbor.mobilex.kr/ulagbulag/wasm-direct:latest" wasm-direct gateway \
-    --fs-local-root ./data \
     --watcher-dir /var/lib/wasm-direct/services/s3
 ```
 

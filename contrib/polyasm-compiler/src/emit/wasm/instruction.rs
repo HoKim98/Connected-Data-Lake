@@ -2,6 +2,14 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use crate::{
+    error::{Error, ErrorKind, Result},
+    graph::{
+        ByteOrder, Function, Instruction, MemoryWidth, Terminator,
+        UnaryOperator, ValueType,
+    },
+};
+
 use super::super::binary::push_u32_leb;
 use super::{
     memory::{emit_address, emit_big_load, emit_big_store},
@@ -10,13 +18,6 @@ use super::{
         emit_condition, emit_i32_const, emit_i64_const, emit_immediate,
         emit_local_get, emit_local_set, emit_memarg, emit_operand, wasm_binary,
         wasm_compare, wasm_load, wasm_store,
-    },
-};
-use crate::{
-    error::{Error, ErrorKind, Result},
-    graph::{
-        ByteOrder, Function, Instruction, MemoryWidth, Terminator,
-        UnaryOperator, ValueType,
     },
 };
 
@@ -236,7 +237,9 @@ pub(super) fn emit_instruction(
                 memory_bytes,
                 output,
             )?;
-            emit_local_get(u32::from(*src), output);
+            if operator.reads_source() {
+                emit_local_get(u32::from(*src), output);
+            }
             if let Some(expected) = expected {
                 emit_local_get(u32::from(*expected), output);
             }
@@ -244,7 +247,11 @@ pub(super) fn emit_instruction(
                 output,
                 markers.atomics,
                 |offset| (offset, *operator, *width, *order),
-                core::slice::from_ref(dst)
+                if operator.defines_destination() {
+                    core::slice::from_ref(dst)
+                } else {
+                    &[]
+                }
             );
         }
         Instruction::Syscall {

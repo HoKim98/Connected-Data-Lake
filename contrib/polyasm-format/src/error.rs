@@ -3,7 +3,6 @@ use core::fmt;
 /// A canonical PolyASM wire-format failure category.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
-    ChecksumMismatch,
     InvalidEntry,
     InvalidHeader,
     InvalidMagic,

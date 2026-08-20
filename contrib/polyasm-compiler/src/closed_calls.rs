@@ -360,6 +360,7 @@ fn next_call(function: &Function) -> Option<(usize, usize, u32)> {
     None
 }
 
+#[inline]
 fn has_calls(function: &Function) -> bool {
     next_call(function).is_some()
 }

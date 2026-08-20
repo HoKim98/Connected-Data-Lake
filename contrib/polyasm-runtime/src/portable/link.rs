@@ -369,10 +369,12 @@ fn align(value: u32, alignment: u32) -> Result<u32> {
         .ok_or_else(|| overflow(u32::MAX))
 }
 
+#[inline]
 fn invalid(record: u32) -> Error {
     Error::new(ErrorKind::InvalidModule, record, u32::MAX)
 }
 
+#[inline]
 fn overflow(record: u32) -> Error {
     Error::new(ErrorKind::NumericOverflow, record, u32::MAX)
 }

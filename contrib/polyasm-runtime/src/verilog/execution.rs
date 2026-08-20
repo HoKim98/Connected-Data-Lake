@@ -7,14 +7,15 @@ use polyasm_compiler::graph::{
     UnaryOperator, ValueType as GraphValueType,
 };
 
-use super::{
-    failure,
-    model::{EmittedDesign, EmittedInstruction, EmittedOperand},
-};
 use crate::{
     error::{ErrorKind, Result},
     memory::GuestMemory,
     value::Value,
+};
+
+use super::{
+    failure,
+    model::{EmittedDesign, EmittedInstruction, EmittedOperand},
 };
 
 pub(super) fn execute<M>(
@@ -124,17 +125,16 @@ impl EmittedDesign {
         if atomics == 0 {
             return Ok(self.static_cycles);
         }
-        let atomic_cycles = self
-            .atomic_cycles
-            .filter(|&cycles| cycles != 0)
-            .ok_or_else(|| failure(ErrorKind::InvalidModule, 0))?;
+        if self.atomic_cycles == 0 {
+            return Err(failure(ErrorKind::InvalidModule, 0));
+        }
         // Each operation crosses request launch, primitive acceptance,
         // primitive completion, and the outer completion handshake. From the
         // request-accepting edge through externally visible `ready`, this is
         // `POLYASM_ATOMIC_CYCLES + 3` clocks per operation.
         (atomics as u64)
             .checked_mul(
-                atomic_cycles
+                self.atomic_cycles
                     .checked_add(3)
                     .ok_or_else(|| failure(ErrorKind::InvalidModule, 0))?,
             )
@@ -155,7 +155,7 @@ impl EmittedInstruction {
         };
         match self {
             Self::Atomic { expected, src, .. } => {
-                register(*src) && expected.is_none_or(register)
+                src.is_none_or(register) && expected.is_none_or(register)
             }
             Self::Binary { lhs, rhs, .. } | Self::Compare { lhs, rhs, .. } => {
                 operand(*lhs) && operand(*rhs)
@@ -295,7 +295,10 @@ where
         instruction @ EmittedInstruction::Atomic {
             dst, src, expected, ..
         } => {
-            let src = read(registers, initialized, *src as usize, pc)?;
+            let src = match src {
+                Some(src) => read(registers, initialized, *src as usize, pc)?,
+                None => 0,
+            };
             let expected = expected
                 .map(|register| {
                     read(registers, initialized, register as usize, pc)
@@ -303,7 +306,8 @@ where
                 .transpose()?;
             let previous =
                 atomic_emitted(instruction, src, expected, memory, pc)?;
-            Some((*dst, previous))
+            // An atomic store defines no register, so nothing is written back.
+            dst.map(|dst| (dst, previous))
         }
     };
     if let Some((dst, value)) = value {
@@ -386,13 +390,16 @@ where
         AtomicOperator::And => previous & src,
         AtomicOperator::Or => previous | src,
         AtomicOperator::Xor => previous ^ src,
-        AtomicOperator::Exchange => src,
+        AtomicOperator::Exchange | AtomicOperator::Store => src,
         AtomicOperator::CompareExchange => {
             let expected = expected
                 .ok_or_else(|| failure(ErrorKind::InvalidArgument, pc))?
                 & mask;
             if previous == expected { src } else { previous }
         }
+        // The RTL holds `write_enable` low for a load, so the location keeps
+        // its current value.
+        AtomicOperator::Load => return Ok(previous),
     };
     if bytes == 4 {
         let next = next as u32;

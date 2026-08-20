@@ -5,17 +5,17 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::{
-    FORMAT_VERSION, HAS_SECTIONS, MAGIC, Section, checksum,
+    FORMAT_VERSION, HAS_SECTIONS, MAGIC, Section,
     error::{Error, ErrorKind},
     limits::{MAX_PAYLOAD_BYTES, MAX_SECTION_BYTES, MAX_SECTIONS},
     result::Result,
 };
 
 /// Fixed byte size of a v5 container header.
-pub const HEADER_SIZE: usize = 36;
+pub const HEADER_SIZE: usize = 28;
 
 /// Fixed byte size of one section-table record header.
-pub const SECTION_HEADER_SIZE: usize = 16;
+pub const SECTION_HEADER_SIZE: usize = 8;
 
 /// Domain-independent fields in a v5 `.poly` header.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -119,7 +119,6 @@ pub fn encode_container(
     output.u16(FORMAT_VERSION);
     output.u16(HAS_SECTIONS);
     output.u32(payload_len);
-    output.u64(checksum(&payload));
     output.u32(header.memory_pages);
     output.u32(header.entry);
     output.u32(header.function_count);
@@ -129,7 +128,7 @@ pub fn encode_container(
     Ok(output.0)
 }
 
-/// Decodes and checksums a full v5 container envelope.
+/// Decodes and structurally validates a full v5 container envelope.
 pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
     let mut cursor = Cursor::new(bytes, 0);
     if cursor.take(4)? != MAGIC {
@@ -142,19 +141,12 @@ pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
         return Err(Error::at_offset(ErrorKind::InvalidHeader, 6));
     }
     let payload_len = cursor.len()?;
-    let expected_checksum = cursor.u64()?;
     let header =
         Header::new(cursor.u32()?, cursor.u32()?, cursor.u32()?, cursor.u32()?);
     debug_assert_eq!(cursor.position(), HEADER_SIZE);
     let payload = cursor.take(payload_len)?;
     if cursor.remaining() != 0 {
         return Err(cursor.error(ErrorKind::TrailingData));
-    }
-    if checksum(payload) != expected_checksum {
-        return Err(Error::at_offset(
-            ErrorKind::ChecksumMismatch,
-            HEADER_SIZE as u32,
-        ));
     }
     Ok(View { header, payload })
 }
@@ -179,7 +171,6 @@ pub fn encode_sections(sections: &[Section]) -> Result<Vec<u8>> {
         writer.u16(section.kind());
         writer.u16(section.version());
         writer.u32(len);
-        writer.u64(checksum(section.contents()));
         debug_assert_eq!(writer.0.len() - start, SECTION_HEADER_SIZE);
         writer.bytes(section.contents());
     }
@@ -201,15 +192,7 @@ pub fn decode_sections(bytes: &[u8]) -> Result<Vec<Section>> {
         if len > MAX_SECTION_BYTES {
             return Err(cursor.error(ErrorKind::LimitExceeded));
         }
-        let expected_checksum = cursor.u64()?;
-        let contents_offset = cursor.position();
         let contents = cursor.take(len)?;
-        if checksum(contents) != expected_checksum {
-            return Err(Error::at_offset(
-                ErrorKind::ChecksumMismatch,
-                contents_offset.min(u32::MAX as usize) as u32,
-            ));
-        }
         sections.push(Section::new(kind, version, contents.to_vec()));
     }
     if cursor.remaining() != 0 {
@@ -218,110 +201,22 @@ pub fn decode_sections(bytes: &[u8]) -> Result<Vec<Section>> {
     Ok(sections)
 }
 
-#[derive(Debug, Default)]
-struct Writer(Vec<u8>);
-
-impl Writer {
-    fn with_capacity(capacity: usize) -> Result<Self> {
-        let mut bytes = Vec::new();
-        bytes
-            .try_reserve_exact(capacity)
-            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-        Ok(Self(bytes))
-    }
-
-    #[inline]
-    fn bytes(&mut self, bytes: &[u8]) {
-        self.0.extend_from_slice(bytes)
-    }
-
-    #[inline]
-    fn u16(&mut self, value: u16) {
-        self.bytes(&value.to_le_bytes())
-    }
-
-    #[inline]
-    fn u32(&mut self, value: u32) {
-        self.bytes(&value.to_le_bytes())
-    }
-
-    #[inline]
-    fn u64(&mut self, value: u64) {
-        self.bytes(&value.to_le_bytes())
+little_endian_writer! {
+    #[derive(Debug, Default)]
+    struct Writer {
+        u16,
+        u32,
+        with_capacity,
     }
 }
 
-#[derive(Copy, Clone, Debug)]
-struct Cursor<'a> {
-    base: usize,
-    bytes: &'a [u8],
-    position: usize,
-}
-
-impl<'a> Cursor<'a> {
-    #[inline]
-    const fn new(bytes: &'a [u8], base: usize) -> Self {
-        Self {
-            base,
-            bytes,
-            position: 0,
-        }
-    }
-
-    fn count(&mut self, maximum: usize) -> Result<usize> {
-        let count = self.len()?;
-        if count > maximum {
-            return Err(self.error(ErrorKind::LimitExceeded));
-        }
-        Ok(count)
-    }
-
-    #[inline]
-    fn error(&self, kind: ErrorKind) -> Error {
-        Error::at_offset(kind, self.position().min(u32::MAX as usize) as u32)
-    }
-
-    fn len(&mut self) -> Result<usize> {
-        usize::try_from(self.u32()?)
-            .map_err(|_| self.error(ErrorKind::LimitExceeded))
-    }
-
-    #[inline]
-    const fn position(&self) -> usize {
-        self.base + self.position
-    }
-
-    #[inline]
-    const fn remaining(&self) -> usize {
-        self.bytes.len() - self.position
-    }
-
-    fn take(&mut self, len: usize) -> Result<&'a [u8]> {
-        let end = self
-            .position
-            .checked_add(len)
-            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
-        let bytes = self
-            .bytes
-            .get(self.position..end)
-            .ok_or_else(|| self.error(ErrorKind::UnexpectedEnd))?;
-        self.position = end;
-        Ok(bytes)
-    }
-
-    #[inline]
-    fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
-    }
-
-    #[inline]
-    fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
-    }
-
-    #[inline]
-    fn u64(&mut self) -> Result<u64> {
-        Ok(u64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+little_endian_cursor! {
+    #[derive(Copy, Clone, Debug)]
+    struct Cursor {
+        count,
+        len,
+        u16,
+        u32,
     }
 }
 
@@ -352,13 +247,14 @@ mod tests {
     }
 
     #[test]
-    fn corruption_and_trailing_bytes_fail_closed() {
-        let mut bytes =
-            encode_container(Header::new(1, 0, 0, 0), &[], &[]).unwrap();
-        bytes[HEADER_SIZE] ^= 1;
+    fn truncated_and_trailing_bytes_fail_closed() {
+        let bytes = encode_container(Header::new(1, 0, 0, 0), &[], &sections())
+            .unwrap();
         assert_eq!(
-            decode_container(&bytes).unwrap_err().kind(),
-            ErrorKind::ChecksumMismatch
+            decode_container(&bytes[..bytes.len() - 1])
+                .unwrap_err()
+                .kind(),
+            ErrorKind::UnexpectedEnd
         );
 
         let mut bytes = encode_sections(&sections()).unwrap();

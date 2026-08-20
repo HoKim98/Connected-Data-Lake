@@ -8,11 +8,13 @@ mod validation;
 mod tests;
 
 pub use self::{
-    codec::{decode, encode},
+    codec::{decode, decode_atomic, encode, encode_atomic},
     model::{
-        AbiExtension, AbiParam, AbiPurpose, AbiType, CallConv, Data, Function,
-        Image, Linkage, NO_SYSCALL_ID, Relocation, RelocationKind,
-        RelocationTarget, VERSION,
+        ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiExtension, AbiParam,
+        AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
+        AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,
+        Function, Image, Linkage, NO_SYSCALL_ID, REGISTER_COUNT, Relocation,
+        RelocationKind, RelocationTarget, VERSION,
     },
-    validation::verify,
+    validation::{verify, verify_atomic},
 };

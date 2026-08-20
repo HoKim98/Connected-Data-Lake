@@ -1,21 +1,28 @@
-use alloc::vec::Vec;
+use alloc::{vec, vec::Vec};
 
 use polyasm_compiler::{
     capability::{
         AnalysisHints, CapabilityReport, FunctionAnalyzer, ScopeKind,
     },
     emit::{FPGA_TARGET_NAMES, FpgaBoard},
-    lower_module,
+    lower_module_with_block_starts,
 };
 
 use crate::error::{Error, Result};
 
 /// Derives compiler-issued `Always` reports for every lowered function.
+#[cfg(test)]
 pub(crate) fn derive(
     module: &polyasm::Module,
 ) -> Result<Vec<CapabilityReport>> {
-    let graph = lower_module(module)?;
-    graph
+    analyze(module).map(|(reports, _)| reports)
+}
+
+fn analyze(
+    module: &polyasm::Module,
+) -> Result<(Vec<CapabilityReport>, Vec<Vec<u32>>)> {
+    let (graph, block_starts) = lower_module_with_block_starts(module)?;
+    let reports = graph
         .functions
         .iter()
         .map(|function| {
@@ -27,7 +34,8 @@ pub(crate) fn derive(
                 )
                 .map_err(Into::into)
         })
-        .collect()
+        .collect::<Result<Vec<_>>>()?;
+    Ok((reports, block_starts))
 }
 
 fn preservation_hints() -> AnalysisHints {
@@ -43,21 +51,27 @@ fn preservation_hints() -> AnalysisHints {
 pub(crate) fn derive_and_preserve(
     module: &mut polyasm::Module,
 ) -> Result<Vec<CapabilityReport>> {
-    let reports = derive(module)?;
-    preserve(module, &reports)?;
+    let (reports, block_starts) = analyze(module)?;
+    preserve(module, &reports, &block_starts)?;
     Ok(reports)
 }
 
 fn preserve(
     module: &mut polyasm::Module,
     reports: &[CapabilityReport],
+    block_starts: &[Vec<u32>],
 ) -> Result<()> {
     if module.functions().len() != reports.len() {
         return Err(Error::message(
             "Always reports do not match emitted functions",
         ));
     }
-    for (function, report) in module.functions_mut().iter_mut().zip(reports) {
+    for ((function, report), starts) in module
+        .functions_mut()
+        .iter_mut()
+        .zip(reports)
+        .zip(block_starts)
+    {
         let required = function
             .always_scopes()
             .iter()
@@ -66,24 +80,15 @@ fn preserve(
                 scope.kind() == polyasm::AlwaysScopeKind::StatementRange
             })
             .collect::<Vec<_>>();
+        let (root, statements) = restate(function, report, starts)?;
         function.always_scopes_mut().clear();
-        for scope in report.scopes() {
-            let (kind, block, instruction) = match scope.kind() {
-                ScopeKind::Closure => {
-                    (polyasm::AlwaysScopeKind::Closure, u32::MAX, u32::MAX)
-                }
-                ScopeKind::Function => {
-                    (polyasm::AlwaysScopeKind::Function, u32::MAX, u32::MAX)
-                }
-                ScopeKind::Statement { block, instruction } => {
-                    (polyasm::AlwaysScopeKind::Statement, block, instruction)
-                }
-            };
+        function.push_always_scope(root);
+        for (block, instruction, capabilities) in statements {
             function.push_always_scope(polyasm::AlwaysScope::new(
-                kind,
+                polyasm::AlwaysScopeKind::Statement,
                 block,
                 instruction,
-                scope.capabilities(),
+                capabilities,
             ));
         }
         for scope in required {
@@ -91,6 +96,81 @@ fn preserve(
         }
     }
     Ok(())
+}
+
+/// Restates one lowered proof in the bytecode statement coordinates the
+/// serialized format partitions, since lowering refines that partition.
+///
+/// A statement the lowered graph no longer retains proves nothing, so it is
+/// preserved with no capability rather than with a neighbour's.
+fn restate(
+    function: &polyasm::Function,
+    report: &CapabilityReport,
+    starts: &[u32],
+) -> Result<(polyasm::AlwaysScope, Vec<(u32, u32, u32)>)> {
+    let callable = report.scopes().first().ok_or_else(|| {
+        Error::message("Always report has no callable root scope")
+    })?;
+    let kind = match callable.kind() {
+        ScopeKind::Closure => polyasm::AlwaysScopeKind::Closure,
+        ScopeKind::Function => polyasm::AlwaysScopeKind::Function,
+        ScopeKind::Statement { .. } => {
+            return Err(Error::message(
+                "Always report has no callable root scope",
+            ));
+        }
+    };
+    let root = polyasm::AlwaysScope::new(
+        kind,
+        u32::MAX,
+        u32::MAX,
+        callable.capabilities(),
+    );
+    let mut proven = vec![0_u32; function.code().len()];
+    for scope in report.scopes() {
+        let ScopeKind::Statement { block, instruction } = scope.kind() else {
+            continue;
+        };
+        let start = starts.get(block as usize).copied().ok_or_else(|| {
+            Error::message("Always report names an absent lowered block")
+        })?;
+        let pc = start
+            .checked_add(instruction)
+            .filter(|&pc| (pc as usize) < proven.len())
+            .ok_or_else(|| {
+                Error::message("Always report names an absent statement")
+            })?;
+        proven[pc as usize] = scope.capabilities();
+    }
+    let bytecode = polyasm::always_block_starts(function).ok_or_else(|| {
+        Error::message("Always statements have no bytecode partition")
+    })?;
+    let mut statements = Vec::new();
+    for (block, &start) in bytecode.iter().enumerate() {
+        let end = bytecode
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let terminal = function
+            .code()
+            .get(end as usize - 1)
+            .is_some_and(|instruction| terminates(instruction.opcode));
+        for pc in start..if terminal { end - 1 } else { end } {
+            statements.push((block as u32, pc - start, proven[pc as usize]));
+        }
+    }
+    Ok((root, statements))
+}
+
+fn terminates(opcode: polyasm::Opcode) -> bool {
+    matches!(
+        opcode,
+        polyasm::Opcode::Branch
+            | polyasm::Opcode::BranchIf
+            | polyasm::Opcode::PortableFallback
+            | polyasm::Opcode::Return
+            | polyasm::Opcode::Trap
+    )
 }
 
 #[cfg(test)]

@@ -36,12 +36,19 @@ std = []
 polyasm = { path = "../polyasm", default-features = false }
 polyasm-compiler = { path = "../polyasm-compiler", default-features = false, optional = true }
 polyasm-format = { path = "../polyasm-format", default-features = false }
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["alloc"] }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "alloc",
+] }
 
 [dev-dependencies]
-lalrpop = { workspace = true }
-lalrpop-util = { workspace = true }
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = ["std"] }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "foreign-lang-items",
+] }
+
+[[bench]]
+name = "wasm_guard"
+harness = false
+required-features = ["compiler"]
 
 [[test]]
 name = "mixed_function_offload"

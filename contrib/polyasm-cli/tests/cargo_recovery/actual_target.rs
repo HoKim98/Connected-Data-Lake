@@ -2,7 +2,7 @@ use crate::{
     mixed_artifact::{
         assert_compiler_markers_erased, assert_mixed_module,
         assert_no_wrapper_sidecar, assert_one_reachable_mixed_run,
-        assert_single_cfg_macro_free_lib, decode_pulley, expected_mixed_digest,
+        assert_single_cfg_macro_free_lib, decode_pulley,
         is_direct_source_function,
     },
     test_support::*,
@@ -141,6 +141,24 @@ pub fn polyasm_entry() -> u32 {
     assert!(pulley.functions().iter().all(|function| {
         !function.name().contains("invoke_static_faster_on")
     }));
+    // LANG rule 17: a static-clock comparison compiles one side. The rejected
+    // function keeps no artifact record, and the rejected closure owns the
+    // only `Xor` in this crate, so its absence is exact without naming it.
+    assert!(
+        module.functions().iter().all(|function| {
+            !is_direct_source_function(function.name(), "unselected_function")
+        }),
+        "unselected_function lost the comparison and was still compiled",
+    );
+    assert!(
+        module.functions().iter().all(|function| {
+            function
+                .code()
+                .iter()
+                .all(|instruction| instruction.opcode != polyasm::Opcode::Xor)
+        }),
+        "the rejected static-clock closure body was still compiled",
+    );
 
     let domain_index = |item| {
         let matches = module
@@ -854,8 +872,8 @@ pub(super) fn actual_release_mixed_entry_plans_every_lane_and_runs_once() {
             "release entry does not execute {name}"
         );
     }
-    let (mix_digest, mix) = source_function("mix_digest");
-    assert!(mix.code().iter().all(|instruction| {
+    let (difference_index, difference) = source_function("tier_difference");
+    assert!(difference.code().iter().all(|instruction| {
         instruction.opcode != polyasm::Opcode::PortableFallback
     }));
     assert_eq!(
@@ -864,11 +882,11 @@ pub(super) fn actual_release_mixed_entry_plans_every_lane_and_runs_once() {
             .iter()
             .filter(|instruction| {
                 instruction.opcode == polyasm::Opcode::Call
-                    && instruction.immediate == mix_digest as i64
+                    && instruction.immediate == difference_index as i64
             })
             .count(),
         14,
-        "entry does not consume every tier result through the digest",
+        "entry does not check every tier result against its exact value",
     );
 
     let (wasm_index, wasm) = source_function("wasm_only_bits");
@@ -972,8 +990,11 @@ pub(super) fn actual_release_mixed_entry_plans_every_lane_and_runs_once() {
         "release mixed-artifact interpreter oracle",
     );
     assert_eq!(automatic.stdout, interpreter.stdout);
-    let expected = format!("{}\n", expected_mixed_digest());
-    assert_eq!(automatic.stdout, expected.as_bytes());
+    assert_eq!(
+        automatic.stdout,
+        "0\n".as_bytes(),
+        "a mixed tier returned something other than its own exact value",
+    );
     assert_one_reachable_mixed_run(&artifact);
 }
 

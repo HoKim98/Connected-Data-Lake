@@ -1,8 +1,6 @@
 #![no_std]
 
 extern crate alloc;
-#[cfg(feature = "std")]
-extern crate std;
 
 pub extern crate polyasm;
 pub extern crate wasm_direct_core;
@@ -28,8 +26,8 @@ pub mod placement;
 pub mod target;
 pub mod telemetry;
 
-pub use self::bridge::{CraneliftBridge, ValidatedClif};
 pub use self::{
+    bridge::{CraneliftBridge, ValidatedClif},
     capability::{
         AnalysisHints, Capability, CapabilityReport, FunctionAnalyzer, Verified,
     },
@@ -53,7 +51,7 @@ pub use self::{
         RuntimeProfile, WorkloadGeometry,
     },
     graph::{Function, Module},
-    lower::{lower_function, lower_module},
+    lower::{lower_function, lower_module, lower_module_with_block_starts},
     partition::{
         GraphPartitioner, GraphPlan, Region, apply_measured_region_counters,
     },
@@ -63,7 +61,7 @@ pub use self::{
         GlobalPlacementConstraints, GlobalPlacementEvidence,
         GlobalPlacementProof, GlobalSelection, GuestCandidateGraphs,
         GuestPlacement, GuestPlacementPlanner, RegionAssignment,
-        validate_measured_root_counters,
+        root_multiset_digest, validate_measured_root_counters,
     },
     target::Target,
     telemetry::{

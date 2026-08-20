@@ -1,12 +1,12 @@
-// Copyright 2026 PolyASM contributors.
-// SPDX-License-Identifier: Apache-2.0
-
 //! Strict Linux verifier and JIT execution for kernel-scoped eBPF regions.
 
-use polyasm_compiler::{ModuleDigest, emit::EbpfProgramKind, graph::Function};
+use polyasm_compiler::{
+    ModuleDigest,
+    emit::EbpfProgramKind,
+    graph::{Function, ValueType},
+};
 
 use crate::Result;
-
 #[cfg(not(all(
     feature = "linux-kernel",
     target_os = "linux",
@@ -31,6 +31,22 @@ pub(super) const fn loader_compiled() -> bool {
     ))
 }
 
+/// Returns whether the raw `bpf(2)` boundary can carry this exact signature.
+///
+/// A loaded program receives one context pointer and reports one 32-bit
+/// value, so a region with a parameter or a wider result can never complete
+/// in the kernel whatever the verifier would say about its instructions.
+/// Availability answers with the same predicate, because a lane offered for
+/// a region it cannot enter is selected as an exhaustive optimum that is then
+/// rolled back at preparation.
+pub(super) fn loadable_signature(function: &Function) -> bool {
+    function.signature.params.is_empty()
+        && matches!(
+            function.signature.returns.as_slice(),
+            [] | [ValueType::I32 | ValueType::U32]
+        )
+}
+
 /// Returns whether the raw Linux `bpf(2)` loader can load a probe program.
 #[cfg(all(
     feature = "linux-kernel",
@@ -41,6 +57,7 @@ pub(super) const fn loader_compiled() -> bool {
         target_arch = "x86_64"
     )
 ))]
+#[inline]
 pub(super) fn loader_available() -> bool {
     platform::loader_available()
 }
@@ -68,6 +85,7 @@ pub(super) fn loader_identity() -> Option<(alloc::string::String, ModuleDigest)>
         target_arch = "x86_64"
     )
 )))]
+#[inline]
 pub(super) const fn loader_available() -> bool {
     false
 }
@@ -215,7 +233,7 @@ mod platform {
     use polyasm_compiler::{
         ModuleDigest,
         emit::{EbpfEmitter, EbpfProgramKind},
-        graph::{Function, ValueType},
+        graph::Function,
     };
 
     use crate::{
@@ -296,10 +314,7 @@ mod platform {
             function: &Function,
             block: u32,
         ) -> Result<Self> {
-            if !matches!(
-                function.signature.returns.as_slice(),
-                [] | [ValueType::I32 | ValueType::U32]
-            ) {
+            if !super::loadable_signature(function) {
                 return Err(failure(ErrorKind::KernelVerifierRejected, block));
             }
             let code = EbpfEmitter::new(kind).emit(function).map_err(|_| {
@@ -326,11 +341,13 @@ mod platform {
     }
 
     impl Drop for PreparedKernelProgram {
+        #[inline]
         fn drop(&mut self) {
             unsafe { close_descriptor(self.descriptor) };
         }
     }
 
+    #[inline]
     fn failure(kind: ErrorKind, block: u32) -> Error {
         Error::new(kind, u32::MAX, block)
     }
@@ -403,18 +420,22 @@ mod platform {
         }
     }
 
+    #[inline]
     fn write_u32(buffer: &mut [u8], offset: usize, value: u32) {
         buffer[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
     }
 
+    #[inline]
     fn write_u64(buffer: &mut [u8], offset: usize, value: u64) {
         buffer[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     }
 
+    #[inline]
     fn read_u32(buffer: &[u8], offset: usize) -> u32 {
         u32::from_le_bytes(buffer[offset..offset + 4].try_into().unwrap())
     }
 
+    #[inline]
     unsafe fn close_descriptor(descriptor: i32) {
         let _ = unsafe { syscall3(CLOSE, descriptor as usize, 0, 0) };
     }

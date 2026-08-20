@@ -2,6 +2,12 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
+use crate::{
+    capability::{AnalysisHints, FunctionAnalyzer},
+    error::{Error, ErrorKind, Result},
+    graph::{Function, ValueType},
+};
+
 use super::super::binary::push_u32_leb;
 use super::{
     instruction::{emit_instruction, emit_terminator},
@@ -9,11 +15,6 @@ use super::{
     value::{
         emit_i32_const, emit_local_get, emit_local_set, push_len, wasm_type,
     },
-};
-use crate::{
-    capability::{AnalysisHints, FunctionAnalyzer},
-    error::{Error, ErrorKind, Result},
-    graph::{Function, ValueType},
 };
 
 pub(super) fn emit_function(

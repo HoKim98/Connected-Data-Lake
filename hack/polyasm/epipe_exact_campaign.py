@@ -822,7 +822,6 @@ def fresh_environment_provenance(args: argparse.Namespace) -> dict[str, object]:
         "child_environment": child_environment(),
         "kernel": tuple(os.uname()),
         "os_release_sha256": sha256_file(regular_file(Path("/etc/os-release").resolve(strict=True))),
-        "cpuinfo_sha256": hashlib.sha256(cpuinfo).hexdigest(),
         "microcodes": [value.decode("ascii") for value in sorted(set(re.findall(rb"^microcode\s*:\s*(.+)$", cpuinfo, re.MULTILINE)))],
         "topology": topology,
         "governors": governors,
@@ -1052,7 +1051,7 @@ def lane_qualification_records(text: str, challenge: int) -> list[dict[str, obje
             row[key] = int(str(row[key]))
         rows.append(row)
     expected = {
-        "ebpf-kernel": ("linux-kernel", "none", "linux-kernel-bpftool"),
+        "ebpf-kernel": ("linux-kernel", "none", "linux-kernel-raw-bpf-v1"),
         "ebpf-user": ("user-space", "none", "internal-user-ebpf"),
         "verilog-emulator": ("device", "polyasm-verilog-emulator", "internal-verilog-emulator"),
         "wasm": ("user-space", "none", "local-fixed-memory"),
@@ -2559,7 +2558,7 @@ raise SystemExit(0 if allowed and all(denied) else 74)
     expected_rule = "landlock-v1;handled=write-file;allow=evidence-work-subtree,/dev/null;deny-by-absence=/sys/fs/cgroup;inherited-writable-cgroup-fds=zero"
     if observed["abi"] < int(contract["profile_landlock_min_abi"]) or observed["allowed"] is not True or observed["denied"] != [True, True] or hashlib.sha256(expected_rule.encode()).hexdigest() != contract["profile_landlock_rule_schema_sha256"]:
         fail(f"Landlock semantic control differs: {observed}")
-    result = {"landlock_abi": observed["abi"], "minimum_abi": contract["profile_landlock_min_abi"], "handled_access": contract["profile_landlock_handled_access"], "rule_schema_sha256": contract["profile_landlock_rule_schema_sha256"], "allowed_evidence_write": 1, "root_cgroup_write_denied": 1, "own_cgroup_write_denied": 1, "result": "pass"}
+    result = {"landlock_abi": observed["abi"], "minimum_abi": contract["profile_landlock_min_abi"], "handled_access": contract["profile_landlock_handled_access"], "rule_schema": expected_rule, "allowed_evidence_write": 1, "root_cgroup_write_denied": 1, "own_cgroup_write_denied": 1, "result": "pass"}
     write_csv(output / "auxiliary.landlock-control.csv", tuple(result), [result])
     return result
 

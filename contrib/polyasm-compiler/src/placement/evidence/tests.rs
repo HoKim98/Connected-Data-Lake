@@ -1,8 +1,5 @@
 use alloc::string::String;
 
-use super::super::test_support::*;
-use super::super::*;
-use super::*;
 use crate::{
     cost::{CostBreakdown, LaneTargetCost, SharedActivationCost},
     environment::{
@@ -13,6 +10,10 @@ use crate::{
     lower_module,
     target::Target,
 };
+
+use super::super::test_support::*;
+use super::super::*;
+use super::*;
 
 #[test]
 fn paper_whole_path_is_invariant_to_adjacent_region_splitting() {

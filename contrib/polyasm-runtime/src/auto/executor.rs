@@ -8,18 +8,18 @@ use polyasm_compiler::{
     target::Target,
 };
 
-use super::{
-    AUTO_VERILOG_EMULATOR_DEVICE, BackendExecution, Tier1RegionExecutor,
-    invalid_module, unsupported,
-};
+#[cfg(feature = "jit")]
+use crate::NativeRegionExecutor;
 use crate::{
     DevicePreparation, EbpfUserSpaceExecutor, Error, ErrorKind, ExecutionScope,
     PreparedDeviceRuntime, RegionContext, RegionExecutor, RegionFailurePolicy,
     Result, Value, VerilogEmulator, hybrid::ExecutionIdentity,
 };
 
-#[cfg(feature = "jit")]
-use crate::NativeRegionExecutor;
+use super::{
+    AUTO_VERILOG_EMULATOR_DEVICE, BackendExecution, Tier1RegionExecutor,
+    invalid_module, unsupported,
+};
 
 impl Tier1RegionExecutor {
     /// Creates empty target caches for one board-specific placement scope.
@@ -202,10 +202,12 @@ impl Tier1RegionExecutor {
 }
 
 impl RegionExecutor for Tier1RegionExecutor {
+    #[inline]
     fn begin_plan_update(&mut self) -> Result<()> {
         self.begin_transaction(None)
     }
 
+    #[inline]
     fn begin_plan_update_for(&mut self, regions: &[Region]) -> Result<()> {
         self.begin_transaction(Some(regions))
     }
@@ -305,7 +307,9 @@ impl RegionExecutor for Tier1RegionExecutor {
                     && available_fingerprint.is_some()
                     && identity_matches
                 {
-                    CandidateAvailabilityReason::Ready
+                    // The eBPF lane owns loader and ABI admission; a second
+                    // copy here would offer a region it cannot enter.
+                    self.ebpf.probe_candidate(scope, region)
                 } else {
                     CandidateAvailabilityReason::PrepareRejected
                 }
@@ -340,13 +344,11 @@ impl RegionExecutor for Tier1RegionExecutor {
                     CandidateAvailabilityReason::NonTransactionalRuntime
                 }
             }
+            // The native lane owns its own architecture and ABI admission;
+            // a second copy here would offer a region it cannot enter.
             #[cfg(feature = "jit")]
-            Target::Native(architecture)
-                if scope == ExecutionScope::Native
-                    && polyasm_compiler::target::NativeArchitecture::current()
-                        == Some(*architecture) =>
-            {
-                CandidateAvailabilityReason::Ready
+            Target::Native(_) if scope == ExecutionScope::Native => {
+                self.native.probe_candidate(scope, region)
             }
             _ => CandidateAvailabilityReason::PrepareRejected,
         }
