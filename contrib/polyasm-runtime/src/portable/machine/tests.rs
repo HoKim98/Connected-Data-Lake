@@ -1,15 +1,17 @@
 use alloc::{vec, vec::Vec};
 use core::mem;
 
-use polyasm_format::pulley::{
-    ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiParam, AtomicAccess,
-    AtomicInstruction, AtomicOperation, AtomicSpelling, ByteOrder,
-    encode_atomic,
+use polyasm_format::executable::{
+    AbiParam, AtomicOperation, AtomicSpelling, ByteOrder,
+    Extension as AbiExtension, InstructionRecord, InstructionStream, Opcode,
+    Purpose as AbiPurpose, ScalarType as AbiType,
 };
 
 use crate::{
     PAGE_SIZE,
-    portable::{UnsupportedPortableHost, decode, link::RawFunction},
+    portable::{
+        PortableGuestMemory, UnsupportedPortableHost, decode, link::RawFunction,
+    },
 };
 
 use super::*;
@@ -42,6 +44,61 @@ const ATOMIC_BASE_REGISTER: u8 = 1;
 const ATOMIC_DESTINATION_REGISTER: u8 = 0;
 const ATOMIC_SOURCE_REGISTER: u8 = 2;
 
+#[derive(Copy, Clone)]
+struct AtomicAccess {
+    operation: AtomicOperation,
+    spelling: AtomicSpelling,
+    destination: u8,
+    base: u8,
+    offset: i32,
+    source: u8,
+}
+
+impl AtomicAccess {
+    const fn new(
+        operation: AtomicOperation,
+        spelling: AtomicSpelling,
+        destination: u8,
+        base: u8,
+        offset: i32,
+        source: u8,
+    ) -> Self {
+        Self {
+            operation,
+            spelling,
+            destination,
+            base,
+            offset,
+            source,
+        }
+    }
+
+    const fn operation(self) -> AtomicOperation {
+        self.operation
+    }
+    const fn spelling(self) -> AtomicSpelling {
+        self.spelling
+    }
+    const fn destination(self) -> u8 {
+        self.destination
+    }
+    const fn base(self) -> u8 {
+        self.base
+    }
+    const fn offset(self) -> i32 {
+        self.offset
+    }
+    const fn source(self) -> u8 {
+        self.source
+    }
+}
+
+#[derive(Copy, Clone)]
+enum AtomicInstruction {
+    Access(AtomicAccess),
+    Fence,
+}
+
 fn program(code: &[u8]) -> Program {
     program_returning(code, Vec::new())
 }
@@ -55,14 +112,57 @@ fn program_with_signature(
     params: Vec<AbiParam>,
     returns: Vec<AbiParam>,
 ) -> Program {
+    let records = executable_records(code);
+    let stream = InstructionStream::new(&records).unwrap();
     decode::decode(&[RawFunction {
-        code: code.to_vec(),
+        code: stream.bytes().to_vec(),
+        code_size: stream.code_size(),
         params,
         record: 0,
         returns,
         start: 0,
     }])
     .unwrap()
+}
+
+fn executable_records(code: &[u8]) -> Vec<InstructionRecord> {
+    let mut cursor = 0;
+    let mut records = Vec::new();
+    while cursor < code.len() {
+        let byte = code[cursor];
+        let (opcode, prefix) = if byte == 220 {
+            let encoded = u16::from_le_bytes(
+                code[cursor + 1..cursor + 3].try_into().unwrap(),
+            );
+            let tag = if encoded < 310 {
+                Opcode::Trap.tag() + encoded
+            } else {
+                Opcode::AtomicLoadI8.tag() + (encoded - 323)
+            };
+            (Opcode::from_tag(tag).unwrap(), 3)
+        } else {
+            (
+                Opcode::from_tag(Opcode::Nop.tag() + u16::from(byte)).unwrap(),
+                1,
+            )
+        };
+        let tail = &code[cursor + prefix..];
+        let (record, operands) = (0..=tail.len())
+            .find_map(|len| {
+                InstructionRecord::new(
+                    opcode,
+                    u16::try_from(prefix + len).ok()?,
+                    prefix as u16,
+                    tail[..len].to_vec(),
+                )
+                .ok()
+                .map(|record| (record, len))
+            })
+            .unwrap();
+        records.push(record);
+        cursor += prefix + operands;
+    }
+    records
 }
 
 fn run_wide_integer(
@@ -86,15 +186,36 @@ fn run_wide_integer(
 
     let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
     let mut host = UnsupportedPortableHost;
-    invoke(
-        &program(&code),
-        &mut memory,
-        &mut host,
-        0,
-        &[],
-        Limits::default(),
-    )
-    .unwrap()
+    let program =
+        program_returning(&code, vec![AbiParam::normal(AbiType::I64)]);
+    invoke(&program, &mut memory, &mut host, 0, &[], Limits::default()).unwrap()
+}
+
+fn run_unsigned_immediate_branch(
+    opcode: Opcode,
+    value: u64,
+    immediate: u32,
+    narrow: bool,
+) -> bool {
+    let mut code = vec![71, 1];
+    code.extend_from_slice(&value.to_le_bytes());
+    code.push(u8::try_from(opcode.tag() - Opcode::Nop.tag()).unwrap());
+    code.push(1);
+    if narrow {
+        code.push(u8::try_from(immediate).unwrap());
+    } else {
+        code.extend_from_slice(&immediate.to_le_bytes());
+    }
+    let branch_bytes = if narrow { 7_i32 } else { 10_i32 };
+    code.extend_from_slice(&(branch_bytes + 3).to_le_bytes());
+    code.extend_from_slice(&[66, 0, 1, 67, 0, 1]);
+
+    let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+    let mut host = UnsupportedPortableHost;
+    let program =
+        program_returning(&code, vec![AbiParam::normal(AbiType::I64)]);
+    invoke(&program, &mut memory, &mut host, 0, &[], Limits::default()).unwrap()
+        != 0
 }
 
 fn invoke_params(params: Vec<AbiParam>, args: &[u64]) -> Result<u64> {
@@ -106,7 +227,10 @@ fn invoke_params(params: Vec<AbiParam>, args: &[u64]) -> Result<u64> {
 
 #[test]
 fn executes_predecoded_integer_program() {
-    let program = program(&[68, 0, 40, 68, 1, 2, 75, 0, 0x84, 1]);
+    let program = program_returning(
+        &[68, 0, 40, 68, 1, 2, 75, 0, 0x84, 1],
+        vec![AbiParam::normal(AbiType::I64)],
+    );
     let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
     let mut host = UnsupportedPortableHost;
 
@@ -125,6 +249,78 @@ fn executes_predecoded_integer_program() {
         .unwrap(),
         42
     );
+}
+
+#[test]
+fn unsigned_immediate_branches_follow_opcode_relation_order() {
+    let cases = [
+        (
+            [
+                Opcode::BrIfXult32U8,
+                Opcode::BrIfXulteq32U8,
+                Opcode::BrIfXugt32U8,
+                Opcode::BrIfXugteq32U8,
+            ],
+            0x80,
+            true,
+            [0x7f, 0x80, 0x81],
+        ),
+        (
+            [
+                Opcode::BrIfXult32U32,
+                Opcode::BrIfXulteq32U32,
+                Opcode::BrIfXugt32U32,
+                Opcode::BrIfXugteq32U32,
+            ],
+            0x8000_0000,
+            false,
+            [0x7fff_ffff, 0x8000_0000, 0x8000_0001],
+        ),
+        (
+            [
+                Opcode::BrIfXult64U8,
+                Opcode::BrIfXulteq64U8,
+                Opcode::BrIfXugt64U8,
+                Opcode::BrIfXugteq64U8,
+            ],
+            0x80,
+            true,
+            [0x7f, 0x80, 0x1_0000_0000],
+        ),
+        (
+            [
+                Opcode::BrIfXult64U32,
+                Opcode::BrIfXulteq64U32,
+                Opcode::BrIfXugt64U32,
+                Opcode::BrIfXugteq64U32,
+            ],
+            u32::MAX,
+            false,
+            [u64::from(u32::MAX - 1), u64::from(u32::MAX), 1 << 32],
+        ),
+    ];
+    let expected = [
+        [true, false, false],
+        [true, true, false],
+        [false, false, true],
+        [false, true, true],
+    ];
+    let mut checks = 0;
+    for (opcodes, immediate, narrow, values) in cases {
+        for (relation, opcode) in opcodes.into_iter().enumerate() {
+            for (ordering, value) in values.into_iter().enumerate() {
+                assert_eq!(
+                    run_unsigned_immediate_branch(
+                        opcode, value, immediate, narrow,
+                    ),
+                    expected[relation][ordering],
+                    "{opcode:?} over {value:#x} and {immediate:#x}",
+                );
+                checks += 1;
+            }
+        }
+    }
+    assert_eq!(checks, 48);
 }
 
 #[test]
@@ -179,13 +375,164 @@ fn entry_signature_rejects_arity_and_unrepresentable_types() {
     }
     let special = AbiParam::new(
         AbiType::I64,
-        polyasm_format::pulley::AbiExtension::None,
+        AbiExtension::None,
         AbiPurpose::VmContext,
         0,
     );
     assert_eq!(
         invoke_params(vec![special], &[0]).unwrap_err().kind(),
         ErrorKind::InvalidArgument
+    );
+}
+
+#[test]
+fn entry_results_are_canonical_at_the_public_boundary() {
+    let dirty = 0xfeed_beef_dead_cafe_u64;
+    for (ty, expected) in [
+        (AbiType::I8, dirty as u8 as u64),
+        (AbiType::I16, dirty as u16 as u64),
+        (AbiType::I32, dirty as u32 as u64),
+        (AbiType::I64, dirty),
+    ] {
+        let mut code = vec![71, 0];
+        code.extend_from_slice(&dirty.to_le_bytes());
+        code.push(1);
+        let program = program_returning(&code, vec![AbiParam::normal(ty)]);
+        let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut host = UnsupportedPortableHost;
+        assert_eq!(
+            invoke(&program, &mut memory, &mut host, 0, &[], Limits::default())
+                .unwrap(),
+            expected,
+        );
+    }
+
+    for (ty, expected) in [
+        (AbiType::F16, dirty as u16 as u64),
+        (AbiType::F32, dirty as u32 as u64),
+        (AbiType::F64, dirty),
+    ] {
+        let mut code = vec![220, 49, 0, 0];
+        code.extend_from_slice(&dirty.to_le_bytes());
+        code.push(1);
+        let program = program_returning(&code, vec![AbiParam::normal(ty)]);
+        let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        let mut host = UnsupportedPortableHost;
+        assert_eq!(
+            invoke(&program, &mut memory, &mut host, 0, &[], Limits::default())
+                .unwrap(),
+            expected,
+        );
+    }
+
+    let mut code = vec![71, 0];
+    code.extend_from_slice(&dirty.to_le_bytes());
+    code.push(1);
+    let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+    let mut host = UnsupportedPortableHost;
+    assert_eq!(
+        invoke(
+            &program(&code),
+            &mut memory,
+            &mut host,
+            0,
+            &[],
+            Limits::default(),
+        )
+        .unwrap(),
+        0,
+    );
+}
+
+#[test]
+fn indirect_pc_uses_the_pulley32_half_of_a_dirty_register() {
+    let target = 12_u64;
+    let mut code = vec![71, 1];
+    code.extend_from_slice(&(0xfeed_beef_0000_0000 | target).to_le_bytes());
+    code.extend_from_slice(&[9, 1, 1]);
+    let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+    let mut host = UnsupportedPortableHost;
+
+    assert_eq!(
+        invoke(
+            &program(&code),
+            &mut memory,
+            &mut host,
+            0,
+            &[],
+            Limits::default(),
+        )
+        .unwrap(),
+        0,
+    );
+}
+
+#[derive(Default)]
+struct RecordingHost {
+    args: Vec<u64>,
+    result: u64,
+}
+
+impl PortableHost for RecordingHost {
+    fn call(
+        &mut self,
+        id: Id,
+        args: &[u64],
+        _memory: &mut dyn PortableGuestMemory,
+        _function: u32,
+        _pc: u32,
+    ) -> Result<u64> {
+        assert_eq!(id, Id::FilesystemMkdirRaw);
+        self.args = args.to_vec();
+        Ok(self.result)
+    }
+
+    fn supports(&self, id: Id) -> bool {
+        id == Id::FilesystemMkdirRaw
+    }
+}
+
+#[test]
+fn host_call_canonicalizes_descriptor_widths_in_both_directions() {
+    let values: [u64; 5] = [
+        0xfeed_beef_1122_3344,
+        0xfeed_beef_5566_7788,
+        0x0123_4567_89ab_cdef,
+        0xfeed_beef_99aa_bbcc,
+        0xfeed_beef_0000_01ff,
+    ];
+    let mut code = Vec::new();
+    for (register, value) in values.into_iter().enumerate() {
+        code.extend_from_slice(&[71, register as u8]);
+        code.extend_from_slice(&value.to_le_bytes());
+    }
+    code.extend_from_slice(&[220, 1, 0, Id::FilesystemMkdirRaw as u8, 1]);
+    let program =
+        program_returning(&code, vec![AbiParam::normal(AbiType::I32)]);
+    let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+    let mut host = RecordingHost {
+        args: Vec::new(),
+        result: 0xfeed_beef_dead_cafe,
+    };
+
+    assert_eq!(
+        invoke(&program, &mut memory, &mut host, 0, &[], Limits::default())
+            .unwrap(),
+        0xdead_cafe,
+    );
+    assert_eq!(
+        host.args,
+        [
+            0x1122_3344,
+            0x5566_7788,
+            0x0123_4567_89ab_cdef,
+            0x99aa_bbcc,
+            0xff,
+        ],
+    );
+    assert_eq!(
+        super::abi::canonical_argument(AbiType::I16, u64::MAX),
+        u16::MAX as u64,
     );
 }
 
@@ -230,7 +577,10 @@ fn entry_signature_enforces_each_register_bank_limit() {
 
 #[test]
 fn executes_the_complete_packed_u6_range_without_register_access() {
-    let program = program(&[68, 1, 1, 111, 32, 252, 1]);
+    let program = program_returning(
+        &[68, 1, 1, 111, 32, 252, 1],
+        vec![AbiParam::normal(AbiType::I64)],
+    );
     let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
     let mut host = UnsupportedPortableHost;
 
@@ -447,6 +797,36 @@ fn atomic_access_round_trip_names_each_explicit_byte_order() {
 }
 
 #[test]
+fn atomic_o32_zero_extends_its_pulley32_base() {
+    let access = AtomicAccess::new(
+        AtomicOperation::Load,
+        AtomicSpelling::I64Little,
+        ATOMIC_DESTINATION_REGISTER,
+        ATOMIC_BASE_REGISTER,
+        0,
+        0,
+    );
+    let dirty = 0xfeed_beef_0000_0000 | ATOMIC_ADDRESS as u64;
+    let mut code = vec![71, ATOMIC_BASE_REGISTER];
+    code.extend_from_slice(&dirty.to_le_bytes());
+    code.extend_from_slice(
+        &encode_atomic(AtomicInstruction::Access(access)).unwrap(),
+    );
+    code.push(1);
+    let program =
+        program_returning(&code, vec![AbiParam::normal(AbiType::I64)]);
+    let mut memory =
+        Memory::new([0_u8; PAGE_SIZE], 1, &atomic_window(), &[]).unwrap();
+    let mut host = UnsupportedPortableHost;
+
+    assert_eq!(
+        invoke(&program, &mut memory, &mut host, 0, &[], Limits::default())
+            .unwrap(),
+        u64::from_le_bytes(ATOMIC_SEED),
+    );
+}
+
+#[test]
 fn atomic_access_rejects_misaligned_out_of_bounds_and_read_only_addresses() {
     let mut store = vec![71, 1];
     store.extend_from_slice(&4_u64.to_le_bytes());
@@ -627,6 +1007,30 @@ fn atomic_window() -> [u8; ATOMIC_WINDOW] {
     window
 }
 
+fn encode_atomic(instruction: AtomicInstruction) -> Option<Vec<u8>> {
+    let (opcode, access) = match instruction {
+        AtomicInstruction::Fence => (421, None),
+        AtomicInstruction::Access(access) => {
+            let operation = access.operation() as u16;
+            let spelling = access.spelling() as u16;
+            (323 + operation * 7 + spelling, Some(access))
+        }
+    };
+    let mut bytes = vec![220];
+    bytes.extend_from_slice(&opcode.to_le_bytes());
+    if let Some(access) = access {
+        if access.operation().names_destination() {
+            bytes.push(access.destination());
+        }
+        bytes.push(access.base());
+        bytes.extend_from_slice(&access.offset().to_le_bytes());
+        if access.operation().names_source() {
+            bytes.push(access.source());
+        }
+    }
+    Some(bytes)
+}
+
 /// Runs one atomic `polyasm-format` encoded over `atomic_window`, and
 /// reports the bytes it left behind and the value its destination register
 /// carried away.
@@ -724,7 +1128,8 @@ fn checked_atomic(
 fn atomic_table_executes_every_opcode_the_emitter_can_encode() {
     let mut accesses = 0;
     let mut sibling = None;
-    for opcode in ATOMIC_OPCODE_BASE..=ATOMIC_FENCE_OPCODE {
+    for tag in Opcode::AtomicLoadI8.tag()..=Opcode::AtomicFence.tag() {
+        let opcode = Opcode::from_tag(tag).unwrap();
         let Some(operation) = AtomicOperation::from_opcode(opcode) else {
             // The fence names no memory and no register, so it must leave
             // the watched bytes and the destination register as it found
@@ -834,11 +1239,6 @@ fn wide_integer_extensions_preserve_aliases_and_signedness() {
 /// instruction that read or wrote a slot's wrong half would answer wrongly.
 const FLOAT_UPPER: u64 = 0xfeed_beef_0000_0000;
 
-/// Packs one `BinaryOperands` word the way the encoder does.
-const fn float_operands(destination: u16, first: u16, second: u16) -> [u8; 2] {
-    (destination | (first << 5) | (second << 10)).to_le_bytes()
-}
-
 /// Runs one extended float instruction over prepared float-bank constants and
 /// answers the bits the named float register holds afterwards.
 ///
@@ -872,19 +1272,19 @@ fn run_float(
 /// Runs one binary float instruction over two single-precision operands.
 fn run_binary32(opcode: u16, first: f32, second: f32) -> f32 {
     let constants = [
+        (0, FLOAT_UPPER | u64::from(second.to_bits())),
         (1, FLOAT_UPPER | u64::from(first.to_bits())),
-        (2, FLOAT_UPPER | u64::from(second.to_bits())),
     ];
     let bits =
-        run_float(&constants, opcode, &float_operands(0, 1, 2), 44, 0).unwrap();
+        run_float(&constants, opcode, &32_u16.to_le_bytes(), 44, 0).unwrap();
     f32::from_bits(bits as u32)
 }
 
 /// Runs one binary float instruction over two double-precision operands.
 fn run_binary64(opcode: u16, first: f64, second: f64) -> f64 {
-    let constants = [(1, first.to_bits()), (2, second.to_bits())];
+    let constants = [(0, second.to_bits()), (1, first.to_bits())];
     let bits =
-        run_float(&constants, opcode, &float_operands(0, 1, 2), 45, 0).unwrap();
+        run_float(&constants, opcode, &32_u16.to_le_bytes(), 45, 0).unwrap();
     f64::from_bits(bits)
 }
 
@@ -1352,4 +1752,53 @@ fn float_z_and_g32_accesses_keep_their_own_guards() {
         .kind(),
         ErrorKind::MemoryOutOfBounds,
     );
+}
+
+#[test]
+fn guarded_addresses_cannot_escape_linear_memory_into_the_private_stack() {
+    const BASE: u32 = 1;
+    const BOUND: u32 = 2;
+    const WASM: u32 = 3;
+
+    for (opcode, bound_in_memory) in
+        [(153_u8, false), (157, false), (163, true), (167, true)]
+    {
+        let mut code = vec![71, WASM as u8];
+        code.extend_from_slice(&PORTABLE_STACK_BASE.to_le_bytes());
+        if !bound_in_memory {
+            code.extend_from_slice(&[71, BOUND as u8]);
+            code.extend_from_slice(&u64::MAX.to_le_bytes());
+        }
+
+        let bits = (BASE << 26) | (BOUND << 21) | (WASM << 16);
+        code.push(opcode);
+        if opcode % 10 < 6 {
+            code.push(0);
+        }
+        code.extend_from_slice(&bits.to_le_bytes());
+        if opcode % 10 >= 6 {
+            code.push(0);
+        }
+        code.push(1);
+
+        let mut memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        if bound_in_memory {
+            memory.store_little(0, 8, u64::MAX, 1, 1).unwrap();
+        }
+        let mut host = UnsupportedPortableHost;
+        assert_eq!(
+            invoke(
+                &program(&code),
+                &mut memory,
+                &mut host,
+                0,
+                &[],
+                Limits::default(),
+            )
+            .unwrap_err()
+            .kind(),
+            ErrorKind::MemoryOutOfBounds,
+            "opcode {opcode}",
+        );
+    }
 }

@@ -18,6 +18,18 @@ type GlobalReplacements = (
     Vec<polyasm_compiler::DemandRoot>,
 );
 
+fn replan_entry(
+    module: &polyasm_compiler::graph::Module,
+) -> polyasm_compiler::Result<u32> {
+    match module.entry {
+        Some(entry) if (entry as usize) < module.functions.len() => Ok(entry),
+        None => Ok(u32::MAX),
+        Some(_) => Err(polyasm_compiler::Error::new(
+            polyasm_compiler::ErrorKind::InvalidEntry,
+        )),
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(super) fn measured_replacements<C, H, M, R>(
     executor: &HybridExecutor<H, M, R>,
@@ -47,11 +59,7 @@ where
             executor.module_digest(),
         )?;
     let (entry, mut replacements, _demand, _roots) = candidate.into_parts();
-    if entry
-        != specialized.entry.ok_or(polyasm_compiler::Error::new(
-            polyasm_compiler::ErrorKind::InvalidEntry,
-        ))?
-    {
+    if entry != replan_entry(&specialized)? {
         return Err(polyasm_compiler::Error::new(
             polyasm_compiler::ErrorKind::UnmodeledGlobalConstraint,
         ));
@@ -128,11 +136,7 @@ where
             executor.module_digest(),
         )?;
     let (entry, replacements, demand, roots) = candidate.into_parts();
-    if entry
-        != specialized.entry.ok_or(polyasm_compiler::Error::new(
-            polyasm_compiler::ErrorKind::InvalidEntry,
-        ))?
-    {
+    if entry != replan_entry(&specialized)? {
         return Err(polyasm_compiler::Error::new(
             polyasm_compiler::ErrorKind::UnmodeledGlobalConstraint,
         ));
@@ -141,4 +145,39 @@ where
         .map(|function| function as u32)
         .collect();
     Ok((affected_functions, replacements, demand, roots))
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use polyasm_compiler::graph::{
+        BasicBlock, Function, Module, Signature, Terminator,
+    };
+
+    use super::replan_entry;
+
+    #[test]
+    fn replan_entry_preserves_the_sentinel_and_rejects_an_invalid_ordinary_entry()
+     {
+        let mut function = Function::new("root", Signature::default());
+        function
+            .blocks
+            .push(BasicBlock::new(vec![], Terminator::Return(vec![])));
+        let mut module = Module {
+            functions: vec![function],
+            entry: None,
+            memory_pages: 1,
+            debug: None,
+        };
+
+        assert_eq!(replan_entry(&module).unwrap(), u32::MAX);
+        module.entry = Some(0);
+        assert_eq!(replan_entry(&module).unwrap(), 0);
+        module.entry = Some(1);
+        assert_eq!(
+            replan_entry(&module).unwrap_err().kind(),
+            polyasm_compiler::ErrorKind::InvalidEntry,
+        );
+    }
 }

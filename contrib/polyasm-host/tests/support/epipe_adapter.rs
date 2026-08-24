@@ -1,7 +1,3 @@
-#[allow(clippy::chunks_exact_to_as_chunks, dead_code)]
-#[path = "../../../demo-cxl-guest-runner/src/epipe_cxl.rs"]
-mod epipe_cxl;
-
 use std::{
     env,
     ffi::CString,
@@ -23,7 +19,7 @@ use std::{
 use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 use polyasm_runtime::{
     AutoPlacement, ExecutionScope, ModuleDigest, PolyasmWorkModule, WorkDemand,
-    Workload,
+    WorkOutputIdentity, Workload,
     polyasm::polyasm_format::work,
     polyasm_compiler::{
         CandidateAvailabilityReason, ExecutionLane,
@@ -42,7 +38,7 @@ use wasm_direct_core::{
     error::{Error, ErrorKind},
 };
 
-use self::epipe_cxl::{
+use demo_cxl_guest_runner::epipe_cxl::{
     EPipeTerminalRole, RegionsrcBuilder, clear_epipe_success_terminal,
     clear_region_capabilities, register_region_capability,
     take_epipe_success_terminal,
@@ -117,17 +113,11 @@ unsafe fn profile_syscall(
 
 const EPIPE_CONSUME_WORK_ID: u32 = work::compiler_id("epipe", "consume");
 
-#[path = "epipe_adapter/clock.rs"]
 mod clock;
-#[path = "epipe_adapter/diagnostic.rs"]
 mod diagnostic;
-#[path = "epipe_adapter/futex.rs"]
 mod futex;
-#[path = "epipe_adapter/guest.rs"]
 mod guest;
-#[path = "epipe_adapter/profile.rs"]
 mod profile;
-#[path = "epipe_adapter/qualification.rs"]
 mod qualification;
 
 use self::clock::run_dynstat_clock;

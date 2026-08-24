@@ -6,6 +6,7 @@ use std::{
 };
 
 use clap::Parser;
+use dynstat::{CLOCK_ID, TRIAL_SCHEMA, TrialTimer};
 use jiff::Timestamp;
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
@@ -394,6 +395,8 @@ impl Connection {
 #[derive(Debug)]
 struct Expectation {
     body: Option<Vec<u8>>,
+    bytes: Option<u64>,
+    hash: Option<String>,
     method: HttpMethod,
     status: Option<u16>,
 }
@@ -424,6 +427,16 @@ impl Expectation {
             );
             bail!(InvalidData, "unexpected HTTP response body")
         }
+        if self
+            .bytes
+            .is_some_and(|expected| expected != body.len() as u64)
+            || self
+                .hash
+                .as_deref()
+                .is_some_and(|expected| expected != payload_hash(body))
+        {
+            bail!(InvalidData, "unexpected HTTP response identity")
+        }
         Ok(())
     }
 }
@@ -432,9 +445,9 @@ impl Expectation {
 ///
 /// One invocation replays the same signed request `--warmup` times without
 /// measuring it and `--samples` times with a monotonic clock around each, then
-/// prints one `key=value` line whose `median_ns` is the comparable number and
-/// whose remaining fields are identical for every gateway serving the same
-/// guests.
+/// prints one `key=value` line whose raw timings derive its comparable
+/// `median_ns` and whose remaining fields are identical for every gateway
+/// serving the same guests.
 #[derive(Debug, Parser)]
 #[group(skip)]
 pub(super) struct Builder {
@@ -459,6 +472,22 @@ pub(super) struct Builder {
     /// A file whose bytes the response body must equal.
     #[arg(long)]
     expected_body: Option<PathBuf>,
+
+    /// Exact response length supplied by an independent engine run.
+    #[arg(long)]
+    expected_response_bytes: Option<u64>,
+
+    /// Exact response SHA-256 supplied by an independent engine run.
+    #[arg(long)]
+    expected_response_sha256: Option<String>,
+
+    /// Canonical request identity published with measured PolyASM evidence.
+    #[arg(long)]
+    evidence_cell: Option<String>,
+
+    /// Closed workload identity shared by both replacement gateways.
+    #[arg(long)]
+    evidence_workload: Option<String>,
 
     /// The status code every response must carry.
     #[arg(long)]
@@ -530,6 +559,11 @@ impl Builder {
         host: &str,
         body: &[u8],
         hash: &str,
+        evidence_cell: Option<&str>,
+        expected_status: Option<u16>,
+        expected_response_bytes: Option<u64>,
+        expected_response_sha256: Option<&str>,
+        evidence_workload: Option<&str>,
     ) -> Request {
         // declare the payload
         let streaming = hash == STREAMING_PAYLOAD;
@@ -539,6 +573,9 @@ impl Builder {
         };
         let content_length = content_length.to_string();
         let decoded_length = body.len().to_string();
+        let expected_status = expected_status.map(|status| status.to_string());
+        let expected_response_bytes =
+            expected_response_bytes.map(|bytes| bytes.to_string());
         let mut headers = vec![
             ("content-length", content_length.as_str()),
             ("host", host),
@@ -549,6 +586,21 @@ impl Builder {
             headers.push(("content-encoding", "aws-chunked"));
             headers
                 .push(("x-amz-decoded-content-length", decoded_length.as_str()))
+        }
+        if let Some(cell) = evidence_cell {
+            headers.push(("x-polyasm-evidence-cell", cell))
+        }
+        if let Some(workload) = evidence_workload {
+            headers.push(("x-polyasm-evidence-workload", workload))
+        }
+        if let Some(status) = expected_status.as_deref() {
+            headers.push(("x-polyasm-expected-status", status))
+        }
+        if let Some(bytes) = expected_response_bytes.as_deref() {
+            headers.push(("x-polyasm-expected-response-bytes", bytes))
+        }
+        if let Some(hash) = expected_response_sha256 {
+            headers.push(("x-polyasm-expected-response-sha256", hash))
         }
         headers.sort_unstable();
 
@@ -598,6 +650,31 @@ impl Builder {
         if self.samples == 0 {
             bail!(InvalidInput, "cannot measure zero samples")
         }
+        if self
+            .evidence_cell
+            .as_deref()
+            .is_some_and(|cell| !canonical_evidence_cell(cell))
+        {
+            bail!(InvalidInput, "invalid PolyASM evidence cell")
+        }
+        if self.evidence_workload.as_deref().is_some_and(|workload| {
+            !matches!(workload, "get-http" | "log-filter-http" | "s3")
+        }) {
+            bail!(InvalidInput, "invalid replacement workload")
+        }
+        if self.expected_response_bytes.is_some()
+            != self.expected_response_sha256.is_some()
+            || self
+                .expected_response_sha256
+                .as_deref()
+                .is_some_and(|hash| {
+                    hash.len() != 64
+                        || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        || hash.bytes().any(|byte| byte.is_ascii_uppercase())
+                })
+        {
+            bail!(InvalidInput, "invalid expected response identity")
+        }
 
         // load the fixed inputs
         let body = match self.body.as_ref() {
@@ -609,6 +686,8 @@ impl Builder {
                 Some(path) => Some(fs::read(path)?),
                 None => None,
             },
+            bytes: self.expected_response_bytes,
+            hash: self.expected_response_sha256.clone(),
             method: self.method,
             status: self.expected_status,
         };
@@ -633,7 +712,28 @@ impl Builder {
             }
             None => payload_hash(&body),
         };
-        let request = self.build(&signer, &host, &body, &hash);
+        let warmup_request = self.build(
+            &signer,
+            &host,
+            &body,
+            &hash,
+            None,
+            self.expected_status,
+            self.expected_response_bytes,
+            self.expected_response_sha256.as_deref(),
+            self.evidence_workload.as_deref(),
+        );
+        let measured_request = self.build(
+            &signer,
+            &host,
+            &body,
+            &hash,
+            self.evidence_cell.as_deref(),
+            self.expected_status,
+            self.expected_response_bytes,
+            self.expected_response_sha256.as_deref(),
+            self.evidence_workload.as_deref(),
+        );
 
         // measure
         let addr = self.addr;
@@ -641,43 +741,69 @@ impl Builder {
         let timeout = Duration::from_millis(self.timeout_ms);
         let warmup = self.warmup;
         let samples = self.samples;
-        let (observed, response, mut elapsed) =
-            rt.try_block_on(async move {
-                let mut connection = Connection::connect(addr).await?;
-                let mut observed = 0;
-                let mut response = Vec::new();
-                let mut elapsed = Vec::with_capacity(samples);
-                for sample in 0..warmup + samples {
-                    let deadline = Deadline::start(timeout);
-                    request.send(&connection, delay, &deadline).await?;
-                    deadline.assert_alive()?;
-                    let (status, body) =
-                        connection.recv(&expectation.method, &deadline).await?;
-                    let taken = deadline.elapsed();
-                    deadline.assert_alive()?;
-                    expectation.assert_matched(status, &body)?;
+        let (observed, response, elapsed) = rt.try_block_on(async move {
+            let mut connection = Connection::connect(addr).await?;
+            let mut observed = 0;
+            let mut response = Vec::new();
+            let mut timings = Vec::with_capacity(samples);
+            for sample in 0..warmup + samples {
+                let deadline = Deadline::start(timeout);
+                let request = match sample < warmup {
+                    true => &warmup_request,
+                    false => &measured_request,
+                };
+                let timer = match sample >= warmup {
+                    true => Some(TrialTimer::start()?),
+                    false => None,
+                };
+                request.send(&connection, delay, &deadline).await?;
+                deadline.assert_alive()?;
+                let (status, body) =
+                    connection.recv(&expectation.method, &deadline).await?;
+                deadline.assert_alive()?;
+                expectation.assert_matched(status, &body)?;
 
-                    if sample >= warmup {
-                        elapsed.push(taken.as_nanos())
-                    }
-                    observed = status;
-                    response = body
+                if let Some(timer) = timer {
+                    timings.push(timer.stop()?)
                 }
-                connection.close().await?;
-                Ok((observed, response, elapsed))
-            })?;
+                observed = status;
+                response = body
+            }
+            connection.close().await?;
+            Ok((observed, response, timings))
+        })?;
 
         // report
+        let intervals = elapsed
+            .iter()
+            .map(|timing| {
+                format!(
+                    "{}:{}:{}",
+                    timing.start_ns, timing.stop_ns, timing.elapsed_ns,
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let mut elapsed = elapsed
+            .iter()
+            .map(|timing| timing.elapsed_ns)
+            .collect::<Vec<_>>();
+        let raw = elapsed
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(",");
         elapsed.sort_unstable();
         println!(
-            "method={method} path={path} body_bytes={body_bytes} \
+            "evidence_cell={evidence_cell} method={method} path={path} body_bytes={body_bytes} \
              body_chunk_bytes={body_chunk_bytes} \
              chunk_header_byte_delay_ms={delay} warmup={warmup} \
              samples={samples} status={status} \
              response_bytes={response_bytes} \
-             response_sha256={response_sha256} median_ns={median} \
+             response_sha256={response_sha256} raw_ns={raw} median_ns={median} \
              min_ns={min} max_ns={max}",
             method = self.method,
+            evidence_cell = self.evidence_cell.as_deref().unwrap_or("-"),
             path = self.path,
             body_bytes = body.len(),
             body_chunk_bytes = self.body_chunk_size,
@@ -685,12 +811,35 @@ impl Builder {
             status = observed,
             response_bytes = response.len(),
             response_sha256 = payload_hash(&response),
+            raw = raw,
             median = elapsed[elapsed.len() / 2],
             min = elapsed[0],
             max = elapsed[elapsed.len() - 1],
         );
+        if let Some(workload) = self.evidence_workload.as_deref() {
+            println!(
+                "WASM_REPLACEMENT_TIMING schema=wasm-replacement-timing-v1 \
+                 integrity=verified workload={workload} engine_client=shared \
+                 evidence_cell={} timing_schema={TRIAL_SCHEMA} clock={CLOCK_ID} \
+                 raw_intervals={intervals}",
+                self.evidence_cell.as_deref().unwrap_or("-"),
+            )
+        }
         Ok(())
     }
+}
+
+fn canonical_evidence_cell(cell: &str) -> bool {
+    cell.as_bytes()
+        .first()
+        .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        && cell.as_bytes().last().is_some_and(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit()
+        })
+        && cell.len() <= 96
+        && cell.bytes().all(|byte| {
+            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
+        })
 }
 
 #[cfg(test)]

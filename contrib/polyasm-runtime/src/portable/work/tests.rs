@@ -1,20 +1,32 @@
+#[cfg(feature = "compiler")]
+use alloc::format;
+#[cfg(feature = "compiler")]
+use alloc::string::ToString;
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
+#[cfg(feature = "compiler")]
+use core::sync::atomic::{AtomicU64, Ordering};
 
 #[cfg(feature = "compiler")]
 use polyasm::{
-    ByteOrder, Function as DomainFunction, Instruction, Module,
-    UNUSED_REGISTER, ValueType,
+    AlwaysScope, AlwaysScopeKind, ByteOrder, Function as DomainFunction,
+    Instruction, Module, UNUSED_REGISTER, ValueType,
 };
 #[cfg(feature = "compiler")]
-use polyasm_compiler::{Workload, target::Target};
+use polyasm_compiler::{
+    Workload,
+    environment::{MetricKind, MetricOrigin},
+    target::Target,
+};
 use polyasm_format::{
     Header, decode_container, decode_sections, encode_container,
-    pulley::{
-        self, AbiExtension, AbiParam, AbiPurpose, AbiType, CallConv, Function,
-        Image, Linkage,
+    executable::{
+        self, AbiParam, CallingConvention, Extension as AbiExtension, Function,
+        Image, InstructionRecord, InstructionStream, Linkage,
+        Opcode as ExecutableOpcode, Purpose as AbiPurpose,
+        ScalarType as AbiType,
     },
-    syscall::{self, Id},
+    syscall::Id,
     work::{self, Table, compiler_id},
 };
 use wasm_direct_core::{
@@ -22,6 +34,11 @@ use wasm_direct_core::{
 };
 
 use crate::PortableGuestMemory;
+#[cfg(feature = "compiler")]
+use crate::{
+    ActivationTelemetrySample, ExecutionIdentity, FallbackEngine,
+    RegionTelemetrySample, publish_lane_measurements,
+};
 
 use super::*;
 
@@ -34,6 +51,14 @@ const DEALLOC_EVENT: u8 = 23;
 const FINALIZE_CANCELLED_EVENT: u8 = 24;
 const FINALIZE_READY_EVENT: u8 = 25;
 const WORK_ID: u32 = 7;
+
+#[cfg(feature = "compiler")]
+static LANE_MEASUREMENT_TICKS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(feature = "compiler")]
+fn lane_measurement_ticks() -> Result<u64> {
+    Ok(LANE_MEASUREMENT_TICKS.fetch_add(1, Ordering::Relaxed))
+}
 
 #[cfg(feature = "compiler")]
 const TEST_WORK_DEMAND: WorkDemand =
@@ -198,11 +223,11 @@ fn defined(
     Function::defined(
         name,
         Linkage::Local,
-        CallConv::Fast,
+        CallingConvention::Fast,
         vec![i32; params],
         vec![i32; returns],
         1,
-        code,
+        InstructionStream::new(&executable_records(&code)).unwrap(),
         Vec::new(),
     )
 }
@@ -218,13 +243,127 @@ fn defined_poll(name: &str, code: Vec<u8>) -> Function {
     Function::defined(
         name,
         Linkage::Local,
-        CallConv::Fast,
+        CallingConvention::Fast,
         vec![i32],
         vec![guest_poll],
         1,
-        code,
+        InstructionStream::new(&executable_records(&code)).unwrap(),
         Vec::new(),
     )
+}
+
+fn executable_records(code: &[u8]) -> Vec<InstructionRecord> {
+    let mut cursor = 0;
+    let mut records = Vec::new();
+    while cursor < code.len() {
+        let byte = code[cursor];
+        let (opcode, prefix) = if byte == 220 {
+            let encoded = u16::from_le_bytes(
+                code[cursor + 1..cursor + 3].try_into().unwrap(),
+            );
+            let tag = if encoded < 310 {
+                ExecutableOpcode::Trap.tag() + encoded
+            } else {
+                ExecutableOpcode::AtomicLoadI8.tag() + (encoded - 323)
+            };
+            (ExecutableOpcode::from_tag(tag).unwrap(), 3)
+        } else {
+            (
+                ExecutableOpcode::from_tag(
+                    ExecutableOpcode::Nop.tag() + u16::from(byte),
+                )
+                .unwrap(),
+                1,
+            )
+        };
+        let tail = &code[cursor + prefix..];
+        let (record, operands) = (0..=tail.len())
+            .find_map(|len| {
+                InstructionRecord::new(
+                    opcode,
+                    u16::try_from(prefix + len).ok()?,
+                    prefix as u16,
+                    tail[..len].to_vec(),
+                )
+                .ok()
+                .map(|record| (record, len))
+            })
+            .unwrap();
+        records.push(record);
+        cursor += prefix + operands;
+    }
+    records
+}
+
+#[cfg(feature = "compiler")]
+fn scope_domain_function(function: &mut DomainFunction, root: u32) {
+    function.always_scopes_mut().clear();
+    function.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        root,
+    ));
+    let starts = polyasm::always_block_starts(&function).unwrap();
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let statements = end
+            - u32::from(function.code().get(end as usize - 1).is_some_and(
+                |instruction| {
+                    matches!(
+                        instruction.opcode,
+                        polyasm::Opcode::Branch
+                            | polyasm::Opcode::BranchIf
+                            | polyasm::Opcode::PortableFallback
+                            | polyasm::Opcode::Return
+                            | polyasm::Opcode::Trap
+                    )
+                },
+            ));
+        for instruction in start..statements {
+            function.push_always_scope(AlwaysScope::new(
+                AlwaysScopeKind::Statement,
+                block as u32,
+                instruction - start,
+                polyasm::ALWAYS_CAPABILITY_MASK,
+            ));
+        }
+    }
+}
+
+#[cfg(feature = "compiler")]
+fn domain_function(
+    name: &str,
+    params: Vec<ValueType>,
+    result: Option<ValueType>,
+    registers: Vec<ValueType>,
+    code: Vec<Instruction>,
+) -> DomainFunction {
+    let mut function =
+        DomainFunction::new(name, params, result, registers, code);
+    scope_domain_function(&mut function, polyasm::ALWAYS_CAPABILITY_MASK);
+    function
+}
+
+#[cfg(feature = "compiler")]
+fn domain_fallback_function(
+    name: &str,
+    params: Vec<ValueType>,
+    result: Option<ValueType>,
+    record: u32,
+) -> DomainFunction {
+    let mut function = DomainFunction::new(
+        name,
+        params.clone(),
+        result,
+        params,
+        vec![Instruction::portable_fallback(record)],
+    );
+    scope_domain_function(&mut function, 0);
+    function
 }
 
 fn constant(value: i16) -> Vec<u8> {
@@ -270,7 +409,7 @@ fn event_return(value: u8, result: u8) -> Vec<u8> {
 }
 
 fn artifact() -> Vec<u8> {
-    let mut image = Image::new(0);
+    let mut image = Image::new(u32::MAX);
     image.push_function(defined("a-heap-alloc", 2, 1, constant(64)));
     image.push_function(defined("b-heap-dealloc", 3, 0, vec![1]));
     image.push_function(defined("c-work-alloc", 1, 1, store_layout()));
@@ -292,7 +431,7 @@ fn artifact() -> Vec<u8> {
 
     let function_count = u32::try_from(image.functions().len()).unwrap();
     let sections = [
-        pulley::encode(&image).unwrap(),
+        executable::encode(&image).unwrap(),
         work::encode(&lifecycle).unwrap(),
     ];
     encode_container(
@@ -309,7 +448,7 @@ fn hybrid_artifact() -> Vec<u8> {
     let container = decode_container(&bytes).unwrap();
     let header = container.header();
     let sections = decode_sections(container.payload()).unwrap();
-    let mut image = pulley::decode(&sections[0]).unwrap();
+    let mut image = executable::decode(&sections[0]).unwrap();
     assert_eq!(image.entry(), header.entry());
     for name in ["h-kernel-ebpf", "i-user-ebpf", "j-wasm", "k-verilog"] {
         image.push_function(defined(name, 0, 1, constant(1)));
@@ -332,15 +471,11 @@ fn hybrid_artifact() -> Vec<u8> {
             2,
         ),
     ] {
-        module.push_function(DomainFunction::new(
-            name,
-            params.clone(),
-            result,
-            params,
-            vec![Instruction::portable_fallback(record)],
+        module.push_function(domain_fallback_function(
+            name, params, result, record,
         ));
     }
-    module.push_function(DomainFunction::new(
+    module.push_function(domain_function(
         "d-work-start",
         vec![ValueType::U32],
         Some(ValueType::U32),
@@ -353,7 +488,7 @@ fn hybrid_artifact() -> Vec<u8> {
             Instruction::return_(ValueType::U32, 4),
         ],
     ));
-    module.push_function(DomainFunction::new(
+    module.push_function(domain_function(
         "e-work-poll",
         vec![ValueType::U32],
         Some(ValueType::U32),
@@ -364,12 +499,11 @@ fn hybrid_artifact() -> Vec<u8> {
         ],
     ));
     for (name, record) in [("f-work-drop", 5), ("g-work-dealloc", 6)] {
-        module.push_function(DomainFunction::new(
+        module.push_function(domain_fallback_function(
             name,
             vec![ValueType::U32],
             None,
-            vec![ValueType::U32],
-            vec![Instruction::portable_fallback(record)],
+            record,
         ));
     }
     let mut kernel_code = vec![Instruction::nop(); 8];
@@ -378,14 +512,14 @@ fn hybrid_artifact() -> Vec<u8> {
         Instruction::constant(ValueType::U32, 0, 1),
         Instruction::return_(ValueType::U32, 0),
     ]);
-    module.push_function(DomainFunction::new(
+    module.push_function(domain_function(
         "h-kernel-ebpf",
         Vec::new(),
         Some(ValueType::U32),
         vec![ValueType::U32],
         kernel_code,
     ));
-    module.push_function(DomainFunction::new(
+    module.push_function(domain_function(
         "i-user-ebpf",
         Vec::new(),
         Some(ValueType::U32),
@@ -396,7 +530,7 @@ fn hybrid_artifact() -> Vec<u8> {
             Instruction::return_(ValueType::U32, 1),
         ],
     ));
-    module.push_function(DomainFunction::new(
+    module.push_function(domain_function(
         "j-wasm",
         Vec::new(),
         Some(ValueType::U32),
@@ -411,7 +545,7 @@ fn hybrid_artifact() -> Vec<u8> {
             Instruction::return_(ValueType::U32, 1),
         ],
     ));
-    module.push_function(DomainFunction::new(
+    module.push_function(domain_function(
         "k-verilog",
         Vec::new(),
         Some(ValueType::U32),
@@ -421,7 +555,7 @@ fn hybrid_artifact() -> Vec<u8> {
             Instruction::return_(ValueType::U32, 0),
         ],
     ));
-    module.push_section(pulley::encode(&image).unwrap());
+    module.push_section(executable::encode(&image).unwrap());
     module.push_section(sections[1].clone());
     polyasm::verify(&module).unwrap();
     polyasm::encode(&module).unwrap()
@@ -435,12 +569,12 @@ fn pending_hybrid_artifact() -> Vec<u8> {
     start
         .code_mut()
         .insert(return_index, Instruction::constant(ValueType::U32, 4, 0));
+    scope_domain_function(start, polyasm::ALWAYS_CAPABILITY_MASK);
     polyasm::encode(&module).unwrap()
 }
 
 fn counting_artifact(state_virt: i16) -> Vec<u8> {
-    let descriptor = syscall::by_id(Id::RuntimeAbort as u8).unwrap();
-    let mut image = Image::new(0);
+    let mut image = Image::new(u32::MAX);
     image.push_function(defined("a-heap-alloc", 2, 1, constant(64)));
     image.push_function(defined("b-heap-dealloc", 3, 0, {
         let mut code = event(HEAP_DEALLOC_EVENT);
@@ -473,9 +607,9 @@ fn counting_artifact(state_virt: i16) -> Vec<u8> {
     }));
     image.push_function(Function::syscall(
         "z-runtime-abort",
-        CallConv::Fast,
-        descriptor.params().to_vec(),
-        descriptor.returns().to_vec(),
+        CallingConvention::Fast,
+        vec![AbiParam::normal(AbiType::I32)],
+        vec![],
         Id::RuntimeAbort as u8,
     ));
 
@@ -484,7 +618,7 @@ fn counting_artifact(state_virt: i16) -> Vec<u8> {
 
     let function_count = u32::try_from(image.functions().len()).unwrap();
     let sections = [
-        pulley::encode(&image).unwrap(),
+        executable::encode(&image).unwrap(),
         work::encode(&lifecycle).unwrap(),
     ];
     encode_container(
@@ -526,15 +660,11 @@ fn pending_hybrid_counting_artifact() -> Vec<u8> {
         ("f-work-drop", vec![ValueType::U32], None, 5),
         ("g-work-dealloc", vec![ValueType::U32], None, 6),
     ] {
-        module.push_function(DomainFunction::new(
-            name,
-            params.clone(),
-            result,
-            params,
-            vec![Instruction::portable_fallback(record)],
+        module.push_function(domain_fallback_function(
+            name, params, result, record,
         ));
     }
-    module.push_function(DomainFunction::new(
+    module.push_function(domain_function(
         "z-runtime-abort",
         vec![ValueType::U32],
         None,
@@ -548,7 +678,6 @@ fn pending_hybrid_counting_artifact() -> Vec<u8> {
 }
 
 fn multiple_work_artifact() -> (Vec<u8>, Vec<(u32, u8)>) {
-    let descriptor = syscall::by_id(Id::RuntimeAbort as u8).unwrap();
     let mut identities = [
         compiler_id("alpha", "first"),
         compiler_id("alpha", "second"),
@@ -557,7 +686,7 @@ fn multiple_work_artifact() -> (Vec<u8>, Vec<(u32, u8)>) {
     ];
     identities.sort_unstable();
 
-    let mut image = Image::new(0);
+    let mut image = Image::new(u32::MAX);
     image.push_function(defined("00-heap-alloc", 2, 1, constant(64)));
     image.push_function(defined("01-heap-dealloc", 3, 0, vec![1]));
     let mut lifecycle = Table::new(0, 1);
@@ -614,15 +743,15 @@ fn multiple_work_artifact() -> (Vec<u8>, Vec<(u32, u8)>) {
     }
     image.push_function(Function::syscall(
         "zz-runtime-abort",
-        CallConv::Fast,
-        descriptor.params().to_vec(),
-        descriptor.returns().to_vec(),
+        CallingConvention::Fast,
+        vec![AbiParam::normal(AbiType::I32)],
+        vec![],
         Id::RuntimeAbort as u8,
     ));
 
     let function_count = u32::try_from(image.functions().len()).unwrap();
     let sections = [
-        pulley::encode(&image).unwrap(),
+        executable::encode(&image).unwrap(),
         work::encode(&lifecycle).unwrap(),
     ];
     let bytes = encode_container(
@@ -698,6 +827,72 @@ fn zero_and_non_power_of_two_alignment_fail_closed() {
             .kind(),
         ErrorKind::InvalidModule
     );
+}
+
+#[test]
+fn work_only_artifact_has_no_ordinary_invokable_entry() {
+    let artifact = PortableArtifact::decode(&artifact()).unwrap();
+    let memory = LinearMemory::new(artifact.memory_pages()).unwrap();
+    let events = Rc::new(RefCell::new(Vec::new()));
+    let host = CountingHost { events, trap: None };
+    let mut instance = artifact.instantiate(memory, host).unwrap();
+
+    assert_eq!(
+        instance
+            .invoke_entry(&[], Limits::default())
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidModule
+    );
+}
+
+#[cfg(feature = "compiler")]
+#[test]
+fn semantic_only_work_domain_retains_its_linked_record_engine() {
+    let mut module = polyasm::decode(&hybrid_artifact()).unwrap();
+    module.functions_mut()[0] = domain_function(
+        "a-heap-alloc",
+        vec![ValueType::U32; 2],
+        Some(ValueType::U32),
+        vec![ValueType::U32; 3],
+        vec![
+            Instruction::constant(ValueType::U32, 2, 64),
+            Instruction::return_(ValueType::U32, 2),
+        ],
+    );
+    module.functions_mut()[1] = domain_function(
+        "b-heap-dealloc",
+        vec![ValueType::U32; 3],
+        None,
+        vec![ValueType::U32; 3],
+        vec![Instruction::return_void()],
+    );
+    module.functions_mut()[2] = domain_function(
+        "c-work-alloc",
+        vec![ValueType::U32],
+        Some(ValueType::U32),
+        vec![ValueType::U32; 2],
+        vec![
+            Instruction::constant(ValueType::U32, 1, 4096),
+            Instruction::return_(ValueType::U32, 1),
+        ],
+    );
+    for (index, name) in [(5, "f-work-drop"), (6, "g-work-dealloc")] {
+        module.functions_mut()[index] = domain_function(
+            name,
+            vec![ValueType::U32],
+            None,
+            vec![ValueType::U32],
+            vec![Instruction::return_void()],
+        );
+    }
+    assert!(module.functions().iter().all(|function| {
+        function.code().iter().all(|instruction| {
+            instruction.opcode != polyasm::Opcode::PortableFallback
+        })
+    }));
+
+    assert!(PortableArtifact::for_domain(&module).unwrap().is_some());
 }
 
 #[test]
@@ -944,6 +1139,533 @@ fn a_supplied_placement_environment_publishes_exact_region_identities() {
 
 #[cfg(feature = "compiler")]
 #[test]
+fn disposable_lane_measurement_includes_real_dealloc_and_replans_fresh() {
+    let bytes = hybrid_artifact();
+    let workload = Workload::queries(1);
+    let host = ModuleDigest::from_bytes(b"work-lane-measurement-host");
+    let mut placement = AutoPlacement::local(workload).unwrap();
+    placement.environment_mut().host_identity = Some(host);
+    let module = PolyasmWorkModule::decode(&bytes)
+        .unwrap()
+        .with_placement_environment(placement.environment().clone());
+    let template = module.get(WORK_ID).unwrap();
+    let dealloc = template.work.function(Role::Dealloc);
+    let mut measurement = template
+        .instantiate_for_lane_measurement(
+            workload,
+            TEST_WORK_DEMAND,
+            lane_measurement_ticks,
+        )
+        .unwrap();
+
+    assert_eq!(measurement.start(), GuestPoll::Ready);
+    let measured = measurement.complete_lane_measurement().unwrap();
+    assert!(!measured.measurements.is_empty());
+    assert!(
+        measured
+            .measurements
+            .iter()
+            .any(|sample| sample.region.function == dealloc),
+        "the disposable epoch omitted real work Dealloc",
+    );
+    assert_eq!(
+        measurement.complete_lane_measurement().unwrap_err().kind(),
+        ErrorKind::MissingDemandBounds,
+    );
+
+    publish_lane_measurements(placement.environment_mut(), &measured).unwrap();
+    let mut optimized = PolyasmWorkModule::decode(&bytes)
+        .unwrap()
+        .with_placement_environment(placement.environment().clone())
+        .get(WORK_ID)
+        .unwrap()
+        .instantiate_with_workload_and_demand(workload, TEST_WORK_DEMAND)
+        .unwrap();
+    assert!(optimized.placement_evidence().unwrap().optimal);
+    assert_eq!(optimized.start(), GuestPoll::Ready);
+    optimized.complete_execution().unwrap();
+    let unit = WorkOutputIdentity::unit();
+    let evidence = optimized.execution_evidence();
+    assert!(evidence.invocations.len() > 1);
+    let selected = evidence.verify_selected_output_oracle(unit, unit).unwrap();
+    assert!(!selected.executions().is_empty());
+    assert!(selected.executions().iter().enumerate().all(
+        |(index, execution)| {
+            execution.completion_sequence() == index as u64
+        }
+    ));
+    assert_eq!(selected.module_digest(), optimized.module_digest());
+    assert_eq!(selected.output(), unit);
+    assert_eq!(selected.oracle(), unit);
+    assert!(
+        evidence
+            .verify_selected_output_oracle(
+                WorkOutputIdentity::u64(41),
+                WorkOutputIdentity::u64(42),
+            )
+            .is_err()
+    );
+    assert!(
+        evidence
+            .verify_selected_output_oracle(
+                WorkOutputIdentity::u64(0),
+                WorkOutputIdentity::i64(0),
+            )
+            .is_err()
+    );
+
+    let mut polyasm_evidence = evidence.clone();
+    let mut changed = 0_usize;
+    for event in &mut polyasm_evidence.backend {
+        if event.fallback_engine == Some(FallbackEngine::InternalWasm) {
+            event.fallback_engine = Some(FallbackEngine::PolyasmMachine);
+            changed += 1;
+        }
+    }
+    for execution in &mut polyasm_evidence.executions {
+        if execution.fallback_engine == Some(FallbackEngine::InternalWasm) {
+            execution.fallback_engine = Some(FallbackEngine::PolyasmMachine);
+        }
+    }
+    for invocation in &mut polyasm_evidence.invocations {
+        for event in &mut invocation.backend {
+            if event.fallback_engine == Some(FallbackEngine::InternalWasm) {
+                event.fallback_engine = Some(FallbackEngine::PolyasmMachine);
+            }
+        }
+        for execution in &mut invocation.executions {
+            if execution.fallback_engine == Some(FallbackEngine::InternalWasm) {
+                execution.fallback_engine =
+                    Some(FallbackEngine::PolyasmMachine);
+            }
+        }
+    }
+    assert!(changed != 0);
+    assert_eq!(
+        polyasm_evidence.verify_integrity().unwrap().wasm,
+        0,
+        "strict InternalWasm taxonomy must not absorb PolyasmMachine",
+    );
+    assert!(polyasm_evidence.verify_output_oracle(unit, unit).is_err());
+    let polyasm_receipt = polyasm_evidence
+        .verify_selected_output_oracle(unit, unit)
+        .unwrap();
+    let completed = polyasm_evidence
+        .backend
+        .iter()
+        .filter(|event| event.completed)
+        .collect::<Vec<_>>();
+    assert_eq!(polyasm_receipt.executions().len(), completed.len());
+    assert!(
+        polyasm_receipt
+            .executions()
+            .iter()
+            .zip(completed)
+            .all(|(receipt, event)| receipt.event() == event)
+    );
+    let polyasm_identity = polyasm_receipt
+        .executions()
+        .iter()
+        .find(|receipt| {
+            receipt.engine() == WorkSelectedExecutionEngine::PolyasmMachine
+        })
+        .unwrap()
+        .identity();
+    assert!(polyasm_receipt.executions().iter().any(|receipt| {
+        let event = receipt.event();
+        receipt.engine() == WorkSelectedExecutionEngine::PolyasmMachine
+            && receipt.identity() == polyasm_identity
+            && event.completed
+            && event.target == Target::Wasm
+            && event.activation.lane == ExecutionLane::Wasm
+            && event.scope == ExecutionScope::UserSpace
+            && event.fallback_engine == Some(FallbackEngine::PolyasmMachine)
+    }));
+
+    let fallback_event = polyasm_receipt
+        .executions()
+        .iter()
+        .find(|receipt| receipt.identity() == polyasm_identity)
+        .unwrap()
+        .event()
+        .clone();
+    let mut ebpf_fallback = fallback_event.clone();
+    ebpf_fallback.activation.lane = ExecutionLane::EbpfUser;
+    ebpf_fallback.activation.target = Target::Ebpf;
+    ebpf_fallback.activation.device = None;
+    ebpf_fallback.fallback_engine = Some(FallbackEngine::InternalWasm);
+    let ebpf_receipt =
+        super::evidence::selected_execution_receipts(&[ebpf_fallback.clone()])
+            .unwrap();
+    assert_eq!(
+        ebpf_receipt[0].engine(),
+        WorkSelectedExecutionEngine::InternalWasm,
+    );
+    assert_eq!(
+        ebpf_receipt[0].event().activation.lane,
+        ExecutionLane::EbpfUser
+    );
+
+    let mut verilog_fallback = ebpf_fallback.clone();
+    verilog_fallback.activation.lane = ExecutionLane::VerilogEmulator;
+    verilog_fallback.activation.target =
+        Target::Verilog(crate::AUTO_FPGA_TARGET.to_string());
+    verilog_fallback.activation.device =
+        Some(crate::AUTO_VERILOG_EMULATOR_DEVICE.to_string());
+    assert_eq!(
+        super::evidence::selected_execution_receipts(&[
+            verilog_fallback.clone(),
+        ])
+        .unwrap()[0]
+            .engine(),
+        WorkSelectedExecutionEngine::InternalWasm,
+    );
+    let mut wrong_verilog_board = verilog_fallback;
+    wrong_verilog_board.activation.target =
+        Target::Verilog("not-the-runtime-board".to_string());
+    assert!(
+        super::evidence::selected_execution_receipts(&[wrong_verilog_board,])
+            .is_err()
+    );
+
+    let native_target =
+        Target::Native(polyasm_compiler::target::NativeArchitecture::X86_64);
+    let mut native = fallback_event.clone();
+    native.activation.lane = ExecutionLane::OtherDevice;
+    native.activation.target = native_target.clone();
+    native.activation.device = None;
+    native.target = native_target;
+    native.scope = ExecutionScope::Native;
+    native.fallback_engine = None;
+    assert_eq!(
+        super::evidence::selected_execution_receipts(&[native]).unwrap()[0]
+            .engine(),
+        WorkSelectedExecutionEngine::Native,
+    );
+
+    let mut wrong_fallback_scope = ebpf_fallback.clone();
+    wrong_fallback_scope.scope = ExecutionScope::LinuxKernel;
+    assert!(
+        super::evidence::selected_execution_receipts(&[wrong_fallback_scope,])
+            .is_err()
+    );
+    let mut wrong_fallback_target = ebpf_fallback.clone();
+    wrong_fallback_target.target = Target::Ebpf;
+    assert!(
+        super::evidence::selected_execution_receipts(&[wrong_fallback_target,])
+            .is_err()
+    );
+    let mut wrong_activation_lane = ebpf_fallback.clone();
+    wrong_activation_lane.activation.lane = ExecutionLane::Wasm;
+    assert!(
+        super::evidence::selected_execution_receipts(&[wrong_activation_lane,])
+            .is_err()
+    );
+    let mut xdp_user = ebpf_fallback.clone();
+    xdp_user.activation.target = Target::Xdp;
+    assert!(super::evidence::selected_execution_receipts(&[xdp_user]).is_err());
+
+    let mut duplicate_identity =
+        super::evidence::selected_execution_receipts(&[
+            ebpf_fallback.clone(),
+            ebpf_fallback.clone(),
+        ])
+        .unwrap();
+    assert_eq!(
+        duplicate_identity[0].identity(),
+        duplicate_identity[1].identity()
+    );
+    assert_eq!(duplicate_identity[0].completion_sequence(), 0);
+    assert_eq!(duplicate_identity[1].completion_sequence(), 1);
+    duplicate_identity[1].completion_sequence = 0;
+    assert!(
+        super::evidence::verify_selected_completion_sequence(
+            &duplicate_identity,
+        )
+        .is_err()
+    );
+    let mut missing_fallback_engine = ebpf_fallback.clone();
+    missing_fallback_engine.fallback_engine = None;
+    assert!(
+        super::evidence::selected_execution_receipts(&[
+            missing_fallback_engine,
+        ])
+        .is_err()
+    );
+    assert!(
+        super::evidence::completion_sequence(u128::from(u64::MAX) + 1).is_err()
+    );
+
+    let mut wrong_polyasm_target = polyasm_evidence.clone();
+    for event in &mut wrong_polyasm_target.backend {
+        if event.identity == polyasm_identity {
+            event.target = Target::Ebpf;
+        }
+    }
+    for invocation in &mut wrong_polyasm_target.invocations {
+        for event in &mut invocation.backend {
+            if event.identity == polyasm_identity {
+                event.target = Target::Ebpf;
+            }
+        }
+        for execution in &mut invocation.executions {
+            if execution.identity == polyasm_identity {
+                execution.target = Target::Ebpf;
+            }
+        }
+    }
+    for execution in &mut wrong_polyasm_target.executions {
+        if execution.identity == polyasm_identity {
+            execution.target = Target::Ebpf;
+        }
+    }
+    assert!(
+        wrong_polyasm_target
+            .verify_selected_output_oracle(unit, unit)
+            .is_err()
+    );
+
+    let mut wrong_polyasm_lane = polyasm_evidence.clone();
+    for event in &mut wrong_polyasm_lane.backend {
+        if event.identity == polyasm_identity {
+            event.activation.lane = ExecutionLane::EbpfUser;
+        }
+    }
+    for invocation in &mut wrong_polyasm_lane.invocations {
+        for event in &mut invocation.backend {
+            if event.identity == polyasm_identity {
+                event.activation.lane = ExecutionLane::EbpfUser;
+            }
+        }
+        for execution in &mut invocation.executions {
+            if execution.identity == polyasm_identity {
+                execution.activation.lane = ExecutionLane::EbpfUser;
+            }
+        }
+    }
+    for execution in &mut wrong_polyasm_lane.executions {
+        if execution.identity == polyasm_identity {
+            execution.activation.lane = ExecutionLane::EbpfUser;
+        }
+    }
+    assert!(
+        wrong_polyasm_lane
+            .verify_selected_output_oracle(unit, unit)
+            .is_err()
+    );
+
+    let mut wrong_polyasm_engine = polyasm_evidence.clone();
+    for event in &mut wrong_polyasm_engine.backend {
+        if event.identity == polyasm_identity {
+            event.fallback_engine = Some(FallbackEngine::InternalWasm);
+        }
+    }
+    for invocation in &mut wrong_polyasm_engine.invocations {
+        for event in &mut invocation.backend {
+            if event.identity == polyasm_identity {
+                event.fallback_engine = Some(FallbackEngine::InternalWasm);
+            }
+        }
+    }
+    assert!(
+        wrong_polyasm_engine
+            .verify_selected_output_oracle(unit, unit)
+            .is_err()
+    );
+
+    let rebuild = |evidence: &mut WorkExecutionEvidence| {
+        evidence.backend = evidence
+            .invocations
+            .iter()
+            .flat_map(|invocation| invocation.backend.iter().cloned())
+            .collect();
+        evidence.executions = evidence
+            .invocations
+            .iter()
+            .flat_map(|invocation| invocation.executions.iter().cloned())
+            .collect();
+    };
+    let mut mixed_epoch = polyasm_evidence.clone();
+    let first_epoch = mixed_epoch.invocations[0]
+        .plan_epoch
+        .checked_add(1)
+        .unwrap();
+    mixed_epoch.invocations[0].plan_epoch = first_epoch;
+    for event in &mut mixed_epoch.invocations[0].backend {
+        event.identity.plan_epoch = first_epoch;
+    }
+    for execution in &mut mixed_epoch.invocations[0].executions {
+        execution.identity.plan_epoch = first_epoch;
+    }
+    for prepared in &mut mixed_epoch.invocations[0].preparations {
+        prepared.identity.plan_epoch = first_epoch;
+    }
+    rebuild(&mut mixed_epoch);
+    mixed_epoch.verify_integrity().unwrap();
+    assert!(
+        mixed_epoch
+            .verify_selected_output_oracle(unit, unit)
+            .is_err()
+    );
+
+    let mut mixed_placement = polyasm_evidence.clone();
+    mixed_placement.invocations[0]
+        .placement
+        .as_mut()
+        .unwrap()
+        .initial_states_examined += 1;
+    mixed_placement.verify_integrity().unwrap();
+    assert!(
+        mixed_placement
+            .verify_selected_output_oracle(unit, unit)
+            .is_err()
+    );
+
+    let mut mixed_bootstrap = polyasm_evidence.clone();
+    let bootstrap = mixed_bootstrap.invocations[0].placement.as_mut().unwrap();
+    bootstrap.optimal = false;
+    bootstrap.paper = None;
+    bootstrap.proof = GlobalPlacementProof::PortableBootstrap;
+    assert!(
+        mixed_bootstrap
+            .verify_selected_output_oracle(unit, unit)
+            .is_err()
+    );
+
+    let mut forged_portable = optimized
+        .execution_evidence()
+        .invocations()
+        .first()
+        .unwrap()
+        .clone();
+    let forged_placement = forged_portable.placement.as_mut().unwrap();
+    assert_eq!(
+        forged_placement.proof,
+        GlobalPlacementProof::ExhaustiveFixedCharge,
+    );
+    forged_placement.optimal = false;
+    forged_placement.paper = None;
+    forged_placement.proof = GlobalPlacementProof::PortableBootstrap;
+    assert!(forged_portable.verify().is_err());
+}
+
+#[cfg(feature = "compiler")]
+#[test]
+fn actual_non_wasm_work_lifecycle_joins_coordinator_and_backend_receipts() {
+    let bytes = hybrid_artifact();
+    let workload = Workload::queries(1);
+    let host = ModuleDigest::from_bytes(b"actual-non-wasm-lifecycle-host");
+    let mut placement = AutoPlacement::local(workload).unwrap();
+    placement.environment_mut().host_identity = Some(host);
+    let discovered = PolyasmWorkModule::decode(&bytes)
+        .unwrap()
+        .with_placement_environment(placement.environment().clone())
+        .get(WORK_ID)
+        .unwrap()
+        .instantiate_with_workload_and_demand(workload, TEST_WORK_DEMAND)
+        .unwrap();
+    let mut activations = Vec::new();
+    let mut observations = Vec::new();
+    for prepared in discovered.region_preparations() {
+        for candidate in &prepared.candidates {
+            let Some(region) = candidate.region_telemetry.clone() else {
+                continue;
+            };
+            if !activations.contains(&region.activation) {
+                activations.push(region.activation.clone());
+            }
+            observations.push((
+                region,
+                if candidate.activation.lane == ExecutionLane::Wasm {
+                    1_000_000
+                } else {
+                    1
+                },
+            ));
+        }
+    }
+    assert!(!observations.is_empty());
+    assert!(observations.iter().any(|(_, value)| *value == 1));
+    let mut sequence = 1_u64;
+    for activation in activations {
+        placement.environment_mut().telemetry.push_activation(
+            ActivationTelemetrySample {
+                activation,
+                host: Some(host),
+                kind: MetricKind::ExecutionSetupNs,
+                origin: MetricOrigin::Runtime,
+                sequence,
+                value: 1,
+            },
+        );
+        sequence = sequence.checked_add(1).unwrap();
+    }
+    for (region, value) in observations {
+        placement.environment_mut().telemetry.push_region(
+            RegionTelemetrySample {
+                region: region.clone(),
+                kind: MetricKind::RegionPreparationNs,
+                origin: MetricOrigin::Runtime,
+                sequence,
+                value: 1,
+            },
+        );
+        sequence = sequence.checked_add(1).unwrap();
+        placement.environment_mut().telemetry.push_region(
+            RegionTelemetrySample {
+                region,
+                kind: MetricKind::RegionExecutionNsPerVisit,
+                origin: MetricOrigin::Runtime,
+                sequence,
+                value,
+            },
+        );
+        sequence = sequence.checked_add(1).unwrap();
+    }
+
+    let mut work = PolyasmWorkModule::decode(&bytes)
+        .unwrap()
+        .with_placement_environment(placement.environment().clone())
+        .get(WORK_ID)
+        .unwrap()
+        .instantiate_with_workload_and_demand(workload, TEST_WORK_DEMAND)
+        .unwrap();
+    assert_eq!(work.start(), GuestPoll::Ready);
+    let evidence = work.execution_evidence();
+    evidence.verify_integrity().unwrap();
+    let event = evidence
+        .backend_executions()
+        .iter()
+        .find(|event| {
+            event.completed
+                && event.target != Target::Wasm
+                && event.fallback_engine.is_none()
+        })
+        .unwrap();
+    assert!(event.receipt_cycles_are_valid());
+    let execution = evidence
+        .region_executions()
+        .iter()
+        .find(|execution| execution.identity == event.identity)
+        .unwrap();
+    assert_eq!(execution.route, RegionRoute::Backend);
+    assert!(execution.offload_attempted);
+    assert!(execution.offload_completed);
+    assert!(!execution.fallback_completed);
+    assert_eq!(execution.fallback_engine, None);
+    assert_eq!(execution.activation, event.activation);
+    assert_eq!(execution.block, event.block);
+    assert_eq!(execution.function, event.function_index);
+    assert_eq!(execution.scope, Some(event.scope));
+    assert_eq!(execution.target, event.target);
+    assert_ne!(event.identity.invocation_id, 0);
+    assert_ne!(event.identity.plan_epoch, 0);
+    work.complete_execution().unwrap();
+    work.execution_evidence().verify_integrity().unwrap();
+}
+
+#[cfg(feature = "compiler")]
+#[test]
 fn hybrid_work_requires_and_enforces_complete_lifecycle_demand() {
     let module = PolyasmWorkModule::decode(&hybrid_artifact()).unwrap();
     let template = module.get(WORK_ID).unwrap();
@@ -1053,7 +1775,7 @@ fn conservative_completion_consumes_dealloc_once_and_rejects_unready_work() {
                     prepared.device.clone(),
                     prepared.function,
                     prepared.ready,
-                    prepared.region_sequence,
+                    prepared.identity.region_sequence,
                     prepared.scope,
                     prepared.target.clone(),
                     prepared.visits,
@@ -1412,28 +2134,48 @@ fn every_hybrid_lifecycle_role_retains_its_complete_invocation_vector() {
     assert_eq!(work.start(), GuestPoll::Ready);
     assert_eq!(work.invoke(Role::Poll).unwrap(), 1);
     let evidence = work.execution_evidence();
+    evidence.verify_integrity().unwrap();
     assert_eq!(evidence.invocations().len(), 2);
     assert!(evidence.invocations().iter().all(|invocation| {
         !invocation.region_executions().is_empty()
             && invocation.plan_epoch() == work.plan_epoch()
     }));
-    let first_invocation =
-        evidence.invocations()[0].region_executions()[0].invocation_id;
-    let second_invocation =
-        evidence.invocations()[1].region_executions()[0].invocation_id;
+    let first_invocation = evidence.invocations()[0].region_executions()[0]
+        .identity
+        .invocation_id;
+    let second_invocation = evidence.invocations()[1].region_executions()[0]
+        .identity
+        .invocation_id;
     assert_ne!(first_invocation, second_invocation);
-    assert!(
-        evidence.invocations()[0]
-            .region_executions()
-            .iter()
-            .all(|execution| execution.invocation_id == first_invocation)
-    );
-    assert!(
-        evidence.invocations()[1]
-            .region_executions()
-            .iter()
-            .all(|execution| execution.invocation_id == second_invocation)
-    );
+    assert!(evidence.invocations()[0].region_executions().iter().all(
+        |execution| { execution.identity.invocation_id == first_invocation }
+    ));
+    assert!(evidence.invocations()[1].region_executions().iter().all(
+        |execution| { execution.identity.invocation_id == second_invocation }
+    ));
+
+    let mut skipped = evidence.clone();
+    for prepared in &mut skipped.invocations[1].preparations {
+        prepared.identity.invocation_id = 77;
+    }
+    for execution in &mut skipped.invocations[1].executions {
+        execution.identity.invocation_id = 77;
+    }
+    for event in &mut skipped.invocations[1].backend {
+        event.identity.invocation_id = 77;
+    }
+    for execution in &mut skipped.executions {
+        if execution.identity.invocation_id == second_invocation {
+            execution.identity.invocation_id = 77;
+        }
+    }
+    for event in &mut skipped.backend {
+        if event.identity.invocation_id == second_invocation {
+            event.identity.invocation_id = 77;
+        }
+    }
+    skipped.invocations[1].verify().unwrap();
+    assert!(skipped.verify_integrity().is_err());
 }
 
 #[cfg(feature = "compiler")]
@@ -1519,7 +2261,7 @@ fn request_workload_replans_transactionally_without_input_only_target_claims() {
         small_selected_plan
     );
     assert!(work.region_preparations().iter().all(|prepared| {
-        prepared.plan_epoch == work.plan_epoch()
+        prepared.identity.plan_epoch == work.plan_epoch()
             && prepared.target == Target::Wasm
     }));
     assert_eq!(work.workload(), Some(workload(256)));
@@ -1618,11 +2360,15 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     let candidate_availability = planned.candidate_availability().to_vec();
     let placement = planned.placement_evidence().unwrap().clone();
     let demand_roots = placement.demand_roots.clone();
+    let module_digest = planned.module_digest();
 
     let mut preparations = planned.region_preparations().to_vec();
     for prepared in &mut preparations {
-        prepared.invocation_id = 7;
-        prepared.plan_epoch = 3;
+        prepared.identity = ExecutionIdentity {
+            invocation_id: 7,
+            plan_epoch: 3,
+            region_sequence: prepared.identity.region_sequence,
+        };
     }
     let selected = preparations
         .iter()
@@ -1644,12 +2390,14 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
                 function: executions
                     .first()
                     .map_or(0, |execution| execution.function),
+                module_digest,
                 placement: Some(placement.clone()),
                 plan_epoch: 3,
                 preparations: preparations.to_vec(),
             }],
             backend,
             executions,
+            module_digest,
         }
     };
     let executions = selected
@@ -1659,13 +2407,13 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
             block: prepared.block,
             device: prepared.device.clone(),
             fallback_completed: prepared.target == Target::Wasm,
+            fallback_engine: (prepared.target == Target::Wasm)
+                .then_some(crate::FallbackEngine::InternalWasm),
             function: prepared.function,
-            invocation_id: 7,
+            identity: prepared.identity,
             offload_attempted: prepared.target != Target::Wasm,
             offload_completed: prepared.target != Target::Wasm,
             prepared: prepared.ready,
-            plan_epoch: 3,
-            region_sequence: prepared.region_sequence,
             route: RegionRoute::Backend,
             scope: prepared.scope,
             target: prepared.target.clone(),
@@ -1673,18 +2421,16 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         .collect::<Vec<_>>();
     let backend = selected
         .iter()
-        .enumerate()
-        .map(|(index, prepared)| BackendExecution {
+        .map(|prepared| BackendExecution {
             activation: prepared.activation.clone(),
             block: prepared.block,
             completed: true,
             cycles: None,
             device: prepared.device.clone(),
-            function: alloc::format!("function-{index}"),
+            fallback_engine: (prepared.target == Target::Wasm)
+                .then_some(FallbackEngine::InternalWasm),
             function_index: prepared.function,
-            invocation_id: 7,
-            plan_epoch: 3,
-            region_sequence: prepared.region_sequence,
+            identity: prepared.identity,
             scope: prepared.scope.unwrap(),
             target: prepared.target.clone(),
         })
@@ -1702,6 +2448,327 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         }
     );
     assert!(evidence.verify().is_err());
+    let unit = WorkOutputIdentity::unit();
+    assert!(super::evidence::selected_execution_receipts(&[]).is_err());
+    assert!(evidence.verify_output_oracle(unit, unit).is_err());
+    assert!(
+        evidence.verify_selected_output_oracle(unit, unit).is_err(),
+        "portable bootstrap must not become production selected evidence",
+    );
+
+    let mut missing_artifact = evidence.clone();
+    missing_artifact.module_digest = ModuleDigest::ZERO;
+    assert!(missing_artifact.verify_integrity().is_err());
+    let mut mismatched_artifact = evidence.clone();
+    mismatched_artifact.invocations[0].module_digest =
+        ModuleDigest::from_bytes(b"different loaded artifact");
+    assert!(mismatched_artifact.verify_integrity().is_err());
+
+    let invocation = &evidence.invocations[0];
+    invocation.verify().unwrap();
+    let selected_reference = invocation
+        .preparations
+        .iter()
+        .filter(|prepared| prepared.visits != 0)
+        .find_map(|prepared| {
+            prepared
+                .candidates
+                .iter()
+                .find(|candidate| {
+                    candidate.activation == prepared.activation
+                        && candidate.reference_only
+                        && candidate.target == Target::Wasm
+                })
+                .map(|candidate| {
+                    (
+                        prepared.function,
+                        prepared.block,
+                        candidate.activation.clone(),
+                    )
+                })
+        })
+        .unwrap();
+    for (reason, available) in [
+        (CandidateAvailabilityReason::InternalWasm, true),
+        (CandidateAvailabilityReason::Ready, true),
+        (CandidateAvailabilityReason::MissingRuntime, false),
+        (CandidateAvailabilityReason::NonTransactionalRuntime, false),
+        (CandidateAvailabilityReason::PrepareRejected, false),
+    ] {
+        let mut forged_reference = invocation.clone();
+        let record = forged_reference
+            .candidate_availability
+            .iter_mut()
+            .find(|record| {
+                record.function == selected_reference.0
+                    && record.block == selected_reference.1
+                    && record.activation == selected_reference.2
+            })
+            .unwrap();
+        record.available = available;
+        record.reason = reason;
+        assert!(forged_reference.verify().is_err());
+    }
+    let mut selected_nonreference = invocation.clone();
+    selected_nonreference
+        .preparations
+        .iter_mut()
+        .find(|prepared| {
+            prepared.function == selected_reference.0
+                && prepared.block == selected_reference.1
+        })
+        .unwrap()
+        .candidates
+        .iter_mut()
+        .find(|candidate| candidate.activation == selected_reference.2)
+        .unwrap()
+        .reference_only = false;
+    assert!(selected_nonreference.verify().is_err());
+
+    let deferred_missing_telemetry = invocation
+        .preparations
+        .iter()
+        .filter(|prepared| prepared.visits != 0)
+        .flat_map(|prepared| {
+            prepared.candidates.iter().filter_map(|candidate| {
+                (!candidate.reference_only
+                    && candidate.environment_available
+                    && !candidate.region_telemetry_available
+                    && invocation.candidate_availability.iter().any(|record| {
+                        record.function == prepared.function
+                            && record.block == prepared.block
+                            && record.activation == candidate.activation
+                            && !record.available
+                            && record.reason
+                                == CandidateAvailabilityReason::BootstrapDeferred
+                    }))
+                .then_some((
+                    prepared.function,
+                    prepared.block,
+                    candidate.activation.clone(),
+                ))
+            })
+        })
+        .collect::<Vec<_>>();
+    assert!(deferred_missing_telemetry.len() > 1);
+    for (wasm, reason) in [
+        (true, CandidateAvailabilityReason::InternalWasm),
+        (false, CandidateAvailabilityReason::Ready),
+    ] {
+        let (function, block, activation) = deferred_missing_telemetry
+            .iter()
+            .find(|(_, _, activation)| {
+                (activation.lane == ExecutionLane::Wasm) == wasm
+                    && (activation.target == Target::Wasm) == wasm
+            })
+            .unwrap();
+        let mut forged_available = invocation.clone();
+        forged_available
+            .preparations
+            .iter_mut()
+            .find(|prepared| {
+                prepared.function == *function && prepared.block == *block
+            })
+            .unwrap()
+            .candidates
+            .iter_mut()
+            .find(|candidate| candidate.activation == *activation)
+            .unwrap()
+            .region_telemetry_available = true;
+        let record = forged_available
+            .candidate_availability
+            .iter_mut()
+            .find(|record| {
+                record.function == *function
+                    && record.block == *block
+                    && record.activation == *activation
+            })
+            .unwrap();
+        record.available = true;
+        record.reason = reason;
+        assert!(forged_available.verify().is_err());
+    }
+    let wasm_environment_candidate = invocation
+        .preparations
+        .iter()
+        .flat_map(|prepared| {
+            prepared.candidates.iter().filter_map(|candidate| {
+                (!candidate.reference_only
+                    && candidate.environment_available
+                    && candidate.target == Target::Wasm
+                    && candidate.activation != prepared.activation)
+                    .then_some((
+                        prepared.function,
+                        prepared.block,
+                        candidate.activation.clone(),
+                    ))
+            })
+        })
+        .next()
+        .unwrap();
+    let mut unavailable_wasm = invocation.clone();
+    unavailable_wasm
+        .preparations
+        .iter_mut()
+        .find(|prepared| {
+            prepared.function == wasm_environment_candidate.0
+                && prepared.block == wasm_environment_candidate.1
+        })
+        .unwrap()
+        .candidates
+        .iter_mut()
+        .find(|candidate| candidate.activation == wasm_environment_candidate.2)
+        .unwrap()
+        .environment_available = false;
+    let unavailable_wasm_record = unavailable_wasm
+        .candidate_availability
+        .iter_mut()
+        .find(|record| {
+            record.function == wasm_environment_candidate.0
+                && record.block == wasm_environment_candidate.1
+                && record.activation == wasm_environment_candidate.2
+        })
+        .unwrap();
+    unavailable_wasm_record.available = false;
+    unavailable_wasm_record.reason =
+        CandidateAvailabilityReason::EnvironmentUnavailable;
+    unavailable_wasm.verify().unwrap();
+    let (telemetry_function, telemetry_block, telemetry_activation) =
+        deferred_missing_telemetry
+            .iter()
+            .find(|(_, _, activation)| {
+                activation.lane != ExecutionLane::Wasm
+                    && activation.target != Target::Wasm
+            })
+            .unwrap();
+    let mut non_wasm_reference = invocation.clone();
+    non_wasm_reference
+        .preparations
+        .iter_mut()
+        .find(|prepared| {
+            prepared.function == *telemetry_function
+                && prepared.block == *telemetry_block
+        })
+        .unwrap()
+        .candidates
+        .iter_mut()
+        .find(|candidate| candidate.activation == *telemetry_activation)
+        .unwrap()
+        .reference_only = true;
+    non_wasm_reference.verify().unwrap();
+    for (reason, available) in [
+        (CandidateAvailabilityReason::Ready, true),
+        (CandidateAvailabilityReason::MissingRuntime, false),
+        (CandidateAvailabilityReason::NonTransactionalRuntime, false),
+        (CandidateAvailabilityReason::PrepareRejected, false),
+    ] {
+        let mut forged_reference = non_wasm_reference.clone();
+        let record = forged_reference
+            .candidate_availability
+            .iter_mut()
+            .find(|record| {
+                record.function == *telemetry_function
+                    && record.block == *telemetry_block
+                    && record.activation == *telemetry_activation
+            })
+            .unwrap();
+        record.available = available;
+        record.reason = reason;
+        assert!(forged_reference.verify().is_err());
+    }
+    for reason in [
+        CandidateAvailabilityReason::PrepareRejected,
+        CandidateAvailabilityReason::MissingRuntime,
+        CandidateAvailabilityReason::NonTransactionalRuntime,
+    ] {
+        let mut executor_negative = invocation.clone();
+        executor_negative
+            .candidate_availability
+            .iter_mut()
+            .find(|record| {
+                record.function == *telemetry_function
+                    && record.block == *telemetry_block
+                    && record.activation == *telemetry_activation
+            })
+            .unwrap()
+            .reason = reason;
+        executor_negative.verify().unwrap();
+    }
+    for reason in [
+        CandidateAvailabilityReason::MissingTelemetry,
+        CandidateAvailabilityReason::EnvironmentUnavailable,
+    ] {
+        let mut wrong_static_reason = invocation.clone();
+        wrong_static_reason
+            .candidate_availability
+            .iter_mut()
+            .find(|record| {
+                record.function == *telemetry_function
+                    && record.block == *telemetry_block
+                    && record.activation == *telemetry_activation
+            })
+            .unwrap()
+            .reason = reason;
+        assert!(wrong_static_reason.verify().is_err());
+    }
+    let mut forged_bootstrap_deferred = invocation.clone();
+    let forged_placement =
+        forged_bootstrap_deferred.placement.as_mut().unwrap();
+    forged_placement.optimal = true;
+    forged_placement.proof = GlobalPlacementProof::ExhaustiveFixedCharge;
+    assert!(forged_bootstrap_deferred.verify().is_err());
+
+    let mut reordered_backend = invocation.clone();
+    reordered_backend.backend.swap(0, 1);
+    assert!(reordered_backend.verify().is_err());
+    let bounded_execution_index = 0;
+    let bounded_identity =
+        invocation.executions[bounded_execution_index].identity;
+    let bounded_index = invocation
+        .preparations
+        .iter()
+        .position(|prepared| prepared.identity == bounded_identity)
+        .unwrap();
+    let reached = invocation
+        .executions
+        .iter()
+        .filter(|execution| execution.identity == bounded_identity)
+        .count();
+    assert_ne!(reached, 0);
+    let bounded_backend_index = invocation
+        .backend
+        .iter()
+        .position(|event| event.identity == bounded_identity)
+        .unwrap();
+    let mut exceeded_visits = invocation.clone();
+    exceeded_visits.preparations[bounded_index].visits =
+        u128::try_from(reached).unwrap();
+    let duplicate_execution =
+        exceeded_visits.executions[bounded_execution_index].clone();
+    let duplicate_backend =
+        exceeded_visits.backend[bounded_backend_index].clone();
+    exceeded_visits
+        .executions
+        .insert(bounded_execution_index + 1, duplicate_execution);
+    exceeded_visits
+        .backend
+        .insert(bounded_backend_index + 1, duplicate_backend);
+    assert!(exceeded_visits.verify().is_err());
+    let relabeled_function = invocation
+        .executions
+        .iter()
+        .map(|execution| execution.function)
+        .find(|&function| {
+            function != invocation.function
+                && invocation
+                    .demand_roots
+                    .iter()
+                    .any(|root| root.function == function)
+        })
+        .unwrap();
+    let mut relabeled_invocation = evidence.clone();
+    relabeled_invocation.invocations[0].function = relabeled_function;
+    assert!(relabeled_invocation.verify_integrity().is_err());
 
     let mut reused_invocation = evidence.clone();
     reused_invocation
@@ -1715,23 +2782,28 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         .push(evidence.invocations[0].clone());
     assert!(reused_invocation.verify_integrity().is_err());
 
-    let mut control = executions[0].clone();
-    control.fallback_completed = false;
-    control.offload_attempted = false;
-    control.offload_completed = false;
-    control.route = RegionRoute::Control;
-    WorkInvocationEvidence {
+    let mut control_execution = executions[0].clone();
+    control_execution.fallback_completed = false;
+    control_execution.fallback_engine = None;
+    control_execution.offload_attempted = false;
+    control_execution.offload_completed = false;
+    control_execution.route = RegionRoute::Control;
+    let control_evidence = WorkInvocationEvidence {
         backend: Vec::new(),
         candidate_availability: candidate_availability.clone(),
         demand_roots: demand_roots.clone(),
-        executions: vec![control],
+        executions: vec![control_execution],
         function: executions[0].function,
+        module_digest,
         placement: Some(placement.clone()),
         plan_epoch: 3,
         preparations: preparations.clone(),
-    }
-    .verify()
-    .unwrap();
+    };
+    control_evidence.verify().unwrap();
+    let mut engine_on_control = control_evidence.clone();
+    engine_on_control.executions[0].fallback_engine =
+        Some(FallbackEngine::InternalWasm);
+    assert!(engine_on_control.verify().is_err());
 
     let deferred_index = preparations
         .iter()
@@ -1739,6 +2811,75 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         .unwrap();
     let deferred = evidence.invocations[0].clone();
     deferred.verify().unwrap();
+    let (zero_function, zero_block, zero_activation) = deferred
+        .preparations
+        .iter()
+        .filter(|prepared| prepared.visits == 0)
+        .flat_map(|prepared| {
+            prepared.candidates.iter().filter_map(|candidate| {
+                (!candidate.reference_only
+                    && candidate.environment_available
+                    && !candidate.region_telemetry_available
+                    && candidate.activation.lane != ExecutionLane::Wasm
+                    && candidate.target != Target::Wasm
+                    && deferred.candidate_availability.iter().any(|record| {
+                        record.function == prepared.function
+                            && record.block == prepared.block
+                            && record.activation == candidate.activation
+                            && !record.available
+                            && record.reason
+                                == CandidateAvailabilityReason::MissingTelemetry
+                    }))
+                .then_some((
+                    prepared.function,
+                    prepared.block,
+                    candidate.activation.clone(),
+                ))
+            })
+        })
+        .next()
+        .unwrap();
+    for reason in [
+        CandidateAvailabilityReason::MissingRuntime,
+        CandidateAvailabilityReason::NonTransactionalRuntime,
+        CandidateAvailabilityReason::PrepareRejected,
+    ] {
+        let mut forged_zero_visit = deferred.clone();
+        forged_zero_visit
+            .candidate_availability
+            .iter_mut()
+            .find(|record| {
+                record.function == zero_function
+                    && record.block == zero_block
+                    && record.activation == zero_activation
+            })
+            .unwrap()
+            .reason = reason;
+        assert!(forged_zero_visit.verify().is_err());
+    }
+
+    let mut wrong_fallback_engine = deferred.clone();
+    wrong_fallback_engine.executions[0].fallback_engine =
+        Some(crate::FallbackEngine::PolyasmMachine);
+    assert!(wrong_fallback_engine.verify().is_err());
+
+    let mut wrong_backend_fallback_engine = deferred.clone();
+    let fallback = wrong_backend_fallback_engine
+        .backend
+        .iter_mut()
+        .find(|event| event.fallback_engine.is_some())
+        .unwrap();
+    fallback.fallback_engine = Some(FallbackEngine::PolyasmMachine);
+    assert!(wrong_backend_fallback_engine.verify().is_err());
+
+    let mut wrong_backend_fallback_cycles = deferred.clone();
+    wrong_backend_fallback_cycles
+        .backend
+        .iter_mut()
+        .find(|event| event.fallback_engine.is_some())
+        .unwrap()
+        .cycles = Some(1);
+    assert!(wrong_backend_fallback_cycles.verify().is_err());
 
     let mut wrong_deferred_objective = deferred.clone();
     {
@@ -1766,13 +2907,12 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         block: prepared.block,
         device: prepared.device.clone(),
         fallback_completed: false,
+        fallback_engine: None,
         function: prepared.function,
-        invocation_id: prepared.invocation_id,
+        identity: prepared.identity,
         offload_attempted: false,
         offload_completed: false,
         prepared: false,
-        plan_epoch: prepared.plan_epoch,
-        region_sequence: prepared.region_sequence,
         route: RegionRoute::Control,
         scope: None,
         target: prepared.target.clone(),
@@ -1799,61 +2939,6 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     });
     prepared.visits = 1;
     assert!(forged_deferred.verify().is_err());
-
-    let loop_execution = executions[0].clone();
-    let loop_backend = backend[0].clone();
-    WorkInvocationEvidence {
-        backend: vec![
-            loop_backend.clone(),
-            loop_backend.clone(),
-            loop_backend.clone(),
-        ],
-        candidate_availability: candidate_availability.clone(),
-        demand_roots: demand_roots.clone(),
-        executions: vec![
-            loop_execution.clone(),
-            loop_execution.clone(),
-            loop_execution.clone(),
-        ],
-        function: executions[0].function,
-        placement: Some(placement.clone()),
-        plan_epoch: 3,
-        preparations: preparations.clone(),
-    }
-    .verify()
-    .unwrap();
-    for backend_visits in [2, 4] {
-        assert!(
-            WorkInvocationEvidence {
-                backend: vec![loop_backend.clone(); backend_visits],
-                candidate_availability: candidate_availability.clone(),
-                demand_roots: demand_roots.clone(),
-                executions: vec![loop_execution.clone(); 3],
-                function: executions[0].function,
-                placement: Some(placement.clone()),
-                plan_epoch: 3,
-                preparations: preparations.clone(),
-            }
-            .verify()
-            .is_err()
-        );
-    }
-    for route_visits in [2, 4] {
-        assert!(
-            WorkInvocationEvidence {
-                backend: vec![loop_backend.clone(); 3],
-                candidate_availability: candidate_availability.clone(),
-                demand_roots: demand_roots.clone(),
-                executions: vec![loop_execution.clone(); route_visits],
-                function: executions[0].function,
-                placement: Some(placement.clone()),
-                plan_epoch: 3,
-                preparations: preparations.clone(),
-            }
-            .verify()
-            .is_err()
-        );
-    }
 
     let mut missing_availability = candidate_availability.clone();
     missing_availability.pop();
@@ -1959,15 +3044,36 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
 
     let mut zero_invocation = evidence.invocations[0].clone();
     for prepared in &mut zero_invocation.preparations {
-        prepared.invocation_id = 0;
+        prepared.identity.invocation_id = 0;
     }
     for execution in &mut zero_invocation.executions {
-        execution.invocation_id = 0;
+        execution.identity.invocation_id = 0;
     }
     for event in &mut zero_invocation.backend {
-        event.invocation_id = 0;
+        event.identity = ExecutionIdentity {
+            invocation_id: 0,
+            ..event.identity
+        };
     }
     assert!(zero_invocation.verify().is_err());
+
+    let mut maximum_invocation = evidence.clone();
+    for prepared in &mut maximum_invocation.invocations[0].preparations {
+        prepared.identity.invocation_id = u64::MAX;
+    }
+    for execution in &mut maximum_invocation.invocations[0].executions {
+        execution.identity.invocation_id = u64::MAX;
+    }
+    for event in &mut maximum_invocation.invocations[0].backend {
+        event.identity.invocation_id = u64::MAX;
+    }
+    for execution in &mut maximum_invocation.executions {
+        execution.identity.invocation_id = u64::MAX;
+    }
+    for event in &mut maximum_invocation.backend {
+        event.identity.invocation_id = u64::MAX;
+    }
+    assert!(maximum_invocation.verify_integrity().is_err());
 
     let mut duplicated_backend = backend.clone();
     duplicated_backend.push(backend[0].clone());
@@ -2020,7 +3126,10 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     );
 
     let mut wrong_invocation = backend.clone();
-    wrong_invocation[1].invocation_id = 8;
+    wrong_invocation[1].identity = ExecutionIdentity {
+        invocation_id: 8,
+        ..wrong_invocation[1].identity
+    };
     assert!(
         execution_evidence(
             &preparations,
@@ -2032,7 +3141,10 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     );
 
     let mut wrong_epoch = executions.clone();
-    wrong_epoch[2].plan_epoch = 4;
+    wrong_epoch[2].identity = ExecutionIdentity {
+        plan_epoch: 4,
+        ..wrong_epoch[2].identity
+    };
     assert!(
         execution_evidence(&preparations, backend.clone(), wrong_epoch)
             .verify()
@@ -2040,12 +3152,81 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     );
 
     let mut wrong_sequence = backend.clone();
-    wrong_sequence[3].region_sequence = 77;
+    wrong_sequence[3].identity = ExecutionIdentity {
+        region_sequence: 77,
+        ..wrong_sequence[3].identity
+    };
     assert!(
         execution_evidence(&preparations, wrong_sequence, executions.clone(),)
             .verify()
             .is_err()
     );
+
+    let original_sequence = selected[0].identity.region_sequence;
+    assert!(
+        preparations
+            .iter()
+            .all(|prepared| prepared.identity.region_sequence != 77)
+    );
+    let mut forged_preparations = preparations.clone();
+    forged_preparations
+        .iter_mut()
+        .find(|prepared| prepared.identity.region_sequence == original_sequence)
+        .unwrap()
+        .identity
+        .region_sequence = 77;
+    let mut forged_executions = executions.clone();
+    forged_executions
+        .iter_mut()
+        .find(|execution| {
+            execution.identity.region_sequence == original_sequence
+        })
+        .unwrap()
+        .identity
+        .region_sequence = 77;
+    let mut forged_backend = backend.clone();
+    forged_backend
+        .iter_mut()
+        .find(|event| event.identity.region_sequence == original_sequence)
+        .unwrap()
+        .identity
+        .region_sequence = 77;
+    assert!(
+        execution_evidence(
+            &forged_preparations,
+            forged_backend,
+            forged_executions,
+        )
+        .verify()
+        .is_err()
+    );
+
+    let first_identity = selected[0].identity;
+    let second_identity = selected[1].identity;
+    let swap_region_sequence = |identity: ExecutionIdentity| {
+        let region_sequence = if identity == first_identity {
+            second_identity.region_sequence
+        } else if identity == second_identity {
+            first_identity.region_sequence
+        } else {
+            identity.region_sequence
+        };
+        ExecutionIdentity {
+            region_sequence,
+            ..identity
+        }
+    };
+    let mut reordered_sequence = evidence.invocations[0].clone();
+    for prepared in &mut reordered_sequence.preparations {
+        prepared.identity = swap_region_sequence(prepared.identity);
+    }
+    for execution in &mut reordered_sequence.executions {
+        execution.identity = swap_region_sequence(execution.identity);
+    }
+    for event in &mut reordered_sequence.backend {
+        event.identity = swap_region_sequence(event.identity);
+    }
+    assert!(reordered_sequence.verify().is_err());
 
     let mut wrong_device = backend.clone();
     wrong_device[2].device = Some(alloc::string::String::from("wrong"));
@@ -2107,6 +3288,22 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     let mut flattened_mismatch = evidence.clone();
     flattened_mismatch.backend.swap(0, 1);
     assert!(flattened_mismatch.verify().is_err());
+}
+
+#[cfg(feature = "compiler")]
+#[test]
+fn workload_output_identity_is_typed_and_exact() {
+    let first = WorkOutputIdentity::u64(0x0102_0304_0506_0708);
+    assert_eq!(first, WorkOutputIdentity::u64(0x0102_0304_0506_0708));
+    assert_ne!(first, WorkOutputIdentity::u64(0x0102_0304_0506_0709));
+    assert_ne!(first, WorkOutputIdentity::i64(0x0102_0304_0506_0708));
+    assert_ne!(
+        first,
+        WorkOutputIdentity::bytes(&0x0102_0304_0506_0708_u64.to_le_bytes())
+    );
+    assert_eq!(WorkOutputIdentity::unit(), WorkOutputIdentity::unit());
+    assert_ne!(WorkOutputIdentity::unit(), WorkOutputIdentity::bytes(&[]));
+    assert_eq!(first.to_string(), format!("u64:{}", first.digest()));
 }
 
 #[test]
@@ -2248,7 +3445,7 @@ fn missing_lifecycle_and_wrong_role_abi_fail_before_instantiation() {
         ErrorKind::InvalidModule
     );
 
-    let mut image = pulley::decode(&sections[0]).unwrap();
+    let mut image = executable::decode(&sections[0]).unwrap();
     image.push_function(defined("z-invalid-poll", 1, 1, vec![66, 0, 1]));
     let mut lifecycle = Table::new(0, 1);
     lifecycle.push(Work::new(WORK_ID, 2, 3, 7, 5, 6, Vec::new()));
@@ -2257,7 +3454,7 @@ fn missing_lifecycle_and_wrong_role_abi_fail_before_instantiation() {
         Header::new(1, image.entry(), function_count, 0),
         &[],
         &[
-            pulley::encode(&image).unwrap(),
+            executable::encode(&image).unwrap(),
             work::encode(&lifecycle).unwrap(),
         ],
     )

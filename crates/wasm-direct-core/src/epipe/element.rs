@@ -4,7 +4,7 @@ use alloc::{boxed::Box, vec::Vec};
 use core::{mem, pin::Pin};
 
 use itertools::Itertools;
-pub use serde_json::{Value, from_value};
+pub use serde_json::{Value, from_value, to_value};
 
 use crate::{
     buf::BufMut,

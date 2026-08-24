@@ -36,14 +36,15 @@ pub use self::{
         UNUSED_REGISTER, ValueType,
     },
     model::{
-        AlwaysScope, AlwaysScopeKind, DebugLocation, Function, Hint, HintKind,
+        AlwaysScope, AlwaysScopeKind, DebugLocation, DebugProjection,
+        DebugRange, DebugScope, DebugVariable, Function, Hint, HintKind,
         Module, Source, SourceLanguage,
     },
     result::Result,
     verify::{always_block_starts, verify},
 };
 pub use polyasm_format::{
-    FORMAT_VERSION, HAS_SECTIONS, MAGIC, Section, SectionKind, pulley,
+    FORMAT_VERSION, HAS_SECTIONS, MAGIC, Section, SectionKind, executable,
 };
 
 /// Stable report bits allowed in serialized [`AlwaysScope`] metadata.

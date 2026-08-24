@@ -1,7 +1,10 @@
 use alloc::{vec, vec::Vec};
 use core::convert::Infallible;
 
-use polyasm::{Function, Hint, HintKind, Instruction, Module, ValueType};
+use polyasm::{
+    ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function, Hint,
+    HintKind, Instruction, Module, Opcode, ValueType,
+};
 use polyasm_compiler::{
     AnalysisHints, DemandEvidence, ExecutionLane, LaneTargetCost,
     MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleDigest,
@@ -21,6 +24,54 @@ use crate::{
 };
 
 use super::RuntimeOptimizer;
+
+fn explicit_function(
+    name: &str,
+    params: Vec<ValueType>,
+    result: Option<ValueType>,
+    registers: Vec<ValueType>,
+    code: Vec<Instruction>,
+) -> Function {
+    let mut function = Function::new(name, params, result, registers, code);
+    function.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        ALWAYS_CAPABILITY_MASK,
+    ));
+    let starts = polyasm::always_block_starts(&function)
+        .expect("test fixture must have representable block starts");
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let body_end = end
+            - u32::from(
+                end.checked_sub(1)
+                    .and_then(|pc| function.code().get(pc as usize))
+                    .is_some_and(|instruction| {
+                        matches!(
+                            instruction.opcode,
+                            Opcode::Branch
+                                | Opcode::BranchIf
+                                | Opcode::PortableFallback
+                                | Opcode::Return
+                                | Opcode::Trap
+                        )
+                    }),
+            );
+        for pc in start..body_end {
+            function.push_always_scope(AlwaysScope::new(
+                AlwaysScopeKind::Statement,
+                block as u32,
+                pc - start,
+                ALWAYS_CAPABILITY_MASK,
+            ));
+        }
+    }
+    function
+}
 
 struct Samples(Vec<TelemetrySample>);
 
@@ -216,7 +267,7 @@ impl RegionExecutor for RecordingRegion {
 }
 
 fn module() -> Module {
-    let mut function = Function::new(
+    let mut function = explicit_function(
         "adaptive",
         vec![],
         Some(ValueType::I64),
@@ -430,7 +481,8 @@ fn target_wide_execution_samples_never_reprice_closed_regions() {
     assert_eq!(executor.region_executor().invocations, 1);
     assert_eq!(executor.plan_epoch(), 1);
     assert!(executor.region_executions().iter().all(|execution| {
-        execution.invocation_id == 1 && execution.plan_epoch == 1
+        execution.identity.invocation_id == 1
+            && execution.identity.plan_epoch == 1
     }));
 
     let irrelevant = optimizer
@@ -466,7 +518,8 @@ fn target_wide_execution_samples_never_reprice_closed_regions() {
     assert_eq!(executor.last_stats().offloaded_regions, 1);
     assert_eq!(executor.region_executor().invocations, 2);
     assert!(executor.region_executions().iter().all(|execution| {
-        execution.invocation_id == 2 && execution.plan_epoch == 2
+        execution.identity.invocation_id == 2
+            && execution.identity.plan_epoch == 2
     }));
 
     let stale = optimizer

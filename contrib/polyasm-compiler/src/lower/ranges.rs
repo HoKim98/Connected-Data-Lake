@@ -217,6 +217,10 @@ pub(super) fn transfer_ranges(
         P::Neg | P::Not => {
             Some(unary_range(instruction.opcode, read(instruction.src0)?))
         }
+        P::ReinterpretLittle | P::ReinterpretBig => Some(ValueRange {
+            bits: instruction.ty.bytes() as u8 * 8,
+            ..read(instruction.src0)?
+        }),
         P::Add
         | P::And
         | P::Div

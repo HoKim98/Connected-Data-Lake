@@ -18,7 +18,7 @@ use crate::{
 
 macro_rules! invoke {
     (
-        $pointer:expr, $arity:expr, $values:expr;
+        $result:ty, $pointer:expr, $arity:expr, $values:expr;
         $( $count:literal => [ $( $index:tt ),* ] ),* $(,)?
     ) => {
         match $arity {
@@ -26,7 +26,7 @@ macro_rules! invoke {
                 $count => {
                     let function: unsafe extern "C" fn(
                         $(invoke!(@type $index)),*
-                    ) -> u64 = core::mem::transmute($pointer);
+                    ) -> $result = core::mem::transmute($pointer);
                     function($(($values)[$index]),*)
                 }
             )*
@@ -38,23 +38,34 @@ macro_rules! invoke {
     };
 }
 
-pub(crate) unsafe fn invoke_u64(pointer: *const u8, values: &[u64]) -> u64 {
-    // SAFETY: the caller proves that `pointer` uses the matching all-u64 ABI.
-    unsafe {
-        invoke!(
-            pointer, values.len(), values;
-            0 => [],
-            1 => [0],
-            2 => [0, 1],
-            3 => [0, 1, 2],
-            4 => [0, 1, 2, 3],
-            5 => [0, 1, 2, 3, 4],
-            6 => [0, 1, 2, 3, 4, 5],
-            7 => [0, 1, 2, 3, 4, 5, 6],
-            8 => [0, 1, 2, 3, 4, 5, 6, 7],
-        )
-    }
+macro_rules! define_invoker {
+    ($name:ident -> $result:ty) => {
+        pub(crate) unsafe fn $name(
+            pointer: *const u8,
+            values: &[u64],
+        ) -> $result {
+            // SAFETY: the caller proves that `pointer` uses this exact result
+            // and the matching all-u64 parameter ABI.
+            unsafe {
+                invoke!(
+                    $result, pointer, values.len(), values;
+                    0 => [],
+                    1 => [0],
+                    2 => [0, 1],
+                    3 => [0, 1, 2],
+                    4 => [0, 1, 2, 3],
+                    5 => [0, 1, 2, 3, 4],
+                    6 => [0, 1, 2, 3, 4, 5],
+                    7 => [0, 1, 2, 3, 4, 5, 6],
+                    8 => [0, 1, 2, 3, 4, 5, 6, 7],
+                )
+            }
+        }
+    };
 }
+
+define_invoker!(invoke_u64 -> u64);
+define_invoker!(invoke_void -> ());
 
 /// A relocation-free Cranelift function stored in write-xor-execute memory.
 pub struct JitFunction {
@@ -175,10 +186,61 @@ fn host_architecture() -> NativeArchitecture {
 mod tests {
     extern crate alloc;
 
-    use alloc::vec;
-    use polyasm::{Function, Instruction, Module, Opcode};
+    use alloc::{vec, vec::Vec};
+    use polyasm::{
+        ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
+        Instruction, Module, Opcode,
+    };
 
     use super::*;
+
+    fn explicit_function(
+        name: &str,
+        params: Vec<ValueType>,
+        result: Option<ValueType>,
+        registers: Vec<ValueType>,
+        code: Vec<Instruction>,
+    ) -> Function {
+        let mut function = Function::new(name, params, result, registers, code);
+        function.push_always_scope(AlwaysScope::new(
+            AlwaysScopeKind::Function,
+            u32::MAX,
+            u32::MAX,
+            ALWAYS_CAPABILITY_MASK,
+        ));
+        let starts = polyasm::always_block_starts(&function)
+            .expect("test fixture must have representable block starts");
+        for (block, &start) in starts.iter().enumerate() {
+            let end = starts
+                .get(block + 1)
+                .copied()
+                .unwrap_or(function.code().len() as u32);
+            let body_end = end
+                - u32::from(
+                    end.checked_sub(1)
+                        .and_then(|pc| function.code().get(pc as usize))
+                        .is_some_and(|instruction| {
+                            matches!(
+                                instruction.opcode,
+                                Opcode::Branch
+                                    | Opcode::BranchIf
+                                    | Opcode::PortableFallback
+                                    | Opcode::Return
+                                    | Opcode::Trap
+                            )
+                        }),
+                );
+            for pc in start..body_end {
+                function.push_always_scope(AlwaysScope::new(
+                    AlwaysScopeKind::Statement,
+                    block as u32,
+                    pc - start,
+                    ALWAYS_CAPABILITY_MASK,
+                ));
+            }
+        }
+        function
+    }
 
     #[test]
     fn executes_every_supported_arity() {
@@ -208,7 +270,7 @@ mod tests {
             code.push(Instruction::return_(ValueType::I64, result));
 
             let mut module = Module::new(1);
-            module.push_function(Function::new(
+            module.push_function(explicit_function(
                 "sum",
                 params,
                 Some(ValueType::I64),

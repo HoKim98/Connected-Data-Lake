@@ -8,7 +8,7 @@ use crate::{
     graph::{
         AtomicOperator, BasicBlock, ByteOrder, CallableKind, Function,
         Immediate, Instruction, MemoryAddress, MemoryWidth, Signature,
-        Terminator, ValueType,
+        Terminator, UnaryOperator, ValueType,
     },
 };
 
@@ -94,7 +94,19 @@ fn clif_constant_mutation_changes_the_portable_artifact_value() {
 
 #[test]
 fn explicit_memory_order_survives_the_cranelift_roundtrip() {
-    for order in [ByteOrder::Little, ByteOrder::Big] {
+    for (operator, order) in [
+        AtomicOperator::Add,
+        AtomicOperator::And,
+        AtomicOperator::Or,
+        AtomicOperator::Xor,
+        AtomicOperator::Exchange,
+    ]
+    .into_iter()
+    .flat_map(|operator| {
+        [ByteOrder::Little, ByteOrder::Big]
+            .into_iter()
+            .map(move |order| (operator, order))
+    }) {
         let mut source = Function::new(
             "ordered_memory",
             Signature {
@@ -120,7 +132,7 @@ fn explicit_memory_order_survives_the_cranelift_roundtrip() {
                 },
                 Instruction::Atomic {
                     order,
-                    operator: AtomicOperator::Exchange,
+                    operator,
                     width: MemoryWidth::U32,
                     dst: 2,
                     address: MemoryAddress::Fixed(0),
@@ -133,6 +145,39 @@ fn explicit_memory_order_survives_the_cranelift_roundtrip() {
 
         let canonical = canonicalize_aot(&source, 1).unwrap();
         assert_eq!(canonical.function(), &source);
+    }
+}
+
+#[test]
+fn explicit_reinterpret_order_survives_the_cranelift_roundtrip() {
+    for (source_ty, destination_ty) in [
+        (ValueType::F32, ValueType::U32),
+        (ValueType::U32, ValueType::F32),
+        (ValueType::F64, ValueType::U64),
+        (ValueType::U64, ValueType::F64),
+    ] {
+        for order in [ByteOrder::Little, ByteOrder::Big] {
+            let mut source = Function::new(
+                "ordered_reinterpret",
+                Signature {
+                    params: vec![source_ty],
+                    returns: vec![destination_ty],
+                },
+            );
+            source.registers.push(destination_ty);
+            source.blocks.push(BasicBlock::new(
+                vec![Instruction::Unary {
+                    operator: UnaryOperator::Reinterpret(order),
+                    ty: destination_ty,
+                    dst: 1,
+                    src: 0,
+                }],
+                Terminator::Return(vec![1]),
+            ));
+
+            let canonical = canonicalize_aot(&source, 1).unwrap();
+            assert_eq!(canonical.function(), &source);
+        }
     }
 }
 

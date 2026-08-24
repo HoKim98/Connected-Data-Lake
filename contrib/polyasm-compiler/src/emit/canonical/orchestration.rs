@@ -6,7 +6,7 @@ use cranelift_codegen::{
     entity::EntityRef,
     ir::{
         Block, Function as ClifFunction, Inst, InstructionData, Opcode,
-        ValueDef, condcodes::IntCC,
+        ValueDef,
     },
 };
 
@@ -362,20 +362,7 @@ fn decode_terminator(
             if clif.dfg.value_def(*arg) != ValueDef::Result(*compare, 0) {
                 return Err(Error::new(ErrorKind::InvalidRegister));
             }
-            let InstructionData::IntCompareImm {
-                opcode: Opcode::IcmpImm,
-                arg,
-                cond: IntCC::NotEqual,
-                imm,
-            } = clif.dfg.insts[*compare]
-            else {
-                return Err(Error::new(ErrorKind::UnsupportedOpcode));
-            };
-            if imm.bits() != 0
-                || clif.dfg.value_def(arg) != ValueDef::Result(*load, 0)
-            {
-                return Err(Error::new(ErrorKind::InvalidControlFlow));
-            }
+            decode_truthy_compare!(clif, *compare, *load, InvalidControlFlow);
             Ok(Terminator::Branch {
                 condition: decode_load(clif, *load)?,
                 when_true: block_id(

@@ -13,7 +13,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
         AtomicOperator, ByteOrder, Function, Instruction, MemoryWidth, Module,
-        Terminator, UnaryOperator,
+        Terminator, UnaryOperator, ValueType,
     },
 };
 
@@ -56,6 +56,25 @@ pub(super) fn emit_instruction(
                 UnaryOperator::Not => format!("!r{src}"),
                 UnaryOperator::Neg if ty.is_float() => format!("-r{src}"),
                 UnaryOperator::Neg => format!("r{src}.wrapping_neg()"),
+                UnaryOperator::Reinterpret(_) => {
+                    match (function.registers[*src as usize], *ty) {
+                        (ValueType::F32, ValueType::U32)
+                        | (ValueType::F64, ValueType::U64) => {
+                            format!("r{src}.to_bits()")
+                        }
+                        (ValueType::U32, ValueType::F32) => {
+                            format!("f32::from_bits(r{src})")
+                        }
+                        (ValueType::U64, ValueType::F64) => {
+                            format!("f64::from_bits(r{src})")
+                        }
+                        _ => {
+                            return Err(Error::new(
+                                ErrorKind::UnsupportedOpcode,
+                            ));
+                        }
+                    }
+                }
             };
             writeln!(output, "                r{dst} = {expression};")
                 .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;

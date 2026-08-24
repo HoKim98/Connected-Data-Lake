@@ -20,6 +20,18 @@ pub const MAX_HINTS: usize = 1_048_576;
 /// Maximum debug locations in one function.
 pub const MAX_LOCATIONS: usize = 4_194_304;
 
+/// Maximum place projections in one debug variable.
+pub const MAX_DEBUG_PROJECTIONS: usize = u16::MAX as usize;
+
+/// Maximum live ranges in one debug variable.
+pub const MAX_DEBUG_RANGES: usize = u16::MAX as usize;
+
+/// Maximum lexical debug scopes in one function.
+pub const MAX_DEBUG_SCOPES: usize = 1_048_576;
+
+/// Maximum lexical debug variables in one function.
+pub const MAX_DEBUG_VARIABLES: usize = 1_048_576;
+
 /// Maximum fixed linear-memory pages.
 pub const MAX_MEMORY_PAGES: u32 = 65_536;
 

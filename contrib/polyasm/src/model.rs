@@ -77,6 +77,135 @@ impl DebugLocation {
     }
 }
 
+/// One half-open program-counter range in which a debug variable is live.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DebugRange {
+    pub end: u32,
+    pub start: u32,
+}
+
+impl DebugRange {
+    /// Creates a half-open live range.
+    #[inline]
+    pub const fn new(start: u32, end: u32) -> Self {
+        Self { end, start }
+    }
+}
+
+/// One compiler-authored lexical source scope.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct DebugScope {
+    parent: Option<u32>,
+}
+
+impl DebugScope {
+    /// Creates a lexical scope whose parent is an earlier scope.
+    #[inline]
+    pub const fn new(parent: Option<u32>) -> Self {
+        Self { parent }
+    }
+
+    /// Returns the parent scope, or `None` for the function root.
+    #[inline]
+    pub const fn parent(&self) -> Option<u32> {
+        self.parent
+    }
+}
+
+/// One typed projection from a MIR local to a debug-visible place.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum DebugProjection {
+    /// Dereferences the current place.
+    Deref,
+    /// Selects a field by compiler field index.
+    Field(u32),
+    /// Indexes with the value of a MIR local.
+    Index(u32),
+    /// Selects one statically indexed element.
+    ConstantIndex {
+        from_end: bool,
+        min_length: u32,
+        offset: u32,
+    },
+    /// Selects a statically described subslice.
+    Subslice { from: u32, from_end: bool, to: u32 },
+    /// Selects an enum variant by compiler variant index.
+    Downcast(u32),
+    /// Applies a compiler-authored opaque type cast.
+    OpaqueCast,
+    /// Removes an unsafe-binder layer.
+    UnwrapUnsafeBinder,
+}
+
+/// A named compiler-authored variable binding and its exact live ranges.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DebugVariable {
+    local: u32,
+    name: String,
+    projections: Vec<DebugProjection>,
+    ranges: Vec<DebugRange>,
+    register: Option<u16>,
+    scope: u32,
+}
+
+impl DebugVariable {
+    /// Creates one lexical variable binding.
+    #[inline]
+    pub fn new(
+        name: impl Into<String>,
+        scope: u32,
+        local: u32,
+        register: Option<u16>,
+        projections: Vec<DebugProjection>,
+        ranges: Vec<DebugRange>,
+    ) -> Self {
+        Self {
+            local,
+            name: name.into(),
+            projections,
+            ranges,
+            register,
+            scope,
+        }
+    }
+
+    /// Returns the compiler MIR local index at the root of the place.
+    #[inline]
+    pub const fn local(&self) -> u32 {
+        self.local
+    }
+
+    /// Returns the lexical variable name.
+    #[inline]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// Returns the typed place projections in application order.
+    #[inline]
+    pub fn projections(&self) -> &[DebugProjection] {
+        &self.projections
+    }
+
+    /// Returns the nonempty, sorted half-open live ranges.
+    #[inline]
+    pub fn ranges(&self) -> &[DebugRange] {
+        &self.ranges
+    }
+
+    /// Returns the scalar virtual register, when the place has one.
+    #[inline]
+    pub const fn register(&self) -> Option<u16> {
+        self.register
+    }
+
+    /// Returns the lexical source-scope index.
+    #[inline]
+    pub const fn scope(&self) -> u32 {
+        self.scope
+    }
+}
+
 stable_enum! {
     /// A MIR scope receiving compiler-issued `Always` evidence.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -210,6 +339,8 @@ impl Hint {
 pub struct Function {
     always_scopes: Vec<AlwaysScope>,
     code: Vec<Instruction>,
+    debug_scopes: Vec<DebugScope>,
+    debug_variables: Vec<DebugVariable>,
     hints: Vec<Hint>,
     locations: Vec<DebugLocation>,
     name: String,
@@ -231,6 +362,8 @@ impl Function {
         Self {
             always_scopes: Vec::new(),
             code,
+            debug_scopes: Vec::new(),
+            debug_variables: Vec::new(),
             hints: Vec::new(),
             locations: Vec::new(),
             name: name.into(),
@@ -267,6 +400,18 @@ impl Function {
         &mut self.code
     }
 
+    /// Returns compiler-authored lexical source scopes.
+    #[inline]
+    pub fn debug_scopes(&self) -> &[DebugScope] {
+        &self.debug_scopes
+    }
+
+    /// Returns compiler-authored lexical variable bindings.
+    #[inline]
+    pub fn debug_variables(&self) -> &[DebugVariable] {
+        &self.debug_variables
+    }
+
     /// Returns the optimization hints.
     #[inline]
     pub fn hints(&self) -> &[Hint] {
@@ -301,6 +446,18 @@ impl Function {
     #[inline]
     pub fn push_always_scope(&mut self, scope: AlwaysScope) {
         self.always_scopes.push(scope)
+    }
+
+    /// Appends a compiler-authored lexical source scope.
+    #[inline]
+    pub fn push_debug_scope(&mut self, scope: DebugScope) {
+        self.debug_scopes.push(scope)
+    }
+
+    /// Appends a compiler-authored lexical variable binding.
+    #[inline]
+    pub fn push_debug_variable(&mut self, variable: DebugVariable) {
+        self.debug_variables.push(variable)
     }
 
     /// Appends a debug location.
@@ -402,7 +559,7 @@ impl Module {
         index
     }
 
-    /// Returns all v5 container sections in encoded order.
+    /// Returns all v6 container sections in encoded order.
     #[inline]
     pub fn sections(&self) -> &[Section] {
         &self.sections

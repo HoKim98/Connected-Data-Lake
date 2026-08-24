@@ -1,17 +1,19 @@
 use cranelift_codegen::ir::{
     Function as ClifFunction, Inst, InstructionData, Opcode, ValueDef,
-    condcodes::IntCC,
 };
 
 use crate::{
     error::{Error, ErrorKind, Result},
-    graph::{BinaryOperator, Instruction, ValueType},
+    graph::{BinaryOperator, Instruction, UnaryOperator, ValueType},
 };
 
-use super::value::{
-    decode_load, decode_operand_as, decode_store, float_comparison,
-    immediate_as, immediate_from_u32, int_comparison, operand_type,
-    register_ty, value_type, verify_binary_inputs,
+use super::{
+    effect::byte_order,
+    value::{
+        decode_load, decode_operand_as, decode_store, float_comparison,
+        immediate_as, immediate_from_u32, int_comparison, operand_type,
+        register_ty, value_type, verify_binary_inputs,
+    },
 };
 
 pub(super) fn decode_nop(
@@ -77,23 +79,36 @@ pub(super) fn decode_unary(
     };
     let src = decode_load(clif, *load)?;
     let (dst, result) = decode_store(clif, *store)?;
-    let InstructionData::Unary { opcode, arg } = clif.dfg.insts[*operation]
-    else {
-        return Err(Error::new(ErrorKind::UnsupportedOpcode));
+    let (operator, arg) = match clif.dfg.insts[*operation] {
+        InstructionData::Unary { opcode, arg } => {
+            let operator = match opcode {
+                Opcode::Bnot => UnaryOperator::Not,
+                Opcode::Ineg | Opcode::Fneg => UnaryOperator::Neg,
+                _ => return Err(Error::new(ErrorKind::UnsupportedOpcode)),
+            };
+            (operator, arg)
+        }
+        InstructionData::LoadNoOffset {
+            opcode: Opcode::Bitcast,
+            arg,
+            flags,
+        } => (UnaryOperator::Reinterpret(byte_order(flags)?), arg),
+        _ => return Err(Error::new(ErrorKind::UnsupportedOpcode)),
     };
     if clif.dfg.value_def(arg) != ValueDef::Result(*load, 0)
         || clif.dfg.value_def(result) != ValueDef::Result(*operation, 0)
     {
         return Err(Error::new(ErrorKind::InvalidRegister));
     }
-    let operator = match opcode {
-        Opcode::Bnot => crate::graph::UnaryOperator::Not,
-        Opcode::Ineg | Opcode::Fneg => crate::graph::UnaryOperator::Neg,
-        _ => return Err(Error::new(ErrorKind::UnsupportedOpcode)),
-    };
+    let ty = register_ty(registers, dst)?;
+    if matches!(operator, UnaryOperator::Reinterpret(_))
+        && !ty.reinterprets(register_ty(registers, src)?)
+    {
+        return Err(Error::new(ErrorKind::InvalidSignature));
+    }
     Ok(Instruction::Unary {
         operator,
-        ty: register_ty(registers, dst)?,
+        ty,
         dst,
         src,
     })
@@ -201,20 +216,7 @@ pub(super) fn decode_select(
         return Err(Error::new(ErrorKind::UnsupportedOpcode));
     };
     let condition_register = decode_load(clif, *condition)?;
-    let InstructionData::IntCompareImm {
-        opcode: Opcode::IcmpImm,
-        arg,
-        cond: IntCC::NotEqual,
-        imm,
-    } = clif.dfg.insts[*compare]
-    else {
-        return Err(Error::new(ErrorKind::UnsupportedOpcode));
-    };
-    if imm.bits() != 0
-        || clif.dfg.value_def(arg) != ValueDef::Result(*condition, 0)
-    {
-        return Err(Error::new(ErrorKind::InvalidRegister));
-    }
+    decode_truthy_compare!(clif, *compare, *condition, InvalidRegister);
     let true_register = decode_load(clif, *when_true)?;
     let false_register = decode_load(clif, *when_false)?;
     let InstructionData::Ternary {

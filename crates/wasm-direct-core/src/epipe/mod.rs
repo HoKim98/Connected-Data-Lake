@@ -15,7 +15,7 @@ mod element;
 pub use self::element::{
     DynElement, DynElementList, Element, ElementBuilder, ElementContext,
     ElementFeedResult, ElementList, ElementResult, ElementState, NopHandler,
-    StaticElement, Value, from_value,
+    StaticElement, Value, from_value, to_value,
 };
 #[cfg(feature = "epipe-runtime")]
 pub use wasm_direct_bindgen::attribute_static_element as static_element;
@@ -41,10 +41,10 @@ pub use self::policy::EPipeResourcePolicy;
 // Handle
 #[cfg(feature = "builtins-epipe")]
 mod handle;
-#[cfg(feature = "builtins-epipe")]
-pub use self::handle::{EPipeHandle, spawn_unchecked};
 #[cfg(all(feature = "builtins-epipe", feature = "epipe-parser"))]
 pub use self::handle::EPipeCommand;
+#[cfg(feature = "builtins-epipe")]
+pub use self::handle::{EPipeHandle, spawn_unchecked};
 
 // Module
 #[cfg(all(

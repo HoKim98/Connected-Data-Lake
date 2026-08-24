@@ -17,9 +17,9 @@ use crate::{
 };
 
 use super::{
-    CandidateAvailability, DemandEvidence, MAX_ACTIVATIONS,
-    MAX_STATE_CANDIDATES, RegionAssignment, SemanticCandidateKey,
-    candidate_available, compare_activations,
+    CandidateAvailability, CandidateAvailabilityIndex, DemandEvidence,
+    MAX_ACTIVATIONS, MAX_STATE_CANDIDATES, RegionAssignment,
+    SemanticCandidateKey, candidate_available, compare_activations,
 };
 
 pub(super) fn graph_assignments(graphs: &[GraphPlan]) -> Vec<RegionAssignment> {
@@ -41,6 +41,21 @@ pub(super) fn graph_assignments(graphs: &[GraphPlan]) -> Vec<RegionAssignment> {
 pub(super) fn paper_evidence_from_candidates(
     functions: &[&GraphPlan],
     availability: &[CandidateAvailability],
+    equation: CostEquation,
+    workload: Workload,
+) -> Result<Option<PaperEquationEvidence>> {
+    let availability = CandidateAvailabilityIndex::new(availability)?;
+    paper_evidence_from_indexed_candidates(
+        functions,
+        &availability,
+        equation,
+        workload,
+    )
+}
+
+pub(super) fn paper_evidence_from_indexed_candidates(
+    functions: &[&GraphPlan],
+    availability: &CandidateAvailabilityIndex<'_>,
     equation: CostEquation,
     workload: Workload,
 ) -> Result<Option<PaperEquationEvidence>> {
@@ -149,7 +164,7 @@ struct PathCost {
 
 fn exact_path_cost<P>(
     regions: &[(u32, &Region)],
-    availability: &[CandidateAvailability],
+    availability: &CandidateAvailabilityIndex<'_>,
     workload: Workload,
     included: P,
 ) -> Result<Option<PathCost>>

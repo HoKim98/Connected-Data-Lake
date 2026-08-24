@@ -1,6 +1,6 @@
 use alloc::{string::String, vec, vec::Vec};
 
-use polyasm::{Function, Instruction, Module as BytecodeModule, ValueType};
+use polyasm::{Instruction, Module as BytecodeModule, ValueType};
 
 use crate::{
     cost::{LaneTargetCost, SharedActivationCost, TransferCost},
@@ -8,7 +8,7 @@ use crate::{
         DeviceClass, DeviceInventory, DeviceResource,
         INTERNAL_VERILOG_EMULATOR_DEVICE, TelemetrySnapshot,
     },
-    lower_module,
+    lower::{explicit_function, lower_module},
     partition::Region,
     target::Target,
 };
@@ -16,6 +16,64 @@ use crate::{
 use super::super::test_support::*;
 use super::super::*;
 use super::*;
+
+fn single_wasm_region_plan() -> GraphPlan {
+    GraphPartitioner
+        .plan_with_cost(
+            &one_region_guest().functions[0],
+            AnalysisHints::default(),
+            &CostModel::new(target_cost(Target::Wasm, 1)).unwrap(),
+            Workload::queries(1),
+            &PlacementEnvironment::local(),
+            &SharedActivationCost,
+        )
+        .unwrap()
+}
+
+#[test]
+fn indexed_availability_scales_to_production_hello_region_count() {
+    const PRODUCTION_HELLO_REGIONS: usize = 13_121;
+
+    let graphs = vec![single_wasm_region_plan(); PRODUCTION_HELLO_REGIONS];
+    let availability = graphs
+        .iter()
+        .enumerate()
+        .flat_map(|(function, graph)| {
+            graph.regions().iter().flat_map(move |region| {
+                region.candidates().iter().map(move |candidate| {
+                    CandidateAvailability {
+                        activation: candidate.activation.clone(),
+                        available: true,
+                        block: region.block(),
+                        function: function as u32,
+                        reason: CandidateAvailabilityReason::InternalWasm,
+                    }
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    let availability = validate_availability(&graphs, &availability).unwrap();
+    let functions = graphs.iter().collect::<Vec<_>>();
+    let solution = exact_fixed_charge_indexed(
+        &functions,
+        &availability,
+        Workload::queries(1),
+    )
+    .unwrap();
+
+    assert_eq!(solution.choices.len(), PRODUCTION_HELLO_REGIONS);
+}
+
+#[test]
+fn exact_solver_rejects_region_count_above_bounded_envelope() {
+    let graph = single_wasm_region_plan();
+    let functions = vec![&graph; MAX_REGIONS + 1];
+    let error = exact_fixed_charge(&functions, &[], Workload::queries(1))
+        .err()
+        .unwrap();
+
+    assert_eq!(error.kind(), ErrorKind::GlobalPlacementLimit);
+}
 
 #[test]
 fn unavailable_candidates_do_not_consume_the_exact_search_limit() {
@@ -139,7 +197,7 @@ fn zero_demand_regions_defer_readiness_setup_but_keep_plan_identity() {
 #[test]
 fn zero_demand_activation_defers_setup_and_query_variable() {
     let mut module = BytecodeModule::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "unused_float",
         vec![],
         Some(ValueType::F32),
@@ -149,7 +207,7 @@ fn zero_demand_activation_defers_setup_and_query_variable() {
             Instruction::return_(ValueType::F32, 0),
         ],
     ));
-    let entry = module.push_function(Function::new(
+    let entry = module.push_function(explicit_function(
         "entry",
         vec![],
         Some(ValueType::U32),
@@ -649,6 +707,7 @@ fn portable_reference_selection_never_claims_an_exhaustive_optimum() {
 #[test]
 fn partial_regional_telemetry_requires_a_fully_deferred_bootstrap() {
     let mut model = CostModel::new(target_cost(Target::Wasm, 100)).unwrap();
+    model.insert(target_cost(Target::Ebpf, 50));
     model.insert_lane(LaneTargetCost::new(
         ExecutionLane::Wasm,
         target_cost(Target::Wasm, 100),
@@ -661,6 +720,15 @@ fn partial_regional_telemetry_requires_a_fully_deferred_bootstrap() {
             target_cost(Target::Wasm, 0),
             2,
             "exact-region",
+        )
+        .requiring_region_telemetry(),
+    );
+    model.insert_lane(
+        LaneTargetCost::new(
+            ExecutionLane::EbpfUser,
+            target_cost(Target::Ebpf, 0),
+            2,
+            "exact-ebpf-region",
         )
         .requiring_region_telemetry(),
     );
@@ -723,18 +791,20 @@ fn partial_regional_telemetry_requires_a_fully_deferred_bootstrap() {
                                     CandidateAvailabilityReason::BootstrapDeferred,
                                 )
                             }
-                        } else if !candidate.region_telemetry_available {
-                            (
-                                false,
-                                CandidateAvailabilityReason::MissingTelemetry,
-                            )
                         } else if portable {
                             (
                                 false,
                                 CandidateAvailabilityReason::BootstrapDeferred,
                             )
-                        } else {
+                        } else if !candidate.region_telemetry_available {
+                            (
+                                false,
+                                CandidateAvailabilityReason::MissingTelemetry,
+                            )
+                        } else if candidate.target == Target::Wasm {
                             (true, CandidateAvailabilityReason::InternalWasm)
+                        } else {
+                            (true, CandidateAvailabilityReason::Ready)
                         };
                         CandidateAvailability {
                             activation: candidate.activation.clone(),
@@ -750,6 +820,56 @@ fn partial_regional_telemetry_requires_a_fully_deferred_bootstrap() {
     };
     let without_availability = availability(false);
     let bootstrap_availability = availability(true);
+    for (target, reason) in [
+        (Target::Wasm, CandidateAvailabilityReason::InternalWasm),
+        (Target::Ebpf, CandidateAvailabilityReason::Ready),
+    ] {
+        let mut restored = None;
+        'graphs: for (function, graph) in graphs.iter().enumerate() {
+            for region in graph.regions() {
+                if let Some(candidate) =
+                    region.candidates().iter().find(|candidate| {
+                        !candidate.reference_only
+                            && candidate.region_telemetry_available
+                            && candidate.target == target
+                    })
+                {
+                    restored = Some((
+                        function as u32,
+                        region.block(),
+                        candidate.activation.clone(),
+                    ));
+                    break 'graphs;
+                }
+            }
+        }
+        let (function, block, activation) = restored.unwrap();
+        let mut mixed_availability = bootstrap_availability.clone();
+        let mixed = mixed_availability
+            .iter_mut()
+            .find(|record| {
+                record.function == function
+                    && record.block == block
+                    && record.activation == activation
+            })
+            .unwrap();
+        mixed.available = true;
+        mixed.reason = reason;
+        let mut mixed = graphs.clone();
+        assert_eq!(
+            GuestPlacementPlanner
+                .reselect_graphs(
+                    &mut mixed,
+                    &mixed_availability,
+                    entry,
+                    PaperIndis2026.equation().unwrap(),
+                    Workload::queries(1),
+                )
+                .unwrap_err()
+                .kind(),
+            ErrorKind::UnmodeledGlobalConstraint,
+        );
+    }
     let mut without_bootstrap = graphs.clone();
     assert_eq!(
         GuestPlacementPlanner
@@ -762,8 +882,58 @@ fn partial_regional_telemetry_requires_a_fully_deferred_bootstrap() {
             )
             .unwrap_err()
             .kind(),
-        ErrorKind::TargetIneligible,
+        ErrorKind::UnmodeledGlobalConstraint,
     );
+    let (missing_function, missing_block, missing_activation) = graphs
+        .iter()
+        .enumerate()
+        .flat_map(|(function, graph)| {
+            graph.regions().iter().flat_map(move |region| {
+                region.candidates().iter().filter_map(move |candidate| {
+                    (!candidate.reference_only
+                        && !candidate.region_telemetry_available
+                        && candidate.activation.lane == ExecutionLane::Wasm
+                        && candidate.target == Target::Wasm)
+                        .then_some((
+                            function as u32,
+                            region.block(),
+                            candidate.activation.clone(),
+                        ))
+                })
+            })
+        })
+        .next()
+        .unwrap();
+    for reason in [
+        CandidateAvailabilityReason::MissingRuntime,
+        CandidateAvailabilityReason::NonTransactionalRuntime,
+        CandidateAvailabilityReason::PrepareRejected,
+    ] {
+        let mut forged_rejection = bootstrap_availability.clone();
+        forged_rejection
+            .iter_mut()
+            .find(|record| {
+                record.function == missing_function
+                    && record.block == missing_block
+                    && record.activation == missing_activation
+            })
+            .unwrap()
+            .reason = reason;
+        let mut rejected = graphs.clone();
+        assert_eq!(
+            GuestPlacementPlanner
+                .reselect_graphs(
+                    &mut rejected,
+                    &forged_rejection,
+                    entry,
+                    PaperIndis2026.equation().unwrap(),
+                    Workload::queries(1),
+                )
+                .unwrap_err()
+                .kind(),
+            ErrorKind::UnmodeledGlobalConstraint,
+        );
+    }
     let mut bootstrapped = graphs;
     let selected = GuestPlacementPlanner
         .reselect_graphs(
@@ -784,6 +954,106 @@ fn partial_regional_telemetry_requires_a_fully_deferred_bootstrap() {
             .all(|region| region.placement().activation.transport
                 == "paper-reference")
     );
+
+    let candidate = GuestPlacementPlanner
+        .candidate_graphs_with_cost_and_roots_for_artifact(
+            &rooted_call_guest(),
+            AnalysisHints::default(),
+            &model,
+            Workload::queries(1),
+            &environment,
+            &PaperIndis2026,
+            &[DemandRoot::entry(2)],
+            crate::ModuleDigest::from_bytes(b"zero-visit-telemetry"),
+        )
+        .unwrap();
+    let (zero_entry, zero_graphs, _, _) = candidate.into_parts();
+    let zero_availability = zero_graphs
+        .iter()
+        .enumerate()
+        .flat_map(|(function, graph)| {
+            graph.regions().iter().flat_map(move |region| {
+                region.candidates().iter().map(move |candidate| {
+                    let (available, reason) = if candidate.reference_only {
+                        (true, CandidateAvailabilityReason::PortableBootstrap)
+                    } else if region.visits() == 0
+                        && !candidate.region_telemetry_available
+                    {
+                        (false, CandidateAvailabilityReason::MissingTelemetry)
+                    } else {
+                        (false, CandidateAvailabilityReason::BootstrapDeferred)
+                    };
+                    CandidateAvailability {
+                        activation: candidate.activation.clone(),
+                        available,
+                        block: region.block(),
+                        function: function as u32,
+                        reason,
+                    }
+                })
+            })
+        })
+        .collect::<Vec<_>>();
+    let (zero_function, zero_block, zero_activation) = zero_graphs
+        .iter()
+        .enumerate()
+        .flat_map(|(function, graph)| {
+            graph.regions().iter().flat_map(move |region| {
+                region.candidates().iter().filter_map(move |candidate| {
+                    (region.visits() == 0
+                        && !candidate.reference_only
+                        && !candidate.region_telemetry_available
+                        && candidate.activation.lane != ExecutionLane::Wasm
+                        && candidate.target != Target::Wasm)
+                        .then_some((
+                            function as u32,
+                            region.block(),
+                            candidate.activation.clone(),
+                        ))
+                })
+            })
+        })
+        .next()
+        .unwrap();
+    for reason in [
+        CandidateAvailabilityReason::MissingRuntime,
+        CandidateAvailabilityReason::NonTransactionalRuntime,
+        CandidateAvailabilityReason::PrepareRejected,
+    ] {
+        let mut forged = zero_availability.clone();
+        forged
+            .iter_mut()
+            .find(|record| {
+                record.function == zero_function
+                    && record.block == zero_block
+                    && record.activation == zero_activation
+            })
+            .unwrap()
+            .reason = reason;
+        let mut graphs = zero_graphs.clone();
+        assert_eq!(
+            GuestPlacementPlanner
+                .reselect_graphs(
+                    &mut graphs,
+                    &forged,
+                    zero_entry,
+                    PaperIndis2026.equation().unwrap(),
+                    Workload::queries(1),
+                )
+                .unwrap_err()
+                .kind(),
+            ErrorKind::UnmodeledGlobalConstraint,
+        );
+    }
+    GuestPlacementPlanner
+        .reselect_graphs(
+            &mut zero_graphs.clone(),
+            &zero_availability,
+            zero_entry,
+            PaperIndis2026.equation().unwrap(),
+            Workload::queries(1),
+        )
+        .unwrap();
 }
 
 #[test]

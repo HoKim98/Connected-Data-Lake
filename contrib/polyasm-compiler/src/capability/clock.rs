@@ -10,7 +10,21 @@ use crate::{
     graph::{BlockId, Function},
 };
 
-use super::FunctionCfg;
+use super::{FunctionCfg, natural_loop_members};
+
+macro_rules! matches_board_cycles {
+    ($hint:expr, $board:expr; $first:ident $(, $rest:ident)* $(,)?) => {
+        matches!(
+            $hint.cycles(InstructionClass::$first),
+            Some(cycles) if cycles == $board.cycles(InstructionClass::$first)
+        ) $(
+            && matches!(
+                $hint.cycles(InstructionClass::$rest),
+                Some(cycles) if cycles == $board.cycles(InstructionClass::$rest)
+            )
+        )*
+    };
+}
 
 /// A static, predictable target clock description.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -57,37 +71,16 @@ impl MachineClockHint {
     #[inline]
     pub const fn matches_fpga_board(&self, board: &FpgaBoard) -> bool {
         self.clock_hz == board.clock_hz()
-            && matches!(
-                self.cycles(InstructionClass::Constant),
-                Some(cycles) if cycles == board.cycles(InstructionClass::Constant)
-            )
-            && matches!(
-                self.cycles(InstructionClass::Integer),
-                Some(cycles) if cycles == board.cycles(InstructionClass::Integer)
-            )
-            && matches!(
-                self.cycles(InstructionClass::Float),
-                Some(cycles) if cycles == board.cycles(InstructionClass::Float)
-            )
-            && matches!(
-                self.cycles(InstructionClass::Compare),
-                Some(cycles) if cycles == board.cycles(InstructionClass::Compare)
-            )
-            && matches!(
-                self.cycles(InstructionClass::Memory),
-                Some(cycles) if cycles == board.cycles(InstructionClass::Memory)
-            )
-            && matches!(
-                self.cycles(InstructionClass::Atomic),
-                Some(cycles) if cycles == board.cycles(InstructionClass::Atomic)
-            )
-            && matches!(
-                self.cycles(InstructionClass::Control),
-                Some(cycles) if cycles == board.cycles(InstructionClass::Control)
-            )
-            && matches!(
-                self.cycles(InstructionClass::Call),
-                Some(cycles) if cycles == board.cycles(InstructionClass::Call)
+            && matches_board_cycles!(
+                self, board;
+                Constant,
+                Integer,
+                Float,
+                Compare,
+                Memory,
+                Atomic,
+                Control,
+                Call,
             )
     }
 
@@ -150,7 +143,7 @@ pub(super) fn static_bound(
             return Ok(None);
         };
         for (block, member) in
-            natural_loop(from, header, cfg, function.blocks.len())
+            natural_loop_members!(from, header, cfg, function.blocks.len())
                 .into_iter()
                 .enumerate()
         {
@@ -173,31 +166,6 @@ pub(super) fn static_bound(
         }
     }
     Ok(Some(total))
-}
-
-fn natural_loop(
-    from: BlockId,
-    header: BlockId,
-    cfg: &FunctionCfg,
-    block_count: usize,
-) -> Vec<bool> {
-    let mut members = vec![false; block_count];
-    members[header as usize] = true;
-    members[from as usize] = true;
-    let mut stack = if from == header {
-        Vec::new()
-    } else {
-        vec![from]
-    };
-    while let Some(block) = stack.pop() {
-        for &predecessor in cfg.predecessors(block) {
-            if !members[predecessor as usize] {
-                members[predecessor as usize] = true;
-                stack.push(predecessor);
-            }
-        }
-    }
-    members
 }
 
 #[cfg(test)]

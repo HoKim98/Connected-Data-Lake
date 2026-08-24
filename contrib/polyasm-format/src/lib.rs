@@ -197,12 +197,32 @@ macro_rules! stable_enum {
 pub mod board;
 pub mod container;
 pub mod error;
+pub mod executable;
 pub mod limits;
 pub mod native;
-pub mod pulley;
+#[cfg(any(feature = "compiler-private", test))]
+#[cfg_attr(not(test), allow(dead_code, unused_imports))]
+mod pulley;
 mod section;
 pub mod syscall;
 pub mod work;
+
+/// Compiler-private Cranelift interchange types.
+///
+/// These types can only describe the input to the one-way linker translator;
+/// no standardized section or runtime accepts them as execution authority.
+#[doc(hidden)]
+#[cfg(any(feature = "compiler-private", test))]
+pub mod compiler_private {
+    pub use crate::pulley::{
+        ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiExtension, AbiParam,
+        AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
+        AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,
+        Function, Image, Linkage, NO_SYSCALL_ID, REGISTER_COUNT, Relocation,
+        RelocationKind, RelocationTarget, VERSION, decode_atomic,
+        encode_atomic, verify, verify_atomic,
+    };
+}
 
 /// Results produced by canonical wire-format codecs.
 pub mod result {
@@ -220,9 +240,9 @@ pub use self::{
 };
 
 /// The `.poly` container format version.
-pub const FORMAT_VERSION: u16 = 5;
+pub const FORMAT_VERSION: u16 = 6;
 
-/// Header flag declaring the canonical section table in a v5 payload.
+/// Header flag declaring the canonical section table in a v6 payload.
 pub const HAS_SECTIONS: u16 = 1;
 
 /// The `.poly` file magic.

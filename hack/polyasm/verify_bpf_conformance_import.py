@@ -19,9 +19,13 @@ ARCHIVE_SHA256 = "90ba7e47bb822a93744181eaeea6cbfdca73621a234cb0b8776436fd1d0922
 COMMIT = "5ec6ba9e02fcecb568e617855578710d1fedad87"
 NEGATIVE_TREE = "d5b39122fe03e3d43326dc071e8e14b29d2507fc"
 POSITIVE_TREE = "b89766067f4726a519cb8b6c2d06821bff687adf"
-POSITIVE = Path("contrib/polyasm-runtime/tests/ebpf/corpus.rs")
-NEGATIVE_RAW = Path("contrib/polyasm-runtime/tests/ebpf/negative_corpus.rs")
-NEGATIVE_SOURCE = Path("contrib/polyasm-runtime/tests/ebpf/negative_source.rs")
+POSITIVE = Path("contrib/polyasm-runtime/src/ebpf/conformance/corpus.rs")
+NEGATIVE_RAW = Path(
+    "contrib/polyasm-runtime/src/ebpf/conformance/negative_corpus.rs"
+)
+NEGATIVE_SOURCE = Path(
+    "contrib/polyasm-runtime/src/ebpf/conformance/negative_source.rs"
+)
 TOOL_SOURCE_MANIFEST = """
 LICENSE|bdc47897c385f73b2a55c5017f68bbdce66d14ae|12486
 lib/include/bpf_conformance_core/bpf_assembler.h|ed372366e8bf099158249d64a4b61d2bf58d46b0|430
@@ -35,6 +39,19 @@ lib/src/bpf_test_parser.cc|cb46c6a6e1e1866062fcf40124cca070221da1e3|4580
 
 class VerificationError(RuntimeError):
     pass
+
+
+def repository_file(repo: Path, relative: Path) -> Path:
+    file = repo
+    for component in relative.parts:
+        file /= component
+        if file.is_symlink():
+            raise VerificationError(
+                f"authoritative corpus input is not a regular owner: {relative}"
+            )
+    if not file.is_file():
+        raise VerificationError(f"authoritative corpus input is not regular: {relative}")
+    return file
 
 
 def rust_raw_constant(source: str, name: str) -> str:
@@ -490,7 +507,11 @@ def main() -> None:
         raise VerificationError("the import work directory must be empty")
     work.mkdir(parents=True, exist_ok=True)
 
-    encoded = b"".join((repo / ARCHIVE).read_bytes().split())
+    archive_file = repository_file(repo, ARCHIVE)
+    positive_file = repository_file(repo, POSITIVE)
+    raw_negative_file = repository_file(repo, NEGATIVE_RAW)
+    source_negative_file = repository_file(repo, NEGATIVE_SOURCE)
+    encoded = b"".join(archive_file.read_bytes().split())
     archive = base64.b64decode(encoded, validate=True)
     if hashlib.sha256(archive).hexdigest() != ARCHIVE_SHA256:
         raise VerificationError("the pinned bpf_conformance source bundle drifted")
@@ -498,9 +519,9 @@ def main() -> None:
     source_root.mkdir()
     safe_extract(archive, source_root)
 
-    positive_text = (repo / POSITIVE).read_text()
-    raw_negative_text = (repo / NEGATIVE_RAW).read_text()
-    source_negative_text = (repo / NEGATIVE_SOURCE).read_text()
+    positive_text = positive_file.read_text()
+    raw_negative_text = raw_negative_file.read_text()
+    source_negative_text = source_negative_file.read_text()
     expected_manifest = manifest(
         rust_raw_constant(positive_text, "UPSTREAM_MANIFEST")
     ) | manifest(rust_raw_constant(raw_negative_text, "UPSTREAM_MANIFEST"))

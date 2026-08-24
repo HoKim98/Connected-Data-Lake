@@ -1,5 +1,6 @@
 //! FERIVer-compatible RV32I ISS/RTL co-verification.
 
+pub mod affinity;
 mod architecture;
 mod feriver;
 mod throughput;

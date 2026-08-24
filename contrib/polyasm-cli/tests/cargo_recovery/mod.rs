@@ -1,12 +1,7 @@
-#[path = "cargo_recovery/actual_target.rs"]
 mod actual_target;
-#[path = "cargo_recovery/endian_diagnostics.rs"]
 mod endian_diagnostics;
-#[path = "cargo_recovery/entry_linking.rs"]
 mod entry_linking;
-#[path = "cargo_recovery/mixed_artifact.rs"]
 mod mixed_artifact;
-#[path = "cargo_recovery/test_support.rs"]
 mod test_support;
 
 macro_rules! root_tests {

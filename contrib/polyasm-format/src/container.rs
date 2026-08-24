@@ -1,4 +1,4 @@
-//! Canonical v5 `.poly` container envelope and section-table codec.
+//! Canonical v6 `.poly` container envelope and section-table codec.
 
 extern crate alloc;
 
@@ -11,13 +11,13 @@ use crate::{
     result::Result,
 };
 
-/// Fixed byte size of a v5 container header.
+/// Fixed byte size of a v6 container header.
 pub const HEADER_SIZE: usize = 28;
 
 /// Fixed byte size of one section-table record header.
 pub const SECTION_HEADER_SIZE: usize = 8;
 
-/// Domain-independent fields in a v5 `.poly` header.
+/// Domain-independent fields in a v6 `.poly` header.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Header {
     entry: u32,
@@ -89,7 +89,7 @@ impl<'a> View<'a> {
     }
 }
 
-/// Encodes a full v5 container around domain-specific record bytes.
+/// Encodes a full v6 container around domain-specific record bytes.
 pub fn encode_container(
     header: Header,
     domain: &[u8],
@@ -128,7 +128,7 @@ pub fn encode_container(
     Ok(output.0)
 }
 
-/// Decodes and structurally validates a full v5 container envelope.
+/// Decodes and structurally validates a full v6 container envelope.
 pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
     let mut cursor = Cursor::new(bytes, 0);
     if cursor.take(4)? != MAGIC {
@@ -227,7 +227,11 @@ mod tests {
 
     fn sections() -> [Section; 2] {
         [
-            Section::standardized(SectionKind::Pulley32, 1, [1, 2, 3]),
+            Section::standardized(
+                SectionKind::ReservedLegacyExecutable1,
+                1,
+                [1, 2, 3],
+            ),
             Section::new(0x8000, 9, [4, 5]),
         ]
     }

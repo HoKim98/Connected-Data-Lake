@@ -65,7 +65,7 @@ pub(super) fn initialize_arguments(
 }
 
 #[inline]
-fn canonical_argument(ty: AbiType, argument: u64) -> u64 {
+pub(super) fn canonical_argument(ty: AbiType, argument: u64) -> u64 {
     match ty {
         AbiType::I8 => argument as u8 as u64,
         AbiType::I16 | AbiType::F16 => argument as u16 as u64,

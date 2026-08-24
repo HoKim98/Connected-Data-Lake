@@ -1,12 +1,11 @@
 # PolyASM runtime design
 
-Scope: every Rust file under `contrib/polyasm-runtime/src/**`. Anything not
-described here is removed from the implementation.
+Scope: every Rust file under `contrib/polyasm-runtime/src/**`; anything not described here is removed from the implementation.
 
 ## 1. Shape
 
-- `#![no_std]` with `alloc`, over `polyasm`, `polyasm-format`,
-  `wasm-direct-core`, and `polyasm-compiler` behind `compiler`.
+- `#![no_std]` over `polyasm`, `polyasm-format`, `polyasm-compiler`, and
+  `wasm-direct-core/alloc,foreign-lang-items`; final binaries own language items.
 - Features `compiler`, `jit` (implies `compiler`, `pinned-memory`, Cranelift),
   `linux-kernel`, `pinned-memory`, `portable`, `std`. `jit`, `pinned-memory`
   and `linux.rs` need Linux on x86_64, aarch64 or riscv64: `compile_error!`.
@@ -18,8 +17,8 @@ described here is removed from the implementation.
 - `interpreter.rs`. `Interpreter<'module, H, M>` is the reference semantics
   every other lane is checked against. It verifies the module and attaches
   `PortableArtifact` for `PortableFallback` or initialized data.
-- A register machine over the fixed 16-byte instruction, whose opcode `match`
-  is exhaustive with no `_` arm: a new opcode is a compile error here.
+- A register machine over fixed 16-byte instructions; its exhaustive opcode
+  `match` preserves ordered F32/U32 and F64/U64 bits, so new opcodes fail compilation.
 - `invoke` refills fuel and re-checks `MemoryLayout` around the call; a changed
   page count or allocation identity is `MemoryUnavailable`.
 
@@ -28,8 +27,8 @@ described here is removed from the implementation.
 - `fixed.rs`, `memory.rs`, `virtual_memory.rs`. One guest process owns exactly
   one linear allocation; LANG's `H3` argument rules out a growable or movable
   mapping. `MemoryLayout` is its identity, re-checked around every invocation.
-- `unsafe trait FixedMemory` requires one non-empty allocation whose base and
-  length never change; `is_pinned()` additionally promises prefaulted,
+- `unsafe trait FixedMemory` requires one stable non-empty allocation; core-style
+  accessors put `is_empty()` before `len()`. `is_pinned()` promises prefaulted,
   paging-locked pages mapped at `LINEAR_MEMORY_BASE`.
 - `LinearMemory` reserves once through `try_reserve_exact`; `PinnedMemory` maps
   and locks `pages * PAGE_SIZE` (`PAGE_SIZE = 65_536`) at `LINEAR_MEMORY_BASE`
@@ -49,7 +48,7 @@ described here is removed from the implementation.
 - `Host::finalize_work` revokes retained guest pointers once, between a guest's
   `Drop` and `Dealloc` roles, `TerminationPending` its only retryable result.
   `supports_portable`/`portable_call` extend one provider to the numeric
-  `polyasm_format::syscall::Id` table used by linked Pulley code.
+  `polyasm_format::syscall::Id` table used by linked PolyASM code.
 - `DirectHost` forwards the borrowed guest pages to a `DirectTransfer` provider
   as a `TransferDescriptor`, copying nothing; `LoopbackHost` is the in-memory
   endpoint and `UnsupportedHost` rejects everything.
@@ -73,35 +72,36 @@ described here is removed from the implementation.
 
 - `jit.rs` and `native_region.rs` over `value.rs`'s typed registers; Cranelift
   is the only code generator. `JitFunction::compile` takes one function of at
-  most eight `I64`/`U64` parameters and result, with no `Atomic`, `Call`,
+  most eight `I64`/`U64` parameters and one result, with no `Atomic`, `Call`,
   `HeapAlloc`, `Load`, `MemoryGrow`, `Store` or `Syscall`. `NativeAotCompiler`
   emits relocation-free code into an anonymous mapping flipped executable,
-  entered by u64 arity.
+  entered by matching void/u64 arity for a region's zero-or-one result.
 - `NativeRegionExecutor` is the region-level native lane, keyed on
   `(activation, architecture, block, exact graph function, memory_pages)`, so
-  identical CLIF is never recompiled; one predicate over the arity above gates
-  `probe_candidate`, `prepare` and `invoke`, and rollback is byte-identical.
+  identical CLIF is never recompiled. One predicate gates probe, prepare and
+  invoke, including the hidden memory-base argument; that argument names the
+  actual stable `FixedMemory` allocation. Rollback is byte-identical.
 
 ## 7. Self-authored user-space eBPF machine
 
-- `ebpf.rs`, `ebpf_isa.rs`, `ebpf_machine/`, `ebpf_kernel.rs`,
-  `ebpf_region_abi.rs`. LANG rule 22: written here with no external library;
-  external loaders and corpora are test-only oracles.
-- `Machine` holds 11 registers with per-register initialization tracking, 8
-  call frames each with a 512-byte stack, at most 4_096 program and 1_000_000
-  executed instructions, and guest memory at `GUEST_BASE = 0x1_0000_0000`.
-- `validate_code` is the verifier: stream length and alignment, register
-  bounds, jump targets, the two-slot `BPF_LD | BPF_DW | BPF_IMM` pair, and a
-  nonzero immediate only for `BPF_ATOMIC`. `UserRegionAbi` binds typed region
-  inputs onto compiler-issued physical registers and checks the result type.
-- Two admission modes: `region` keeps the guards; `verified_region` drops them,
-  admitted only when the cached `memory_len` equals the live mapping, so the
-  static-memory proof replaces the hot-loop bounds check. Guest memory goes
-  through the four explicit-endian load/store helpers; eDMA/ePipe use `Host`.
-- `EbpfFixedMemoryExecutor` runs raw eBPF: `r1` base, `r2` length, `r10` frame,
-  no helper ABI. `ebpf_kernel.rs` loads kernel-scope regions through raw
-  `bpf(2)` under `linux-kernel`, probe and loader sharing one
-  `loadable_signature` (no parameter, `[]` or one `I32`/`U32`); else Wasm.
+- `ebpf.rs`, `ebpf/isa.rs`, `ebpf/kernel.rs`, `ebpf/ebpf_machine/`, `ebpf/region_abi.rs`.
+  LANG rule 22: written here with no external library; external loaders and corpora are
+  test-only oracles. `ebpf.rs` owns `ebpf/isa.rs` and `ebpf/region_abi.rs`, while `ebpf/ebpf_machine/mod.rs` owns its directory through normal module resolution; siblings follow core/rustfmt lexical order, including conditional
+  `tests` among production module names. Production uses only `polyasm`, `polyasm-format`, optional
+  `polyasm-compiler`, and `wasm-direct-core`; none supplies an eBPF runtime component.
+- `Machine` holds 11 registers with per-register initialization tracking, 8 call frames each with a
+  512-byte stack, at most 4_096 program and 1_000_000 executed instructions, and guest memory at `GUEST_BASE = 0x1_0000_0000`.
+- `validate_code` verifies stream length/alignment, register bounds, jump targets, the two-slot
+  `BPF_LD | BPF_DW | BPF_IMM` pair, and a nonzero immediate only for `BPF_ATOMIC`;
+  `UserRegionAbi` binds typed region inputs onto compiler-issued physical registers and checks result type.
+- Two admission modes: `region` keeps the guards; `verified_region` drops them, admitted only
+  when the cached `memory_len` equals the live mapping, so the static-memory proof replaces
+  the hot-loop bounds check. Guest memory goes through four explicit-endian load/store helpers; eDMA/ePipe use `Host`.
+- `EbpfFixedMemoryExecutor` runs raw eBPF: `r1` base, `r2` length, `r10` frame, no helper ABI; `ebpf/kernel.rs`
+  loads kernel regions through raw `bpf(2)` under `linux-kernel`, sharing one probe/loader `loadable_signature` (no parameter, `[]` or one `I32`/`U32`); else Wasm.
+- The pinned `bpf_conformance` oracle is exhaustive at its recorded commit: 313 positive
+  programs and 60 negative outcomes (45 raw plus 15 source-level) are 373/373 cases. Production
+  executes or rejects them through this machine; upstream parser/assembler code and the Linux verifier remain test-only.
 
 ## 8. Self-authored Verilog emulator
 
@@ -116,21 +116,23 @@ described here is removed from the implementation.
   design to the whole board target, never its clock rate alone: rule 12 makes
   `POLYASM_ATOMIC_CYCLES` that board's `Atomic` cycle entry and the `memory`
   array carry `ram_style = "block"` exactly for `InferredDualPort`.
-- Combinational assignments settle by dependency, atomics follow the
-  request/ready handshake, and cycles are exact: a combinational design reports
-  `POLYASM_STATIC_CYCLES`, one with atomics `atomics * (ATOMIC_CYCLES + 3)`.
+- Combinational assignments settle by dependency; atomics follow request/ready; cycles are `POLYASM_STATIC_CYCLES` or `atomics * (ATOMIC_CYCLES + 3)`.
+- The facade, lexer, parser, syntax, model, execution and six elaboration modules are twelve self-authored Rust production units with no simulator ABI.
+- Eighteen unit tests and seven Icarus differential tests cover 420 scalar results per board, 108 atomic cells, 36 boundary cells, 60 rejection cells and both schedules.
 
-## 9. Linked Pulley image
+## 9. PolyASM portable executable
 
-- `portable/`. The `.poly` container's executable form and in-process fallback;
-  LANG rule 17 forbids dynamic linking. `PortableArtifact::decode` decodes it,
-  links its sections numerically, predecodes them and validates its host calls.
-- `DomainMemory` wraps the fixed allocation with its initialized data,
-  read-only ranges (`MemoryReadOnly`) and, with a linked image, a private 8 MiB
-  stack outside it at `PORTABLE_STACK_BASE`; each extent is captured once and
-  re-proved per access, so an imageless domain still serves linear memory.
-  `machine/` runs the predecoded program, `work/` the work-lifecycle table,
-  `machine/float.rs` the `FReg` set, `machine/memory.rs` its `o32`, `z`, `g32`.
+- `portable/` executes only `PolyasmExecutable` v1: public ABI/syscalls and independently framed instructions, never compiler-private code or reverse translation. Legacy section 1 is rejected; fixed-memory execution never
+  selects Cranelift. LANG rule 17 forbids dynamic linking. The absent-entry
+  sentinel is valid only with one verified `WorkLifecycle`; otherwise an entry
+  is required.
+- `DomainMemory` owns linked data, read-only ranges and an 8 MiB stack below
+  2^32; stacked linear memory is capped at 65,407 pages. Pulley32 dereferences
+  zero-extend I32 bases while I64 and Pulley64 keep their width; G32 stays
+  linear-only. `machine/` also keeps unsigned order `<, <=, >, >=`; `work/`
+  owns lifecycle. Dispatch finds the predecessor in monotonically linked
+  function starts, then proves the function end and exact instruction PC;
+  gaps and out-of-range PCs remain invalid.
 
 ## 10. Placing one `.poly` module across lanes
 
@@ -143,27 +145,28 @@ described here is removed from the implementation.
 - `RegionExecutor` is the lane trait: `probe_candidate` answers availability
   without changing state, the cost solve selects, then `begin_plan_update_for`,
   `prepare`, `retain_plan_regions` and an all-or-nothing commit publish it.
-- `hybrid/lane_measurement.rs` measures instead of estimating: one guest run
-  trials every demanded region on every lane its executor probes `Ready` and
-  on its internal Wasm region, timing activation, preparation and one visit
-  from a caller-supplied `MonotonicClock` (`linux::monotonic_ns`). Memory is
-  restored byte-identically around each trial; a call or portable-record
-  region is timed at its real dispatch, and a lane no demanded region could
-  enter is reported as a measured `Available = 0`, never a missing sample.
+- `hybrid/lane_measurement.rs` measures a disposable guest through real Dealloc
+  and clocked `Ready`, restoring memory. Bootstrap zips availability with
+  canonical function/region/candidate order; missing, extra or reordered
+  identities fail closed. No candidate or cap changes. Negatives remain exact.
+  Only a ready demanded candidate without
+  telemetry defers beside its enabled Wasm reference; only Wasm bootstraps.
+  Portable proof requires a selected demanded reference. Publish, discard and
+  rebuild the optimum.
 - `RegionFailurePolicy::for_function` is fixed before invocation, so recovery
   never guesses whether an external effect committed: `Call` and `Syscall` give
   `FailClosed`; `Atomic`, `HeapAlloc`, `MemoryGrow` and `Store` give
   `RollbackGuestMemory`; anything else `Fallback`, into the exact Wasm region.
 - `Tier1RegionExecutor` is the concrete lane set: user-space eBPF, the Verilog
   emulator, registered DRA device runtimes, and native Cranelift under `jit`.
-  `AutoPlacement` supplies the board, the `PlacementEnvironment`, the
-  `CostModel` (`PaperIndis2026` by default, replaceable through `Cost`) and the
-  workload; `PolyasmWorkModule::with_placement_environment` seeds that
-  environment. `PolyasmWork::refresh_placement` is the live inlet while a work
-  runs: one `MetricStream` epoch over all three boundaries, published by every
-  normalized transport under one admission table and selected by the `PLYM`
-  scope byte. `RuntimeOptimizer::replan` folds it into one atomic solve,
-  evidenced by `RegionPreparation`, `RegionExecution` and `BackendExecution`.
+  `AutoPlacement` supplies the board, environment, model and workload;
+  `PolyasmWorkModule::with_cost` binds one `BuiltinCost` (`PaperIndis2026` by
+  default) through construction, measured replanning, refresh and workload
+  replacement; `with_placement_environment` seeds observations and
+  `PolyasmWork::refresh_placement` ingests live `MetricStream` epochs over all three boundaries, published by every
+  normalized transport under one table, selected by the `PLYM` scope byte.
+  Replans keep entryless `None` as sentinel `u32::MAX`, then solve atomically,
+  evidenced by `RegionPreparation`/`RegionExecution`/`BackendExecution` bound to function, identity and digest. `verify_output_oracle`/`WorkOutputReceipt` retain four strict `InternalWasm` lanes. `verify_selected_output_oracle` requires typed equality, nonempty completions and one optimal `ExhaustiveFixedCharge` plan/epoch/evidence. Receipts classify eBPF kernel/user, Verilog emulator, internal Wasm, PolyASM machine or native; preserve activation and actual execution; sequence completions; allow identity repeats. Invocation IDs are consecutive; preparations bind sequence/visits and consume receipts. Fallback has no device cycle; Call/Control has no Backend event.
 - `StaticTransferArtifact` is the degenerate lane: a no-argument, no-result,
   single-block eDMA/ePipe entry proven `Always<StaticMemoryUpper>` resolves its
   constants and explicit-endian stores once, then calls the host directly.
@@ -180,9 +183,9 @@ implements them all**, `AtomicImplementation` is mandatory board metadata and
 - All fourteen exist on every lane: interpreter and Wasm via `memory::atomic`,
   the latter through `polyasm.atomics`, Verilog via `{main}_atomic` and its
   oracle, eBPF via `BPF_ATOMIC`, native Cranelift via four CLIF atomics.
-- `portable/` executes the compiler's own Pulley atomics, reading operation,
-  width and byte order out of `polyasm-format`'s `323..=421` table, never its
-  own. Widths are 4 and 8 on the graph, 1, 2, 4 and 8 on Pulley; the guest
+- `portable/` executes PolyASM atomics, reading operation, width and byte order
+  from the executable module's named closed opcode registry, never a backend
+  numeric table. Widths are 4 and 8 on the graph, 1, 2, 4 and 8 in the portable machine; the guest
   address alone decides alignment, `MemoryOutOfBounds` on every lane, and a
   linear or stack base lacking it is `MemoryUnavailable`.
 - All go through `wasm_direct_core::atomic` at `AccessMode::AtomicSeqCst`: a
@@ -194,7 +197,5 @@ implements them all**, `AtomicImplementation` is mandatory board metadata and
 
 - No external execution runtime, simulator, kernel loader stub or `libc` call
   on any lane, no shell script and no native byte order anywhere.
-- One digest only: `ModuleDigest` over the encoded module, the identity an
-  untrusted snapshot must carry; demand-root identity calls `polyasm_compiler`.
 - No temporary, partial or verification-only path. Every path described here is
   the production path, and an opcode present on one lane is present on all.

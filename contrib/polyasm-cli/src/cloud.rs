@@ -16,7 +16,7 @@ use polyasm_compiler::{
     },
 };
 use polyasm_runtime::{
-    AUTO_VERILOG_EMULATOR_DEVICE, AutoPlacement, EbpfUserSpaceExecutor,
+    AUTO_VERILOG_EMULATOR_DEVICE, AutoPlacement, local_host_identity,
 };
 
 use crate::{
@@ -49,91 +49,6 @@ pub fn placement(sources: &PlacementSources) -> Result<AutoPlacement> {
         apply_dra_device(&mut placement, &mut dra, source, index)?;
     }
     Ok(placement)
-}
-
-fn local_host_identity() -> Option<ModuleDigest> {
-    let machine = polyasm_runtime::linux::read("/etc/machine-id").ok()?;
-    let kernel =
-        polyasm_runtime::linux::read("/proc/sys/kernel/osrelease").ok()?;
-    let cpu = stable_cpu_identity()?;
-    let executable = polyasm_runtime::linux::read("/proc/self/exe").ok()?;
-    let executable = ModuleDigest::from_bytes(&executable);
-    let kernel_loader = EbpfUserSpaceExecutor::kernel_loader_identity();
-    let mut identity = Vec::new();
-    identity.extend_from_slice(b"polyasm-host-v3\0");
-    identity.extend_from_slice(
-        NativeArchitecture::current()?.cranelift_name().as_bytes(),
-    );
-    identity.push(0);
-    identity.extend_from_slice(&machine);
-    identity.push(0);
-    identity.extend_from_slice(&kernel);
-    identity.push(0);
-    identity.extend_from_slice(&cpu);
-    identity.push(0);
-    for word in executable.words() {
-        identity.extend_from_slice(&word.to_le_bytes());
-    }
-    identity.push(0);
-    match kernel_loader {
-        Some((path, fingerprint)) => {
-            identity.extend_from_slice(b"kernel-loader-present\0");
-            identity.extend_from_slice(path.as_bytes());
-            identity.push(0);
-            for word in fingerprint.words() {
-                identity.extend_from_slice(&word.to_le_bytes());
-            }
-        }
-        None => identity.extend_from_slice(b"kernel-loader-absent\0"),
-    }
-    Some(ModuleDigest::from_bytes(&identity))
-}
-
-fn stable_cpu_identity() -> Option<Vec<u8>> {
-    let cpuinfo =
-        polyasm_runtime::linux::read_to_string("/proc/cpuinfo").ok()?;
-    let mut identity = Vec::new();
-    let mut started = false;
-    for line in cpuinfo.lines() {
-        if line.trim().is_empty() {
-            if started {
-                break;
-            }
-            continue;
-        }
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let key = key.trim();
-        let canonical = key.to_ascii_lowercase();
-        if !matches!(
-            canonical.as_str(),
-            "vendor_id"
-                | "cpu family"
-                | "model"
-                | "model name"
-                | "stepping"
-                | "microcode"
-                | "flags"
-                | "features"
-                | "cpu implementer"
-                | "cpu architecture"
-                | "cpu variant"
-                | "cpu part"
-                | "cpu revision"
-                | "isa"
-                | "uarch"
-                | "mmu"
-        ) {
-            continue;
-        }
-        started = true;
-        identity.extend_from_slice(canonical.as_bytes());
-        identity.push(b'=');
-        identity.extend_from_slice(value.trim().as_bytes());
-        identity.push(0);
-    }
-    (!identity.is_empty()).then_some(identity)
 }
 
 /// Ingests one Prometheus exposition supplied from above the runtime.

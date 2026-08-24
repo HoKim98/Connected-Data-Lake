@@ -1,7 +1,7 @@
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
 use super::{
-    EXTENDED_BASE, ErrorKind, FixedMemory, Instruction, PortableHost, Result,
+    ErrorKind, FixedMemory, Instruction, PortableHost, Result, secondary_index,
     state::{Machine, failure},
 };
 
@@ -16,7 +16,7 @@ where
     M: FixedMemory,
     H: PortableHost,
 {
-    /// Executes one scalar Pulley float instruction.
+    /// Executes one scalar PolyASM float instruction.
     ///
     /// Every operand is a float-bank slot but the ones the opcode itself
     /// names in the integer bank, and an `f32` occupies a slot's low half,
@@ -27,7 +27,7 @@ where
         function: u32,
     ) -> Result<()> {
         let [dst, src1, src2, src3, ..] = instruction.regs;
-        let operation = instruction.opcode - EXTENDED_BASE;
+        let operation = secondary_index(instruction.opcode).unwrap();
         match operation {
             42 => self.set_float_bits64(dst, self.float_bits64(src1)),
             44 => self.set32(dst, self.float_bits32(src1)),
@@ -118,7 +118,7 @@ where
         instruction: &Instruction,
         function: u32,
     ) -> Result<()> {
-        let operation = instruction.opcode - EXTENDED_BASE;
+        let operation = secondary_index(instruction.opcode).unwrap();
         let index = (operation - FIRST_INTEGER_FROM_FLOAT) % CONVERSIONS;
         let signed = index.is_multiple_of(2);
         let wide = index >= CONVERSIONS / 2;
@@ -226,7 +226,7 @@ where
 /// The rounding and the extrema `core` leaves to a `no_std` float.
 ///
 /// `core` offers rounding only as free functions, canonicalizes no NaN when
-/// it rounds, and orders `-0` with `+0`. Pulley is IEEE 754-2019 on all three
+/// it rounds, and orders `-0` with `+0`. PolyASM is IEEE 754-2019 on all three
 /// counts, so both corrections are written here once and each width supplies
 /// nothing but the primitive it rounds with.
 trait Float: Copy + PartialOrd + Add<Output = Self> {

@@ -86,7 +86,7 @@ ID and byte length before comparing inventories by case ID and content digest.
 A second network-free regression compiles that commit's own `bpf_assembler` and
 `bpf_test_parser`, reconstructs every positive program, memory image, and
 expected result, and requires byte-for-byte equality across all 313 rows
-(`contrib/polyasm-runtime/tests/ebpf/conformance.rs`).
+(`contrib/polyasm-runtime/src/ebpf/conformance.rs`).
 
 Each negative case is reproduced at its actual boundary rather than being
 called a verifier failure: the production machine rejects the representable

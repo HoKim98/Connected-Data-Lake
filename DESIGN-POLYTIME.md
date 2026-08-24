@@ -7,7 +7,7 @@ Scope: `contrib/polyasm-cli/src/**` and `build.rs`. What is not here is removed.
 - One artifact, the `polytime` binary: **no `lib.rs`**, every module private.
 - `#![no_std]` with `alloc` and `#![no_main]` outside `cfg(test)`; the binary
   requires `jit`, `pinned-memory`, `hosted` = `polyasm-runtime/linux-kernel`.
-- `build.rs` links Linux `-nostartfiles`, `entry/` supplies `_start` per
+- `build.rs` links Linux `-nostartfiles`, `entry/architecture/` owns one `_start` child per
   architecture, argv reaching `__polyasm_cli_start`. With no libc and
   `wasm-direct-core` under `foreign-lang-items`, `lang` owns the core's Linux
   `GlobalAlloc`, a stderr `panic_handler` exiting 101, and the `eh_personality`
@@ -80,9 +80,8 @@ Scope: `contrib/polyasm-cli/src/**` and `build.rs`. What is not here is removed.
   only a `() -> ()` future: the format publishes no parameter ABI for `--`.
 - **Measurement.** `run --engine auto` first executes one throwaway guest — its
   own fixed memory, `LoopbackHost` and lane set — that trials every demanded
-  region on every genuinely available lane, timing activation, preparation and
-  one visit through `linux::monotonic_ns`; those times, and `Available = 0` for
-  a lane nothing could enter, enter that same access as `Runtime`.
+  region on every available lane through `linux::monotonic_ns`. Runtime samples
+  fill missing exact series; actual `Available = 0` still replaces stale input.
 - **One solve.** Every function's regions are planned together, so one `.poly`
   is placed inside one process and one fixed memory: each region retains a
   candidate per tier-1 lane — `EbpfKernel`, `EbpfUser`, `VerilogEmulator`,
@@ -91,10 +90,10 @@ Scope: `contrib/polyasm-cli/src/**` and `build.rs`. What is not here is removed.
   before the guest runs, zero-demand ones stay deferred plan identity, and an
   internal Wasm region is compiled for every offloadable block.
 - **Evidence.** `placement_text` writes every placement, candidate, prepared,
-  executed and routed record, so a module and a work publish one identity.
+  executed and routed record as duplicate-free `key=value` fields; demand and root provenance use canonical whitespace-free encodings, engines are invocation-authoritative, identities indivisible, and names derive fail-closed from decoded numeric indices.
   `plan` adds per-function proofs, statement scopes with source-located
   rejections and the region table without running a module guest, while a work
   runs `Alloc` because the lifecycle state is the guest's own allocation.
   `run --show-placement` adds executed and routed records, plus module stats.
   Only complete exact telemetry proves the exhaustive fixed-charge optimum;
-  partial, duplicate, zero, absent or mismatched data is portable bootstrap.
+  partial, duplicate, zero, absent or mismatched data is portable bootstrap; semantic Wasm blocks name internal Wasm, graph fallback names the PolyASM machine.

@@ -193,6 +193,7 @@ mod tests {
             assert!(FPGA_BOARDS[..index].iter().all(|other| {
                 other.target() != board.target()
                     && other.diagnostic_item() != board.diagnostic_item()
+                    && other.cycles_table() != board.cycles_table()
             }));
         }
         assert_eq!(FPGA_BOARDS.len(), FPGA_TARGET_NAMES.len());

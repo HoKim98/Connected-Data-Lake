@@ -2,11 +2,8 @@
 
 extern crate std;
 
-#[path = "corpus.rs"]
 mod corpus;
-#[path = "negative_corpus.rs"]
 mod negative_corpus;
-#[path = "negative_source.rs"]
 mod negative_source;
 
 use alloc::{string::String, vec::Vec};
@@ -29,6 +26,56 @@ use polyasm_compiler::{
 };
 
 use crate::{EbpfFixedMemoryExecutor, ErrorKind, GuestMemory, LinearMemory};
+
+#[cfg(target_os = "linux")]
+fn explicit_bytecode_function(
+    name: &str,
+    params: Vec<BytecodeValueType>,
+    result: Option<BytecodeValueType>,
+    registers: Vec<BytecodeValueType>,
+    code: Vec<BytecodeInstruction>,
+) -> BytecodeFunction {
+    let mut function =
+        BytecodeFunction::new(name, params, result, registers, code);
+    function.push_always_scope(polyasm::AlwaysScope::new(
+        polyasm::AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        polyasm::ALWAYS_CAPABILITY_MASK,
+    ));
+    let starts = polyasm::always_block_starts(&function)
+        .expect("test fixture must have representable block starts");
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let body_end = end
+            - u32::from(
+                end.checked_sub(1)
+                    .and_then(|pc| function.code().get(pc as usize))
+                    .is_some_and(|instruction| {
+                        matches!(
+                            instruction.opcode,
+                            polyasm::Opcode::Branch
+                                | polyasm::Opcode::BranchIf
+                                | polyasm::Opcode::PortableFallback
+                                | polyasm::Opcode::Return
+                                | polyasm::Opcode::Trap
+                        )
+                    }),
+            );
+        for pc in start..body_end {
+            function.push_always_scope(polyasm::AlwaysScope::new(
+                polyasm::AlwaysScopeKind::Statement,
+                block as u32,
+                pc - start,
+                polyasm::ALWAYS_CAPABILITY_MASK,
+            ));
+        }
+    }
+    function
+}
 #[cfg(target_os = "linux")]
 use crate::{HybridExecutor, UnsupportedHost, Value};
 
@@ -431,7 +478,7 @@ fn emitted_tier1_objects_pass_linux_verifier_and_jit_test_run() {
     );
 
     let mut module = BytecodeModule::new(1);
-    module.push_function(BytecodeFunction::new(
+    module.push_function(explicit_bytecode_function(
         "kernel_hybrid_conformance",
         alloc::vec![],
         Some(BytecodeValueType::U32),
@@ -507,16 +554,24 @@ fn kernel_load(code: &[u8]) -> core::result::Result<(), String> {
     write_u32(&mut attribute, 28, LOG_BYTES as u32);
     write_u64(&mut attribute, 32, log.as_mut_ptr() as usize as u64);
     let descriptor = unsafe {
-        linux_syscall(
+        crate::linux::syscall::call(
             SYS_BPF,
-            BPF_PROG_LOAD,
-            attribute.as_ptr(),
-            attribute.len(),
+            [
+                BPF_PROG_LOAD,
+                attribute.as_ptr() as usize,
+                attribute.len(),
+                0,
+                0,
+                0,
+            ],
         )
     };
     if descriptor >= 0 {
         unsafe {
-            linux_close(descriptor as i32);
+            let _ = crate::linux::syscall::call(
+                crate::linux::syscall::CLOSE,
+                [descriptor as usize, 0, 0, 0, 0, 0],
+            );
         }
         Ok(())
     } else {
@@ -561,56 +616,12 @@ fn run_as_root(test_name: &str) -> bool {
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-const SYS_BPF: isize = 321;
+const SYS_BPF: usize = 321;
 #[cfg(all(
     target_os = "linux",
     any(target_arch = "aarch64", target_arch = "riscv64")
 ))]
-const SYS_BPF: isize = 280;
-
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-unsafe extern "C" {
-    fn close(descriptor: i32) -> i32;
-    fn syscall(number: isize, ...) -> isize;
-}
-
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-unsafe fn linux_close(descriptor: i32) {
-    unsafe {
-        close(descriptor);
-    }
-}
-
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-unsafe fn linux_syscall(
-    number: isize,
-    command: usize,
-    attribute: *const u8,
-    size: usize,
-) -> isize {
-    unsafe { syscall(number, command, attribute, size) }
-}
+const SYS_BPF: usize = 280;
 
 #[cfg(all(
     target_os = "linux",

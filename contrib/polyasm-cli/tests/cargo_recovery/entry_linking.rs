@@ -94,15 +94,16 @@ pub fn polyasm_entry() -> u32 {
         .sections()
         .iter()
         .find(|section| {
-            section.standardized_kind() == Some(polyasm::SectionKind::Pulley32)
+            section.standardized_kind()
+                == Some(polyasm::SectionKind::PolyasmExecutable)
         })
-        .expect("root-owned image has no Pulley32 section");
-    let pulley = polyasm::pulley::decode(section).unwrap();
-    let pulley_entry =
-        &pulley.functions()[usize::try_from(pulley.entry()).unwrap()];
+        .expect("root-owned image has no PolyASM executable section");
+    let executable = polyasm::executable::decode(section).unwrap();
+    let executable_entry =
+        &executable.functions()[usize::try_from(executable.entry()).unwrap()];
     assert_eq!(
-        pulley_entry.linkage(),
-        polyasm::pulley::Linkage::Hidden,
+        executable_entry.linkage(),
+        polyasm::executable::Linkage::Hidden,
         "the compiler-selected root entry was internalized",
     );
     assert_eq!(
@@ -119,6 +120,7 @@ pub fn polyasm_entry() -> u32 {
 pub(super) fn polyasm_target_keeps_allocator_shim_out_of_mixed_rlib_dependencies()
  {
     let directory = TemporaryDirectory::new();
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let package = directory.path();
     let dependency = package.join("allocator-provider");
     let target = package.join("target");
@@ -126,7 +128,12 @@ pub(super) fn polyasm_target_keeps_allocator_shim_out_of_mixed_rlib_dependencies
     fs::create_dir_all(dependency.join("src")).unwrap();
     fs::write(
         package.join("Cargo.toml"),
-        "[package]\nname = \"polyasm-allocator-consumer\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nallocator-provider = { path = \"allocator-provider\" }\n",
+        format!(
+            "[package]\nname = \"polyasm-allocator-consumer\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nallocator-provider = {{ path = \"allocator-provider\" }}\n\n[patch.crates-io]\nportable-atomic = {{ path = {:?} }}\nzerocopy = {{ path = {:?} }}\nzerocopy-derive = {{ path = {:?} }}\n",
+            repository.join("3rd/contrib/portable-atomic"),
+            repository.join("3rd/contrib/zerocopy"),
+            repository.join("3rd/contrib/zerocopy-derive"),
+        ),
     )
     .unwrap();
     fs::write(
@@ -141,7 +148,10 @@ pub fn polyasm_entry() -> u32 {
     .unwrap();
     fs::write(
         dependency.join("Cargo.toml"),
-        "[package]\nname = \"allocator-provider\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n",
+        format!(
+            "[package]\nname = \"allocator-provider\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\", \"rlib\"]\n\n[dependencies]\nwasm-direct-core = {{ path = {:?}, default-features = false, features = [\"alloc\", \"foreign-lang-items\"] }}\n",
+            repository.join("crates/wasm-direct-core"),
+        ),
     )
     .unwrap();
     fs::write(
@@ -178,7 +188,7 @@ pub fn polyasm_entry() -> u32 {
 
 #[inline(never)]
 pub fn library_value() -> u32 {
-    42
+    size_of::<wasm_direct_core::fd::Fd>() as u32 + 38
 }
 "#,
     )

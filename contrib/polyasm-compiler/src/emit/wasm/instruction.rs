@@ -88,6 +88,22 @@ pub(super) fn emit_instruction(
                     emit_local_get(u32::from(*src), output);
                     output.push(0x9a);
                 }
+                (UnaryOperator::Reinterpret(_), _) => {
+                    emit_local_get(u32::from(*src), output);
+                    output.push(
+                        match (function.registers[*src as usize], *ty) {
+                            (ValueType::F32, ValueType::U32) => 0xbc,
+                            (ValueType::F64, ValueType::U64) => 0xbd,
+                            (ValueType::U32, ValueType::F32) => 0xbe,
+                            (ValueType::U64, ValueType::F64) => 0xbf,
+                            _ => {
+                                return Err(Error::new(
+                                    ErrorKind::UnsupportedOpcode,
+                                ));
+                            }
+                        },
+                    );
+                }
                 _ => return Err(Error::new(ErrorKind::UnsupportedOpcode)),
             }
             emit_local_set(u32::from(*dst), output);

@@ -11,7 +11,7 @@ use crate::{
         MemoryAddress, MemoryUpperBound, MemoryWidth, Operand, Signature,
         Terminator, ValueType,
     },
-    lower::lower_module,
+    lower::{explicit_function, lower_module},
     target::{NativeArchitecture, Target},
 };
 
@@ -327,7 +327,7 @@ fn memory_context_preserves_native_placement() {
 #[test]
 fn verified_calls_retain_the_mandatory_wasm_fallback() {
     let mut module = polyasm::Module::new(1);
-    module.push_function(polyasm::Function::new(
+    module.push_function(explicit_function(
         "callee",
         vec![],
         Some(polyasm::ValueType::I32),
@@ -337,7 +337,7 @@ fn verified_calls_retain_the_mandatory_wasm_fallback() {
             polyasm::Instruction::return_(polyasm::ValueType::I32, 0),
         ],
     ));
-    let entry = module.push_function(polyasm::Function::new(
+    let entry = module.push_function(explicit_function(
         "caller",
         vec![],
         Some(polyasm::ValueType::I32),

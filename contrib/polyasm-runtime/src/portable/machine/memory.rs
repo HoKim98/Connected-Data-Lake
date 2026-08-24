@@ -1,12 +1,12 @@
 use core::sync::atomic::{Ordering, fence};
 
-use polyasm_format::pulley::{
-    ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AtomicOperation, AtomicSpelling,
-    ByteOrder,
+use polyasm_format::executable::{
+    AtomicOperation, AtomicSpelling, ByteOrder, Opcode,
 };
 
 use super::{
-    EXTENDED_BASE, ErrorKind, FixedMemory, Instruction, PortableHost, Result,
+    ErrorKind, FixedMemory, Instruction, PortableHost, Result, primary_index,
+    secondary_index,
     state::{Machine, POINTER_BYTES, failure},
 };
 
@@ -19,13 +19,6 @@ const ACCESS_BYTES: [usize; 10] = [1, 1, 2, 2, 4, 8, 1, 2, 4, 8];
 /// double-precision one.
 const FLOAT32_BYTES: usize = 4;
 
-/// The first and the last extended opcode `polyasm-format` gives an atomic.
-///
-/// The executor names the table's own bounds rather than numbers of its own,
-/// so an atomic the table gains is dispatched here without a second edit.
-pub(super) const FIRST_ATOMIC_OPCODE: u32 = ATOMIC_OPCODE_BASE as u32;
-pub(super) const LAST_ATOMIC_OPCODE: u32 = ATOMIC_FENCE_OPCODE as u32;
-
 impl<'a, M, H> Machine<'a, M, H>
 where
     M: FixedMemory,
@@ -36,7 +29,8 @@ where
         instruction: &Instruction,
         function: u32,
     ) -> Result<()> {
-        let local = (instruction.opcode - 128) % 10;
+        let opcode = primary_index(instruction.opcode).unwrap();
+        let local = (opcode - 128) % 10;
         let len = ACCESS_BYTES[local as usize];
         let address = self.address(instruction, len, function)?;
         let register = instruction.regs[0];
@@ -66,7 +60,7 @@ where
         len: usize,
         function: u32,
     ) -> Result<u64> {
-        match instruction.opcode {
+        match primary_index(instruction.opcode).unwrap() {
             128..=137 => self.offset_address(instruction, function),
             138..=147 => self.based_address(instruction, function),
             148..=157 => self.wasm_address(instruction, len, function),
@@ -100,7 +94,7 @@ where
                         )
                     })?;
                 checked_bound(address, len, bound, function, instruction.pc)?;
-                Ok(address)
+                self.linear_address(address, len, function, instruction.pc)
             }
             _ => {
                 Err(failure(ErrorKind::InvalidModule, function, instruction.pc))
@@ -143,7 +137,24 @@ where
             failure(ErrorKind::MemoryOutOfBounds, function, instruction.pc)
         })?;
         checked_bound(address, len, bound, function, instruction.pc)?;
-        Ok(address)
+        self.linear_address(address, len, function, instruction.pc)
+    }
+
+    /// Proves a guarded Wasm offset belongs to the real linear extent.
+    ///
+    /// The instruction's claimed bound is checked first, but it is not trusted
+    /// as the allocation bound. Returning the raw offset only after this
+    /// second check keeps `g32` out of the private-stack namespace without a
+    /// virtual-base tag that could alias a raw offset on a 32-bit host.
+    fn linear_address(
+        &self,
+        offset: u64,
+        len: usize,
+        function: u32,
+        pc: u32,
+    ) -> Result<u64> {
+        checked_bound(offset, len, self.memory.len() as u64, function, pc)?;
+        Ok(offset)
     }
 
     fn offset_address(
@@ -194,7 +205,7 @@ where
         instruction: &Instruction,
         function: u32,
     ) -> Result<()> {
-        let operation = instruction.opcode - EXTENDED_BASE;
+        let operation = secondary_index(instruction.opcode).unwrap();
         let len = match operation {
             13 | 14 | 17 => 2,
             15 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 34 => 4,
@@ -275,9 +286,9 @@ where
         instruction: &Instruction,
         function: u32,
     ) -> Result<()> {
-        let opcode = (instruction.opcode - EXTENDED_BASE) as u16;
+        let opcode = instruction.opcode;
         let pc = instruction.pc;
-        if opcode == ATOMIC_FENCE_OPCODE {
+        if opcode == Opcode::AtomicFence {
             // A fence names no memory and so no register and no order of its
             // own: it orders the accesses around it and performs none.
             fence(Ordering::SeqCst);
@@ -286,7 +297,13 @@ where
         let (operation, spelling) = atomic_shape(opcode, function, pc)?;
         let big = spelling.byte_order() == Some(ByteOrder::Big);
         let len = spelling.bytes();
-        let address = self.offset_address(instruction, function)?;
+        let address = add_signed(
+            u64::from(self.get32(instruction.regs[1])),
+            instruction.immediate,
+        )
+        .ok_or_else(|| {
+            failure(ErrorKind::MemoryOutOfBounds, function, instruction.pc)
+        })?;
         let [destination, _, source, ..] = instruction.regs;
         let expected = self.get64(destination);
         let operand = self.get64(source);
@@ -324,7 +341,7 @@ where
 
 /// Names the operation and the spelling one atomic opcode carries.
 fn atomic_shape(
-    opcode: u16,
+    opcode: Opcode,
     function: u32,
     pc: u32,
 ) -> Result<(AtomicOperation, AtomicSpelling)> {

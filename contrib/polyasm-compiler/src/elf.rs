@@ -1,14 +1,17 @@
 extern crate alloc;
 
+#[cfg(feature = "cranelift")]
 use alloc::{vec, vec::Vec};
 
+#[cfg(feature = "cranelift")]
 use crate::target::NativeArchitecture;
 
-const ELF_HEADER_SIZE: usize = 64;
-const SECTION_HEADER_SIZE: usize = 64;
-const SYMBOL_SIZE: usize = 24;
+pub(crate) const ELF_HEADER_SIZE: usize = 64;
+pub(crate) const SECTION_HEADER_SIZE: usize = 64;
+pub(crate) const SYMBOL_SIZE: usize = 24;
 
 /// Wraps relocation-free Cranelift code in a deterministic ELF64 object.
+#[cfg(feature = "cranelift")]
 pub fn object(architecture: NativeArchitecture, code: &[u8]) -> Vec<u8> {
     const SECTION_NAMES: &[u8] = b"\0.text\0.shstrtab\0.strtab\0.symtab\0";
     const SYMBOL_NAMES: &[u8] = b"\0polyasm_fn\0";
@@ -24,107 +27,35 @@ pub fn object(architecture: NativeArchitecture, code: &[u8]) -> Vec<u8> {
     output[symbol_names..symbol_names + SYMBOL_NAMES.len()]
         .copy_from_slice(SYMBOL_NAMES);
 
-    let mut header = Writer::new(&mut output, 0);
-    header.bytes(b"\x7fELF");
-    header.bytes(&[2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    header.u16(1);
-    header.u16(machine(architecture));
-    header.u32(1);
-    header.u64(0);
-    header.u64(0);
-    header.u64(sections as u64);
-    header.u32(0);
-    header.u16(ELF_HEADER_SIZE as u16);
-    header.u16(0);
-    header.u16(0);
-    header.u16(SECTION_HEADER_SIZE as u16);
-    header.u16(5);
-    header.u16(2);
-
-    let mut symbol = Writer::new(&mut output, symbols + SYMBOL_SIZE);
-    symbol.u32(1);
-    symbol.bytes(&[0x12, 0]);
-    symbol.u16(1);
-    symbol.u64(0);
-    symbol.u64(code.len() as u64);
-
-    section(
-        &mut output,
-        sections + SECTION_HEADER_SIZE,
-        Section {
-            name: 1,
-            ty: 1,
-            flags: 0x6,
-            offset: text,
-            size: code.len(),
-            link: 0,
-            info: 0,
-            alignment: 16,
-            entry_size: 0,
-        },
-    );
-    section(
-        &mut output,
-        sections + SECTION_HEADER_SIZE * 2,
-        Section {
-            name: 7,
-            ty: 3,
-            flags: 0,
-            offset: section_names,
-            size: SECTION_NAMES.len(),
-            link: 0,
-            info: 0,
-            alignment: 1,
-            entry_size: 0,
-        },
-    );
-    section(
-        &mut output,
-        sections + SECTION_HEADER_SIZE * 3,
-        Section {
-            name: 17,
-            ty: 3,
-            flags: 0,
-            offset: symbol_names,
-            size: SYMBOL_NAMES.len(),
-            link: 0,
-            info: 0,
-            alignment: 1,
-            entry_size: 0,
-        },
-    );
-    section(
-        &mut output,
-        sections + SECTION_HEADER_SIZE * 4,
-        Section {
-            name: 25,
-            ty: 2,
-            flags: 0,
-            offset: symbols,
-            size: SYMBOL_SIZE * 2,
-            link: 3,
-            info: 1,
-            alignment: 8,
-            entry_size: SYMBOL_SIZE,
-        },
+    write_header(&mut output, machine(architecture), sections, 5, 2);
+    write_function_symbol(&mut output, symbols, 1, 1, code.len());
+    elf64_sections!(&mut output, sections;
+        1 => (1, 1, 0x6, text, code.len(), 0, 0, 16, 0),
+        2 => (7, 3, 0, section_names, SECTION_NAMES.len(), 0, 0, 1, 0),
+        3 => (17, 3, 0, symbol_names, SYMBOL_NAMES.len(), 0, 0, 1, 0),
+        4 => (25, 2, 0, symbols, SYMBOL_SIZE * 2, 3, 1, 8, SYMBOL_SIZE),
     );
     output
 }
 
 #[derive(Copy, Clone)]
-struct Section {
-    name: u32,
-    ty: u32,
-    flags: u64,
-    offset: usize,
-    size: usize,
-    link: u32,
-    info: u32,
-    alignment: usize,
-    entry_size: usize,
+pub(crate) struct Section {
+    pub(crate) name: u32,
+    pub(crate) ty: u32,
+    pub(crate) flags: u64,
+    pub(crate) offset: usize,
+    pub(crate) size: usize,
+    pub(crate) link: u32,
+    pub(crate) info: u32,
+    pub(crate) alignment: usize,
+    pub(crate) entry_size: usize,
 }
 
-fn section(output: &mut [u8], offset: usize, section: Section) {
+pub(crate) fn write_section(
+    output: &mut [u8],
+    offset: usize,
+    section: Section,
+) {
     let mut writer = Writer::new(output, offset);
     writer.u32(section.name);
     writer.u32(section.ty);
@@ -139,10 +70,11 @@ fn section(output: &mut [u8], offset: usize, section: Section) {
 }
 
 #[inline]
-const fn align(value: usize, alignment: usize) -> usize {
+pub(crate) const fn align(value: usize, alignment: usize) -> usize {
     value.div_ceil(alignment) * alignment
 }
 
+#[cfg(feature = "cranelift")]
 const fn machine(architecture: NativeArchitecture) -> u16 {
     match architecture {
         NativeArchitecture::Aarch64 => 183,
@@ -151,7 +83,7 @@ const fn machine(architecture: NativeArchitecture) -> u16 {
     }
 }
 
-struct Writer<'a> {
+pub(crate) struct Writer<'a> {
     bytes: &'a mut [u8],
     offset: usize,
 }
@@ -168,11 +100,11 @@ macro_rules! integers {
 
 impl<'a> Writer<'a> {
     #[inline]
-    const fn new(bytes: &'a mut [u8], offset: usize) -> Self {
+    pub(crate) const fn new(bytes: &'a mut [u8], offset: usize) -> Self {
         Self { bytes, offset }
     }
 
-    fn bytes(&mut self, value: &[u8]) {
+    pub(crate) fn bytes(&mut self, value: &[u8]) {
         let end = self.offset + value.len();
         self.bytes[self.offset..end].copy_from_slice(value);
         self.offset = end;
@@ -181,7 +113,76 @@ impl<'a> Writer<'a> {
     integers!(u16(u16), u32(u32), u64(u64));
 }
 
-#[cfg(test)]
+pub(crate) fn write_header(
+    output: &mut [u8],
+    machine: u16,
+    sections: usize,
+    section_count: u16,
+    section_names_index: u16,
+) {
+    let mut header = Writer::new(output, 0);
+    header.bytes(b"\x7fELF");
+    header.bytes(&[2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    header.u16(1);
+    header.u16(machine);
+    header.u32(1);
+    header.u64(0);
+    header.u64(0);
+    header.u64(sections as u64);
+    header.u32(0);
+    header.u16(ELF_HEADER_SIZE as u16);
+    header.u16(0);
+    header.u16(0);
+    header.u16(SECTION_HEADER_SIZE as u16);
+    header.u16(section_count);
+    header.u16(section_names_index);
+}
+
+pub(crate) fn write_function_symbol(
+    output: &mut [u8],
+    symbols: usize,
+    name: u32,
+    section: u16,
+    size: usize,
+) {
+    let mut symbol = Writer::new(output, symbols + SYMBOL_SIZE);
+    symbol.u32(name);
+    symbol.bytes(&[0x12, 0]);
+    symbol.u16(section);
+    symbol.u64(0);
+    symbol.u64(size as u64);
+}
+
+macro_rules! elf64_sections {
+    ($output:expr, $sections:expr;
+        $($index:literal =>
+            ($name:expr, $ty:expr, $flags:expr, $offset:expr, $size:expr,
+             $link:expr, $info:expr, $alignment:expr, $entry_size:expr)),+
+        $(,)?
+    ) => {
+        $(
+            $crate::elf::write_section(
+                $output,
+                $sections + $crate::elf::SECTION_HEADER_SIZE * $index,
+                $crate::elf::Section {
+                    name: $name,
+                    ty: $ty,
+                    flags: $flags,
+                    offset: $offset,
+                    size: $size,
+                    link: $link,
+                    info: $info,
+                    alignment: $alignment,
+                    entry_size: $entry_size,
+                },
+            );
+        )+
+    };
+}
+
+pub(crate) use elf64_sections;
+
+#[cfg(all(test, feature = "cranelift"))]
 mod tests {
     use super::object;
     use crate::target::NativeArchitecture;

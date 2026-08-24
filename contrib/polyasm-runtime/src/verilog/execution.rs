@@ -236,6 +236,9 @@ where
             let value = match operator {
                 UnaryOperator::Not => !value,
                 UnaryOperator::Neg => 0_u64.wrapping_sub(value),
+                UnaryOperator::Reinterpret(_) => {
+                    return Err(failure(ErrorKind::InvalidModule, pc));
+                }
             };
             Some((*dst, normalize(value, *ty)))
         }

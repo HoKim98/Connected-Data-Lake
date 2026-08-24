@@ -1,12 +1,8 @@
 extern crate alloc;
 
-#[path = "ebpf_isa.rs"]
+mod ebpf_machine;
 mod isa;
-#[path = "ebpf_kernel.rs"]
 mod kernel;
-#[path = "ebpf_machine.rs"]
-mod machine;
-#[path = "ebpf_region_abi.rs"]
 mod region_abi;
 
 use alloc::{string::String, vec, vec::Vec};
@@ -37,7 +33,7 @@ use crate::{
 };
 
 use self::{
-    machine::{Machine, validate_code},
+    ebpf_machine::{Machine, validate_code},
     region_abi::UserRegionAbi,
 };
 
@@ -662,7 +658,7 @@ fn target_cost(target: Target, ns_per_query: u64) -> TargetCost {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use alloc::{vec, vec::Vec};
 
     use polyasm::{
         ByteOrder, Function as BytecodeFunction,
@@ -690,9 +686,58 @@ mod tests {
 
     const MESSAGE: &[u8; 8] = b"transfer";
 
+    fn explicit_bytecode_function(
+        name: &str,
+        params: Vec<ValueType>,
+        result: Option<ValueType>,
+        registers: Vec<ValueType>,
+        code: Vec<BytecodeInstruction>,
+    ) -> BytecodeFunction {
+        let mut function =
+            BytecodeFunction::new(name, params, result, registers, code);
+        function.push_always_scope(polyasm::AlwaysScope::new(
+            polyasm::AlwaysScopeKind::Function,
+            u32::MAX,
+            u32::MAX,
+            polyasm::ALWAYS_CAPABILITY_MASK,
+        ));
+        let starts = polyasm::always_block_starts(&function)
+            .expect("test fixture must have representable block starts");
+        for (block, &start) in starts.iter().enumerate() {
+            let end = starts
+                .get(block + 1)
+                .copied()
+                .unwrap_or(function.code().len() as u32);
+            let body_end = end
+                - u32::from(
+                    end.checked_sub(1)
+                        .and_then(|pc| function.code().get(pc as usize))
+                        .is_some_and(|instruction| {
+                            matches!(
+                                instruction.opcode,
+                                polyasm::Opcode::Branch
+                                    | polyasm::Opcode::BranchIf
+                                    | polyasm::Opcode::PortableFallback
+                                    | polyasm::Opcode::Return
+                                    | polyasm::Opcode::Trap
+                            )
+                        }),
+                );
+            for pc in start..body_end {
+                function.push_always_scope(polyasm::AlwaysScope::new(
+                    polyasm::AlwaysScopeKind::Statement,
+                    block as u32,
+                    pc - start,
+                    polyasm::ALWAYS_CAPABILITY_MASK,
+                ));
+            }
+        }
+        function
+    }
+
     fn fixed_memory_hostcall_module() -> Module {
         let mut module = Module::new(1);
-        module.push_function(BytecodeFunction::new(
+        module.push_function(explicit_bytecode_function(
             "fixed_memory_hostcalls",
             vec![],
             None,
@@ -765,7 +810,7 @@ mod tests {
     #[test]
     fn executes_an_actual_partition_signature_through_user_ebpf_registers() {
         let mut module = Module::new(1);
-        module.push_function(BytecodeFunction::new(
+        module.push_function(explicit_bytecode_function(
             "sum",
             vec![ValueType::U64, ValueType::U64],
             Some(ValueType::U64),
@@ -835,7 +880,7 @@ mod tests {
     #[test]
     fn canonical_boolean_u32_parameter_survives_user_ebpf_roundtrip() {
         let mut module = Module::new(1);
-        module.push_function(BytecodeFunction::new(
+        module.push_function(explicit_bytecode_function(
             "boolean",
             vec![ValueType::U32],
             Some(ValueType::U32),
@@ -868,7 +913,7 @@ mod tests {
     #[test]
     fn signed_i32_parameter_is_restored_from_canonical_register_bits() {
         let mut module = Module::new(1);
-        module.push_function(BytecodeFunction::new(
+        module.push_function(explicit_bytecode_function(
             "signed",
             vec![ValueType::I32],
             Some(ValueType::I32),
@@ -947,7 +992,7 @@ mod tests {
     #[test]
     fn failed_side_effecting_region_never_repeats_the_syscall_in_wasm() {
         let mut module = Module::new(1);
-        module.push_function(BytecodeFunction::new(
+        module.push_function(explicit_bytecode_function(
             "send_once",
             vec![],
             Some(ValueType::U64),
@@ -981,7 +1026,7 @@ mod tests {
     #[test]
     fn kernel_scope_never_enters_the_userspace_machine_when_unavailable() {
         let mut module = Module::new(1);
-        module.push_function(BytecodeFunction::new(
+        module.push_function(explicit_bytecode_function(
             "multiply",
             vec![],
             Some(ValueType::U64),
@@ -1349,5 +1394,4 @@ mod tests {
 }
 
 #[cfg(test)]
-#[path = "../tests/ebpf/conformance.rs"]
 mod conformance;

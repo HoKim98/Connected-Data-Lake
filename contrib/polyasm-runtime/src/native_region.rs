@@ -10,7 +10,9 @@ use polyasm_compiler::{
         TransferCost, Workload,
     },
     environment::PlacementEnvironment,
-    graph::{Function, ValueType},
+    graph::{
+        Function, Instruction as GraphInstruction, ValueType as GraphValueType,
+    },
     native::NativeAotCompiler,
     target::{NativeArchitecture, Target},
 };
@@ -22,7 +24,7 @@ use crate::{
         ExecutionScope, HybridExecutor, RegionContext, RegionExecutor,
         RegionFailurePolicy,
     },
-    jit::invoke_u64,
+    jit::{invoke_u64, invoke_void},
     memory::{self, DefaultMemory},
     syscall::{Host, UnsupportedHost},
     value::Value,
@@ -422,31 +424,57 @@ impl RegionExecutor for NativeRegionExecutor {
             context.memory.as_slice().as_ptr() as usize,
             region.block(),
         )?;
-        // SAFETY: admission above proves the all-u64 platform ABI and arity.
-        let result =
-            unsafe { invoke_u64(cached.code.as_ptr().cast(), &values) };
-        Ok(vec![Value::from_bits(
-            crate::wasm::value_type(function.signature.returns[0]),
-            result,
-        )])
+        match function.signature.returns.as_slice() {
+            [] => {
+                // SAFETY: admission above proves the void-result platform ABI
+                // and all-u64 parameter arity.
+                unsafe { invoke_void(cached.code.as_ptr().cast(), &values) };
+                Ok(Vec::new())
+            }
+            [result] => {
+                // SAFETY: admission above proves the u64-result platform ABI
+                // and all-u64 parameter arity.
+                let value =
+                    unsafe { invoke_u64(cached.code.as_ptr().cast(), &values) };
+                Ok(vec![Value::from_bits(
+                    crate::wasm::value_type(*result),
+                    value,
+                )])
+            }
+            _ => unsupported(region.block()),
+        }
     }
 }
 
-/// Returns whether the all-`u64` native ABI can carry this exact signature.
+/// Admits all-`u64` parameters and either no result or one `u64` result.
 ///
 /// `invoke` passes every operand through one fixed arity table, so a region
 /// outside that shape can never complete natively. Availability answers with
 /// the same predicate, because a lane offered for a region it cannot enter is
 /// selected as an exhaustive optimum that only ever falls back.
 fn abi_admits(function: &Function) -> bool {
-    function.signature.params.len() <= 8
-        && function.signature.returns.len() == 1
+    function.signature.params.len() + usize::from(uses_guest_memory(function))
+        <= 8
+        && function.signature.returns.len() <= 1
         && function
             .signature
             .params
             .iter()
             .chain(&function.signature.returns)
-            .all(|ty| matches!(ty, ValueType::I64 | ValueType::U64))
+            .all(|ty| matches!(ty, GraphValueType::I64 | GraphValueType::U64))
+}
+
+fn uses_guest_memory(function: &Function) -> bool {
+    function.blocks.iter().any(|block| {
+        block.instructions.iter().any(|instruction| {
+            matches!(
+                instruction,
+                GraphInstruction::Atomic { .. }
+                    | GraphInstruction::Load { .. }
+                    | GraphInstruction::Store { .. }
+            )
+        })
+    })
 }
 
 fn unsupported(block: u32) -> Result<Vec<Value>> {
@@ -485,7 +513,7 @@ fn native_arguments(
     let mut values =
         inputs.iter().map(|value| value.bits()).collect::<Vec<_>>();
     if hidden_guest_memory {
-        if memory_base != crate::LINEAR_MEMORY_BASE || values.len() == 8 {
+        if values.len() == 8 {
             return Err(Error::new(
                 ErrorKind::UnsupportedInstruction,
                 u32::MAX,
@@ -499,9 +527,12 @@ fn native_arguments(
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use alloc::{vec, vec::Vec};
 
-    use polyasm::{Function, Instruction, Module, ValueType};
+    use polyasm::{
+        ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
+        Instruction, Module, Opcode, ValueType,
+    };
     use polyasm_compiler::{
         AnalysisHints, GlobalPlacementProof,
         cost::{
@@ -509,13 +540,62 @@ mod tests {
             Workload,
         },
         environment::PlacementEnvironment,
+        lower_module,
         target::{NativeArchitecture, Target},
     };
 
-    use super::{NativeRegionExecutor, native_arguments};
+    use super::{NativeRegionExecutor, abi_admits, native_arguments};
     use crate::{
         GuestMemory, HybridExecutor, LinearMemory, UnsupportedHost, Value,
     };
+
+    fn explicit_function(
+        name: &str,
+        params: Vec<ValueType>,
+        result: Option<ValueType>,
+        registers: Vec<ValueType>,
+        code: Vec<Instruction>,
+    ) -> Function {
+        let mut function = Function::new(name, params, result, registers, code);
+        function.push_always_scope(AlwaysScope::new(
+            AlwaysScopeKind::Function,
+            u32::MAX,
+            u32::MAX,
+            ALWAYS_CAPABILITY_MASK,
+        ));
+        let starts = polyasm::always_block_starts(&function)
+            .expect("test fixture must have representable block starts");
+        for (block, &start) in starts.iter().enumerate() {
+            let end = starts
+                .get(block + 1)
+                .copied()
+                .unwrap_or(function.code().len() as u32);
+            let body_end = end
+                - u32::from(
+                    end.checked_sub(1)
+                        .and_then(|pc| function.code().get(pc as usize))
+                        .is_some_and(|instruction| {
+                            matches!(
+                                instruction.opcode,
+                                Opcode::Branch
+                                    | Opcode::BranchIf
+                                    | Opcode::PortableFallback
+                                    | Opcode::Return
+                                    | Opcode::Trap
+                            )
+                        }),
+                );
+            for pc in start..body_end {
+                function.push_always_scope(AlwaysScope::new(
+                    AlwaysScopeKind::Statement,
+                    block as u32,
+                    pc - start,
+                    ALWAYS_CAPABILITY_MASK,
+                ));
+            }
+        }
+        function
+    }
 
     #[test]
     fn executes_a_planned_native_region() {
@@ -523,7 +603,7 @@ mod tests {
             return;
         };
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "native",
             vec![],
             Some(ValueType::I64),
@@ -562,13 +642,55 @@ mod tests {
     }
 
     #[test]
+    fn executes_a_planned_void_native_region() {
+        let Some(architecture) = NativeArchitecture::current() else {
+            return;
+        };
+        let mut module = Module::new(1);
+        module.push_function(explicit_function(
+            "native_void",
+            vec![ValueType::U64],
+            None,
+            vec![ValueType::U64, ValueType::F32, ValueType::U64],
+            vec![
+                Instruction::constant(ValueType::F32, 1, 0x3f80_0000),
+                Instruction::binary(
+                    polyasm::Opcode::Add,
+                    ValueType::U64,
+                    2,
+                    0,
+                    0,
+                ),
+                Instruction::return_void(),
+            ],
+        ));
+        let mut costs = CostModel::new(cost(Target::Wasm, 100)).unwrap();
+        costs.insert(cost(Target::Native(architecture), 1));
+        let mut executor = HybridExecutor::with_parts(
+            &module,
+            LinearMemory::new(1).unwrap(),
+            UnsupportedHost,
+            NativeRegionExecutor::new(),
+            &costs,
+            Workload::queries(1),
+            &PlacementEnvironment::local(),
+            AnalysisHints::default(),
+        )
+        .unwrap();
+
+        assert_eq!(executor.invoke_entry(&[Value::u64(21)]), Ok(vec![]));
+        assert_eq!(executor.last_stats().offloaded_regions, 1);
+        assert_eq!(executor.region_executor().compile_count(), 1);
+    }
+
+    #[test]
     fn explicit_native_execution_is_not_reported_as_a_cost_optimum() {
         let _memory = crate::memory::lock_default_memory();
         if NativeArchitecture::current().is_none() {
             return;
         }
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "native",
             vec![],
             Some(ValueType::I64),
@@ -605,7 +727,7 @@ mod tests {
         }
 
         let mut fallback = Module::new(1);
-        fallback.push_function(Function::new(
+        fallback.push_function(explicit_function(
             "fallback",
             vec![],
             None,
@@ -623,13 +745,12 @@ mod tests {
     }
 
     #[test]
-    fn offloads_statically_bounded_guest_memory_with_module_context() {
-        let _memory = crate::memory::lock_default_memory();
+    fn offloads_statically_bounded_guest_memory_from_linear_memory() {
         let Some(architecture) = NativeArchitecture::current() else {
             return;
         };
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "native_memory",
             vec![],
             Some(ValueType::U64),
@@ -646,9 +767,18 @@ mod tests {
                 Instruction::return_(ValueType::U64, 1),
             ],
         ));
-        let mut executor =
-            HybridExecutor::new_native_with_cost(&module, &SteadyState)
-                .unwrap();
+        let mut executor = HybridExecutor::with_parts_and_cost(
+            &module,
+            LinearMemory::new(1).unwrap(),
+            UnsupportedHost,
+            NativeRegionExecutor::new(),
+            &super::native_cost_model(architecture).unwrap(),
+            Workload::queries(1),
+            &PlacementEnvironment::local(),
+            AnalysisHints::default(),
+            &SteadyState,
+        )
+        .unwrap();
         assert_eq!(executor.preparations().len(), 1);
         assert_eq!(
             executor.preparations()[0].target,
@@ -664,17 +794,10 @@ mod tests {
     }
 
     #[test]
-    fn prepends_and_bounds_the_hidden_guest_memory_abi() {
+    fn prepends_actual_base_and_bounds_the_hidden_guest_memory_abi() {
         let inputs = [Value::u64(7)];
-        assert_eq!(
-            native_arguments(true, &inputs, crate::LINEAR_MEMORY_BASE, 0),
-            Ok(vec![crate::LINEAR_MEMORY_BASE as u64, 7])
-        );
+        assert_eq!(native_arguments(true, &inputs, 1, 0), Ok(vec![1, 7]));
         assert_eq!(native_arguments(false, &inputs, 1, 0), Ok(vec![7]));
-        assert_eq!(
-            native_arguments(true, &inputs, 1, 0).unwrap_err().kind(),
-            crate::ErrorKind::UnsupportedInstruction
-        );
         assert!(
             native_arguments(
                 true,
@@ -684,6 +807,30 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn hidden_guest_memory_consumes_one_native_abi_slot() {
+        let mut module = Module::new(1);
+        module.push_function(explicit_function(
+            "eight_memory_parameters",
+            vec![ValueType::U64; 8],
+            Some(ValueType::U64),
+            vec![ValueType::U64; 9],
+            vec![
+                Instruction::load(
+                    polyasm::ByteOrder::Big,
+                    ValueType::U64,
+                    8,
+                    0,
+                    0,
+                ),
+                Instruction::return_(ValueType::U64, 8),
+            ],
+        ));
+        let graph = lower_module(&module).unwrap();
+
+        assert!(!abi_admits(&graph.functions[0]));
     }
 
     fn cost(target: Target, ns_per_query: u64) -> TargetCost {

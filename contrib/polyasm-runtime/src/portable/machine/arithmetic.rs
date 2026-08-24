@@ -1,6 +1,6 @@
 use super::{
-    EXTENDED_BASE, ErrorKind, FixedMemory, Instruction, PortableHost, Result,
-    memory::{FIRST_ATOMIC_OPCODE, LAST_ATOMIC_OPCODE},
+    ErrorKind, FixedMemory, Instruction, PortableHost, Result, primary_index,
+    secondary_index,
     state::{Machine, failure, target},
 };
 
@@ -17,7 +17,8 @@ where
         let [dst, src1, src2, src3, ..] = instruction.regs;
         let a32 = self.get32(src1);
         let a64 = self.get64(src1);
-        match instruction.opcode {
+        let opcode = primary_index(instruction.opcode).unwrap();
+        match opcode {
             108 => self.set32(dst, a32.wrapping_shl(u32::from(src2))),
             109 => self
                 .set32(dst, (a32 as i32).wrapping_shr(u32::from(src2)) as u32),
@@ -28,12 +29,12 @@ where
             113 => self.set64(dst, a64.wrapping_shr(u32::from(src2))),
             _ => {}
         }
-        if (108..=113).contains(&instruction.opcode) {
+        if (108..=113).contains(&opcode) {
             return Ok(());
         }
         let b32 = self.get32(src2);
         let b64 = self.get64(src2);
-        match instruction.opcode {
+        match opcode {
             72 => self.set32(dst, a32.wrapping_add(b32)),
             73 => {
                 self.set32(dst, a32.wrapping_add(instruction.immediate as u32))
@@ -130,7 +131,7 @@ where
         let b32 = self.get32(src2);
         let a64 = self.get64(src1);
         let b64 = self.get64(src2);
-        match instruction.opcode {
+        match primary_index(instruction.opcode).unwrap() {
             182 => self.set32(
                 dst,
                 checked_div_i32(
@@ -251,7 +252,12 @@ where
         instruction: &Instruction,
         function: u32,
     ) -> Result<()> {
-        match instruction.opcode - EXTENDED_BASE {
+        if instruction.opcode.operand_layout()
+            == polyasm_format::executable::OperandLayout::Atomic
+        {
+            return self.atomic(instruction, function);
+        }
+        match secondary_index(instruction.opcode).unwrap() {
             0 => {
                 return Err(failure(ErrorKind::Trap, function, instruction.pc));
             }
@@ -363,9 +369,6 @@ where
                 let lhs = u128::from(self.get64(lhs));
                 let rhs = u128::from(self.get64(rhs));
                 self.set128(dst_lo, dst_hi, lhs.wrapping_mul(rhs));
-            }
-            FIRST_ATOMIC_OPCODE..=LAST_ATOMIC_OPCODE => {
-                self.atomic(instruction, function)?
             }
             _ => {
                 return Err(failure(

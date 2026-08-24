@@ -5,20 +5,22 @@ use polyasm::{
     ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
     Instruction, Module, Opcode, Syscall, ValueType,
 };
+#[cfg(feature = "jit")]
+use polyasm_compiler::environment::TelemetrySample;
 use polyasm_compiler::{
     BuiltinCost, Capability, DemandRoot, ExecutionLane, GlobalPlacementProof,
     GuestPlacementPlanner, LaneTargetCost, ModuleDigest, PlacementCandidate,
     RegionTelemetrySample,
     environment::{
         ActivationTelemetrySample, DeviceClass, DeviceResource, MetricKind,
-        MetricOrigin, TelemetrySample,
+        MetricOrigin,
     },
     lower_module, specialize_closed_calls,
 };
 
 use crate::{
-    HybridExecutor, LinearMemory, LoopbackHost, PAGE_SIZE, RegionExecutor,
-    RuntimeOptimizer,
+    FallbackEngine, HybridExecutor, LinearMemory, LoopbackHost, PAGE_SIZE,
+    RegionExecutor, RuntimeOptimizer,
 };
 
 use super::*;
@@ -26,6 +28,59 @@ use super::*;
 const TEST_DEVICE_RUNTIME_FINGERPRINT: ModuleDigest =
     ModuleDigest::from_words([0x7465_7374, 1, 2, 3]);
 const DESELECTED_EXACT_NS: u64 = 1_000_000;
+
+fn scope_explicit_function(function: &mut Function, root_capabilities: u32) {
+    function.always_scopes_mut().clear();
+    function.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        root_capabilities,
+    ));
+    let starts = polyasm::always_block_starts(function)
+        .expect("test fixture must have representable block starts");
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let body_end = end
+            - u32::from(
+                end.checked_sub(1)
+                    .and_then(|pc| function.code().get(pc as usize))
+                    .is_some_and(|instruction| {
+                        matches!(
+                            instruction.opcode,
+                            Opcode::Branch
+                                | Opcode::BranchIf
+                                | Opcode::PortableFallback
+                                | Opcode::Return
+                                | Opcode::Trap
+                        )
+                    }),
+            );
+        for pc in start..body_end {
+            function.push_always_scope(AlwaysScope::new(
+                AlwaysScopeKind::Statement,
+                block as u32,
+                pc - start,
+                ALWAYS_CAPABILITY_MASK,
+            ));
+        }
+    }
+}
+
+fn explicit_function(
+    name: &str,
+    params: Vec<ValueType>,
+    result: Option<ValueType>,
+    registers: Vec<ValueType>,
+    code: Vec<Instruction>,
+) -> Function {
+    let mut function = Function::new(name, params, result, registers, code);
+    scope_explicit_function(&mut function, ALWAYS_CAPABILITY_MASK);
+    function
+}
 
 fn generation_two_exact(
     candidate: &PlacementCandidate,
@@ -52,7 +107,7 @@ fn guest() -> Module {
         Instruction::return_(ValueType::U64, 6),
     ]);
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "auto_guest",
         vec![],
         Some(ValueType::U64),
@@ -73,7 +128,7 @@ fn guest() -> Module {
 
 fn verilog_guest() -> Module {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "verilog_guest",
         vec![],
         Some(ValueType::U64),
@@ -213,25 +268,18 @@ fn retained_candidates(
 }
 
 fn exclude_non_ebpf_accelerators(function: &mut Function) {
-    function.push_always_scope(AlwaysScope::new(
-        AlwaysScopeKind::Function,
-        u32::MAX,
-        u32::MAX,
+    scope_explicit_function(
+        function,
         ALWAYS_CAPABILITY_MASK
             & !Capability::Verilog.bit()
             & !Capability::Native.bit(),
-    ));
-    function.push_always_scope(AlwaysScope::new(
-        AlwaysScopeKind::Statement,
-        0,
-        0,
-        ALWAYS_CAPABILITY_MASK,
-    ));
+    );
 }
 
 struct PreparedVerilogRuntime {
     device_id: String,
     emulator: VerilogEmulator,
+    invalid_output: Option<Vec<Value>>,
     reject_prepare: bool,
     transactional: bool,
 }
@@ -241,6 +289,7 @@ impl PreparedVerilogRuntime {
         Self {
             device_id: String::from(device_id),
             emulator: VerilogEmulator::new(board),
+            invalid_output: None,
             reject_prepare: false,
             transactional: true,
         }
@@ -250,6 +299,7 @@ impl PreparedVerilogRuntime {
         Self {
             device_id: String::from(device_id),
             emulator: VerilogEmulator::new(board),
+            invalid_output: None,
             reject_prepare: false,
             transactional: false,
         }
@@ -259,7 +309,22 @@ impl PreparedVerilogRuntime {
         Self {
             device_id: String::from(device_id),
             emulator: VerilogEmulator::new(board),
+            invalid_output: None,
             reject_prepare: true,
+            transactional: true,
+        }
+    }
+
+    fn with_invalid_output(
+        device_id: &str,
+        board: FpgaBoard,
+        invalid_output: Vec<Value>,
+    ) -> Self {
+        Self {
+            device_id: String::from(device_id),
+            emulator: VerilogEmulator::new(board),
+            invalid_output: Some(invalid_output),
+            reject_prepare: false,
             transactional: true,
         }
     }
@@ -323,6 +388,9 @@ impl PreparedDeviceRuntime for PreparedVerilogRuntime {
     ) -> Result<crate::DeviceExecution> {
         if !self.supports(target) {
             return Err(unsupported(region.block()));
+        }
+        if let Some(output) = &self.invalid_output {
+            return Ok(crate::DeviceExecution::with_cycles(output.clone(), 1));
         }
         let execution =
             self.emulator
@@ -741,9 +809,39 @@ fn one_guest_selects_wasm_and_retains_every_auto_lane() {
 }
 
 #[test]
+fn wasm_observation_without_coordinator_identity_fails_closed() {
+    let placement = AutoPlacement::local(Workload::queries(1)).unwrap();
+    let mut regions = Tier1RegionExecutor::new(*placement.board());
+    let activation = polyasm_compiler::ActivationIdentity {
+        device: None,
+        lane: ExecutionLane::Wasm,
+        runtime_fingerprint: None,
+        runtime_generation: 0,
+        target: Target::Wasm,
+        transport: String::from("internal-wasm-region-v1"),
+    };
+
+    assert_eq!(
+        regions
+            .observe_wasm(
+                0,
+                "missing-identity",
+                0,
+                true,
+                FallbackEngine::InternalWasm,
+                &activation,
+            )
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidModule,
+    );
+    assert!(regions.events().is_empty());
+}
+
+#[test]
 fn kernel_fixed_packet_cost_is_independent_of_guest_payload_bytes() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "body",
         vec![],
         Some(ValueType::U64),
@@ -836,7 +934,7 @@ fn native_regional_anchor_never_rewrites_the_paper_reference() {
 #[test]
 fn local_and_remote_lane_transfer_costs_match_actual_boundaries() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "local_boundaries",
         vec![],
         Some(ValueType::U64),
@@ -921,7 +1019,7 @@ fn local_and_remote_lane_transfer_costs_match_actual_boundaries() {
 #[test]
 fn regional_cost_ignores_broad_activation_execution_telemetry() {
     let mut module = Module::new(1);
-    let mut function = Function::new(
+    let mut function = explicit_function(
         "lane_cost",
         vec![],
         Some(ValueType::U64),
@@ -1008,7 +1106,7 @@ fn regional_cost_ignores_broad_activation_execution_telemetry() {
 #[test]
 fn zero_demand_regions_do_not_force_a_reached_exact_plan_to_bootstrap() {
     let mut module = verilog_guest();
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "unreachable",
         vec![],
         Some(ValueType::U64),
@@ -1283,20 +1381,76 @@ fn registered_prepared_dra_runtime_executes_the_selected_device() {
         }),
     );
     assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
-    assert!(executor.region_executor().events().iter().any(|event| {
-        event.completed
-            && event.scope == ExecutionScope::Device
-            && event.device.as_deref() == Some("fpga0")
-            && matches!(event.target, Target::Verilog(_))
-            && event.cycles.is_some()
-    }));
+    let event = executor
+        .region_executor()
+        .events()
+        .iter()
+        .find(|event| {
+            event.completed
+                && event.scope == ExecutionScope::Device
+                && event.device.as_deref() == Some("fpga0")
+                && matches!(event.target, Target::Verilog(_))
+        })
+        .unwrap();
+    assert_eq!(event.activation.lane, ExecutionLane::VerilogDevice);
+    assert!(event.receipt_cycles_are_valid());
+    let mut forged = event.clone();
+    forged.cycles = Some(0);
+    assert_eq!(forged.identity, event.identity);
+    assert!(!forged.receipt_cycles_are_valid());
+}
+
+#[test]
+fn invalid_device_output_never_records_backend_completion() {
+    for output in [vec![], vec![Value::f32(42.0)]] {
+        let module = verilog_guest();
+        let placement = prepared_fpga_placement();
+        let mut regions = Tier1RegionExecutor::new(*placement.board());
+        regions
+            .register_device_runtime(
+                PreparedVerilogRuntime::with_invalid_output(
+                    "fpga0",
+                    *placement.board(),
+                    output,
+                ),
+            )
+            .unwrap();
+        let mut executor = HybridExecutor::with_parts_and_cost(
+            &module,
+            LinearMemory::new(1).unwrap(),
+            LoopbackHost::new(1, 1, PAGE_SIZE).unwrap(),
+            regions,
+            placement.model(),
+            placement.workload(),
+            placement.environment(),
+            placement.hints(),
+            &BuiltinCost::default(),
+        )
+        .unwrap();
+
+        assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
+        let backend = executor
+            .region_executor()
+            .events()
+            .iter()
+            .find(|event| event.device.as_deref() == Some("fpga0"))
+            .unwrap();
+        let execution = executor
+            .region_executions()
+            .iter()
+            .find(|execution| execution.device.as_deref() == Some("fpga0"))
+            .unwrap();
+        assert!(!backend.completed);
+        assert!(!execution.offload_completed);
+        assert!(execution.fallback_completed);
+    }
 }
 
 #[test]
 fn exact_dra_ebpf_lane_is_selected_prepared_and_executed_without_transfer_duplication()
  {
     let mut module = Module::new(1);
-    let mut function = Function::new(
+    let mut function = explicit_function(
         "dra_ebpf",
         vec![],
         Some(ValueType::U64),
@@ -1445,7 +1599,7 @@ fn unselected_expensive_dra_is_never_begun_or_prepared() {
         })
         .unwrap();
 
-    let executor = HybridExecutor::with_parts_and_cost(
+    let mut executor = HybridExecutor::with_parts_and_cost(
         &module,
         LinearMemory::new(1).unwrap(),
         LoopbackHost::new(1, 1, PAGE_SIZE).unwrap(),
@@ -1463,6 +1617,20 @@ fn unselected_expensive_dra_is_never_begun_or_prepared() {
     assert!(executor.preparations().iter().all(|prepared| {
         prepared.activation.device.as_deref() != Some("fpga0")
     }));
+    assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
+    let event = executor
+        .region_executor()
+        .events()
+        .iter()
+        .find(|event| event.activation.lane == ExecutionLane::VerilogEmulator)
+        .unwrap();
+    assert!(event.receipt_cycles_are_valid());
+    for cycles in [None, Some(0)] {
+        let mut forged = event.clone();
+        forged.cycles = cycles;
+        assert_eq!(forged.identity, event.identity);
+        assert!(!forged.receipt_cycles_are_valid());
+    }
 }
 
 #[test]
@@ -1827,7 +1995,7 @@ fn composite_executor_runs_portable_bootstrap_without_an_optimum_claim() {
 #[test]
 fn telemetry_can_select_and_execute_cranelift_native() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "native_answer",
         vec![],
         Some(ValueType::U64),

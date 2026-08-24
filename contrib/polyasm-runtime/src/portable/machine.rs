@@ -11,7 +11,7 @@ mod state;
 mod tests;
 
 use polyasm_format::{
-    pulley::{AbiParam, AbiPurpose, AbiType},
+    executable::{AbiParam, Purpose as AbiPurpose, ScalarType as AbiType},
     syscall::{self, Id},
 };
 
@@ -22,7 +22,7 @@ use crate::{
 };
 
 use super::{
-    decode::{EXTENDED_BASE, Instruction, Program},
+    decode::{Instruction, Program, primary_index, secondary_index},
     hostcall::PortableHost,
     memory::{Memory, PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES},
 };

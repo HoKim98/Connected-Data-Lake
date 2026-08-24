@@ -21,16 +21,16 @@ pub unsafe trait FixedMemory {
         false
     }
 
-    /// Returns the fixed allocation size in bytes.
-    #[inline]
-    fn len(&self) -> usize {
-        self.as_slice().len()
-    }
-
     /// Returns whether the fixed allocation is empty.
     #[inline]
     fn is_empty(&self) -> bool {
         self.as_slice().is_empty()
+    }
+
+    /// Returns the fixed allocation size in bytes.
+    #[inline]
+    fn len(&self) -> usize {
+        self.as_slice().len()
     }
 }
 
@@ -182,7 +182,8 @@ mod tests {
     use alloc::{vec, vec::Vec};
 
     use polyasm::{
-        Function, Instruction, Module, Opcode, UNUSED_REGISTER, ValueType,
+        ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
+        Instruction, Module, Opcode, UNUSED_REGISTER, ValueType,
     };
     use polyasm_compiler::{
         AnalysisHints,
@@ -229,9 +230,57 @@ mod tests {
     #[inline]
     fn assert_guest_memory<T: GuestMemory>() {}
 
+    fn explicit_function(
+        name: &str,
+        params: Vec<ValueType>,
+        result: Option<ValueType>,
+        registers: Vec<ValueType>,
+        code: Vec<Instruction>,
+    ) -> Function {
+        let mut function = Function::new(name, params, result, registers, code);
+        function.push_always_scope(AlwaysScope::new(
+            AlwaysScopeKind::Function,
+            u32::MAX,
+            u32::MAX,
+            ALWAYS_CAPABILITY_MASK,
+        ));
+        let starts = polyasm::always_block_starts(&function)
+            .expect("test fixture must have representable block starts");
+        for (block, &start) in starts.iter().enumerate() {
+            let end = starts
+                .get(block + 1)
+                .copied()
+                .unwrap_or(function.code().len() as u32);
+            let body_end = end
+                - u32::from(
+                    end.checked_sub(1)
+                        .and_then(|pc| function.code().get(pc as usize))
+                        .is_some_and(|instruction| {
+                            matches!(
+                                instruction.opcode,
+                                Opcode::Branch
+                                    | Opcode::BranchIf
+                                    | Opcode::PortableFallback
+                                    | Opcode::Return
+                                    | Opcode::Trap
+                            )
+                        }),
+                );
+            for pc in start..body_end {
+                function.push_always_scope(AlwaysScope::new(
+                    AlwaysScopeKind::Statement,
+                    block as u32,
+                    pc - start,
+                    ALWAYS_CAPABILITY_MASK,
+                ));
+            }
+        }
+        function
+    }
+
     fn module() -> Module {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "constant",
             vec![],
             Some(ValueType::I64),
@@ -292,7 +341,7 @@ mod tests {
     #[test]
     fn rejects_memory_growth_before_any_engine_can_execute_it() {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "grow",
             vec![ValueType::U32],
             Some(ValueType::U32),
@@ -409,7 +458,7 @@ mod tests {
     #[test]
     fn userspace_ebpf_shares_the_fixed_hybrid_layout() {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "userspace_memory",
             vec![],
             Some(ValueType::U64),

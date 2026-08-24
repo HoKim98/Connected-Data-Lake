@@ -1,6 +1,9 @@
 use crate::{
     error::{Error, ErrorKind, Result},
-    graph::{BinaryOperator, Function, Immediate, Instruction, Operand},
+    graph::{
+        Function, Immediate, Instruction, Operand, integer_division_operators,
+        signed_integer_division_operators,
+    },
 };
 
 pub(crate) fn validate_llvm_eligibility(function: &Function) -> Result<()> {
@@ -15,13 +18,7 @@ pub(crate) fn validate_llvm_eligibility(function: &Function) -> Result<()> {
                 continue;
             };
             if ty.is_float()
-                || !matches!(
-                    operator,
-                    BinaryOperator::DivSigned
-                        | BinaryOperator::DivUnsigned
-                        | BinaryOperator::RemSigned
-                        | BinaryOperator::RemUnsigned
-                )
+                || !matches!(operator, integer_division_operators!())
             {
                 continue;
             }
@@ -30,16 +27,14 @@ pub(crate) fn validate_llvm_eligibility(function: &Function) -> Result<()> {
                     *value != 0
                         && (!matches!(
                             operator,
-                            BinaryOperator::DivSigned
-                                | BinaryOperator::RemSigned
+                            signed_integer_division_operators!()
                         ) || *value != -1)
                 }
                 Operand::Immediate(Immediate::I64(value)) => {
                     *value != 0
                         && (!matches!(
                             operator,
-                            BinaryOperator::DivSigned
-                                | BinaryOperator::RemSigned
+                            signed_integer_division_operators!()
                         ) || *value != -1)
                 }
                 Operand::Immediate(Immediate::U32(value)) => *value != 0,

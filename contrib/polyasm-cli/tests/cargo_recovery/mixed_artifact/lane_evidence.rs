@@ -19,7 +19,7 @@ impl ExpectedTarget {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) struct LaneEvidence {
-    pub(super) fingerprint: OperationAnchor,
+    fingerprint: OperationAnchor,
     pub(super) function: &'static str,
     retained_lane: &'static str,
     retained_target: ExpectedTarget,
@@ -37,6 +37,7 @@ impl LaneEvidence {
                 (ExpectedTarget::Ebpf, "LinuxKernel") => "EbpfKernel",
                 (ExpectedTarget::Ebpf, "UserSpace") => "EbpfUser",
                 (ExpectedTarget::Verilog, _) => "VerilogEmulator",
+                (ExpectedTarget::Wasm, "UserSpace") => "Wasm",
                 _ => panic!("a retained lane has no exact activation identity"),
             },
             fingerprint,
@@ -44,27 +45,37 @@ impl LaneEvidence {
             retained_target: target,
         }
     }
-
-    pub(super) fn wasm(
-        function: &'static str,
-        fingerprint: OperationAnchor,
-    ) -> Self {
-        Self {
-            fingerprint,
-            function,
-            retained_lane: "Wasm",
-            retained_target: ExpectedTarget::Wasm,
-        }
-    }
 }
 
 pub(super) fn assert_joined_lane(
     stdout: &str,
     module: &polyasm::Module,
+    artifact_digest: &str,
     entry_index: u32,
     block: u32,
     lane: LaneEvidence,
 ) {
+    let lowered = crate::test_support::lower_module(module).unwrap();
+    let specialized =
+        crate::test_support::specialize_closed_calls(&lowered).unwrap();
+    let selected =
+        &specialized.functions[entry_index as usize].blocks[block as usize];
+    assert!(
+        selected
+            .instructions
+            .iter()
+            .any(|instruction| lane.fingerprint.matches(instruction)),
+        "{} block {block} lost its source-operation anchor",
+        lane.function,
+    );
+    assert!(
+        !matches!(
+            selected.terminator,
+            crate::test_support::GraphTerminator::PortableFallback { .. }
+        ),
+        "{} block {block} replaced its semantic lane operation with PortableFallback",
+        lane.function,
+    );
     let entry = &module.functions()[entry_index as usize];
     let entry_index = entry_index.to_string();
     let block = block.to_string();
@@ -90,6 +101,12 @@ pub(super) fn assert_joined_lane(
         lane.function,
         lane.retained_lane,
     );
+    assert_eq!(
+        report_field(retained[0], "region-artifact"),
+        Some(artifact_digest),
+        "{} block {block} candidate names another artifact",
+        lane.function,
+    );
     let prepared = stdout
         .lines()
         .filter(|line| {
@@ -105,6 +122,21 @@ pub(super) fn assert_joined_lane(
         "{} block {block} has no unique preparation record:\n{stdout}",
         lane.function,
     );
+    for field in [
+        "target",
+        "lane",
+        "device",
+        "runtime-fingerprint",
+        "generation",
+        "transport",
+    ] {
+        assert_eq!(
+            report_field(retained[0], field),
+            report_field(prepared[0], field),
+            "{} block {block} candidate/preparation identity differs at {field}",
+            lane.function,
+        );
+    }
     assert_eq!(
         report_field(prepared[0], "invocation"),
         Some("1"),
@@ -137,18 +169,10 @@ pub(super) fn assert_joined_lane(
         "{} block {block} has no unique execution record:\n{stdout}",
         lane.function,
     );
-    let executed_name = if matches!(
-        entry.code(),
-        [instruction]
-            if instruction.opcode == polyasm::Opcode::PortableFallback
-    ) {
-        entry.name().to_owned()
-    } else {
-        format!("{}__block_{block}", entry.name())
-    };
+    let executed_name = entry.name();
     assert_eq!(
         report_field(executed[0], "name"),
-        Some(executed_name.as_str()),
+        Some(executed_name),
         "{} block {block} backend has the wrong exact region source name",
         lane.function,
     );
@@ -304,4 +328,21 @@ pub(super) fn assert_joined_lane(
             lane.function,
         );
     }
+    let expected_engine = if target == "Wasm" {
+        "internal-wasm"
+    } else {
+        "none"
+    };
+    assert_eq!(
+        report_field(executed[0], "fallback-engine"),
+        Some(expected_engine),
+        "{} block {block} backend has the wrong execution engine authority",
+        lane.function,
+    );
+    assert_eq!(
+        report_field(routed[0], "fallback-engine"),
+        report_field(executed[0], "fallback-engine"),
+        "{} block {block} has the wrong execution engine authority",
+        lane.function,
+    );
 }

@@ -1,20 +1,14 @@
-// The FERIVer benchmark owns the single CPU-pinning module; including that
-// file is what keeps one affinity implementation in the workspace.
-#[path = "../../polyasm-compiler/benches/affinity.rs"]
-mod affinity;
-
 use std::{
     hint::black_box,
     time::{Duration, Instant},
 };
 
+use polyasm_compiler::performance::affinity::{assert_pinned, pin_to_one_cpu};
 use polyasm_runtime::{
     GuestMemory, Limits, LinearMemory, Value, WasmArtifact,
     WasmMemoryProtection,
     polyasm::{ByteOrder, Function, Instruction, Module, ValueType},
 };
-
-use self::affinity::{assert_pinned, pin_to_one_cpu};
 
 const DYNAMIC_ADDRESS: u32 = 16;
 const INVOCATIONS: u32 = 20_000;

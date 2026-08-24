@@ -1,11 +1,11 @@
 //! Closed numeric eDMA/ePipe and wasm-direct syscall namespace.
 
-use crate::pulley::{AbiExtension, AbiParam, AbiPurpose, AbiType};
+use crate::executable::{AbiParam, Extension, Purpose, ScalarType};
 
 const I8_U: AbiParam =
-    AbiParam::new(AbiType::I8, AbiExtension::Unsigned, AbiPurpose::Normal, 0);
-const I32: AbiParam = AbiParam::normal(AbiType::I32);
-const I64: AbiParam = AbiParam::normal(AbiType::I64);
+    AbiParam::new(ScalarType::I8, Extension::Unsigned, Purpose::Normal, 0);
+const I32: AbiParam = AbiParam::normal(ScalarType::I32);
+const I64: AbiParam = AbiParam::normal(ScalarType::I64);
 
 const NONE: &[AbiParam] = &[];
 const I32_RESULT: &[AbiParam] = &[I32];
@@ -17,7 +17,9 @@ const EIGHT_I64: &[AbiParam] = &[I64, I64, I64, I64, I64, I64, I64, I64];
 const EIGHT_EPIPE_SPAWN: &[AbiParam] =
     &[I32, I32, I64, I32, I64, I32, I32, I32];
 const RET: &[AbiParam] = &[I32];
+const RET_ADDR: &[AbiParam] = &[I32, I64];
 const RET_FD: &[AbiParam] = &[I32, I32];
+const RET_FD_BACKLOG: &[AbiParam] = &[I32, I32, I32];
 const RET_PATH: &[AbiParam] = &[I32, I32, I64];
 const RET_PATH_OPTIONS: &[AbiParam] = &[I32, I32, I64, I32];
 const RET_PATH_MODE_RECURSIVE: &[AbiParam] = &[I32, I32, I64, I32, I8_U];
@@ -30,7 +32,7 @@ const RET_SOCKET_WRITE: &[AbiParam] = &[I32, I32, I32, I64, I8_U];
 const RET_EPIPE_COMMAND: &[AbiParam] = &[I32, I32, I64];
 const RET_RANDOM_FILL: &[AbiParam] = &[I32, I32, I64];
 
-/// A stable host operation embedded directly in Pulley/native instructions.
+/// A stable host operation embedded directly in PolyASM/native instructions.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[repr(u8)]
 pub enum Id {
@@ -52,6 +54,10 @@ pub enum Id {
     PipeWriteRaw = 39,
     SocketRecvRaw = 48,
     SocketSendRaw = 49,
+    SocketAcceptMultishotRaw = 50,
+    SocketBindTcpRaw = 51,
+    SocketConnectTcpRaw = 52,
+    SocketListen = 53,
     FilesystemOpenFileRaw = 64,
     FilesystemOpenFileWithStatxRaw = 65,
     FilesystemStatxRaw = 66,
@@ -90,6 +96,10 @@ impl Id {
             39 => Self::PipeWriteRaw,
             48 => Self::SocketRecvRaw,
             49 => Self::SocketSendRaw,
+            50 => Self::SocketAcceptMultishotRaw,
+            51 => Self::SocketBindTcpRaw,
+            52 => Self::SocketConnectTcpRaw,
+            53 => Self::SocketListen,
             64 => Self::FilesystemOpenFileRaw,
             65 => Self::FilesystemOpenFileWithStatxRaw,
             66 => Self::FilesystemStatxRaw,
@@ -130,13 +140,13 @@ impl Descriptor {
         self.name
     }
 
-    /// Returns canonical Pulley ABI parameters.
+    /// Returns canonical PolyASM ABI parameters.
     #[inline]
     pub const fn params(self) -> &'static [AbiParam] {
         self.params
     }
 
-    /// Returns canonical Pulley ABI results.
+    /// Returns canonical PolyASM ABI results.
     #[inline]
     pub const fn returns(self) -> &'static [AbiParam] {
         self.returns
@@ -176,6 +186,10 @@ descriptors! {
     PipeWriteRaw, "wasm-direct::interface::pipe::write-raw", RET_PIPE_SEQUENTIAL, I32_RESULT;
     SocketRecvRaw, "wasm-direct::interface::socket::recv-raw", RET_SOCKET_READ, I32_RESULT;
     SocketSendRaw, "wasm-direct::interface::socket::send-raw", RET_SOCKET_WRITE, I32_RESULT;
+    SocketAcceptMultishotRaw, "wasm-direct::interface::socket-stream::accept-multishot-raw", RET_FD, I32_RESULT;
+    SocketBindTcpRaw, "wasm-direct::interface::socket::bind-tcp-raw", RET_ADDR, I32_RESULT;
+    SocketConnectTcpRaw, "wasm-direct::interface::socket::connect-tcp-raw", RET_ADDR, I32_RESULT;
+    SocketListen, "wasm-direct::interface::socket::listen", RET_FD_BACKLOG, I32_RESULT;
     FilesystemOpenFileRaw, "wasm-direct::interface::filesystem::open-file-raw", RET_PATH_OPTIONS, I32_RESULT;
     FilesystemOpenFileWithStatxRaw, "wasm-direct::interface::filesystem::open-file-with-statx-raw", RET_PATH_OPTIONS, I32_RESULT;
     FilesystemStatxRaw, "wasm-direct::interface::filesystem::statx-raw", RET_PATH, I32_RESULT;
@@ -196,6 +210,73 @@ descriptors! {
 pub fn by_id(id: u8) -> Option<&'static Descriptor> {
     let id = Id::from_byte(id)?;
     DESCRIPTORS.iter().find(|descriptor| descriptor.id == id)
+}
+
+/// Checks a public executable ABI without exposing compiler-private ABI types.
+pub fn matches_executable(
+    id: u8,
+    params: &[AbiParam],
+    returns: &[AbiParam],
+) -> bool {
+    let Some(descriptor) = by_id(id) else {
+        return false;
+    };
+    params == descriptor.params() && returns == descriptor.returns()
+}
+
+/// One-way ABI equality for the compiler-private Cranelift interchange.
+#[doc(hidden)]
+#[cfg(any(feature = "compiler-private", test))]
+pub fn matches_compiler_private(
+    descriptor: &Descriptor,
+    params: &[crate::compiler_private::AbiParam],
+    returns: &[crate::compiler_private::AbiParam],
+) -> bool {
+    params.len() == descriptor.params().len()
+        && returns.len() == descriptor.returns().len()
+        && params
+            .iter()
+            .zip(descriptor.params())
+            .all(private_param_matches)
+        && returns
+            .iter()
+            .zip(descriptor.returns())
+            .all(private_param_matches)
+}
+
+#[cfg(any(feature = "compiler-private", test))]
+fn private_param_matches(
+    pair: (&crate::compiler_private::AbiParam, &AbiParam),
+) -> bool {
+    use crate::compiler_private::{
+        AbiExtension as PrivateExtension, AbiPurpose as PrivatePurpose,
+        AbiType as PrivateType,
+    };
+
+    let (private, public) = pair;
+    let ty = match private.ty() {
+        PrivateType::I8 => ScalarType::I8,
+        PrivateType::I16 => ScalarType::I16,
+        PrivateType::I32 => ScalarType::I32,
+        PrivateType::I64 => ScalarType::I64,
+        PrivateType::I128 => ScalarType::I128,
+        PrivateType::F16 => ScalarType::F16,
+        PrivateType::F32 => ScalarType::F32,
+        PrivateType::F64 => ScalarType::F64,
+        PrivateType::F128 => ScalarType::F128,
+    };
+    let extension = match private.extension() {
+        PrivateExtension::None => Extension::None,
+        PrivateExtension::Unsigned => Extension::Unsigned,
+        PrivateExtension::Signed => Extension::Signed,
+    };
+    let purpose = match private.purpose() {
+        PrivatePurpose::Normal => Purpose::Normal,
+        PrivatePurpose::StructArgument => Purpose::StructArgument,
+        PrivatePurpose::StructReturn => Purpose::StructReturn,
+        PrivatePurpose::VmContext => Purpose::VmContext,
+    };
+    *public == AbiParam::new(ty, extension, purpose, private.struct_size())
 }
 
 /// Resolves audit names during compilation only.
@@ -234,6 +315,71 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(feature = "compiler-private", test))]
+    fn compiler_private_abi_is_only_a_one_way_match() {
+        use crate::compiler_private::{AbiParam as PrivateParam, AbiType};
+
+        let descriptor = by_id(Id::RuntimeWake as u8).unwrap();
+        assert!(matches_compiler_private(
+            descriptor,
+            &[PrivateParam::normal(AbiType::I32)],
+            &[],
+        ));
+        assert!(!matches_compiler_private(
+            descriptor,
+            &[PrivateParam::normal(AbiType::F32)],
+            &[],
+        ));
+    }
+
+    #[test]
+    fn production_socket_abis_match_public_and_private_exactly() {
+        use crate::compiler_private::{AbiParam as PrivateParam, AbiType};
+
+        let private_i32 = PrivateParam::normal(AbiType::I32);
+        let private_i64 = PrivateParam::normal(AbiType::I64);
+        for (id, public, private) in [
+            (
+                Id::SocketAcceptMultishotRaw,
+                RET_FD,
+                &[private_i32, private_i32][..],
+            ),
+            (
+                Id::SocketBindTcpRaw,
+                RET_ADDR,
+                &[private_i32, private_i64][..],
+            ),
+            (
+                Id::SocketConnectTcpRaw,
+                RET_ADDR,
+                &[private_i32, private_i64][..],
+            ),
+            (
+                Id::SocketListen,
+                RET_FD_BACKLOG,
+                &[private_i32, private_i32, private_i32][..],
+            ),
+        ] {
+            assert!(matches_executable(id as u8, public, I32_RESULT));
+            assert!(matches_compiler_private(
+                by_id(id as u8).unwrap(),
+                private,
+                &[private_i32],
+            ));
+        }
+        assert!(!matches_executable(
+            Id::SocketBindTcpRaw as u8,
+            RET_FD,
+            I32_RESULT,
+        ));
+        assert!(!matches_compiler_private(
+            by_id(Id::SocketConnectTcpRaw as u8).unwrap(),
+            &[private_i32, private_i32],
+            &[private_i32],
+        ));
+    }
+
+    #[test]
     fn production_wasm_direct_import_inventory_is_exhaustive() {
         let names = [
             "wasm-direct::interface::clock::fill-random-raw",
@@ -258,13 +404,17 @@ mod tests {
             "wasm-direct::interface::pipe::write-raw",
             "wasm-direct::interface::socket::recv-raw",
             "wasm-direct::interface::socket::send-raw",
+            "wasm-direct::interface::socket-stream::accept-multishot-raw",
+            "wasm-direct::interface::socket::bind-tcp-raw",
+            "wasm-direct::interface::socket::connect-tcp-raw",
+            "wasm-direct::interface::socket::listen",
             "wasm-direct::runtime::abort",
             "wasm-direct::runtime::current::id",
             "wasm-direct::runtime::current::wake",
             "wasm-direct::runtime::wake",
         ];
 
-        assert_eq!(names.len(), 26);
+        assert_eq!(names.len(), 30);
         assert!(names.iter().all(|name| compiler_by_name(name).is_some()));
         assert_eq!(
             DESCRIPTORS

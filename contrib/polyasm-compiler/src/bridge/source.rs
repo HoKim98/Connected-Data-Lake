@@ -5,26 +5,43 @@ use crate::{
     graph::Instruction,
 };
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-/// Internal canonical-AOT identity packed into Cranelift source locations.
-/// This is deliberately unrelated to the bytecode PC and debug-source map.
-pub(crate) enum AotSourceKind {
+macro_rules! aot_source_kinds {
+    ($($kind:ident = $tag:literal),+ $(,)?) => {
+        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        /// Internal canonical-AOT identity packed into Cranelift source locations.
+        /// This is deliberately unrelated to the bytecode PC and debug-source map.
+        pub(crate) enum AotSourceKind {
+            $($kind = $tag),+
+        }
+
+        impl AotSourceKind {
+            const fn from_tag(tag: u32) -> Option<Self> {
+                match tag {
+                    $($tag => Some(Self::$kind),)+
+                    _ => None,
+                }
+            }
+        }
+    };
+}
+
+aot_source_kinds! {
     Nop = 1,
-    Const,
-    Move,
-    Unary,
-    Binary,
-    Compare,
-    Select,
-    Load,
-    Store,
-    Atomic,
-    Call,
-    Syscall,
-    MemoryGrow,
-    MemorySize,
-    HeapAlloc,
-    Terminator,
+    Const = 2,
+    Move = 3,
+    Unary = 4,
+    Binary = 5,
+    Compare = 6,
+    Select = 7,
+    Load = 8,
+    Store = 9,
+    Atomic = 10,
+    Call = 11,
+    Syscall = 12,
+    MemoryGrow = 13,
+    MemorySize = 14,
+    HeapAlloc = 15,
+    Terminator = 16,
 }
 
 const AOT_BLOCK_BITS: u32 = 13;
@@ -39,25 +56,9 @@ pub(crate) fn decode_aot_source_loc(
         return None;
     }
     let bits = source.bits();
-    let kind = match bits >> (AOT_BLOCK_BITS + AOT_INSTRUCTION_BITS) {
-        1 => AotSourceKind::Nop,
-        2 => AotSourceKind::Const,
-        3 => AotSourceKind::Move,
-        4 => AotSourceKind::Unary,
-        5 => AotSourceKind::Binary,
-        6 => AotSourceKind::Compare,
-        7 => AotSourceKind::Select,
-        8 => AotSourceKind::Load,
-        9 => AotSourceKind::Store,
-        10 => AotSourceKind::Atomic,
-        11 => AotSourceKind::Call,
-        12 => AotSourceKind::Syscall,
-        13 => AotSourceKind::MemoryGrow,
-        14 => AotSourceKind::MemorySize,
-        15 => AotSourceKind::HeapAlloc,
-        16 => AotSourceKind::Terminator,
-        _ => return None,
-    };
+    let kind = AotSourceKind::from_tag(
+        bits >> (AOT_BLOCK_BITS + AOT_INSTRUCTION_BITS),
+    )?;
     Some((
         kind,
         (bits >> AOT_INSTRUCTION_BITS) & AOT_BLOCK_MASK,

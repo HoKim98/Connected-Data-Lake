@@ -1,47 +1,73 @@
-//! Debug-recovered `let` identifiers for structural Rust registers.
+//! Compiler-authored lexical identifiers for structural Rust registers.
 
 extern crate alloc;
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec, vec::Vec};
 
-use crate::graph::{Module, Register, SourceMapping};
+use crate::graph::{
+    DebugProjection, DebugVariable, Function, Module, Register,
+};
 
-/// One function's recovered structural register identifiers.
-///
-/// Structural emission prints every virtual register as `rN`. A debug profile
-/// bundles the Rust source and one mapping per instruction, so a `let` binding
-/// whose mapped instruction defines exactly one register recovers that
-/// register's original name. A register claiming two names, a name claimed by
-/// two registers and a reserved identifier all keep `rN`.
+/// One function's verified structural register identifiers.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct RegisterNames {
     names: Vec<Option<String>>,
 }
 
 impl RegisterNames {
-    /// Recovers one entry per module function, in function order.
+    /// Resolves typed variable records without inspecting embedded source text.
     pub(super) fn recover(module: &Module) -> Vec<Self> {
-        let mut claims = vec![Vec::new(); module.functions.len()];
-        if let Some(debug) = module.debug.as_ref() {
-            for mapping in &debug.mappings {
-                let Some(register) = defined_register(module, mapping) else {
-                    continue;
-                };
-                let Some(name) =
-                    binding_name(&debug.rust, mapping.source_start)
-                else {
-                    continue;
-                };
-                claims[mapping.function as usize].push((register, name));
+        module.functions.iter().map(Self::from_function).collect()
+    }
+
+    fn from_function(function: &Function) -> Self {
+        let candidates = function
+            .debug_variables
+            .iter()
+            .filter_map(candidate)
+            .collect::<Vec<_>>();
+        let uses = register_uses(function);
+        let mut names = vec![None; function.registers.len()];
+        for register in 0..function.registers.len() {
+            let mut eligible = candidates
+                .iter()
+                .filter(|candidate| usize::from(candidate.register) == register)
+                .filter(|candidate| covers(candidate, &uses[register]));
+            let Some(selected) = eligible.next() else {
+                continue;
+            };
+            if eligible.any(|candidate| !same_binding(selected, candidate)) {
+                continue;
+            }
+            let collides = candidates.iter().any(|candidate| {
+                candidate.register != selected.register
+                    && candidate.name == selected.name
+                    && uses
+                        .get(candidate.register as usize)
+                        .is_some_and(|uses| covers(candidate, uses))
+            });
+            names[register] = Some(if collides {
+                projected_name(selected.variable).unwrap_or_else(|| {
+                    format!(
+                        "{}__scope{}_local{}",
+                        selected.name, selected.scope, selected.local
+                    )
+                })
+            } else {
+                selected.name.clone()
+            });
+        }
+        for register in 0..names.len() {
+            let Some(name) = names[register].clone() else {
+                continue;
+            };
+            if names.iter().enumerate().any(|(other, candidate)| {
+                other != register && candidate.as_ref() == Some(&name)
+            }) {
+                names[register] = None;
             }
         }
-        claims
-            .iter()
-            .zip(&module.functions)
-            .map(|(claims, function)| {
-                Self::resolve(claims, function.registers.len())
-            })
-            .collect()
+        Self { names }
     }
 
     /// Renames every canonical `rN` identifier in emitted structural Rust.
@@ -75,19 +101,6 @@ impl RegisterNames {
         output
     }
 
-    fn resolve(claims: &[(Register, String)], registers: usize) -> Self {
-        let mut names = vec![None; registers];
-        for (register, name) in claims {
-            let unique = claims.iter().all(|(other, candidate)| {
-                (other == register) == (candidate == name)
-            });
-            if unique && (*register as usize) < names.len() {
-                names[*register as usize] = Some(name.clone());
-            }
-        }
-        Self { names }
-    }
-
     fn recovered(&self, identifier: &str) -> Option<&str> {
         let register = identifier.strip_prefix('r')?;
         if !register.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -97,52 +110,167 @@ impl RegisterNames {
     }
 }
 
-/// Returns the one register the mapped instruction defines.
-fn defined_register(
-    module: &Module,
-    mapping: &SourceMapping,
-) -> Option<Register> {
-    let function = module.functions.get(mapping.function as usize)?;
-    let block = function.blocks.get(mapping.block as usize)?;
-    let instruction = block.instructions.get(mapping.instruction as usize)?;
-    let mut defined = None;
-    let mut definitions = 0_usize;
-    instruction.visit_outputs(|register| {
-        defined = Some(register);
-        definitions += 1;
-    });
-    (definitions == 1).then_some(defined).flatten()
+struct Candidate<'a> {
+    local: u32,
+    name: String,
+    register: Register,
+    scope: u32,
+    variable: &'a DebugVariable,
 }
 
-/// Reads the identifier a `let` binding introduces at a mapped offset.
-fn binding_name(source: &[u8], offset: u32) -> Option<String> {
-    let text = source.get(offset as usize..)?;
-    let text = skip_keyword(text, b"let")?;
-    let text = skip_keyword(text, b"mut").unwrap_or(text);
-    let end = text
+fn candidate(variable: &DebugVariable) -> Option<Candidate<'_>> {
+    let register = variable.register?;
+    let name = valid_name(&variable.name)?;
+    variable
+        .ranges
         .iter()
-        .position(|byte| !is_identifier_byte(*byte))
-        .unwrap_or(text.len());
-    if end == 0 || !is_identifier_start(text[0]) || text.get(end) == Some(&b'#')
-    {
-        return None;
+        .try_fold(0_u64, |total, range| {
+            total.checked_add(u64::from(range.end.checked_sub(range.start)?))
+        })
+        .filter(|live| *live != 0)?;
+    Some(Candidate {
+        local: variable.local,
+        name,
+        register,
+        scope: variable.scope,
+        variable,
+    })
+}
+
+fn register_uses(function: &Function) -> Vec<Vec<u32>> {
+    let mut uses = vec![Vec::new(); function.registers.len()];
+    let mut pc = 0_u32;
+    for block in &function.blocks {
+        for instruction in &block.instructions {
+            instruction.visit_inputs(|register| {
+                if let Some(uses) = uses.get_mut(register as usize) {
+                    uses.push(pc);
+                }
+            });
+            instruction.visit_outputs(|register| {
+                if let Some(uses) = uses.get_mut(register as usize) {
+                    uses.push(pc);
+                }
+            });
+            pc += 1;
+        }
+        block.terminator.visit_inputs(|register| {
+            if let Some(uses) = uses.get_mut(register as usize) {
+                uses.push(pc);
+            }
+        });
+        pc += 1;
     }
-    let name = core::str::from_utf8(text.get(..end)?).ok()?;
-    if name == "_"
+    uses
+}
+
+fn covers(candidate: &Candidate<'_>, uses: &[u32]) -> bool {
+    uses.iter().all(|pc| {
+        candidate
+            .variable
+            .ranges
+            .iter()
+            .any(|range| range.start <= *pc && *pc < range.end)
+    })
+}
+
+fn same_binding(left: &Candidate<'_>, right: &Candidate<'_>) -> bool {
+    left.name == right.name
+        && left.scope == right.scope
+        && left.local == right.local
+        && left.variable.projections == right.variable.projections
+}
+
+fn projected_name(variable: &DebugVariable) -> Option<String> {
+    let name = valid_name(&variable.name)?;
+    variable
+        .projections
+        .iter()
+        .rev()
+        .find_map(|projection| match projection {
+            DebugProjection::Field(field) => {
+                Some(format!("{name}__field{field}"))
+            }
+            DebugProjection::Downcast(variant) => {
+                Some(format!("{name}__variant{variant}"))
+            }
+            _ => None,
+        })
+}
+
+fn valid_name(name: &str) -> Option<String> {
+    let bytes = name.as_bytes();
+    if bytes.is_empty()
+        || !is_identifier_start(bytes[0])
+        || !bytes[1..].iter().copied().all(is_identifier_byte)
+        || name == "_"
         || name.starts_with("__")
         || name.starts_with("polyasm_")
         || is_canonical_register(name)
     {
         return None;
     }
-    Some(String::from(name))
+    if matches!(name, "Self" | "crate" | "false" | "self" | "super" | "true") {
+        return None;
+    }
+    Some(if is_rust_keyword(name) {
+        format!("r#{name}")
+    } else {
+        String::from(name)
+    })
 }
 
-/// Skips one keyword and the whitespace that must follow it.
-fn skip_keyword<'a>(text: &'a [u8], keyword: &[u8]) -> Option<&'a [u8]> {
-    let text = text.strip_prefix(keyword)?;
-    let end = text.iter().position(|byte| !byte.is_ascii_whitespace())?;
-    (end != 0).then(|| &text[end..])
+fn is_rust_keyword(name: &str) -> bool {
+    matches!(
+        name,
+        "abstract"
+            | "as"
+            | "async"
+            | "await"
+            | "become"
+            | "box"
+            | "break"
+            | "const"
+            | "continue"
+            | "do"
+            | "dyn"
+            | "else"
+            | "enum"
+            | "extern"
+            | "final"
+            | "fn"
+            | "for"
+            | "gen"
+            | "if"
+            | "impl"
+            | "in"
+            | "let"
+            | "loop"
+            | "macro"
+            | "match"
+            | "mod"
+            | "move"
+            | "mut"
+            | "override"
+            | "priv"
+            | "pub"
+            | "ref"
+            | "return"
+            | "safe"
+            | "static"
+            | "struct"
+            | "trait"
+            | "try"
+            | "type"
+            | "typeof"
+            | "unsafe"
+            | "unsized"
+            | "use"
+            | "virtual"
+            | "where"
+            | "while"
+            | "yield"
+    )
 }
 
 fn is_canonical_register(name: &str) -> bool {

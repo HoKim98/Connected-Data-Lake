@@ -519,6 +519,7 @@ fn verify_offload_matrix() {
     require_not_always::<Verilog, arch::Fpga, _>(wasm_only);
     require_not_always::<EBPF, arch::Ebpf, _>(wasm_only_bits);
     require_not_always::<XDP, arch::Xdp, _>(wasm_only_bits);
+    require_not_always::<LinuxSafe, arch::Ebpf, _>(wasm_only_bits);
     require_not_always::<Verilog, arch::Fpga, _>(wasm_only_bits);
     require_always::<Wasm, arch::Wasm32, _>(wasm_only_bits);
     require_always::<EBPF, arch::Ebpf, _>(universal);

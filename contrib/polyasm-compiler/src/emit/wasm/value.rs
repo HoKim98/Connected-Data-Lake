@@ -12,6 +12,16 @@ use crate::{
 
 use super::super::binary::{push_i32_leb, push_i64_leb, push_u32_leb};
 
+macro_rules! wasm_storage_type {
+    ($ty:expr) => {
+        match $ty {
+            ValueType::U32 => ValueType::I32,
+            ValueType::U64 => ValueType::I64,
+            ty => ty,
+        }
+    };
+}
+
 pub(super) fn emit_immediate(value: Immediate, output: &mut Vec<u8>) {
     match value {
         Immediate::I32(value) => emit_i32_const(value, output),
@@ -93,11 +103,7 @@ pub(super) fn wasm_binary(
 ) -> Result<u8> {
     use BinaryOperator as B;
     use ValueType as T;
-    let ty = match ty {
-        T::U32 => T::I32,
-        T::U64 => T::I64,
-        ty => ty,
-    };
+    let ty = wasm_storage_type!(ty);
     match (operator, ty) {
         (B::Add, T::I32) => Ok(0x6a),
         (B::Sub, T::I32) => Ok(0x6b),
@@ -143,11 +149,7 @@ pub(super) fn wasm_compare(
 ) -> Result<u8> {
     use CompareOperator as C;
     use ValueType as T;
-    let ty = match ty {
-        T::U32 => T::I32,
-        T::U64 => T::I64,
-        ty => ty,
-    };
+    let ty = wasm_storage_type!(ty);
     match (operator, ty) {
         (C::Equal, T::I32) => Ok(0x46),
         (C::NotEqual, T::I32) => Ok(0x47),
@@ -189,48 +191,40 @@ pub(super) fn wasm_compare(
     }
 }
 
-pub(super) fn wasm_load(ty: ValueType, width: MemoryWidth) -> Result<u8> {
-    use MemoryWidth as W;
-    use ValueType as T;
-    let ty = match ty {
-        T::U32 => T::I32,
-        T::U64 => T::I64,
-        ty => ty,
+macro_rules! wasm_memory_opcodes {
+    ($(($ty:ident, $width:ident) => ($load:literal, $store:literal)),+ $(,)?) => {
+        pub(super) fn wasm_load(ty: ValueType, width: MemoryWidth) -> Result<u8> {
+            use MemoryWidth as W;
+            use ValueType as T;
+            let ty = wasm_storage_type!(ty);
+            match (ty, width) {
+                $((T::$ty, W::$width) => Ok($load),)+
+                _ => Err(Error::new(ErrorKind::UnsupportedOpcode)),
+            }
+        }
+
+        pub(super) fn wasm_store(ty: ValueType, width: MemoryWidth) -> Result<u8> {
+            use MemoryWidth as W;
+            use ValueType as T;
+            let ty = wasm_storage_type!(ty);
+            match (ty, width) {
+                $((T::$ty, W::$width) => Ok($store),)+
+                _ => Err(Error::new(ErrorKind::UnsupportedOpcode)),
+            }
+        }
     };
-    match (ty, width) {
-        (T::I32, W::U8) => Ok(0x2d),
-        (T::I32, W::U16) => Ok(0x2f),
-        (T::I32, W::U32) => Ok(0x28),
-        (T::I64, W::U8) => Ok(0x31),
-        (T::I64, W::U16) => Ok(0x33),
-        (T::I64, W::U32) => Ok(0x35),
-        (T::I64, W::U64) => Ok(0x29),
-        (T::F32, W::U32) => Ok(0x2a),
-        (T::F64, W::U64) => Ok(0x2b),
-        _ => Err(Error::new(ErrorKind::UnsupportedOpcode)),
-    }
 }
 
-pub(super) fn wasm_store(ty: ValueType, width: MemoryWidth) -> Result<u8> {
-    use MemoryWidth as W;
-    use ValueType as T;
-    let ty = match ty {
-        T::U32 => T::I32,
-        T::U64 => T::I64,
-        ty => ty,
-    };
-    match (ty, width) {
-        (T::I32, W::U8) => Ok(0x3a),
-        (T::I32, W::U16) => Ok(0x3b),
-        (T::I32, W::U32) => Ok(0x36),
-        (T::I64, W::U8) => Ok(0x3c),
-        (T::I64, W::U16) => Ok(0x3d),
-        (T::I64, W::U32) => Ok(0x3e),
-        (T::I64, W::U64) => Ok(0x37),
-        (T::F32, W::U32) => Ok(0x38),
-        (T::F64, W::U64) => Ok(0x39),
-        _ => Err(Error::new(ErrorKind::UnsupportedOpcode)),
-    }
+wasm_memory_opcodes! {
+    (I32, U8) => (0x2d, 0x3a),
+    (I32, U16) => (0x2f, 0x3b),
+    (I32, U32) => (0x28, 0x36),
+    (I64, U8) => (0x31, 0x3c),
+    (I64, U16) => (0x33, 0x3d),
+    (I64, U32) => (0x35, 0x3e),
+    (I64, U64) => (0x29, 0x37),
+    (F32, U32) => (0x2a, 0x38),
+    (F64, U64) => (0x2b, 0x39),
 }
 
 pub(super) fn wasm_type(ty: ValueType) -> u8 {

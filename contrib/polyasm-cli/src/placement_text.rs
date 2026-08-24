@@ -3,11 +3,12 @@ use core::fmt::Write;
 
 use polyasm::{Function, Module};
 use polyasm_compiler::{
-    CandidateAvailability, GlobalPlacementEvidence, PaperEquationEvidence,
-    RegionTelemetryIdentity,
+    CandidateAvailability, DemandEvidence, DemandRoot, DemandRootProvenance,
+    GlobalPlacementEvidence, PaperEquationEvidence, RegionTelemetryIdentity,
 };
 use polyasm_runtime::{
-    BackendExecution, RegionExecution, RegionPreparation, RegionRoute,
+    BackendExecution, FallbackEngine, RegionExecution, RegionPreparation,
+    RegionRoute,
 };
 
 use crate::error::{Error, Result};
@@ -66,15 +67,17 @@ pub fn placement_record(
     text: &mut String,
     evidence: &GlobalPlacementEvidence,
 ) -> Result<()> {
+    let demand = demand_identity(evidence.demand)?;
+    let roots = roots_identity(&evidence.demand_roots)?;
     writeln!(
         text,
-        "placement: equation={} version={} proof={:?} optimal={} objective-scope=supplied-bound-metric-snapshot demand={:?} roots={:?} initial-states={} available-states={} initial-evaluations={} available-evaluations={} activation-setup-ns={} activation-variable-ns={} activation-ns={} region-ns={} objective-ns={} fingerprint={} queries={} input-bytes-per-query={} output-bytes-per-query={}",
+        "placement: equation={} version={} proof={:?} optimal={} objective-scope=supplied-bound-metric-snapshot demand={} roots={} initial-states={} available-states={} initial-evaluations={} available-evaluations={} activation-setup-ns={} activation-variable-ns={} activation-ns={} region-ns={} objective-ns={} fingerprint={} queries={} input-bytes-per-query={} output-bytes-per-query={}",
         evidence.equation.name,
         evidence.equation.version,
         evidence.proof,
         evidence.optimal,
-        evidence.demand,
-        evidence.demand_roots,
+        demand,
+        roots,
         evidence.initial_states_examined,
         evidence.states_examined,
         evidence.initial_candidate_evaluations,
@@ -90,6 +93,92 @@ pub fn placement_record(
         evidence.workload.output_bytes_per_query,
     )
     .map_err(allocation_failed)
+}
+
+fn demand_identity(demand: DemandEvidence) -> Result<String> {
+    let mut identity = String::new();
+    match demand {
+        DemandEvidence::Bootstrap {
+            geometry_digest,
+            module_digest,
+            workload,
+        } => write!(
+            identity,
+            "bootstrap:{geometry_digest}:{module_digest}:{}:{}:{}",
+            workload.queries,
+            workload.input_bytes_per_query,
+            workload.output_bytes_per_query,
+        ),
+        DemandEvidence::Conservative {
+            derivation,
+            root_multiset_digest,
+            version,
+        } => {
+            identity.push_str("conservative:");
+            write_hex(&mut identity, derivation.as_bytes())?;
+            write!(identity, ":{root_multiset_digest}:{version}")
+        }
+        DemandEvidence::Measured {
+            counter_multiset_digest,
+            geometry_digest,
+            module_digest,
+            root_multiset_digest,
+            source_plan_epoch,
+        } => write!(
+            identity,
+            "measured:{counter_multiset_digest}:{geometry_digest}:{module_digest}:{root_multiset_digest}:{source_plan_epoch}",
+        ),
+    }
+    .map_err(allocation_failed)?;
+    Ok(identity)
+}
+
+fn roots_identity(roots: &[DemandRoot]) -> Result<String> {
+    if roots.is_empty() {
+        return Ok(String::from("none"));
+    }
+    let mut identity = String::new();
+    for (index, root) in roots.iter().enumerate() {
+        if index != 0 {
+            identity.push(',');
+        }
+        write!(
+            identity,
+            "{}:{}:",
+            root.function, root.invocations_per_query
+        )
+        .map_err(allocation_failed)?;
+        match root.provenance {
+            DemandRootProvenance::EntryOnce => identity.push_str("entry"),
+            DemandRootProvenance::MeasuredComplete => {
+                identity.push_str("measured")
+            }
+            DemandRootProvenance::EnforcedUpperBound {
+                calls_per_unit,
+                equation_name,
+                equation_version,
+                fixed_calls,
+                input_units,
+                workload_input_bytes_per_query,
+            } => {
+                identity.push_str("upper:");
+                write_hex(&mut identity, equation_name.as_bytes())?;
+                write!(
+                    identity,
+                    ":{equation_version}:{workload_input_bytes_per_query}:{input_units}:{calls_per_unit}:{fixed_calls}",
+                )
+                .map_err(allocation_failed)?;
+            }
+        }
+    }
+    Ok(identity)
+}
+
+fn write_hex(output: &mut String, bytes: &[u8]) -> Result<()> {
+    for byte in bytes {
+        write!(output, "{byte:02x}").map_err(allocation_failed)?;
+    }
+    Ok(())
 }
 
 /// Writes one configured or selected paper-equation reference record.
@@ -188,11 +277,11 @@ pub fn prepared_records(
         writeln!(
             text,
             "prepared: invocation={} epoch={} sequence={} function={} name={} block={} visits={} ready={} target={:?} activation-target={:?} lane={:?} scope={:?} device={:?} activation-device={:?} runtime-fingerprint={} generation={} transport={}",
-            prepared.invocation_id,
-            prepared.plan_epoch,
-            prepared.region_sequence,
+            prepared.identity.invocation_id,
+            prepared.identity.plan_epoch,
+            prepared.identity.region_sequence,
             prepared.function,
-            function_name(module, prepared.function),
+            function_name(module, prepared.function)?,
             prepared.block,
             prepared.visits,
             prepared.ready,
@@ -214,19 +303,21 @@ pub fn prepared_records(
 /// Writes every backend invocation actually made by the region executor.
 pub fn executed_records(
     text: &mut String,
+    module: &Module,
     events: &[BackendExecution],
 ) -> Result<()> {
     for event in events {
         writeln!(
             text,
-            "executed: invocation={} epoch={} sequence={} function={} name={} block={} completed={} target={:?} activation-target={:?} lane={:?} scope={:?} device={:?} activation-device={:?} runtime-fingerprint={} generation={} transport={} cycles={:?}",
-            event.invocation_id,
-            event.plan_epoch,
-            event.region_sequence,
+            "executed: invocation={} epoch={} sequence={} function={} name={} block={} completed={} fallback-engine={} target={:?} activation-target={:?} lane={:?} scope={:?} device={:?} activation-device={:?} runtime-fingerprint={} generation={} transport={} cycles={:?}",
+            event.identity.invocation_id,
+            event.identity.plan_epoch,
+            event.identity.region_sequence,
             event.function_index,
-            event.function,
+            function_name(module, event.function_index)?,
             event.block,
             event.completed,
+            fallback_engine(event.fallback_engine),
             event.target,
             event.activation.target,
             event.activation.lane,
@@ -252,17 +343,18 @@ pub fn routed_records(
     for execution in executions {
         writeln!(
             text,
-            "routed: invocation={} epoch={} sequence={} function={} name={} block={} prepared={} offload-attempted={} offload-completed={} fallback-completed={} route={:?} outcome={} target={:?} activation-target={:?} lane={:?} scope={:?} device={:?} activation-device={:?} runtime-fingerprint={} generation={} transport={}",
-            execution.invocation_id,
-            execution.plan_epoch,
-            execution.region_sequence,
+            "routed: invocation={} epoch={} sequence={} function={} name={} block={} prepared={} offload-attempted={} offload-completed={} fallback-completed={} fallback-engine={} route={:?} outcome={} target={:?} activation-target={:?} lane={:?} scope={:?} device={:?} activation-device={:?} runtime-fingerprint={} generation={} transport={}",
+            execution.identity.invocation_id,
+            execution.identity.plan_epoch,
+            execution.identity.region_sequence,
             execution.function,
-            function_name(module, execution.function),
+            function_name(module, execution.function)?,
             execution.block,
             execution.prepared,
             execution.offload_attempted,
             execution.offload_completed,
             execution.fallback_completed,
+            fallback_engine(execution.fallback_engine),
             execution.route,
             outcome(execution),
             execution.target,
@@ -280,12 +372,14 @@ pub fn routed_records(
     Ok(())
 }
 
-fn function_name(module: &Module, function: u32) -> &str {
+fn function_name(module: &Module, function: u32) -> Result<&str> {
     module
         .functions()
         .get(function as usize)
         .map(Function::name)
-        .unwrap_or("<invalid>")
+        .ok_or_else(|| {
+            Error::message("placement report function index is invalid")
+        })
 }
 
 fn outcome(execution: &RegionExecution) -> &'static str {
@@ -295,18 +389,32 @@ fn outcome(execution: &RegionExecution) -> &'static str {
         RegionRoute::Backend => {
             if execution.offload_completed {
                 "offload"
-            } else if execution.offload_attempted
-                && execution.fallback_completed
-            {
-                "fallback-after-failure"
-            } else if !execution.prepared && execution.fallback_completed {
-                "fallback-unavailable"
             } else if execution.fallback_completed {
-                "wasm"
+                match execution.fallback_engine {
+                    Some(FallbackEngine::InternalWasm) => {
+                        if execution.offload_attempted {
+                            "fallback-after-failure"
+                        } else if !execution.prepared {
+                            "fallback-unavailable"
+                        } else {
+                            "wasm"
+                        }
+                    }
+                    Some(FallbackEngine::PolyasmMachine) => "polyasm-machine",
+                    None => "invalid-fallback-engine",
+                }
             } else {
                 "failed"
             }
         }
+    }
+}
+
+fn fallback_engine(engine: Option<FallbackEngine>) -> &'static str {
+    match engine {
+        Some(FallbackEngine::InternalWasm) => "internal-wasm",
+        Some(FallbackEngine::PolyasmMachine) => "polyasm-machine",
+        None => "none",
     }
 }
 
@@ -329,13 +437,45 @@ mod tests {
     }
 
     #[test]
+    fn demand_and_roots_are_canonical_single_fields() {
+        let demand = demand_identity(DemandEvidence::CONSERVATIVE).unwrap();
+        assert!(demand.starts_with("conservative:726f6f7465642d6366672d"));
+        assert!(!demand.bytes().any(|byte| byte.is_ascii_whitespace()));
+
+        let roots = roots_identity(&[
+            DemandRoot::entry(34),
+            DemandRoot::enforced_upper_bound(
+                7,
+                9,
+                "input-bound",
+                1,
+                64,
+                4,
+                2,
+                1,
+            ),
+        ])
+        .unwrap();
+        assert_eq!(
+            roots,
+            "34:1:entry,7:9:upper:696e7075742d626f756e64:1:64:4:2:1"
+        );
+        assert!(!roots.bytes().any(|byte| byte.is_ascii_whitespace()));
+    }
+
+    #[test]
     fn empty_evidence_writes_no_record() {
         let module = Module::new(1);
         let mut text = String::new();
         candidate_records(&mut text, &[], &[]).unwrap();
         prepared_records(&mut text, &module, &[]).unwrap();
-        executed_records(&mut text, &[]).unwrap();
+        executed_records(&mut text, &module, &[]).unwrap();
         routed_records(&mut text, &module, &[]).unwrap();
         assert!(text.is_empty());
+    }
+
+    #[test]
+    fn invalid_function_index_cannot_enter_a_report() {
+        assert!(function_name(&Module::new(1), 0).is_err());
     }
 }

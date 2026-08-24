@@ -163,7 +163,7 @@ struct Args {
     sync_dir: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 struct CounterTuple {
     sequence: u64,
     rx_bytes: u64,
@@ -202,7 +202,7 @@ struct CanonicalScalar {
     scale: i8,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct RangeEntry {
     ordinal: u64,
     file: String,
@@ -210,7 +210,7 @@ struct RangeEntry {
     length_bytes: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct FrozenPlan {
     #[serde(default)]
     verified: bool,
@@ -2305,7 +2305,11 @@ async fn prepare_action(
             let dataframe = context.sql(Q6).await?;
             let task_context = context.task_ctx();
             let plan = dataframe.create_physical_plan().await?;
-            Ok((PreparedAction::DataFusion { plan, task_context }, None, None))
+            Ok((
+                PreparedAction::DataFusion { plan, task_context },
+                None,
+                None,
+            ))
         }
         ExecutionPath::SyncQuery => {
             let sync_dir = args
@@ -2314,8 +2318,8 @@ async fn prepare_action(
                 .context("--sync-dir is required for D-sync-query")?;
             std::fs::create_dir_all(sync_dir)?;
             let file_io = table.file_io().clone();
-            let written: Vec<u64> = stream::iter(
-                validated.files.iter().cloned().map(|uri| {
+            let written: Vec<u64> =
+                stream::iter(validated.files.iter().cloned().map(|uri| {
                     let file_io = file_io.clone();
                     let sync_dir = sync_dir.clone();
                     async move {
@@ -2324,17 +2328,15 @@ async fn prepare_action(
                             .next()
                             .context("planned file has no basename")?
                             .to_owned();
-                        let bytes =
-                            file_io.new_input(&uri)?.read().await?;
+                        let bytes = file_io.new_input(&uri)?.read().await?;
                         let len = bytes.len() as u64;
                         std::fs::write(sync_dir.join(name), &bytes)?;
                         Ok::<u64, anyhow::Error>(len)
                     }
-                }),
-            )
-            .buffer_unordered(args.partitions.max(1))
-            .try_collect()
-            .await?;
+                }))
+                .buffer_unordered(args.partitions.max(1))
+                .try_collect()
+                .await?;
             let sync_bytes: u64 = written.iter().sum();
             let sync_completed = monotonic_ns()?;
             let config =
@@ -2382,7 +2384,12 @@ async fn validate_plan_and_prepare(
     // the last part of validation. Execution cannot invoke Iceberg planning.
     let (action, sync_completed_monotonic_ns, sync_bytes_written) =
         prepare_action(table, args, &validated).await?;
-    Ok((validated, action, sync_completed_monotonic_ns, sync_bytes_written))
+    Ok((
+        validated,
+        action,
+        sync_completed_monotonic_ns,
+        sync_bytes_written,
+    ))
 }
 
 fn datafusion_scalar(
@@ -3005,30 +3012,29 @@ async fn execute(args: Args) -> Result<Record> {
         .context("client PodIP is not a literal IP")?;
     let s3_socket = endpoint_socket(&args.endpoint)?;
     let result_return_socket = endpoint_socket(&args.offload_endpoint)?;
-    let (allowed_endpoints, observed_socket) =
-        if !args.path.is_offload() {
-            (
-                vec![AllowedEndpoint {
-                    role: "s3",
+    let (allowed_endpoints, observed_socket) = if !args.path.is_offload() {
+        (
+            vec![AllowedEndpoint {
+                role: "s3",
+                socket: s3_socket,
+            }],
+            s3_socket,
+        )
+    } else {
+        (
+            vec![
+                AllowedEndpoint {
+                    role: "s3-planning",
                     socket: s3_socket,
-                }],
-                s3_socket,
-            )
-        } else {
-            (
-                vec![
-                    AllowedEndpoint {
-                        role: "s3-planning",
-                        socket: s3_socket,
-                    },
-                    AllowedEndpoint {
-                        role: "result-return",
-                        socket: result_return_socket,
-                    },
-                ],
-                result_return_socket,
-            )
-        };
+                },
+                AllowedEndpoint {
+                    role: "result-return",
+                    socket: result_return_socket,
+                },
+            ],
+            result_return_socket,
+        )
+    };
     let counter_ifindex = read_ifindex(&args.interface)?;
     let phase =
         std::env::var("INDIS26_PHASE").context("INDIS26_PHASE is unset")?;
@@ -3113,11 +3119,8 @@ async fn execute(args: Args) -> Result<Record> {
         .and_then(|result| result.map_err(Into::into));
     flow_finish?;
     sampler_finish?;
-    let trace_collection_started_monotonic_ns = args
-        .path
-        .is_offload()
-        .then(monotonic_ns)
-        .transpose()?;
+    let trace_collection_started_monotonic_ns =
+        args.path.is_offload().then(monotonic_ns).transpose()?;
     let server_observation = server_observation.finish()?;
     if action_started_monotonic_ns >= end.monotonic_ns {
         bail!("action start is not strictly before the measured end");
@@ -3217,10 +3220,7 @@ async fn execute(args: Args) -> Result<Record> {
         server_observed_peer_observation_scope: "timed-active-flow",
         flow_guard,
         result_return_scalar_only: args.path.is_offload().then_some(true),
-        trace_collected_after_boundary: args
-            .path
-            .is_offload()
-            .then_some(true),
+        trace_collected_after_boundary: args.path.is_offload().then_some(true),
         trace_collection_started_monotonic_ns,
         sync_completed_monotonic_ns,
         sync_bytes_written,
@@ -3257,9 +3257,13 @@ fn publish_json<T: Serialize>(output: &Path, value: &T) -> Result<()> {
             .parent()
             .context("observation output has no parent directory")?;
         File::open(parent)
-            .with_context(|| format!("open observation parent {}", parent.display()))?
+            .with_context(|| {
+                format!("open observation parent {}", parent.display())
+            })?
             .sync_all()
-            .with_context(|| format!("synchronize observation parent {}", parent.display()))?;
+            .with_context(|| {
+                format!("synchronize observation parent {}", parent.display())
+            })?;
     }
     Ok(())
 }
@@ -3284,8 +3288,7 @@ fn rename_noreplace(source: &Path, destination: &Path) -> Result<()> {
         return Err(io::Error::last_os_error()).with_context(|| {
             format!(
                 "publish observation {} as {} without replacement",
-                Path::new(source.to_str().unwrap_or("<non-UTF-8>"))
-                    .display(),
+                Path::new(source.to_str().unwrap_or("<non-UTF-8>")).display(),
                 Path::new(destination.to_str().unwrap_or("<non-UTF-8>"))
                     .display()
             )
@@ -3331,7 +3334,9 @@ mod tests {
         publish_json(&output, &serde_json::json!({"record": 1})).unwrap();
         let first = std::fs::read(&output).unwrap();
 
-        assert!(publish_json(&output, &serde_json::json!({"record": 2})).is_err());
+        assert!(
+            publish_json(&output, &serde_json::json!({"record": 2})).is_err()
+        );
         assert_eq!(std::fs::read(&output).unwrap(), first);
         assert!(!directory.path().join("record.json.partial").exists());
     }

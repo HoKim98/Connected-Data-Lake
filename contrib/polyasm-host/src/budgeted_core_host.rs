@@ -431,6 +431,10 @@ const fn core_call_budget(id: Id) -> Option<CoreCallBudget> {
         | Id::PipeClose
         | Id::PipeGetMaxPipeSize
         | Id::PipeGetPipeSize
+        | Id::SocketAcceptMultishotRaw
+        | Id::SocketBindTcpRaw
+        | Id::SocketConnectTcpRaw
+        | Id::SocketListen
         | Id::FilesystemFsync
         | Id::ClockWallClockNowRaw => Some(CoreCallBudget::Fixed),
         Id::PipePreadRaw => Some(CoreCallBudget::Input(4)),
@@ -656,6 +660,10 @@ mod tests {
             (Id::PipeWriteRaw, CoreCallBudget::Output(3)),
             (Id::SocketRecvRaw, CoreCallBudget::Input(3)),
             (Id::SocketSendRaw, CoreCallBudget::Output(3)),
+            (Id::SocketAcceptMultishotRaw, CoreCallBudget::Fixed),
+            (Id::SocketBindTcpRaw, CoreCallBudget::Fixed),
+            (Id::SocketConnectTcpRaw, CoreCallBudget::Fixed),
+            (Id::SocketListen, CoreCallBudget::Fixed),
             (Id::FilesystemOpenFileRaw, CoreCallBudget::Output(2)),
             (
                 Id::FilesystemOpenFileWithStatxRaw,
@@ -678,7 +686,7 @@ mod tests {
         let budgeted =
             BudgetedCorePortableHost::with_abi(RecordingHost::default(), 1, 1)
                 .unwrap();
-        assert_eq!(EXPECTED.len(), 26);
+        assert_eq!(EXPECTED.len(), 30);
         for (index, (id, budget)) in EXPECTED.iter().copied().enumerate() {
             assert!(
                 EXPECTED[..index]
@@ -744,6 +752,10 @@ mod tests {
             Id::PipeClose,
             Id::PipeGetMaxPipeSize,
             Id::PipeGetPipeSize,
+            Id::SocketAcceptMultishotRaw,
+            Id::SocketBindTcpRaw,
+            Id::SocketConnectTcpRaw,
+            Id::SocketListen,
             Id::FilesystemFsync,
             Id::ClockWallClockNowRaw,
         ];

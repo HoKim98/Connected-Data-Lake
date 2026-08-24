@@ -1,5 +1,6 @@
 use super::{
     AbiType, ErrorKind, FixedMemory, Id, Instruction, PortableHost, Result,
+    abi::canonical_argument,
     state::{Machine, failure},
     syscall,
 };
@@ -36,7 +37,23 @@ where
         }
         let mut args = [0; 8];
         let count = descriptor.params().len();
-        args[..count].copy_from_slice(&self.registers[..count]);
+        for (index, param) in descriptor.params().iter().enumerate() {
+            args[index] = match param.ty() {
+                ty @ (AbiType::I8
+                | AbiType::I16
+                | AbiType::I32
+                | AbiType::I64) => {
+                    canonical_argument(ty, self.registers[index])
+                }
+                _ => {
+                    return Err(failure(
+                        ErrorKind::InvalidModule,
+                        function,
+                        instruction.pc,
+                    ));
+                }
+            };
+        }
         let result = self.host.call(
             id,
             &args[..count],
@@ -47,9 +64,10 @@ where
         self.memory.check_identity(function, instruction.pc)?;
         if let Some(result_type) = descriptor.returns().first() {
             match result_type.ty() {
-                AbiType::I8 | AbiType::I16 | AbiType::I32 => {
-                    self.set32(0, result as u32)
-                }
+                AbiType::I8 | AbiType::I16 | AbiType::I32 => self.set32(
+                    0,
+                    canonical_argument(result_type.ty(), result) as u32,
+                ),
                 AbiType::I64 => self.set64(0, result),
                 _ => {
                     return Err(failure(

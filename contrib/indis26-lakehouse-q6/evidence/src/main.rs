@@ -221,7 +221,7 @@ struct ObserveControllerArgs {
     environment_output: PathBuf,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct RunRow {
     global_order: u32,
     record_id: String,
@@ -233,7 +233,7 @@ struct RunRow {
     warmup_id: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct RangeEntry {
     ordinal: u64,
     file: String,
@@ -241,7 +241,7 @@ struct RangeEntry {
     length_bytes: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct FrozenPlan {
     snapshot_id: String,
     schema_id: i32,
@@ -252,7 +252,7 @@ struct FrozenPlan {
     expected_storage_input_sequence: Vec<RangeEntry>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct FrozenOperation {
     logical_operation_id: String,
     query_parameters: serde_json::Value,
@@ -262,13 +262,13 @@ struct FrozenOperation {
     result_type: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct FrozenEngine {
     datafusion_partitions: u32,
     iceberg_scan_task_granularity: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct FrozenPlacement {
     client_node: String,
@@ -279,7 +279,7 @@ struct FrozenPlacement {
     storage_pod_uid: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct FrozenNetwork {
     client_pod_ip: String,
@@ -297,13 +297,13 @@ struct FrozenNetwork {
     dnat_observed: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct FrozenRoundPolicy {
     max_total_seconds: f64,
     stop_new_work_margin_seconds: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct InvocationRoundEvidence {
     schema_version: String,
@@ -318,7 +318,7 @@ struct InvocationRoundEvidence {
     hard_stop_monotonic_seconds: f64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct FrozenResourceIsolation {
     namespace: String,
     namespace_uid: String,
@@ -339,14 +339,14 @@ struct FrozenResourceIsolation {
     evidence_file: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct FrozenEnvironment {
     frozen_before_first_warmup: bool,
     evidence_file: String,
     identities: BTreeMap<String, String>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct FrozenOpeningGate {
     resolved_before_first_warmup: bool,
@@ -354,7 +354,7 @@ struct FrozenOpeningGate {
     evidence_file: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct FrozenPrefreezeOracle {
     evidence_file: String,
     sha256: String,
@@ -363,7 +363,7 @@ struct FrozenPrefreezeOracle {
     completed_monotonic_ns: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct OpeningGateEvidence {
     schema_version: String,
@@ -386,7 +386,7 @@ struct OpeningGateEvidence {
     dnat_observed: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 struct FrozenConfig {
     schema_version: String,
     complete: bool,
@@ -408,7 +408,7 @@ struct FrozenConfig {
     prefreeze_oracle: FrozenPrefreezeOracle,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct ResourceFinalObservation {
     schema_version: String,
@@ -441,7 +441,7 @@ struct ResourceFinalObservation {
     cleanup_request_recorded: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct EnvironmentFinalObservation {
     schema_version: String,
@@ -467,7 +467,7 @@ struct CaptureRoundRegistration {
     ledger_path: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct ResourceFinalEvidence {
     schema_version: String,
@@ -500,7 +500,7 @@ struct ResourceFinalEvidence {
     client_had_no_volume_mount: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct EnvironmentFinalEvidence {
     schema_version: String,
@@ -512,7 +512,7 @@ struct EnvironmentFinalEvidence {
     remained_fixed: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct CaptureRoundEvidence {
     round_id: String,
@@ -529,7 +529,7 @@ struct CaptureRoundEvidence {
     result_access_deferred: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct CaptureFrozenConfig {
     file: String,
@@ -537,7 +537,7 @@ struct CaptureFrozenConfig {
     published_monotonic_ns: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct CaptureRecord {
     global_order: u32,
@@ -547,7 +547,7 @@ struct CaptureRecord {
     admitted: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct CaptureResourceIsolation {
     namespace: String,
@@ -561,14 +561,14 @@ struct CaptureResourceIsolation {
     final_evidence_file: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct CaptureEnvironment {
     remained_fixed: bool,
     final_evidence_file: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct CaptureOpeningGate {
     resolved_before_first_warmup: bool,
@@ -585,7 +585,7 @@ struct CaptureOpeningGate {
     final_evidence_file: String,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct CaptureAdmissionEvidence {
     schema_version: String,
@@ -604,7 +604,7 @@ struct CaptureAdmissionEvidence {
     admission_checks: BTreeMap<String, bool>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FrozenConfigTemplate {
     schema_version: String,
@@ -618,7 +618,7 @@ struct FrozenConfigTemplate {
     opening_gate: FrozenOpeningGate,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PrefreezeOracle {
     schema_version: String,
@@ -654,7 +654,7 @@ struct PrefreezeOracle {
     plan: FrozenPlan,
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct PrimitiveCounter {
     #[serde(default)]
     sequence: Option<u64>,
@@ -756,7 +756,7 @@ struct ClientObservation {
     trace_collection_started_monotonic_ns: Option<u64>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ObservedFlow {
     transport: String,
@@ -767,7 +767,7 @@ struct ObservedFlow {
     last_realtime_ns: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ClockBracket {
     monotonic_before_ns: u64,
@@ -777,14 +777,14 @@ struct ClockBracket {
     monotonic_after_ns: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct PacketCountBreakdown {
     kind: String,
     count: u64,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct PacketClassification {
     allowed_ipv4_tcp_transport_packets: u64,
@@ -794,7 +794,7 @@ struct PacketClassification {
     rejected_by_reason: Vec<PacketCountBreakdown>,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 struct AllowedPeer {
     role: String,
@@ -802,7 +802,7 @@ struct AllowedPeer {
     peer_port: u16,
 }
 
-#[derive(Clone, Debug, Deserialize, Serialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct FlowGuard {
     schema_version: String,
@@ -1177,9 +1177,7 @@ fn validate_run_sheet(rows: &[RunRow]) -> Result<()> {
     match rows.len() {
         30 => validate_run_sheet_r09(rows),
         12 => {
-            if rows
-                .first()
-                .and_then(|row| row.record_id.split('-').nth(1))
+            if rows.first().and_then(|row| row.record_id.split('-').nth(1))
                 == Some("r11")
             {
                 validate_run_sheet_r11_tier(rows)
@@ -1241,10 +1239,7 @@ fn validate_run_sheet_r11_tier(rows: &[RunRow]) -> Result<()> {
         .and_then(|row| row.record_id.split('-').nth(2))
         .context("r11 run sheet is missing a tier token")?
         .to_owned();
-    if !matches!(
-        tier.as_str(),
-        "1g" | "250m" | "100m" | "fabric" | "loaded"
-    ) {
+    if !matches!(tier.as_str(), "1g" | "250m" | "100m" | "fabric" | "loaded") {
         bail!("r11 run sheet has unknown tier token {tier}");
     }
     // The loaded-fabric contention cell is paired-only: the synchronization
@@ -1303,8 +1298,7 @@ fn validate_run_sheet_r11_tier(rows: &[RunRow]) -> Result<()> {
             "D-sync-query" => "D",
             _ => "A",
         };
-        let suffix =
-            format!("r11-{tier}-c{cycle:02}-p{position}-{path_code}");
+        let suffix = format!("r11-{tier}-c{cycle:02}-p{position}-{path_code}");
         if row.record_id != format!("R{order:03}-{suffix}")
             || row.warmup_id != format!("W{order:03}-{suffix}")
         {
@@ -6724,42 +6718,45 @@ fn validate_scalar_cycle_groups(
             entry.2.insert(*scalar);
         }
     }
-    let (paired_expected, has_paired, has_sync): (BTreeSet<String>, bool, bool) =
-        match rows.len() {
-            30 => (
-                [
-                    "A-compute-pulls-data".to_owned(),
-                    "B-wasm-serial".to_owned(),
-                    "C-wasm-batch".to_owned(),
-                ]
+    let (paired_expected, has_paired, has_sync): (
+        BTreeSet<String>,
+        bool,
+        bool,
+    ) = match rows.len() {
+        30 => (
+            [
+                "A-compute-pulls-data".to_owned(),
+                "B-wasm-serial".to_owned(),
+                "C-wasm-batch".to_owned(),
+            ]
+            .into_iter()
+            .collect(),
+            true,
+            false,
+        ),
+        12 => (
+            ["A-compute-pulls-data".to_owned(), "C-wasm-edma".to_owned()]
                 .into_iter()
                 .collect(),
-                true,
-                false,
-            ),
-            12 => (
-                ["A-compute-pulls-data".to_owned(), "C-wasm-edma".to_owned()]
-                    .into_iter()
-                    .collect(),
-                true,
-                false,
-            ),
-            15 => (
-                ["A-compute-pulls-data".to_owned(), "C-wasm-edma".to_owned()]
-                    .into_iter()
-                    .collect(),
-                true,
-                true,
-            ),
-            3 => (BTreeSet::new(), false, true),
-            count => {
-                bail!("unsupported scalar-equivalence row count {count}")
-            }
-        };
+            true,
+            false,
+        ),
+        15 => (
+            ["A-compute-pulls-data".to_owned(), "C-wasm-edma".to_owned()]
+                .into_iter()
+                .collect(),
+            true,
+            true,
+        ),
+        3 => (BTreeSet::new(), false, true),
+        count => {
+            bail!("unsupported scalar-equivalence row count {count}")
+        }
+    };
     let sync_expected: BTreeSet<String> =
         ["D-sync-query".to_owned()].into_iter().collect();
-    let expected_cycles = usize::from(has_paired) * 6
-        + usize::from(has_sync) * 3;
+    let expected_cycles =
+        usize::from(has_paired) * 6 + usize::from(has_sync) * 3;
     if cycles.len() != expected_cycles {
         bail!("practical typed-scalar cycle groups are absent or unequal");
     }
@@ -6771,10 +6768,7 @@ fn validate_scalar_cycle_groups(
         } else {
             bail!("practical cycle {cycle} is outside the registered schedule");
         };
-        if *count != expected.len()
-            || paths != expected
-            || scalars.len() != 1
-        {
+        if *count != expected.len() || paths != expected || scalars.len() != 1 {
             bail!(
                 "practical typed-scalar path group {cycle} is absent or unequal"
             );

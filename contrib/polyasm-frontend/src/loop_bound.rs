@@ -283,7 +283,7 @@ mod tests {
         let StatementKind::While { body, condition } =
             &program.functions[0].body.statements[1].kind
         else {
-            panic!("LALRPOP did not produce the expected while statement")
+            panic!("the parser did not produce the expected while statement")
         };
         assert_eq!(
             prove(condition, body, |name| (name == "x").then_some(Counter {

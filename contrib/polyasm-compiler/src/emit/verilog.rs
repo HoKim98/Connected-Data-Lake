@@ -15,7 +15,7 @@ use crate::{
     graph::{
         AtomicOperator, BinaryOperator, ByteOrder, CompareOperator, Function,
         Immediate, Instruction, MemoryAddress, MemoryWidth, Operand,
-        Terminator, UnaryOperator,
+        Terminator, UnaryOperator, signed_integer_division_operators,
     },
 };
 
@@ -25,6 +25,20 @@ macro_rules! emitln {
     ($output:expr $(, $argument:expr)* $(,)?) => {
         writeln!($output $(, $argument)*)
             .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))
+    };
+}
+
+macro_rules! verilog_returns {
+    ($terminator:expr) => {
+        match $terminator {
+            Terminator::Return(returns) => returns,
+            Terminator::PortableFallback { .. } | Terminator::Unreachable => {
+                return Err(Error::new(ErrorKind::UnsupportedOpcode));
+            }
+            Terminator::Jump(_) | Terminator::Branch { .. } => {
+                return Err(Error::new(ErrorKind::InvalidControlFlow));
+            }
+        }
     };
 }
 
@@ -119,15 +133,7 @@ impl VerilogEmitter {
             return Err(Error::new(ErrorKind::MissingMachineClock));
         }
         let block = &function.blocks[function.entry as usize];
-        let returns = match &block.terminator {
-            Terminator::Return(returns) => returns,
-            Terminator::PortableFallback { .. } | Terminator::Unreachable => {
-                return Err(Error::new(ErrorKind::UnsupportedOpcode));
-            }
-            Terminator::Jump(_) | Terminator::Branch { .. } => {
-                return Err(Error::new(ErrorKind::InvalidControlFlow));
-            }
-        };
+        let returns = verilog_returns!(&block.terminator);
         let module_name = format!(
             "polyasm_{}_{}",
             identifier(self.board.target()),
@@ -229,15 +235,7 @@ pub(crate) fn validate_program(function: &Function) -> Result<()> {
         .blocks
         .get(function.entry as usize)
         .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
-    let returns = match &block.terminator {
-        Terminator::Return(returns) => returns,
-        Terminator::PortableFallback { .. } | Terminator::Unreachable => {
-            return Err(Error::new(ErrorKind::UnsupportedOpcode));
-        }
-        Terminator::Jump(_) | Terminator::Branch { .. } => {
-            return Err(Error::new(ErrorKind::InvalidControlFlow));
-        }
-    };
+    let returns = verilog_returns!(&block.terminator);
     let mut defined = vec![false; function.registers.len()];
     defined[..function.signature.params.len()].fill(true);
     for (instruction_index, instruction) in
@@ -313,13 +311,10 @@ fn validate_atomic(
     src: u16,
     expected: Option<u16>,
 ) -> Result<()> {
-    let bytes = match width {
-        MemoryWidth::U32 => 4_u32,
-        MemoryWidth::U64 => 8_u32,
-        MemoryWidth::U8 | MemoryWidth::U16 => {
-            return Err(Error::new(ErrorKind::InvalidMemory));
-        }
-    };
+    if matches!(width, MemoryWidth::U8 | MemoryWidth::U16) {
+        return Err(Error::new(ErrorKind::InvalidMemory));
+    }
+    let bytes = u32::from(width.bytes());
     let MemoryAddress::Fixed(address) = address else {
         return Err(Error::new(ErrorKind::InvalidMemory));
     };
@@ -381,6 +376,9 @@ fn verilog_instruction(instruction: &Instruction) -> Result<(u16, String)> {
             match operator {
                 UnaryOperator::Not => format!("~r{src}"),
                 UnaryOperator::Neg => format!("-r{src}"),
+                UnaryOperator::Reinterpret(_) => {
+                    return Err(Error::new(ErrorKind::UnsupportedOpcode));
+                }
             },
         )),
         Instruction::Binary {
@@ -497,10 +495,7 @@ fn verilog_immediate(value: Immediate) -> Result<String> {
 }
 
 fn validate_divisor(operator: BinaryOperator, rhs: Operand) -> Result<()> {
-    let signed = matches!(
-        operator,
-        BinaryOperator::DivSigned | BinaryOperator::RemSigned
-    );
+    let signed = matches!(operator, signed_integer_division_operators!());
     if !signed
         && !matches!(
             operator,
@@ -512,14 +507,8 @@ fn validate_divisor(operator: BinaryOperator, rhs: Operand) -> Result<()> {
     let Operand::Immediate(value) = rhs else {
         return Err(Error::new(ErrorKind::UnsupportedOpcode));
     };
-    let (zero, negative_one) = match value {
-        Immediate::I32(value) => (value == 0, value == -1),
-        Immediate::I64(value) => (value == 0, value == -1),
-        Immediate::U32(value) => (value == 0, false),
-        Immediate::U64(value) => (value == 0, false),
-        Immediate::F32(_) | Immediate::F64(_) => {
-            return Err(Error::new(ErrorKind::UnsupportedOpcode));
-        }
+    let Some((zero, negative_one)) = value.integer_divisor_flags() else {
+        return Err(Error::new(ErrorKind::UnsupportedOpcode));
     };
     if zero || (signed && negative_one) {
         Err(Error::new(ErrorKind::InvalidImmediate))

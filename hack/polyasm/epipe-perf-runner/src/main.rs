@@ -23,10 +23,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
-#[path = "../../../../contrib/demo-cxl-guest-runner/src/epipe_cxl.rs"]
-mod epipe_cxl;
-
-use epipe_cxl::{
+use demo_cxl_guest_runner::epipe_cxl::{
     EPipeTerminalRole, RegionsrcBuilder, clear_epipe_success_terminal,
     clear_region_capabilities, register_region_capability,
     take_epipe_success_terminal,

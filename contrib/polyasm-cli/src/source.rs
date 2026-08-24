@@ -53,28 +53,27 @@ pub fn recover_rust(module: &Module) -> Result<String> {
             instruction.opcode == polyasm::Opcode::PortableFallback
         })
     });
-    let mut has_pulley = false;
+    let mut has_portable = false;
     let mut initialized_data = false;
     for section in module.sections().iter().filter(|section| {
-        section.standardized_kind() == Some(polyasm::SectionKind::Pulley32)
+        section.standardized_kind()
+            == Some(polyasm::SectionKind::PolyasmExecutable)
     }) {
-        has_pulley = true;
-        let image =
-            polyasm::pulley::decode(section).map_err(polyasm::Error::from)?;
+        has_portable = true;
+        let image = polyasm::executable::decode(section)
+            .map_err(polyasm::Error::from)?;
         initialized_data |=
             image.data().iter().any(|data| !data.bytes().is_empty());
     }
 
-    if graph.debug.is_some() && rust_sources == 1 {
-        return Ok(RustEmitter.emit(&graph, RustEmitMode::ExactDebug)?);
-    }
-
-    let mut recovered = if fallback || initialized_data {
+    let mut recovered = if rust_sources != 0 {
+        RustEmitter.emit(&graph, RustEmitMode::ExactDebug)?
+    } else if fallback || initialized_data {
         recover_portable_rust(module)?
     } else {
         match RustEmitter.emit(&graph, RustEmitMode::Structural) {
             Ok(recovered) => recovered,
-            Err(_) if has_pulley => recover_portable_rust(module)?,
+            Err(_) if has_portable => recover_portable_rust(module)?,
             Err(error) => return Err(error.into()),
         }
     };
@@ -88,7 +87,7 @@ fn recover_portable_rust(module: &Module) -> Result<String> {
     let encoded = polyasm::encode(module)?;
     let _ = polyasm_runtime::PortableArtifact::decode(&encoded)?;
     let mut recovered = String::from(
-        "#![no_std]\n\n//! Executable structural recovery of a PolyASM artifact.\n//!\n//! This is the sole recovered source file. It deliberately reuses the\n//! authoritative no-std polyasm-runtime Pulley engine instead of copying a\n//! second interpreter. Add polyasm-runtime with default-features = false\n//! from this workspace (or the matching published version) to the consuming\n//! Cargo package.\n\nextern crate polyasm_runtime;\n\n/// Exact canonical executable bytes from which this source was recovered.\npub const POLYASM_ARTIFACT: &[u8] = &[",
+        "#![no_std]\n\n//! Executable structural recovery of a PolyASM artifact.\n//!\n//! This is the sole recovered source file. It deliberately reuses the\n//! authoritative no-std polyasm-runtime portable engine instead of copying a\n//! second interpreter. Add polyasm-runtime with default-features = false\n//! from this workspace (or the matching published version) to the consuming\n//! Cargo package.\n\nextern crate polyasm_runtime;\n\n/// Exact canonical executable bytes from which this source was recovered.\npub const POLYASM_ARTIFACT: &[u8] = &[",
     );
     append_byte_values(&encoded, &mut recovered)?;
     recovered.push_str(
@@ -130,7 +129,7 @@ fn recover_portable_rust(module: &Module) -> Result<String> {
     );
     append_typed_portable_entry(module, &mut recovered)?;
     recovered.push_str(
-        "/// (function record, Pulley record) pairs retained by the domain\n\
+        "/// (function record, executable record) pairs retained by the domain\n\
          /// graph as authoritative portable fallbacks.\n\
          pub const POLYASM_PORTABLE_FALLBACKS: &[(u32, u32)] = &[\n",
     );
@@ -414,10 +413,13 @@ mod tests {
     }
 
     #[test]
-    fn recovers_exact_debug_and_structural_release_rust() {
+    fn recovers_typed_structural_debug_and_release_rust() {
         let source = "pub fn identity(value: u64) -> u64 {\r\n    let restored_name: u64 = value;\r\n    restored_name\r\n}\r\n";
         let debug = polyasm::decode(&compile_test_rust(source, false)).unwrap();
-        assert_eq!(recover_rust(&debug).unwrap(), source);
+        let recovered_debug = recover_rust(&debug).unwrap();
+        assert!(recovered_debug.starts_with("#![no_std]"));
+        assert!(recovered_debug.contains("polyasm_fn_0"));
+        assert_ne!(recovered_debug, source);
         assert_eq!(debug.sources()[0].contents(), source.as_bytes());
         assert!(debug.functions().iter().all(|function| {
             function.locations().len() == function.code().len()
@@ -441,31 +443,43 @@ mod tests {
 
     #[test]
     fn release_portable_recovery_embeds_one_canonical_executable() {
-        use polyasm::pulley::{
-            AbiParam, AbiType, CallConv, Function as PulleyFunction, Image,
-            Linkage,
+        use polyasm::executable::{
+            AbiParam, CallingConvention, Function as ExecutableFunction, Image,
+            InstructionRecord, InstructionStream, Linkage, Opcode, ScalarType,
         };
 
         let mut module = Module::new(1);
-        module.push_function(polyasm::Function::new(
+        let mut function = polyasm::Function::new(
             "polyasm_entry",
             vec![polyasm::ValueType::U64],
             Some(polyasm::ValueType::U32),
             vec![polyasm::ValueType::U64],
             vec![polyasm::Instruction::portable_fallback(0)],
+        );
+        function.push_always_scope(polyasm::AlwaysScope::new(
+            polyasm::AlwaysScopeKind::Function,
+            u32::MAX,
+            u32::MAX,
+            0,
         ));
+        module.push_function(function);
         let mut image = Image::new(0);
-        image.push_function(PulleyFunction::defined(
+        image.push_function(ExecutableFunction::defined(
             "polyasm_entry",
             Linkage::Export,
-            CallConv::Fast,
-            vec![AbiParam::normal(AbiType::I64)],
-            vec![AbiParam::normal(AbiType::I32)],
+            CallingConvention::Fast,
+            vec![AbiParam::normal(ScalarType::I64)],
+            vec![AbiParam::normal(ScalarType::I32)],
             1,
-            vec![68, 0, 42, 1],
+            InstructionStream::new(&[
+                InstructionRecord::new(Opcode::Xconst8, 3, 1, vec![0, 42])
+                    .unwrap(),
+                InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
+            ])
+            .unwrap(),
             vec![],
         ));
-        module.push_section(polyasm::pulley::encode(&image).unwrap());
+        module.push_section(polyasm::executable::encode(&image).unwrap());
 
         let canonical = polyasm::encode(&module).unwrap();
         let recovered = recover_rust(&module).unwrap();

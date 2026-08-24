@@ -10,7 +10,7 @@ use crate::{
 
 use super::memory::PortableGuestMemory;
 
-/// A closed, numeric Pulley host-operation provider.
+/// A closed, numeric PolyASM-machine host-operation provider.
 pub trait PortableHost {
     /// Executes one validated operation using only its stable numeric ID.
     fn call(
@@ -48,11 +48,11 @@ where
     }
 }
 
-/// Adapts the core eDMA/ePipe [`Host`] ABI to numeric Pulley host calls.
+/// Adapts the core eDMA/ePipe [`Host`] ABI to numeric PolyASM host calls.
 ///
 /// The adapter also forwards [`Host`] itself, so wrapping any eDMA/ePipe
 /// provider yields one value that satisfies [`crate::WorkHost`] and can back a
-/// graph-unit work lifecycle and its linked Pulley fallback at the same time.
+/// graph-unit work lifecycle and its linked PolyASM fallback at the same time.
 #[derive(Clone, Debug, Default)]
 pub struct HostAdapter<H> {
     host: H,

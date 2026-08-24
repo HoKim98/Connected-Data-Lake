@@ -17,7 +17,7 @@ use wasm_direct_core::{
     ring::RawGuestRing,
 };
 use wasm_direct_core::{
-    builtins::{clock, fs, fs_stream, pipe, socket},
+    builtins::{clock, fs, fs_stream, pipe, socket, socket_stream},
     dylib::abi::{CURRENT_GUEST, GuestLayout},
     edma::result::Return,
     error::{Error as CoreError, ErrorKind as CoreErrorKind},
@@ -1348,6 +1348,111 @@ impl LinkedWorkCoreAbi {
     }
 
     #[inline]
+    fn accept_multishot_raw(
+        &mut self,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> polyasm_runtime::Result<u64> {
+        let [ret_offset, fd] = args else {
+            return Err(failure(
+                polyasm_runtime::ErrorKind::InvalidArgument,
+                function,
+                pc,
+            ));
+        };
+        let fd = raw_i32(*fd, function, pc)?;
+        self.call_escaping::<i32, _>(
+            *ret_offset,
+            &[],
+            memory,
+            function,
+            pc,
+            |ret, _base| socket_stream::__accept_multishot_raw(ret, fd),
+        )
+    }
+
+    #[inline]
+    fn bind_tcp_raw(
+        &mut self,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> polyasm_runtime::Result<u64> {
+        let [ret_offset, address] = args else {
+            return Err(failure(
+                polyasm_runtime::ErrorKind::InvalidArgument,
+                function,
+                pc,
+            ));
+        };
+        let address = raw_socket_addr(*address, function, pc)?;
+        self.call_escaping::<i32, _>(
+            *ret_offset,
+            &[],
+            memory,
+            function,
+            pc,
+            |ret, _base| socket::__bind_tcp_raw(ret, address),
+        )
+    }
+
+    #[inline]
+    fn connect_tcp_raw(
+        &mut self,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> polyasm_runtime::Result<u64> {
+        let [ret_offset, address] = args else {
+            return Err(failure(
+                polyasm_runtime::ErrorKind::InvalidArgument,
+                function,
+                pc,
+            ));
+        };
+        let address = raw_socket_addr(*address, function, pc)?;
+        self.call_escaping::<i32, _>(
+            *ret_offset,
+            &[],
+            memory,
+            function,
+            pc,
+            |ret, _base| socket::__connect_tcp_raw(ret, address),
+        )
+    }
+
+    #[inline]
+    fn listen(
+        &mut self,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> polyasm_runtime::Result<u64> {
+        let [ret_offset, fd, backlog] = args else {
+            return Err(failure(
+                polyasm_runtime::ErrorKind::InvalidArgument,
+                function,
+                pc,
+            ));
+        };
+        let fd = raw_i32(*fd, function, pc)?;
+        let backlog = raw_i32(*backlog, function, pc)?;
+        self.call_escaping::<(), _>(
+            *ret_offset,
+            &[],
+            memory,
+            function,
+            pc,
+            |ret, _base| socket::__listen(ret, fd, backlog),
+        )
+    }
+
+    #[inline]
     fn supports_id(&self, id: Id) -> bool {
         self.inner.supports_id(id)
             || matches!(
@@ -1366,6 +1471,10 @@ impl LinkedWorkCoreAbi {
                     | Id::PipeWriteRaw
                     | Id::SocketRecvRaw
                     | Id::SocketSendRaw
+                    | Id::SocketAcceptMultishotRaw
+                    | Id::SocketBindTcpRaw
+                    | Id::SocketConnectTcpRaw
+                    | Id::SocketListen
                     | Id::FilesystemOpenFileRaw
                     | Id::FilesystemOpenFileWithStatxRaw
                     | Id::FilesystemStatxRaw
@@ -1405,6 +1514,16 @@ impl LinkedWorkCoreAbi {
             Id::PipeWriteRaw => self.write(args, memory, function, pc),
             Id::SocketRecvRaw => self.recv(args, memory, function, pc),
             Id::SocketSendRaw => self.send(args, memory, function, pc),
+            Id::SocketAcceptMultishotRaw => {
+                self.accept_multishot_raw(args, memory, function, pc)
+            }
+            Id::SocketBindTcpRaw => {
+                self.bind_tcp_raw(args, memory, function, pc)
+            }
+            Id::SocketConnectTcpRaw => {
+                self.connect_tcp_raw(args, memory, function, pc)
+            }
+            Id::SocketListen => self.listen(args, memory, function, pc),
             Id::FilesystemOpenFileRaw => {
                 self.open_file(args, memory, function, pc)
             }
@@ -1563,6 +1682,27 @@ fn raw_i32(value: u64, function: u32, pc: u32) -> polyasm_runtime::Result<i32> {
 }
 
 #[inline]
+fn raw_socket_addr(
+    value: u64,
+    function: u32,
+    pc: u32,
+) -> polyasm_runtime::Result<u64> {
+    // `RawSocketAddr` is the bitwise ABI form of a repr(u8) address family
+    // followed by its address payload. IPv4 is currently the sole admitted
+    // family; rejecting every other discriminant before the linked builtin
+    // converts the bits back to its enum prevents an invalid-value boundary.
+    if value.to_ne_bytes()[0] == 0 {
+        Ok(value)
+    } else {
+        Err(failure(
+            polyasm_runtime::ErrorKind::InvalidArgument,
+            function,
+            pc,
+        ))
+    }
+}
+
+#[inline]
 fn boolean(
     value: u64,
     function: u32,
@@ -1664,9 +1804,11 @@ mod tests {
         PolyasmWorkModule, PortableHost,
         polyasm::polyasm_format::{
             Header, encode_container,
-            pulley::{
-                self, AbiExtension, AbiParam, AbiPurpose, AbiType, CallConv,
-                Function, Image, Linkage,
+            executable::{
+                self, AbiParam, CallingConvention, Extension as AbiExtension,
+                Function, Image, InstructionRecord, InstructionStream, Linkage,
+                Opcode as ExecutableOpcode, Purpose as AbiPurpose,
+                ScalarType as AbiType,
             },
             syscall::{self, Id},
             work::{self, Table, Work},
@@ -1819,11 +1961,11 @@ mod tests {
         Function::defined(
             name,
             Linkage::Local,
-            CallConv::Fast,
+            CallingConvention::Fast,
             vec![i32; params],
             vec![i32; returns],
             1,
-            code,
+            InstructionStream::new(&executable_records(&code)).unwrap(),
             Vec::new(),
         )
     }
@@ -1839,13 +1981,56 @@ mod tests {
         Function::defined(
             name,
             Linkage::Local,
-            CallConv::Fast,
+            CallingConvention::Fast,
             vec![i32],
             vec![guest_poll],
             1,
-            code,
+            InstructionStream::new(&executable_records(&code)).unwrap(),
             Vec::new(),
         )
+    }
+
+    fn executable_records(code: &[u8]) -> Vec<InstructionRecord> {
+        let mut cursor = 0;
+        let mut records = Vec::new();
+        while cursor < code.len() {
+            let byte = code[cursor];
+            let (opcode, prefix) = if byte == 220 {
+                let encoded = u16::from_le_bytes(
+                    code[cursor + 1..cursor + 3].try_into().unwrap(),
+                );
+                let tag = if encoded < 310 {
+                    ExecutableOpcode::Trap.tag() + encoded
+                } else {
+                    ExecutableOpcode::AtomicLoadI8.tag() + (encoded - 323)
+                };
+                (ExecutableOpcode::from_tag(tag).unwrap(), 3)
+            } else {
+                (
+                    ExecutableOpcode::from_tag(
+                        ExecutableOpcode::Nop.tag() + u16::from(byte),
+                    )
+                    .unwrap(),
+                    1,
+                )
+            };
+            let tail = &code[cursor + prefix..];
+            let (record, operands) = (0..=tail.len())
+                .find_map(|len| {
+                    InstructionRecord::new(
+                        opcode,
+                        u16::try_from(prefix + len).ok()?,
+                        prefix as u16,
+                        tail[..len].to_vec(),
+                    )
+                    .ok()
+                    .map(|record| (record, len))
+                })
+                .unwrap();
+            records.push(record);
+            cursor += prefix + operands;
+        }
+        records
     }
 
     fn constant(register: u8, value: u32) -> Vec<u8> {
@@ -1915,7 +2100,7 @@ mod tests {
             let descriptor = syscall::by_id(id as u8).unwrap();
             image.push_function(Function::syscall(
                 descriptor.name(),
-                CallConv::Fast,
+                CallingConvention::Fast,
                 descriptor.params().to_vec(),
                 descriptor.returns().to_vec(),
                 id as u8,
@@ -1926,7 +2111,7 @@ mod tests {
         lifecycle.push(Work::new(WORK_ID, 2, 3, 4, 5, 6, Vec::new()));
         let function_count = u32::try_from(image.functions().len()).unwrap();
         let sections = [
-            pulley::encode(&image).unwrap(),
+            executable::encode(&image).unwrap(),
             work::encode(&lifecycle).unwrap(),
         ];
         encode_container(
@@ -2115,6 +2300,10 @@ mod tests {
                     Id::PipeCopyPiped,
                     Id::SocketRecvRaw,
                     Id::SocketSendRaw,
+                    Id::SocketAcceptMultishotRaw,
+                    Id::SocketBindTcpRaw,
+                    Id::SocketConnectTcpRaw,
+                    Id::SocketListen,
                     Id::FilesystemOpenFileRaw,
                     Id::FilesystemOpenFileWithStatxRaw,
                     Id::FilesystemMkdirRaw,
@@ -2172,6 +2361,33 @@ mod tests {
                         unsafe { memory.typed_return::<$ty>().take() }
                     }};
                 }
+
+                assert!(
+                    complete!(
+                        Id::SocketAcceptMultishotRaw,
+                        i32,
+                        [RET_OFFSET as u64, u64::from(u32::MAX),]
+                    )
+                    .is_err()
+                );
+                assert!(abi.children().is_empty());
+
+                for id in [Id::SocketBindTcpRaw, Id::SocketConnectTcpRaw] {
+                    let error = CoreAbi::call(
+                        &mut abi,
+                        id,
+                        &[RET_OFFSET as u64, 1],
+                        &mut memory,
+                        18,
+                        id as u32,
+                    )
+                    .unwrap_err();
+                    assert_eq!(
+                        error.kind(),
+                        polyasm_runtime::ErrorKind::InvalidArgument,
+                    );
+                }
+                assert!(abi.children().is_empty());
 
                 assert!(
                     complete!(
@@ -2723,6 +2939,10 @@ mod tests {
                     Id::PipeClose,
                     Id::SocketRecvRaw,
                     Id::SocketSendRaw,
+                    Id::SocketAcceptMultishotRaw,
+                    Id::SocketBindTcpRaw,
+                    Id::SocketConnectTcpRaw,
+                    Id::SocketListen,
                     Id::FilesystemOpenFileRaw,
                     Id::FilesystemOpenFileWithStatxRaw,
                     Id::FilesystemStatxRaw,

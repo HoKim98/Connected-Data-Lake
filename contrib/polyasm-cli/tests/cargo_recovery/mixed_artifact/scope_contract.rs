@@ -78,25 +78,26 @@ pub(super) fn immediate_bits(value: Immediate) -> u64 {
 
 pub(crate) fn decode_pulley(
     module: &polyasm::Module,
-) -> polyasm::pulley::Image {
+) -> polyasm::executable::Image {
     let sections = module
         .sections()
         .iter()
         .filter(|section| {
-            section.standardized_kind() == Some(polyasm::SectionKind::Pulley32)
+            section.standardized_kind()
+                == Some(polyasm::SectionKind::PolyasmExecutable)
         })
         .collect::<Vec<_>>();
     assert_eq!(
         sections.len(),
         1,
-        "module has no unique Pulley32 section: {sections:?}",
+        "module has no unique PolyASM executable section: {sections:?}",
     );
-    polyasm::pulley::decode(sections[0]).unwrap()
+    polyasm::executable::decode(sections[0]).unwrap()
 }
 
 pub(crate) fn assert_compiler_markers_erased(
     module: &polyasm::Module,
-    pulley: &polyasm::pulley::Image,
+    pulley: &polyasm::executable::Image,
 ) {
     let domain_functions = module
         .functions()
@@ -135,7 +136,7 @@ pub(crate) fn assert_compiler_markers_erased(
         .functions()
         .iter()
         .filter(|function| is_compiler_only_item(function.name()))
-        .map(polyasm::pulley::Function::name)
+        .map(polyasm::executable::Function::name)
         .collect::<Vec<_>>();
     assert!(
         pulley_markers.is_empty(),
@@ -152,7 +153,9 @@ pub(crate) fn assert_compiler_markers_erased(
             "Pulley relocation retained compiler-only marker metadata {}",
             relocation.name(),
         );
-        if relocation.target() == polyasm::pulley::RelocationTarget::Function {
+        if relocation.target()
+            == polyasm::executable::RelocationTarget::Function
+        {
             let target = pulley
                 .functions()
                 .get(relocation.target_index() as usize)
@@ -202,7 +205,7 @@ pub(super) fn assert_root_scope(
     }
 }
 
-pub(super) fn assert_automatic_scopes_exact(
+pub(crate) fn assert_automatic_scopes_exact(
     module: &polyasm::Module,
     function: &polyasm::Function,
     root_kind: polyasm::AlwaysScopeKind,
@@ -212,7 +215,8 @@ pub(super) fn assert_automatic_scopes_exact(
         .iter()
         .position(|candidate| core::ptr::eq(candidate, function))
         .expect("automatic-scope function does not belong to its module");
-    let expected_statements = independent_automatic_statements(function);
+    let expected_statements =
+        independent_automatic_statements(module, function);
     let observed = function
         .always_scopes()
         .iter()
@@ -296,6 +300,7 @@ pub(super) fn assert_automatic_scopes_exact(
 }
 
 fn independent_automatic_statements(
+    module: &polyasm::Module,
     function: &polyasm::Function,
 ) -> Vec<(u32, u32, u32)> {
     let mut starts = vec![0_u32];
@@ -345,7 +350,10 @@ fn independent_automatic_statements(
             statements.push((
                 u32::try_from(block).unwrap(),
                 pc - start,
-                independent_bytecode_capabilities(function.code()[pc as usize]),
+                independent_bytecode_capabilities(
+                    module,
+                    function.code()[pc as usize],
+                ),
             ));
         }
     }
@@ -363,7 +371,10 @@ fn independent_scope_terminal(opcode: polyasm::Opcode) -> bool {
     )
 }
 
-fn independent_bytecode_capabilities(instruction: polyasm::Instruction) -> u32 {
+fn independent_bytecode_capabilities(
+    module: &polyasm::Module,
+    instruction: polyasm::Instruction,
+) -> u32 {
     let memory = capability_mask(&[
         Capability::StaticMemory,
         Capability::StaticMemoryUpper,
@@ -375,6 +386,12 @@ fn independent_bytecode_capabilities(instruction: polyasm::Instruction) -> u32 {
         Capability::LlvmBridge,
         Capability::StaticClock,
     ]) | memory;
+    let reinterpret = capability_mask(&[
+        Capability::Wasm,
+        Capability::StaticMemory,
+        Capability::StaticMemoryUpper,
+        Capability::StaticClock,
+    ]);
     let accelerator = capability_mask(&[
         Capability::Verilog,
         Capability::Accelerator,
@@ -389,6 +406,36 @@ fn independent_bytecode_capabilities(instruction: polyasm::Instruction) -> u32 {
         Capability::P4,
     ]);
     match instruction.opcode {
+        polyasm::Opcode::Call => {
+            let callee = usize::try_from(instruction.immediate)
+                .ok()
+                .and_then(|index| module.functions().get(index))
+                .unwrap_or_else(|| {
+                    panic!(
+                        "automatic Call Statement has open target {}",
+                        instruction.immediate,
+                    )
+                });
+            let roots = callee
+                .always_scopes()
+                .iter()
+                .filter(|scope| {
+                    scope.block() == u32::MAX
+                        && scope.instruction() == u32::MAX
+                        && matches!(
+                            scope.kind(),
+                            polyasm::AlwaysScopeKind::Closure
+                                | polyasm::AlwaysScopeKind::Function
+                        )
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                roots.len(),
+                1,
+                "automatic Call Statement target has no unique callable root: {roots:?}",
+            );
+            roots[0].capabilities()
+        }
         polyasm::Opcode::Const
         | polyasm::Opcode::Move
         | polyasm::Opcode::Neg
@@ -410,6 +457,16 @@ fn independent_bytecode_capabilities(instruction: polyasm::Instruction) -> u32 {
                 portable | accelerator
             }
         }
+        polyasm::Opcode::ReinterpretLittle
+        | polyasm::Opcode::ReinterpretBig => match instruction.ty {
+            polyasm::ValueType::F32
+            | polyasm::ValueType::F64
+            | polyasm::ValueType::U32
+            | polyasm::ValueType::U64 => reinterpret,
+            invalid => panic!(
+                "automatic Reinterpret Statement has invalid typed anchor {invalid:?}",
+            ),
+        },
         polyasm::Opcode::Not
         | polyasm::Opcode::And
         | polyasm::Opcode::Or
@@ -669,31 +726,42 @@ fn generic_compiler_marker_functions_are_detected() {
 fn generic_compiler_marker_relocations_are_detected() {
     for &path in COMPILER_MARKER_PATHS {
         let symbol = generic_v0_symbol(path);
-        let mut pulley = polyasm::pulley::Image::new(0);
-        pulley.push_function(polyasm::pulley::Function::defined(
+        let stream = polyasm::executable::InstructionStream::new(&[
+            polyasm::executable::InstructionRecord::new(
+                polyasm::executable::Opcode::Nop,
+                1,
+                1,
+                vec![],
+            )
+            .unwrap(),
+        ])
+        .unwrap();
+        let mut executable = polyasm::executable::Image::new(0);
+        executable.push_function(polyasm::executable::Function::defined(
             "safe",
-            polyasm::pulley::Linkage::Local,
-            polyasm::pulley::CallConv::Fast,
+            polyasm::executable::Linkage::Local,
+            polyasm::executable::CallingConvention::Fast,
             vec![],
             vec![],
             1,
-            vec![0; 4],
-            vec![polyasm::pulley::Relocation::new(
+            stream,
+            vec![polyasm::executable::Relocation::new(
                 0,
-                polyasm::pulley::RelocationKind::Abs4,
-                polyasm::pulley::RelocationTarget::Function,
+                0,
+                polyasm::executable::RelocationKind::Absolute32,
+                polyasm::executable::RelocationTarget::Function,
                 symbol.clone(),
                 0,
                 0,
                 0,
             )],
         ));
-        let survivors = pulley
+        let survivors = executable
             .functions()
             .iter()
             .flat_map(|function| function.relocations())
             .filter(|relocation| is_compiler_only_item(relocation.name()))
-            .map(polyasm::pulley::Relocation::name)
+            .map(polyasm::executable::Relocation::name)
             .collect::<Vec<_>>();
         assert_eq!(
             survivors,

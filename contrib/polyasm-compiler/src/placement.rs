@@ -31,9 +31,13 @@ use self::{
         transitive_invocation_demand,
     },
     evidence::{
-        graph_assignments, paper_evidence_from_candidates, plan_fingerprint,
+        graph_assignments, paper_evidence_from_candidates,
+        paper_evidence_from_indexed_candidates, plan_fingerprint,
     },
-    fixed_charge::{apply_choices, exact_fixed_charge, validate_availability},
+    fixed_charge::{
+        apply_choices, exact_fixed_charge, exact_fixed_charge_indexed,
+        validate_availability,
+    },
 };
 
 pub use self::demand::{root_multiset_digest, validate_measured_root_counters};
@@ -120,6 +124,14 @@ fn can_defer_unreachable_function(
             .any(|rejection| rejection.reason == RejectionReason::UnboundedLoop)
 }
 
+fn explicit_roots_entry(module: &Module) -> Result<u32> {
+    match module.entry {
+        Some(entry) if (entry as usize) < module.functions.len() => Ok(entry),
+        None => Ok(u32::MAX),
+        Some(_) => Err(Error::new(ErrorKind::InvalidEntry)),
+    }
+}
+
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct SemanticCandidateKey {
     preference: u8,
@@ -169,8 +181,55 @@ fn compare_activations(
         ))
 }
 
+struct CandidateAvailabilityIndex<'a> {
+    records: Vec<&'a CandidateAvailability>,
+}
+
+impl<'a> CandidateAvailabilityIndex<'a> {
+    fn new(availability: &'a [CandidateAvailability]) -> Result<Self> {
+        let mut records = availability.iter().collect::<Vec<_>>();
+        records.sort_unstable_by(|lhs, rhs| {
+            (lhs.function, lhs.block, &lhs.activation).cmp(&(
+                rhs.function,
+                rhs.block,
+                &rhs.activation,
+            ))
+        });
+        if records.windows(2).any(|pair| {
+            (pair[0].function, pair[0].block, &pair[0].activation)
+                == (pair[1].function, pair[1].block, &pair[1].activation)
+        }) {
+            return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint));
+        }
+        Ok(Self { records })
+    }
+
+    fn get(
+        &self,
+        function: u32,
+        block: u32,
+        activation: &ActivationIdentity,
+    ) -> Option<&'a CandidateAvailability> {
+        self.records
+            .binary_search_by(|record| {
+                (record.function, record.block, &record.activation)
+                    .cmp(&(function, block, activation))
+            })
+            .ok()
+            .map(|index| self.records[index])
+    }
+
+    fn is_empty(&self) -> bool {
+        self.records.is_empty()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &'a CandidateAvailability> + '_ {
+        self.records.iter().copied()
+    }
+}
+
 fn candidate_available(
-    availability: &[CandidateAvailability],
+    availability: &CandidateAvailabilityIndex<'_>,
     function: u32,
     block: u32,
     candidate: &PlacementCandidate,
@@ -180,12 +239,9 @@ fn candidate_available(
             && candidate.environment_available
             && candidate.region_telemetry_available;
     }
-    availability.iter().any(|record| {
-        record.function == function
-            && record.block == block
-            && record.activation == candidate.activation
-            && record.available
-    })
+    availability
+        .get(function, block, &candidate.activation)
+        .is_some_and(|record| record.available)
 }
 
 /// The concrete execution boundary selected for one guest region.
@@ -315,7 +371,8 @@ pub struct GlobalPlacementEvidence {
     pub candidate_evaluations: u64,
     pub demand: DemandEvidence,
     pub demand_roots: Vec<DemandRoot>,
-    /// Guest entry committed into the opaque plan fingerprint.
+    /// Guest entry, or the absent-entry sentinel for explicit lifecycle roots,
+    /// committed into the opaque plan fingerprint.
     pub entry: u32,
     pub equation: CostEquation,
     /// Whether the published assignment is a proved optimum over every
@@ -614,7 +671,7 @@ impl GuestPlacement {
         &self.assignments
     }
 
-    /// Returns the guest entry function.
+    /// Returns the guest entry or the explicit-lifecycle planning sentinel.
     #[inline]
     pub const fn entry(&self) -> u32 {
         self.entry
@@ -676,7 +733,7 @@ impl GuestCandidateGraphs {
         &self.demand_roots
     }
 
-    /// Returns the source module entry function.
+    /// Returns the source entry or the explicit-lifecycle planning sentinel.
     #[inline]
     pub const fn entry(&self) -> u32 {
         self.entry
@@ -1009,10 +1066,7 @@ impl GuestPlacementPlanner {
                 ErrorKind::UnmodeledGlobalConstraint,
             ));
         }
-        let entry = module
-            .entry
-            .filter(|&entry| (entry as usize) < module.functions.len())
-            .ok_or(crate::error::Error::new(ErrorKind::InvalidEntry))?;
+        let entry = explicit_roots_entry(module)?;
         let roots = normalize_roots(module, roots, workload, root_mode)?;
         let reachable = transitive_function_reachability(module, &roots)?;
         let per_invocation_workload = Workload {
@@ -1130,10 +1184,10 @@ impl GuestPlacementPlanner {
         workload: Workload,
         demand: DemandEvidence,
     ) -> Result<GlobalSelection> {
-        validate_availability(graphs, availability)?;
+        let availability = validate_availability(graphs, availability)?;
         self.reselect_graphs_inner(
             graphs,
-            availability,
+            &availability,
             entry,
             equation,
             workload,
@@ -1144,13 +1198,13 @@ impl GuestPlacementPlanner {
     fn reselect_graphs_inner(
         &self,
         graphs: &mut [GraphPlan],
-        availability: &[CandidateAvailability],
+        availability: &CandidateAvailabilityIndex<'_>,
         entry: u32,
         equation: CostEquation,
         workload: Workload,
         demand: DemandEvidence,
     ) -> Result<GlobalSelection> {
-        let solved = exact_fixed_charge(
+        let solved = exact_fixed_charge_indexed(
             &graphs.iter().collect::<Vec<_>>(),
             availability,
             workload,
@@ -1162,14 +1216,17 @@ impl GuestPlacementPlanner {
         let assignments = graph_assignments(graphs);
         let portable_bootstrap = assignments.iter().any(|assignment| {
             assignment.visits != 0
-                && availability.iter().any(|record| {
-                    record.available
-                        && record.function == assignment.function
-                        && record.block == assignment.block
-                        && record.activation == assignment.placement.activation
-                        && record.reason
-                            == CandidateAvailabilityReason::PortableBootstrap
-                })
+                && availability
+                    .get(
+                        assignment.function,
+                        assignment.block,
+                        &assignment.placement.activation,
+                    )
+                    .is_some_and(|record| {
+                        record.available
+                            && record.reason
+                                == CandidateAvailabilityReason::PortableBootstrap
+                    })
         });
         Ok(GlobalSelection {
             activation_cost_ns: solved.activation_cost_ns,
@@ -1182,7 +1239,7 @@ impl GuestPlacementPlanner {
             paper: if portable_bootstrap {
                 None
             } else {
-                paper_evidence_from_candidates(
+                paper_evidence_from_indexed_candidates(
                     &graphs.iter().collect::<Vec<_>>(),
                     availability,
                     equation,

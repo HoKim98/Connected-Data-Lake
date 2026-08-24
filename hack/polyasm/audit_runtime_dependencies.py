@@ -5,12 +5,16 @@ from __future__ import annotations
 
 import argparse
 import re
+import tomllib
 from pathlib import Path
 
 
 LINE = re.compile(
     r"^\s*([0-9]+)POLYASM_PACKAGE\s+([A-Za-z0-9_-]+)\s+"
-    r"v([^\s]+)(?:\s.*)?$"
+    r"v([^\s]+)(.*)$"
+)
+SOURCE = re.compile(
+    r"^(?: \(proc-macro\))?(?: \((/[^()\r\n]+)\))?$"
 )
 WASM_PREFIXES = (
     "iwasm",
@@ -54,6 +58,131 @@ def prefixed(name: str, prefixes: tuple[str, ...]) -> bool:
         name == prefix or name.startswith(prefix + "-")
         for prefix in prefixes
     )
+
+
+def inherited_workspace_version(
+    label: str,
+    number: int,
+    package_directory: Path,
+    package_manifest: dict[str, object],
+    repository_root: Path,
+) -> object:
+    package = package_manifest.get("package", {})
+    if not isinstance(package, dict):
+        raise SystemExit(
+            f"{label}: cargo tree source has no package table at line "
+            f"{number}: {str(package_directory)!r}"
+        )
+    explicit = package.get("workspace")
+    if explicit is not None:
+        if not isinstance(explicit, str):
+            raise SystemExit(
+                f"{label}: cargo tree source has an invalid workspace "
+                f"authority at line {number}: {explicit!r}"
+            )
+        candidate = package_directory / explicit / "Cargo.toml"
+        candidates = (candidate,)
+    else:
+        directories = (package_directory, *package_directory.parents)
+        candidates = tuple(directory / "Cargo.toml" for directory in directories)
+
+    for candidate in candidates:
+        try:
+            resolved = candidate.resolve(strict=True)
+        except OSError:
+            if explicit is not None:
+                break
+            continue
+        if candidate != resolved or candidate.is_symlink() or not candidate.is_file():
+            if explicit is not None:
+                break
+            continue
+        try:
+            resolved.relative_to(repository_root)
+        except ValueError:
+            break
+        workspace_manifest = tomllib.loads(
+            resolved.read_text(encoding="utf-8")
+        )
+        workspace = workspace_manifest.get("workspace")
+        if not isinstance(workspace, dict):
+            if explicit is not None:
+                break
+            continue
+        return workspace.get("package", {}).get("version")
+
+    raise SystemExit(
+        f"{label}: cargo tree source has no canonical workspace version "
+        f"authority at line {number}: {str(package_directory)!r}"
+    )
+
+
+def validate_source(
+    label: str,
+    number: int,
+    package: tuple[str, str],
+    suffix: str,
+    repository_root: Path,
+) -> None:
+    match = SOURCE.fullmatch(suffix)
+    if match is None:
+        raise SystemExit(
+            f"{label}: malformed cargo tree source at line {number}: "
+            f"{suffix!r}"
+        )
+    source = match.group(1)
+    if source is None:
+        return
+    path = Path(source)
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as error:
+        raise SystemExit(
+            f"{label}: cargo tree source does not resolve at line "
+            f"{number}: {source!r}"
+        ) from error
+    if path != resolved or not resolved.is_dir():
+        raise SystemExit(
+            f"{label}: cargo tree source is not a canonical directory at "
+            f"line {number}: {source!r}"
+        )
+    try:
+        resolved.relative_to(repository_root)
+    except ValueError as error:
+        raise SystemExit(
+            f"{label}: cargo tree source escapes the repository at line "
+            f"{number}: {source!r}"
+        ) from error
+    manifest = resolved / "Cargo.toml"
+    if manifest.is_symlink() or not manifest.is_file():
+        raise SystemExit(
+            f"{label}: cargo tree source lacks a regular manifest at line "
+            f"{number}: {source!r}"
+        )
+    data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    declared = data.get("package", {})
+    name, version = package
+    if declared.get("name") != name:
+        raise SystemExit(
+            f"{label}: cargo tree source name differs from its manifest at "
+            f"line {number}: {package!r}"
+        )
+    declared_version = declared.get("version")
+    if isinstance(declared_version, dict) and declared_version == {
+        "workspace": True
+    }:
+        declared_version = inherited_workspace_version(
+            label,
+            number,
+            resolved,
+            data,
+            repository_root,
+        )
+    if declared_version != version:
+        raise SystemExit(
+            f"{label}: cargo tree source version differs from its manifest "
+            f"at line {number}: {package!r}"
+        )
 
 
 def validate_core_path(
@@ -103,13 +232,20 @@ def validate_core_path(
         )
 
 
-def audit(label: str, mode: str, root_name: str, report: Path) -> None:
+def audit(
+    label: str,
+    mode: str,
+    root_name: str,
+    report: Path,
+    repository_root: Path,
+) -> None:
     if mode not in {"tier-one", "wasm", "wasmtime-comparison"}:
         raise SystemExit(f"{label}: unknown dependency-audit mode {mode!r}")
     stack: list[tuple[str, str]] = []
     depth_zero_records = 0
     records = 0
     wasmtime_runtime = False
+    repository_root = repository_root.resolve(strict=True)
     for number, line in enumerate(
         report.read_text(encoding="utf-8").splitlines(), 1
     ):
@@ -120,6 +256,13 @@ def audit(label: str, mode: str, root_name: str, report: Path) -> None:
             )
         depth = int(match.group(1))
         package = match.group(2), match.group(3)
+        validate_source(
+            label,
+            number,
+            package,
+            match.group(4),
+            repository_root,
+        )
         if number == 1 and (depth != 0 or package != (root_name, "0.0.0")):
             raise SystemExit(
                 f"{label}: dependency tree must begin with exact local root "
@@ -185,8 +328,15 @@ def main() -> int:
     )
     parser.add_argument("--root", required=True)
     parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--repository-root", type=Path, required=True)
     args = parser.parse_args()
-    audit(args.label, args.mode, args.root, args.report)
+    audit(
+        args.label,
+        args.mode,
+        args.root,
+        args.report,
+        args.repository_root,
+    )
     return 0
 
 

@@ -27,11 +27,9 @@ std = []
 polyasm = { path = "../polyasm", default-features = false }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
     "alloc",
+    "foreign-lang-items",
 ] }
 
 [dev-dependencies]
 polyasm-compiler = { path = "../polyasm-compiler", default-features = false }
 polyasm-runtime = { path = "../polyasm-runtime", default-features = false }
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
-    "foreign-lang-items",
-] }

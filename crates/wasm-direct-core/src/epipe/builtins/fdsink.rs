@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     buf::Buf,
@@ -19,7 +19,7 @@ const fn default_fd() -> RawFd {
     print::STDOUT.as_raw_fd()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct FdSinkTemplate {
     #[serde(default = "default_fd")]

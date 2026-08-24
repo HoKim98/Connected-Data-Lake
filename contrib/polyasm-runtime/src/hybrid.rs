@@ -33,6 +33,7 @@ pub(crate) struct RuntimePlanReplacement {
 
 pub use self::lane_measurement::{
     LaneMeasurement, LaneMeasurements, MonotonicClock,
+    publish_lane_measurements,
 };
 
 use crate::{
@@ -247,8 +248,10 @@ pub trait RegionExecutor {
         _name: &str,
         _block: u32,
         _completed: bool,
+        _fallback_engine: FallbackEngine,
         _activation: &polyasm_compiler::ActivationIdentity,
-    ) {
+    ) -> Result<()> {
+        Ok(())
     }
 
     /// Declares the only recovery action allowed after this region fails.
@@ -338,10 +341,8 @@ pub struct RegionPreparation {
     pub candidates: Vec<PlacementCandidate>,
     pub device: Option<String>,
     pub function: u32,
-    pub invocation_id: u64,
-    pub plan_epoch: u64,
+    pub identity: ExecutionIdentity,
     pub ready: bool,
-    pub region_sequence: u64,
     pub scope: Option<ExecutionScope>,
     pub target: Target,
     /// Optimizer-authoritative conservative demand for this selected region.
@@ -352,24 +353,30 @@ pub struct RegionPreparation {
 ///
 /// A selected external target is invoked only when its matching preparation
 /// record was ready. The remaining fields distinguish a completed offload
-/// from an exact internal-Wasm fallback, including unavailable-target and
-/// post-failure fallback paths.
+/// from the exact fallback engine that received an invocation, including
+/// unavailable-target and post-failure fallback paths.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RegionExecution {
     pub activation: polyasm_compiler::ActivationIdentity,
     pub block: u32,
     pub device: Option<String>,
     pub fallback_completed: bool,
+    pub fallback_engine: Option<FallbackEngine>,
     pub function: u32,
-    pub invocation_id: u64,
+    pub identity: ExecutionIdentity,
     pub offload_attempted: bool,
     pub offload_completed: bool,
     pub prepared: bool,
-    pub plan_epoch: u64,
-    pub region_sequence: u64,
     pub route: RegionRoute,
     pub scope: Option<ExecutionScope>,
     pub target: Target,
+}
+
+/// Engine that authoritatively received a fallback invocation.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum FallbackEngine {
+    InternalWasm,
+    PolyasmMachine,
 }
 
 /// Coordinator action used for one reached graph region.
@@ -598,4 +605,24 @@ where
 #[inline]
 const fn invalid_module() -> Error {
     Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
+}
+
+/// Validates the values one backend returned before completion is recorded.
+pub(crate) fn validate_outputs(
+    region: &Region,
+    output: Vec<Value>,
+) -> Result<Vec<Value>> {
+    if output.len() != region.outputs().len()
+        || output
+            .iter()
+            .zip(&region.function().signature.returns)
+            .any(|(value, ty)| value.ty() != crate::wasm::value_type(*ty))
+    {
+        return Err(Error::new(
+            ErrorKind::InvalidArgument,
+            u32::MAX,
+            region.block(),
+        ));
+    }
+    Ok(output)
 }

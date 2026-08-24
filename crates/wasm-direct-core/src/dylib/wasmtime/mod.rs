@@ -154,8 +154,18 @@ impl WasmtimeEngine {
     where
         T: runtime::PointerWidth,
     {
+        let bytes = fs::read(filename)?;
+        self.load_bytes(&bytes)
+    }
+
+    /// Creates a new [`self::wasm::WasmWorkModule`] from exact loaded bytes.
+    #[cfg(feature = "dylib-wasm-wasmtime")]
+    pub fn load_bytes<T>(&self, bytes: &[u8]) -> Result<WasmWorkModule<T>>
+    where
+        T: runtime::PointerWidth,
+    {
         let Self { engine, linker } = self;
-        let module = ::wasmtime::Module::from_file(engine, filename)?;
+        let module = ::wasmtime::Module::new(engine, bytes)?;
         Ok(WasmWorkModule {
             engine: self.clone(),
             module,

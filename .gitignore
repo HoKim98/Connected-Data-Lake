@@ -62,6 +62,10 @@
 /**/__pycache__/
 /python/wasm_direct_bindgen
 
+# Rust
+/**/*.rlib
+/**/*.rmeta
+
 # Temporary files
 /**/*.bak
 /**/*.pdf

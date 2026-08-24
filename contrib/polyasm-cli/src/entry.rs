@@ -1,11 +1,3 @@
-#[cfg(target_arch = "aarch64")]
-#[path = "entry/aarch64.rs"]
-mod architecture;
-#[cfg(target_arch = "riscv64")]
-#[path = "entry/riscv64.rs"]
-mod architecture;
-#[cfg(target_arch = "x86_64")]
-#[path = "entry/x86_64.rs"]
 mod architecture;
 
 #[cfg(not(test))]

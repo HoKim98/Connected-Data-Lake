@@ -21,10 +21,10 @@ use core::{
 
 #[cfg(feature = "compiler")]
 use polyasm_compiler::{
-    CandidateAvailability, CandidateAvailabilityReason, DemandEvidence,
-    DemandRoot, DemandRootProvenance, ExecutionLane, GlobalPlacementEvidence,
-    GlobalPlacementProof, MeasuredDemandSnapshot, MetricStream, ModuleDigest,
-    PaperIndis2026, RegionAssignment, Workload, WorkloadGeometry,
+    BuiltinCost, CandidateAvailability, CandidateAvailabilityReason, Cost,
+    DemandEvidence, DemandRoot, DemandRootProvenance, ExecutionLane,
+    GlobalPlacementEvidence, GlobalPlacementProof, MeasuredDemandSnapshot,
+    MetricStream, ModuleDigest, RegionAssignment, Workload, WorkloadGeometry,
     environment::PlacementEnvironment, target::Target,
 };
 use polyasm_format::work::{Role, Work};
@@ -36,8 +36,9 @@ use wasm_direct_core::dylib::{
 #[cfg(feature = "compiler")]
 use crate::{
     AdaptiveError, AdaptiveUpdate, AutoPlacement, BackendExecution,
-    ExecutionScope, HybridExecutor, RegionExecution, RegionPreparation,
-    RegionRoute, RuntimeOptimizer, Tier1RegionExecutor,
+    ExecutionScope, HybridExecutor, LaneMeasurements, MonotonicClock,
+    RegionExecution, RegionPreparation, RegionRoute, RuntimeOptimizer,
+    Tier1RegionExecutor,
 };
 use crate::{
     error::{Error, ErrorKind, Result},
@@ -59,6 +60,9 @@ use self::engine::WorkEngine;
 #[cfg(feature = "compiler")]
 pub use self::evidence::{
     WorkExecutionEvidence, WorkExecutionSummary, WorkInvocationEvidence,
+    WorkLaneReceipt, WorkOutputIdentity, WorkOutputKind, WorkOutputReceipt,
+    WorkSelectedExecutionEngine, WorkSelectedExecutionReceipt,
+    WorkSelectedOutputReceipt,
 };
 pub use self::lifecycle::PolyasmWork;
 #[cfg(test)]
@@ -68,7 +72,7 @@ const GUEST_LAYOUT_ALIGN: usize = 4;
 const GUEST_LAYOUT_BYTES: usize = 6 * size_of::<u32>();
 const NO_LOCATION: u32 = u32::MAX;
 
-/// A single provider shared by graph regions and linked Pulley fallbacks.
+/// A single provider shared by graph regions and PolyASM-machine fallbacks.
 pub trait WorkHost: Host + PortableHost {}
 
 impl<T> WorkHost for T where T: Host + PortableHost {}
@@ -78,6 +82,8 @@ impl<T> WorkHost for T where T: Host + PortableHost {}
 pub struct PolyasmWorkModule<H = UnsupportedPortableHost> {
     artifact: Arc<PortableArtifact>,
     #[cfg(feature = "compiler")]
+    cost: BuiltinCost,
+    #[cfg(feature = "compiler")]
     domain: Option<Arc<polyasm::Module>>,
     #[cfg(feature = "compiler")]
     environment: Option<PlacementEnvironment>,
@@ -86,7 +92,7 @@ pub struct PolyasmWorkModule<H = UnsupportedPortableHost> {
 }
 
 impl PolyasmWorkModule<UnsupportedPortableHost> {
-    /// Decodes a `POLY` v5 artifact and requires a work-lifecycle section.
+    /// Decodes a `POLY` v6 artifact and requires a work-lifecycle section.
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let artifact = PortableArtifact::decode(bytes)?;
         if artifact.lifecycle().is_none() {
@@ -94,6 +100,8 @@ impl PolyasmWorkModule<UnsupportedPortableHost> {
         }
         Ok(Self {
             artifact: Arc::new(artifact),
+            #[cfg(feature = "compiler")]
+            cost: BuiltinCost::default(),
             #[cfg(feature = "compiler")]
             domain: polyasm::decode(bytes).ok().map(Arc::new),
             #[cfg(feature = "compiler")]
@@ -126,12 +134,22 @@ where
         Ok(PolyasmWorkModule {
             artifact: self.artifact,
             #[cfg(feature = "compiler")]
+            cost: self.cost,
+            #[cfg(feature = "compiler")]
             domain: self.domain,
             #[cfg(feature = "compiler")]
             environment: self.environment,
             host,
             limits: self.limits,
         })
+    }
+
+    /// Selects the built-in equation retained by every work replan.
+    #[cfg(feature = "compiler")]
+    #[inline]
+    pub fn with_cost(mut self, cost: BuiltinCost) -> Self {
+        self.cost = cost;
+        self
     }
 
     /// Sets deterministic limits applied independently to each role call.
@@ -175,6 +193,8 @@ where
         Ok(PolyasmWorkTemplate {
             artifact: self.artifact.clone(),
             #[cfg(feature = "compiler")]
+            cost: self.cost,
+            #[cfg(feature = "compiler")]
             domain: self.domain.clone(),
             #[cfg(feature = "compiler")]
             environment: self.environment.clone(),
@@ -191,6 +211,8 @@ where
 #[derive(Clone)]
 pub struct PolyasmWorkTemplate<H> {
     artifact: Arc<PortableArtifact>,
+    #[cfg(feature = "compiler")]
+    cost: BuiltinCost,
     #[cfg(feature = "compiler")]
     domain: Option<Arc<polyasm::Module>>,
     #[cfg(feature = "compiler")]
@@ -228,6 +250,8 @@ where
             None,
             #[cfg(feature = "compiler")]
             None,
+            #[cfg(feature = "compiler")]
+            None,
         )
     }
 
@@ -240,7 +264,7 @@ where
         if workload.queries == 0 {
             return Err(invalid());
         }
-        self.instantiate_inner(workload, None, None, None)
+        self.instantiate_inner(workload, None, None, None, None)
     }
 
     /// Creates one work with an enforced complete-lifecycle demand bound.
@@ -253,7 +277,26 @@ where
         if workload.queries == 0 {
             return Err(invalid());
         }
-        self.instantiate_inner(workload, Some(demand), None, None)
+        self.instantiate_inner(workload, Some(demand), None, None, None)
+    }
+
+    /// Creates one disposable conservative work that measures every demanded
+    /// lane across construction, Ready completion, and real Dealloc.
+    ///
+    /// The caller must execute one complete representative query, call
+    /// [`PolyasmWork::complete_lane_measurement`], publish the returned epoch,
+    /// and discard this work before constructing the reported optimal work.
+    #[cfg(feature = "compiler")]
+    pub fn instantiate_for_lane_measurement(
+        &self,
+        workload: Workload,
+        demand: WorkDemand,
+        clock: MonotonicClock,
+    ) -> Result<PolyasmWork<H>> {
+        if workload.queries == 0 {
+            return Err(invalid());
+        }
+        self.instantiate_inner(workload, Some(demand), None, None, Some(clock))
     }
 
     /// Creates a portable profiling work bound to one exact query geometry.
@@ -269,7 +312,7 @@ where
     ) -> Result<PolyasmWork<H>> {
         let geometry = WorkloadGeometry::new(workload, dimensions)
             .map_err(|_| missing_demand_bounds())?;
-        self.instantiate_inner(workload, None, Some(geometry), None)
+        self.instantiate_inner(workload, None, Some(geometry), None, None)
     }
 
     /// Creates an optimal work from one complete geometry-bound bootstrap.
@@ -287,6 +330,7 @@ where
             None,
             Some(snapshot.geometry()),
             Some(snapshot),
+            None,
         )
     }
 
@@ -296,6 +340,7 @@ where
         #[cfg(feature = "compiler")] demand: Option<WorkDemand>,
         #[cfg(feature = "compiler")] geometry: Option<WorkloadGeometry>,
         #[cfg(feature = "compiler")] snapshot: Option<&MeasuredDemandSnapshot>,
+        #[cfg(feature = "compiler")] measurement_clock: Option<MonotonicClock>,
     ) -> Result<PolyasmWork<H>> {
         #[cfg(feature = "compiler")]
         let demand = match (&self.domain, demand, geometry, snapshot) {
@@ -332,6 +377,8 @@ where
             #[cfg(feature = "compiler")]
             bootstrap_reachability,
             #[cfg(feature = "compiler")]
+            cost: self.cost,
+            #[cfg(feature = "compiler")]
             demand,
             #[cfg(feature = "compiler")]
             domain: self.domain.clone(),
@@ -340,6 +387,8 @@ where
             #[cfg(feature = "compiler")]
             geometry,
             host: self.host.clone(),
+            #[cfg(feature = "compiler")]
+            measurement_clock,
             memory,
             #[cfg(feature = "compiler")]
             snapshot: snapshot.cloned(),

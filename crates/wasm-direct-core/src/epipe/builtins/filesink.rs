@@ -1,4 +1,4 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     buf::Buf, debug::DebugCounter, fs, path::PathBuf,
@@ -14,7 +14,7 @@ const fn default_create() -> bool {
     true
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct FileSinkTemplate {
     #[serde(default = "default_create")]

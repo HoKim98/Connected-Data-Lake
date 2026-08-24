@@ -39,40 +39,39 @@ native_architectures! {
     X86_64 = "x86_64",
 }
 
-/// A compiler placement or emission target.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum Target {
-    Wasm,
-    Rust,
-    Ebpf,
-    Xdp,
-    Verilog(String),
-    Cxl,
-    Cuda,
-    Dpa,
-    Ptx,
-    P4,
-    LlvmBridge,
-    Native(NativeArchitecture),
+macro_rules! compiler_targets {
+    ($($variant:ident $(($value:ty))? = $preference:literal),+ $(,)?) => {
+        /// A compiler placement or emission target.
+        #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+        pub enum Target {
+            $($variant $(($value))?),+
+        }
+
+        impl Target {
+            /// Returns a stable preference rank used to break equal-cost plans.
+            #[inline]
+            pub const fn preference(&self) -> u8 {
+                match self {
+                    $(compiler_targets!(@pattern $variant $(($value))?) => $preference,)+
+                }
+            }
+        }
+    };
+    (@pattern $variant:ident) => { Self::$variant };
+    (@pattern $variant:ident ($value:ty)) => { Self::$variant(..) };
 }
 
-impl Target {
-    /// Returns a stable preference rank used to break equal-cost plans.
-    #[inline]
-    pub const fn preference(&self) -> u8 {
-        match self {
-            Self::Xdp => 0,
-            Self::Ebpf => 1,
-            Self::Verilog(_) => 2,
-            Self::Dpa => 3,
-            Self::Cuda => 4,
-            Self::Cxl => 5,
-            Self::Ptx => 6,
-            Self::P4 => 7,
-            Self::Native(_) => 8,
-            Self::Rust => 9,
-            Self::Wasm => 10,
-            Self::LlvmBridge => 11,
-        }
-    }
+compiler_targets! {
+    Wasm = 10,
+    Rust = 9,
+    Ebpf = 1,
+    Xdp = 0,
+    Verilog(String) = 2,
+    Cxl = 5,
+    Cuda = 4,
+    Dpa = 3,
+    Ptx = 6,
+    P4 = 7,
+    LlvmBridge = 11,
+    Native(NativeArchitecture) = 8,
 }

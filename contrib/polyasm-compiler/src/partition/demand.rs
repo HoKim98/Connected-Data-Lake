@@ -1,7 +1,7 @@
 use alloc::{vec, vec::Vec};
 
 use crate::{
-    capability::CapabilityReport,
+    capability::{CapabilityReport, natural_loop_members},
     cost::Workload,
     error::{Error, ErrorKind, Result},
     graph::{BlockId, Function},
@@ -38,7 +38,8 @@ pub(super) fn conservative_visits(
             );
         }
         bounded_latches[from as usize] = true;
-        let members = natural_loop(from, header, cfg, function.blocks.len());
+        let members =
+            natural_loop_members!(from, header, cfg, function.blocks.len());
         for (block, &member) in members.iter().enumerate() {
             if member
                 && !dominates(
@@ -137,31 +138,6 @@ fn escapes_without_latch(
         }
     }
     false
-}
-
-fn natural_loop(
-    from: BlockId,
-    header: BlockId,
-    cfg: &crate::capability::FunctionCfg,
-    block_count: usize,
-) -> Vec<bool> {
-    let mut members = vec![false; block_count];
-    members[header as usize] = true;
-    members[from as usize] = true;
-    let mut stack = if from == header {
-        Vec::new()
-    } else {
-        vec![from]
-    };
-    while let Some(block) = stack.pop() {
-        for &predecessor in cfg.predecessors(block) {
-            if !members[predecessor as usize] {
-                members[predecessor as usize] = true;
-                stack.push(predecessor);
-            }
-        }
-    }
-    members
 }
 
 fn dominates(

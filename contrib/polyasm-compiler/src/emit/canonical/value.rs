@@ -13,6 +13,16 @@ use crate::{
     graph::{Immediate, Operand, ValueType},
 };
 
+macro_rules! canonical_operand_sources {
+    ($opcode:expr, stack_load => $stack_load:expr, immediate => $immediate:expr) => {
+        match $opcode {
+            Opcode::StackLoad => $stack_load,
+            Opcode::Iconst | Opcode::F32const | Opcode::F64const => $immediate,
+            _ => Err(Error::new(ErrorKind::UnsupportedOpcode)),
+        }
+    };
+}
+
 pub(super) fn verify_binary_inputs(
     clif: &ClifFunction,
     args: [Value; 2],
@@ -67,9 +77,10 @@ pub(super) fn operand_type(
     registers: &[ValueType],
     signed: bool,
 ) -> Result<ValueType> {
-    match clif.dfg.insts[inst].opcode() {
-        Opcode::StackLoad => register_ty(registers, decode_load(clif, inst)?),
-        Opcode::Iconst | Opcode::F32const | Opcode::F64const => {
+    canonical_operand_sources!(
+        clif.dfg.insts[inst].opcode(),
+        stack_load => register_ty(registers, decode_load(clif, inst)?),
+        immediate => {
             value_type_with_sign(
                 clif.dfg
                     .inst_results(inst)
@@ -80,8 +91,7 @@ pub(super) fn operand_type(
                 signed,
             )
         }
-        _ => Err(Error::new(ErrorKind::UnsupportedOpcode)),
-    }
+    )
 }
 
 pub(super) fn decode_operand_as(
@@ -90,19 +100,19 @@ pub(super) fn decode_operand_as(
     ty: ValueType,
     registers: &[ValueType],
 ) -> Result<Operand> {
-    match clif.dfg.insts[inst].opcode() {
-        Opcode::StackLoad => {
+    canonical_operand_sources!(
+        clif.dfg.insts[inst].opcode(),
+        stack_load => {
             let register = decode_load(clif, inst)?;
             if register_ty(registers, register)? != ty {
                 return Err(Error::new(ErrorKind::InvalidSignature));
             }
             Ok(Operand::Register(register))
-        }
-        Opcode::Iconst | Opcode::F32const | Opcode::F64const => {
+        },
+        immediate => {
             immediate_as(clif, inst, ty).map(Operand::Immediate)
         }
-        _ => Err(Error::new(ErrorKind::UnsupportedOpcode)),
-    }
+    )
 }
 
 pub(super) fn immediate_as(

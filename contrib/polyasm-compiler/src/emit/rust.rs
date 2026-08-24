@@ -17,32 +17,28 @@ use super::canonicalize_aot;
 use self::{
     names::RegisterNames,
     orchestration::emit_structural,
-    validation::{CanonicalModule, emit_exact},
+    validation::{CanonicalModule, validate_typed_debug},
 };
 
 /// Reverse Rust emission mode.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum RustEmitMode {
-    /// Returns the byte-exact embedded Rust source from a debug profile.
+    /// Structurally reconstructs Rust with verified compiler debug bindings.
     ExactDebug,
     /// Reconstructs deterministic, structural Rust from executable data.
     Structural,
 }
 
-/// Emits exact-debug or structural no-std Rust source.
+/// Emits source-independent structural no-std Rust.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct RustEmitter;
 
 impl RustEmitter {
     /// Emits Rust source in the requested reverse-compilation mode.
     pub fn emit(&self, module: &Module, mode: RustEmitMode) -> Result<String> {
-        match mode {
-            RustEmitMode::ExactDebug => emit_exact(module),
-            RustEmitMode::Structural => {
-                let names = RegisterNames::recover(module);
-                let canonical = CanonicalModule::new(module)?;
-                emit_structural(canonical.module(), &names)
-            }
-        }
+        validate_typed_debug(module, matches!(mode, RustEmitMode::ExactDebug))?;
+        let names = RegisterNames::recover(module);
+        let canonical = CanonicalModule::new(module)?;
+        emit_structural(canonical.module(), &names)
     }
 }

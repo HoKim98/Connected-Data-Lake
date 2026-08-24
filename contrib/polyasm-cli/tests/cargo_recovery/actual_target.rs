@@ -1,9 +1,10 @@
 use crate::{
     mixed_artifact::{
-        assert_compiler_markers_erased, assert_mixed_module,
-        assert_no_wrapper_sidecar, assert_one_reachable_mixed_run,
-        assert_single_cfg_macro_free_lib, decode_pulley,
-        is_direct_source_function,
+        assert_automatic_scopes_exact, assert_compiler_markers_erased,
+        assert_mixed_module, assert_no_wrapper_sidecar,
+        assert_one_reachable_mixed_run, assert_single_cfg_macro_free_lib,
+        decode_pulley, is_direct_source_function,
+        specialized_reinterpret_entry_block,
     },
     test_support::*,
 };
@@ -210,7 +211,7 @@ pub fn polyasm_entry() -> u32 {
             .iter()
             .filter(|relocation| {
                 relocation.target()
-                    == polyasm::pulley::RelocationTarget::Function
+                    == polyasm::executable::RelocationTarget::Function
             })
             .map(|relocation| relocation.target_index())
             .collect::<Vec<_>>()
@@ -237,7 +238,7 @@ pub(super) fn actual_target_preserves_exact_bom_crlf_and_erases_release_source()
         "[package]\nname = \"polyasm-exact-debug-source\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
     )
     .unwrap();
-    let source = b"\xef\xbb\xbf#![no_std]\r\n\r\nuse core::panic::PanicInfo;\r\n\r\n#[panic_handler]\r\nfn panic(_information: &PanicInfo<'_>) -> ! { loop {} }\r\n\r\npub fn polyasm_entry() -> u32 {\r\n    42\r\n}\r\n";
+    let source = b"\xef\xbb\xbf#![no_std]\r\n\r\nuse core::panic::PanicInfo;\r\n\r\n#[panic_handler]\r\nfn panic(_information: &PanicInfo<'_>) -> ! { loop {} }\r\n\r\npub fn polyasm_entry() -> u32 {\r\n    let answer = identity(42);\r\n    answer\r\n}\r\n\r\n#[inline(never)]\r\nfn identity(value: u32) -> u32 {\r\n    value\r\n}\r\n";
     fs::write(package.join("src/lib.rs"), source).unwrap();
 
     for release in [false, true] {
@@ -278,13 +279,23 @@ pub(super) fn actual_target_preserves_exact_bom_crlf_and_erases_release_source()
         location.pc == constant_pc
             && location.source == source_index
             && location.line == 9
-            && location.column == 5
+            && location.column == 18
+    }));
+    let answer = entry
+        .debug_variables()
+        .iter()
+        .find(|variable| variable.name() == "answer")
+        .expect("MIR VarDebugInfo did not reach the public artifact");
+    assert!(answer.register().is_some());
+    assert!((answer.scope() as usize) < entry.debug_scopes().len());
+    assert!(answer.ranges().iter().all(|range| {
+        range.start < range.end && range.end <= entry.code().len() as u32
     }));
     let lowered = lower_module(&module).unwrap();
     let debug_source = lowered.debug.expect("debug source did not lower");
     let expected_offset = source
-        .windows(2)
-        .position(|window| window == b"42")
+        .windows(b"identity(42)".len())
+        .position(|window| window == b"identity(42)")
         .unwrap() as u32;
     assert!(debug_source.mappings.iter().any(|mapping| {
         mapping.function == module.entry()
@@ -292,7 +303,15 @@ pub(super) fn actual_target_preserves_exact_bom_crlf_and_erases_release_source()
     }));
     let recovered_debug = package.join("recovered-debug.rs");
     recover(&debug, &recovered_debug);
-    assert_eq!(fs::read(recovered_debug).unwrap(), source);
+    let recovered_debug = fs::read(recovered_debug).unwrap();
+    assert!(recovered_debug.starts_with(b"#![no_std]"));
+    assert_ne!(recovered_debug, source);
+    assert!(!recovered_debug.starts_with(&[0xef, 0xbb, 0xbf]));
+    assert!(
+        core::str::from_utf8(&recovered_debug)
+            .unwrap()
+            .contains("answer")
+    );
 
     let release = target
         .join(RUST_TARGET)
@@ -494,7 +513,7 @@ pub(super) fn actual_target_recovers_multiple_debug_sources_as_one_executable_ru
 
 pub(super) fn actual_release_fallback_recovers_and_executes_the_exact_poly_artifact()
  {
-    use polyasm::pulley::{AbiParam, AbiType};
+    use polyasm::executable::{AbiParam, ScalarType};
 
     let directory = TemporaryDirectory::new();
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -503,14 +522,37 @@ pub(super) fn actual_release_fallback_recovers_and_executes_the_exact_poly_artif
     fs::create_dir(package.join("src")).unwrap();
     fs::write(
         package.join("Cargo.toml"),
-        "[package]\nname = \"polyasm-release-fallback-recovery\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n",
+        format!(
+            "[package]\nname = \"polyasm-release-fallback-recovery\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\npolyasm = {{ path = {:?}, default-features = false }}\n",
+            root.join("contrib/polyasm"),
+        ),
     )
     .unwrap();
     fs::write(
         package.join("src/lib.rs"),
         r#"#![no_std]
 
-use core::panic::PanicInfo;
+use core::{
+    alloc::{GlobalAlloc, Layout},
+    panic::PanicInfo,
+    ptr,
+};
+use polyasm::property::{
+    EBPF, arch, require_always, require_not_always, require_statement,
+};
+
+struct NoAllocation;
+
+unsafe impl GlobalAlloc for NoAllocation {
+    unsafe fn alloc(&self, _layout: Layout) -> *mut u8 {
+        ptr::null_mut()
+    }
+
+    unsafe fn dealloc(&self, _pointer: *mut u8, _layout: Layout) {}
+}
+
+#[global_allocator]
+static GUEST_ALLOCATOR: NoAllocation = NoAllocation;
 
 #[panic_handler]
 fn panic(_information: &PanicInfo<'_>) -> ! {
@@ -523,7 +565,44 @@ pub fn polyasm_entry(
     selected: f64,
     offset: i64,
 ) -> f64 {
+    register_positive();
+    register_ordinary_no_fragment();
+    register_zero_no_fragment();
+    register_capturing_no_fragment(counter);
     portable_only(scale, counter, selected, offset)
+}
+
+#[inline(never)]
+fn supported_statement() -> u32 {
+    require_statement::<EBPF, arch::Ebpf, _>(1_u32 + 1)
+}
+
+#[inline(never)]
+fn ordinary_no_fragment(value: u32) -> u128 {
+    u128::from(value).wrapping_add(1)
+}
+
+#[inline(never)]
+fn register_positive() {
+    require_always::<EBPF, arch::Ebpf, _>(supported_statement);
+    require_always::<EBPF, arch::Ebpf, _>(|| supported_statement());
+}
+
+#[inline(never)]
+fn register_ordinary_no_fragment() {
+    require_not_always::<EBPF, arch::Ebpf, _>(ordinary_no_fragment);
+}
+
+#[inline(never)]
+fn register_zero_no_fragment() {
+    require_not_always::<EBPF, arch::Ebpf, _>(|| ordinary_no_fragment(3));
+}
+
+#[inline(never)]
+fn register_capturing_no_fragment(value: u32) {
+    require_not_always::<EBPF, arch::Ebpf, _>(move || {
+        ordinary_no_fragment(value)
+    });
 }
 
 #[inline(never)]
@@ -563,7 +642,102 @@ fn portable_only(
     let bytes = fs::read(&artifact).unwrap();
     let module = polyasm::decode(&bytes).unwrap();
     assert_eq!(polyasm::encode(&module).unwrap(), bytes);
+    polyasm::verify(&module).unwrap();
     assert!(module.sources().is_empty());
+
+    let supported = module
+        .functions()
+        .iter()
+        .find(|function| {
+            is_direct_source_function(function.name(), "supported_statement")
+        })
+        .expect("release artifact lost supported_statement");
+    assert!(
+        supported.params().is_empty(),
+        "supported_statement is not a closed parameter-free eBPF root",
+    );
+    assert_automatic_scopes_exact(
+        &module,
+        supported,
+        polyasm::AlwaysScopeKind::Function,
+    );
+    let ranges = supported
+        .always_scopes()
+        .iter()
+        .filter(|scope| {
+            scope.kind() == polyasm::AlwaysScopeKind::StatementRange
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(ranges.len(), 1, "compiler-required range is not unique");
+    assert_ne!(
+        ranges[0].capabilities() & Capability::Ebpf.bit(),
+        0,
+        "compiler-required range lost its positive eBPF property",
+    );
+    assert!(ranges[0].range().is_some_and(|range| {
+        range.start < range.end && range.end as usize <= supported.code().len()
+    }));
+
+    let explicit_root = |needle: &str, kind: polyasm::AlwaysScopeKind| {
+        let matches = module
+            .functions()
+            .iter()
+            .enumerate()
+            .filter(|(_, function)| {
+                function.name().contains(needle)
+                    && function.always_scopes().first().is_some_and(|scope| {
+                        scope.kind() == kind
+                            && scope.block() == u32::MAX
+                            && scope.instruction() == u32::MAX
+                    })
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            matches.len(),
+            1,
+            "{needle} has no unique explicit {kind:?} root: {matches:?}",
+        );
+        matches[0]
+    };
+    let ordinary = explicit_root(
+        "ordinary_no_fragment",
+        polyasm::AlwaysScopeKind::Function,
+    );
+    let zero = explicit_root(
+        "register_zero_no_fragment",
+        polyasm::AlwaysScopeKind::Closure,
+    );
+    let capturing = explicit_root(
+        "register_capturing_no_fragment",
+        polyasm::AlwaysScopeKind::Closure,
+    );
+    for (index, function) in [ordinary, zero, capturing] {
+        assert_eq!(
+            function.code(),
+            &[polyasm::Instruction::portable_fallback(index as u32)],
+            "{} did not use its explicit no-fragment root",
+            function.name(),
+        );
+        assert_eq!(
+            function.always_scopes()[0].capabilities() & Capability::Ebpf.bit(),
+            0,
+            "{} lost its compiler-proved negative eBPF property",
+            function.name(),
+        );
+    }
+    let positive_closure =
+        explicit_root("register_positive", polyasm::AlwaysScopeKind::Closure);
+    assert_ne!(
+        positive_closure.1.always_scopes()[0].capabilities()
+            & Capability::Ebpf.bit(),
+        0,
+        "positive closure lost its compiler-proved eBPF property",
+    );
+    assert_automatic_scopes_exact(
+        &module,
+        positive_closure.1,
+        polyasm::AlwaysScopeKind::Closure,
+    );
     let fallbacks = module
         .functions()
         .iter()
@@ -615,12 +789,12 @@ fn portable_only(
         (portable_pulley.params(), portable_pulley.returns()),
         (
             &[
-                AbiParam::normal(AbiType::F32),
-                AbiParam::normal(AbiType::I32),
-                AbiParam::normal(AbiType::F64),
-                AbiParam::normal(AbiType::I64),
+                AbiParam::normal(ScalarType::F32),
+                AbiParam::normal(ScalarType::I32),
+                AbiParam::normal(ScalarType::F64),
+                AbiParam::normal(ScalarType::I64),
             ][..],
-            &[AbiParam::normal(AbiType::F64)][..],
+            &[AbiParam::normal(ScalarType::F64)][..],
         ),
         "the linked Pulley record drifted from the mixed source signature",
     );
@@ -889,13 +1063,21 @@ pub(super) fn actual_release_mixed_entry_plans_every_lane_and_runs_once() {
         "entry does not check every tier result against its exact value",
     );
 
-    let (wasm_index, wasm) = source_function("wasm_only_bits");
-    assert!(matches!(
-        wasm.code(),
-        [instruction]
-            if instruction.opcode == polyasm::Opcode::PortableFallback
-                && instruction.immediate == wasm_index as i64
-    ));
+    let (_, wasm) = source_function("wasm_only_bits");
+    assert_eq!(
+        wasm.code()
+            .iter()
+            .filter(|instruction| {
+                instruction.opcode == polyasm::Opcode::ReinterpretLittle
+                    && instruction.ty == polyasm::ValueType::U32
+            })
+            .count(),
+        1,
+        "wasm_only_bits lost its explicit little-endian bit reinterpretation",
+    );
+    assert!(wasm.code().iter().all(|instruction| {
+        instruction.opcode != polyasm::Opcode::PortableFallback
+    }));
     for name in [
         "ebpf_only",
         "ebpf_only_u32",
@@ -941,21 +1123,35 @@ pub(super) fn actual_release_mixed_entry_plans_every_lane_and_runs_once() {
             "release entry has no {lane} placement candidate"
         );
     }
-    let wasm_field = format!("function={wasm_index}");
-    let wasm_candidates = plan
+    let lowered = lower_module(&module).unwrap();
+    let specialized = specialize_closed_calls(&lowered).unwrap();
+    let reinterpret_block =
+        specialized_reinterpret_entry_block(&module, &lowered, &specialized);
+    let wasm_field = format!("function={entry_index}");
+    let reinterpret_field = format!("block={reinterpret_block}");
+    let reinterpret_candidates = plan
         .lines()
         .filter(|line| {
             line.starts_with("candidate:")
                 && line
                     .split_ascii_whitespace()
                     .any(|field| field == wasm_field)
+                && line
+                    .split_ascii_whitespace()
+                    .any(|field| field == reinterpret_field)
         })
         .collect::<Vec<_>>();
-    assert!(!wasm_candidates.is_empty());
-    assert!(wasm_candidates.iter().all(|line| {
-        line.split_ascii_whitespace()
-            .any(|field| field == "lane=Wasm")
-    }));
+    assert!(
+        !reinterpret_candidates.is_empty(),
+        "wasm_only_bits ReinterpretLittle block has no candidate"
+    );
+    assert!(
+        reinterpret_candidates.iter().all(|line| {
+            line.split_ascii_whitespace()
+                .any(|field| field == "lane=Wasm")
+        }),
+        "wasm_only_bits ReinterpretLittle block admitted a non-Wasm candidate: {reinterpret_candidates:?}"
+    );
 
     let panic_index = module
         .functions()
@@ -1332,7 +1528,7 @@ pub fn polyasm_entry() -> u32 {
         pulley.functions().iter().all(|function| {
             function.relocations().iter().all(|relocation| {
                 relocation.target()
-                    != polyasm::pulley::RelocationTarget::Function
+                    != polyasm::executable::RelocationTarget::Function
                     || relocation.target_index()
                         != u32::try_from(target[0].0).unwrap()
             })

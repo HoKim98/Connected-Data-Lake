@@ -259,6 +259,26 @@ where
         )
     }
 
+    /// Finalizes one disposable Ready query and returns its full lane epoch.
+    ///
+    /// Real guest Dealloc remains inside the measured lifecycle. This work is
+    /// terminal afterwards and must be discarded before the caller publishes
+    /// the epoch and constructs a fresh optimal instance.
+    #[cfg(feature = "compiler")]
+    pub fn complete_lane_measurement(&mut self) -> Result<LaneMeasurements> {
+        if self.lifecycle != Lifecycle::Ready
+            || self.deallocated
+            || !self.instance.is_lane_measurement_active()
+        {
+            return Err(missing_demand_bounds());
+        }
+        self.finalize_host(false)?;
+        self.invoke(Role::Dealloc)?;
+        self.deallocated = true;
+        self.lifecycle = Lifecycle::Trapped { live: false };
+        self.instance.finish_lane_measurement()
+    }
+
     /// Completes one representative portable query and publishes its optimum.
     ///
     /// This method consumes the real Ready lifecycle state with `Dealloc`,
@@ -324,6 +344,13 @@ where
     #[inline]
     pub fn execution_evidence(&self) -> WorkExecutionEvidence {
         self.evidence.clone()
+    }
+
+    /// Returns the content identity of the exact loaded `.poly` bytes.
+    #[cfg(feature = "compiler")]
+    #[inline]
+    pub fn module_digest(&self) -> ModuleDigest {
+        self.instance.module_digest()
     }
 
     /// Verifies the exact selected preparation, execution, backend, and
@@ -531,6 +558,7 @@ where
             self.instance.candidate_availability().to_vec();
         let demand_roots = self.instance.demand_roots().to_vec();
         let placement = self.instance.placement_evidence().cloned();
+        let module_digest = self.instance.module_digest();
         let plan_epoch = self.instance.plan_epoch();
         let preparations = self.instance.region_preparations().to_vec();
         let backend = self.instance.backend_executions();
@@ -545,12 +573,14 @@ where
         let executions = self.instance.region_executions().to_vec();
         self.evidence.backend.extend_from_slice(&backend);
         self.evidence.executions.extend_from_slice(&executions);
+        self.evidence.module_digest = module_digest;
         self.evidence.invocations.push(WorkInvocationEvidence {
             backend,
             candidate_availability,
             demand_roots,
             executions,
             function,
+            module_digest,
             placement,
             plan_epoch,
             preparations,

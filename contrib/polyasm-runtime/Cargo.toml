@@ -38,10 +38,6 @@ polyasm-compiler = { path = "../polyasm-compiler", default-features = false, opt
 polyasm-format = { path = "../polyasm-format", default-features = false }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
     "alloc",
-] }
-
-[dev-dependencies]
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
     "foreign-lang-items",
 ] }
 

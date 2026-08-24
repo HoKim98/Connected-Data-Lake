@@ -65,7 +65,12 @@ debug-counter = ["wasm-direct-core/debug-counter"]
 
 # Gateway engines
 gateway-wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
-polyasm-engine = ["dep:polyasm-host", "dep:polyasm-runtime"]
+polyasm-engine = [
+    "dep:polyasm-host",
+    "dep:polyasm-runtime",
+    "dep:wasm-direct-s3v4",
+    "wasm-direct-s3v4/std",
+]
 
 # OpenTelemetry
 opentelemetry-otlp = ["tracing", "wasm-direct-core/opentelemetry-otlp"]

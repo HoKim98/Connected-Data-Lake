@@ -3,7 +3,7 @@ use alloc::{string::ToString, vec};
 use crate::graph::{
     BasicBlock, BinaryOperator, CallableKind, Function, Immediate, Instruction,
     MemoryAddress, MemoryUpperBound, MemoryWidth, Operand, Signature,
-    Terminator, ValueType,
+    Terminator, UnaryOperator, ValueType,
 };
 
 use super::{
@@ -349,6 +349,59 @@ fn automatically_verifies_function_closure_and_statement_scopes() {
         report.verify_scope::<marker::StaticMemory>(1).unwrap();
     assert_always(&function_proof.static_memory_proof());
     assert_always(&statement_proof.static_memory_proof());
+}
+
+#[test]
+fn reinterpret_retains_emitters_but_statement_proof_is_wasm_only() {
+    let mut function = Function::new(
+        "reinterpret",
+        Signature {
+            params: vec![ValueType::F32],
+            returns: vec![ValueType::U32],
+        },
+    );
+    function.registers.push(ValueType::U32);
+    function.blocks.push(BasicBlock::new(
+        vec![Instruction::Unary {
+            operator: UnaryOperator::Reinterpret(polyasm::ByteOrder::Big),
+            ty: ValueType::U32,
+            dst: 1,
+            src: 0,
+        }],
+        Terminator::Return(vec![1]),
+    ));
+    let clock = MachineClockHint::new(100_000_000)
+        .with_cycles(InstructionClass::Float, 1);
+    let report = FunctionAnalyzer
+        .analyze(
+            &function,
+            AnalysisHints {
+                machine_clock: Some(clock),
+            },
+        )
+        .unwrap();
+    for capability in [
+        Capability::Native,
+        Capability::LlvmBridge,
+        Capability::Rust,
+        Capability::Wasm,
+    ] {
+        assert!(report.proves(capability));
+    }
+
+    let statement = &report.scopes()[1];
+    assert!(statement.proves(Capability::Wasm));
+    assert!(statement.proves(Capability::StaticMemory));
+    assert!(statement.proves(Capability::StaticClock));
+    for capability in [
+        Capability::Native,
+        Capability::Rust,
+        Capability::Ebpf,
+        Capability::Verilog,
+        Capability::Accelerator,
+    ] {
+        assert!(!statement.proves(capability));
+    }
 }
 
 #[test]

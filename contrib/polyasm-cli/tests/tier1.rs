@@ -36,6 +36,7 @@ use polyasm_runtime::PinnedMemory as Tier1Memory;
 use polyasm_runtime::{Limits, Value, WasmArtifact};
 
 const EXPECTED_RESULT: u64 = 2;
+const TIER1_C_SOURCE: &str = "uint32_t tier1(void) { return 2; }\n";
 
 fn polytime(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_polytime"))
@@ -58,7 +59,7 @@ fn emits_validates_and_executes_every_tier1_target() {
     let directory = TemporaryDirectory::new();
     let source = directory.path().join("tier1.c");
     let bytecode = directory.path().join("tier1.poly");
-    fs::write(&source, "uint32_t tier1(void) { return 2; }\n").unwrap();
+    fs::write(&source, TIER1_C_SOURCE).unwrap();
 
     success(polytime(&[
         "compile-c",
@@ -105,7 +106,7 @@ fn emits_validates_and_executes_every_tier1_target() {
         let code = validate_ebpf_elf(&object, section_name);
         validate_ebpf_stream(code, false);
         assert_eq!(execute_constant_ebpf(code), EXPECTED_RESULT);
-        validate_ebpf_with_installed_tools(&path, section_name);
+        validate_ebpf_with_tools(&path, section_name);
     }
 
     let wasm_path = directory.path().join("tier1.wasm");
@@ -138,7 +139,7 @@ fn emits_validates_and_executes_every_tier1_target() {
         ])),
         "2\n"
     );
-    validate_wasm_with_installed_tools(&wasm_path);
+    validate_wasm_with_tools(&wasm_path);
 
     let rust_path = directory.path().join("tier1-generated.rs");
     success(polytime(&[
@@ -155,7 +156,7 @@ fn emits_validates_and_executes_every_tier1_target() {
         RustEmitter.emit(&graph, RustEmitMode::Structural).unwrap()
     );
     validate_structural_rust(&rust);
-    compile_and_execute_rust_if_installed(
+    compile_and_execute_rust(
         &rust_path,
         directory.path(),
         module.memory_pages(),
@@ -176,12 +177,7 @@ fn emits_validates_and_executes_every_tier1_target() {
         let verilog = fs::read_to_string(&path).unwrap();
         assert_eq!(verilog, VerilogEmitter::new(board).emit(function).unwrap());
         let module_name = validate_verilog(&verilog, &board);
-        simulate_verilog_if_installed(
-            &path,
-            directory.path(),
-            &module_name,
-            target,
-        );
+        simulate_verilog(&path, directory.path(), &module_name, target);
     }
 }
 
@@ -429,28 +425,22 @@ fn execute_constant_ebpf(code: &[u8]) -> u64 {
     }
 }
 
-fn validate_ebpf_with_installed_tools(path: &Path, section_name: &str) {
+fn validate_ebpf_with_tools(path: &Path, section_name: &str) {
     let mut readelf = Command::new("llvm-readelf");
     readelf.args(["--all", path.to_str().unwrap()]);
-    if let Some(output) =
-        run_optional(&mut readelf, "llvm-readelf eBPF ELF validation")
-    {
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(stdout.contains(".BTF"));
-        assert!(stdout.contains(section_name));
-    }
+    let output = run_required(&mut readelf, "llvm-readelf eBPF ELF validation");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(stdout.contains(".BTF"));
+    assert!(stdout.contains(section_name));
 
     let mut objdump = Command::new("llvm-objdump");
     objdump.args(["--disassemble", path.to_str().unwrap()]);
-    if let Some(output) =
-        run_optional(&mut objdump, "llvm-objdump eBPF decoding")
-    {
-        assert!(String::from_utf8_lossy(&output.stdout).contains("exit"));
-    }
+    let output = run_required(&mut objdump, "llvm-objdump eBPF decoding");
+    assert!(String::from_utf8_lossy(&output.stdout).contains("exit"));
 
     let mut bpftool = Command::new("bpftool");
     bpftool.args(["btf", "dump", "file", path.to_str().unwrap()]);
-    let _ = run_optional(&mut bpftool, "bpftool BTF validation");
+    run_required(&mut bpftool, "bpftool BTF validation");
 }
 
 fn validate_wasm(bytes: &[u8]) {
@@ -515,10 +505,10 @@ fn canonical_u32_leb(bytes: &[u8], start: usize) -> (u32, usize) {
     (value, offset)
 }
 
-fn validate_wasm_with_installed_tools(path: &Path) {
+fn validate_wasm_with_tools(path: &Path) {
     let mut command = Command::new("wasm-tools");
     command.args(["validate", path.to_str().unwrap()]);
-    let _ = run_optional(&mut command, "wasm-tools core Wasm validation");
+    run_required(&mut command, "wasm-tools core Wasm validation");
 }
 
 fn validate_structural_rust(source: &str) {
@@ -535,11 +525,7 @@ fn validate_structural_rust(source: &str) {
     );
 }
 
-fn compile_and_execute_rust_if_installed(
-    path: &Path,
-    directory: &Path,
-    pages: u32,
-) {
+fn compile_and_execute_rust(path: &Path, directory: &Path, pages: u32) {
     let library = directory.join("libpolyasm_tier1.rlib");
     let mut compiler = Command::new("rustc");
     compiler
@@ -548,11 +534,7 @@ fn compile_and_execute_rust_if_installed(
         .arg(path)
         .arg("-o")
         .arg(&library);
-    if run_optional(&mut compiler, "plain rustc structural Rust validation")
-        .is_none()
-    {
-        return;
-    }
+    run_required(&mut compiler, "plain rustc structural Rust validation");
 
     let harness = directory.join("rust-harness.rs");
     let executable = directory.join("rust-harness");
@@ -607,7 +589,7 @@ fn validate_verilog(source: &str, board: &FpgaBoard) -> String {
     module_name
 }
 
-fn simulate_verilog_if_installed(
+fn simulate_verilog(
     verilog: &Path,
     directory: &Path,
     module_name: &str,
@@ -628,18 +610,14 @@ fn simulate_verilog_if_installed(
         .arg(&simulation)
         .arg(verilog)
         .arg(&testbench);
-    if run_optional(&mut compiler, "Icarus Verilog elaboration").is_none() {
-        return;
-    }
+    run_required(&mut compiler, "Icarus Verilog elaboration");
     let mut runner = Command::new("vvp");
     runner.arg(&simulation);
-    if let Some(output) = run_optional(&mut runner, "Icarus Verilog simulation")
-    {
-        assert_eq!(
-            String::from_utf8(output.stdout).unwrap().lines().next(),
-            Some("2")
-        );
-    }
+    let output = run_required(&mut runner, "Icarus Verilog simulation");
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap().lines().next(),
+        Some("2")
+    );
 }
 
 fn verilog_identifier(value: &str) -> String {
@@ -655,25 +633,17 @@ fn verilog_identifier(value: &str) -> String {
         .collect()
 }
 
-fn run_optional(command: &mut Command, context: &str) -> Option<Output> {
-    match command.output() {
-        Ok(output) => {
-            assert!(
-                output.status.success(),
-                "{context} failed:\nstdout:\n{}\nstderr:\n{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            Some(output)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
-        Err(error) => panic!("could not run {context}: {error}"),
-    }
-}
-
 fn run_required(command: &mut Command, context: &str) -> Output {
-    run_optional(command, context)
-        .unwrap_or_else(|| panic!("{context} tool disappeared"))
+    let output = command
+        .output()
+        .unwrap_or_else(|error| panic!("could not run {context}: {error}"));
+    assert!(
+        output.status.success(),
+        "{context} failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    output
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]

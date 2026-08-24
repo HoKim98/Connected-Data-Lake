@@ -1092,7 +1092,7 @@ impl<T, const MODE: AccessMode> SlabAlloc<T, MODE> {
     }
 
     #[inline]
-    fn chunk_size(&self) -> usize {
+    pub(crate) fn chunk_size(&self) -> usize {
         // SAFETY: thread-local access
         let this = unsafe { self.0.as_ref_unchecked() };
         this.chunk_size()

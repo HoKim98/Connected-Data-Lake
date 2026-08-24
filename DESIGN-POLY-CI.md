@@ -1,44 +1,37 @@
 # PolyASM verification design
 
-Scope: every Rust file that verifies PolyASM — `#[cfg(test)]` modules under
-`contrib/polyasm*/src/**`, those crates' `tests/` and `benches/`,
-`3rd/contrib/rust/tests/ui/polyasm/**` — and every tracked file under
-`hack/polyasm/`. What is not described is deleted.
+Scope: PolyASM-verifying Rust — `#[cfg(test)]` under `contrib/polyasm*/src/**`, those crates' `tests/`/`benches/`,
+`crates/wasm-direct-core/src/fd.rs`, `3rd/contrib/rust/tests/ui/polyasm/**` — plus tracked
+`hack/polyasm/`; undescribed files are deleted.
 
 ## 1. The gate
 
-`hack/polyasm/validate.sh` is the only way to run validation and has no
-configuration surface; a non-empty `$#` prints `Usage: validate.sh`, exit 64.
+`validate.sh` is the no-arg gate; one Just recipe calls it; Tier-1 pins test-source bytes, identical guide blocks, five closed root fences, commands, heredocs, ELF oracles and `sudo -n`; io-uring stays in `_cargo`.
 
-- **No environment variable.** Any exported `POLYASM_*`, `VALIDATION_*`,
-  `BPF_CONFORMANCE_*`, `INSTA_*`, `WASM_DIRECT_*`, `CARGO_*`, `RUSTC*`,
-  `RUSTFLAGS`, `RUSTUP_TOOLCHAIN`, C/C++ toolchain, `GIT_CONFIG_*`, `GIT_DIR`,
-  `GIT_EXEC_PATH`, `GIT_SSH*` or `GIT_WORK_TREE` name exits 64; each test
-  exports what it needs, around itself.
-- **Preconditions, not fallbacks.** A missing tool from the fixed list exits
-  127; a non-Linux host, no passwordless `sudo`, or under 16 GB free on `/tmp`
-  exits 77. First `audit_python_heredocs.py` re-parses its 45 heredocs.
+- **No environment variable.** Exported PolyASM, validation, Cargo, rustc/rustdoc,
+  C/C++/CUDA toolchain, Git, io-uring, or Wasm runtime controls exit 64;
+  `bash -p` discards inherited functions and shell options.
+- **Style first.** Root resolution follows the fixed-list tool check; missing tools exit 127. Non-Linux, failed `sudo -n true`, or under 16 GB free on `/tmp` exits
+  77. Before Cargo runs, exact five-design/BLAME limits, formatting and manifest ordering pass;
+  only then may compilation, execution or measurement begin. README/Just privileged commands use `sudo -n` and installers `-y`; validation never prompts.
 - **No Git, no network, one CPU.** `3rd/contrib/rust/src/bootstrap/no-git/git`
-  leads `PATH` and logs every attempt; Cargo is offline over the sparse
-  protocol; both benches pin the lowest CPU in the affinity mask through
-  `polyasm-compiler/benches/affinity.rs`, which `wasm_guard.rs` `#[path]`s in.
+  leads `PATH` and logs every attempt; Cargo is sparse-offline; patched checksums are exact duplicate-free JSON; index JSON rejects duplicates; both benches pin the lowest CPU through the independently owned
+  `polyasm_compiler::performance::affinity` API, never source inclusion.
 
 ## 2. Where a test lives
 
-A test lives in the crate it tests — there is no verification crate — runs real
-code, and asserts only on paths this tree has; an assertion a protected
-`crates`, `scenarios` or `services` path cannot satisfy is deleted.
+Tests live in the crate they test, not a verification crate; they run real code
+and assert only on-tree paths. Assertions that protected `crates`, `scenarios` or
+`services` cannot satisfy are deleted.
 
 - The inventory is discovered, not listed: `find contrib -path
   'contrib/polyasm*/Cargo.toml'`. Each package is named `polyasm*`, declares
   `default = []`, exposes exactly `std = []` enabling no feature of any crate,
-  keeps every manifest group sorted, and opens with `#![no_std]`. The one
-  validation-only package, `hack/polyasm/epipe-perf-runner`, is outside it.
-  `contrib` holds no shell program, and no `contrib/polyasm*` package a
-  `fixture`, `fixtures`, `scenario` or `scenarios` path.
-- One deliberate placement: `polyasm-runtime/src/ebpf.rs` includes
-  `../tests/ebpf/conformance.rs` as `#[cfg(test)] mod conformance`, because the
-  corpus drives the private machine, not a public API.
+  keeps every manifest group sorted, and opens each crate root with `#![no_std]`. Exact runtime axes and seven maximal non-`std` host closures are pinned;
+  only the Cargo example proves its closure on the compiler-owned target. Exact depth/name/version/source-kind rows admit only canonical repository manifests with nearest-workspace version authority, or registry identities of PolyASM,
+  `wasm-direct-core` and required Cranelift; it rejects renames, direct `libc`, generators and every unknown.
+  External validation scans names/BOM shebangs without entering target trees; link/regular `contrib` shells and fixture/scenario layouts fail.
+- Crate APIs own eBPF/emit, ePipe, getrandom, portable-atomic, compiletest and Cranelift wrapper flags; no reverse includes.
 - No external runtime or parser generator in production: Icarus Verilog,
   `wasm-tools`, Wasmtime and `bpftool` are test oracles only. The strict kernel
   adapter, the one source the process audit exempts, loads through raw
@@ -46,77 +39,74 @@ code, and asserts only on paths this tree has; an assertion a protected
 
 ## 3. Format, language and proof suites
 
-- **`polyasm/tests/roundtrip.rs`** — the `.poly` container: deterministic
-  encode/decode, a truncated container failing on length, wide values stored
-  `wasm32` little-endian, rejection of an out-of-range branch, non-canonical
-  unused operands and every malformed `Always` statement or proof. Byte-order
-  tests name little or big.
-- **`always_diagnostic.rs`, `static_clock_codegen.rs`** — drive the linked
+- **Format and byte order.** The 24 pinned `polyasm/tests/roundtrip.rs` identities cover deterministic
+  encoding, truncation, branch/operand rejection, `wasm32`
+  little-endian wide storage and malformed `Always` proofs. Positive conversions
+  name little or big; `endian-nonobserving-operations.rs` keeps nested byte-slice
+  tables and typed allocator metadata stores/addresses check-pass while native and
+  bypass suites reject observation.
+- **Three identity-pinned `always_diagnostic.rs` cases, two identity-pinned `static_clock_codegen.rs` cases** — drive the linked
   `rustc`: a failed proof gets its dedicated message, has no safe default
   construction, and is assumable only at the explicit unsafe boundary; an
-  optimized static selection leaves no edge to the slower callable.
-- **Unit suites.** Every package's `#[cfg(test)]` modules run where they live,
-  covering the tables, analyses, emitters, engines and ABIs the rest of this
-  document names. `polyasm-cli` runs `--bin polytime`; no `std` feature gates
-  it, and each harness takes `panic_impl` and the allocator from `std` itself.
+  optimized static selection leaves no slow edge. The gate pins distinct eBPF titles and walkthroughs, Markdown mutual/index links, marker source, and both README surfaces.
+- **Unit suites.** Exact identities pin 22 polyasm-lib, four ePipe-parser,
+  six bench-HTTP, six HTTP URL/handler, eight PolyASM-gateway/evidence, both capability/endian proofs and every Cargo Work-entry boundary. Rustc entry/manifest names pair with fresh replacement build/validate/runtime. HTTP closure and protected source are exact; full suites cover tables, emitters, engines and ABIs.
 - **`polyasm-frontend/tests/`** — `roundtrip.rs`: C, C++ and Rust sources
   compile, verify, execute and recover their exact bytes, BOM and CRLF
   included. `wrap_hints.rs`: `wrap` hints reach each consumer, fabricating no
   static or branch fact; its key answers Prometheus and kprobe at one inlet.
-- **`polyasm-host/tests/`** — both share `tests/support/epipe_adapter` and the
-  guest's `demo-cxl-guest-runner` `epipe_cxl.rs`. `epipe_guest_replacement.rs`
+- **`polyasm-host/tests/`** — they and the symmetric performance runner naturally import their adapter and the
+  `demo-cxl-guest-runner` crate's feature-bounded public `epipe_cxl` provider. `epipe_guest_replacement.rs`
   runs an unchanged ePipe guest through the runtime; `epipe_exact_adapter.rs`
   is `harness = false`, dispatching seven `POLYASM_EPIPE_EXACT_MODE` values
   onto `clock`, `diagnostic`, `futex`, `guest`, `profile` and `qualification`.
-- **`polyasm-runtime/tests/`** — `ebpf_userland_strict.rs`: the user-space
-  machine fails closed at its exact instruction and execution limits, keeps
+- **`polyasm-runtime/tests/`** — all 13 `ebpf_userland_strict.rs` cases are
+  identity-and-count-gated; the machine fails closed at exact instruction and execution limits, keeps
   call frames mutually unreadable, invalidates only caller-saved registers, and
   bars raw conformance programs from the private fixed-memory helpers.
-  `mixed_function_offload.rs` is the `#[ignore]`d privileged test running every
-  tier-1 lane of one guest at once. `wasm_public_api.rs` alone proves
-  `WasmExecutionProfile`, `WasmProtectionPlan` and `runtime_ticks` public.
-- **`polyasm-cli/tests/`** — `tier1.rs` emits, validates and executes every
+  `mixed_function_offload.rs` is the identity-and-count-gated `#[ignore]`d privileged test matching preparation and backend through one indivisible execution identity across every
+  tier-1 lane of one guest at once. Identity-and-count-gated `wasm_public_api.rs`
+  invokes the public artifact through the internal engine and proves its profile public.
+- **`polyasm-cli/tests/`** — both two-case `tier1.rs` and `tier2.rs` suites are identity-and-count-gated; they emit, validate and execute every
   tier-1 target through `polytime`, each artifact byte identical to the library
-  emitter's and cross-checked with `bpftool`, `llvm-objdump`, `wasm-tools` and
-  `iverilog`; `tier2.rs` the same for `cuda`, `dpa`, `p4` and `ptx` under
-  `ptxas`; `polytime.rs` compile, validate, recover, execute, C/C++ includes;
-  `toolchain_entry.rs` the entry. Over an inventory re-derived from disk
-  `cargo_recovery.rs` federates `actual_target` — BOM and CRLF byte for byte,
-  release sources erased — `endian_diagnostics` and `entry_linking`, above
+  emitter's and mandatorily cross-checked with `bpftool`, `llvm-objdump`,
+  `wasm-tools`/`iverilog`; Tier 2's exact ordered literal table covers `cuda`,`dpa`,`p4`,`ptx` via `ptxas`;
+  four pinned `polytime.rs` cases cover C/C++ compile/validate/recover/run; unit recovery/fallback fixtures name callable roots;
+  `toolchain_entry.rs` pins one POBJ-v9-to-public callable identity. Over an inventory re-derived from disk,
+  Manifest-bound `cargo_recovery/mod.rs` owns five ordered children and 38 identities; `actual_target` uses no-allocation/closed roots to prove no-fragment Function/Closure, call-transitive and Wasm-only typed-reinterpret Statement/ranges, positive/negative traits on the real target, and MIR PCs/live bindings plus BOM/CRLF bytes;
+  release sources erased — `endian_diagnostics` and `entry_linking`; the latter links real
+  core `alloc,foreign-lang-items` behind the PolyASM root's allocator, above
   shared `test_support.rs` and `mixed_artifact.rs`, split into `embedded_graph`,
-  `entry_evidence`, `execution`, `lane_evidence`, `module_contract`, `report`,
-  `runtime_contract`, `scope_contract`, `source_contract`.
+  `entry_evidence`, `execution`, `lane_evidence`, `module_contract`, `report`, `runtime_contract`, `scope_contract`, `source_contract`; candidates bind function/u32 block; preparations bind u128 visits; routes join artifact, semantic operation, identity and engine: explicit Reinterpret uses internal Wasm, only graph fallback uses PolyASM machine.
 
 ## 4. eBPF conformance corpus
 
-`contrib/polyasm-runtime/tests/ebpf/`, pinned to Alan-Jowett/bpf_conformance
+`contrib/polyasm-runtime/src/ebpf/conformance/`, pinned to Alan-Jowett/bpf_conformance
 commit `5ec6ba9e02fcecb568e617855578710d1fedad87` with its subtree IDs.
 
-- **The counts and both boundaries.** `corpus.rs` carries 313 positive cases,
-  `negative_corpus.rs` 45 raw and `negative_source.rs` 15 source-level
+- **The counts and both boundaries.** Six offline tests are exact-count gated;
+  `corpus.rs` has 313 positives, `negative_corpus.rs` 45 raw and `negative_source.rs` 15 source-level
   negatives, the complete set. The 313 run on `EbpfFixedMemoryExecutor` over a
   real `LinearMemory`, returning the upstream value and writing nothing past
   their window. The 45 raw negatives fail with `UnsupportedInstruction` at pc
   0; each source case reproduces its upstream outcome — assembler or data
   reject, empty program, verifier reject at pc 0, result mismatch.
-- **The kernel is the second oracle.** Every opcode and `(0xc3 | 0xdb,
-  immediate)` atomic the kernel emitter can produce must appear in an accepted
+- **The kernel is the second oracle through the runtime raw-syscall boundary.** Every emitted opcode and `(0xc3 | 0xdb,
+  immediate)` atomic must appear in an accepted
   case. Two `#[ignore]`d Linux tests each prove their `sudo` child printed `1
   passed`, as `require_test_count` does gate-wide, a nonmatching filter exiting
   0: the verifier rejects the 45 raw plus 3 representable source negatives, and
   socket/XDP objects pass `BPF_PROG_TEST_RUN` under `CONFIG_BPF_JIT_ALWAYS_ON`.
-- **The import is re-derived.** `verify_bpf_conformance_import.py` builds
-  upstream's assembler and parser (`bpf_conformance_import.cc` through `c++`)
-  from the archived `bpf_conformance-5ec6ba9e-essential.tar.gz.b64` and
-  rebuilds every row; the gate demands `bpf-conformance-source-import-pass
-  positive=313 raw-negative=45 source-negative=15`. Provenance is SHA-1 commit,
-  tree and blob IDs plus one SHA-256.
+- **The import is re-derived.** Regular non-symlink archive and embedded tables
+  feed pinned upstream assembler/parser through `c++`; exact re-import demands
+  `bpf-conformance-source-import-pass positive=313 raw-negative=45
+  source-negative=15`. SHA-1 commit/tree/blob plus SHA-256 bind provenance.
 
 ## 5. Verilog differential
 
 `contrib/polyasm-runtime/tests/verilog_differential.rs`. Icarus is a test
 oracle: `iverilog -g2012 -s testbench` compiles emitted RTL plus a testbench on
-stdin, `vvp` runs it, first line `PASS`, on all three boards.
+stdin; all seven identity-and-count-gated cases make `vvp` print `PASS` on all three boards.
 
 - **Scalar.** One function, 420 expected outputs over four integer types, six
   binary, ten compare and the unary operators. Cycles must match a per-board
@@ -140,61 +130,46 @@ the Wasm guard-elision speedup; the RV32I ISS and RTL models live under
 `FERIVER_PEAK_INSTRUCTIONS_PER_SECOND = 5_310_000` (5.31 MIPS qsort, section
 4.2), compared by exact integer arithmetic: equal fails.
 
-- **Comparable work first.** `feriver_architecture.rs` counts allocations
-  globally and runs one `Md5` verification at 50 % error: it must allocate
-  zero, compare 33 state words (32 GPRs plus PC) per retired instruction
+- **Comparable work first.** `feriver_architecture.rs` counts allocations;
+  its one identity-counted test runs one `Md5` verification at 50 % error: it
+  must allocate zero, compare 33 state words (32 GPRs plus PC) per retired instruction
   against FERIVer's 32, checkpoint only on mismatch within
   `CHECKPOINT_CAPACITY`, and need no transport, replay or QEMU.
 - **Then measurement.** `benches/feriver.rs` panics under `debug_assertions`,
   timing 12 fail-through cells — `ssort`, `qsort`, `md5` × 0/10/20/50 % error —
-  3 warmups, 21 samples each, 252 raw. Every sample must strictly exceed the
-  peak; the median is never gated. The gate requires 252 / 12 / 1 unique
-  `feriver-raw`, `feriver-cell`, `feriver-campaign` rows, each re-derived.
+  3 warmups, 21 samples each, 252 raw. It prints every raw row and cell before
+  one strict per-sample peak gate; medians only report. Both logs name the selected CPU. The gate accepts only exact FERIVer-tagged lines: unique bounded-u64 252/12/1 raw/cell/campaign rows, each raw row verifies at least 250,000 instructions, summaries and throughput are re-derived, work is fixed per workload, and mismatch intervals are ∞/10/5/2.
   `benches/wasm_guard.rs` times one byte-identical artifact under `Automatic`
   and `Guarded`, reporting both durations and their ppm ratio.
 
 ## 7. How `validate.sh` sequences them
 
-Preflight, then twelve phases in order, each fully passing before the next.
+Preflight rejects path/version wrappers and delimiters, then AST-parses exactly 47 live `python3 <<'PY'` heredocs.
 
-- **Boundaries, host compile checks, engine parity.** §2's rules plus the `cargo
-  tree` closure `audit_runtime_dependencies.py` audits, proved on a planted
-  positive and negative report; `cargo check` of compiler and JIT for `aarch64`,
-  `riscv64` under `-Zbuild-std`, no link or run; one `polytime hello` module
-  prints the same line under `--engine ebpf`, `interpreter`, `wasm`.
-- **The Rust target, one mixed module, every Wasm replacement.**
-  `tests/ui/polyasm`, stage1 via `rustup override`, `cargo build` of
-  `polyasm-cargo-example` on both profiles, `recover-source` `cmp`'d to it,
-  `cargo_recovery`, `toolchain_entry`, then LANG rule 18: every Wasm-triple line
-  the tree spells, vendored and derived paths aside, is `rebuilt`, `paired`,
-  `declared`, `documented` or `refused`. `--show-placement` proves presence
-  first — one `stats:` row, non-empty candidate, routed, executed rows, else
-  `plan` or the work path wrote it — then re-derives both objective terms,
-  per-region minimality, the fixed-charge optimum per subset, paper constants
-  per reference, a conservative demand bound, one host and artifact per measured
-  row, `offloaded + fallback` = its Backend routes, and `attempts - offloaded` =
-  routes that attempted without completing, each keeping its refused `executed:`
-  row and Wasm image.
+- **Boundaries, runtime-only fd and host compile checks, engine parity.** §2 plus the `cargo tree`
+  closure audits; host runtime compiles without defaults and its core features
+  are alloc, four builtins, foreign lang items, itertools and runtime. Planted reports prove the auditor; three linked CLIs bind one `.poly`/`ModuleDigest`/oracle plus live runner/qemu identities to exact eBPF/interpreter engines, five reversed monotonic raw pairs and medians; qemu stays emulated-only.
+- **Rust target, one regular mixed artifact/function map, every Wasm replacement.**
+  `tests/ui/polyasm --force-rerun`, stage1 via `rustup override`, `cargo build` of
+  `polyasm-cargo-example` in both profiles; debug `.poly` yields
+  disassembly/source inspection before execution; no-link `cargo_recovery` and
+  `toolchain_entry`; min=max rejects both growable forms. Rule 18 inventories Wasm spellings; unchanged hello/get/log run under exact-byte Wasm/PolyASM: typed/body oracles, unique reversed raw pairs and medians require PolyASM no slower. `--show-placement` requires stats and nonempty candidate/routed/executed rows; generation-2 eBPF-user, Verilog and typed Native measurements bind coordinator identity. The gate re-derives objective, optimum, bounds/fingerprints, rollback/effects/routes and engine/cycle receipts; rows and UTF-8 are strict. Qualification alone requires four actual lanes/internal Wasm. Hello admits diagnostics but exactly one whole-line v2 execution record; it and S3 v7 require oracle+digest and selected `lane:target:engine:invocation:epoch:region:completion`; direct engines match the pair, InternalWasm/PolyasmMachine may back any canonical pair, completion is global contiguous and base identities may repeat.
 - **Language, proof, endian, runtime; then tier 1, kernel, FPGA, performance.**
-  §3 without the CLI suites, byte-order tests one at a time, then the CLI
-  suites, §4, §5, §6 and the static-memory tick test, each bench log parsed.
-- **Four unchanged guests, then the lints.** Scalar ePipe, log-filter, SF100 Q6
-  and the S3 services edit no guest source, only the runtime under it, and
-  `strace` proves no other process entered the closure while one guest ran
-  under Wasmtime and PolyASM. Last, `cargo check --no-default-features` per
-  host `no_std` crate, `cargo fmt --check`, `clippy`.
+  §3 and `wrap_hints`; filtered Cargo, statement and FPGA counts/identities are exact; one private regular content-checked `polytime` snapshot drives CLI, then §4–§6 and parsed benches.
+- **Four unchanged guests, then semantic lints.** Scalar ePipe, log-filter, SF100 Q6
+  with duplicate-free request, response, trace and benchmark fields, and the S3 services edit no guest source, only the runtime under it;
+  scalar ePipe v5 re-derives its u64 output/oracle and pins kernel/tools plus regular Rust/LALRPOP/C/ISLE inputs; `strace` covers one producer/runner and named helpers; each run binds `ModuleDigest`, typed identities and completed kernel/user eBPF, Verilog-emulator and Wasm receipts, never candidates; bytes/digest stay identical; Q6 v4 re-derives signed result sequences and log-filter v5 re-derives native bytes, both rejecting malformed fields; S3 pins 11 modules/14 lifecycle steps and exact-key raw stats joining request method/target and equal typed response/oracle to v7 selected executions plus four retained candidates
+  under Wasmtime and PolyASM; log-filter also compares the actual PolyASM smoke bytes with the native oracle; every 21-cell name binds its registered path and request shape before re-deriving median/min/max from 15 raw timings. Last, seven maximal non-suite `no_std` closures
+  compile on the host and the proof guest compiles only on its compiler-owned
+  target; each sorted normal-edge feature fingerprint rejects active `std`.
 
-Finally the protected sources, copied first, are `diff -qr`'d, the Git attempt
-log must be empty, and only then is `PolyASM validation passed.` printed.
+Finally the copied-first protected closure—including `crates/hello-world-runner`,
+`crates/wasm-direct` and `contrib/polyasm-runtime`—must match; an empty Git log precedes success.
 
 ## 8. The rest of `hack/polyasm/`
 
 - `epipe_exact_campaign.py` drives the scalar ePipe guest phase `validate.sh`
-  cannot inline: it calls no Cargo, Git, shell or protected driver, replays the
-  protected contracts' schedules, swaps in only the harness-free
-  `epipe_exact_adapter`, and times `epipe-perf-runner` under both runtimes.
-- `bench-module-replacement.sh` is the protected campaign driver `Justfile`
-  runs; no script invokes `s3-paper-campaign.sh`, which records the S3
-  campaign procedure. `validate.sh` `require_text`s what each keeps — the
-  first builds the compiler-owned target and measures nothing, the second
-  passes every enforced service boundary and rejects duplicate artifacts.
+  cannot inline; its generated lane module is capability evidence, never a
+  protected-guest scenario row. Its six adapter inputs are regular non-symlinks before resolution, with a symlink-negative control; it replays protected schedules, swaps in only
+  `epipe_exact_adapter`, then times three unchanged artifacts/runners; replay pins sources, helpers, tools, exact schemas/terminals and one UTF-8 runner; engine bodies pin timed order; single-link artifacts/input/report/provenance and disjoint intervals form unique CPU/clock pairs that rederive signed deltas, rational ratios and strict raw medians; pipe/TCP precedes significance.
+- The paired paper adapter fails fast over 100×28 60-second cells per engine in disjoint node0 SMT pools; identical rootful BPF/NET_ADMIN sandboxes pass load/test-run first; exact v7 100×10 log-union coverage and faster medians precede atomic result promotion.

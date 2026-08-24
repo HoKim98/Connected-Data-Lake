@@ -34,10 +34,9 @@ pub fn plan(
     placement: &AutoPlacement,
     sources: &PlacementSources,
 ) -> Result<Option<String>> {
-    let Some(module) = bind(bytes, placement)? else {
+    let Some(module) = bind(bytes, placement, cost)? else {
         return Ok(None);
     };
-    reject_replaced_equation(cost)?;
     let domain = polyasm::decode(bytes)?;
     let bounds = demand(sources)?;
     let mut output = String::new();
@@ -60,10 +59,9 @@ pub fn run(
     sources: &PlacementSources,
     show_placement: bool,
 ) -> Result<Option<String>> {
-    let Some(module) = bind(bytes, placement)? else {
+    let Some(module) = bind(bytes, placement, cost)? else {
         return Ok(None);
     };
-    reject_replaced_equation(cost)?;
     if !args.is_empty() {
         return Err(Error::message(
             "a work takes no command-line argument: the format publishes no work parameter ABI",
@@ -91,6 +89,7 @@ pub fn run(
     if show_placement {
         placement_text::executed_records(
             &mut output,
+            &domain,
             work.backend_executions(),
         )?;
         placement_text::routed_records(
@@ -113,12 +112,13 @@ pub fn run(
 fn bind(
     bytes: &[u8],
     placement: &AutoPlacement,
+    cost: BuiltinCost,
 ) -> Result<Option<PolyasmWorkModule<WorkProvider>>> {
     let Ok(module) = PolyasmWorkModule::decode(bytes) else {
         return Ok(None);
     };
     let module = module.with_host(PortableHostAdapter::new(runner::host()?))?;
-    Ok(Some(module.with_placement_environment(
+    Ok(Some(module.with_cost(cost).with_placement_environment(
         placement.environment().clone(),
     )))
 }
@@ -240,17 +240,6 @@ fn placement_records(
     placement_text::prepared_records(output, domain, work.region_preparations())
 }
 
-fn reject_replaced_equation(cost: BuiltinCost) -> Result<()> {
-    if cost == BuiltinCost::default() {
-        return Ok(());
-    }
-    Err(Error::message(format!(
-        "a work lifecycle solves with {}: --cost {} cannot replace it",
-        BuiltinCost::default().name(),
-        cost.name(),
-    )))
-}
-
 fn selection(
     module: &PolyasmWorkModule<WorkProvider>,
     sources: &PlacementSources,
@@ -306,7 +295,7 @@ mod tests {
     }
 
     #[test]
-    fn an_unbounded_or_re_costed_work_is_refused() {
+    fn an_unbounded_work_is_refused() {
         let mut sources = PlacementSources::default();
         assert!(demand(&sources).is_err());
         sources.work_budget = Some(WorkBudget {
@@ -315,7 +304,5 @@ mod tests {
             polls: 8,
         });
         assert!(demand(&sources).is_ok());
-        assert!(reject_replaced_equation(BuiltinCost::default()).is_ok());
-        assert!(reject_replaced_equation(BuiltinCost::SteadyState).is_err());
     }
 }

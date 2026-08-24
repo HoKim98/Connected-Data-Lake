@@ -9,7 +9,6 @@ pub mod bridge;
 pub mod capability;
 pub mod closed_calls;
 pub mod cost;
-#[cfg(feature = "cranelift")]
 mod elf;
 pub mod emit;
 pub mod environment;

@@ -5,14 +5,15 @@ use alloc::{vec, vec::Vec};
 use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
-        BasicBlock, BinaryOperator, BlockId, Immediate, Instruction, Register,
-        Signature, Terminator, ValueType,
+        BasicBlock, BlockId, Immediate, Instruction, Register, Signature,
+        Terminator, UnaryOperator, ValueType, integer_division_operators,
     },
 };
 
 pub(crate) struct NormalizedGraph {
     pub(crate) block_map: Vec<Option<BlockId>>,
     pub(crate) blocks: Vec<BasicBlock>,
+    pub(crate) register_map: Vec<Option<Register>>,
     pub(crate) registers: Vec<ValueType>,
 }
 
@@ -27,10 +28,12 @@ pub(crate) fn normalize(
     let reachable = reachable_blocks(&blocks, entry)?;
     eliminate_dead_definitions(&mut blocks, &reachable, registers.len())?;
     let (mut blocks, block_map) = remove_unreachable(blocks, &reachable)?;
-    let registers = compact_registers(signature, registers, &mut blocks)?;
+    let (registers, register_map) =
+        compact_registers(signature, registers, &mut blocks)?;
     Ok(NormalizedGraph {
         block_map,
         blocks,
+        register_map,
         registers,
     })
 }
@@ -158,18 +161,15 @@ fn is_removable(instruction: &Instruction) -> bool {
         Instruction::Const { value, .. } => {
             !matches!(value, Immediate::F32(_) | Immediate::F64(_))
         }
+        Instruction::Unary {
+            operator: UnaryOperator::Reinterpret(_),
+            ..
+        } => true,
         Instruction::Unary { ty, .. }
         | Instruction::Compare { ty, .. }
         | Instruction::Select { ty, .. } => !ty.is_float(),
         Instruction::Binary { operator, ty, .. } => {
-            !ty.is_float()
-                && !matches!(
-                    operator,
-                    BinaryOperator::DivSigned
-                        | BinaryOperator::DivUnsigned
-                        | BinaryOperator::RemSigned
-                        | BinaryOperator::RemUnsigned
-                )
+            !ty.is_float() && !matches!(operator, integer_division_operators!())
         }
         Instruction::MemorySize { .. } => true,
         Instruction::Load { .. }
@@ -242,7 +242,7 @@ fn compact_registers(
     signature: &Signature,
     registers: Vec<ValueType>,
     blocks: &mut [BasicBlock],
-) -> Result<Vec<ValueType>> {
+) -> Result<(Vec<ValueType>, Vec<Option<Register>>)> {
     if signature.params.len() > registers.len()
         || registers[..signature.params.len()] != signature.params
     {
@@ -283,7 +283,12 @@ fn compact_registers(
         }
         remap_terminator_registers(&mut block.terminator, &map);
     }
-    Ok(compact)
+    let register_map = map
+        .into_iter()
+        .zip(used)
+        .map(|(register, used)| used.then_some(register))
+        .collect();
+    Ok((compact, register_map))
 }
 
 fn remap_terminator_registers(terminator: &mut Terminator, map: &[Register]) {

@@ -3,9 +3,7 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use polyasm_format::{
-    pulley::{
-        ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiParam, AtomicOperation,
-    },
+    executable::{self, AbiParam, AtomicOperation, Opcode, OperandLayout},
     syscall::{self, Id},
 };
 
@@ -14,14 +12,12 @@ use crate::{
     portable::link::RawFunction,
 };
 
-pub(super) const EXTENDED_BASE: u32 = 1 << 16;
-
 #[derive(Clone, Debug)]
 pub(super) struct Instruction {
     pub(super) aux: u32,
     pub(super) immediate: i64,
     pub(super) next: u32,
-    pub(super) opcode: u32,
+    pub(super) opcode: Opcode,
     pub(super) pc: u32,
     pub(super) regs: [u8; 6],
     pub(super) targets: Vec<u32>,
@@ -38,6 +34,7 @@ pub(super) struct Function {
 }
 
 impl Function {
+    #[inline]
     pub(super) fn instruction(&self, pc: u32) -> Option<&Instruction> {
         self.instructions
             .binary_search_by_key(&pc, |instruction| instruction.pc)
@@ -52,14 +49,19 @@ pub(super) struct Program {
 }
 
 impl Program {
+    #[inline]
     pub(super) fn instruction(
         &self,
         pc: u32,
     ) -> Option<(&Function, &Instruction)> {
-        let function = self
-            .functions
-            .iter()
-            .find(|function| function.start <= pc && pc < function.end)?;
+        let function = self.functions.get(
+            self.functions
+                .partition_point(|function| function.start <= pc)
+                .checked_sub(1)?,
+        )?;
+        if pc >= function.end {
+            return None;
+        }
         Some((function, function.instruction(pc)?))
     }
 
@@ -81,10 +83,34 @@ impl Program {
             .iter()
             .flat_map(|function| &function.instructions)
             .filter_map(|instruction| {
-                (instruction.opcode == EXTENDED_BASE + 1)
+                (instruction.opcode == Opcode::CallIndirectHost)
                     .then(|| Id::from_byte(instruction.aux as u8))
                     .flatten()
             })
+    }
+}
+
+/// Returns the ordinal inside PolyASM's named primary instruction family.
+pub(super) const fn primary_index(opcode: Opcode) -> Option<u32> {
+    let tag = opcode.tag();
+    let first = Opcode::Nop.tag();
+    let last = Opcode::XSelect64.tag();
+    if tag < first || tag > last {
+        None
+    } else {
+        Some((tag - first) as u32)
+    }
+}
+
+/// Returns the ordinal inside PolyASM's named secondary instruction family.
+pub(super) const fn secondary_index(opcode: Opcode) -> Option<u32> {
+    let tag = opcode.tag();
+    let first = Opcode::Trap.tag();
+    let last = Opcode::AtomicLoadI8.tag() - 1;
+    if tag < first || tag > last {
+        None
+    } else {
+        Some((tag - first) as u32)
     }
 }
 
@@ -102,18 +128,33 @@ pub(super) fn decode(functions: &[RawFunction]) -> Result<Program> {
 }
 
 fn decode_function(function: &RawFunction) -> Result<Function> {
-    let mut cursor =
-        Cursor::new(function.record, function.start, &function.code);
     let mut instructions = Vec::new();
-    while !cursor.is_empty() {
-        instructions.push(decode_instruction(&mut cursor)?);
+    let frames = executable::instructions(&function.code, function.code_size)
+        .map_err(|_| invalid(function.record, function.start))?;
+    let mut pc = function.start;
+    for frame in frames {
+        let next = pc
+            .checked_add(u32::from(frame.advance()))
+            .ok_or_else(|| invalid(function.record, pc))?;
+        let operands = pc
+            .checked_add(u32::from(frame.operand_offset()))
+            .ok_or_else(|| invalid(function.record, pc))?;
+        let mut cursor =
+            Cursor::new(function.record, operands, frame.operands());
+        instructions.push(decode_instruction(
+            &mut cursor,
+            frame.opcode(),
+            pc,
+            next,
+        )?);
+        if !cursor.is_empty() {
+            return Err(invalid(function.record, pc));
+        }
+        pc = next;
     }
     let end = function
         .start
-        .checked_add(
-            u32::try_from(function.code.len())
-                .map_err(|_| invalid(function.record, function.start))?,
-        )
+        .checked_add(function.code_size)
         .ok_or_else(|| invalid(function.record, function.start))?;
     Ok(Function {
         end,
@@ -125,55 +166,58 @@ fn decode_function(function: &RawFunction) -> Result<Function> {
     })
 }
 
-fn decode_instruction(cursor: &mut Cursor<'_>) -> Result<Instruction> {
-    let pc = cursor.pc();
-    let opcode = cursor.byte()?;
+fn decode_instruction(
+    cursor: &mut Cursor<'_>,
+    opcode: Opcode,
+    pc: u32,
+    next: u32,
+) -> Result<Instruction> {
     let mut instruction = Instruction {
         aux: 0,
         immediate: 0,
-        next: 0,
-        opcode: u32::from(opcode),
+        next,
+        opcode,
         pc,
         regs: [0; 6],
         targets: Vec::new(),
     };
-    match opcode {
-        0 | 1 | 168 | 169 => {}
-        2 => instruction.immediate = i64::from(cursor.target(pc)?),
-        3..=6 => {
-            for index in 0..usize::from(opcode - 2) {
-                instruction.regs[index] = cursor.reg()?;
+    match opcode.operand_layout() {
+        OperandLayout::None => {}
+        OperandLayout::Target => {
+            instruction.immediate = i64::from(cursor.target(pc)?);
+        }
+        OperandLayout::RegistersTarget(registers) => {
+            for register in &mut instruction.regs[..usize::from(registers)] {
+                *register = cursor.reg()?;
             }
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
-        7 | 9 | 66 | 67 => instruction.regs[0] = cursor.reg()?,
-        8 => instruction.immediate = i64::from(cursor.target(pc)?),
-        10 | 11 => {
+        OperandLayout::Register => instruction.regs[0] = cursor.reg()?,
+        OperandLayout::RegisterTarget => {
             instruction.regs[0] = cursor.reg()?;
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
-        12..=23 => {
+        OperandLayout::TwoRegistersTarget => {
             instruction.regs[0] = cursor.reg()?;
             instruction.regs[1] = cursor.reg()?;
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
-        24..=63 => {
+        OperandLayout::RegisterImmediate8Target => {
             instruction.regs[0] = cursor.reg()?;
-            instruction.aux = if opcode.is_multiple_of(2) {
-                u32::from(cursor.byte()?)
-            } else {
-                cursor.u32()?
-            };
+            instruction.aux = u32::from(cursor.byte()?);
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
-        64 => {
+        OperandLayout::RegisterImmediate32Target => {
             instruction.regs[0] = cursor.reg()?;
-            let count = cursor.u32()?;
-            if count == 0 {
-                return Err(invalid(cursor.function, pc));
-            }
-            let count = usize::try_from(count)
-                .map_err(|_| invalid(cursor.function, pc))?;
+            instruction.aux = cursor.u32()?;
+            instruction.immediate = i64::from(cursor.target(pc)?);
+        }
+        OperandLayout::JumpTable => {
+            instruction.regs[0] = cursor.reg()?;
+            let count = usize::try_from(cursor.u32()?)
+                .ok()
+                .filter(|count| *count != 0)
+                .ok_or_else(|| invalid(cursor.function, pc))?;
             instruction
                 .targets
                 .try_reserve_exact(count)
@@ -183,80 +227,114 @@ fn decode_instruction(cursor: &mut Cursor<'_>) -> Result<Instruction> {
                 instruction.targets.push(cursor.target(origin)?);
             }
         }
-        65 | 92..=97 | 114 | 115 | 174..=181 | 208 | 209 => {
+        OperandLayout::TwoRegisters => {
             instruction.regs[0] = cursor.reg()?;
             instruction.regs[1] = cursor.reg()?;
         }
-        68 => {
+        OperandLayout::RegisterI8 => {
             instruction.regs[0] = cursor.reg()?;
             instruction.immediate = i64::from(cursor.byte()? as i8);
         }
-        69 => {
+        OperandLayout::RegisterI16 => {
             instruction.regs[0] = cursor.reg()?;
             instruction.immediate = i64::from(cursor.i16()?);
         }
-        70 => {
+        OperandLayout::RegisterI32 => {
             instruction.regs[0] = cursor.reg()?;
             instruction.immediate = i64::from(cursor.i32()?);
         }
-        71 => {
+        OperandLayout::RegisterI64 => {
             instruction.regs[0] = cursor.reg()?;
             instruction.immediate = cursor.i64()?;
         }
-        72
-        | 75
-        | 80
-        | 83
-        | 86
-        | 89
-        | 98..=107
-        | 116..=127
-        | 182..=190
-        | 193
-        | 196
-        | 199
-        | 202
-        | 205
-        | 210..=217 => {
+        OperandLayout::PackedRegisters => {
             instruction.regs = packed_registers(cursor.u16()?);
         }
-        108..=113 => instruction.regs = packed_u6(cursor.u16()?),
-        73 | 76 | 81 | 84 => {
+        OperandLayout::PackedU6 => {
+            instruction.regs = packed_u6(cursor.u16()?);
+        }
+        OperandLayout::TwoRegistersU8 => {
             instruction.regs[0] = cursor.reg()?;
             instruction.regs[1] = cursor.reg()?;
             instruction.immediate = i64::from(cursor.byte()?);
         }
-        87 | 90 | 191 | 194 | 197 | 200 | 203 | 206 => {
+        OperandLayout::TwoRegistersI8 => {
             instruction.regs[0] = cursor.reg()?;
             instruction.regs[1] = cursor.reg()?;
             instruction.immediate = i64::from(cursor.byte()? as i8);
         }
-        74 | 77 | 82 | 85 | 88 | 91 | 192 | 195 | 198 | 201 | 204 | 207 => {
+        OperandLayout::TwoRegistersU32 => {
             instruction.regs[0] = cursor.reg()?;
             instruction.regs[1] = cursor.reg()?;
             instruction.aux = cursor.u32()?;
         }
-        78 | 79 | 218 | 219 => {
+        OperandLayout::FourRegisters => {
             for register in &mut instruction.regs[..4] {
                 *register = cursor.reg()?;
             }
         }
-        128..=167 => decode_address(cursor, opcode, &mut instruction)?,
-        170 | 171 => {
-            instruction.immediate = i64::from(cursor.u16()?);
-            instruction.aux = u32::from(cursor.u16()?);
+        OperandLayout::AddressOffset => {
+            if let Some(primary) = primary_index(opcode) {
+                decode_primary_address(cursor, primary, &mut instruction)?;
+            } else {
+                decode_secondary_address(cursor, opcode, &mut instruction)?;
+            }
         }
-        172 | 173 => instruction.aux = cursor.u32()?,
-        220 => decode_extended(cursor, pc, &mut instruction)?,
-        _ => return Err(unsupported(cursor.function, pc)),
+        OperandLayout::AddressGuarded => {
+            let primary = primary_index(opcode)
+                .ok_or_else(|| unsupported(cursor.function, pc))?;
+            decode_primary_address(cursor, primary, &mut instruction)?;
+        }
+        OperandLayout::U32 => {
+            let primary = primary_index(opcode)
+                .ok_or_else(|| unsupported(cursor.function, pc))?;
+            if matches!(primary, 170 | 171) {
+                instruction.immediate = i64::from(cursor.u16()?);
+                instruction.aux = u32::from(cursor.u16()?);
+            } else {
+                instruction.aux = cursor.u32()?;
+            }
+        }
+        OperandLayout::Byte => {
+            let id = cursor.byte()?;
+            if opcode == Opcode::CallIndirectHost
+                && syscall::by_id(id).is_none()
+            {
+                return Err(unsupported(cursor.function, pc));
+            }
+            instruction.aux = u32::from(id);
+        }
+        OperandLayout::RegisterU32 => {
+            instruction.regs[0] = cursor.reg()?;
+            instruction.aux = cursor.u32()?;
+        }
+        OperandLayout::U32Register => {
+            instruction.aux = cursor.u32()?;
+            instruction.regs[0] = cursor.reg()?;
+        }
+        OperandLayout::ThreeRegisters => {
+            for register in &mut instruction.regs[..3] {
+                *register = cursor.reg()?;
+            }
+        }
+        OperandLayout::SixRegisters => {
+            for register in &mut instruction.regs {
+                *register = cursor.reg()?;
+            }
+        }
+        OperandLayout::Atomic => {
+            decode_atomic(cursor, opcode, pc, &mut instruction)?
+        }
+        OperandLayout::Unsupported => {
+            return Err(unsupported(cursor.function, pc));
+        }
     }
-    instruction.next = cursor.pc();
     Ok(instruction)
 }
 
-fn decode_address(
+fn decode_primary_address(
     cursor: &mut Cursor<'_>,
-    opcode: u8,
+    opcode: u32,
     instruction: &mut Instruction,
 ) -> Result<()> {
     let local = (opcode - 128) % 10;
@@ -276,126 +354,32 @@ fn decode_address(
     Ok(())
 }
 
-fn decode_extended(
+fn decode_secondary_address(
     cursor: &mut Cursor<'_>,
-    pc: u32,
+    opcode: Opcode,
     instruction: &mut Instruction,
 ) -> Result<()> {
-    let opcode = cursor.u16()?;
-    instruction.opcode = EXTENDED_BASE + u32::from(opcode);
-    match opcode {
-        0 => {}
-        1 => {
-            let id = cursor.byte()?;
-            if syscall::by_id(id).is_none() {
-                return Err(unsupported(cursor.function, pc));
-            }
-            instruction.aux = u32::from(id);
-        }
-        2 => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.immediate = i64::from(cursor.target(pc)?);
-        }
-        3 | 4 => instruction.regs[0] = cursor.reg()?,
-        // A bitcast names one destination register and one source register
-        // like every other two-register form; only the bank each register
-        // belongs to differs, and the bank is the opcode's own.
-        5..=6
-        | 11..=12
-        | 42
-        | 44..=47
-        | 60..=85
-        | 97
-        | 100
-        | 103
-        | 106..=107
-        | 110
-        | 112
-        | 120..=123
-        | 126..=128 => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.regs[1] = cursor.reg()?;
-        }
-        7..=10 | 86..=89 | 91 | 93 | 95..=96 | 113..=116 | 118..=119 => {
-            instruction.regs = packed_registers(cursor.u16()?)
-        }
-        13..=31 => {
-            // Every ordinary `o32` access, and every `z` access beside it,
-            // encodes one value register, one base register and one signed
-            // displacement; only the side the value register sits on
-            // separates a load from a store. The bank the value register
-            // names, and the byte order the access carries, are the opcode's
-            // own and change no operand.
-            let load = matches!(opcode, 13..=16 | 20 | 21 | 24 | 25 | 28 | 29);
-            if load {
-                instruction.regs[0] = cursor.reg()?;
-            }
-            instruction.regs[1] = cursor.reg()?;
-            instruction.immediate = i64::from(cursor.i32()?);
-            if !load {
-                instruction.regs[0] = cursor.reg()?;
-            }
-        }
-        32..=35 => {
-            // A `g32` access packs its base, its bound and its Wasm address
-            // into one word instead, exactly as the integer suite does.
-            let load = matches!(opcode, 32 | 33);
-            if load {
-                instruction.regs[0] = cursor.reg()?;
-            }
-            instruction.aux = cursor.u32()?;
-            if !load {
-                instruction.regs[0] = cursor.reg()?;
-            }
-        }
-        50..=57 => {
-            // A float comparison names its two float operands one byte each
-            // rather than packed, its destination being an integer register.
-            for register in &mut instruction.regs[..3] {
-                *register = cursor.reg()?;
-            }
-        }
-        48 => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.aux = cursor.u32()?;
-        }
-        49 => {
-            instruction.regs[0] = cursor.reg()?;
-            instruction.immediate = cursor.i64()?;
-        }
-        306 | 307 => {
-            for register in &mut instruction.regs {
-                *register = cursor.reg()?;
-            }
-        }
-        58..=59 | 308 | 309 => {
-            for register in &mut instruction.regs[..4] {
-                *register = cursor.reg()?;
-            }
-        }
-        ATOMIC_OPCODE_BASE..=ATOMIC_FENCE_OPCODE => {
-            decode_atomic(cursor, opcode, pc, instruction)?
-        }
-        _ => return Err(unsupported(cursor.function, pc)),
+    let operation = secondary_index(opcode)
+        .ok_or_else(|| unsupported(cursor.function, instruction.pc))?;
+    let load = matches!(operation, 13..=16 | 20 | 21 | 24 | 25 | 28 | 29);
+    if load {
+        instruction.regs[0] = cursor.reg()?;
+    }
+    instruction.regs[1] = cursor.reg()?;
+    instruction.immediate = i64::from(cursor.i32()?);
+    if !load {
+        instruction.regs[0] = cursor.reg()?;
     }
     Ok(())
 }
 
-/// Decodes one PolyASM atomic instruction through `polyasm-format`'s table.
-///
-/// The operand shape is the table's own: a destination register only where
-/// the operation names one, then the base register and the signed
-/// displacement, then a source register only where the operation names one.
-/// Reading that shape back out of the table, rather than writing it down
-/// again, is what keeps this executor from disagreeing with the emitter.
 fn decode_atomic(
     cursor: &mut Cursor<'_>,
-    opcode: u16,
+    opcode: Opcode,
     pc: u32,
     instruction: &mut Instruction,
 ) -> Result<()> {
-    if opcode == ATOMIC_FENCE_OPCODE {
-        // A fence names no memory, so it names no register and no offset.
+    if opcode == Opcode::AtomicFence {
         return Ok(());
     }
     let operation = AtomicOperation::from_opcode(opcode)
@@ -415,17 +399,19 @@ fn validate_targets(program: &Program) -> Result<()> {
     for function in &program.functions {
         for instruction in &function.instructions {
             let target = u32::try_from(instruction.immediate).ok();
-            let valid = match instruction.opcode {
-                2..=6 => target.is_some_and(|target| {
+            let valid = match primary_index(instruction.opcode) {
+                Some(2..=6) => target.is_some_and(|target| {
                     program.function_by_pc(target).is_some()
                 }),
-                8 | 10..=63 => target.is_some_and(|target| {
+                Some(8 | 10..=63) => target.is_some_and(|target| {
                     function.instruction(target).is_some()
                 }),
                 // xpcadd materializes either a code or a linear-memory data
                 // address. Its consumer, not the decoder, determines which
                 // address space must contain the value.
-                opcode if opcode == EXTENDED_BASE + 2 => target.is_some(),
+                None if instruction.opcode == Opcode::Xpcadd => {
+                    target.is_some()
+                }
                 _ => true,
             };
             if !valid
@@ -567,20 +553,274 @@ impl<'a> Cursor<'a> {
 mod tests {
     use alloc::vec;
 
-    use polyasm_format::pulley::{
-        AtomicAccess, AtomicInstruction, AtomicSpelling, encode_atomic,
+    use polyasm_format::executable::{
+        AtomicSpelling, InstructionRecord, InstructionStream,
+        ScalarType as AbiType,
     };
 
     use super::*;
 
     fn function(code: &[u8]) -> RawFunction {
+        let stream = executable_records(code)
+            .and_then(|records| InstructionStream::new(&records).ok());
         RawFunction {
-            code: code.to_vec(),
+            code: stream.as_ref().map_or_else(
+                || code.to_vec(),
+                |stream| stream.bytes().to_vec(),
+            ),
+            code_size: stream
+                .as_ref()
+                .map_or(code.len() as u32, InstructionStream::code_size),
             params: Vec::new(),
             record: 7,
             returns: Vec::new(),
             start: 16,
         }
+    }
+
+    fn decoded_function(
+        start: u32,
+        end: u32,
+        record: u32,
+        instruction_pcs: &[u32],
+    ) -> Function {
+        Function {
+            end,
+            instructions: instruction_pcs
+                .iter()
+                .map(|pc| Instruction {
+                    aux: 0,
+                    immediate: 0,
+                    next: pc.saturating_add(1),
+                    opcode: Opcode::Nop,
+                    pc: *pc,
+                    regs: [0; 6],
+                    targets: Vec::new(),
+                })
+                .collect(),
+            params: Vec::new(),
+            record,
+            returns: Vec::new(),
+            start,
+        }
+    }
+
+    fn lookup_identity(program: &Program, pc: u32) -> Option<(u32, u32)> {
+        program
+            .instruction(pc)
+            .map(|(function, instruction)| (function.record, instruction.pc))
+    }
+
+    fn linear_lookup_identity(
+        program: &Program,
+        pc: u32,
+    ) -> Option<(u32, u32)> {
+        let function = program
+            .functions
+            .iter()
+            .find(|function| function.start <= pc && pc < function.end)?;
+        function
+            .instruction(pc)
+            .map(|instruction| (function.record, instruction.pc))
+    }
+
+    #[test]
+    fn program_instruction_finds_exact_starts_and_interior_instructions() {
+        let program = Program {
+            functions: vec![
+                decoded_function(16, 28, 3, &[16, 20, 27]),
+                decoded_function(32, 40, 5, &[32, 36, 39]),
+            ],
+        };
+
+        assert_eq!(lookup_identity(&program, 16), Some((3, 16)));
+        assert_eq!(lookup_identity(&program, 20), Some((3, 20)));
+        assert_eq!(lookup_identity(&program, 32), Some((5, 32)));
+        assert_eq!(lookup_identity(&program, 39), Some((5, 39)));
+    }
+
+    #[test]
+    fn program_instruction_rejects_boundaries_and_alignment_gaps() {
+        let program = Program {
+            functions: vec![
+                decoded_function(16, 28, 3, &[16, 20, 27]),
+                decoded_function(32, 40, 5, &[32, 36, 39]),
+            ],
+        };
+
+        for pc in [0, 15, 17, 28, 29, 30, 31, 37, 40, u32::MAX] {
+            assert_eq!(lookup_identity(&program, pc), None, "pc {pc}");
+        }
+    }
+
+    #[test]
+    fn program_instruction_matches_linear_reference_for_large_inventory() {
+        const FUNCTION_COUNT: u32 = 14_317;
+        let functions = (0..FUNCTION_COUNT)
+            .map(|record| {
+                let start = 64 + record * 16;
+                decoded_function(
+                    start,
+                    start + 9,
+                    record,
+                    &[start, start + 4, start + 8],
+                )
+            })
+            .collect();
+        let program = Program { functions };
+        let pc_limit = 64_u64 + u64::from(FUNCTION_COUNT) * 16 + 32;
+
+        for record in [0, FUNCTION_COUNT / 2, FUNCTION_COUNT - 1] {
+            let start = 64 + record * 16;
+            for pc in [start, start + 4, start + 8, start + 9, start + 15] {
+                assert_eq!(
+                    lookup_identity(&program, pc),
+                    linear_lookup_identity(&program, pc),
+                    "record {record}, pc {pc}",
+                );
+            }
+        }
+        for probe in 0..2_048_u64 {
+            let pc = ((probe * 1_103_515_245 + 12_345) % pc_limit) as u32;
+            assert_eq!(
+                lookup_identity(&program, pc),
+                linear_lookup_identity(&program, pc),
+                "pc {pc}",
+            );
+        }
+    }
+
+    fn executable_records(code: &[u8]) -> Option<Vec<InstructionRecord>> {
+        let mut cursor = 0;
+        let mut records = Vec::new();
+        while cursor < code.len() {
+            let byte = code[cursor];
+            let (opcode, prefix) = if byte == 220 {
+                let encoded = u16::from_le_bytes(
+                    code.get(cursor + 1..cursor + 3)?.try_into().unwrap(),
+                );
+                let tag = if encoded < 310 {
+                    Opcode::Trap.tag().checked_add(encoded)?
+                } else {
+                    Opcode::AtomicLoadI8
+                        .tag()
+                        .checked_add(encoded.checked_sub(323)?)?
+                };
+                (Opcode::from_tag(tag)?, 3)
+            } else {
+                (
+                    Opcode::from_tag(
+                        Opcode::Nop.tag().checked_add(u16::from(byte))?,
+                    )?,
+                    1,
+                )
+            };
+            let tail = code.get(cursor + prefix..)?;
+            let (record, operands) = (0..=tail.len()).find_map(|len| {
+                InstructionRecord::new(
+                    opcode,
+                    u16::try_from(prefix + len).ok()?,
+                    prefix as u16,
+                    tail[..len].to_vec(),
+                )
+                .ok()
+                .map(|record| (record, len))
+            })?;
+            records.push(record);
+            cursor += prefix + operands;
+        }
+        Some(records)
+    }
+
+    #[derive(Copy, Clone)]
+    struct AtomicAccess {
+        operation: AtomicOperation,
+        spelling: AtomicSpelling,
+        destination: u8,
+        base: u8,
+        offset: i32,
+        source: u8,
+    }
+
+    impl AtomicAccess {
+        const fn new(
+            operation: AtomicOperation,
+            spelling: AtomicSpelling,
+            destination: u8,
+            base: u8,
+            offset: i32,
+            source: u8,
+        ) -> Self {
+            Self {
+                operation,
+                spelling,
+                destination,
+                base,
+                offset,
+                source,
+            }
+        }
+
+        const fn operation(self) -> AtomicOperation {
+            self.operation
+        }
+        const fn spelling(self) -> AtomicSpelling {
+            self.spelling
+        }
+        const fn destination(self) -> u8 {
+            self.destination
+        }
+        const fn base(self) -> u8 {
+            self.base
+        }
+        const fn offset(self) -> i32 {
+            self.offset
+        }
+        const fn source(self) -> u8 {
+            self.source
+        }
+    }
+
+    #[derive(Copy, Clone)]
+    enum AtomicInstruction {
+        Access(AtomicAccess),
+        Fence,
+    }
+
+    impl AtomicInstruction {
+        fn opcode(self) -> Opcode {
+            match self {
+                Self::Fence => Opcode::AtomicFence,
+                Self::Access(access) => Opcode::from_tag(
+                    Opcode::AtomicLoadI8.tag()
+                        + (access.operation() as u16) * 7
+                        + access.spelling() as u16,
+                )
+                .unwrap(),
+            }
+        }
+    }
+
+    fn encode_atomic(instruction: AtomicInstruction) -> Option<Vec<u8>> {
+        let opcode = instruction.opcode();
+        let raw = if opcode == Opcode::AtomicFence {
+            421
+        } else {
+            323 + opcode.tag() - Opcode::AtomicLoadI8.tag()
+        };
+        let mut bytes = vec![220];
+        bytes.extend_from_slice(&raw.to_le_bytes());
+        if let AtomicInstruction::Access(access) = instruction {
+            if access.operation().names_destination() {
+                bytes.push(access.destination());
+            }
+            bytes.push(access.base());
+            bytes.extend_from_slice(&access.offset().to_le_bytes());
+            if access.operation().names_source() {
+                bytes.push(access.source());
+            }
+        }
+        Some(bytes)
     }
 
     #[test]
@@ -601,7 +841,7 @@ mod tests {
         );
         assert_eq!(
             decode(&[function(&[221])]).unwrap_err().kind(),
-            ErrorKind::UnsupportedInstruction
+            ErrorKind::InvalidModule
         );
         assert_eq!(
             decode(&[function(&[8, 1, 0, 0, 0])]).unwrap_err().kind(),
@@ -637,7 +877,10 @@ mod tests {
             let instruction =
                 &program.function_by_record(7).unwrap().instructions[0];
 
-            assert_eq!(instruction.opcode, EXTENDED_BASE + opcode);
+            assert_eq!(
+                instruction.opcode,
+                Opcode::from_tag(Opcode::Trap.tag() + opcode as u16).unwrap(),
+            );
             assert_eq!(instruction.regs, registers);
             for end in 1..code.len() {
                 let error = decode(&[function(&code[..end])]).unwrap_err();
@@ -660,10 +903,10 @@ mod tests {
         let program = decode(&[function(&code)]).unwrap();
         let instructions = &program.function_by_record(7).unwrap().instructions;
 
-        assert_eq!(instructions[0].opcode, EXTENDED_BASE + 48);
+        assert_eq!(instructions[0].opcode, Opcode::FConst32);
         assert_eq!(instructions[0].regs[0], 7);
         assert_eq!(instructions[0].aux, f32_bits);
-        assert_eq!(instructions[1].opcode, EXTENDED_BASE + 49);
+        assert_eq!(instructions[1].opcode, Opcode::FConst64);
         assert_eq!(instructions[1].regs[0], 11);
         assert_eq!(instructions[1].immediate as u64, f64_bits);
     }
@@ -703,7 +946,10 @@ mod tests {
             let instruction =
                 &program.function_by_record(7).unwrap().instructions[0];
 
-            assert_eq!(instruction.opcode, EXTENDED_BASE + u32::from(opcode));
+            assert_eq!(
+                instruction.opcode,
+                Opcode::from_tag(Opcode::Trap.tag() + opcode).unwrap(),
+            );
             assert_eq!(instruction.regs, registers, "registers for {opcode}");
             assert_eq!(instruction.immediate, immediate, "offset {opcode}");
 
@@ -733,7 +979,8 @@ mod tests {
     /// register in each slot its operation names and a zero in each slot the
     /// operation leaves unnamed and the encoding therefore omits.
     fn atomic_instructions() -> impl Iterator<Item = AtomicInstruction> {
-        (ATOMIC_OPCODE_BASE..=ATOMIC_FENCE_OPCODE).map(|opcode| {
+        (Opcode::AtomicLoadI8.tag()..=Opcode::AtomicFence.tag()).map(|tag| {
+            let opcode = Opcode::from_tag(tag).unwrap();
             let Some(operation) = AtomicOperation::from_opcode(opcode) else {
                 return AtomicInstruction::Fence;
             };
@@ -756,10 +1003,7 @@ mod tests {
             let decoded =
                 &program.function_by_record(7).unwrap().instructions[0];
 
-            assert_eq!(
-                decoded.opcode,
-                EXTENDED_BASE + u32::from(instruction.opcode()),
-            );
+            assert_eq!(decoded.opcode, instruction.opcode(),);
             for end in 1..code.len() {
                 let error = decode(&[function(&code[..end])]).unwrap_err();
                 assert_eq!(error.kind(), ErrorKind::InvalidModule);
@@ -808,10 +1052,10 @@ mod tests {
             );
         }
 
-        code[1..3].copy_from_slice(&(ATOMIC_FENCE_OPCODE + 1).to_le_bytes());
+        code[1..3].copy_from_slice(&422_u16.to_le_bytes());
         assert_eq!(
             decode(&[function(&code)]).unwrap_err().kind(),
-            ErrorKind::UnsupportedInstruction,
+            ErrorKind::InvalidModule,
         );
     }
 
@@ -823,17 +1067,17 @@ mod tests {
         let instruction =
             &program.function_by_record(7).unwrap().instructions[0];
 
-        assert_eq!(instruction.opcode, EXTENDED_BASE + 2);
+        assert_eq!(instruction.opcode, Opcode::Xpcadd);
         assert_eq!(instruction.immediate, 0);
     }
 
     #[test]
     fn decode_preserves_parameter_types_and_banks() {
         let params = vec![
-            AbiParam::normal(polyasm_format::pulley::AbiType::F32),
-            AbiParam::normal(polyasm_format::pulley::AbiType::I32),
-            AbiParam::normal(polyasm_format::pulley::AbiType::F64),
-            AbiParam::normal(polyasm_format::pulley::AbiType::I64),
+            AbiParam::normal(AbiType::F32),
+            AbiParam::normal(AbiType::I32),
+            AbiParam::normal(AbiType::F64),
+            AbiParam::normal(AbiType::I64),
         ];
         let mut raw = function(&[1]);
         raw.params = params.clone();
@@ -844,10 +1088,10 @@ mod tests {
     }
     /// One operand shape per scalar float form the emitter can encode, with
     /// a distinct register in each slot the form names and a zero in each
-    /// slot it leaves unnamed.
+    /// slot it leaves unnamed. The last slice lists byte-sized register
+    /// positions; packed registers are intrinsically confined to five bits.
     fn float_instructions()
     -> [(Vec<u8>, u32, [u8; 6], i64, u32, &'static [usize]); 13] {
-        let packed = (3_u16 | (4 << 5) | (5 << 10)).to_le_bytes();
         let g32 = ((2_u32 << 21) | (3 << 16) | 8).to_le_bytes();
         [
             (
@@ -874,16 +1118,9 @@ mod tests {
                 0,
                 &[3, 4],
             ),
+            (vec![220, 86, 0, 131, 20], 86, [3, 4, 5, 0, 0, 0], 0, 0, &[]),
             (
-                vec![220, 86, 0, packed[0], packed[1]],
-                86,
-                [3, 4, 5, 0, 0, 0],
-                0,
-                0,
-                &[],
-            ),
-            (
-                vec![220, 113, 0, packed[0], packed[1]],
+                vec![220, 113, 0, 131, 20],
                 113,
                 [3, 4, 5, 0, 0, 0],
                 0,
@@ -966,7 +1203,10 @@ mod tests {
             let decoded =
                 &program.function_by_record(7).unwrap().instructions[0];
 
-            assert_eq!(decoded.opcode, EXTENDED_BASE + opcode);
+            assert_eq!(
+                decoded.opcode,
+                Opcode::from_tag(Opcode::Trap.tag() + opcode as u16).unwrap(),
+            );
             assert_eq!(decoded.regs, registers);
             assert_eq!(decoded.immediate, immediate);
             assert_eq!(decoded.aux, aux);
@@ -980,9 +1220,8 @@ mod tests {
 
     #[test]
     fn rejects_a_float_register_outside_the_bank() {
-        // A packed word names no register outside the bank, five bits
-        // reaching no such number, so only the slots an encoding spells one
-        // byte at a time can carry one.
+        // Every scalar float operand names an explicit byte-sized register;
+        // each such slot is independently range-checked.
         for (code, .., slots) in float_instructions() {
             for slot in slots {
                 let mut named = code.clone();
@@ -1005,7 +1244,7 @@ mod tests {
             code.extend_from_slice(&[0, 0, 0, 0, 0]);
             assert_eq!(
                 decode(&[function(&code)]).unwrap_err().kind(),
-                ErrorKind::UnsupportedInstruction,
+                ErrorKind::InvalidModule,
             );
         }
     }

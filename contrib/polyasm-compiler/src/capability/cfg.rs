@@ -7,6 +7,33 @@ use crate::{
     graph::{BlockId, Function},
 };
 
+macro_rules! natural_loop_members {
+    ($from:expr, $header:expr, $cfg:expr, $block_count:expr) => {{
+        let from = $from;
+        let header = $header;
+        let cfg = $cfg;
+        let mut members = ::alloc::vec![false; $block_count];
+        members[header as usize] = true;
+        members[from as usize] = true;
+        let mut stack = if from == header {
+            ::alloc::vec::Vec::new()
+        } else {
+            ::alloc::vec![from]
+        };
+        while let Some(block) = stack.pop() {
+            for &predecessor in cfg.predecessors(block) {
+                if !members[predecessor as usize] {
+                    members[predecessor as usize] = true;
+                    stack.push(predecessor);
+                }
+            }
+        }
+        members
+    }};
+}
+
+pub(crate) use natural_loop_members;
+
 /// Validated control-flow information for one function.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FunctionCfg {
@@ -111,7 +138,7 @@ fn find_back_edges(
 mod tests {
     use alloc::vec;
 
-    use super::build;
+    use super::{build, natural_loop_members};
     use crate::graph::{BasicBlock, Function, Signature, Terminator};
 
     #[test]
@@ -126,6 +153,10 @@ mod tests {
         assert_eq!(cfg.successors(0), &[1]);
         assert_eq!(cfg.predecessors(0), &[1]);
         assert_eq!(cfg.back_edges(), &[(1, 0)]);
+        assert_eq!(
+            natural_loop_members!(1, 0, &cfg, function.blocks.len()),
+            vec![true, true, false]
+        );
         assert_eq!(cfg.reachable_blocks(), 2);
         assert!(!cfg.is_reachable(2));
     }

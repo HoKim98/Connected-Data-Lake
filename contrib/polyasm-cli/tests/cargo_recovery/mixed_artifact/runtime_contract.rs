@@ -100,12 +100,13 @@ fn assert_runtime_dynamic_pulley_contract(module: &polyasm::Module) {
             .relocations()
             .iter()
             .filter(|relocation| {
-                relocation.target() == polyasm::pulley::RelocationTarget::Data
+                relocation.target()
+                    == polyasm::executable::RelocationTarget::Data
             })
             .filter_map(|relocation| {
                 pulley.data().get(relocation.target_index() as usize)
             })
-            .map(polyasm::pulley::Data::name)
+            .map(polyasm::executable::Data::name)
             .collect::<Vec<_>>()
     };
     let sampled_data = data_names(samples);
@@ -152,7 +153,7 @@ fn assert_runtime_dynamic_pulley_contract(module: &polyasm::Module) {
 
 fn direct_pulley_record(
     module: &polyasm::Module,
-    pulley: &polyasm::pulley::Image,
+    pulley: &polyasm::executable::Image,
     item: &str,
 ) -> u32 {
     let name = direct_source_function(module, item).name();
@@ -172,7 +173,7 @@ fn direct_pulley_record(
 }
 
 fn reachable_pulley_functions(
-    pulley: &polyasm::pulley::Image,
+    pulley: &polyasm::executable::Image,
     entry: u32,
 ) -> Vec<u32> {
     let mut reachable = Vec::new();
@@ -190,7 +191,8 @@ fn reachable_pulley_functions(
             },
         );
         for target in body.relocations().iter().filter_map(|relocation| {
-            (relocation.target() == polyasm::pulley::RelocationTarget::Function)
+            (relocation.target()
+                == polyasm::executable::RelocationTarget::Function)
                 .then_some(relocation.target_index())
         }) {
             pending.push(target);
@@ -264,14 +266,14 @@ fn assert_runtime_clock_run(
     let directory = TemporaryDirectory::new();
     let artifact = directory.path().join(format!("{function}.poly"));
     let runtime_index = u32::try_from(runtime_index).unwrap();
-    let mut runtime_pulley = polyasm::pulley::Image::new(pulley_entry);
+    let mut runtime_pulley = polyasm::executable::Image::new(pulley_entry);
     for function in source_pulley.functions().iter().cloned() {
         runtime_pulley.push_function(function);
     }
     for data in source_pulley.data().iter().cloned() {
         runtime_pulley.push_data(data);
     }
-    let runtime_pulley = polyasm::pulley::encode(&runtime_pulley).unwrap();
+    let runtime_pulley = polyasm::executable::encode(&runtime_pulley).unwrap();
     let mut runtime_module = polyasm::Module::new(module.memory_pages());
     runtime_module.set_entry(runtime_index);
     for source in module.sources().iter().cloned() {
@@ -281,7 +283,9 @@ fn assert_runtime_clock_run(
         runtime_module.push_function(function);
     }
     for section in module.sections() {
-        if section.standardized_kind() == Some(polyasm::SectionKind::Pulley32) {
+        if section.standardized_kind()
+            == Some(polyasm::SectionKind::PolyasmExecutable)
+        {
             runtime_module.push_section(runtime_pulley.clone());
         } else {
             runtime_module.push_section(section.clone());
@@ -335,8 +339,22 @@ fn assert_runtime_clock_run(
             })
             .collect::<Vec<_>>();
         assert!(!prepared.is_empty());
+        let executed = stdout
+            .lines()
+            .filter(|line| {
+                line.starts_with("executed:")
+                    && report_field(line, "function")
+                        == Some(runtime_index.as_str())
+            })
+            .collect::<Vec<_>>();
+        assert!(!executed.is_empty());
         for route in &routed {
             let identity = ReportIdentity::from_line(route);
+            let execution_identity = |line: &str| {
+                let mut identity = ReportIdentity::from_line(line);
+                identity.scope = format!("Some({})", identity.scope);
+                identity
+            };
             assert_eq!(
                 prepared
                     .iter()
@@ -344,6 +362,28 @@ fn assert_runtime_clock_run(
                     .count(),
                 1,
                 "runtime {function} route has no exact unique preparation identity {identity:?}",
+            );
+            let matching = executed
+                .iter()
+                .copied()
+                .filter(|line| execution_identity(line) == identity)
+                .collect::<Vec<_>>();
+            assert_eq!(
+                matching.len(),
+                1,
+                "runtime {function} route has no exact unique execution identity {identity:?}",
+            );
+            assert_eq!(
+                report_field(matching[0], "fallback-engine"),
+                report_field(route, "fallback-engine"),
+                "runtime {function} route and execution name different engines",
+            );
+            let mut wrong_identity = identity.clone();
+            wrong_identity.invocation = u64::MAX;
+            assert!(
+                executed
+                    .iter()
+                    .all(|line| execution_identity(line) != wrong_identity)
             );
         }
         let expected = format!("{expected}\n");

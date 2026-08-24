@@ -1,6 +1,6 @@
 use alloc::{string::String, vec, vec::Vec};
 
-use polyasm::{Function, Instruction, Module, Opcode, Syscall, ValueType};
+use polyasm::{Instruction, Module, Opcode, Syscall, ValueType};
 use polyasm_compiler::{
     AnalysisHints, GlobalPlacementProof,
     cost::{CostModel, Workload},
@@ -32,7 +32,7 @@ fn visit_counter_overflow_fails_closed() {
 fn verified_closed_call_executes_from_the_specialized_graph() {
     let _memory = crate::memory::lock_default_memory();
     let mut module = Module::new(1);
-    let entry = module.push_function(Function::new(
+    let entry = module.push_function(explicit_function(
         "caller",
         vec![],
         Some(ValueType::U32),
@@ -42,7 +42,7 @@ fn verified_closed_call_executes_from_the_specialized_graph() {
             Instruction::return_(ValueType::U32, 0),
         ],
     ));
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "callee",
         vec![],
         Some(ValueType::U32),
@@ -150,7 +150,7 @@ fn function_dispatches_share_one_call_depth_limit() {
 #[test]
 fn source_call_limit_fallback_observes_the_actual_branch() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "callee",
         vec![],
         Some(ValueType::U32),
@@ -160,7 +160,7 @@ fn source_call_limit_fallback_observes_the_actual_branch() {
             Instruction::return_(ValueType::U32, 0),
         ],
     ));
-    let entry = module.push_function(Function::new(
+    let entry = module.push_function(explicit_function(
         "conditional_caller",
         vec![ValueType::U32],
         Some(ValueType::U32),
@@ -253,7 +253,7 @@ fn rolls_back_failed_offload_before_exact_wasm_fallback() {
 #[test]
 fn records_a_failed_wasm_fallback_without_claiming_completion() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "divide",
         vec![ValueType::U32],
         Some(ValueType::U32),
@@ -291,7 +291,7 @@ fn records_a_failed_wasm_fallback_without_claiming_completion() {
 #[test]
 fn effect_policy_snapshots_only_a_retryable_guest_memory_write() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "store",
         vec![],
         Some(ValueType::U64),
@@ -337,7 +337,7 @@ fn effect_policy_snapshots_only_a_retryable_guest_memory_write() {
 #[test]
 fn executes_dynamic_memory_as_a_guarded_wasm_region() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "memory",
         vec![],
         Some(ValueType::I32),
@@ -380,7 +380,7 @@ fn executes_dynamic_memory_as_a_guarded_wasm_region() {
 #[test]
 fn preserves_epipe_host_abi_through_the_wasm_fallback() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "receive",
         vec![ValueType::U64; 3],
         Some(ValueType::U64),
@@ -436,7 +436,7 @@ fn preserves_epipe_host_abi_through_the_wasm_fallback() {
 #[test]
 fn creates_and_executes_an_atomic_portable_fallback() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "atomic_add",
         vec![ValueType::U64, ValueType::U64],
         Some(ValueType::U64),

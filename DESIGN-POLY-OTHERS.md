@@ -1,7 +1,7 @@
 # PolyASM support-crate design
 
-Scope: `contrib/polyasm`, `contrib/polyasm-format`, `contrib/polyasm-frontend`,
-`contrib/polyasm-host`, `contrib/polyasm-cargo-example` and every `crates/` file PolyASM
+Scope: `contrib/polyasm`, `contrib/polyasm-format`, `contrib/polyasm-frontend`, `contrib/wasm-direct-pipe*`,
+`contrib/polyasm-host`, `contrib/polyasm-cargo-example`, `contrib/demo-cxl-guest-runner` and every `crates/` file PolyASM
 edits, each named in BLAME.md — the PolyASM Rust that is neither compiler, runtime nor
 `polytime` CLI. Anything not described here is removed.
 
@@ -11,15 +11,12 @@ The leaf crate: `#![no_std]` with `alloc` and **no dependency at all**, so every
 reads one definition; `little_endian_cursor!` and `little_endian_writer!` declare every
 fail-closed codec cursor and buffer once, each site naming only the accessors it reads.
 
-- **`container.rs`, `section.rs`, `error.rs`, `limits.rs`** — the v5 envelope: a
+- **`container.rs`, `section.rs`, `error.rs`, `limits.rs`** — the v6 envelope: a
   28-byte header (`POLY`, version `5`, `HAS_SECTIONS`, payload length, pages, entry,
   function and source counts), the domain records, then a section table keyed by kind,
   version and length. Integers are little-endian container storage, not a target byte
-  order, and an unknown section kind round-trips without authority.
-- **`pulley/`** — the canonical Pulley32 image: functions (name, linkage, calling
-  convention, `AbiParam` signature, code, relocations), data, and a syscall-ID field whose
-  `NO_SYSCALL_ID` sentinel marks a local definition. An import must name a registered
-  syscall, carry no code or relocation, and match its descriptor.
+  order, and an unknown section kind round-trips without authority. The absent-entry sentinel gains authority only from one verified `WorkLifecycle` section.
+- **`executable/`, `pulley/`** — public executable v1 owns distinct ABI/linkage/relocation types plus a length-framed, private-opcode instruction stream. Pulley enters only at one-way compiler translation and never appears decoded/runtime. Functions hold name/linkage/calling convention/typed signature/framed instructions/relocations; data has a syscall-ID whose `NO_SYSCALL_ID` marks local definitions. Imports must name registered syscalls, have no code/relocation and match descriptors.
 - **Atomic table.** Upstream Pulley names no atomic and no fence, so PolyASM owns
   `323..=421`: 14 operations × 7 spellings, then the fence, an opcode derived from operation
   and spelling — the one stable table the backend emits from and every lane decodes.
@@ -48,7 +45,7 @@ and its `stable_enum!`. `std = []` gates no item, no dependency and no test.
   spelling, so `Opcode::byte_order` is derived and no opcode means the machine's order.
 - **`model.rs`** — `Module` (pages, entry, functions, sources, sections) and `Function`
   (name, params, registers, result, code, hints, locations, `Always` scopes, source);
-  `Source` keeps exact bytes for debug-profile Rust recovery. `AlwaysScope` records what the
+  `Source` keeps exact bytes; debug adds a root scope, and Rust records select typed recovery plus every source/location archive, never downgrade. `AlwaysScope` records what the
   producer reported for a function, closure, statement or range; serialized, those bits are
   audit metadata, reanalyzed rather than trusted.
 - **`encode.rs`, `decode.rs`, `format.rs`, `error.rs`** — deterministic codecs over fixed
@@ -60,8 +57,8 @@ and its `stable_enum!`. `std = []` gates no item, no dependency and no test.
   terminator-terminated body; and an `AlwaysScope` sequence over the one partition
   `always_block_starts` publishes, which a consumer refining it restates its proofs into.
   Memory is fixed, so `MemoryGrow` is rejected. `PortableFallback` is cross-checked against
-  exactly one `Pulley32` section — same entry and count, name for name, and an
-  ABI-compatible or opaque-internal signature — and is that function's only instruction.
+  exactly one `PolyasmExecutable` section — same entry and count, name for name, and an
+  ABI-compatible or opaque-internal signature — and is that function's only instruction; Work-only modules may omit the ordinary entry, all others may not.
 - **`disassemble.rs`, `limits.rs`, `lib.rs`** — deterministic AI-readable text with no path
   back, recovery being the compiler's; and the language constants, `PAGE_SIZE` 65 536 and
   `LINEAR_MEMORY_BASE`.
@@ -116,7 +113,7 @@ hook: target, device and telemetry decisions are downstream, and `Current` stand
 
 Bridges `polyasm-runtime`'s `Host`/`PortableHost` onto the linked `wasm-direct-core` runtime,
 owning no engine, placement or format knowledge beyond the syscall descriptors and ABI types;
-`map_result` is its only error translation, an unmapped category becoming `InvalidData`.
+`map_result` is its only error translation, an unmapped category becoming `InvalidData`; tests consume the demo runner's public `epipe_cxl` provider through its crate boundary, never its source path.
 `lib.rs` declares the two repetitions once: `portable_host_override!`, `fixed_test_memory!`.
 
 - **`core_host.rs`** — `CoreAbi` receives guest offsets and a `dyn PortableGuestMemory`,
@@ -127,41 +124,28 @@ owning no engine, placement or format knowledge beyond the syscall descriptors a
   charged before the operation, short and failed transfers are not refunded, and unbounded
   ePipe run and spawn calls are unsupported. `finalize_work` moves no bytes and passes
   through unbudgeted; swallowing it would deallocate fixed memory a child lease still owns.
-- **`linked_core_abi.rs`** — the bridge to linked builtins (clock, filesystem, pipe, socket,
-  and ePipe under `epipe-runtime`). Only entries completing before they return NIL are
-  exposed: the call runs in one guest-memory scope over the fixed allocation, the return
-  slot is bounds-, alignment- and overlap-checked against every guest range, and an escaping
-  child is leased, dropped there and reported unsupported. `LinkedWorkCoreAbi` may return
-  real child IDs: it leases before exposing one, and `finalize_work` closes the subtree
-  while the parent is still alive.
+- **`linked_core_abi.rs`** — the bridge to linked builtins (clock, filesystem, pipe, socket/stream,
+  and ePipe under `epipe-runtime`). Normal `runtime` selects only core `runtime` and named
+  builtins; concrete `edma-blocking` belongs to dev/test. Only entries completing before NIL
+  are exposed in one guest-memory scope over fixed allocation; the return slot is bounds-,
+  alignment- and overlap-checked against every guest range, and an escaping child is leased,
+  dropped there and reported unsupported. `LinkedWorkCoreAbi` may return real child IDs: it
+  leases before exposing one (including multishot accept), and `finalize_work` closes the subtree while the parent lives.
 
-## 6. `crates/` — the gateway, its measurement client and the core beneath
+## 6. Host gateways, comparison runners and the core beneath
 
-`src/gateway/polyasm.rs` under feature `polyasm-engine`; `gateway-wasmtime` is the compared
-engine, `gateway.rs` feature-selects that set so a build refuses a kind with no engine, and
-neither closure reaches the other. `watcher.rs` decides a kind by file extension alone,
-admitting `.poly` beside `.so` and `.wasm`, so `services/s3` is served unchanged, dropping
-Wasmtime deletes one arm, and `bench.rs` under `main.rs`'s `bench` feature refuses `.poly`.
-`wasm-direct-core` names no suite feature: `imp_abort`, `path` tests, `PAGE_EXP` and each
-`epipe` item carry their own gate. `work::compiler_id("rpc", "http")` is a `const`, so the
-loader dispatches a number. Five nonzero operator boundaries — Poll, heap alloc and heap
-dealloc calls, input and output bytes — become one `WorkDemand::service_budget`, `Workload {
-queries: 1, .. }` and a `BudgetedCorePortableHost` reset before each request. The registered
-factory holds only the host-free `Send + Sync` `PolyasmWorkModule`; each handler installs one
-`LinkedWorkCoreAbi` over one reused fixed-memory work. A request finalizes real `Dealloc`,
-then fails closed unless its selected-plan join, optimal plan and four-lane coverage verify;
-each artifact's first success publishes one `POLYASM_WORK_EXECUTION` record.
+`src/gateway/polyasm.rs` (`polyasm-engine`) is disjoint from `gateway-wasmtime`.
+`gateway/evidence.rs` accepts only `s3`, `get-http` or `log-filter-http` tags and, without
+basename authority, joins loaded bytes/request cell/actual completion/response oracle.
+Only `watcher.rs` chooses `.poly`/`.so`/`.wasm`; unchanged S3/HTTP guests share one gateway.
+scenarios/log-filter-local runs the unchanged pipe guest per Wasmtime/PolyASM engine. Fresh fds capture calls; exact bytes pass native-regex then host SHA-256. PolyASM v5 receipts bind equal typed/loaded bytes, invocation and four real lanes; timed reports keep body/chunks/raw boundary.
+wasm-direct-core has no suite feature; no-std gates cover abort/allocator, path/page and ePipe/runtime TLS. Node/NodeInstance closes zero-source Consumed; three no-std facades import protected pipe/FileSrc/Sha256Sum. CXL headers: host-only; PolyASM: no medium endian. foreign-lang-items keeps allocator/exports artifact-owned. fd Drop/close/transfer consumes once; borrow never closes. Futures pin pre-poll. Connect owns address, awaits POLLOUT, checks SO_ERROR. Const work::compiler_id("rpc","http") dispatches numerically.
+Poll/heap alloc-dealloc/I/O bytes form one nonzero WorkDemand::service_budget with `Workload { queries: 1, .. }` and request-reset BudgetedCorePortableHost; factory retains the module. First untagged alone measures a disposable lifecycle; tagged never. Cancellation terminally drops future/lease. Handlers cache optimum/reset host/finish Dealloc/reinitialize; errors evict. Hello v2/S3 v7 bind digest/optimum/typed output and ordered nonempty lane:target:engine:invocation:epoch:region:completion receipts with repeated bases; lane/engine counts differ from S3's four retained candidates/cells.
 
-`src/bench_http.rs` under feature `bench-http` is the signed S3 measurement client and
-carries no execution engine, so one binary measures both one-engine gateways. `--s3-datetime`
-fixes the signature, so one signed encoding is replayed by every warmup and sample and only
-the round trip is timed. A `PUT` body defaults to the streaming `aws-chunked` payload the
-unchanged object routes require, its seed signature covering a `content-length` known before
-the first chunk is signed; `--transfer-encoding-chunked` and `--chunk-header-byte-delay-ms`
-write one chunk per transfer, and `--timeout-ms` is observed at every I/O boundary.
-`wasm-direct-s3v4` owns the client half of its verifier and `wasm-direct-http` an
-`HttpMethod: FromStr`, so no canonicalization or method table exists twice. One `key=value`
-line reports the `--samples` median.
+Blocking dev/test eDMA: no EAGAIN self-wake; EBADF Err. I/O/accept leases one OFD; splice two. Syscalls use leases; poll(-1) dups. Cancel clears waker→eventfd→join. RAII permits=64; overflow EBUSY; exits return it. Connect owns OFD, waits. Runtime parks only for valid-target raw wakers; inbox lock+unpark closes pre/post-park/last-drop; else block_on fails. io_uring retries -EAGAIN; other negative CQEs Err.
+
+Pre-Cargo: CARGO_INCREMENTAL=0. Python hashes sorted path+bytes for regular nonsymlink rustc/Cargo, sole driver/backend SO, paired host/PolyASM rlib/rmeta and sole host libstd SO; hardlinks valid. GUEST_TARGET: equal bytes reuse; change switches retained dir; post-PolyASM digest matches. Roles reuse crates. Exact sudo -n binds engine UID/capability/kernel+BPF fingerprints, probes routes/responses, pairs raw intervals; runners bind numeric foo/bench-empty, 42 and bytes.
+s3v4 owns signing; HTTP owns methods/body prefetch/URL serde/core paths. Content-Length streams exact raw bytes; only chunked transfer parses chunks. Artifact inference excludes pacing; route-client groups die at the 30s deadline. HTTP readiness/warmup/measured calls use monotonic()+30s; readiness=min(call,route). Client/gateway sessions/PGIDs separate; cleanup: TERM→KILL→communicate→group-gone.
 
 ## 7. `polyasm-cargo-example` — the mixed guest
 
@@ -195,6 +179,6 @@ or macro invocation, a null allocator and a looping panic handler — one artifa
 - No native byte order: opcode identity in the 16-byte instruction and the Pulley atomics
   alike, so an unnamed access has none. No digest or checksum: explicit magic, version,
   length and record checks reject every malformed container; only `work::compiler_id` folds.
-- No `libc`, no external runtime, no shell script, no verification-only crate or code path:
+- One crate/API owns each campaign schema/scalar ePipe provider/getrandom/rust build-helper/Cranelift wrapper flag/portable-atomic version/detect/outline/table/lock/macro/intrinsics/interrupt source; inclusions never reverse. No `libc`, external runtime, shell script, or verification-only crate/code path:
   `wasm-direct-core` is the only operating-system boundary, reached through an explicit
   `polyasm-host` provider whose features are named one by one, never a suite such as `std`.

@@ -11,6 +11,8 @@ where
     #[cfg(feature = "compiler")]
     pub(super) bootstrap_reachability: Vec<u32>,
     #[cfg(feature = "compiler")]
+    pub(super) cost: BuiltinCost,
+    #[cfg(feature = "compiler")]
     pub(super) demand: Option<WorkDemandState>,
     #[cfg(feature = "compiler")]
     pub(super) domain: Option<Arc<polyasm::Module>>,
@@ -19,6 +21,8 @@ where
     #[cfg(feature = "compiler")]
     pub(super) geometry: Option<WorkloadGeometry>,
     pub(super) host: H,
+    #[cfg(feature = "compiler")]
+    pub(super) measurement_clock: Option<MonotonicClock>,
     pub(super) memory: LinearMemory,
     #[cfg(feature = "compiler")]
     pub(super) snapshot: Option<MeasuredDemandSnapshot>,
@@ -31,6 +35,7 @@ pub(super) struct HybridWorkEngine<H>
 where
     H: WorkHost,
 {
+    cost: BuiltinCost,
     pub(super) demand: WorkDemandState,
     executor: HybridExecutor<H, LinearMemory, Tier1RegionExecutor>,
     optimizer: RuntimeOptimizer,
@@ -61,6 +66,8 @@ where
             #[cfg(feature = "compiler")]
             bootstrap_reachability,
             #[cfg(feature = "compiler")]
+            cost,
+            #[cfg(feature = "compiler")]
             demand,
             #[cfg(feature = "compiler")]
             domain,
@@ -69,6 +76,8 @@ where
             #[cfg(feature = "compiler")]
             geometry,
             host,
+            #[cfg(feature = "compiler")]
+            measurement_clock,
             memory,
             #[cfg(feature = "compiler")]
             snapshot,
@@ -89,7 +98,7 @@ where
             let regions = Tier1RegionExecutor::new(*placement.board());
             let mut executor = match (&demand, geometry, snapshot.as_ref()) {
                 (WorkDemandState::Conservative(demand), None, None) => {
-                    HybridExecutor::with_parts_and_roots(
+                    HybridExecutor::with_parts_and_cost_and_roots(
                         &domain,
                         memory,
                         host,
@@ -98,12 +107,13 @@ where
                         placement.workload(),
                         placement.environment(),
                         placement.hints(),
+                        &cost,
                         demand.roots(),
                     )?
                 }
                 (WorkDemandState::Bootstrap { .. }, Some(geometry), None)
                 | (WorkDemandState::Measured(_), Some(geometry), Some(_)) => {
-                    HybridExecutor::with_parts_for_measured_bootstrap_reachability(
+                    HybridExecutor::with_parts_and_cost_for_measured_bootstrap_reachability(
                         &domain,
                         memory,
                         host,
@@ -112,11 +122,18 @@ where
                         geometry,
                         placement.environment(),
                         placement.hints(),
+                        &cost,
                         &bootstrap_reachability,
                     )?
                 }
                 _ => return Err(missing_demand_bounds()),
             };
+            if let Some(clock) = measurement_clock {
+                if !matches!(demand, WorkDemandState::Conservative(_)) {
+                    return Err(missing_demand_bounds());
+                }
+                executor.begin_lane_measurement(&domain, clock)?;
+            }
             if let (WorkDemandState::Measured(_), Some(snapshot)) =
                 (&demand, snapshot.as_ref())
             {
@@ -127,12 +144,13 @@ where
                         placement.workload(),
                         placement.environment(),
                         placement.hints(),
-                        &PaperIndis2026,
+                        &cost,
                         snapshot,
                     )
                     .map_err(adaptive_runtime_error)?;
             }
             return Ok(Self::Hybrid(Box::new(HybridWorkEngine {
+                cost,
                 demand,
                 executor,
                 optimizer: RuntimeOptimizer::new(),
@@ -263,6 +281,14 @@ where
     }
 
     #[cfg(feature = "compiler")]
+    pub(super) fn module_digest(&self) -> ModuleDigest {
+        match self {
+            Self::Hybrid(state) => state.executor.module_digest(),
+            Self::Portable(_) => ModuleDigest::ZERO,
+        }
+    }
+
+    #[cfg(feature = "compiler")]
     pub(super) fn region_executions(&self) -> &[RegionExecution] {
         match self {
             Self::Hybrid(state) => state.executor.region_executions(),
@@ -320,12 +346,32 @@ where
                 state.placement.workload(),
                 state.placement.environment(),
                 state.placement.hints(),
-                &PaperIndis2026,
+                &state.cost,
                 &snapshot,
             )
             .map_err(adaptive_runtime_error)?;
         state.demand = WorkDemandState::Measured(replacement);
         Ok((update, snapshot))
+    }
+
+    #[cfg(feature = "compiler")]
+    #[inline]
+    pub(super) fn is_lane_measurement_active(&self) -> bool {
+        matches!(
+            self,
+            Self::Hybrid(state)
+                if state.executor.is_lane_measurement_active()
+        )
+    }
+
+    #[cfg(feature = "compiler")]
+    pub(super) fn finish_lane_measurement(
+        &mut self,
+    ) -> Result<LaneMeasurements> {
+        let Self::Hybrid(state) = self else {
+            return Err(missing_demand_bounds());
+        };
+        state.executor.finish_lane_measurement()
     }
 
     #[cfg(feature = "compiler")]
@@ -382,7 +428,7 @@ where
                     workload,
                     state.placement.environment_mut(),
                     hints,
-                    &PaperIndis2026,
+                    &state.cost,
                 )
             }
             Self::Portable(_) => Err(AdaptiveError::Runtime(invalid())),
@@ -414,7 +460,7 @@ where
                         workload,
                         replacement_placement.environment(),
                         replacement_placement.hints(),
-                        &PaperIndis2026,
+                        &state.cost,
                         replacement_demand.roots(),
                     )
                     .map_err(adaptive_runtime_error)?;

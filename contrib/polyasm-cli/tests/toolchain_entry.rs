@@ -14,6 +14,7 @@ const RUST_TOOLCHAIN: &str = "+polyasm-stage1";
 fn link_dead_code_keeps_one_hidden_source_entry_and_closes_dependency_symbols()
 {
     let directory = TemporaryDirectory::new();
+    let repository = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     let package = directory.path();
     let dependency = package.join("toolchain-entry-dependency");
     let target = package.join("target");
@@ -21,15 +22,9 @@ fn link_dead_code_keeps_one_hidden_source_entry_and_closes_dependency_symbols()
     fs::create_dir_all(dependency.join("src")).unwrap();
     fs::write(
         package.join("Cargo.toml"),
-        concat!(
-            "[package]\n",
-            "name = \"toolchain-entry-root\"\n",
-            "version = \"0.0.0\"\n",
-            "edition = \"2024\"\n\n",
-            "[lib]\n",
-            "crate-type = [\"cdylib\"]\n\n",
-            "[dependencies]\n",
-            "toolchain-entry-dependency = { path = \"toolchain-entry-dependency\" }\n",
+        format!(
+            "[package]\nname = \"toolchain-entry-root\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\npolyasm = {{ path = {:?}, default-features = false }}\ntoolchain-entry-dependency = {{ path = \"toolchain-entry-dependency\" }}\n",
+            repository.join("contrib/polyasm"),
         ),
     )
     .unwrap();
@@ -38,16 +33,40 @@ fn link_dead_code_keeps_one_hidden_source_entry_and_closes_dependency_symbols()
         r#"#![no_std]
 
 use core::panic::PanicInfo;
+use polyasm::property::{EBPF, arch, require_not_always};
 
 #[panic_handler]
 fn panic(_information: &PanicInfo<'_>) -> ! {
     loop {}
 }
 
+#[inline(never)]
+fn ordinary_no_fragment(value: u32) -> u128 {
+    u128::from(value).wrapping_add(1)
+}
+
+#[inline(never)]
+fn register_ordinary_no_fragment() {
+    require_not_always::<EBPF, arch::Ebpf, _>(ordinary_no_fragment);
+}
+
+#[inline(never)]
+fn register_zero_no_fragment() {
+    require_not_always::<EBPF, arch::Ebpf, _>(|| ordinary_no_fragment(3));
+}
+
+#[inline(never)]
+fn register_capturing_no_fragment(value: u32) {
+    require_not_always::<EBPF, arch::Ebpf, _>(move || ordinary_no_fragment(value));
+}
+
 pub fn polyasm_entry() -> u32 {
+    register_ordinary_no_fragment();
+    register_zero_no_fragment();
+    register_capturing_no_fragment(5);
     toolchain_entry_dependency::library_value()
         + toolchain_entry_dependency::allocator_probe() as u32
-        + 29
+        + 19
 }
 "#,
     )
@@ -105,6 +124,19 @@ unsafe fn copied_edge_sum(count: usize) -> u32 {
 }
 
 #[inline(never)]
+unsafe fn fill_bytes(destination: *mut u8, value: u8, count: usize) {
+    unsafe { ptr::write_bytes(destination, value, count) }
+}
+
+#[inline(never)]
+unsafe fn filled_edge_sum(count: usize, value: u8) -> u32 {
+    let mut output = MaybeUninit::<[u8; 64]>::uninit();
+    unsafe { fill_bytes(output.as_mut_ptr().cast(), value, count) };
+    let output = unsafe { output.assume_init() };
+    u32::from(output[0]) + u32::from(output[63])
+}
+
+#[inline(never)]
 pub fn allocator_probe() -> usize {
     let layout = unsafe { Layout::from_size_align_unchecked(8, 8) };
     unsafe { alloc::alloc::alloc(layout) as usize }
@@ -117,7 +149,7 @@ pub fn polyasm_entry() -> u32 {
 
 #[inline(never)]
 pub fn library_value() -> u32 {
-    polyasm_entry() + unsafe { copied_edge_sum(64) }
+    polyasm_entry() + unsafe { copied_edge_sum(64) } + unsafe { filled_edge_sum(64, 5) }
 }
 "#,
     )
@@ -168,11 +200,12 @@ pub fn library_value() -> u32 {
         .sections()
         .iter()
         .find(|section| {
-            section.standardized_kind() == Some(polyasm::SectionKind::Pulley32)
+            section.standardized_kind()
+                == Some(polyasm::SectionKind::PolyasmExecutable)
         })
-        .expect("final image has no Pulley32 section");
-    let pulley = polyasm::pulley::decode(section).unwrap();
-    let allocator_objects = files_below(&target)
+        .expect("final image has no PolyASM executable section");
+    let executable = polyasm::executable::decode(section).unwrap();
+    let private_objects = files_below(&target)
         .into_iter()
         .filter_map(|path| {
             let bytes = fs::read(&path).unwrap();
@@ -185,6 +218,9 @@ pub fn library_value() -> u32 {
                 })
                 .map(|object| (path, object))
         })
+        .collect::<Vec<_>>();
+    let allocator_objects = private_objects
+        .iter()
         .filter(|(_, object)| object.crate_name.ends_with(".allocator"))
         .collect::<Vec<_>>();
     assert_eq!(
@@ -207,14 +243,93 @@ pub fn library_value() -> u32 {
     );
     assert_eq!(
         allocator_sentinels[0].linkage,
-        polyasm::pulley::Linkage::Export,
+        PrivateLinkage::Export,
         "the private allocator sentinel is not an exported linker root",
     );
     assert!(
         allocator_sentinels[0].defined,
         "the private allocator sentinel has no definition",
     );
-    let entry = &pulley.functions()[usize::try_from(pulley.entry()).unwrap()];
+    assert_eq!(
+        allocator_sentinels[0].callable_kind,
+        PrivateCallableKind::Function,
+        "the private allocator definition lost its explicit callable kind",
+    );
+    let private_callable =
+        |needle: &str, direct: bool, kind: PrivateCallableKind| {
+            let matches = private_objects
+                .iter()
+                .flat_map(|(_, object)| object.functions.iter())
+                .filter(|function| {
+                    function.defined
+                        && function.callable_kind == kind
+                        && if direct {
+                            is_direct_source_function(&function.name, needle)
+                        } else {
+                            function.name.contains(needle)
+                        }
+                })
+                .collect::<Vec<_>>();
+            assert_eq!(
+                matches.len(),
+                1,
+                "private callable {needle} has no unique {kind:?} definition: {matches:?}",
+            );
+            matches[0].name.clone()
+        };
+    let ordinary_name = private_callable(
+        "ordinary_no_fragment",
+        true,
+        PrivateCallableKind::Function,
+    );
+    let zero_name = private_callable(
+        "register_zero_no_fragment",
+        false,
+        PrivateCallableKind::Closure,
+    );
+    let capturing_name = private_callable(
+        "register_capturing_no_fragment",
+        false,
+        PrivateCallableKind::Closure,
+    );
+    for (name, kind) in [
+        (ordinary_name, polyasm::AlwaysScopeKind::Function),
+        (zero_name, polyasm::AlwaysScopeKind::Closure),
+        (capturing_name, polyasm::AlwaysScopeKind::Closure),
+    ] {
+        let matches = module
+            .functions()
+            .iter()
+            .enumerate()
+            .filter(|(_, function)| function.name() == name)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            matches.len(),
+            1,
+            "linked public image lost exact POBJ callable {name}: {matches:?}",
+        );
+        let (index, function) = matches[0];
+        assert_eq!(
+            function.code(),
+            &[polyasm::Instruction::portable_fallback(index as u32)],
+            "linked no-fragment callable {name} is not its self fallback",
+        );
+        let roots = function
+            .always_scopes()
+            .iter()
+            .filter(|scope| {
+                scope.block() == u32::MAX && scope.instruction() == u32::MAX
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(roots.len(), 1, "linked callable {name} has no unique root");
+        assert_eq!(
+            roots[0].kind(),
+            kind,
+            "linked callable {name} disagrees with its exact POBJ kind",
+        );
+    }
+    let entry =
+        &executable.functions()[usize::try_from(executable.entry()).unwrap()];
     assert!(
         is_direct_source_function(entry.name(), "polyasm_entry")
             && entry.name().contains("toolchain_entry_root"),
@@ -223,11 +338,11 @@ pub fn library_value() -> u32 {
     );
     assert_eq!(
         entry.linkage(),
-        polyasm::pulley::Linkage::Hidden,
+        polyasm::executable::Linkage::Hidden,
         "the compiler-selected source entry was internalized or exported",
     );
 
-    let source_entries = pulley
+    let source_entries = executable
         .functions()
         .iter()
         .filter(|function| {
@@ -250,24 +365,24 @@ pub fn library_value() -> u32 {
     );
     assert_eq!(
         dependency_entry.linkage(),
-        polyasm::pulley::Linkage::Hidden,
+        polyasm::executable::Linkage::Hidden,
         "the dependency entry escaped hidden Rust linkage",
     );
 
     assert_internal_function_count(
-        &pulley,
+        &executable,
         ALLOCATOR_SENTINEL,
         1,
-        Some(polyasm::pulley::Linkage::Export),
+        Some(polyasm::executable::Linkage::Export),
     );
     assert_internal_function_count(
-        &pulley,
+        &executable,
         RUST_ALLOC,
         1,
         // The compiler-generated allocator wrapper is an exported symbolic
         // closure root. Linkage in the closed image is audit metadata and is
         // never runtime lookup authority.
-        Some(polyasm::pulley::Linkage::Export),
+        Some(polyasm::executable::Linkage::Export),
     );
     for pruned in [
         "__rust_alloc_zeroed",
@@ -278,10 +393,10 @@ pub fn library_value() -> u32 {
         "__rdl_dealloc",
         "__rdl_realloc",
     ] {
-        assert_internal_function_count(&pulley, pruned, 0, None);
+        assert_internal_function_count(&executable, pruned, 0, None);
     }
 
-    let memcpy = pulley
+    let memcpy = executable
         .functions()
         .iter()
         .filter(|function| function.name() == "__polyasm_internal_memcpy")
@@ -293,28 +408,86 @@ pub fn library_value() -> u32 {
     );
     assert_eq!(
         memcpy[0].linkage(),
-        polyasm::pulley::Linkage::Local,
+        polyasm::executable::Linkage::Local,
         "the compiler-reserved memcpy helper escaped local linkage",
     );
-    for absent in [
-        "__polyasm_internal_memcmp",
-        "__polyasm_internal_memmove",
-        "__polyasm_internal_memset",
+    let memcpy_instructions = memcpy[0].instructions().collect::<Vec<_>>();
+    for (opcode, expected) in [
+        (polyasm::executable::Opcode::Zext32, 6),
+        (polyasm::executable::Opcode::XLoad64LeZ, 9),
+        (polyasm::executable::Opcode::XStore64LeZ, 9),
+        (polyasm::executable::Opcode::XLoad8U32Z, 1),
+        (polyasm::executable::Opcode::XStore8Z, 1),
+        (polyasm::executable::Opcode::BrIfXugteq32U8, 2),
+        (polyasm::executable::Opcode::BrIf, 5),
     ] {
+        assert_eq!(
+            memcpy_instructions
+                .iter()
+                .filter(|instruction| instruction.opcode() == opcode)
+                .count(),
+            expected,
+            "the compiler memcpy helper lost its bounded 64/8/1-byte shape: {memcpy_instructions:?}",
+        );
+    }
+    assert!(
+        memcpy[0].relocations().is_empty(),
+        "the closed memcpy helper unexpectedly calls outside itself",
+    );
+
+    let memset = executable
+        .functions()
+        .iter()
+        .filter(|function| function.name() == "__polyasm_internal_memset")
+        .collect::<Vec<_>>();
+    assert_eq!(
+        memset.len(),
+        1,
+        "the dependency-origin compiler memset helper was not coalesced exactly once: {memset:?}",
+    );
+    assert_eq!(
+        memset[0].linkage(),
+        polyasm::executable::Linkage::Local,
+        "the compiler-reserved memset helper escaped local linkage",
+    );
+    let memset_instructions = memset[0].instructions().collect::<Vec<_>>();
+    for (opcode, expected) in [
+        (polyasm::executable::Opcode::Zext32, 3),
+        (polyasm::executable::Opcode::XLoad64LeZ, 0),
+        (polyasm::executable::Opcode::XStore64LeZ, 9),
+        (polyasm::executable::Opcode::XLoad8U32Z, 0),
+        (polyasm::executable::Opcode::XStore8Z, 1),
+        (polyasm::executable::Opcode::BrIfXugteq32U8, 2),
+        (polyasm::executable::Opcode::BrIf, 4),
+    ] {
+        assert_eq!(
+            memset_instructions
+                .iter()
+                .filter(|instruction| instruction.opcode() == opcode)
+                .count(),
+            expected,
+            "the compiler memset helper lost its bounded 64/8/1-byte shape: {memset_instructions:?}",
+        );
+    }
+    assert!(
+        memset[0].relocations().is_empty(),
+        "the closed memset helper unexpectedly calls outside itself",
+    );
+    for absent in ["__polyasm_internal_memcmp", "__polyasm_internal_memmove"] {
         assert!(
-            pulley
+            executable
                 .functions()
                 .iter()
                 .all(|function| function.name() != absent),
             "unused compiler-reserved helper {absent} survived final reachability",
         );
     }
-    let helper_index = pulley
+    let helper_index = executable
         .functions()
         .iter()
         .position(|function| function.name() == "__polyasm_internal_memcpy")
         .unwrap() as u32;
-    let helper_relocations = pulley
+    let helper_relocations = executable
         .functions()
         .iter()
         .flat_map(|function| function.relocations())
@@ -326,10 +499,35 @@ pub fn library_value() -> u32 {
     );
     assert!(
         helper_relocations.iter().all(|relocation| {
-            relocation.target() == polyasm::pulley::RelocationTarget::Function
+            relocation.target()
+                == polyasm::executable::RelocationTarget::Function
                 && relocation.target_index() == helper_index
         }),
         "a memcpy call was not closed to the one coalesced helper: {helper_relocations:?}",
+    );
+
+    let memset_index = executable
+        .functions()
+        .iter()
+        .position(|function| function.name() == "__polyasm_internal_memset")
+        .unwrap() as u32;
+    let memset_relocations = executable
+        .functions()
+        .iter()
+        .flat_map(|function| function.relocations())
+        .filter(|relocation| relocation.name() == "__polyasm_internal_memset")
+        .collect::<Vec<_>>();
+    assert!(
+        !memset_relocations.is_empty(),
+        "the reachable program lost every memset relocation",
+    );
+    assert!(
+        memset_relocations.iter().all(|relocation| {
+            relocation.target()
+                == polyasm::executable::RelocationTarget::Function
+                && relocation.target_index() == memset_index
+        }),
+        "a memset call was not closed to the one coalesced helper: {memset_relocations:?}",
     );
 
     let mut run = Command::new(env!("CARGO_BIN_EXE_polytime"));
@@ -338,10 +536,40 @@ pub fn library_value() -> u32 {
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "42\n");
 }
 
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum PrivateCallableKind {
+    Unknown,
+    Function,
+    Closure,
+}
+
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+enum PrivateLinkage {
+    Import,
+    Local,
+    Hidden,
+    Preemptible,
+    Export,
+}
+
+impl PrivateLinkage {
+    fn from_byte(value: u8) -> Option<Self> {
+        Some(match value {
+            0 => Self::Import,
+            1 => Self::Local,
+            2 => Self::Hidden,
+            3 => Self::Preemptible,
+            4 => Self::Export,
+            _ => return None,
+        })
+    }
+}
+
 #[derive(Debug)]
 struct PrivateFunction {
+    callable_kind: PrivateCallableKind,
     defined: bool,
-    linkage: polyasm::pulley::Linkage,
+    linkage: PrivateLinkage,
     name: String,
 }
 
@@ -358,7 +586,7 @@ fn decode_private_object(
         return Ok(None);
     }
     let mut reader = PrivateReader::new(bytes);
-    if reader.bytes(4)? != b"POBJ" || reader.u16()? != 7 || reader.u16()? != 0 {
+    if reader.bytes(4)? != b"POBJ" || reader.u16()? != 9 || reader.u16()? != 0 {
         return Err("unsupported compiler-private object header".to_owned());
     }
     let crate_name = reader.string()?;
@@ -373,16 +601,30 @@ fn decode_private_object(
     let mut functions = Vec::new();
     for _ in 0..reader.count()? {
         let name = reader.string()?;
-        let linkage = polyasm::pulley::Linkage::from_byte(reader.byte()?)
+        let linkage = PrivateLinkage::from_byte(reader.byte()?)
             .ok_or_else(|| format!("invalid private linkage for {name}"))?;
         reader.byte()?;
-        reader.u16()?;
+        let flags = reader.u16()?;
+        if flags & !0b111 != 0 {
+            return Err(format!("unknown private function flags for {name}"));
+        }
+        let callable_kind = match flags & 0b110 {
+            0 => PrivateCallableKind::Unknown,
+            0b010 => PrivateCallableKind::Function,
+            0b100 => PrivateCallableKind::Closure,
+            _ => {
+                return Err(format!(
+                    "conflicting private callable flags for {name}"
+                ));
+            }
+        };
         reader.u32()?;
         reader.skip_abi()?;
         reader.skip_abi()?;
         let defined = reader.optional_blob()?;
         reader.skip_relocations()?;
         functions.push(PrivateFunction {
+            callable_kind,
             defined,
             linkage,
             name,
@@ -491,12 +733,12 @@ impl<'a> PrivateReader<'a> {
 }
 
 fn assert_internal_function_count(
-    pulley: &polyasm::pulley::Image,
+    executable: &polyasm::executable::Image,
     item: &str,
     expected: usize,
-    linkage: Option<polyasm::pulley::Linkage>,
+    linkage: Option<polyasm::executable::Linkage>,
 ) {
-    let functions = pulley
+    let functions = executable
         .functions()
         .iter()
         .filter(|function| is_internal_symbol(function.name(), item))

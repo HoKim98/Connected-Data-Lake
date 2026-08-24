@@ -52,7 +52,7 @@ sequential loops do not multiply each other or pre-/post-loop regions, nested
 loops multiply only their shared members, and a distinct loop header or member
 on the final non-latch exit is charged once beyond its bounded latch visits. An
 irreducible/overlapping cycle that cannot be modeled exactly fails closed. For at
-most 16 executor-ready activations, 4096 regions, 16 executor-ready candidates
+most 16 executor-ready activations, 65,536 regions, 16 executor-ready candidates
 per region, and 4,194,304
 state-candidate evaluations, the planner exhausts every activation subset and
 therefore returns the exact minimum of that declared model. Larger searches,
@@ -294,6 +294,7 @@ cd 3rd/contrib/rust
     --set build.vendor=true \
     --set rust.omit-git-hash=true
 ./x test tests/ui/polyasm \
+    --force-rerun \
     --src "$PWD" \
     --stage 1 \
     --target polyasm-unknown-unknown \
@@ -351,6 +352,8 @@ cargo build --locked \
 
 POLYASM_MODULE='target/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly'
 ./target/debug/polytime validate "$POLYASM_MODULE"
+./target/debug/polytime disassemble "$POLYASM_MODULE"
+./target/debug/polytime inspect "$POLYASM_MODULE"
 ./target/debug/polytime run "$POLYASM_MODULE" --show-placement
 
 cargo test --locked \
@@ -360,6 +363,10 @@ cargo test --locked \
     --test cargo_recovery \
     -- --nocapture --test-threads=1
 ```
+
+`disassemble` prints the AI-readable instruction stream; `inspect` is the
+debugger view of retained source records, source locations, signatures, and
+fixed-memory metadata from that same Cargo-produced `.poly`.
 
 The checked-in root `Cargo.lock` is accepted unchanged by the fresh-source
 Cargo gates. Both the current-architecture selector test and the complete mixed
@@ -805,24 +812,26 @@ and checks the returned old value and final fixed-memory contents.
 ## Reproduce every Tier 1 target
 
 One function is deliberately valid for eBPF, XDP, Wasm, Rust recovery, and
-Verilog:
-
-```c
-uint32_t polyasm_entry(void) {
-    return 1U + 1U;
-}
-```
-
-Save the source above as `target/polyasm-tier1/tier1.c`. Create one `.poly`
-file with the source frontend and execute it:
+Verilog. Create the directory and save the exact Tier 1 test source:
 
 ```bash
 mkdir -p target/polyasm-tier1
+cat > target/polyasm-tier1/tier1.c <<'POLYASM_TIER1_C'
+uint32_t tier1(void) { return 2; }
+POLYASM_TIER1_C
+```
+
+Compile the default PolyASM target exactly as the Tier 1 test does, validate it,
+and run its portable interpreter route:
+
+```bash
 ./target/debug/polytime compile-c \
     target/polyasm-tier1/tier1.c \
+    --release \
     -o target/polyasm-tier1/tier1.poly
 
-./target/debug/polytime target/polyasm-tier1/tier1.poly
+./target/debug/polytime validate target/polyasm-tier1/tier1.poly
+./target/debug/polytime run target/polyasm-tier1/tier1.poly --interpreter
 ```
 
 The result is `2`. Every command below consumes those same verified bytecode
@@ -888,7 +897,7 @@ values `42` and `2` from the two JIT paths.
 The user-space engine is also tested against all 313 positive cases normalized from
 [`bpf_conformance` commit `5ec6ba9e02fcecb568e617855578710d1fedad87`](https://github.com/Alan-Jowett/bpf_conformance/tree/5ec6ba9e02fcecb568e617855578710d1fedad87/tests)
 and embedded in the test-only
-[`corpus.rs`](../polyasm-runtime/tests/ebpf/corpus.rs). The
+[`corpus.rs`](../polyasm-runtime/src/ebpf/conformance/corpus.rs). The
 repository gate parses the embedded rows, rejects duplicate IDs, executes every
 raw instruction stream through the production fixed-memory machine, checks its
 expected `r0` and initial-memory contract, and checks a zero canary outside the
@@ -992,6 +1001,15 @@ against caller-owned fixed memory. Production code does not call Icarus,
 Verilator, or another simulation library. Icarus is used only as an independent
 differential oracle for every scalar operator on all three boards; the atomic
 test separately checks every supported operation and width:
+
+The production inventory is twelve self-authored Rust modules: the facade,
+lexer, parser, syntax tree, model, execution engine, elaborator, and its
+`atomic`, `contract`, `instruction`, `support`, and `validation` authorities.
+Its 18 unit tests cover parsing, contracts, board binding, execution, and RTL
+mutation rejection. Seven differential tests compare all three boards with
+Icarus across 420 scalar results per board, 108 atomic cells, 36 boundary cells,
+48 load/store rejections, 12 invalid atomic launches, held/reset/back-to-back
+handshakes, and a two-atomic schedule.
 
 ```bash
 cargo test --locked -p polyasm-runtime --no-default-features \
@@ -1411,7 +1429,7 @@ elaborated and simulated.
 
 | Crate | Responsibility |
 | --- | --- |
-| `polyasm-format` | The `.poly` v5 container, its section and FNV-1a checksums, the Pulley32 image, the board ABI, and the closed syscall and work namespaces |
+| `polyasm-format` | The `.poly` v6 container, checksums, public PolyASM executable, compiler-private Pulley translation model, board ABI, and closed syscall/work namespaces |
 | `polyasm` | Bytecode model, fixed encoding, verifier, disassembler, and `Always` proof types |
 | `polyasm-cargo-example` | Workspace-only Cargo build, run, and harness-free target test with no third-party runtime dependency |
 | `polyasm-frontend` | Rust, C, and C++ subset parsers and bytecode lowering |
@@ -1427,29 +1445,23 @@ only code generator. None of the eight declares a `[build-dependencies]` table,
 a parser generator, or a generated parser runtime — the Rust, C, and C++
 frontend and the Verilog emulator both parse with their own recursive descent —
 and `object` and `dynstat` are dev dependencies of `polyasm` and
-`polyasm-host`; everything else in every production graph is `wasm-direct-core`
-and the other PolyASM crates. No PolyASM manifest declares `libc` and no
-PolyASM source file calls it.
+`polyasm-host`; every other directly declared production dependency is
+`wasm-direct-core` or another PolyASM crate. No PolyASM manifest declares
+`libc` and no PolyASM source file calls it.
 
-One production graph nevertheless reaches `libc`, and never as a PolyASM
-dependency: `polyasm-host`'s `runtime` feature asks `wasm-direct-core` for
-`edma-blocking`, which that crate defines as implying its own `std`, and `std`
-there implies `sys = ["dep:libc"]`. Read it back with
-
-```bash
-cargo tree -e normal -p polyasm-host --no-default-features --features runtime
-```
-
-Every other PolyASM crate resolves `wasm-direct-core` with `alloc` alone —
-`alloc,foreign-lang-items` for the CLI, whose freestanding binary then owns
-the allocator, `panic_impl` and the personality that feature hands it, plus
-`foreign-lang-items` in the compiler, frontend, and runtime test graphs — and
-the same command with `-e normal,dev` shows no `libc` at all for any of them. `wasm-direct-core` stays the only
-boundary permitted to call the operating system. The one further crate named
-`polyasm-*` lives outside `contrib`: the validation-only
-`hack/polyasm/epipe-perf-runner`, which `DESIGN-POLY-CI.md` scopes and which
-links `clap` and the `wasm-direct-core` `std` suite under both of the runtimes
-it times.
+Every PolyASM library base edge resolves `wasm-direct-core` with
+`alloc,foreign-lang-items`; Host `runtime` adds only `runtime` and the clock,
+filesystem, pipe and socket builtins by name. The CLI uses the base pair and its
+freestanding binary owns the allocator, `panic_impl` and personality. Host
+`runtime` has no parser generator; explicit `epipe-runtime` adds only core's
+parser boundary. A target allocator may add the permitted
+`wasm-direct-core -> dlmalloc -> libc` chain. Host dev tests additionally add
+core's blocking eDMA backend, parser, and mmap boundary.
+`wasm-direct-core` stays the only boundary permitted to call the operating
+system. The one further crate named `polyasm-*` lives outside `contrib`: the
+validation-only `hack/polyasm/epipe-perf-runner`, which `DESIGN-POLY-CI.md`
+scopes and which links `clap` and the `wasm-direct-core` `std` suite under both
+of the runtimes it times.
 
 ## Verify the implementation
 
@@ -1457,7 +1469,10 @@ From the repository root, run the repository-owned validation with either
 equivalent entry point:
 
 ```bash
-sudo apt-get install bpftool build-essential iverilog llvm python3 ripgrep
+sudo -n apt-get install -y bpftool build-essential iverilog llvm python3 \
+    qemu-user gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu \
+    libc6-dev-arm64-cross libc6-dev-riscv64-cross ripgrep
+rustup component add --toolchain nightly rust-src
 cargo install wasm-tools
 cargo build --locked \
     --package polyasm-cli \
@@ -1476,11 +1491,14 @@ It also requires the regular Loghub dataset file
 `/tmp`; neither the ePipe input path nor the generated SF100 Q6 input can be
 replaced by a fixture.
 
-The gate also uses the installed nightly plus `rust-src` to check the no-std
-Cranelift compiler and JIT crates for `aarch64-unknown-linux-gnu` and
-`riscv64gc-unknown-linux-gnu` with an offline, locked `core`/`alloc` sysroot
-build.
-These are compile checks only; they do not link, execute, or emulate AArch64 or RISC-V binaries.
+The gate uses nightly plus `rust-src` and GNU cross linkers to link the no-std
+Cranelift CLI for `aarch64-unknown-linux-gnu` and
+`riscv64gc-unknown-linux-gnu`. Native x86-64 and both qemu-user runners execute
+the same unchanged `.poly`/`ModuleDigest` and oracle through `polyasm-user-ebpf` and the
+`polyasm-interpreter` portable baseline. Five raw monotonic pairs in each
+order re-derive separate medians. Every qemu row is
+`emulated-comparative-only`: qemu wall-clock time is not native performance
+evidence, and matching native AArch64/RISC-V64 raw samples remain required.
 
 The command is the intended aggregate gate. Its presence does not establish a
 successful run, and no current result is credited unless the corresponding
@@ -1500,8 +1518,8 @@ lower-level results:
 - The internal user-space eBPF suite passed its 13 strict tests, all 313 pinned
   upstream positive programs, and all 60 pinned negative outcomes at their
   defined boundary. This is separate from privileged Linux loading.
-- The internal Verilog parser/emulator passed 14 unit tests and four independent
-  Icarus differential cases. Icarus is a test oracle, not a production
+- The internal Verilog parser/emulator passed 18 unit tests and seven independent
+  Icarus differential tests. Icarus is a test oracle, not a production
   dependency.
 - Fixed pinned memory, W^X JIT mappings, and JIT call arities zero through eight
   passed their focused tests. The Wasm guard-removal A/B test preserved output

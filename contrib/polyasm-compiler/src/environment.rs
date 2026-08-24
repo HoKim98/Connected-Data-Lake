@@ -311,6 +311,27 @@ macro_rules! update_series {
     }};
 }
 
+macro_rules! unique_latest_sequence {
+    ($samples:expr) => {{
+        let mut latest = None;
+        let mut duplicate = false;
+        for sample in $samples {
+            match latest {
+                None => latest = Some(sample),
+                Some(current) if sample.sequence > current.sequence => {
+                    latest = Some(sample);
+                    duplicate = false;
+                }
+                Some(current) if sample.sequence == current.sequence => {
+                    duplicate = true;
+                }
+                Some(_) => {}
+            }
+        }
+        (!duplicate).then_some(latest).flatten()
+    }};
+}
+
 impl TelemetrySnapshot {
     /// Appends an observation. Querying always selects the greatest sequence.
     #[inline]
@@ -391,7 +412,7 @@ impl TelemetrySnapshot {
     ///
     /// Target/device-wide observations deliberately do not satisfy this gate:
     /// they cannot distinguish kernel eBPF from user eBPF or runtime versions.
-    pub(crate) fn has_exact_region_execution_observation(
+    pub fn has_exact_region_execution_observation(
         &self,
         region: &RegionTelemetryIdentity,
     ) -> bool {
@@ -402,7 +423,7 @@ impl TelemetrySnapshot {
     /// Returns whether code-dependent preparation has one unique positive
     /// observation for this exact host, artifact, function, block, and
     /// workload.
-    pub(crate) fn has_exact_region_preparation_observation(
+    pub fn has_exact_region_preparation_observation(
         &self,
         region: &RegionTelemetryIdentity,
     ) -> bool {
@@ -412,7 +433,7 @@ impl TelemetrySnapshot {
 
     /// Returns whether one activation has a unique positive setup observation
     /// on the exact host that will execute the selected regions.
-    pub(crate) fn has_exact_activation_setup_observation(
+    pub fn has_exact_activation_setup_observation(
         &self,
         activation: &ActivationIdentity,
         host: ModuleDigest,
@@ -567,28 +588,12 @@ impl TelemetrySnapshot {
         {
             return None;
         }
-        let mut latest = None;
-        let mut duplicate = false;
-        for sample in self.activation_samples.iter().filter(|sample| {
-            sample.activation == *activation
+        unique_latest_sequence!(self.activation_samples.iter().filter(
+            |sample| sample.activation == *activation
                 && sample.host == host
                 && sample.kind == kind
-        }) {
-            match latest {
-                None => latest = Some(sample),
-                Some(current) if sample.sequence > current.sequence => {
-                    latest = Some(sample);
-                    duplicate = false;
-                }
-                Some(current) if sample.sequence == current.sequence => {
-                    duplicate = true;
-                }
-                Some(_) => {}
-            }
-        }
-        (!duplicate)
-            .then(|| latest.map(|sample| sample.value))
-            .flatten()
+        ))
+        .map(|sample| sample.value)
     }
 
     fn latest_region(
@@ -602,29 +607,10 @@ impl TelemetrySnapshot {
         {
             return None;
         }
-        let mut latest = None;
-        let mut duplicate = false;
-        for sample in self
-            .region_samples
-            .iter()
-            .filter(|sample| sample.region == *region && sample.kind == kind)
-        {
-            match latest {
-                None => latest = Some(sample),
-                Some(current) if sample.sequence > current.sequence => {
-                    latest = Some(sample);
-                    duplicate = false;
-                }
-                Some(current) if sample.sequence == current.sequence => {
-                    duplicate = true;
-                }
-                Some(_) => {}
-            }
-        }
-        if duplicate {
-            return None;
-        }
-        let latest = latest?;
+        let latest =
+            unique_latest_sequence!(self.region_samples.iter().filter(
+                |sample| sample.region == *region && sample.kind == kind
+            ))?;
         if latest.value == 0 || latest.region.workload.queries == 0 {
             return None;
         }
@@ -651,7 +637,7 @@ impl TelemetrySnapshot {
         device: Option<&str>,
         keys: &[u64],
     ) -> Option<u64> {
-        unique_latest_sample(self.samples.iter().filter(|sample| {
+        unique_latest_sequence!(self.samples.iter().filter(|sample| {
             Self::matches_scope(sample, target, device)
                 && matches!(
                     sample.kind,
@@ -667,7 +653,7 @@ impl TelemetrySnapshot {
         device: Option<&str>,
         kind: MetricKind,
     ) -> Option<u64> {
-        unique_latest_sample(self.samples.iter().filter(|sample| {
+        unique_latest_sequence!(self.samples.iter().filter(|sample| {
             Self::matches_scope(sample, target, device) && sample.kind == kind
         }))
         .map(|sample| sample.value)
@@ -679,7 +665,7 @@ impl TelemetrySnapshot {
         device: Option<&str>,
         kind: MetricKind,
     ) -> Option<u64> {
-        unique_latest_sample(self.samples.iter().filter(|sample| {
+        unique_latest_sequence!(self.samples.iter().filter(|sample| {
             sample.target == *target
                 && sample.device.as_deref() == device
                 && sample.kind == kind
@@ -699,27 +685,6 @@ impl TelemetrySnapshot {
                 (Some(_), None) => false,
             }
     }
-}
-
-fn unique_latest_sample<'a>(
-    samples: impl Iterator<Item = &'a TelemetrySample>,
-) -> Option<&'a TelemetrySample> {
-    let mut latest = None;
-    let mut duplicate = false;
-    for sample in samples {
-        match latest {
-            None => latest = Some(sample),
-            Some(current) if sample.sequence > current.sequence => {
-                latest = Some(sample);
-                duplicate = false;
-            }
-            Some(current) if sample.sequence == current.sequence => {
-                duplicate = true;
-            }
-            Some(_) => {}
-        }
-    }
-    (!duplicate).then_some(latest).flatten()
 }
 
 /// Device and telemetry inputs for one placement decision.

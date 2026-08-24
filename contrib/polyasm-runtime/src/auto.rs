@@ -8,7 +8,7 @@ mod tests;
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 use polyasm_compiler::{
-    AnalysisHints, CostModel,
+    AnalysisHints, CostModel, ExecutionLane,
     cost::Workload,
     emit::{FPGA_TARGET_NAMES, FpgaBoard},
     environment::PlacementEnvironment,
@@ -31,6 +31,7 @@ use crate::{NativeRegionExecutor, native_region::NativeCacheCheckpoint};
 
 #[cfg(test)]
 use self::defaults::local_target_cost;
+pub use self::defaults::{local_host_bound_environment, local_host_identity};
 
 const KERNEL_PACKET_BYTES_PER_VISIT: u64 = 64;
 const KERNEL_PACKET_NS_PER_VISIT: u64 = 6_400_000;
@@ -53,13 +54,23 @@ pub struct BackendExecution {
     pub completed: bool,
     pub cycles: Option<u64>,
     pub device: Option<String>,
+    pub fallback_engine: Option<crate::FallbackEngine>,
     pub function_index: u32,
-    pub function: String,
-    pub invocation_id: u64,
-    pub plan_epoch: u64,
-    pub region_sequence: u64,
+    pub identity: ExecutionIdentity,
     pub scope: ExecutionScope,
     pub target: Target,
+}
+
+impl BackendExecution {
+    #[inline]
+    pub(crate) const fn receipt_cycles_are_valid(&self) -> bool {
+        match self.cycles {
+            Some(cycles) => cycles != 0,
+            None => {
+                !matches!(self.activation.lane, ExecutionLane::VerilogEmulator)
+            }
+        }
+    }
 }
 
 /// Proof, cost, telemetry, and DRA inputs shared by planning and execution.

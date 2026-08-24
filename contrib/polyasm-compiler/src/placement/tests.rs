@@ -1,6 +1,6 @@
 use alloc::{string::String, vec};
 
-use polyasm::{Function, Instruction, Module as BytecodeModule, ValueType};
+use polyasm::{Instruction, Module as BytecodeModule, ValueType};
 
 use crate::{
     cost::{LaneTargetCost, SharedActivationCost},
@@ -9,12 +9,12 @@ use crate::{
         INTERNAL_VERILOG_EMULATOR_DEVICE, MetricKind, MetricOrigin,
         TelemetrySample, TelemetrySnapshot,
     },
-    error::Error,
+    error::{Error, ErrorKind},
     graph::{
         BasicBlock, Function as GraphFunction, Module as GraphModule,
         Signature, Terminator,
     },
-    lower_module,
+    lower::{explicit_function, lower_module},
     target::Target,
 };
 
@@ -38,6 +38,74 @@ fn returning_function() -> GraphFunction {
         .blocks
         .push(BasicBlock::new(vec![], Terminator::Return(vec![])));
     function
+}
+
+#[test]
+fn explicit_lifecycle_roots_use_only_the_planning_sentinel() {
+    let mut module = GraphModule::default();
+    module.functions.push(returning_function());
+    assert_eq!(explicit_roots_entry(&module).unwrap(), u32::MAX);
+    let model = CostModel::new(target_cost(Target::Wasm, 1)).unwrap();
+    let workload = Workload::queries(1);
+    let environment = PlacementEnvironment::local();
+    let roots = [DemandRoot::enforced_upper_bound(
+        0,
+        1,
+        "lifecycle-test",
+        1,
+        0,
+        0,
+        0,
+        1,
+    )];
+    let placement = GuestPlacementPlanner
+        .plan_with_cost_and_roots(
+            &module,
+            AnalysisHints::default(),
+            &model,
+            workload,
+            &environment,
+            &SharedActivationCost,
+            &roots,
+        )
+        .unwrap();
+    assert_eq!(placement.entry(), u32::MAX);
+    assert_eq!(
+        GuestPlacementPlanner
+            .plan_with_cost_and_roots(
+                &module,
+                AnalysisHints::default(),
+                &model,
+                workload,
+                &environment,
+                &SharedActivationCost,
+                &[DemandRoot::entry(0)],
+            )
+            .unwrap_err()
+            .kind(),
+        ErrorKind::UnmodeledGlobalConstraint
+    );
+    assert_eq!(
+        GuestPlacementPlanner
+            .plan_with_cost(
+                &module,
+                AnalysisHints::default(),
+                &model,
+                workload,
+                &environment,
+                &SharedActivationCost,
+            )
+            .unwrap_err()
+            .kind(),
+        ErrorKind::InvalidEntry
+    );
+    module.entry = Some(0);
+    assert_eq!(explicit_roots_entry(&module).unwrap(), 0);
+    module.entry = Some(1);
+    assert_eq!(
+        explicit_roots_entry(&module).unwrap_err().kind(),
+        ErrorKind::InvalidEntry
+    );
 }
 
 fn plan_rooted_graph(
@@ -267,7 +335,7 @@ fn protocol_neutral_telemetry_selects_the_fastest_resource() {
 #[test]
 fn closed_call_specialization_reaches_the_actual_ebpf_planner() {
     let mut module = BytecodeModule::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "callee",
         vec![],
         Some(ValueType::U32),
@@ -277,7 +345,7 @@ fn closed_call_specialization_reaches_the_actual_ebpf_planner() {
             Instruction::return_(ValueType::U32, 0),
         ],
     ));
-    let entry = module.push_function(Function::new(
+    let entry = module.push_function(explicit_function(
         "caller",
         vec![],
         Some(ValueType::U32),

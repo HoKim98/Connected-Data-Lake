@@ -1,9 +1,10 @@
 extern crate std;
 
-use alloc::vec;
+use alloc::{vec, vec::Vec};
 
 use polyasm::{
-    Function, Instruction, Module, Opcode, UNUSED_REGISTER, ValueType,
+    ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
+    Instruction, Module, Opcode, UNUSED_REGISTER, ValueType,
 };
 use polyasm_compiler::graph::{
     AtomicOperator, BasicBlock as GraphBlock, Function as GraphFunction,
@@ -21,10 +22,58 @@ use super::{
     protection_plan,
 };
 
+fn explicit_function(
+    name: &str,
+    params: Vec<ValueType>,
+    result: Option<ValueType>,
+    registers: Vec<ValueType>,
+    code: Vec<Instruction>,
+) -> Function {
+    let mut function = Function::new(name, params, result, registers, code);
+    function.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        ALWAYS_CAPABILITY_MASK,
+    ));
+    let starts = polyasm::always_block_starts(&function)
+        .expect("test fixture must have representable block starts");
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let body_end = end
+            - u32::from(
+                end.checked_sub(1)
+                    .and_then(|pc| function.code().get(pc as usize))
+                    .is_some_and(|instruction| {
+                        matches!(
+                            instruction.opcode,
+                            Opcode::Branch
+                                | Opcode::BranchIf
+                                | Opcode::PortableFallback
+                                | Opcode::Return
+                                | Opcode::Trap
+                        )
+                    }),
+            );
+        for pc in start..body_end {
+            function.push_always_scope(AlwaysScope::new(
+                AlwaysScopeKind::Statement,
+                block as u32,
+                pc - start,
+                ALWAYS_CAPABILITY_MASK,
+            ));
+        }
+    }
+    function
+}
+
 #[test]
 fn executes_integer_branch_call_and_memory_from_wasm_bytes() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "add",
         vec![ValueType::I32, ValueType::I32],
         Some(ValueType::I32),
@@ -34,7 +83,7 @@ fn executes_integer_branch_call_and_memory_from_wasm_bytes() {
             Instruction::return_(ValueType::I32, 2),
         ],
     ));
-    let entry = module.push_function(Function::new(
+    let entry = module.push_function(explicit_function(
         "entry",
         vec![ValueType::I32],
         Some(ValueType::I32),
@@ -84,6 +133,38 @@ fn executes_integer_branch_call_and_memory_from_wasm_bytes() {
         artifact.invoke_entry(&[Value::i32(0)], &mut memory, Limits::default()),
         Ok(vec![Value::i32(20)])
     );
+}
+
+#[test]
+fn wasm_reinterpret_preserves_exact_bits_for_every_pair_and_order() {
+    let cases = [
+        (ValueType::F32, ValueType::U32, 0x7fc0_1234),
+        (ValueType::U32, ValueType::F32, 0x8000_0001),
+        (ValueType::F64, ValueType::U64, 0x7ff8_1234_5678_9abc),
+        (ValueType::U64, ValueType::F64, 0x8000_0000_0000_0001),
+    ];
+    for order in [polyasm::ByteOrder::Little, polyasm::ByteOrder::Big] {
+        for (source, destination, bits) in cases {
+            let mut module = Module::new(1);
+            module.push_function(explicit_function(
+                "reinterpret",
+                vec![],
+                Some(destination),
+                vec![source, destination],
+                vec![
+                    Instruction::constant(source, 0, bits as i64),
+                    Instruction::reinterpret(order, destination, 1, 0),
+                    Instruction::return_(destination, 1),
+                ],
+            ));
+            let artifact = WasmArtifact::compile(&module).unwrap();
+            let mut memory = LinearMemory::new(1).unwrap();
+            assert_eq!(
+                artifact.invoke_entry(&[], &mut memory, Limits::default()),
+                Ok(vec![Value::from_bits(destination, bits)]),
+            );
+        }
+    }
 }
 
 #[test]
@@ -164,7 +245,7 @@ fn repeated_static_load_module(accesses: u64) -> Module {
     ));
     code.push(Instruction::return_(ValueType::U32, 2));
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "mixed_static_and_dynamic_loads",
         vec![ValueType::U64],
         Some(ValueType::U32),
@@ -239,7 +320,7 @@ fn automatic_memory_protection_retains_every_out_of_bounds_guard() {
 #[test]
 fn big_endian_load_and_store_match_the_polyasm_interpreter() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "big_endian_memory",
         vec![ValueType::U32],
         Some(ValueType::U32),
@@ -284,7 +365,7 @@ fn big_endian_load_and_store_match_the_polyasm_interpreter() {
 #[test]
 fn expanded_big_endian_dynamic_accesses_retain_every_guard() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "dynamic_big_endian_memory",
         vec![ValueType::U64, ValueType::U32],
         Some(ValueType::U32),
@@ -324,7 +405,7 @@ fn executes_wide_memory_size_results() {
         (ValueType::U64, Value::u64(2)),
     ] {
         let mut module = Module::new(2);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "wide_memory_size",
             vec![],
             Some(ty),
@@ -356,7 +437,7 @@ fn executes_wide_memory_size_results() {
 #[test]
 fn rejects_memory_that_does_not_match_the_fixed_wasm_pages() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "fixed",
         vec![],
         None,
@@ -762,7 +843,7 @@ fn wide_select_and_branch_conditions_preserve_high_bits() {
 #[test]
 fn fuel_stops_a_wasm_loop() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "loop",
         vec![],
         None,
@@ -790,7 +871,7 @@ fn load_module(offset: i64) -> Module {
 
 fn load_module_with_address(offset: i64, address: ValueType) -> Module {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "load",
         vec![address],
         Some(ValueType::U32),
@@ -811,7 +892,7 @@ fn load_module_with_address(offset: i64, address: ValueType) -> Module {
 
 fn atomic_module(opcode: Opcode, ty: ValueType) -> Module {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "atomic",
         vec![ty, ty],
         Some(ty),
@@ -826,7 +907,7 @@ fn atomic_module(opcode: Opcode, ty: ValueType) -> Module {
 
 fn atomic_load_module(order: polyasm::ByteOrder, ty: ValueType) -> Module {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "atomic_load",
         vec![ty],
         Some(ty),
@@ -841,7 +922,7 @@ fn atomic_load_module(order: polyasm::ByteOrder, ty: ValueType) -> Module {
 
 fn atomic_store_module(order: polyasm::ByteOrder, ty: ValueType) -> Module {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "atomic_store",
         vec![ty, ty],
         Some(ty),
@@ -857,7 +938,7 @@ fn atomic_store_module(order: polyasm::ByteOrder, ty: ValueType) -> Module {
 
 fn wide_condition_module(condition: ValueType) -> Module {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "wide_condition",
         vec![condition],
         Some(ValueType::I64),

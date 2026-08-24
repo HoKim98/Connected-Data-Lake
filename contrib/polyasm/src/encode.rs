@@ -5,11 +5,12 @@ use alloc::vec::Vec;
 use polyasm_format::{Header, encode_container, little_endian_writer};
 
 use crate::{
-    Function, INSTRUCTION_SIZE, Module,
+    DebugProjection, Function, INSTRUCTION_SIZE, Module,
     error::{Error, ErrorKind},
     format::{
-        ALWAYS_SCOPE_SIZE, FUNCTION_HEADER_SIZE, HINT_SIZE, LOCATION_SIZE,
-        SOURCE_HEADER_SIZE,
+        ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
+        DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, FUNCTION_HEADER_SIZE,
+        HINT_SIZE, LOCATION_SIZE, SOURCE_HEADER_SIZE,
     },
     result::Result,
     verify,
@@ -78,6 +79,10 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     let location_count = u32::try_from(function.locations().len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+    let debug_scope_count = u32::try_from(function.debug_scopes().len())
+        .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+    let debug_variable_count = u32::try_from(function.debug_variables().len())
+        .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
 
     let start = writer.0.len();
     writer.u16(name_len);
@@ -90,6 +95,8 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     writer.u32(hint_count);
     writer.u32(location_count);
     writer.u32(function.source().unwrap_or(u32::MAX));
+    writer.u32(debug_scope_count);
+    writer.u32(debug_variable_count);
     debug_assert_eq!(writer.0.len() - start, FUNCTION_HEADER_SIZE);
     writer.bytes(function.name().as_bytes());
     for &ty in function.params() {
@@ -134,7 +141,66 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         writer.u32(location.column);
         debug_assert_eq!(writer.0.len() - start, LOCATION_SIZE);
     }
+    for scope in function.debug_scopes() {
+        let start = writer.0.len();
+        writer.u32(scope.parent().unwrap_or(u32::MAX));
+        debug_assert_eq!(writer.0.len() - start, DEBUG_SCOPE_SIZE);
+    }
+    for variable in function.debug_variables() {
+        let name_len = u16::try_from(variable.name().len())
+            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+        let projection_count = u16::try_from(variable.projections().len())
+            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+        let range_count = u16::try_from(variable.ranges().len())
+            .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+        let start = writer.0.len();
+        writer.u16(name_len);
+        writer.u16(projection_count);
+        writer.u16(range_count);
+        writer.u16(variable.register().unwrap_or(u16::MAX));
+        writer.u32(variable.scope());
+        writer.u32(variable.local());
+        writer.u32(0);
+        debug_assert_eq!(writer.0.len() - start, DEBUG_VARIABLE_HEADER_SIZE);
+        writer.bytes(variable.name().as_bytes());
+        for projection in variable.projections() {
+            encode_debug_projection(writer, projection);
+        }
+        for range in variable.ranges() {
+            let start = writer.0.len();
+            writer.u32(range.start);
+            writer.u32(range.end);
+            debug_assert_eq!(writer.0.len() - start, DEBUG_RANGE_SIZE);
+        }
+    }
     Ok(())
+}
+
+fn encode_debug_projection(writer: &mut Writer, projection: &DebugProjection) {
+    let (tag, flags, value0, value1) = match projection {
+        DebugProjection::Deref => (0, 0, 0, 0),
+        DebugProjection::Field(field) => (1, 0, *field, 0),
+        DebugProjection::Index(local) => (2, 0, *local, 0),
+        DebugProjection::ConstantIndex {
+            from_end,
+            min_length,
+            offset,
+        } => (3, u8::from(*from_end), *offset, *min_length),
+        DebugProjection::Subslice { from, from_end, to } => {
+            (4, u8::from(*from_end), *from, *to)
+        }
+        DebugProjection::Downcast(variant) => (5, 0, *variant, 0),
+        DebugProjection::OpaqueCast => (6, 0, 0, 0),
+        DebugProjection::UnwrapUnsafeBinder => (7, 0, 0, 0),
+    };
+    let start = writer.0.len();
+    writer.byte(tag);
+    writer.byte(flags);
+    writer.u16(0);
+    writer.u32(value0);
+    writer.u32(value1);
+    writer.u32(0);
+    debug_assert_eq!(writer.0.len() - start, DEBUG_PROJECTION_SIZE);
 }
 
 little_endian_writer! {

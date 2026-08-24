@@ -33,7 +33,7 @@ cfg_select! {
             _private: (),
         }
 
-        #[global_allocator]
+        #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
         pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
 
         unsafe impl ::core::alloc::GlobalAlloc for GlobalAlloc {
@@ -72,7 +72,7 @@ cfg_select! {
         /// A default host memory allocator.
         pub struct GlobalAlloc(UnsafeCell<Allocator>);
 
-        #[global_allocator]
+        #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
         pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
 
         const impl Default for GlobalAlloc {
@@ -156,7 +156,7 @@ cfg_select! {
             _private: (),
         }
 
-        #[global_allocator]
+        #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
         pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
 
         #[repr(transparent)]
@@ -218,7 +218,10 @@ cfg_select! {
     }
 }
 
-#[cfg(any(feature = "std", not(target_os = "none")))]
+#[cfg(all(
+    not(feature = "foreign-lang-items"),
+    any(feature = "std", not(target_os = "none"))
+))]
 mod exports {
     use core::{
         alloc::{GlobalAlloc, Layout, LayoutError},

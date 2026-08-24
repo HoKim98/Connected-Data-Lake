@@ -3,9 +3,10 @@ extern crate std;
 use alloc::{format, string::String, vec, vec::Vec};
 
 use crate::graph::{
-    BasicBlock, BinaryOperator, CompareOperator, DebugSource, Function,
-    Immediate, Instruction, MemoryAddress, MemoryWidth, Module, Operand,
-    Signature, SourceMapping, Terminator, ValueType,
+    BasicBlock, BinaryOperator, CompareOperator, DebugProjection, DebugRange,
+    DebugScope, DebugSource, DebugVariable, Function, Immediate, Instruction,
+    MemoryAddress, MemoryWidth, Module, Operand, Signature, Terminator,
+    ValueType,
 };
 
 use super::{
@@ -13,20 +14,56 @@ use super::{
 };
 
 #[test]
-fn exact_mode_preserves_source_bytes() {
-    let source = b"#![no_std]\npub fn main() {}\n".to_vec();
+fn exact_mode_uses_typed_bindings_not_embedded_source() {
+    let mut function = Function::new(
+        "entry",
+        Signature {
+            params: vec![],
+            returns: vec![ValueType::I32],
+        },
+    );
+    function.registers.push(ValueType::I32);
+    function.blocks.push(BasicBlock::new(
+        vec![Instruction::Const {
+            dst: 0,
+            value: Immediate::I32(7),
+        }],
+        Terminator::Return(vec![0]),
+    ));
+    function.set_debug(
+        vec![DebugScope { parent: None }],
+        vec![DebugVariable {
+            name: "answer".into(),
+            scope: 0,
+            local: 1,
+            register: Some(0),
+            projections: Vec::new(),
+            ranges: vec![DebugRange { start: 0, end: 2 }],
+        }],
+    );
     let module = Module {
-        functions: Vec::new(),
-        entry: None,
+        functions: vec![function],
+        entry: Some(0),
         memory_pages: 1,
         debug: Some(DebugSource {
-            rust: source.clone(),
+            rust: b"compile_error!(\"embedded source replayed\");".to_vec(),
             mappings: vec![],
         }),
     };
+    let source = RustEmitter.emit(&module, RustEmitMode::ExactDebug).unwrap();
+    assert!(source.starts_with("#![no_std]"));
+    assert!(source.contains("let mut answer: i32 = 0_i32;"));
+    assert!(!source.contains("embedded source replayed"));
+    assert_rustc_accepts(&source, "typed-exact-debug");
+
+    let mut malformed = module;
+    malformed.functions[0].debug_variables[0].ranges[0].end = 3;
     assert_eq!(
-        RustEmitter.emit(&module, RustEmitMode::ExactDebug).unwrap(),
-        String::from_utf8(source).unwrap()
+        RustEmitter
+            .emit(&malformed, RustEmitMode::ExactDebug)
+            .unwrap_err()
+            .kind(),
+        crate::ErrorKind::InvalidEntry,
     );
 }
 
@@ -75,9 +112,13 @@ fn structural_mode_reads_only_the_canonical_module() {
         functions: vec![function],
         entry: Some(0),
         memory_pages: 1,
-        debug: None,
+        debug: Some(DebugSource {
+            rust: b"debug-is-consumed-before-canonical-emission".to_vec(),
+            mappings: vec![],
+        }),
     };
     let canonical = CanonicalModule::new(&source).unwrap();
+    assert!(canonical.module().debug.is_none());
     source.functions[0].blocks[0].instructions[0] = Instruction::Const {
         dst: 0,
         value: Immediate::I32(41),
@@ -286,10 +327,6 @@ fn structural_memory_is_safe_and_compiles() {
 
 #[test]
 fn structural_mode_restores_debug_let_identifiers() {
-    let rust = b"pub fn entry() -> i32 {\n    let answer = 7;\n    answer\n}\n"
-        .to_vec();
-    let binding =
-        rust.windows(3).position(|window| window == b"let").unwrap() as u32;
     let mut function = Function::new(
         "entry",
         Signature {
@@ -305,6 +342,17 @@ fn structural_mode_restores_debug_let_identifiers() {
         }],
         Terminator::Return(vec![0]),
     ));
+    function.set_debug(
+        vec![DebugScope { parent: None }],
+        vec![DebugVariable {
+            name: "answer".into(),
+            scope: 0,
+            local: 1,
+            register: Some(0),
+            projections: Vec::new(),
+            ranges: vec![DebugRange { start: 0, end: 2 }],
+        }],
+    );
     let source = RustEmitter
         .emit(
             &Module {
@@ -312,14 +360,8 @@ fn structural_mode_restores_debug_let_identifiers() {
                 entry: Some(0),
                 memory_pages: 1,
                 debug: Some(DebugSource {
-                    rust,
-                    mappings: vec![SourceMapping {
-                        function: 0,
-                        block: 0,
-                        instruction: 0,
-                        source_start: binding,
-                        source_end: binding + 1,
-                    }],
+                    rust: b"let token_guess_must_not_win = 0;".to_vec(),
+                    mappings: vec![],
                 }),
             },
             RustEmitMode::Structural,
@@ -332,15 +374,7 @@ fn structural_mode_restores_debug_let_identifiers() {
 }
 
 #[test]
-fn structural_mode_keeps_registers_for_ambiguous_debug_names() {
-    let rust =
-        b"pub fn entry() -> i32 {\n    let first = 7;\n    let second = 7;\n    first\n}\n"
-            .to_vec();
-    let mut bindings = rust
-        .windows(3)
-        .enumerate()
-        .filter(|(_, window)| *window == b"let")
-        .map(|(offset, _)| offset as u32);
+fn structural_mode_restores_shadowed_projected_bindings() {
     let mut function = Function::new(
         "entry",
         Signature {
@@ -348,39 +382,149 @@ fn structural_mode_keeps_registers_for_ambiguous_debug_names() {
             returns: vec![ValueType::I32],
         },
     );
-    function.registers.push(ValueType::I32);
+    function.registers.extend([ValueType::I32, ValueType::I32]);
     function.blocks.push(BasicBlock::new(
-        vec![Instruction::Const {
-            dst: 0,
-            value: Immediate::I32(7),
-        }],
+        vec![
+            Instruction::Const {
+                dst: 0,
+                value: Immediate::I32(7),
+            },
+            Instruction::Const {
+                dst: 1,
+                value: Immediate::I32(9),
+            },
+        ],
         Terminator::Return(vec![0]),
     ));
-    let mappings = bindings
-        .by_ref()
-        .map(|binding| SourceMapping {
-            function: 0,
-            block: 0,
-            instruction: 0,
-            source_start: binding,
-            source_end: binding + 1,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(mappings.len(), 2);
+    function.set_debug(
+        vec![DebugScope { parent: None }, DebugScope { parent: Some(0) }],
+        vec![
+            DebugVariable {
+                name: "shadow".into(),
+                scope: 0,
+                local: 1,
+                register: Some(0),
+                projections: vec![DebugProjection::Field(0)],
+                ranges: vec![DebugRange { start: 0, end: 3 }],
+            },
+            DebugVariable {
+                name: "shadow".into(),
+                scope: 1,
+                local: 2,
+                register: Some(1),
+                projections: vec![DebugProjection::Field(1)],
+                ranges: vec![DebugRange { start: 1, end: 2 }],
+            },
+        ],
+    );
     let source = RustEmitter
         .emit(
             &Module {
                 functions: vec![function],
                 entry: Some(0),
                 memory_pages: 1,
-                debug: Some(DebugSource { rust, mappings }),
+                debug: None,
             },
             RustEmitMode::Structural,
         )
         .unwrap();
-    assert!(source.contains("r0 = 7_i32;"), "{source}");
-    assert!(!source.contains("first"), "{source}");
-    assert!(!source.contains("second"), "{source}");
+    assert!(source.contains("shadow__field0 = 7_i32;"), "{source}");
+    assert!(source.contains("shadow__field1 = 9_i32;"), "{source}");
+    assert!(!source.contains("r0"), "{source}");
+    assert!(!source.contains("r1"), "{source}");
+    assert_rustc_accepts(&source, "shadowed-projected-bindings");
+}
+
+#[test]
+fn structural_names_follow_live_ranges_and_refuse_ambiguity() {
+    let mut function = Function::new(
+        "entry",
+        Signature {
+            params: vec![],
+            returns: vec![ValueType::I32],
+        },
+    );
+    function.registers.extend([ValueType::I32; 3]);
+    function.blocks.push(BasicBlock::new(
+        vec![
+            Instruction::Const {
+                dst: 0,
+                value: Immediate::I32(7),
+            },
+            Instruction::Const {
+                dst: 1,
+                value: Immediate::I32(9),
+            },
+            Instruction::Const {
+                dst: 2,
+                value: Immediate::I32(11),
+            },
+        ],
+        Terminator::Return(vec![0]),
+    ));
+    function.set_debug(
+        vec![DebugScope { parent: None }, DebugScope { parent: Some(0) }],
+        vec![
+            DebugVariable {
+                name: "type".into(),
+                scope: 0,
+                local: 1,
+                register: Some(0),
+                projections: Vec::new(),
+                ranges: vec![DebugRange { start: 0, end: 4 }],
+            },
+            DebugVariable {
+                name: "stale".into(),
+                scope: 0,
+                local: 2,
+                register: Some(1),
+                projections: Vec::new(),
+                ranges: vec![DebugRange { start: 0, end: 1 }],
+            },
+            DebugVariable {
+                name: "live".into(),
+                scope: 0,
+                local: 2,
+                register: Some(1),
+                projections: Vec::new(),
+                ranges: vec![DebugRange { start: 1, end: 2 }],
+            },
+            DebugVariable {
+                name: "left".into(),
+                scope: 0,
+                local: 3,
+                register: Some(2),
+                projections: Vec::new(),
+                ranges: vec![DebugRange { start: 2, end: 3 }],
+            },
+            DebugVariable {
+                name: "right".into(),
+                scope: 1,
+                local: 4,
+                register: Some(2),
+                projections: Vec::new(),
+                ranges: vec![DebugRange { start: 2, end: 3 }],
+            },
+        ],
+    );
+    let source = RustEmitter
+        .emit(
+            &Module {
+                functions: vec![function],
+                entry: Some(0),
+                memory_pages: 1,
+                debug: None,
+            },
+            RustEmitMode::Structural,
+        )
+        .unwrap();
+    assert!(source.contains("r#type = 7_i32;"), "{source}");
+    assert!(source.contains("live = 9_i32;"), "{source}");
+    assert!(source.contains("r2 = 11_i32;"), "{source}");
+    assert!(!source.contains("stale ="), "{source}");
+    assert!(!source.contains("left ="), "{source}");
+    assert!(!source.contains("right ="), "{source}");
+    assert_rustc_accepts(&source, "live-unambiguous-names");
 }
 
 fn assert_rustc_accepts(source: &str, name: &str) {

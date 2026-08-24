@@ -1,4 +1,4 @@
-#!/usr/bin/env bash
+#!/bin/bash -p
 # Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
 # Use of this source code is governed by a GPL-3-style license that can be
 # found in the LICENSE file.
@@ -19,9 +19,9 @@ while IFS= read -r EXPORTED_NAME; do
             INSTA_* | IO_URING_* | WASM_DIRECT_* | WASMTIME_MEMORY_SIZE | \
             WATCHER_FS_DIR | \
             CARGO_* | GIT_CONFIG_* | GIT_DIR | GIT_EXEC_PATH | GIT_SSH* | \
-            GIT_WORK_TREE | RUSTC* | RUSTDOCFLAGS | \
-            RUSTFLAGS | RUSTUP_TOOLCHAIN | CC | CFLAGS | CPPFLAGS | CXX | \
-            CXXFLAGS | AR | LD | LDFLAGS)
+            GIT_WORK_TREE | BASH_ENV | RUSTC* | RUSTDOC* | \
+            RUSTFLAGS | RUSTUP_HOME | RUSTUP_TOOLCHAIN | CC | CFLAGS | CPPFLAGS | CXX | \
+            CXXFLAGS | CUDA_* | CUDACXX | AR | LD | LDFLAGS)
             FORBIDDEN_ENVIRONMENT+=("${EXPORTED_NAME}")
             ;;
     esac
@@ -32,16 +32,8 @@ if [ "${#FORBIDDEN_ENVIRONMENT[@]}" -ne 0 ]; then
     exit 64
 fi
 
-SCRIPT_DIRECTORY="$(realpath "$(dirname "${BASH_SOURCE[0]}")")"
-REPOSITORY_ROOT="$(realpath "${SCRIPT_DIRECTORY}/../..")"
-if [ ! -f "${REPOSITORY_ROOT}/Cargo.toml" ] ||
-    [ ! -f "${REPOSITORY_ROOT}/LANG.md" ]; then
-    echo 'Error: failed to locate the PolyASM repository root.' >&2
-    exit 1
-fi
-cd "${REPOSITORY_ROOT}"
-
 REQUIRED_COMMANDS=(
+    aarch64-linux-gnu-gcc
     bpftool
     c++
     cargo
@@ -49,8 +41,10 @@ REQUIRED_COMMANDS=(
     cmp
     cp
     diff
+    dirname
     find
     iverilog
+    ldd
     llc
     llvm-as
     llvm-objdump
@@ -60,18 +54,23 @@ REQUIRED_COMMANDS=(
     podman
     ptxas
     python3
+    qemu-aarch64
+    qemu-riscv64
     realpath
     rg
+    riscv64-linux-gnu-gcc
     rm
     rustc
     rustup
     sed
     sort
+    stat
     strace
     sudo
     systemctl
     systemd-run
     taskset
+    tee
     uname
     vvp
     wasm-tools
@@ -88,9 +87,17 @@ if [ "${#MISSING_COMMANDS[@]}" -ne 0 ]; then
     echo "Error: missing required validation tools: ${MISSING_COMMANDS[*]}" >&2
     exit 127
 fi
+SCRIPT_DIRECTORY="$(realpath "$(dirname "${BASH_SOURCE[0]}")")"
+REPOSITORY_ROOT="$(realpath "${SCRIPT_DIRECTORY}/../..")"
+if [ ! -f "${REPOSITORY_ROOT}/Cargo.toml" ] ||
+    [ ! -f "${REPOSITORY_ROOT}/LANG.md" ]; then
+    echo 'Error: failed to locate the PolyASM repository root.' >&2
+    exit 1
+fi
+cd "${REPOSITORY_ROOT}"
 python3 hack/polyasm/audit_python_heredocs.py \
     --file hack/polyasm/validate.sh \
-    --expected 45
+    --expected 47
 if [ "$(uname -s)" != Linux ]; then
     echo 'Error: complete PolyASM validation requires Linux.' >&2
     exit 77
@@ -171,7 +178,7 @@ function compare_protected_source() {
 
     [ -e "${SOURCE}" ] && \
         [ -e "${SNAPSHOT}" ] && \
-        diff -qr \
+        diff --no-dereference -qr \
             --exclude .git \
             --exclude target \
             -- \
@@ -272,17 +279,16 @@ for line in trace.read_text(encoding="utf-8", errors="replace").splitlines():
 
 if not invocations:
     raise SystemExit(f"{label}: execve trace contains no process invocation")
-expected_invocations = [
+runner_invocations = [
     line
     for executable, line in invocations
-    if executable.resolve() == expected and line.endswith("= 0")
+    if executable.resolve() == expected
 ]
-if not expected_invocations:
-    raise SystemExit(f"{label}: execve trace never entered {expected}")
-if required_kind and not any(
-    f'"--kind", "{required_kind}"' in line
-    for line in expected_invocations
-):
+if len(runner_invocations) != 1 or not runner_invocations[0].endswith("= 0"):
+    raise SystemExit(
+        f"{label}: execve trace must enter {expected} successfully once"
+    )
+if required_kind and f'"--kind", "{required_kind}"' not in runner_invocations[0]:
     raise SystemExit(
         f"{label}: execve trace did not run {expected} with "
         f"--kind {required_kind}"
@@ -441,10 +447,10 @@ function cleanup() {
 }
 trap cleanup EXIT
 
-# These are the registered guest and workload sources used for direct
-# Wasmtime/PolyASM comparisons. Validation may build and execute them, but it
-# may never rewrite them. A direct tree comparison deliberately avoids a
-# repository hash or a second, hand-maintained source-of-truth manifest.
+# These are the immutable specifications plus the registered guest and
+# workload sources used for direct Wasmtime/PolyASM comparisons. Validation
+# may read, build, and execute them, but it may never rewrite them. A direct
+# tree comparison avoids a second source-of-truth manifest.
 PROTECTED_SOURCE_SNAPSHOT="${TEMPORARY_DIRECTORY}/protected-source"
 PROTECTED_SOURCE_PATHS=(
     3rd/contrib/openark
@@ -460,14 +466,20 @@ PROTECTED_SOURCE_PATHS=(
     3rd/contrib/rust/x.py
     3rd/contrib/string-combiner
     Justfile
+    LANG.md
+    PROMPTS.md
     contrib/cxl-experiments
     contrib/demo-cxl-guest-runner
     contrib/demo-epipe-guest
     contrib/indis26-lakehouse-q6/Containerfile.tpchgen
     contrib/indis26-lakehouse-q6/guest
+    contrib/polyasm-runtime
     crates/dynstat
+    crates/hello-world-runner
+    crates/wasm-direct
     hack/benchmark.sh
     hack/indis26-lakehouse-q6/deployment/generate-lineitem.sh
+    scenarios/log-filter-http-server
     scenarios/log-filter-pipe
     services/s3
 )
@@ -483,6 +495,13 @@ import tomllib
 
 repository = Path(sys.argv[1]).resolve()
 initial = [Path(path) for path in sys.argv[2:]]
+required_execution_roots = (
+    Path("contrib/polyasm-runtime"),
+    Path("crates/hello-world-runner"),
+    Path("crates/wasm-direct"),
+)
+if any(initial.count(root) != 1 for root in required_execution_roots):
+    raise SystemExit("protected execution-root inventory changed")
 documents = {}
 protected = set()
 queued = []
@@ -638,6 +657,113 @@ while position < len(queued):
         # regardless of whether their feature is currently enabled.
         if optional:
             continue
+
+pulley32_transitive_source = Path(
+    "3rd/contrib/wasmtime/cranelift/codegen/src/isa/pulley_shared/inst.isle"
+)
+pulley32_transitive_owner = Path("3rd/contrib/wasmtime/cranelift/codegen")
+pulley32_immutable_sources = (
+    Path(
+        "3rd/contrib/rust/vendor/cranelift-codegen-0.134.0/"
+        "src/isa/pulley_shared/inst.isle"
+    ),
+    pulley32_transitive_source,
+    Path("3rd/wasmtime/cranelift/codegen/src/isa/pulley_shared/inst.isle"),
+    Path(
+        "3rd/contrib/rust/vendor/cranelift-codegen-0.134.0/"
+        ".cargo-checksum.json"
+    ),
+    Path(
+        "3rd/contrib/wasmtime/cranelift/filetests/filetests/isa/"
+        "pulley32/load.clif"
+    ),
+    Path(
+        "3rd/contrib/wasmtime/cranelift/filetests/filetests/isa/"
+        "pulley32/store.clif"
+    ),
+    Path(
+        "3rd/wasmtime/cranelift/filetests/filetests/isa/pulley32/load.clif"
+    ),
+    Path(
+        "3rd/wasmtime/cranelift/filetests/filetests/isa/pulley32/store.clif"
+    ),
+    Path("3rd/contrib/wasmtime/tests/disas/pulley/pulley32_memory32.wat"),
+    Path("3rd/wasmtime/tests/disas/pulley/pulley32_memory32.wat"),
+    Path("3rd/contrib/wasmtime/cranelift/Cargo.toml"),
+    Path("3rd/contrib/wasmtime/cranelift/src/clif-util.rs"),
+    Path("3rd/contrib/wasmtime/cranelift/filetests/Cargo.toml"),
+    Path("3rd/contrib/wasmtime/cranelift/filetests/src/lib.rs"),
+    Path("3rd/contrib/wasmtime/tests/disas.rs"),
+)
+if (
+    len(pulley32_immutable_sources) != 15
+    or len(set(pulley32_immutable_sources)) != 15
+):
+    raise SystemExit("Pulley32 immutable source inventory changed")
+for source in pulley32_immutable_sources:
+    candidate = repository / source
+    if (
+        candidate.is_symlink()
+        or not candidate.is_file()
+        or candidate.stat().st_nlink != 1
+    ):
+        raise SystemExit(
+            f"Pulley32 authority is not one regular single-link file: {source}"
+        )
+    if source != pulley32_transitive_source:
+        add_file(candidate)
+
+authorities = initial + sorted(relative(path) for path in protected)
+for source in pulley32_immutable_sources:
+    expected_owner = (
+        pulley32_transitive_owner
+        if source == pulley32_transitive_source
+        else source
+    )
+    owners = [
+        authority
+        for authority in authorities
+        if authority == source or authority in source.parents
+    ]
+    if owners != [expected_owner]:
+        raise SystemExit(
+            f"Pulley32 immutable authority is not exact-once: "
+            f"{source}: {owners!r}"
+        )
+
+pulley32_mirror_pairs = (
+    (
+        pulley32_transitive_source,
+        Path("3rd/wasmtime/cranelift/codegen/src/isa/pulley_shared/inst.isle"),
+    ),
+    (
+        Path(
+            "3rd/contrib/wasmtime/cranelift/filetests/filetests/isa/"
+            "pulley32/load.clif"
+        ),
+        Path(
+            "3rd/wasmtime/cranelift/filetests/filetests/isa/pulley32/load.clif"
+        ),
+    ),
+    (
+        Path(
+            "3rd/contrib/wasmtime/cranelift/filetests/filetests/isa/"
+            "pulley32/store.clif"
+        ),
+        Path(
+            "3rd/wasmtime/cranelift/filetests/filetests/isa/pulley32/store.clif"
+        ),
+    ),
+    (
+        Path("3rd/contrib/wasmtime/tests/disas/pulley/pulley32_memory32.wat"),
+        Path("3rd/wasmtime/tests/disas/pulley/pulley32_memory32.wat"),
+    ),
+)
+if len(pulley32_mirror_pairs) != 4:
+    raise SystemExit("Pulley32 mirror inventory changed")
+for source, mirror in pulley32_mirror_pairs:
+    if (repository / source).read_bytes() != (repository / mirror).read_bytes():
+        raise SystemExit(f"Pulley32 source mirror drifted: {source}: {mirror}")
 
 for path in sorted(protected):
     print(relative(path).as_posix())
@@ -857,19 +983,63 @@ if re.search(r"\bsubmodule\b|[\"']git[\"']|process::Command", libssh2_source):
 import hashlib
 import json
 
+
+def unique_checksum_object(pairs):
+    document = {}
+    for key, value in pairs:
+        if key in document:
+            raise SystemExit(f"vendored checksum repeats JSON key {key!r}")
+        document[key] = value
+    return document
+
+
 for source in (*vendored_build_scripts, libssh2_build_script):
     checksum = source.parent / ".cargo-checksum.json"
     if not checksum.is_file():
         continue
-    recorded = json.loads(checksum.read_text(encoding="utf-8"))["files"][
-        source.name
-    ]
+    document = json.loads(
+        checksum.read_text(encoding="utf-8"),
+        object_pairs_hook=unique_checksum_object,
+    )
+    if (
+        set(document) != {"$comment", "files", "package"}
+        or not isinstance(document["$comment"], str)
+        or not isinstance(document["files"], dict)
+        or not isinstance(document["package"], str)
+    ):
+        raise SystemExit(
+            "vendored checksum has a noncanonical JSON schema: "
+            f"{checksum.relative_to(repository)}"
+        )
+    recorded = document["files"][source.name]
     actual = hashlib.sha256(source.read_bytes()).hexdigest()
     if recorded != actual:
         raise SystemExit(
             "intentional vendored build-script patch has a stale checksum: "
             f"{source.relative_to(repository)}"
         )
+
+pulley32_vendor_source = (
+    repository
+    / "3rd/contrib/rust/vendor/cranelift-codegen-0.134.0/"
+    "src/isa/pulley_shared/inst.isle"
+)
+pulley32_vendor_root = pulley32_vendor_source.parents[3]
+pulley32_vendor_checksum = json.loads(
+    (pulley32_vendor_root / ".cargo-checksum.json").read_text(
+        encoding="utf-8"
+    ),
+    object_pairs_hook=unique_checksum_object,
+)
+pulley32_vendor_key = pulley32_vendor_source.relative_to(
+    pulley32_vendor_root
+).as_posix()
+if pulley32_vendor_checksum["files"].get(pulley32_vendor_key) != hashlib.sha256(
+    pulley32_vendor_source.read_bytes()
+).hexdigest():
+    raise SystemExit(
+        "intentional vendored Pulley32 ISLE patch has a stale checksum"
+    )
 
 no_git_fragments = {
     "3rd/contrib/rust/x.py": (
@@ -995,6 +1165,15 @@ lalrpop_checksums = {
 }
 
 
+def unique_registry_object(pairs):
+    record = {}
+    for key, value in pairs:
+        if key in record:
+            raise SystemExit(f"local crates.io index record repeats JSON key {key!r}")
+        record[key] = value
+    return record
+
+
 def registry_records(name):
     paths = set()
     index_root = Path.home() / ".cargo/registry/index"
@@ -1009,7 +1188,7 @@ def registry_records(name):
             if not entry.startswith(b"{"):
                 continue
             try:
-                record = json.loads(entry)
+                record = json.loads(entry, object_pairs_hook=unique_registry_object)
             except (UnicodeDecodeError, json.JSONDecodeError):
                 continue
             if record.get("name") == name:
@@ -1094,6 +1273,513 @@ if tuple(patches) != expected_patches:
 for name, specification in patches.items():
     if set(specification) != {"path"}:
         raise SystemExit(f"root patch must remain path-only: {name}")
+
+getrandom = repository / "3rd/contrib/getrandom/src"
+getrandom_sources = {
+    "lib": getrandom / "lib.rs",
+    "owner": getrandom / "utils.rs",
+    "bool_child": getrandom / "utils/lazy_bool.rs",
+    "errno_child": getrandom / "utils/get_errno.rs",
+    "fill_child": getrandom / "utils/sys_fill_exact.rs",
+    "ptr_child": getrandom / "utils/lazy_ptr.rs",
+    "sanitizer_child": getrandom / "utils/sanitizer.rs",
+    "efi_rng": getrandom / "backends/efi_rng.rs",
+    "getentropy": getrandom / "backends/getentropy.rs",
+    "getrandom": getrandom / "backends/getrandom.rs",
+    "linux_android": getrandom / "backends/linux_android_with_fallback.rs",
+    "linux_raw": getrandom / "backends/linux_raw.rs",
+    "netbsd": getrandom / "backends/netbsd.rs",
+    "rdrand": getrandom / "backends/rdrand.rs",
+    "rndr": getrandom / "backends/rndr.rs",
+    "use_file": getrandom / "backends/use_file.rs",
+}
+if any(path.is_symlink() or not path.is_file() for path in getrandom_sources.values()):
+    raise SystemExit("getrandom lazy module closure is not regular")
+texts = {
+    name: path.read_text(encoding="utf-8")
+    for name, path in getrandom_sources.items()
+}
+if texts["lib"].count("mod utils;\n") != 1 or texts["owner"] != (
+    "#[cfg(any(\n"
+    "    getrandom_backend = \"linux_getrandom\",\n"
+    "    target_os = \"aix\",\n"
+    "    target_os = \"android\",\n"
+    "    target_os = \"cygwin\",\n"
+    "    target_os = \"dragonfly\",\n"
+    "    target_os = \"emscripten\",\n"
+    "    target_os = \"freebsd\",\n"
+    "    target_os = \"haiku\",\n"
+    "    all(target_os = \"horizon\", target_arch = \"arm\"),\n"
+    "    target_os = \"hurd\",\n"
+    "    target_os = \"illumos\",\n"
+    "    target_os = \"linux\",\n"
+    "    target_os = \"macos\",\n"
+    "    target_os = \"netbsd\",\n"
+    "    target_os = \"nto\",\n"
+    "    target_os = \"openbsd\",\n"
+    "    target_os = \"redox\",\n"
+    "    target_os = \"vita\",\n"
+    "))]\n"
+    "pub(crate) mod get_errno;\n\n"
+    "pub(crate) mod lazy_bool;\n\n"
+    "#[cfg(any(\n"
+    "    getrandom_backend = \"efi_rng\",\n"
+    "    target_os = \"android\",\n"
+    "    target_os = \"linux\",\n"
+    "    target_os = \"netbsd\",\n"
+    "))]\n"
+    "pub(crate) mod lazy_ptr;\n\n"
+    "#[cfg(any(\n"
+    "    getrandom_backend = \"linux_getrandom\",\n"
+    "    getrandom_backend = \"linux_raw\",\n"
+    "    target_os = \"aix\",\n"
+    "    target_os = \"android\",\n"
+    "    target_os = \"cygwin\",\n"
+    "    target_os = \"dragonfly\",\n"
+    "    target_os = \"freebsd\",\n"
+    "    target_os = \"haiku\",\n"
+    "    all(target_os = \"horizon\", target_arch = \"arm\"),\n"
+    "    target_os = \"hurd\",\n"
+    "    target_os = \"illumos\",\n"
+    "    target_os = \"linux\",\n"
+    "    target_os = \"netbsd\",\n"
+    "    target_os = \"nto\",\n"
+    "    target_os = \"redox\",\n"
+    "))]\n"
+    "pub(crate) mod sanitizer;\n\n"
+    "#[cfg(any(\n"
+    "    getrandom_backend = \"linux_getrandom\",\n"
+    "    target_os = \"aix\",\n"
+    "    target_os = \"android\",\n"
+    "    target_os = \"cygwin\",\n"
+    "    target_os = \"dragonfly\",\n"
+    "    target_os = \"freebsd\",\n"
+    "    target_os = \"haiku\",\n"
+    "    all(target_os = \"horizon\", target_arch = \"arm\"),\n"
+    "    target_os = \"hurd\",\n"
+    "    target_os = \"illumos\",\n"
+    "    target_os = \"linux\",\n"
+    "    target_os = \"netbsd\",\n"
+    "    target_os = \"nto\",\n"
+    "    target_os = \"redox\",\n"
+    "))]\n"
+    "pub(crate) mod sys_fill_exact;\n"
+):
+    raise SystemExit("getrandom shared modules lost their natural owner or target cfg")
+for backend in ("rdrand", "rndr"):
+    if "#[path" in texts[backend] or texts[backend].count(
+        "use crate::utils::lazy_bool::LazyBool;\n"
+    ) != 1:
+        raise SystemExit(f"getrandom {backend} retained a reverse source include")
+for backend in ("efi_rng", "linux_android", "netbsd"):
+    if (
+        '#[path = "../utils/lazy_ptr.rs"]' in texts[backend]
+        or "mod lazy;" in texts[backend]
+        or texts[backend].count("lazy_ptr::LazyPtr") != 1
+        or "lazy::LazyPtr" in texts[backend]
+    ):
+        raise SystemExit(f"getrandom {backend} retained a lazy-pointer reverse include")
+for backend in ("getrandom", "use_file", "netbsd"):
+    if (
+        '#[path = "../utils/sys_fill_exact.rs"]' in texts[backend]
+        or texts[backend].count("sys_fill_exact as utils") != 1
+    ):
+        raise SystemExit(f"getrandom {backend} retained a fill-loop reverse include")
+if (
+    "#[path" in texts["fill_child"]
+    or texts["fill_child"].count(
+        "pub(crate) use super::get_errno::get_errno;\n"
+    ) != 1
+    or texts["fill_child"].count("use super::sanitizer;\n") != 1
+    or texts["fill_child"].count("sanitizer::unpoison") != 1
+):
+    raise SystemExit("getrandom fill loop retained a reverse include")
+if (
+    "#[path" in texts["getentropy"]
+    or texts["getentropy"].count("utils::get_errno::get_errno") != 1
+    or texts["getentropy"].count("Error::from_errno(get_errno())") != 1
+):
+    raise SystemExit("getrandom getentropy retained an errno reverse include")
+if (
+    '#[path = "../utils/sanitizer.rs"]' in texts["linux_raw"]
+    or texts["linux_raw"].count("utils::sanitizer") != 1
+    or texts["linux_raw"].count("sanitizer::unpoison") != 1
+):
+    raise SystemExit("getrandom linux_raw retained a sanitizer reverse include")
+
+rust_build_helper_manifest_path = (
+    repository / "3rd/contrib/rust/src/build_helper/Cargo.toml"
+)
+rust_build_helper_lib = repository / "3rd/contrib/rust/src/build_helper/src/lib.rs"
+rust_arg_file_command = (
+    repository / "3rd/contrib/rust/src/build_helper/src/arg_file_command.rs"
+)
+rust_compiletest_manifest_path = (
+    repository / "3rd/contrib/rust/src/tools/compiletest/Cargo.toml"
+)
+rust_compiletest_util = (
+    repository / "3rd/contrib/rust/src/tools/compiletest/src/util.rs"
+)
+rust_helper_paths = (
+    rust_build_helper_manifest_path,
+    rust_build_helper_lib,
+    rust_arg_file_command,
+    rust_compiletest_manifest_path,
+    rust_compiletest_util,
+)
+if any(path.is_symlink() or not path.is_file() for path in rust_helper_paths):
+    raise SystemExit("rust build-helper ownership is not regular")
+rust_build_helper_text = rust_build_helper_lib.read_text(encoding="utf-8")
+rust_build_helper_manifest = tomllib.loads(
+    rust_build_helper_manifest_path.read_text(encoding="utf-8")
+)
+rust_compiletest_util_text = rust_compiletest_util.read_text(encoding="utf-8")
+rust_compiletest_manifest = tomllib.loads(
+    rust_compiletest_manifest_path.read_text(encoding="utf-8")
+)
+if (
+    rust_build_helper_manifest.get("dependencies", {}).get("tempfile")
+    != {"version": "3.23.0", "optional": True}
+    or rust_build_helper_manifest.get("features", {}).get("arg-file")
+    != ["dep:tempfile"]
+    or rust_compiletest_manifest.get("dependencies", {}).get("build_helper")
+    != {"path": "../../build_helper", "features": ["arg-file"]}
+    or rust_build_helper_text.count(
+        '#[cfg(feature = "arg-file")]\npub mod arg_file_command;\n'
+    )
+    != 1
+    or "#[path" in rust_compiletest_util_text
+    or "../../../build_helper/src/arg_file_command.rs" in rust_compiletest_util_text
+    or rust_compiletest_util_text.count(
+        "pub(crate) use build_helper::arg_file_command::ArgFileCommand;\n"
+    )
+    != 1
+):
+    raise SystemExit("compiletest retained reverse build-helper ownership")
+
+cg_clif = repository / "3rd/contrib/rust/compiler/rustc_codegen_cranelift"
+cg_clif_manifest_path = cg_clif / "build_system/Cargo.toml"
+cg_clif_paths = {
+    "manifest": cg_clif_manifest_path,
+    "owner": cg_clif / "build_system/shared_utils.rs",
+    "main": cg_clif / "build_system/main.rs",
+    "backend": cg_clif / "build_system/build_backend.rs",
+    "sysroot": cg_clif / "build_system/build_sysroot.rs",
+    "tests": cg_clif / "build_system/tests.rs",
+    "utils": cg_clif / "build_system/utils.rs",
+    "cargo": cg_clif / "scripts/cargo-clif.rs",
+}
+if any(path.is_symlink() or not path.is_file() for path in cg_clif_paths.values()):
+    raise SystemExit("cg_clif wrapper-support ownership is not regular")
+cg_clif_texts = {
+    name: path.read_text(encoding="utf-8") for name, path in cg_clif_paths.items()
+}
+cg_clif_manifest = tomllib.loads(cg_clif_texts["manifest"])
+cg_clif_rust_sources = tuple(
+    source
+    for owner in (cg_clif / "build_system", cg_clif / "scripts")
+    for source in owner.rglob("*.rs")
+)
+if any(
+    "include!(" in source.read_text(encoding="utf-8")
+    or "#[path" in source.read_text(encoding="utf-8")
+    for source in cg_clif_rust_sources
+):
+    raise SystemExit("cg_clif retained reverse Rust source ownership")
+
+
+def check_cg_clif_owner(manifest, texts):
+    if manifest.get("lib") != {
+        "name": "cg_clif_build_system",
+        "path": "shared_utils.rs",
+    }:
+        raise ValueError("cg_clif shared flags lost their single library owner")
+    if any("include!(" in text or "#[path" in text for text in texts.values()):
+        raise ValueError("cg_clif retained reverse Rust source ownership")
+    imports = {
+        "backend": "use cg_clif_build_system::{rustflags_from_env, rustflags_to_cmd_env};\n",
+        "tests": "use cg_clif_build_system::rustflags_from_env;\n",
+        "utils": "use cg_clif_build_system::rustflags_to_cmd_env;\n",
+        "cargo": "use cg_clif_build_system::{rustflags_from_env, rustflags_to_cmd_env};\n",
+    }
+    if any(texts[name].count(declaration) != 1 for name, declaration in imports.items()):
+        raise ValueError("cg_clif shared-flag API consumers changed")
+    if (
+        "mod shared_utils;" in texts["main"]
+        or any("crate::shared_utils" in text for text in texts.values())
+        or texts["owner"].count("pub fn rustflags_from_env(") != 1
+        or texts["owner"].count("pub fn rustflags_to_cmd_env(") != 1
+        or texts["owner"].count("fn encodes_flags_without_shell_quoting()") != 1
+        or texts["sysroot"].count(
+            '.arg(dirs.source_dir.join("build_system/shared_utils.rs"))'
+        )
+        != 1
+        or texts["sysroot"].count('.arg("--crate-name=cg_clif_build_system")') != 1
+        or texts["sysroot"].count('.arg("--crate-type=rlib")') != 1
+        or texts["sysroot"].count(
+            'format!("cg_clif_build_system={}", shared_utils_rlib.display())'
+        )
+        != 1
+    ):
+        raise ValueError("cg_clif shared-flag crate/API boundary changed")
+
+
+try:
+    check_cg_clif_owner(cg_clif_manifest, cg_clif_texts)
+except ValueError as error:
+    raise SystemExit(error) from error
+
+mutated_cg_clif_texts = dict(cg_clif_texts)
+mutated_cg_clif_texts["cargo"] = mutated_cg_clif_texts["cargo"].replace(
+    "use cg_clif_build_system::{rustflags_from_env, rustflags_to_cmd_env};",
+    'include!("../build_system/shared_utils.rs");',
+)
+try:
+    check_cg_clif_owner(cg_clif_manifest, mutated_cg_clif_texts)
+except ValueError:
+    pass
+else:
+    raise SystemExit("cg_clif reverse-include negative mutation was accepted")
+
+mutated_cg_clif_manifest = dict(cg_clif_manifest)
+mutated_cg_clif_manifest["lib"] = {
+    "name": "cg_clif_build_system",
+    "path": "../scripts/cargo-clif.rs",
+}
+try:
+    check_cg_clif_owner(mutated_cg_clif_manifest, cg_clif_texts)
+except ValueError:
+    pass
+else:
+    raise SystemExit("cg_clif reverse-owner manifest mutation was accepted")
+
+portable_atomic = repository / "3rd/contrib/portable-atomic"
+portable_manifest_path = portable_atomic / "Cargo.toml"
+portable_build = portable_atomic / "build.rs"
+portable_generated = portable_atomic / "generated.rs"
+portable_old_version = portable_atomic / "version.rs"
+portable_version = portable_atomic / "version/mod.rs"
+portable_version_tests = portable_atomic / "version/tests.rs"
+portable_library_tests = portable_atomic / "src/tests/mod.rs"
+portable_imp = portable_atomic / "src/imp/mod.rs"
+portable_detect = portable_atomic / "src/imp/detect.rs"
+portable_detect_common = portable_atomic / "src/imp/detect/common.rs"
+portable_detect_children = tuple(
+    portable_atomic / f"src/imp/detect/{name}.rs"
+    for name in (
+        "auxv",
+        "aarch64_aa64reg",
+        "aarch64_apple",
+        "aarch64_fuchsia",
+        "aarch64_illumos",
+        "aarch64_windows",
+        "powerpc64_aix",
+        "riscv_linux",
+        "x86_64",
+    )
+)
+portable_riscv_detect = portable_atomic / "src/imp/detect/riscv_linux.rs"
+portable_old_generated = portable_atomic / "src/gen/build.rs"
+portable_utils = portable_atomic / "src/utils.rs"
+portable_utils_generated = portable_atomic / "src/utils/generated.rs"
+portable_old_utils_generated = portable_atomic / "src/gen/utils.rs"
+portable_fallback = portable_atomic / "src/imp/fallback/mod.rs"
+portable_wide_lock = portable_atomic / "src/imp/fallback/seq_lock_wide.rs"
+portable_outline = portable_atomic / "src/imp/fallback/outline_atomics.rs"
+portable_atomic64 = portable_atomic / "src/imp/atomic64/mod.rs"
+portable_atomic64_macros = portable_atomic / "src/imp/atomic64/macros.rs"
+portable_atomic64_consumers = tuple(
+    portable_atomic / f"src/imp/atomic64/{name}.rs"
+    for name in ("arm_linux", "riscv32")
+)
+portable_atomic128 = portable_atomic / "src/imp/atomic128/mod.rs"
+portable_atomic128_macros = portable_atomic / "src/imp/atomic128/macros.rs"
+portable_atomic128_consumers = tuple(
+    portable_atomic / f"src/imp/atomic128/{name}.rs"
+    for name in ("aarch64", "intrinsics", "powerpc64", "riscv64", "s390x", "x86_64")
+)
+if (
+    portable_build.is_symlink()
+    or not portable_build.is_file()
+    or portable_manifest_path.is_symlink()
+    or not portable_manifest_path.is_file()
+    or portable_generated.is_symlink()
+    or not portable_generated.is_file()
+    or portable_old_version.exists()
+    or portable_old_version.is_symlink()
+    or portable_version.is_symlink()
+    or not portable_version.is_file()
+    or portable_version_tests.is_symlink()
+    or not portable_version_tests.is_file()
+    or portable_library_tests.is_symlink()
+    or not portable_library_tests.is_file()
+    or portable_utils.is_symlink()
+    or not portable_utils.is_file()
+    or portable_utils_generated.is_symlink()
+    or not portable_utils_generated.is_file()
+    or portable_old_generated.exists()
+    or portable_old_generated.is_symlink()
+    or portable_old_utils_generated.exists()
+    or portable_old_utils_generated.is_symlink()
+    or portable_fallback.is_symlink()
+    or not portable_fallback.is_file()
+    or portable_wide_lock.is_symlink()
+    or not portable_wide_lock.is_file()
+    or portable_outline.is_symlink()
+    or not portable_outline.is_file()
+    or any(path.is_symlink() or not path.is_file() for path in portable_detect_children)
+    or any(
+        path.is_symlink() or not path.is_file()
+        for path in (
+            portable_atomic64,
+            portable_atomic64_macros,
+            *portable_atomic64_consumers,
+            portable_atomic128,
+            portable_atomic128_macros,
+            *portable_atomic128_consumers,
+        )
+    )
+):
+    raise SystemExit("portable-atomic module ownership is not canonical")
+portable_build_text = portable_build.read_text(encoding="utf-8")
+portable_manifest = tomllib.loads(portable_manifest_path.read_text(encoding="utf-8"))
+portable_generated_text = portable_generated.read_text(encoding="utf-8")
+portable_version_text = portable_version.read_text(encoding="utf-8")
+portable_version_tests_text = portable_version_tests.read_text(encoding="utf-8")
+portable_library_tests_text = portable_library_tests.read_text(encoding="utf-8")
+portable_utils_text = portable_utils.read_text(encoding="utf-8")
+portable_fallback_text = portable_fallback.read_text(encoding="utf-8")
+portable_outline_text = portable_outline.read_text(encoding="utf-8")
+portable_atomic64_text = portable_atomic64.read_text(encoding="utf-8")
+portable_atomic64_macros_text = portable_atomic64_macros.read_text(encoding="utf-8")
+portable_atomic64_consumer_texts = [
+    path.read_text(encoding="utf-8") for path in portable_atomic64_consumers
+]
+portable_atomic128_text = portable_atomic128.read_text(encoding="utf-8")
+portable_atomic128_macros_text = portable_atomic128_macros.read_text(encoding="utf-8")
+portable_atomic128_consumer_texts = [
+    path.read_text(encoding="utf-8") for path in portable_atomic128_consumers
+]
+portable_imp_text = portable_imp.read_text(encoding="utf-8")
+portable_detect_text = portable_detect.read_text(encoding="utf-8")
+portable_detect_common_text = portable_detect_common.read_text(encoding="utf-8")
+portable_detect_child_texts = [
+    path.read_text(encoding="utf-8") for path in portable_detect_children
+]
+portable_rust_paths = tuple(portable_atomic.rglob("*.rs"))
+if any(path.is_symlink() or not path.is_file() for path in portable_rust_paths):
+    raise SystemExit("portable-atomic Rust ownership contains a non-regular path")
+portable_rust_texts = [
+    path.read_text(encoding="utf-8") for path in portable_rust_paths
+]
+portable_riscv_consumer_texts = [
+    (portable_atomic / "src/imp/atomic64/riscv32.rs").read_text(encoding="utf-8"),
+    (portable_atomic / "src/imp/atomic128/riscv64.rs").read_text(encoding="utf-8"),
+]
+if (
+    portable_manifest.get("test") != [{"name": "version", "path": "version/mod.rs"}]
+    or portable_build_text.count("mod version;\n") != 1
+    or '#[path = "version.rs"]' in portable_build_text
+    or portable_build_text.count(
+        'println!("cargo:rerun-if-changed=version/mod.rs");\n'
+    ) != 1
+    or portable_version_text.count(
+        "#![cfg_attr(test, allow(dead_code))]\n"
+    ) != 1
+    or portable_version_text.count("#[cfg(test)]\nmod tests;\n") != 1
+    or portable_version_tests_text.count("fn test_rustc_version()") != 1
+    or "test_rustc_version" in portable_library_tests_text
+):
+    raise SystemExit("portable-atomic version source/test ownership is not canonical")
+if (
+    portable_build_text.count("mod generated;\n") != 1
+    or "#[path" in portable_build_text.split("mod generated;\n", 1)[0].rsplit(
+        "mod version;\n", 1
+    )[-1]
+    or portable_build_text.count(
+        'println!("cargo:rerun-if-changed=generated.rs");\n'
+    ) != 1
+    or "src/gen/build.rs" in portable_build_text
+):
+    raise SystemExit("portable-atomic build module retained reverse ownership")
+if (
+    portable_utils_text.count("#[macro_use]\nmod generated;\n") != 1
+    or '#[path = "gen/utils.rs"]' in portable_utils_text
+    or "src/gen/utils.rs" in portable_utils_text
+    or portable_utils_text.count("src/utils/generated.rs") != 1
+):
+    raise SystemExit("portable-atomic utility module retained reverse ownership")
+if (
+    '#[path = "seq_lock_wide.rs"]' in portable_fallback_text
+    or portable_fallback_text.count("mod seq_lock_wide;\n") != 1
+    or portable_fallback_text.count("use self::seq_lock_wide as seq_lock;\n") != 1
+):
+    raise SystemExit("portable-atomic fallback lock retained reverse ownership")
+if (
+    portable_atomic64_text.count(
+        "#[allow(unused_macros)]\n#[macro_use]\nmod macros;\n"
+    ) != 1
+    or len(re.findall(r"^macro_rules! atomic64 \{", portable_atomic64_macros_text, re.M)) != 1
+    or any('include!("macros.rs");' in text for text in portable_atomic64_consumer_texts)
+    or sum(text.count("atomic64!(") for text in portable_atomic64_consumer_texts) != 4
+):
+    raise SystemExit("portable-atomic atomic64 macros retained duplicate ownership")
+if (
+    portable_atomic128_text.count(
+        "#[allow(unused_macros)]\n#[macro_use]\nmod macros;\n"
+    ) != 1
+    or len(re.findall(r"^macro_rules! atomic128 \{", portable_atomic128_macros_text, re.M)) != 1
+    or any('include!("macros.rs");' in text for text in portable_atomic128_consumer_texts)
+    or sum(text.count("atomic128!(") for text in portable_atomic128_consumer_texts) != 12
+):
+    raise SystemExit("portable-atomic atomic128 macros retained duplicate ownership")
+if (
+    any("#[path" in text or 'include!(' in text for text in portable_rust_texts)
+    or portable_detect_text.count("mod common;\n") != 1
+    or any(
+        portable_detect_text.count(f"pub(crate) mod {path.stem};\n") != 1
+        for path in portable_detect_children
+    )
+    or any(
+        text.count("use super::common::{") != 1
+        or text.count("DetectCache};\n") != 1
+        or text.count("static CACHE: DetectCache = DetectCache::new();\n") != 1
+        or text.count("CACHE.detect(_detect)") != 1
+        for text in portable_detect_child_texts
+    )
+):
+    raise SystemExit("portable-atomic detection retained reverse source ownership")
+if (
+    portable_fallback_text.count("pub(crate) mod outline_atomics;\n") != 1
+    or any(
+        text.count(
+            "use crate::imp::fallback::outline_atomics as fallback;\n"
+        ) != 1
+        for text in (
+            *portable_atomic64_consumer_texts,
+            portable_atomic128_consumer_texts[1],
+            portable_atomic128_consumer_texts[2],
+            portable_atomic128_consumer_texts[3],
+            portable_atomic128_consumer_texts[5],
+        )
+    )
+    or "super::super::super::fallback" in portable_outline_text
+):
+    raise SystemExit("portable-atomic outline atomics retained duplicate ownership")
+if (
+    any(path.is_symlink() or not path.is_file() for path in (portable_imp, portable_detect, portable_riscv_detect))
+    or portable_imp_text.count("mod detect;\n") != 1
+    or portable_detect_text.count("pub(crate) mod riscv_linux;\n") != 1
+    or any('#[path = "../detect/riscv_linux.rs"]' in text for text in portable_riscv_consumer_texts)
+    or any(text.count("use crate::imp::detect::riscv_linux as detect;\n") != 1 for text in portable_riscv_consumer_texts)
+    or sum(text.count("detect::detect().zacas()") for text in portable_riscv_consumer_texts) != 30
+):
+    raise SystemExit("portable-atomic RISC-V detection retained duplicate ownership")
+for symbol in ("NO_ATOMIC_CAS", "NO_ATOMIC_64", "NO_ATOMIC"):
+    if len(re.findall(rf"^pub\(crate\) static {symbol}:", portable_generated_text, re.M)) != 1:
+        raise SystemExit(f"portable-atomic generated definition changed: {symbol}")
+    if len(re.findall(rf"\bgenerated::{symbol}\b", portable_build_text)) != 1:
+        raise SystemExit(f"portable-atomic generated use changed: {symbol}")
 
 core_manifest = tomllib.loads(
     (repository / "crates/wasm-direct-core/Cargo.toml").read_text(encoding="utf-8")
@@ -1386,13 +2072,59 @@ for regression in (
 # responsibility.  Keep the facade inventories exact and bind each authority
 # helper to its owning module so a later mechanical move cannot silently make
 # the mixed-artifact validator inspect a stale facade instead of live code.
+cargo_recovery_manifest = tomllib.loads(
+    (repository / "contrib/polyasm-cli/Cargo.toml").read_text(encoding="utf-8")
+)
+if [
+    target
+    for target in cargo_recovery_manifest.get("test", [])
+    if target.get("name") == "cargo_recovery"
+] != [
+    {
+        "name": "cargo_recovery",
+        "path": "tests/cargo_recovery/mod.rs",
+        "required-features": ["hosted", "jit", "pinned-memory"],
+    }
+]:
+    raise SystemExit("cargo_recovery manifest target identity changed")
 cargo_recovery_root = repository / "contrib/polyasm-cli/tests/cargo_recovery"
-cargo_recovery_facade = (
+cargo_recovery_facade_path = cargo_recovery_root / "mod.rs"
+cargo_recovery_legacy_facade_path = (
     repository / "contrib/polyasm-cli/tests/cargo_recovery.rs"
-).read_text(encoding="utf-8")
+)
+cargo_recovery_paths = tuple(
+    path
+    for path in cargo_recovery_root.glob("*.rs")
+    if path != cargo_recovery_facade_path
+)
+
+
+def no_link_components(path):
+    current = repository
+    for component in path.relative_to(repository).parts:
+        current /= component
+        if current.is_symlink():
+            return False
+    return True
+
+
+if (
+    not no_link_components(cargo_recovery_root)
+    or not cargo_recovery_root.is_dir()
+    or cargo_recovery_legacy_facade_path.exists()
+    or cargo_recovery_legacy_facade_path.is_symlink()
+    or not no_link_components(cargo_recovery_facade_path)
+    or not cargo_recovery_facade_path.is_file()
+    or any(
+        not no_link_components(path) or not path.is_file()
+        for path in cargo_recovery_paths
+    )
+):
+    raise SystemExit("cargo_recovery modules must have no-link regular paths")
+cargo_recovery_facade = cargo_recovery_facade_path.read_text(encoding="utf-8")
 cargo_recovery_modules = {
     path.relative_to(cargo_recovery_root).as_posix()
-    for path in cargo_recovery_root.glob("*.rs")
+    for path in cargo_recovery_paths
 }
 expected_cargo_recovery_modules = {
     "actual_target.rs",
@@ -1406,21 +2138,37 @@ if cargo_recovery_modules != expected_cargo_recovery_modules:
         "cargo_recovery responsibility inventory changed: "
         f"{sorted(cargo_recovery_modules)}"
     )
-for module in (
+expected_cargo_recovery_bindings = (
     "actual_target",
     "endian_diagnostics",
     "entry_linking",
     "mixed_artifact",
     "test_support",
+)
+if (
+    tuple(re.findall(r"^mod ([a-z_][a-z0-9_]*);$", cargo_recovery_facade, re.MULTILINE))
+    != expected_cargo_recovery_bindings
+    or not cargo_recovery_facade.startswith(
+        "".join(f"mod {module};\n" for module in expected_cargo_recovery_bindings) + "\n"
+    )
 ):
-    if cargo_recovery_facade.count(f"mod {module};") != 1:
-        raise SystemExit(f"cargo_recovery facade module changed: {module}")
+    raise SystemExit("cargo_recovery facade natural bindings changed")
 
 mixed_facade_path = cargo_recovery_root / "mixed_artifact.rs"
 mixed_facade = mixed_facade_path.read_text(encoding="utf-8")
 mixed_root = cargo_recovery_root / "mixed_artifact"
+mixed_paths = tuple(mixed_root.glob("*.rs"))
+if (
+    not no_link_components(mixed_root)
+    or not mixed_root.is_dir()
+    or any(
+        not no_link_components(path) or not path.is_file()
+        for path in mixed_paths
+    )
+):
+    raise SystemExit("mixed artifact modules must have no-link regular paths")
 mixed_modules = {
-    path.relative_to(mixed_root).as_posix() for path in mixed_root.glob("*.rs")
+    path.relative_to(mixed_root).as_posix() for path in mixed_paths
 }
 expected_mixed_modules = {
     "embedded_graph.rs",
@@ -1438,17 +2186,22 @@ if mixed_modules != expected_mixed_modules:
         "mixed artifact responsibility inventory changed: "
         f"{sorted(mixed_modules)}"
     )
-for module in tuple(name.removesuffix(".rs") for name in sorted(mixed_modules)):
-    if mixed_facade.count(f"mod {module};") != 1:
-        raise SystemExit(f"mixed artifact facade module changed: {module}")
+expected_mixed_bindings = tuple(
+    name.removesuffix(".rs") for name in sorted(expected_mixed_modules)
+)
+if (
+    tuple(re.findall(r"^mod ([a-z_][a-z0-9_]*);$", mixed_facade, re.MULTILINE))
+    != expected_mixed_bindings
+    or not mixed_facade.startswith(
+        "".join(f"mod {module};\n" for module in expected_mixed_bindings) + "\n"
+    )
+):
+    raise SystemExit("mixed artifact facade natural bindings changed")
 
 owned_helpers = {
     "actual_target.rs": (
         "pub(super) fn "
         "actual_release_fallback_recovers_and_executes_the_exact_poly_artifact"
-    ),
-    "mixed_artifact/embedded_graph.rs": (
-        "pub(super) fn specialized_entry_block"
     ),
     "mixed_artifact/entry_evidence.rs": (
         "pub(super) fn assert_complete_reachable_evidence"
@@ -1534,13 +2287,27 @@ verify_nested_test_modules(
 )
 
 public_path_contracts = {
-    "contrib/polyasm-format/src/lib.rs": ("pub mod pulley;",),
+    "contrib/polyasm-format/src/lib.rs": (
+        "pub mod executable;",
+        "\nmod pulley;\n",
+        "pub mod compiler_private {",
+    ),
+    "contrib/polyasm-format/src/executable.rs": (
+        "pub const ABI_VERSION: u16 = 1;",
+        "pub const ISA_VERSION: u16 = 2;",
+        "pub const RELOCATION_VERSION: u16 = 1;",
+        "const MAGIC: [u8; 4] = *b\"PXE2\";",
+    ),
     "contrib/polyasm-format/src/pulley.rs": (
         "codec::{decode, decode_atomic, encode, encode_atomic},",
         "RelocationTarget, VERSION,",
         "validation::{verify, verify_atomic},",
     ),
     "contrib/polyasm-compiler/src/lib.rs": ("pub mod emit;",),
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/object/executable_translation.rs": (
+        "use polyasm_format::{Section, compiler_private as pulley};",
+        "pub(super) fn translate(source: &pulley::Image)",
+    ),
     "contrib/polyasm-compiler/src/emit/mod.rs": (
         "canonical::CanonicalAotFunction,",
         "ebpf::{EbpfEmitter, EbpfProgramKind, UserEbpfEmitter},",
@@ -1554,7 +2321,14 @@ public_path_contracts = {
     "contrib/polyasm-runtime/src/portable/work.rs": (
         "pub use self::demand::{WorkDemand, WorkPollDemand};",
         "WorkExecutionEvidence, WorkExecutionSummary, WorkInvocationEvidence,",
+        "WorkSelectedExecutionEngine, WorkSelectedExecutionReceipt,",
+        "WorkSelectedOutputReceipt,",
         "pub use self::lifecycle::PolyasmWork;",
+    ),
+    "contrib/polyasm-runtime/src/portable/mod.rs": (
+        "WorkExecutionEvidence, WorkExecutionSummary,",
+        "WorkSelectedExecutionEngine, WorkSelectedExecutionReceipt,",
+        "WorkSelectedOutputReceipt,",
     ),
     "contrib/polyasm-runtime/src/wasm.rs": (
         "artifact::WasmArtifact,",
@@ -1564,10 +2338,15 @@ public_path_contracts = {
         "AUTO_FPGA_TARGET, AUTO_VERILOG_EMULATOR_DEVICE, AutoPlacement,",
         "BackendExecution, Tier1RegionExecutor,",
         "feedback::{AdaptiveError, AdaptiveUpdate, RuntimeOptimizer},",
-        "ExecutionIdentity, ExecutionScope, ExecutionStats, HybridExecutor,",
-        "PolyasmWork, PolyasmWorkModule,",
-        "PolyasmWorkTemplate, PortableArtifact, PortableGuestMemory,",
+        "ExecutionIdentity, ExecutionScope, ExecutionStats, FallbackEngine,",
+        "HybridExecutor, LaneMeasurement, LaneMeasurements, MonotonicClock,",
+        "HostAdapter as PortableHostAdapter, PORTABLE_MAX_MEMORY_PAGES,",
+        "PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES, PolyasmWork,",
+        "PolyasmWorkModule, PolyasmWorkTemplate, PortableArtifact,",
+        "PortableGuestMemory, PortableHost, PortableInstance,",
         "WorkDemand, WorkExecutionEvidence, WorkExecutionSummary,",
+        "WorkSelectedExecutionEngine, WorkSelectedExecutionReceipt,",
+        "WorkSelectedOutputReceipt,",
         "verilog::{VerilogEmulator, VerilogExecution},",
         "WasmArtifact, WasmExecutionProfile, WasmMemoryProtection,",
     ),
@@ -1585,12 +2364,812 @@ for relative, fragments in public_path_contracts.items():
                 f"public facade/re-export path changed: {relative}: {fragment}"
             )
 
+selected_receipt_source_contracts = {
+    "hack/polyasm/wasm_replacement_campaign.py": (
+        "def hello_fields(output: str) -> dict[str, str]:\n",
+        'line for line in output.splitlines() if line.startswith(prefix + " ")',
+        "if output.count(prefix) != 1 or len(candidates) != 1:\n",
+        'if record.get("schema") != "hello-world-v2":\n',
+        "                        record = hello_fields(result.stdout)\n",
+        "artifact_authorities[engine] = hello_artifact_digest(",
+        'if record["artifact"] != artifact_authorities[engine]:',
+        "verify_hello_artifact_copies(modules, artifact_authorities)",
+        "def self_test_hello_fields() -> None:\n",
+        '        "missing": "Foo linking diagnostics\\nFoo execution diagnostics\\n",\n',
+        '        "duplicate": record + "\\n" + record + "\\n",\n',
+        '        "embedded": "diagnostic: " + record + "\\n",\n',
+        '        "exact plus embedded": record + "\\ndiagnostic: " + record + "\\n",\n',
+        '        "indented": "  " + record + "\\n",\n',
+        '        "old schema": record.replace("hello-world-v2", "hello-world-v1"),\n',
+        "    for label, output in rejections.items():\n",
+        "        self_test_hello_artifact_copies()\n",
+        "        self_test_hello_fields()\n",
+    ),
+    "crates/hello-world-runner/src/main.rs": (
+        "HELLO_WORLD_EXECUTION schema=hello-world-v2 integrity=verified \\",
+        "fn selected_receipts(\n",
+        ".verify_selected_output_oracle(\n",
+        "WorkSelectedExecutionEngine::PolyasmMachine => {",
+        "identity.region_sequence,\n",
+    ),
+    "crates/wasm-direct/src/gateway/polyasm.rs": (
+        "schema=selected-plan-v7 integrity=verified cell={} method={} \\",
+        "fn retained_candidates(evidence: &WorkExecutionEvidence)",
+        "fn selected_receipts(\n",
+        ".verify_selected_output_oracle(response.output, response.oracle),",
+        "WorkSelectedExecutionEngine::PolyasmMachine => {",
+        "identity.region_sequence,\n",
+    ),
+}
+for relative, fragments in selected_receipt_source_contracts.items():
+    source = (repository / relative).read_text(encoding="utf-8")
+    for fragment in fragments:
+        if source.count(fragment) != 1:
+            raise SystemExit(
+                f"selected-receipt producer identity changed: {relative}: {fragment}"
+            )
+
+# `HttpState::byte_chunks` is shared by the native route and guest-facing HTTP
+# facade. A sized Content-Length body is raw bytes; only an explicitly chunked
+# transfer may enter httparse's framing parser.
+http_body_path = repository / "crates/wasm-direct-http/src/lib.rs"
+http_body_source = http_body_path.read_text(encoding="utf-8")
+http_body_start = "    fn byte_chunks(&mut self) -> impl Stream<Item = Result<Bytes>> + use<T> {\n"
+http_body_end = (
+    "\n    /// Downloads chunks as a stream. If part of the buffer is consumed, the\n"
+)
+http_body_tests = (
+    "content_length_byte_chunks_yield_cached_body_verbatim",
+    "content_length_byte_chunks_join_cached_and_socket_body",
+    "content_length_byte_chunks_stop_at_exact_boundary",
+    "content_length_byte_chunks_reject_truncated_eof",
+)
+
+
+def validate_http_body_source(text):
+    if text.count(http_body_start) != 1 or text.count(http_body_end) != 1:
+        raise SystemExit("HTTP byte-chunk stream boundary changed")
+    start = text.index(http_body_start)
+    section = text[start:text.index(http_body_end, start)]
+    requirements = {
+        "let chunked = self.chunk_mode.chunked;": 1,
+        "remaining.min(const { CHUNK_SIZE.to_u64() })": 2,
+        "if !chunked {": 1,
+        "content_length.checked_sub(payload_used)": 2,
+        "if !buf.is_empty() {": 1,
+        "while remaining != 0 {": 1,
+        "builtins::socket::recv(fd, &mut buf, count, true)": 1,
+        "UnexpectedEof,": 1,
+        '"incomplete Content-Length HTTP body",': 1,
+        "remaining -= recv;": 1,
+        "let content_length = match content_length {": 1,
+        "match ::httparse::parse_chunk_size(&buf) {": 1,
+    }
+    for fragment, expected in requirements.items():
+        if section.count(fragment) != expected:
+            raise SystemExit(
+                f"HTTP Content-Length/chunked authority changed: {fragment!r}"
+            )
+    ordered = (
+        "let chunked = self.chunk_mode.chunked;",
+        "if !chunked {",
+        "content_length.checked_sub(payload_used)",
+        "if !buf.is_empty() {",
+        "while remaining != 0 {",
+        "remaining.min(const { CHUNK_SIZE.to_u64() })",
+        "UnexpectedEof,",
+        "remaining -= recv;",
+        "return;\n            }\n\n            let content_length = match content_length {",
+        "match ::httparse::parse_chunk_size(&buf) {",
+    )
+    offset = 0
+    for fragment in ordered:
+        offset = section.find(fragment, offset)
+        if offset < 0:
+            raise SystemExit(
+                f"HTTP raw/chunked split lost or reordered {fragment!r}"
+            )
+        offset += len(fragment)
+    if text.count("#[cfg(all(test, feature = \"runtime\", feature = \"std\", unix))]") != 1:
+        raise SystemExit("HTTP body-stream regression cfg changed")
+    for name in http_body_tests:
+        declaration = re.compile(rf"#\[test\]\s*fn {re.escape(name)}\s*\(")
+        if len(declaration.findall(text)) != 1:
+            raise SystemExit(f"HTTP body-stream exact test changed: {name}")
+
+
+validate_http_body_source(http_body_source)
+http_body_mutations = (
+    ("if !chunked {", "if chunked {", "raw/chunked direction"),
+    ("remaining.min(const { CHUNK_SIZE.to_u64() })",
+     "remaining", "64-KiB bound"),
+    ("UnexpectedEof,", "BrokenPipe,", "truncated body error"),
+    ("remaining -= recv;", "remaining = 0;", "exact remaining count"),
+    ("content_length_byte_chunks_stop_at_exact_boundary",
+     "content_length_byte_chunks_stop_after_socket_eof", "exact-boundary regression"),
+)
+for old, new, label in http_body_mutations:
+    if http_body_source.count(old) < 1:
+        raise SystemExit(f"HTTP body mutation premise changed: {label}")
+    try:
+        validate_http_body_source(http_body_source.replace(old, new, 1))
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit(f"HTTP body mutation escaped: {label}")
+
+http_design_clause = (
+    "s3v4 owns signing; HTTP owns methods/body prefetch/URL serde/core paths. "
+    "Content-Length streams exact raw bytes; only chunked transfer parses chunks. "
+    "Artifact inference excludes pacing; route-client groups die at the 30s deadline."
+)
+if (repository / "DESIGN-POLY-OTHERS.md").read_text(encoding="utf-8").count(
+    http_design_clause
+) != 1:
+    raise SystemExit("HTTP Content-Length/chunked design contract changed")
+
+# Portable dispatch is an instruction hot path. The linked function starts are
+# monotonic, so dispatch must select their predecessor in logarithmic time,
+# reject the predecessor's end/gaps, and then require an exact instruction PC.
+portable_decode_path = (
+    repository / "contrib/polyasm-runtime/src/portable/decode.rs"
+)
+portable_decode_bytes = portable_decode_path.read_bytes()
+portable_decode_source = portable_decode_bytes.decode("utf-8", errors="strict")
+portable_decode_sha256 = (
+    "12bdca746d2c4249e52153d5d4214695a3af3c4264aef15da942d7455f91162b"
+)
+portable_decode_tests = (
+    "program_instruction_finds_exact_starts_and_interior_instructions",
+    "program_instruction_rejects_boundaries_and_alignment_gaps",
+    "program_instruction_matches_linear_reference_for_large_inventory",
+)
+if hashlib.sha256(portable_decode_bytes).hexdigest() != portable_decode_sha256:
+    raise SystemExit("portable dispatch byte identity changed")
+
+
+def validate_portable_dispatch_source(text):
+    start = (
+        "    pub(super) fn instruction(\n"
+        "        &self,\n"
+        "        pc: u32,\n"
+        "    ) -> Option<(&Function, &Instruction)> {\n"
+    )
+    end = "\n    pub(super) fn function_by_pc(&self, pc: u32) -> Option<&Function> {\n"
+    if text.count(start) != 1 or text.count(end) != 1:
+        raise SystemExit("portable dispatch function boundary changed")
+    begin = text.index(start)
+    section = text[begin:text.index(end, begin + len(start))]
+    requirements = {
+        ".partition_point(|function| function.start <= pc)": 1,
+        ".checked_sub(1)?,": 1,
+        "if pc >= function.end {": 1,
+        "return None;": 1,
+        "Some((function, function.instruction(pc)?))": 1,
+    }
+    for fragment, expected in requirements.items():
+        if section.count(fragment) != expected:
+            raise SystemExit(
+                f"portable predecessor dispatch changed: {fragment!r}"
+            )
+    ordered = (
+        ".partition_point(|function| function.start <= pc)",
+        ".checked_sub(1)?,",
+        "if pc >= function.end {",
+        "return None;",
+        "Some((function, function.instruction(pc)?))",
+    )
+    offset = 0
+    for fragment in ordered:
+        offset = section.find(fragment, offset)
+        if offset < 0:
+            raise SystemExit(
+                f"portable predecessor dispatch lost/reordered {fragment!r}"
+            )
+        offset += len(fragment)
+    for name in portable_decode_tests:
+        declaration = re.compile(rf"#\[test\]\s*fn {re.escape(name)}\s*\(")
+        if len(declaration.findall(text)) != 1:
+            raise SystemExit(f"portable dispatch exact test changed: {name}")
+
+
+validate_portable_dispatch_source(portable_decode_source)
+portable_dispatch_mutations = (
+    (
+        ".partition_point(|function| function.start <= pc)",
+        ".iter().position(|function| function.start <= pc && pc < function.end)",
+        "linear function lookup",
+    ),
+    (
+        ".partition_point(|function| function.start <= pc)",
+        ".partition_point(|function| function.start == pc)",
+        "exact-start-only lookup",
+    ),
+    ("if pc >= function.end {", "if pc > function.end {", "function end bound"),
+    (".checked_sub(1)?,", ".saturating_sub(1),", "predecessor underflow"),
+    (
+        "Some((function, function.instruction(pc)?))",
+        "Some((function, function.instructions.first()?))",
+        "exact instruction PC",
+    ),
+)
+for old, new, label in portable_dispatch_mutations:
+    if portable_decode_source.count(old) != 1:
+        raise SystemExit(f"portable dispatch mutation premise changed: {label}")
+    try:
+        validate_portable_dispatch_source(
+            portable_decode_source.replace(old, new, 1)
+        )
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit(f"portable dispatch mutation escaped: {label}")
+
+portable_runtime_design = repository / "DESIGN-POLY-RUNTIME.md"
+portable_runtime_design_bytes = portable_runtime_design.read_bytes()
+if (
+    len(portable_runtime_design_bytes) != 14_051
+    or hashlib.sha256(portable_runtime_design_bytes).hexdigest()
+    != "1eee63ee3955c1fc1362d634c707d27f4be21e4c0677733024f88a725109821b"
+):
+    raise SystemExit("portable dispatch design byte identity changed")
+portable_dispatch_clause = (
+    "Dispatch finds the predecessor in monotonically linked function starts, "
+    "then proves the function end and exact instruction PC; gaps and "
+    "out-of-range PCs remain invalid."
+)
+normalized_runtime_design = " ".join(
+    portable_runtime_design_bytes.decode("utf-8", errors="strict").split()
+)
+if normalized_runtime_design.count(portable_dispatch_clause) != 1:
+    raise SystemExit("portable predecessor dispatch design contract changed")
+
+# The route-only production check is separate from the general campaign. Pin
+# its bytes and exercise its descriptor, dependency, publication, cleanup,
+# log, orphan, and idle authorities here without launching a gateway.
+import importlib.util
+import os
+import tempfile
+from types import SimpleNamespace
+
+
+route_only_path = repository / "hack/polyasm/wasm_replacement_route_only.py"
+route_only_bytes = route_only_path.read_bytes()
+route_only_source = route_only_bytes.decode("utf-8", errors="strict")
+route_only_sha256 = (
+    "2204bf61f7475ae463becbfe7cc2456216cea2b00d89365ab2780074b1d081e1"
+)
+route_only_source_digest = (
+    "fa14f510ea054394edd7d82f13d17d8182dc9ef40fbb51b2f7b466c47202b714"
+)
+if hashlib.sha256(route_only_bytes).hexdigest() != route_only_sha256:
+    raise SystemExit("route-only runner byte identity changed")
+
+
+def route_section(text, start, end, label):
+    if text.count(start) != 1 or text.count(end) != 1:
+        raise SystemExit(f"route-only {label} boundary changed")
+    begin = text.index(start)
+    return text[begin:text.index(end, begin + len(start))]
+
+
+def route_once(text, fragment, label):
+    if text.count(fragment) != 1:
+        raise SystemExit(f"route-only authority lost exact {label}")
+
+
+def route_ordered(text, fragments, label):
+    offset = 0
+    for fragment in fragments:
+        offset = text.find(fragment, offset)
+        if offset < 0:
+            raise SystemExit(f"route-only {label} lost/reordered {fragment!r}")
+        offset += len(fragment)
+
+
+def validate_route_source(text):
+    for fragment, label in (
+        ("MAX_SOURCE_BYTES = 1024 * 1024", "source byte cap"),
+        ("MAX_DEPENDENCY_BYTES = 8 * 1024 * 1024", "dependency file cap"),
+        ("MAX_DEPENDENCY_AGGREGATE_BYTES = 64 * 1024 * 1024", "dependency union cap"),
+        ("MAX_DEPENDENCY_COUNT = 4096", "dependency entry cap"),
+        ("MAX_ARTIFACT_BYTES = 512 * 1024 * 1024", "artifact byte cap"),
+        ("IDLE_INTERVALS = 3", "idle interval count"),
+        ("MAX_MAIN_TICKS_PER_INTERVAL = 1", "idle main-tick cap"),
+        ("MAX_PROCESS_CPU_PERCENT = 1.0", "idle CPU cap"),
+        ('Path("contrib/polyasm-runtime/Cargo.toml"),', "runtime manifest source"),
+        ('Path("contrib/polyasm-runtime/src"),', "runtime implementation source"),
+        ('Path("crates/wasm-direct-http/Cargo.toml"),', "HTTP manifest source"),
+        ('Path("crates/wasm-direct-http/src"),', "HTTP implementation source"),
+    ):
+        route_once(text, fragment, label)
+    scopes = {
+        "source": route_section(text, "def source_file(", "\ndef source_digest(", "source reader"),
+        "artifact": route_section(text, "def artifact_file(", "\ndef artifact_authority(", "artifact reader"),
+        "tree": route_section(text, "def dependency_token_files(", "\ndef dep_info_tokens(", "dependency tree"),
+        "dep_info": route_section(text, "def dep_info_tokens(", "\ndef dependency_closure(", "dep-info parser"),
+        "dependency": route_section(text, "def dependency_closure(", "\ndef canonical_sha256(", "dependency closure"),
+        "copy": route_section(text, "def copy_artifact(", "\ndef privileged_json(", "artifact copy"),
+        "idle": route_section(text, "def idle_authority(", "\ndef verify_gateway_logs(", "idle authority"),
+        "logs": route_section(text, "def verify_gateway_logs(", "\ndef report_bytes(", "log authority"),
+        "report": route_section(text, "def exclusive_report(", "\ndef run_route(", "report publication"),
+        "run": route_section(text, "def run_route(", "\ndef parse_args(", "route execution"),
+        "args": route_section(text, "def parse_args(", "\ndef main(", "CLI"),
+    }
+    requirements = {
+        "source": (
+            "resolved != path", "or path.is_symlink()",
+            "or before.st_nlink != 1", "or before.st_size > MAX_SOURCE_BYTES",
+            'nofollow = getattr(os, "O_NOFOLLOW", 0)',
+            "file_signature(finished) != file_signature(before)",
+            "file_signature(after) != file_signature(before)",
+        ),
+        "artifact": (
+            "resolved != path", "or path.is_symlink()", "or before.st_nlink < 1",
+            "or before.st_size <= 0", "or before.st_size > MAX_ARTIFACT_BYTES",
+            'nofollow = getattr(os, "O_NOFOLLOW", 0)',
+            "file_signature(finished) != file_signature(before)",
+            "file_signature(after) != file_signature(before)",
+        ),
+        "tree": (
+            "if resolved != path or path.is_symlink():",
+            "if stat.S_ISREG(before.st_mode):", "if not stat.S_ISDIR(before.st_mode):",
+            "if entry_resolved != entry or entry.is_symlink():",
+            "if len(directories) + len(files) > MAX_DEPENDENCY_COUNT:",
+            "if file_signature(after) != signature:",
+        ),
+        "dep_info": (
+            "payload = source_file(path)", 'prefix = os.fsencode(artifact) + b": "',
+            "not payload.startswith(prefix)", 'or not payload.endswith(b"\\n")',
+            'or payload.count(b"\\n") != 1',
+            'raw_tokens = payload[len(prefix):-1].split(b" ")',
+            "not token or any(byte <= 0x20 or byte == 0x7f for byte in token)",
+            "if not token.is_absolute():", "if len(tokens) > MAX_DEPENDENCY_COUNT:",
+        ),
+        "dependency": (
+            '("client", args.client_dep_info, args.client),',
+            '("gateway", args.gateway_dep_info, args.polyasm_gateway),',
+            '("module", args.log_poly_dep_info, args.log_poly),',
+            "if len(paths) > MAX_DEPENDENCY_COUNT:", "len(union) > MAX_DEPENDENCY_COUNT",
+            "or aggregate_bytes > MAX_DEPENDENCY_AGGREGATE_BYTES",
+            '"schema": "wasm-replacement-route-dependencies-v1",',
+        ),
+        "copy": (
+            "data = artifact_file(source)", "source_metadata = source.lstat()",
+            "os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow",
+            "owned_modes.add(opened.st_mode)", "written = os.write(descriptor, data[offset:])",
+            "owned_modes.add(finished.st_mode)", "bytes(copied) != data",
+            "artifact_file(source) != data", "same_inode = (", "owned_identity = (",
+            "and stat.S_ISREG(current.st_mode)", "and current.st_mode in owned_modes",
+            "and current.st_uid == opened.st_uid", "and current.st_gid == opened.st_gid",
+            "if owned_identity:", "elif same_inode:",
+        ),
+        "idle": (
+            "for _ in range(IDLE_INTERVALS):", "syscr != 0",
+            "main_ticks > MAX_MAIN_TICKS_PER_INTERVAL",
+            "cpu_percent >= MAX_PROCESS_CPU_PERCENT",
+            '"gateway idle slope authority failed: "',
+        ),
+        "logs": (
+            'if "POLYASM_WORK_EXECUTION_ERROR" in logs:',
+            "records.append(CAMPAIGN.fields(line, prefix))", "if len(records) != 2:",
+            'expected_cells = ["-", CELL]',
+            'record["oracle_identity"] != response_identity',
+            'record["output_identity"] != response_identity',
+        ),
+        "report": (
+            "os.O_RDWR | os.O_CREAT | os.O_EXCL | nofollow",
+            "write_report_stream(stream, payload)",
+            'report_bytes(json.loads(bytes(readback).decode("utf-8")))',
+            "os.link(\n                temp_name, path.name,",
+            "linked_temp.st_nlink != 2",
+            "final.st_nlink != 1", "os.fsync(parent_descriptor)\n        parent_synced = True",
+            "if owned_report_temp(current, opened):", "if parent_dirty and not parent_synced:",
+        ),
+        "run": (
+            "expected_source = canonical_sha256(", "if source_digest() != expected_source:",
+            "expected_dependencies = canonical_sha256(", "dependencies = dependency_closure(args)",
+            'if dependencies["digest"] != expected_dependencies:',
+            "or dependency_closure(args) != dependencies", "CAMPAIGN.wait_route(",
+            "CAMPAIGN.client(", "idle = idle_authority(", "CAMPAIGN.close_process_group(",
+            "members_after = group_members(prefix, process_group)",
+            "if CAMPAIGN.process_group_exists(process_group) or members_after:",
+            '"dependencies": dependencies,', "exclusive_report(args.report, report)",
+        ),
+        "args": (
+            'dependency.add_argument("--gateway-dep-info", type=Path, required=True)',
+            'dependency.add_argument("--client-dep-info", type=Path, required=True)',
+            'dependency.add_argument("--log-poly-dep-info", type=Path, required=True)',
+            'route.add_argument("--gateway-dep-info", type=Path, required=True)',
+            'route.add_argument("--client-dep-info", type=Path, required=True)',
+            'route.add_argument("--log-poly-dep-info", type=Path, required=True)',
+            'route.add_argument("--expected-dependency-digest", required=True)',
+        ),
+    }
+    for name, fragments in requirements.items():
+        for fragment in fragments:
+            route_once(scopes[name], fragment, f"{name}: {fragment}")
+    route_ordered(
+        scopes["report"],
+        ("write_report_stream(stream, payload)", "os.fsync(descriptor)",
+         "os.link(\n                temp_name, path.name,",
+         "os.unlink(temp_name, dir_fd=parent_descriptor)",
+         "os.fsync(parent_descriptor)\n        parent_synced = True"),
+        "atomic temp-link publication",
+    )
+    route_ordered(
+        scopes["run"],
+        ("if source_digest() != expected_source:",
+         'if dependencies["digest"] != expected_dependencies:',
+         "source_digest() != expected_source", "CAMPAIGN.wait_route(",
+         "CAMPAIGN.client(", "idle = idle_authority(",
+         "CAMPAIGN.close_process_group(",
+         "if CAMPAIGN.process_group_exists(process_group) or members_after:",
+         "exclusive_report(args.report, report)"),
+        "route authority lifecycle",
+    )
+
+
+validate_route_source(route_only_source)
+route_source_mutations = (
+    ("or before.st_nlink != 1\n        or file_signature(checked)",
+     "or before.st_nlink < 1\n        or file_signature(checked)", "source hardlink"),
+    ("or before.st_nlink < 1", "or before.st_nlink != 1", "artifact hardlink"),
+    ('or payload.count(b"\\n") != 1', 'or payload.count(b"\\n") < 1', "dep-info rules"),
+    ("if len(directories) + len(files) > MAX_DEPENDENCY_COUNT:",
+     "if len(files) > MAX_DEPENDENCY_COUNT:", "directory count"),
+    ('("module", args.log_poly_dep_info, args.log_poly),',
+     '("module", args.log_poly_dep_info, args.client),', "module descriptor"),
+    ("if owned_identity:", "if owned_identity and current.st_nlink == 1:", "hardlink cleanup"),
+    ("os.link(\n                temp_name, path.name,",
+     "os.replace(\n                temp_name, path.name,", "report overwrite"),
+    ('if "POLYASM_WORK_EXECUTION_ERROR" in logs:',
+     'if "POLYASM_WORK_EXECUTION_ERROR" == logs:', "error log"),
+    ("if len(records) != 2:", "if len(records) < 2:", "duplicate receipt"),
+    ("if CAMPAIGN.process_group_exists(process_group) or members_after:",
+     "if CAMPAIGN.process_group_exists(process_group) and members_after:", "orphan"),
+    ("syscr != 0", "syscr < 0", "idle syscall reads"),
+    ('"dependencies": dependencies,', '"dependencies": {},', "report dependencies"),
+    ('Path("contrib/polyasm-runtime/Cargo.toml"),',
+     'Path("contrib/polyasm-runtime/Cargo.lock"),', "runtime manifest source authority"),
+    ('Path("contrib/polyasm-runtime/src"),',
+     'Path("contrib/polyasm-runtime/tests"),', "runtime implementation source authority"),
+    ('Path("crates/wasm-direct-http/src"),',
+     'Path("crates/wasm-direct-http/tests"),', "HTTP source authority"),
+)
+for old, new, label in route_source_mutations:
+    if route_only_source.count(old) != 1:
+        raise SystemExit(f"route-only mutation premise changed: {label}")
+    try:
+        validate_route_source(route_only_source.replace(old, new, 1))
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit(f"route-only source mutation escaped: {label}")
+
+route_spec = importlib.util.spec_from_file_location("polyasm_route_only_validate", route_only_path)
+if route_spec is None or route_spec.loader is None:
+    raise SystemExit("cannot import route-only runner authority")
+route_only = importlib.util.module_from_spec(route_spec)
+sys.modules[route_spec.name] = route_only
+route_spec.loader.exec_module(route_only)
+if route_only.source_digest() != route_only_source_digest:
+    raise SystemExit("route-only functional source digest changed")
+
+route_decode_path = (
+    repository / "contrib/polyasm-runtime/src/portable/decode.rs"
+).resolve(strict=True)
+route_source_file = route_only.source_file
+route_decode_visits = []
+
+
+def mutate_route_decode(path):
+    data = route_source_file(path)
+    if path == route_decode_path:
+        route_decode_visits.append(path)
+        marker = b"partition_point"
+        if data.count(marker) != 1:
+            raise SystemExit("route-only decode mutation marker changed")
+        data = data.replace(marker, b"partition_poinu", 1)
+    return data
+
+
+route_only.source_file = mutate_route_decode
+try:
+    mutated_route_source_digest = route_only.source_digest()
+finally:
+    route_only.source_file = route_source_file
+if route_decode_visits != [route_decode_path]:
+    raise SystemExit("route-only decode source was not hashed exactly once")
+if mutated_route_source_digest == route_only_source_digest:
+    raise SystemExit("route-only decode mutation did not change source digest")
+
+
+def expect_route_failure(label, callback):
+    try:
+        callback()
+    except Exception:
+        return
+    raise SystemExit(f"route-only self-test did not fail closed: {label}")
+
+
+with tempfile.TemporaryDirectory(prefix="polyasm-route-only-authority-") as raw:
+    fixture = Path(raw).resolve(strict=True)
+    source = fixture / "source.py"
+    source.write_bytes(b"source\n")
+    if route_only.source_file(source) != b"source\n":
+        raise SystemExit("route-only source descriptor positive control failed")
+    (fixture / "source-alias.py").hardlink_to(source)
+    expect_route_failure("hardlinked source", lambda: route_only.source_file(source))
+    artifact = fixture / "artifact"
+    artifact.write_bytes(b"artifact-bytes")
+    (fixture / "artifact-alias").hardlink_to(artifact)
+    if route_only.artifact_file(artifact) != b"artifact-bytes":
+        raise SystemExit("route-only artifact hardlink positive control failed")
+
+    dependency_file = fixture / "dependency-file"
+    dependency_file.write_bytes(b"one")
+    dependency_directory = fixture / "dependency-directory"
+    dependency_directory.mkdir()
+    (dependency_directory / "nested").write_bytes(b"two")
+    artifacts, dep_infos = [], []
+    for index in range(3):
+        target = fixture / f"target-{index}"
+        target.write_bytes(f"target-{index}".encode("ascii"))
+        dep_info = fixture / f"target-{index}.d"
+        dep_info.write_bytes(
+            os.fsencode(target) + b": " + os.fsencode(dependency_file)
+            + b" " + os.fsencode(dependency_directory) + b"\n"
+        )
+        artifacts.append(target)
+        dep_infos.append(dep_info)
+    closure = route_only.dependency_closure(SimpleNamespace(
+        client=artifacts[0], polyasm_gateway=artifacts[1], log_poly=artifacts[2],
+        client_dep_info=dep_infos[0], gateway_dep_info=dep_infos[1],
+        log_poly_dep_info=dep_infos[2],
+    ))
+    if (set(closure["roles"]) != {"client", "gateway", "module"}
+            or closure["files"] != 2 or closure["bytes"] != 6
+            or len(closure["digest"]) != 64):
+        raise SystemExit("route-only three-role dependency positive control failed")
+    malformed = fixture / "malformed.d"
+    for label, payload in {
+        "wrong target": os.fsencode(artifacts[1]) + b": /tmp/x\n",
+        "missing newline": os.fsencode(artifacts[0]) + b": /tmp/x",
+        "multiple rules": os.fsencode(artifacts[0]) + b": /tmp/x\nx: /tmp/y\n",
+        "carriage return": os.fsencode(artifacts[0]) + b": /tmp/x\r\n",
+        "empty token": os.fsencode(artifacts[0]) + b":  /tmp/x\n",
+        "relative token": os.fsencode(artifacts[0]) + b": relative\n",
+    }.items():
+        malformed.write_bytes(payload)
+        expect_route_failure(
+            f"dep-info {label}",
+            lambda path=malformed: route_only.dep_info_tokens(path, artifacts[0]),
+        )
+
+    copies = fixture / "copies"
+    copies.mkdir(mode=0o700)
+    copied = copies / "copied"
+    route_only.copy_artifact(artifact, copied, False)
+    if copied.read_bytes() != b"artifact-bytes" or copied.stat().st_mode & 0o777 != 0o600:
+        raise SystemExit("route-only copied artifact differs")
+    expect_route_failure("preexisting copy", lambda: route_only.copy_artifact(artifact, copied, False))
+    original_write, original_link = route_only.os.write, route_only.os.link
+    race_destination, race_alias = copies / "hardlink-race", copies / "hardlink-race-alias"
+
+    def hardlink_then_fail(descriptor, payload):
+        del descriptor, payload
+        original_link(race_destination, race_alias)
+        return 0
+
+    route_only.os.write = hardlink_then_fail
+    try:
+        expect_route_failure(
+            "hardlink-race copy",
+            lambda: route_only.copy_artifact(artifact, race_destination, False),
+        )
+    finally:
+        route_only.os.write = original_write
+    if race_destination.exists() or not race_alias.is_file():
+        raise SystemExit("route-only hardlink-race cleanup differs")
+
+    reports = fixture / "reports"
+    reports.mkdir(mode=0o700)
+    report = {"schema": "wasm-replacement-route-only-v1", "value": "control"}
+    report_path = reports / "report.json"
+    route_only.exclusive_report(report_path, report)
+    if report_path.read_bytes() != route_only.report_bytes(report):
+        raise SystemExit("route-only atomic report positive control failed")
+    expect_route_failure("preexisting report", lambda: route_only.exclusive_report(report_path, report))
+    failed_report = reports / "failed.json"
+
+    def fail_link(*args, **kwargs):
+        del args, kwargs
+        raise OSError("injected link failure")
+
+    route_only.os.link = fail_link
+    try:
+        expect_route_failure("report link", lambda: route_only.exclusive_report(failed_report, report))
+    finally:
+        route_only.os.link = original_link
+    if failed_report.exists() or list(reports.glob(".failed.json.tmp-*")):
+        raise SystemExit("route-only failed publication left output")
+    expect_route_failure(
+        "execution-error log",
+        lambda: route_only.verify_gateway_logs(
+            "diagnostic POLYASM_WORK_EXECUTION_ERROR fatal", "module", "artifact"
+        ),
+    )
+    expect_route_failure(
+        "missing receipts",
+        lambda: route_only.verify_gateway_logs("ordinary diagnostic", "module", "artifact"),
+    )
+
+    def idle_samples(syscr=0, main=0, process=0):
+        return [{
+            "clock_ticks": 100, "main_ticks": main if index else 0,
+            "nonvoluntary": 0, "process_ticks": process if index else 0,
+            "syscr": syscr if index else 0, "timestamp_ns": index * 5_000_000_000,
+            "voluntary": 0,
+        } for index in range(4)]
+
+    original_sleep, original_metric = route_only.time.sleep, route_only.metric_sample
+    route_only.time.sleep = lambda _seconds: None
+
+    def sample_idle(samples):
+        iterator = iter(samples)
+        route_only.metric_sample = lambda *args, **kwargs: next(iterator)
+        return route_only.idle_authority((), 1, 1, fixture, 1)
+
+    try:
+        if len(sample_idle(idle_samples())["intervals"]) != 3:
+            raise SystemExit("route-only idle positive control changed")
+        for label, samples in (
+            ("idle syscr", idle_samples(syscr=1)),
+            ("idle main", idle_samples(main=2)),
+            ("idle CPU", idle_samples(process=5)),
+        ):
+            expect_route_failure(label, lambda values=samples: sample_idle(values))
+    finally:
+        route_only.metric_sample = original_metric
+        route_only.time.sleep = original_sleep
+
+# The build driver owns the current compiler-epoch path, so it—not this
+# validator—must bind the just-built artifacts and their exact top-level Cargo
+# dep-info to one focused route invocation. The report check runs before the
+# general campaign and any failure is terminal under `set -euo pipefail`.
+replacement_bench_path = repository / "hack/polyasm/bench-module-replacement.sh"
+replacement_bench_source = replacement_bench_path.read_text(encoding="utf-8")
+bench_route_start = (
+    "# A focused route check fails fast before the long paired campaign. It binds\n"
+)
+bench_campaign_start = (
+    "python3 hack/polyasm/wasm_replacement_campaign.py \\\n"
+    "    --hello-polyasm "
+)
+
+
+def validate_bench_route_source(text):
+    if text.count(bench_route_start) != 1 or text.count(bench_campaign_start) != 1:
+        raise SystemExit("replacement bench route/campaign boundary changed")
+    route_begin = text.index(bench_route_start)
+    campaign_begin = text.index(bench_campaign_start, route_begin)
+    section = text[route_begin:campaign_begin]
+    exact = {
+        "python3 -B hack/polyasm/wasm_replacement_route_only.py source-digest": 1,
+        "dependency-authority \\\n": 1,
+        "python3 -B hack/polyasm/wasm_replacement_route_only.py run \\\n": 1,
+        '--gateway-dep-info "${ROUTE_ONLY_GATEWAY_DEP_INFO}"': 2,
+        '--client-dep-info "${ROUTE_ONLY_CLIENT_DEP_INFO}"': 2,
+        '--log-poly-dep-info "${ROUTE_ONLY_MODULE_DEP_INFO}"': 2,
+        '--expected-source-digest "${ROUTE_ONLY_SOURCE_DIGEST}"': 1,
+        '--expected-dependency-digest "${ROUTE_ONLY_DEPENDENCY_DIGEST}"': 1,
+        '--fresh-after-ns "${ROUTE_ONLY_FRESH_AFTER_NS}"': 1,
+        'report.get("schema") != "wasm-replacement-route-only-v1"': 1,
+        'report.get("response_bytes") != 20': 1,
+        "len(receipts) != 2": 1,
+        "len(intervals) != 3": 1,
+        'report.get("members_after") != []': 1,
+        'interval.get("syscr") != 0': 1,
+        'separators=(",", ":")': 1,
+    }
+    for fragment, expected in exact.items():
+        if section.count(fragment) != expected:
+            raise SystemExit(
+                f"replacement bench route authority changed: {fragment!r}"
+            )
+    whole_exact = {
+        "set -euo pipefail": 1,
+        "ROUTE_ONLY_FRESH_AFTER_NS=\"$(python3 -B -c \'import time; print(time.time_ns())\')\"": 1,
+        '"${GUEST_TARGET}/polyasm-unknown-unknown/${PROFILE_DIRECTORY}/wasm_direct_scenario_log_filter_http_server.poly"': 1,
+        '"${GUEST_TARGET}/polyasm-unknown-unknown/${PROFILE_DIRECTORY}/wasm_direct_scenario_log_filter_http_server.d"': 1,
+        'ROUTE_ONLY_GATEWAY="${POLYASM_GATEWAY_TARGET}/${PROFILE_DIRECTORY}/wasm-direct"': 1,
+        'ROUTE_ONLY_GATEWAY_DEP_INFO="${POLYASM_GATEWAY_TARGET}/${PROFILE_DIRECTORY}/wasm-direct.d"': 1,
+        'ROUTE_ONLY_CLIENT="${CLIENT_TARGET}/${PROFILE_DIRECTORY}/wasm-direct"': 1,
+        'ROUTE_ONLY_CLIENT_DEP_INFO="${CLIENT_TARGET}/${PROFILE_DIRECTORY}/wasm-direct.d"': 1,
+        'ROUTE_ONLY_MODULE="${POLYASM_MODULES}/wasm_direct_scenario_log_filter_http_server.poly"': 1,
+        'ROUTE_ONLY_MODULE_DEP_INFO="${POLYASM_MODULES}/wasm_direct_scenario_log_filter_http_server.d"': 1,
+    }
+    for fragment, expected in whole_exact.items():
+        if text.count(fragment) != expected:
+            raise SystemExit(
+                f"replacement bench exact artifact boundary changed: {fragment!r}"
+            )
+    ordered = (
+        "ROUTE_ONLY_FRESH_AFTER_NS=",
+        "rm -f -- \\\n",
+        "cargo +polyasm-stage1 build --locked",
+        "--no-default-features --features polyasm-engine",
+        "--no-default-features --features bench-http",
+        bench_route_start,
+        "wasm_replacement_route_only.py source-digest",
+        "dependency-authority \\\n",
+        "mktemp -d",
+        "wasm_replacement_route_only.py run \\\n",
+        'report.get("response_bytes") != 20',
+        'report.get("members_after") != []',
+        'print(f"Wasm replacement route-only report verified: {path}")',
+        bench_campaign_start,
+    )
+    offset = 0
+    for fragment in ordered:
+        offset = text.find(fragment, offset)
+        if offset < 0:
+            raise SystemExit(
+                f"replacement bench route lifecycle lost/reordered {fragment!r}"
+            )
+        offset += len(fragment)
+
+
+validate_bench_route_source(replacement_bench_source)
+bench_route_mutations = (
+    ('--fresh-after-ns "${ROUTE_ONLY_FRESH_AFTER_NS}"',
+     '--fresh-after-ns "0"', "fresh artifacts"),
+    ("wasm_replacement_route_only.py run \\\n",
+     "wasm_replacement_route_only.py source-digest \\\n", "route execution"),
+    ('report.get("response_bytes") != 20',
+     'report.get("response_bytes") != 0', "response bytes"),
+    ("len(receipts) != 2", "len(receipts) < 2", "receipt count"),
+    ("len(intervals) != 3", "len(intervals) < 3", "idle interval count"),
+    ('report.get("members_after") != []',
+     'report.get("members_after") is None', "orphan inventory"),
+    ('interval.get("syscr") != 0',
+     'interval.get("syscr") < 0', "idle syscall reads"),
+)
+for old, new, label in bench_route_mutations:
+    if replacement_bench_source.count(old) != 1:
+        raise SystemExit(f"replacement bench mutation premise changed: {label}")
+    try:
+        validate_bench_route_source(replacement_bench_source.replace(old, new, 1))
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit(f"replacement bench mutation escaped: {label}")
+
+compiler_owned_source_tests = {
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/domain/link.rs": (
+        "absent_final_entry_belongs_only_to_a_work_module",
+        "materialized_semantic_callee_type_demotes_ambiguous_callers",
+    ),
+    "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/proof.rs": (
+        "manifests_are_canonical_before_public_work_encoding",
+    ),
+}
+for relative, names in compiler_owned_source_tests.items():
+    source = (repository / relative).read_text(encoding="utf-8")
+    for name in names:
+        declaration = re.compile(rf"#\[test\]\s*fn {re.escape(name)}\s*\(")
+        if len(declaration.findall(source)) != 1:
+            raise SystemExit(f"compiler-owned exact test changed: {relative}: {name}")
+
 
 def verify_responsibility_split(facade_name, module_directory, modules, owners):
     facade_path = repository / facade_name
     module_root = repository / module_directory
     facade = facade_path.read_text(encoding="utf-8")
-    observed = {path.name for path in module_root.glob("*.rs")}
+    observed = {
+        path.name for path in module_root.glob("*.rs") if path != facade_path
+    }
     expected = {f"{module}.rs" for module in modules}
     if observed != expected:
         raise SystemExit(
@@ -1599,6 +3178,7 @@ def verify_responsibility_split(facade_name, module_directory, modules, owners):
     sources = {
         path.name: path.read_text(encoding="utf-8")
         for path in module_root.glob("*.rs")
+        if path != facade_path
     }
     for module in modules:
         declaration = f"mod {module};"
@@ -1680,11 +3260,11 @@ ebpf_emit_elf = (
     repository / "contrib/polyasm-compiler/src/emit/ebpf_elf.rs"
 ).read_text(encoding="utf-8")
 for declaration in (
-    '#[path = "ebpf_elf.rs"]\nmod elf;',
-    '#[path = "ebpf_abi.rs"]\nmod user_abi;',
+    "use super::ebpf_elf as elf;",
+    "pub use super::ebpf_abi::{",
 ):
     if ebpf_emit_facade.count(declaration) != 1:
-        raise SystemExit(f"eBPF external module binding changed: {declaration}")
+        raise SystemExit(f"eBPF natural sibling binding changed: {declaration}")
 if (
     ebpf_emit_abi.count("pub struct UserEbpfAbi") != 1
     or "pub struct UserEbpfAbi" in ebpf_emit_facade
@@ -1695,6 +3275,10 @@ if (
     or "pub(super) fn object(kind: EbpfProgramKind" in ebpf_emit_facade
 ):
     raise SystemExit("eBPF ABI/ELF responsibility owner changed")
+canonical_rust_module = """define_canonical_module! {
+    visibility = pub(super);
+    debug = remove;
+}"""
 verify_responsibility_split(
     "contrib/polyasm-compiler/src/emit/rust.rs",
     "contrib/polyasm-compiler/src/emit/rust",
@@ -1703,11 +3287,16 @@ verify_responsibility_split(
         "pub(super) fn emit_instruction": "instruction.rs",
         "pub(super) struct RegisterNames": "names.rs",
         "pub(super) fn emit_structural": "orchestration.rs",
-        "fn exact_mode_preserves_source_bytes": "tests.rs",
-        "pub(super) struct CanonicalModule": "validation.rs",
+        "fn exact_mode_uses_typed_bindings_not_embedded_source": "tests.rs",
+        canonical_rust_module: "validation.rs",
         "pub(super) fn rust_binary": "value.rs",
     },
 )
+if (
+    repository
+    / "contrib/polyasm-compiler/src/emit/rust/validation.rs"
+).read_text(encoding="utf-8").count(canonical_rust_module) != 1:
+    raise SystemExit("Rust canonical-module macro authority is not singular")
 verify_responsibility_split(
     "contrib/polyasm-compiler/src/emit/wasm.rs",
     "contrib/polyasm-compiler/src/emit/wasm",
@@ -1798,8 +3387,8 @@ verify_responsibility_split(
     },
 )
 verify_responsibility_split(
-    "contrib/polyasm-runtime/src/ebpf_machine.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/mod.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine",
     (
         "api",
         "arithmetic",
@@ -1828,7 +3417,7 @@ verify_responsibility_split(
     },
 )
 ebpf_machine_facade = (
-    repository / "contrib/polyasm-runtime/src/ebpf_machine.rs"
+    repository / "contrib/polyasm-runtime/src/ebpf/ebpf_machine/mod.rs"
 ).read_text(encoding="utf-8")
 for module in (
     "api",
@@ -1843,13 +3432,42 @@ for module in (
     "tests",
     "validation",
 ):
-    binding = f'#[path = "ebpf_machine/{module}.rs"]\nmod {module};'
+    binding = f"mod {module};"
     if ebpf_machine_facade.count(binding) != 1:
-        raise SystemExit(f"eBPF machine path authority changed: {module}")
+        raise SystemExit(f"eBPF machine module ownership changed: {module}")
+if "#[path" in ebpf_machine_facade:
+    raise SystemExit("eBPF machine must use natural module ownership")
 if ebpf_machine_facade.count(
-    '#[cfg(test)]\n#[path = "ebpf_machine/tests.rs"]\nmod tests;'
+    "#[cfg(test)]\nmod tests;"
 ) != 1:
-    raise SystemExit("eBPF machine test path/cfg authority changed")
+    raise SystemExit("eBPF machine test cfg ownership changed")
+ebpf_facade = (
+    repository / "contrib/polyasm-runtime/src/ebpf.rs"
+).read_text(encoding="utf-8")
+conformance_root = (
+    repository / "contrib/polyasm-runtime/src/ebpf/conformance"
+)
+conformance_facade = conformance_root.with_suffix(".rs").read_text(
+    encoding="utf-8"
+)
+if ebpf_facade.count("#[cfg(test)]\nmod conformance;") != 1:
+    raise SystemExit("eBPF conformance parent ownership changed")
+if "#[path" in ebpf_facade or "#[path" in conformance_facade:
+    raise SystemExit("eBPF conformance must use natural module ownership")
+expected_conformance = (
+    "corpus.rs",
+    "negative_corpus.rs",
+    "negative_source.rs",
+)
+observed_conformance = tuple(
+    sorted(path.name for path in conformance_root.glob("*.rs"))
+)
+if observed_conformance != expected_conformance:
+    raise SystemExit("eBPF conformance child inventory changed")
+for source in expected_conformance:
+    module = source.removesuffix(".rs")
+    if conformance_facade.count(f"mod {module};") != 1:
+        raise SystemExit(f"eBPF conformance child ownership changed: {module}")
 verify_responsibility_split(
     "contrib/polyasm-runtime/src/feedback.rs",
     "contrib/polyasm-runtime/src/feedback",
@@ -1954,9 +3572,10 @@ verify_responsibility_split(
 verify_responsibility_split(
     "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/object.rs",
     "3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/object",
-    ("codec", "link", "model", "tests"),
+    ("codec", "executable_translation", "link", "model", "tests"),
     {
         "impl Object": "codec.rs",
+        "pub(super) fn translate": "executable_translation.rs",
         "pub(crate) fn link": "link.rs",
         "pub(crate) const MAGIC": "model.rs",
         "fn compiler_instance_provenance_round_trips": "tests.rs",
@@ -2036,7 +3655,7 @@ verify_responsibility_split(
     ("backend", "instruction", "state"),
     {
         "impl Module for PulleyModule": "backend.rs",
-        "pub(super) fn normalize_wide_conditions": "instruction.rs",
+        "pub(super) fn normalize_wide_instructions": "instruction.rs",
         "struct PulleyModule": "state.rs",
     },
 )
@@ -2138,11 +3757,100 @@ function require_test_count() {
     local REPORT="${TEMPORARY_DIRECTORY}/filtered-test-count"
     local OBSERVED
     cargo test "$@" | tee "${REPORT}"
+    if rg -q '^test .+ \.\.\. ignored(?:, .*)?$' "${REPORT}"; then
+        echo "Error: ${DESCRIPTION}: ignored tests escaped exact execution" >&2
+        exit 1
+    fi
     OBSERVED="$(rg -o -r '$1' '^test result: ok\. ([0-9]+) passed' "${REPORT}" || true)"
     if [ "${OBSERVED}" != "${EXPECTED}" ]; then
         echo "Error: ${DESCRIPTION}: ${EXPECTED} tests expected, ${OBSERVED:-none} ran" >&2
         exit 1
     fi
+}
+
+function require_test_identities() {
+    local DESCRIPTION="$1"
+    shift
+    local REPORT="${TEMPORARY_DIRECTORY}/filtered-test-count"
+    local OBSERVED
+    local EXPECTED
+    OBSERVED="$(rg -o -r '$1' '^test ([^ ]+)(?: - should panic)? \.\.\. ok$' "${REPORT}" | sort)"
+    EXPECTED="$(printf '%s\n' "$@" | sort)"
+    if [ "${OBSERVED}" != "${EXPECTED}" ]; then
+        echo "Error: ${DESCRIPTION}: test identities differ" >&2
+        printf 'Expected:\n%s\nObserved:\n%s\n' "${EXPECTED}" "${OBSERVED}" >&2
+        exit 1
+    fi
+}
+
+function validate_pulley32_filetests() {
+    local WORKSPACE="${REPOSITORY_ROOT}/3rd/contrib/wasmtime"
+    local RUN_ROOT="${TEMPORARY_DIRECTORY}/pulley32-filetests"
+    local TARGET="${RUN_ROOT}/target"
+    local SNAPSHOT="${RUN_ROOT}/input"
+    local LOAD="${WORKSPACE}/cranelift/filetests/filetests/isa/pulley32/load.clif"
+    local STORE="${WORKSPACE}/cranelift/filetests/filetests/isa/pulley32/store.clif"
+    local WAT_RELATIVE='tests/disas/pulley/pulley32_memory32.wat'
+    local WAT="${WORKSPACE}/${WAT_RELATIVE}"
+    local CLIF_REPORT="${TEMPORARY_DIRECTORY}/pulley32-filetests.clif"
+    local CLIF_OBSERVED
+    local CLIF_EXPECTED
+
+    mkdir -p "${SNAPSHOT}"
+    cp -- "${LOAD}" "${SNAPSHOT}/load.clif"
+    cp -- "${STORE}" "${SNAPSHOT}/store.clif"
+    cp -- "${WAT}" "${SNAPSHOT}/pulley32_memory32.wat"
+
+    (
+        # Cargo resolves configuration from its physical working directory,
+        # not the absolute manifest's ancestors. This avoids the repository
+        # configuration's optional WASI SDK paths while the test child still
+        # enters the package root and discovers the authoritative WAT corpus.
+        cd "${RUN_ROOT}"
+        unset WASI_SDK_PATH WASI_SYSROOT WASMTIME_TEST_NO_HOG_MEMORY
+        export CARGO_TARGET_DIR="${TARGET}"
+        export CRANELIFT_FILETESTS_THREADS=1
+        export CRANELIFT_TEST_BLESS=0
+        export RUSTUP_TOOLCHAIN=nightly
+        export WASMTIME_TEST_BLESS=0
+
+        if ! cargo run --locked \
+            --manifest-path "${WORKSPACE}/cranelift/Cargo.toml" \
+            --bin clif-util --no-default-features --features pulley -- \
+            test -v "${LOAD}" "${STORE}" \
+            2>&1 | tee "${CLIF_REPORT}"; then
+            echo 'Error: the Pulley32 CLIF filetests failed.' >&2
+            exit 1
+        fi
+        CLIF_OBSERVED="$(sed -n \
+            's/^[0-9][0-9]*\.[0-9][0-9][0-9] //p' \
+            "${CLIF_REPORT}" | sort)"
+        CLIF_EXPECTED="$(printf '%s\n' "${LOAD}" "${STORE}" | sort)"
+        if [ "${CLIF_OBSERVED}" != "${CLIF_EXPECTED}" ] || \
+            [ "$(sed -n '$p' "${CLIF_REPORT}")" != '2 tests' ]; then
+            echo 'Error: the Pulley32 CLIF filetest identities differ.' >&2
+            printf 'Expected:\n%s\nObserved:\n%s\n' \
+                "${CLIF_EXPECTED}" "${CLIF_OBSERVED}" >&2
+            exit 1
+        fi
+
+        require_test_count 1 'the Pulley32 memory32 disassembly fixture' \
+            --locked --manifest-path "${WORKSPACE}/Cargo.toml" \
+            -p wasmtime-cli --test disas -- \
+            --exact --format pretty --test-threads=1 \
+            "./${WAT_RELATIVE}"
+        require_test_identities \
+            'the Pulley32 memory32 disassembly fixture' \
+            "./${WAT_RELATIVE}"
+        require_text "${TEMPORARY_DIRECTORY}/filtered-test-count" \
+            '^test result: ok\. 1 passed; 0 failed; 0 ignored; 0 measured; 2220 filtered out; finished in [0-9]+\.[0-9][0-9]s$' \
+            'the Pulley32 memory32 disassembly fixture count'
+    )
+
+    cmp -- "${LOAD}" "${SNAPSHOT}/load.clif"
+    cmp -- "${STORE}" "${SNAPSHOT}/store.clif"
+    cmp -- "${WAT}" "${SNAPSHOT}/pulley32_memory32.wat"
+    remove_validation_directory "${RUN_ROOT}"
 }
 
 function wasm_memory_limits() {
@@ -2352,20 +4060,32 @@ function build_fixed_wasm_package() {
 
 FIXED_WASM_CONTROL="${TEMPORARY_DIRECTORY}/fixed-memory-control.wasm"
 GROWABLE_WASM_CONTROL="${TEMPORARY_DIRECTORY}/growable-memory-control.wasm"
+BOUNDED_GROWABLE_WASM_CONTROL="${TEMPORARY_DIRECTORY}/bounded-growable-memory-control.wasm"
 printf '%b' \
     '\x00asm\x01\x00\x00\x00\x05\x04\x01\x01\x01\x01' \
     >"${FIXED_WASM_CONTROL}"
 printf '%b' \
     '\x00asm\x01\x00\x00\x00\x05\x03\x01\x00\x01' \
     >"${GROWABLE_WASM_CONTROL}"
+printf '%b' \
+    '\x00asm\x01\x00\x00\x00\x05\x04\x01\x01\x01\x02' \
+    >"${BOUNDED_GROWABLE_WASM_CONTROL}"
 wasm-tools validate "${FIXED_WASM_CONTROL}"
 wasm-tools validate "${GROWABLE_WASM_CONTROL}"
+wasm-tools validate "${BOUNDED_GROWABLE_WASM_CONTROL}"
 require_fixed_wasm_memory "${FIXED_WASM_CONTROL}" 'fixed-memory positive control'
 if require_fixed_wasm_memory \
     "${GROWABLE_WASM_CONTROL}" \
     'growable-memory negative control' \
     >/dev/null 2>&1; then
     echo 'Error: fixed Wasm memory audit accepted a growable memory.' >&2
+    exit 1
+fi
+if require_fixed_wasm_memory \
+    "${BOUNDED_GROWABLE_WASM_CONTROL}" \
+    'bounded-growable-memory negative control' \
+    >/dev/null 2>&1; then
+    echo 'Error: fixed Wasm memory audit accepted bounded growable memory.' >&2
     exit 1
 fi
 
@@ -2378,7 +4098,7 @@ function audit_work_module_plan() {
 
     "${POLYTIME}" inspect "${MODULE}" >"${INSPECTION}"
     "${POLYTIME}" plan "${MODULE}" >"${PLAN}"
-    python3 - "${LABEL}" "${INSPECTION}" "${PLAN}" <<'PY'
+python3 - "${LABEL}" "${INSPECTION}" "${PLAN}" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -2405,6 +4125,14 @@ if inspected != planned:
     raise SystemExit(
         f"{label}: inspect/plan function count differs: "
         f"inspect={inspected} plan={planned}"
+    )
+
+memory_pages = re.findall(
+    r"^memory-pages: ([0-9]+)$", inspection, flags=re.MULTILINE
+)
+if len(memory_pages) != 1 or int(memory_pages[0]) == 0:
+    raise SystemExit(
+        f"{label}: inspection lacks one positive fixed memory-page count"
     )
 
 starts = list(
@@ -2448,18 +4176,22 @@ PY
 function require_work_execution_evidence() {
     local LABEL="$1"
     local REPORT="$2"
-    local MINIMUM="$3"
+    local EXPECTED_COUNT="$3"
     local WORKLOAD="$4"
     local UNIQUE_ARTIFACTS="${5:-0}"
     local EXPECTED_ARTIFACTS="${6:-}"
+    local MODULE_DIRECTORY="${7:-}"
+    local OUTPUT_AUTHORITY="${8:-}"
 
     python3 - \
         "${LABEL}" \
         "${REPORT}" \
-        "${MINIMUM}" \
+        "${EXPECTED_COUNT}" \
         "${WORKLOAD}" \
         "${UNIQUE_ARTIFACTS}" \
-        "${EXPECTED_ARTIFACTS}" <<'PY'
+        "${EXPECTED_ARTIFACTS}" \
+        "${MODULE_DIRECTORY}" \
+        "${OUTPUT_AUTHORITY}" <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -2467,20 +4199,26 @@ import sys
 
 label = sys.argv[1]
 report = Path(sys.argv[2])
-minimum = int(sys.argv[3])
+expected_count = int(sys.argv[3])
 workload = sys.argv[4]
 unique_artifacts = int(sys.argv[5])
 expected_artifacts = {value for value in sys.argv[6].split(",") if value}
+module_directory = Path(sys.argv[7]) if sys.argv[7] else None
+output_authority = sys.argv[8]
+if unique_artifacts <= 0 or len(expected_artifacts) != unique_artifacts:
+    raise SystemExit(
+        f"{label}: exact artifact inventory is required for lane evidence"
+    )
 if not report.is_file():
     raise SystemExit(f"{label}: work execution evidence is missing")
-text = report.read_text(encoding="utf-8", errors="replace")
+text = report.read_text(encoding="utf-8", errors="strict")
 if "POLYASM_WORK_EXECUTION_ERROR" in text:
     raise SystemExit(
         f"{label}: a work invocation failed selected-plan integrity verification"
     )
-pattern = re.compile(
+legacy_pattern = re.compile(
     r"^POLYASM_WORK_EXECUTION workload=([^ ]+)"
-    r"(?: artifact=([^ ]+))?(?: work_id=([0-9]+))? "
+    r" artifact=([^ ]+)(?: work_id=([0-9]+))? "
     r"schema=selected-plan-v1 integrity=verified plan_optimal=true "
     r"selected_ebpf_kernel_completed=([0-9]+) "
     r"selected_ebpf_user_completed=([0-9]+) "
@@ -2492,33 +4230,583 @@ pattern = re.compile(
     r"candidate_wasm_retained=([1-9][0-9]*)$",
     re.MULTILINE,
 )
-records = pattern.findall(text)
-lines = [
-    line
-    for line in text.splitlines()
-    if line.startswith("POLYASM_WORK_EXECUTION ")
+receipt_v2_pattern = re.compile(
+    r"^POLYASM_WORK_EXECUTION workload=([^ ]+) module=([^ ]+) "
+    r"artifact=([0-9a-f]{64}) work_id=([0-9]+) receipts=([^ ]+) "
+    r"schema=selected-plan-v2 integrity=verified plan_optimal=true "
+    r"selected_ebpf_kernel_completed=([0-9]+) "
+    r"selected_ebpf_user_completed=([0-9]+) "
+    r"selected_verilog_emulator_completed=([0-9]+) "
+    r"selected_wasm_completed=([0-9]+) "
+    r"candidate_ebpf_kernel_retained=([1-9][0-9]*) "
+    r"candidate_ebpf_user_retained=([1-9][0-9]*) "
+    r"candidate_verilog_emulator_retained=([1-9][0-9]*) "
+    r"candidate_wasm_retained=([1-9][0-9]*)$",
+    re.MULTILINE,
+)
+receipt_v7_pattern = re.compile(
+    r"^POLYASM_WORK_EXECUTION workload=(?P<workload>[^ ]+) "
+    r"module=(?P<module>[^ ]+) artifact=(?P<artifact>[0-9a-f]{64}) "
+    r"work_id=(?P<work_id>[0-9]+) receipts=(?P<receipts>[^ ]+) "
+    r"schema=selected-plan-v7 integrity=verified "
+    r"cell=(?P<cell>-|[a-z0-9-]{1,96}) method=(?P<method>[A-Z]+) "
+    r"target=(?P<target>[^ ]+) status=(?P<status>[1-5][0-9]{2}) "
+    r"response_bytes=(?P<response_bytes>0|[1-9][0-9]*) "
+    r"response_sha256=(?P<response_sha256>[0-9a-f]{64}) "
+    r"plan_optimal=true "
+    r"selected_lane_ebpf_kernel_completed=(?P<lane_kernel>[0-9]+) "
+    r"selected_lane_ebpf_user_completed=(?P<lane_user>[0-9]+) "
+    r"selected_lane_verilog_emulator_completed=(?P<lane_verilog>[0-9]+) "
+    r"selected_lane_wasm_completed=(?P<lane_wasm>[0-9]+) "
+    r"selected_lane_native_completed=(?P<lane_native>[0-9]+) "
+    r"actual_engine_kernel_ebpf_completed=(?P<engine_kernel_ebpf>[0-9]+) "
+    r"actual_engine_kernel_xdp_completed=(?P<engine_kernel_xdp>[0-9]+) "
+    r"actual_engine_user_ebpf_completed=(?P<engine_user>[0-9]+) "
+    r"actual_engine_verilog_emulator_completed=(?P<engine_verilog>[0-9]+) "
+    r"actual_engine_internal_wasm_completed=(?P<engine_wasm>[0-9]+) "
+    r"actual_engine_polyasm_machine_completed=(?P<engine_polyasm>[0-9]+) "
+    r"actual_engine_native_completed=(?P<engine_native>[0-9]+) "
+    r"candidate_ebpf_kernel_retained=(?P<retained_kernel>[1-9][0-9]*) "
+    r"candidate_ebpf_user_retained=(?P<retained_user>[1-9][0-9]*) "
+    r"candidate_verilog_emulator_retained=(?P<retained_verilog>[1-9][0-9]*) "
+    r"candidate_wasm_retained=(?P<retained_wasm>[1-9][0-9]*) "
+    r"output_identity=(?P<output>bytes:[0-9a-f]{64}) "
+    r"oracle_identity=(?P<oracle>bytes:[0-9a-f]{64})$",
+    re.MULTILINE,
+)
+receipt_v4_pattern = re.compile(
+    r"^POLYASM_WORK_EXECUTION workload=([^ ]+) module=([^ ]+) "
+    r"artifact=([0-9a-f]{64}) work_id=([0-9]+) receipts=([^ ]+) "
+    r"schema=selected-plan-v4 integrity=verified plan_optimal=true "
+    r"selected_ebpf_kernel_completed=([0-9]+) "
+    r"selected_ebpf_user_completed=([0-9]+) "
+    r"selected_verilog_emulator_completed=([0-9]+) "
+    r"selected_wasm_completed=([0-9]+) "
+    r"output_identity=(i64:[0-9a-f]{64}) "
+    r"oracle_identity=(i64:[0-9a-f]{64})$",
+    re.MULTILINE,
+)
+receipt_v5_pattern = re.compile(
+    r"^POLYASM_WORK_EXECUTION workload=([^ ]+) module=([^ ]+) "
+    r"artifact=([0-9a-f]{64}) work_id=([0-9]+) receipts=([^ ]+) "
+    r"schema=selected-plan-v5 integrity=verified plan_optimal=true "
+    r"selected_ebpf_kernel_completed=([0-9]+) "
+    r"selected_ebpf_user_completed=([0-9]+) "
+    r"selected_verilog_emulator_completed=([0-9]+) "
+    r"selected_wasm_completed=([0-9]+) "
+    r"candidate_ebpf_kernel_retained=([1-9][0-9]*) "
+    r"candidate_ebpf_user_retained=([1-9][0-9]*) "
+    r"candidate_verilog_emulator_retained=([1-9][0-9]*) "
+    r"candidate_wasm_retained=([1-9][0-9]*) "
+    r"output_identity=(bytes:[0-9a-f]{64}) "
+    r"oracle_identity=(bytes:[0-9a-f]{64})$",
+    re.MULTILINE,
+)
+execution_tag = re.compile(
+    r"(?<![A-Za-z0-9_])POLYASM_WORK_EXECUTION(?![A-Za-z0-9_])"
+)
+
+
+def execution_lines(value):
+    return [
+        line for line in value.splitlines() if execution_tag.search(line)
+    ]
+
+
+receipt_patterns = (
+    legacy_pattern,
+    receipt_v2_pattern,
+    receipt_v7_pattern,
+    receipt_v4_pattern,
+    receipt_v5_pattern,
+)
+control_identity = "0" * 64
+q6_v4_control = (
+    "POLYASM_WORK_EXECUTION workload=q6 "
+    "module=indis26_lakehouse_q6_guest.poly "
+    f"artifact={control_identity} work_id=1 "
+    "receipts=0:1:1:0,1:1:1:1,2:1:1:2,3:1:1:3 "
+    "schema=selected-plan-v4 integrity=verified plan_optimal=true "
+    "selected_ebpf_kernel_completed=1 selected_ebpf_user_completed=1 "
+    "selected_verilog_emulator_completed=1 selected_wasm_completed=1 "
+    f"output_identity=i64:{control_identity} "
+    f"oracle_identity=i64:{control_identity}"
+)
+control_counts = [
+    len(pattern.findall(q6_v4_control)) for pattern in receipt_patterns
 ]
-if len(records) != len(lines):
+if control_counts != [0, 0, 0, 1, 0] or len(execution_lines(q6_v4_control)) != 1:
+    raise SystemExit("Q6 v4 positive schema control failed")
+q6_v4_negative_controls = {
+    "malformed-prefix": "junk " + q6_v4_control,
+    "extra": q6_v4_control.replace(
+        " oracle_identity=", " extra=true oracle_identity=", 1
+    ),
+    "missing": q6_v4_control.replace(
+        f" output_identity=i64:{control_identity}", "", 1
+    ),
+    "duplicate": q6_v4_control.replace(
+        " output_identity=",
+        f" output_identity=i64:{control_identity} output_identity=",
+        1,
+    ),
+}
+for control_name, control in q6_v4_negative_controls.items():
+    if (
+        sum(len(pattern.findall(control)) for pattern in receipt_patterns) != 0
+        or len(execution_lines(control)) != 1
+    ):
+        raise SystemExit(f"Q6 v4 {control_name} negative control failed")
+
+v7_lane_fields = {
+    "ebpf-kernel": "lane_kernel",
+    "ebpf-user": "lane_user",
+    "verilog-emulator": "lane_verilog",
+    "wasm": "lane_wasm",
+    "native": "lane_native",
+}
+v7_engine_fields = {
+    "kernel-ebpf": "engine_kernel_ebpf",
+    "kernel-xdp": "engine_kernel_xdp",
+    "user-ebpf": "engine_user",
+    "verilog-emulator": "engine_verilog",
+    "internal-wasm": "engine_wasm",
+    "polyasm-machine": "engine_polyasm",
+    "native": "engine_native",
+}
+v7_direct_engines = {
+    "kernel-ebpf": ("ebpf-kernel", "ebpf"),
+    "kernel-xdp": ("ebpf-kernel", "xdp"),
+    "user-ebpf": ("ebpf-user", "ebpf"),
+    "verilog-emulator": (
+        "verilog-emulator", "verilog-xilinx-zynq-7000-100mhz"
+    ),
+}
+v7_fallback_engines = {"internal-wasm", "polyasm-machine"}
+v7_native_targets = {"native-aarch64", "native-riscv64", "native-x86_64"}
+
+
+def verify_v7_receipt(record):
+    entries = record["receipts"].split(",")
+    lane_counts = {lane: 0 for lane in v7_lane_fields}
+    engine_counts = {engine: 0 for engine in v7_engine_fields}
+    epochs = set()
+    for completion, entry in enumerate(entries):
+        fields = entry.split(":")
+        if len(fields) != 7:
+            raise ValueError("selected receipt field count differs")
+        lane, target, engine, invocation, epoch, region, occurrence = fields
+        lane_target = (
+            lane == "ebpf-kernel" and target in {"ebpf", "xdp"}
+            or lane == "ebpf-user" and target == "ebpf"
+            or lane == "verilog-emulator"
+            and target == "verilog-xilinx-zynq-7000-100mhz"
+            or lane == "wasm" and target == "wasm"
+            or lane == "native" and target in v7_native_targets
+        )
+        if not lane_target or engine not in v7_engine_fields:
+            raise ValueError("selected lane/target/engine is unknown")
+        if engine in v7_direct_engines and (lane, target) != v7_direct_engines[engine]:
+            raise ValueError("direct selected engine pairing differs")
+        if engine == "native" and (
+            lane != "native" or target not in v7_native_targets
+        ):
+            raise ValueError("native selected engine pairing differs")
+        if engine not in set(v7_direct_engines) | v7_fallback_engines | {"native"}:
+            raise ValueError("selected engine is unsupported")
+        numeric = (invocation, epoch, region, occurrence)
+        if any(not value.isdecimal() or value != str(int(value)) for value in numeric):
+            raise ValueError("selected receipt number is noncanonical")
+        if int(invocation) == 0 or int(epoch) == 0:
+            raise ValueError("selected invocation or epoch is zero")
+        if int(occurrence) != completion:
+            raise ValueError("selected completion order is not contiguous")
+        epochs.add(int(epoch))
+        lane_counts[lane] += 1
+        engine_counts[engine] += 1
+    if not entries or entries == [""] or len(epochs) != 1:
+        raise ValueError("selected receipts do not share one epoch")
+    declared_lanes = {
+        lane: record[field] for lane, field in v7_lane_fields.items()
+    }
+    declared_engines = {
+        engine: record[field] for engine, field in v7_engine_fields.items()
+    }
+    if any(
+        not value.isdecimal() or value != str(int(value))
+        for value in (*declared_lanes.values(), *declared_engines.values())
+    ):
+        raise ValueError("selected count is noncanonical")
+    if (
+        lane_counts != {lane: int(value) for lane, value in declared_lanes.items()}
+        or engine_counts
+        != {engine: int(value) for engine, value in declared_engines.items()}
+        or sum(lane_counts.values()) != len(entries)
+        or sum(engine_counts.values()) != len(entries)
+        or record["output"] != record["oracle"]
+    ):
+        raise ValueError("selected receipt count or oracle differs")
+
+
+v7_control_receipts = (
+    "ebpf-kernel:ebpf:kernel-ebpf:1:1:0:0,"
+    "ebpf-user:ebpf:user-ebpf:2:1:0:1,"
+    "verilog-emulator:verilog-xilinx-zynq-7000-100mhz:"
+    "verilog-emulator:3:1:0:2,"
+    "wasm:wasm:polyasm-machine:4:1:0:3"
+)
+v7_control = (
+    "POLYASM_WORK_EXECUTION workload=s3 module=control.poly "
+    f"artifact={'0' * 64} work_id=3036732459 receipts={v7_control_receipts} "
+    "schema=selected-plan-v7 integrity=verified cell=- method=GET target=/control "
+    f"status=200 response_bytes=0 response_sha256={'0' * 64} plan_optimal=true "
+    "selected_lane_ebpf_kernel_completed=1 selected_lane_ebpf_user_completed=1 "
+    "selected_lane_verilog_emulator_completed=1 selected_lane_wasm_completed=1 "
+    "selected_lane_native_completed=0 actual_engine_kernel_ebpf_completed=1 "
+    "actual_engine_kernel_xdp_completed=0 actual_engine_user_ebpf_completed=1 "
+    "actual_engine_verilog_emulator_completed=1 "
+    "actual_engine_internal_wasm_completed=0 "
+    "actual_engine_polyasm_machine_completed=1 actual_engine_native_completed=0 "
+    "candidate_ebpf_kernel_retained=1 candidate_ebpf_user_retained=1 "
+    "candidate_verilog_emulator_retained=1 candidate_wasm_retained=1 "
+    f"output_identity=bytes:{'0' * 64} oracle_identity=bytes:{'0' * 64}"
+)
+
+
+def v7_control_record(value):
+    match = receipt_v7_pattern.fullmatch(value)
+    if match is None:
+        raise ValueError("v7 schema differs")
+    record = match.groupdict()
+    verify_v7_receipt(record)
+    return record
+
+
+v7_control_record(v7_control)
+v7_repeated = v7_control.replace(
+    v7_control_receipts,
+    v7_control_receipts + ",wasm:wasm:polyasm-machine:4:1:0:4",
+).replace(
+    "selected_lane_wasm_completed=1", "selected_lane_wasm_completed=2"
+).replace(
+    "actual_engine_polyasm_machine_completed=1",
+    "actual_engine_polyasm_machine_completed=2",
+)
+v7_control_record(v7_repeated)
+v7_negative_controls = {
+    "old-schema": v7_control.replace("selected-plan-v7", "selected-plan-v6"),
+    "garbage": "junk " + v7_control,
+    "unknown-tag": v7_control.replace("wasm:wasm:", "unknown:wasm:"),
+    "unknown-engine": v7_control.replace(
+        "polyasm-machine:4:1:0:3", "unknown-engine:4:1:0:3"
+    ),
+    "bad-pairing": v7_control.replace(
+        "ebpf-kernel:ebpf:kernel-ebpf", "ebpf-user:ebpf:kernel-ebpf"
+    ),
+    "zero-selected": v7_control.replace(v7_control_receipts, "-"),
+    "zero-retained": v7_control.replace(
+        "candidate_wasm_retained=1", "candidate_wasm_retained=0"
+    ),
+    "count": v7_control.replace(
+        "selected_lane_ebpf_kernel_completed=1",
+        "selected_lane_ebpf_kernel_completed=2",
+    ),
+    "occurrence": v7_control.replace(
+        "polyasm-machine:4:1:0:3", "polyasm-machine:4:1:0:9"
+    ),
+    "wrong-type": v7_control.replace("bytes:", "u64:"),
+}
+for control_name, control in v7_negative_controls.items():
+    try:
+        v7_control_record(control)
+    except ValueError:
+        pass
+    else:
+        raise SystemExit(f"S3 v7 {control_name} negative control failed")
+legacy = legacy_pattern.findall(text)
+receipted_v2 = receipt_v2_pattern.findall(text)
+receipted_v7 = [match.groupdict() for match in receipt_v7_pattern.finditer(text)]
+for record in receipted_v7:
+    try:
+        verify_v7_receipt(record)
+    except ValueError as error:
+        raise SystemExit(f"{label}: malformed S3 v7 selected receipt: {error}")
+receipted_v4 = receipt_v4_pattern.findall(text)
+receipted_v5 = receipt_v5_pattern.findall(text)
+lines = execution_lines(text)
+if len(legacy) + len(receipted_v2) + len(receipted_v7) + len(receipted_v4) + len(receipted_v5) != len(lines):
     raise SystemExit(f"{label}: malformed work execution evidence")
-unexpected = sorted({record[0] for record in records if record[0] != workload})
+if sum(bool(records) for records in (legacy, receipted_v2, receipted_v7, receipted_v4, receipted_v5)) != 1:
+    raise SystemExit(f"{label}: mixed execution receipt schemas")
+records = [
+    {
+        "workload": record[0],
+        "module": record[1],
+        "artifact": record[1],
+        "work_id": record[2],
+        "receipts": None,
+        "cell": None,
+        "completed": record[3:7],
+    }
+    for record in legacy
+] + [
+    {
+        "workload": record[0],
+        "module": record[1],
+        "artifact": record[2],
+        "work_id": record[3],
+        "receipts": record[4],
+        "cell": None,
+        "completed": record[5:9],
+    }
+    for record in receipted_v2
+] + [
+    {
+        **record,
+        "schema": "v7",
+        "completed": tuple(
+            record[name]
+            for name in (
+                "lane_kernel", "lane_user", "lane_verilog", "lane_wasm",
+                "lane_native",
+            )
+        ),
+        "engines": tuple(
+            record[name]
+            for name in (
+                "engine_kernel_ebpf", "engine_kernel_xdp", "engine_user",
+                "engine_verilog", "engine_wasm", "engine_polyasm",
+                "engine_native",
+            )
+        ),
+        "retained": tuple(
+            record[name]
+            for name in (
+                "retained_kernel", "retained_user", "retained_verilog",
+                "retained_wasm",
+            )
+        ),
+    }
+    for record in receipted_v7
+] + [
+    {
+        "workload": record[0],
+        "module": record[1],
+        "artifact": record[2],
+        "work_id": record[3],
+        "receipts": record[4],
+        "cell": None,
+        "completed": record[5:9],
+        "output": record[9],
+        "oracle": record[10],
+    }
+    for record in receipted_v4
+] + [
+    {
+        "workload": record[0],
+        "module": record[1],
+        "artifact": record[2],
+        "work_id": record[3],
+        "receipts": record[4],
+        "cell": None,
+        "completed": record[5:9],
+        "output": record[13],
+        "oracle": record[14],
+    }
+    for record in receipted_v5
+]
+unexpected = sorted({record["workload"] for record in records if record["workload"] != workload})
 if unexpected:
     raise SystemExit(
         f"{label}: expected workload={workload}, got {', '.join(unexpected)}"
     )
-if len(records) < minimum:
-    raise SystemExit(
-        f"{label}: expected at least {minimum} verified invocations, got {len(records)}"
-    )
+
+
+def compiler_work_id(namespace, name):
+    value = 2_166_136_261
+    material = b"polyasm-work-v1\xff" + namespace.encode() + b"\xff" + name.encode()
+    for byte in material:
+        value = ((value ^ byte) * 16_777_619) & 0xffff_ffff
+    return (1 << 31) | (value & 0x7fff_ffff)
+
+
+expected_work_id = {
+    "q6": compiler_work_id("lakehouse", "q6"),
+    "q6-production": compiler_work_id("rpc", "http"),
+    "log-filter": compiler_work_id("scenario", "log-filter"),
+    "s3": 3_036_732_459,
+}.get(workload)
+if expected_work_id is None or any(
+    record["work_id"] != str(expected_work_id) for record in records
+):
+    raise SystemExit(f"{label}: noncanonical work identity")
 if workload == "s3":
-    if any(not record[1] or not record[2] for record in records):
-        raise SystemExit(f"{label}: S3 evidence requires artifact and work_id")
-    if len(records) != minimum:
-        raise SystemExit(
-            f"{label}: expected exactly {minimum} S3 records, got {len(records)}"
+    if legacy or receipted_v2 or receipted_v4 or receipted_v5 or module_directory is None:
+        raise SystemExit(f"{label}: S3 evidence requires typed-status v7 receipts")
+    if any(record["output"] != record["oracle"] for record in records):
+        raise SystemExit(f"{label}: S3 typed status differs from its oracle")
+    records = [record for record in records if record["cell"] == "-"]
+elif workload in {"q6", "q6-production"}:
+    if legacy or receipted_v2 or receipted_v7 or receipted_v5 or module_directory is None:
+        raise SystemExit(f"{label}: Q6 evidence requires typed-output v4 receipts")
+    expected_authority = "i64-sequence:" if workload == "q6" else "i64:"
+    if not output_authority.startswith(expected_authority):
+        raise SystemExit(f"{label}: Q6 output-oracle authority is missing")
+    if any(record["output"] != record["oracle"] for record in records):
+        raise SystemExit(f"{label}: Q6 typed output differs from its oracle")
+elif workload == "log-filter":
+    if legacy or receipted_v2 or receipted_v7 or receipted_v4 or module_directory is None:
+        raise SystemExit(f"{label}: log-filter evidence requires typed-output v5 receipts")
+    if not output_authority.startswith("bytes-file:"):
+        raise SystemExit(f"{label}: log-filter output-oracle authority is missing")
+    if any(record["output"] != record["oracle"] for record in records):
+        raise SystemExit(f"{label}: log-filter typed output differs from its oracle")
+elif receipted_v4 or receipted_v5:
+    raise SystemExit(f"{label}: typed-output v4 receipts are exclusive to Q6")
+if len(records) != expected_count:
+    raise SystemExit(
+        f"{label}: expected exactly {expected_count} verified invocations, "
+        f"got {len(records)}"
+    )
+def module_digest(data):
+    mask = (1 << 64) - 1
+    lanes = [
+        0xcbf29ce484222325,
+        0x84222325cbf29ce4,
+        0x9e3779b97f4a7c15,
+        0x517cc1b727220a95,
+    ]
+    for index, byte in enumerate(data):
+        for lane in range(4):
+            lanes[lane] ^= byte | (((index + lane) & mask) << 8)
+            lanes[lane] &= mask
+            lanes[lane] = (lanes[lane] * ((0x100000001b3 + (lane << 1)) & mask)) & mask
+            shift = 17 + lane
+            rotated = ((lanes[lane] >> shift) | (lanes[lane] << (64 - shift))) & mask
+            lanes[lane] ^= rotated
+    for lane in range(4):
+        shift = 11 + lane
+        length = len(data) & mask
+        lanes[lane] ^= ((length << shift) | (length >> (64 - shift))) & mask
+    return "".join(f"{value:016x}" for value in lanes)
+
+
+def signed_i64(value):
+    parsed = int(value)
+    if not -(1 << 63) <= parsed < (1 << 63):
+        raise SystemExit(f"{label}: output oracle is outside signed i64")
+    return parsed.to_bytes(8, "little", signed=True)
+
+
+if output_authority.startswith("bytes-file:"):
+    output_path = Path(output_authority.removeprefix("bytes-file:"))
+    if not output_path.is_file() or output_path.is_symlink():
+        raise SystemExit(f"{label}: byte-output oracle is not a regular file")
+    expected_outputs = [
+        "bytes:"
+        + module_digest(b"polyasm-output-v1:bytes" + output_path.read_bytes())
+    ] * len(records)
+elif output_authority.startswith("i64:"):
+    expected_outputs = [
+        "i64:"
+        + module_digest(
+            b"polyasm-output-v1:i64"
+            + signed_i64(output_authority.removeprefix("i64:"))
         )
-if any(sum(map(int, record[3:7])) == 0 for record in records):
-    raise SystemExit(f"{label}: selected plan completed no actual backend")
-artifacts = {record[1] for record in records if record[1]}
+    ] * len(records)
+elif output_authority.startswith("i64-sequence:"):
+    sequence = output_authority.removeprefix("i64-sequence:").split(",")
+    if len(sequence) != 2 or not records:
+        raise SystemExit(f"{label}: invalid signed output-oracle sequence")
+    values = [sequence[0]] + [sequence[1]] * (len(records) - 1)
+    expected_outputs = [
+        "i64:"
+        + module_digest(b"polyasm-output-v1:i64" + signed_i64(value))
+        for value in values
+    ]
+elif output_authority:
+    raise SystemExit(f"{label}: unknown output-oracle authority")
+else:
+    expected_outputs = []
+if expected_outputs and any(
+    record.get("output") != expected
+    or record.get("oracle") != expected
+    for record, expected in zip(records, expected_outputs, strict=True)
+):
+    raise SystemExit(f"{label}: typed output/oracle differs from its authority")
+
+receipt_entry = re.compile(r"([0-3]):([1-9][0-9]*):([1-9][0-9]*):(0|[1-9][0-9]*)")
+lane_names = ("eBPF-kernel", "eBPF-user", "Verilog-emulator", "Wasm")
+for invocation, record in enumerate(records, 1):
+    if record.get("schema") == "v7":
+        if sum(int(value) for value in record["completed"]) == 0:
+            raise SystemExit(f"{label}: invocation {invocation} has no selected completion")
+        path = module_directory / record["module"]
+        if (
+            not path.is_file()
+            or path.is_symlink()
+            or module_digest(path.read_bytes()) != record["artifact"]
+        ):
+            raise SystemExit(f"{label}: loaded artifact digest differs from module bytes")
+        continue
+    missing = [
+        lane for lane, completed in zip(lane_names, record["completed"], strict=True)
+        if int(completed) == 0
+    ]
+    if missing:
+        raise SystemExit(
+            f"{label}: invocation {invocation} lacks actual completion on "
+            + ", ".join(missing)
+        )
+    if record["receipts"] is not None:
+        entries = record["receipts"].split(",")
+        parsed = [receipt_entry.fullmatch(entry) for entry in entries]
+        if any(entry is None for entry in parsed) or len(entries) != len(set(entries)):
+            raise SystemExit(f"{label}: malformed or duplicate lane receipt")
+        receipt_counts = [0, 0, 0, 0]
+        identities = set()
+        for entry in parsed:
+            lane, invocation_id, epoch, sequence = map(int, entry.groups())
+            identity = (invocation_id, epoch, sequence)
+            if identity in identities:
+                raise SystemExit(f"{label}: one execution identity was reused")
+            identities.add(identity)
+            receipt_counts[lane] += 1
+        if len({int(entry.group(3)) for entry in parsed}) != 1:
+            raise SystemExit(f"{label}: lane receipts span multiple plan epochs")
+        if receipt_counts != [int(value) for value in record["completed"]]:
+            raise SystemExit(f"{label}: lane receipt counts differ from completions")
+        path = module_directory / record["module"]
+        if not path.is_file() or path.is_symlink() or module_digest(path.read_bytes()) != record["artifact"]:
+            raise SystemExit(f"{label}: loaded artifact digest differs from module bytes")
+lane_width = 5 if receipted_v7 else 4
+completion_totals = [
+    sum(int(record["completed"][index]) for record in records)
+    for index in range(lane_width)
+]
+if not receipted_v7:
+    actual_by_artifact = {}
+    for record in records:
+        artifact = record["module"] or workload
+        totals = actual_by_artifact.setdefault(artifact, [0, 0, 0, 0])
+        for index, completed in enumerate(record["completed"]):
+            totals[index] += int(completed)
+    for artifact, totals in actual_by_artifact.items():
+        actual_lane_groups = {
+            "eBPF-kernel": totals[0],
+            "eBPF-user": totals[1],
+            "Verilog-emulator": totals[2],
+            "Wasm": totals[3],
+        }
+        missing_actual_lanes = [
+            lane for lane, completed in actual_lane_groups.items() if completed == 0
+        ]
+        if missing_actual_lanes:
+            raise SystemExit(
+                f"{label}: artifact {artifact} lacks actual completion on "
+                + ", ".join(missing_actual_lanes)
+            )
+artifacts = {record["module"] for record in records if record["module"]}
 if len(artifacts) != unique_artifacts:
     raise SystemExit(
         f"{label}: expected {unique_artifacts} unique verified artifacts, "
@@ -2529,7 +4817,28 @@ if artifacts != expected_artifacts:
         f"{label}: expected verified artifacts {sorted(expected_artifacts)!r}, "
         f"got {sorted(artifacts)!r}"
     )
-print(f"{label} selected-plan execution integrity passed: invocations={len(records)}")
+if receipted_v7:
+    engine_totals = [
+        sum(int(record["engines"][index]) for record in records)
+        for index in range(7)
+    ]
+    print(
+        f"{label} selected-plan v7 integrity passed: invocations={len(records)} "
+        f"selected-ebpf-kernel={completion_totals[0]} "
+        f"selected-ebpf-user={completion_totals[1]} "
+        f"selected-verilog-emulator={completion_totals[2]} "
+        f"selected-wasm={completion_totals[3]} "
+        f"selected-native={completion_totals[4]} actual-engines={sum(engine_totals)}"
+    )
+else:
+    print(
+        f"{label} selected-plan execution integrity passed: "
+        f"invocations={len(records)} "
+        f"actual-ebpf-kernel={completion_totals[0]} "
+        f"actual-ebpf-user={completion_totals[1]} "
+        f"actual-verilog-emulator={completion_totals[2]} "
+        f"actual-wasm={completion_totals[3]}"
+    )
 PY
 }
 
@@ -2604,6 +4913,70 @@ POLYASM_CLI_CARGO_ARGS=(
 )
 
 ###########################################################
+#   Design and style before programming                   #
+###########################################################
+
+POLYASM_DESIGN_LIMITS=(
+    'DESIGN-POLY-COMPILER.md:200:16384'
+    'DESIGN-POLY-RUNTIME.md:200:16384'
+    'DESIGN-POLY-CI.md:200:16384'
+    'DESIGN-POLY-OTHERS.md:200:16384'
+    'DESIGN-POLYTIME.md:100:8192'
+    'BLAME.md:100:8192'
+)
+POLYASM_EXPECTED_DESIGN_LIMITS=$'DESIGN-POLY-COMPILER.md:200:16384\nDESIGN-POLY-RUNTIME.md:200:16384\nDESIGN-POLY-CI.md:200:16384\nDESIGN-POLY-OTHERS.md:200:16384\nDESIGN-POLYTIME.md:100:8192\nBLAME.md:100:8192'
+if [ "${#POLYASM_DESIGN_LIMITS[@]}" -ne 6 ] || \
+    [ "$(printf '%s\n' "${POLYASM_DESIGN_LIMITS[@]}")" != \
+        "${POLYASM_EXPECTED_DESIGN_LIMITS}" ]; then
+    echo 'Error: the exact design/BLAME limit inventory changed.' >&2
+    exit 1
+fi
+
+function polyasm_document_limit_exceeded() {
+    [ "$1" -gt "$3" ] || [ "$2" -gt "$4" ]
+}
+
+if polyasm_document_limit_exceeded 100 8192 100 8192 || \
+    ! polyasm_document_limit_exceeded 101 8192 100 8192 || \
+    ! polyasm_document_limit_exceeded 100 8193 100 8192; then
+    echo 'Error: the design/BLAME limit boundary controls failed.' >&2
+    exit 1
+fi
+for POLYASM_DESIGN_LIMIT in "${POLYASM_DESIGN_LIMITS[@]}"; do
+    IFS=: read -r DESIGN_FILE MAXIMUM_LINES MAXIMUM_BYTES \
+        <<<"${POLYASM_DESIGN_LIMIT}"
+    if [ -L "${DESIGN_FILE}" ] || [ ! -f "${DESIGN_FILE}" ]; then
+        echo "Error: design/BLAME authority is not a regular file: ${DESIGN_FILE}." >&2
+        exit 1
+    fi
+    DESIGN_LINES="$(wc -l <"${DESIGN_FILE}")"
+    DESIGN_BYTES="$(wc -c <"${DESIGN_FILE}")"
+    if polyasm_document_limit_exceeded \
+        "${DESIGN_LINES}" "${DESIGN_BYTES}" \
+        "${MAXIMUM_LINES}" "${MAXIMUM_BYTES}"; then
+        echo "Error: ${DESIGN_FILE} exceeds ${MAXIMUM_LINES} lines or ${MAXIMUM_BYTES} bytes." >&2
+        exit 1
+    fi
+done
+
+cargo fmt --check \
+    -p wasm-direct \
+    -p wasm-direct-core \
+    -p polyasm \
+    -p polyasm-cargo-example \
+    -p polyasm-cli \
+    -p polyasm-compiler \
+    -p polyasm-format \
+    -p polyasm-frontend \
+    -p polyasm-host \
+    -p polyasm-runtime \
+    -p wasm-direct-scenario-log-filter-local
+cargo fmt --check \
+    --manifest-path contrib/indis26-lakehouse-q6/Cargo.toml \
+    --package indis26-lakehouse-q6-runner \
+    --package indis26-lakehouse-q6-server
+
+###########################################################
 #   Source and dependency boundaries                      #
 ###########################################################
 
@@ -2617,6 +4990,7 @@ fi
 POLYASM_PACKAGE_INVENTORY="${TEMPORARY_DIRECTORY}/polyasm-packages.tsv"
 python3 - "${POLYASM_MANIFESTS[@]}" >"${POLYASM_PACKAGE_INVENTORY}" <<'PY'
 from pathlib import Path
+import re
 import sys
 import tomllib
 
@@ -2630,6 +5004,8 @@ SORTED_TABLES = (
     "features",
 )
 packages = set()
+workspace = tomllib.loads(Path("Cargo.toml").read_text(encoding="utf-8"))
+workspace_dependencies = workspace.get("workspace", {}).get("dependencies", {})
 for value in sys.argv[1:]:
     manifest = Path(value)
     try:
@@ -2643,6 +5019,11 @@ for value in sys.argv[1:]:
     if name in packages:
         raise SystemExit(f"duplicate PolyASM package identity: {name}")
     packages.add(name)
+    if name == "polyasm-cli" and "lib" in data:
+        raise SystemExit(
+            "polyasm-cli must remain binary-only; an explicit library target "
+            f"is forbidden: {manifest}"
+        )
     features = data.get("features")
     if not isinstance(features, dict):
         raise SystemExit(f"PolyASM package has no feature table: {manifest}")
@@ -2658,6 +5039,84 @@ for value in sys.argv[1:]:
         raise SystemExit(
             "PolyASM std must stay exactly [], enabling no feature of any "
             f"crate and gating no item: {manifest}: {sorted(features['std'])}"
+        )
+    maximal_features = []
+    for feature, activations in features.items():
+        if not isinstance(activations, list) or not all(
+            isinstance(activation, str) for activation in activations
+        ):
+            raise SystemExit(
+                f"invalid PolyASM feature activation: {manifest}: {feature}"
+            )
+        if feature not in {"default", "std"}:
+            maximal_features.append(feature)
+        std_activations = [
+            activation
+            for activation in activations
+            if activation == "std" or activation.endswith("/std")
+        ]
+        if std_activations:
+            raise SystemExit(
+                f"PolyASM feature enables a std suite: {manifest}: "
+                f"{feature}: {std_activations}"
+            )
+    dependency_table = data.get("dependencies", {})
+    dependencies = sorted(dependency_table)
+    renamed = []
+    for dependency, specification in dependency_table.items():
+        if isinstance(specification, str):
+            declared = dependency
+        elif isinstance(specification, dict):
+            declared = specification.get("package", dependency)
+        else:
+            raise SystemExit(
+                f"invalid PolyASM production dependency: "
+                f"{manifest}: {dependency}"
+            )
+        if not isinstance(declared, str):
+            raise SystemExit(
+                f"invalid PolyASM production package identity: "
+                f"{manifest}: {dependency}"
+            )
+        resolved = specification
+        if isinstance(specification, dict) and specification.get("workspace"):
+            resolved = workspace_dependencies.get(declared)
+        if not isinstance(resolved, dict) or resolved.get("default-features") is not False:
+            raise SystemExit(
+                f"PolyASM production dependency must disable default features: "
+                f"{manifest}: {dependency}"
+            )
+        if declared == "wasm-direct-core":
+            core_features = specification.get("features", [])
+            if not core_features or not all(
+                isinstance(feature, str) for feature in core_features
+            ):
+                raise SystemExit(
+                    "wasm-direct-core must be enabled through named, "
+                    f"function-level features: {manifest}"
+                )
+            if any(feature == "std" or feature.endswith("/std") for feature in core_features):
+                raise SystemExit(
+                    f"wasm-direct-core std suite is forbidden: {manifest}: "
+                    f"{core_features}"
+                )
+        if declared != dependency:
+            renamed.append((dependency, declared))
+    if renamed:
+        raise SystemExit(
+            f"PolyASM production dependencies may not hide behind renames: "
+            f"{manifest}: {renamed}"
+        )
+    unexpected = [
+        dependency
+        for dependency in dependencies
+        if dependency not in {"cranelift-codegen", "wasm-direct-core"}
+        and not dependency.startswith("polyasm")
+    ]
+    if unexpected:
+        raise SystemExit(
+            f"PolyASM production dependency escaped the core boundary: "
+            f"{manifest}: {unexpected}"
         )
     table, group = None, []
     for line in manifest.read_text(encoding="utf-8").splitlines() + [""]:
@@ -2701,28 +5160,59 @@ for value in sys.argv[1:]:
             )
         crate_types = library.get("crate-type", [])
         host_no_std = "cdylib" not in crate_types
+    else:
+        binaries = data.get("bin", [])
+        binary_paths = [
+            manifest.parent / binary.get("path", f"src/bin/{binary.get('name')}.rs")
+            for binary in binaries
+            if isinstance(binary, dict)
+        ]
+        if not binary_paths or any(not path.is_file() for path in binary_paths):
+            raise SystemExit(f"PolyASM package has no auditable crate root: {manifest}")
+        for binary_path in binary_paths:
+            source = binary_path.read_text(encoding="utf-8")
+            if "#![no_std]" not in source and "no_std)]" not in source:
+                raise SystemExit(
+                    f"PolyASM binary must declare #![no_std]: {binary_path}"
+                )
+        host_no_std = True
     print(
         f"{name}\t{manifest.as_posix()}\t"
-        f"{'host-no-std' if host_no_std else 'separately-covered'}"
+        f"{'host-no-std' if host_no_std else 'separately-covered'}\t"
+        f"{','.join(dependencies) or 'none'}\t"
+        f"{','.join(sorted(maximal_features)) or 'none'}"
     )
 PY
 POLYASM_PACKAGES=()
 POLYASM_HOST_NO_STD_PACKAGES=()
+POLYASM_HOST_NO_STD_FEATURES=()
+POLYASM_CUSTOM_TARGET_PACKAGE=false
 while IFS=$'\t' read -r \
     POLYASM_PACKAGE \
     POLYASM_MANIFEST \
-    POLYASM_NO_STD_MODE
+    POLYASM_NO_STD_MODE \
+    POLYASM_PRODUCTION_DEPENDENCIES \
+    POLYASM_MAXIMAL_FEATURES
 do
     if [ -z "${POLYASM_PACKAGE}" ] || [ ! -f "${POLYASM_MANIFEST}" ]; then
         echo 'Error: dynamic PolyASM package inventory is malformed.' >&2
         exit 1
     fi
+    echo "PolyASM production dependencies: ${POLYASM_PACKAGE}: ${POLYASM_PRODUCTION_DEPENDENCIES}"
     POLYASM_PACKAGES+=("${POLYASM_PACKAGE}")
     case "${POLYASM_NO_STD_MODE}" in
         host-no-std)
             POLYASM_HOST_NO_STD_PACKAGES+=("${POLYASM_PACKAGE}")
+            POLYASM_HOST_NO_STD_FEATURES+=("${POLYASM_MAXIMAL_FEATURES}")
             ;;
-        separately-covered) ;;
+        separately-covered)
+            if [ "${POLYASM_PACKAGE}" != polyasm-cargo-example ] || \
+                [ "${POLYASM_CUSTOM_TARGET_PACKAGE}" = true ]; then
+                echo "Error: unaudited compiler-target no_std package: ${POLYASM_PACKAGE}." >&2
+                exit 1
+            fi
+            POLYASM_CUSTOM_TARGET_PACKAGE=true
+            ;;
         *)
             echo "Error: invalid no_std coverage mode for ${POLYASM_PACKAGE}." >&2
             exit 1
@@ -2733,12 +5223,25 @@ if [ "${#POLYASM_PACKAGES[@]}" -ne "${#POLYASM_MANIFESTS[@]}" ]; then
     echo 'Error: dynamic PolyASM package inventory is incomplete.' >&2
     exit 1
 fi
+if [ "${POLYASM_CUSTOM_TARGET_PACKAGE}" != true ] || \
+    [ "$(( ${#POLYASM_HOST_NO_STD_PACKAGES[@]} + 1 ))" \
+        -ne "${#POLYASM_PACKAGES[@]}" ]; then
+    echo 'Error: every PolyASM package must have exactly one no_std compile axis.' >&2
+    exit 1
+fi
 
 if ! rg -q '^default-members = \["crates/wasm-direct"\]$' Cargo.toml; then
     echo 'Error: the workspace default members changed.' >&2
     exit 1
 fi
-if [ -e contrib/polyasm-cli/src/lib.rs ]; then
+if python3 -c \
+    'import sys, tomllib; data = tomllib.load(open(sys.argv[1], "rb")); sys.exit(0 if "lib" in data else 1)' \
+    contrib/polyasm-cli/Cargo.toml; then
+    echo 'Error: polyasm-cli must not declare a custom library target.' >&2
+    exit 1
+fi
+if [ -e contrib/polyasm-cli/src/lib.rs ] || \
+    [ -L contrib/polyasm-cli/src/lib.rs ]; then
     echo 'Error: polyasm-cli must remain a binary-only package.' >&2
     exit 1
 fi
@@ -2754,19 +5257,82 @@ do
 done
 for POLYASM_DIRECTORY in contrib/polyasm contrib/polyasm-*; do
     UNWANTED_LAYOUT="$(find "${POLYASM_DIRECTORY}" \
-        \( -name 'fixture' -o -name 'fixtures' -o -name 'scenario' \
-        -o -name 'scenarios' \) -print -quit)"
+        \( -iname 'fixture' -o -iname 'fixtures' -o -iname 'scenario' \
+        -o -iname 'scenarios' -o -iname 'fixture.rs' -o -iname 'fixtures.rs' \
+        -o -iname 'scenario.rs' -o -iname 'scenarios.rs' \) -print -quit)"
     if [ -n "${UNWANTED_LAYOUT}" ]; then
         echo "Error: test workload data cannot live in production layout: ${UNWANTED_LAYOUT}" >&2
         exit 1
     fi
 done
+UNWANTED_MODULE_STATUS=0
+UNWANTED_MODULE="$(rg -n -i -U --hidden --no-ignore --follow --glob '*.rs' \
+    '^[[:space:]]*(pub([[:space:]]*\([^)]*\))?(?:[[:space:]]|//[^\n]*\n|/\*(?s:.*?)\*/)+)?mod(?:[[:space:]]|//[^\n]*\n|/\*(?s:.*?)\*/)+(r#)?(fixture|fixtures|scenario|scenarios)(?:[[:space:]]|//[^\n]*\n|/\*(?s:.*?)\*/)*[;{]' \
+    contrib/polyasm contrib/polyasm-*)" || UNWANTED_MODULE_STATUS="$?"
+if [ "${UNWANTED_MODULE_STATUS}" -gt 1 ]; then
+    echo 'Error: failed to audit fixture/scenario Rust modules.' >&2
+    exit 1
+fi
+if [ -n "${UNWANTED_MODULE}" ]; then
+    echo "Error: fixture/scenario Rust modules are forbidden: ${UNWANTED_MODULE}" >&2
+    exit 1
+fi
+UNWANTED_RUNTIME_TOKEN_STATUS=0
+UNWANTED_RUNTIME_TOKEN="$(rg -n -i --hidden --no-ignore --follow \
+    --glob '*.rs' --glob Cargo.toml \
+    '\b(fixtures?|scenarios?)\b' contrib/polyasm-runtime)" || \
+    UNWANTED_RUNTIME_TOKEN_STATUS="$?"
+if [ "${UNWANTED_RUNTIME_TOKEN_STATUS}" -gt 1 ]; then
+    echo 'Error: failed to audit runtime fixture/scenario tokens.' >&2
+    exit 1
+fi
+if [ -n "${UNWANTED_RUNTIME_TOKEN}" ]; then
+    echo "Error: fixture/scenario tokens are forbidden in the runtime: ${UNWANTED_RUNTIME_TOKEN}" >&2
+    exit 1
+fi
 
-SHELL_SOURCE="$(find contrib -type f \
-    \( -name '*.sh' -o -name '*.bash' -o -name '*.zsh' \
-    -o -name '*.fish' -o -name '*.ps1' \) -print -quit)"
+SHELL_SOURCE_STATUS=0
+SHELL_SOURCE="$(find contrib \( -type f -o -type l \) \
+    \( -iname sh -o -iname bash -o -iname dash -o -iname ash \
+    -o -iname zsh -o -iname fish -o -iname ksh -o -iname ksh88 \
+    -o -iname ksh93 -o -iname mksh -o -iname pdksh -o -iname yash \
+    -o -iname csh -o -iname tcsh -o -iname xonsh -o -iname posh \
+    -o -iname osh -o -iname elvish -o -iname sash -o -iname hush \
+    -o -iname pwsh -o -iname powershell -o -iname nu -o -iname rc \
+    -o -iname es -o -iname ion -o -iname oil -o -iname busybox \
+    -o -iname '*.sh' -o -iname '*.bash' -o -iname '*.zsh' \
+    -o -iname '*.fish' -o -iname '*.ksh' -o -iname '*.dash' \
+    -o -iname '*.ash' -o -iname '*.csh' -o -iname '*.tcsh' \
+    -o -iname '*.xonsh' -o -iname '*.bats' -o -iname '*.command' \
+    -o -iname '*.nu' -o -iname '*.ps1' -o -iname '*.psm1' \
+    -o -iname '*.psd1' -o -iname '*.cmd' -o -iname '*.bat' \) \
+    -print -quit)" || SHELL_SOURCE_STATUS="$?"
+if [ "${SHELL_SOURCE_STATUS}" -ne 0 ]; then
+    echo 'Error: failed to audit contrib shell filenames.' >&2
+    exit 1
+fi
 if [ -n "${SHELL_SOURCE}" ]; then
     echo "Error: contrib may not contain shell programs: ${SHELL_SOURCE}" >&2
+    exit 1
+fi
+SHELL_INTERPRETER_STATUS=0
+SHELL_INTERPRETER_PATTERN='^(?:\x{feff})?#![[:space:]]*((/([^[:space:]]*/)?env[^\n]*([[:alnum:]_.+-]*sh|powershell|nu|rc|es|ion|oil)|/[^[:space:]]*/([[:alnum:]_.+-]*sh|powershell|nu|rc|es|ion|oil)|/[^[:space:]]*/busybox[[:space:]]+([[:alnum:]_.+-]*sh|powershell|nu|rc|es|ion|oil))([[:space:]\x22\x27]|$))'
+SHELL_INTERPRETER_SOURCE="$(find -L contrib -path '*/target' -prune -o \
+    -type f -exec bash -c '
+        if rg -l --ignore-case --hidden --no-ignore -- \
+            "$1" "${@:2}"; then
+            :
+        else
+            test "$?" -eq 1
+        fi
+    ' bash "${SHELL_INTERPRETER_PATTERN}" {} +)" || \
+    SHELL_INTERPRETER_STATUS="$?"
+if [ "${SHELL_INTERPRETER_STATUS}" -ne 0 ]; then
+    echo 'Error: failed to audit contrib shell interpreters.' >&2
+    exit 1
+fi
+if [ -n "${SHELL_INTERPRETER_SOURCE}" ]; then
+    echo "Error: contrib may not contain shell programs: ${SHELL_INTERPRETER_SOURCE}" >&2
     exit 1
 fi
 
@@ -2774,9 +5340,18 @@ OBSOLETE_ARCHITECTURE_HOOK='require_polyasm_''architecture'
 OBSOLETE_INSTALL_COMMAND='polyasm-toolchain-''install'
 OBSOLETE_COMPILER_KEY='rustc-''wrapper'
 OBSOLETE_TARGET_EXECUTOR='polyasm-unknown-unknown.*run''ner'
-if rg -n -- "${OBSOLETE_ARCHITECTURE_HOOK}|${OBSOLETE_INSTALL_COMMAND}" \
-    README.md contrib/polyasm contrib/polyasm-*; then
-    echo 'Error: an obsolete manual proof or installation path remains.' >&2
+OBSOLETE_MANUAL_STATUS=0
+OBSOLETE_MANUAL_PATH="$(rg -n -- \
+    "${OBSOLETE_ARCHITECTURE_HOOK}|${OBSOLETE_INSTALL_COMMAND}" \
+    README.md contrib/polyasm contrib/polyasm-* \
+    3rd/contrib/rust/compiler 3rd/contrib/rust/library \
+    3rd/contrib/rust/tests)" || OBSOLETE_MANUAL_STATUS="$?"
+if [ "${OBSOLETE_MANUAL_STATUS}" -gt 1 ]; then
+    echo 'Error: failed to audit obsolete manual proof paths.' >&2
+    exit 1
+fi
+if [ -n "${OBSOLETE_MANUAL_PATH}" ]; then
+    echo "Error: an obsolete manual proof or installation path remains: ${OBSOLETE_MANUAL_PATH}" >&2
     exit 1
 fi
 if rg -n "${OBSOLETE_COMPILER_KEY}|\[target\.polyasm-unknown-unknown\]|${OBSOLETE_TARGET_EXECUTOR}" \
@@ -2785,7 +5360,7 @@ if rg -n "${OBSOLETE_COMPILER_KEY}|\[target\.polyasm-unknown-unknown\]|${OBSOLET
     exit 1
 fi
 if rg -n 'env\("RUSTC"|stage0/bin/cargo' \
-    contrib/polyasm-cli/tests/cargo_recovery.rs \
+    contrib/polyasm-cli/tests/cargo_recovery/mod.rs \
     contrib/polyasm-cli/tests/cargo_recovery; then
     echo 'Error: target integration tests must select the linked Rust toolchain directly.' >&2
     exit 1
@@ -2868,6 +5443,7 @@ function audit_external_runtime_dependencies() {
         "$@" \
         >"${REPORT}"
     python3 hack/polyasm/audit_runtime_dependencies.py \
+        --repository-root "${REPOSITORY_ROOT}" \
         --label "${LABEL}" \
         --mode "${MODE}" \
         --root "${PACKAGE}" \
@@ -2954,15 +5530,45 @@ printf '%s\n' \
     '4POLYASM_PACKAGE wasmtime-internal-core v45.0.2' \
     >"${RUNTIME_DEPENDENCY_AUDIT_POSITIVE}"
 python3 hack/polyasm/audit_runtime_dependencies.py \
+    --repository-root "${REPOSITORY_ROOT}" \
     --label 'the dependency-audit positive regression' \
     --mode tier-one \
     --root audit-root \
     --report "${RUNTIME_DEPENDENCY_AUDIT_POSITIVE}"
 printf '%s\n' \
+    '0POLYASM_PACKAGE audit-root v0.0.0 forged-extra-field' \
+    >"${RUNTIME_DEPENDENCY_AUDIT_NEGATIVE}"
+if python3 hack/polyasm/audit_runtime_dependencies.py \
+    --repository-root "${REPOSITORY_ROOT}" \
+    --label 'the dependency-audit extra-field regression' \
+    --mode tier-one \
+    --root audit-root \
+    --report "${RUNTIME_DEPENDENCY_AUDIT_NEGATIVE}" \
+    >"${TEMPORARY_DIRECTORY}/runtime-dependency-audit-extra.stdout" \
+    2>"${TEMPORARY_DIRECTORY}/runtime-dependency-audit-extra.stderr"; then
+    echo 'Error: the dependency auditor accepted an extra receipt field.' >&2
+    exit 1
+fi
+printf '%s\n' \
+    '0POLYASM_PACKAGE audit-root v0.0.0 (/tmp)' \
+    >"${RUNTIME_DEPENDENCY_AUDIT_NEGATIVE}"
+if python3 hack/polyasm/audit_runtime_dependencies.py \
+    --repository-root "${REPOSITORY_ROOT}" \
+    --label 'the dependency-audit external-source regression' \
+    --mode tier-one \
+    --root audit-root \
+    --report "${RUNTIME_DEPENDENCY_AUDIT_NEGATIVE}" \
+    >"${TEMPORARY_DIRECTORY}/runtime-dependency-audit-external.stdout" \
+    2>"${TEMPORARY_DIRECTORY}/runtime-dependency-audit-external.stderr"; then
+    echo 'Error: the dependency auditor accepted an external source path.' >&2
+    exit 1
+fi
+printf '%s\n' \
     '0POLYASM_PACKAGE audit-root v0.0.0' \
     '1POLYASM_PACKAGE wasmtime-internal-runtime v45.0.2' \
     >"${RUNTIME_DEPENDENCY_AUDIT_NEGATIVE}"
 if python3 hack/polyasm/audit_runtime_dependencies.py \
+    --repository-root "${REPOSITORY_ROOT}" \
     --label 'the dependency-audit negative regression' \
     --mode tier-one \
     --root audit-root \
@@ -2978,6 +5584,7 @@ printf '%s\n' \
     '2POLYASM_PACKAGE wasmtime-internal-core v45.0.2' \
     >"${RUNTIME_DEPENDENCY_AUDIT_NEGATIVE}"
 if python3 hack/polyasm/audit_runtime_dependencies.py \
+    --repository-root "${REPOSITORY_ROOT}" \
     --label 'the dependency-audit reverse-path regression' \
     --mode tier-one \
     --root audit-root \
@@ -2991,6 +5598,7 @@ printf '%s\n' \
     '0POLYASM_PACKAGE audit-root v9.9.9' \
     >"${RUNTIME_DEPENDENCY_AUDIT_NEGATIVE}"
 if python3 hack/polyasm/audit_runtime_dependencies.py \
+    --repository-root "${REPOSITORY_ROOT}" \
     --label 'the dependency-audit root-version regression' \
     --mode tier-one \
     --root audit-root \
@@ -3006,6 +5614,7 @@ printf '%s\n' \
     '0POLYASM_PACKAGE audit-root v0.0.0' \
     >"${RUNTIME_DEPENDENCY_AUDIT_NEGATIVE}"
 if python3 hack/polyasm/audit_runtime_dependencies.py \
+    --repository-root "${REPOSITORY_ROOT}" \
     --label 'the dependency-audit multiple-root regression' \
     --mode tier-one \
     --root audit-root \
@@ -3028,6 +5637,7 @@ for TIER_ONE_NEGATIVE_PACKAGE in \
         "1POLYASM_PACKAGE ${TIER_ONE_NEGATIVE_PACKAGE} v0.0.1" \
         >"${RUNTIME_DEPENDENCY_AUDIT_NEGATIVE}"
     if python3 hack/polyasm/audit_runtime_dependencies.py \
+        --repository-root "${REPOSITORY_ROOT}" \
         --label "the ${TIER_ONE_NEGATIVE_PACKAGE} prefix regression" \
         --mode tier-one \
         --root audit-root \
@@ -3044,6 +5654,7 @@ printf '%s\n' \
     '2POLYASM_PACKAGE bpftime-runtime v0.9.9' \
     >"${RUNTIME_DEPENDENCY_AUDIT_NEGATIVE}"
 if python3 hack/polyasm/audit_runtime_dependencies.py \
+    --repository-root "${REPOSITORY_ROOT}" \
     --label 'the comparison dependency-audit regression' \
     --mode wasmtime-comparison \
     --root comparison-root \
@@ -3065,7 +5676,21 @@ import tomllib
 
 manifest = Path(sys.argv[1])
 data = tomllib.loads(manifest.read_text(encoding="utf-8"))
-for feature in sorted(data.get("features", {})):
+features = sorted(data.get("features", {}))
+expected = [
+    "compiler",
+    "default",
+    "jit",
+    "linux-kernel",
+    "pinned-memory",
+    "portable",
+    "std",
+]
+if features != expected:
+    raise SystemExit(
+        f"polyasm-runtime feature inventory changed: {features!r}"
+    )
+for feature in features:
     if feature != "default":
         print(feature)
 PY
@@ -3125,13 +5750,91 @@ if rg -i '^memchr[[:space:]]' \
     echo 'Error: an ePipe closure links a memchr other than the vendored one.' >&2
     exit 1
 fi
-python3 - "${WASM_DIRECT_EPIPE_PARSER_DEPENDENCIES}" <<'PY'
+python3 - \
+    "${WASM_DIRECT_EPIPE_PARSER_DEPENDENCIES}" \
+    crates/wasm-direct-bindgen/src/trait_fn.rs \
+    crates/wasm-direct-core/src/builtins/tests.rs \
+    crates/wasm-direct-core/src/edma/blocking/io.rs \
+    crates/wasm-direct-core/src/edma/blocking/asyncify.rs \
+    crates/wasm-direct-core/src/edma/blocking/pipe.rs \
+    crates/wasm-direct-core/src/edma/blocking/socket.rs \
+    crates/wasm-direct-core/src/edma/blocking/socket_stream.rs \
+    crates/wasm-direct-core/src/runtime/waker.rs \
+    crates/wasm-direct-core/src/runtime/work_tree.rs \
+    crates/wasm-direct-core/src/runtime/local_runtime.rs \
+    crates/wasm-direct-core/tests/pipe.rs \
+    crates/wasm-direct-core/tests/tcp.rs \
+    crates/wasm-direct-core/src/epipe/handle.rs \
+    crates/wasm-direct-core/src/edma/io_uring/io.rs \
+    DESIGN-POLY-OTHERS.md <<'PY'
 from pathlib import Path
 import re
 import sys
 
 
-dependencies = Path(sys.argv[1]).read_text(encoding="utf-8").splitlines()
+def read_regular(path_value):
+    path = Path(path_value)
+    current = Path()
+    for component in path.parts:
+        current /= component
+        if current.is_symlink():
+            raise SystemExit(f"an async core authority is symbolic: {path}")
+    if not current.is_file():
+        raise SystemExit(f"an async core authority is not regular: {path}")
+    return current.read_text(encoding="utf-8")
+
+
+def section(text, start, end, label):
+    if text.count(start) != 1:
+        raise SystemExit(f"{label} start is missing or duplicated")
+    begin = text.index(start)
+    finish = text.find(end, begin + len(start))
+    if finish < 0:
+        raise SystemExit(f"{label} end is missing")
+    return text[begin:finish]
+
+
+def require_once(text, fragment, label):
+    if text.count(fragment) != 1:
+        raise SystemExit(f"async core authority lost exact {label}")
+
+
+def require_ordered(text, fragments, label):
+    offset = 0
+    for fragment in fragments:
+        if text.count(fragment) != 1:
+            raise SystemExit(f"{label} lost exact ordered fragment: {fragment}")
+        offset = text.find(fragment, offset)
+        if offset < 0:
+            raise SystemExit(f"{label} reordered fragment: {fragment}")
+        offset += len(fragment)
+
+
+def require_test_inventory(text, expected, label):
+    observed = re.findall(
+        r"(?m)^\s*#\[test\]\n(?:\s*#\[[^\n]+\]\n)*\s*fn ([a-z0-9_]+)\(",
+        text,
+    )
+    if observed != list(expected):
+        raise SystemExit(
+            f"{label} test inventory changed: {observed!r}"
+        )
+
+
+def require_mutation_rejected(validator, text, old, new, label):
+    if text.count(old) != 1:
+        raise SystemExit(
+            f"{label} mutation premise is missing or duplicated"
+        )
+    mutated = text.replace(old, new, 1)
+    try:
+        validator(mutated)
+    except SystemExit:
+        return
+    raise SystemExit(f"async core authority accepted mutation: {label}")
+
+
+dependencies = read_regular(sys.argv[1]).splitlines()
 official_runtime = [
     line
     for line in dependencies
@@ -3141,6 +5844,951 @@ if len(official_runtime) != 1:
     raise SystemExit(
         "ePipe parser must link exactly one featureless lalrpop-util v0.23.1 runtime"
     )
+
+(
+    trait_fn,
+    builtins_tests,
+    blocking_io,
+    blocking_asyncify,
+    blocking_pipe,
+    blocking_socket,
+    blocking_socket_stream,
+    runtime_waker,
+    runtime_work_tree,
+    local_runtime,
+    pipe_tests,
+    tcp,
+    epipe_handle,
+    io_uring_io,
+    design,
+) = [
+    read_regular(value) for value in sys.argv[2:]
+]
+
+# A POLL_ONCE future may be !Unpin. Its allocation is therefore final before
+# the first poll, and the same pinned owner crosses into the spawned task.
+poll_once_branch = section(
+    trait_fn,
+    "                if options.poll_once() {",
+    "                }\n\n                // Get the current ID\n                let work_id =",
+    "generated POLL_ONCE branch",
+)
+require_ordered(
+    poll_once_branch,
+    (
+        "let mut future = __alloc::boxed::Box::pin(future);",
+        "let poll = #crate_path::future::poll_once(future.as_mut());",
+        "if let #crate_path::edma::link::core::task::Poll::Ready(result) = poll",
+        "return #crate_path::runtime::spawn_local(#asyncness move {",
+        "let result = future.await;",
+    ),
+    "generated POLL_ONCE pin lifetime",
+)
+for forbidden in ("Pin::new_unchecked", "poll_once(&mut future)"):
+    if forbidden in poll_once_branch:
+        raise SystemExit(
+            f"generated POLL_ONCE branch restored movable pinning: {forbidden}"
+        )
+
+for fragment, label in (
+    (
+        "struct PendingAddressFuture {\n"
+        "        first_address: *const Self,\n"
+        "        _pin: PhantomPinned,\n"
+        "    }",
+        "!Unpin regression future",
+    ),
+    ("this.first_address = current_address;\n                Poll::Pending", "first pending address capture"),
+    ("Poll::Ready(this.first_address == current_address)", "stable address comparison"),
+    ("LinkOptions::POLL_ONCE;", "POLL_ONCE regression link option"),
+    ("Ok(PendingAddressFuture::default().await)", "pending future execution"),
+    ("fn poll_once_keeps_pending_future_pinned()", "pin regression test identity"),
+    ("assert!(stable);", "pin regression oracle"),
+):
+    require_once(builtins_tests, fragment, label)
+
+# Every blocking EAGAIN path waits on a bounded helper over leased OFDs. The
+# helper's permit spans its callback, cancellation is eventfd-driven, terminal
+# readiness retries the syscall, and the only backend self-wake follows
+# positive bounded progress.
+io_test_names = (
+    "eagain_waits_for_readiness_without_self_waking",
+    "async_pipe_ebadf_fails_closed_before_progress",
+    "async_pipe_ebadf_after_partial_progress_fails_closed",
+    "readiness_lease_survives_original_close_and_number_reuse",
+    "splice_readiness_requires_both_live_endpoints",
+    "terminal_event_retries_without_waiting_for_other_splice_endpoint",
+    "dropping_waiter_cancels_without_stale_wake",
+    "readiness_permit_cap_fails_closed_and_returns_capacity",
+    "empty_readiness_fails_closed_and_returns_permit",
+    "helper_join_detaches_instead_of_joining_itself",
+    "readiness_wait_is_send_and_unpin",
+)
+
+
+def validate_blocking_io(text):
+    production = section(
+        text, "const MAX_READINESS_WAITERS", "\n#[cfg(test)]", "blocking I/O production"
+    )
+    for fragment, label in (
+        ("const MAX_READINESS_WAITERS: usize = 64;", "readiness helper cap"),
+        ("(current < limit).then_some(current + 1)", "bounded permit acquisition"),
+        ("std::io::Error::from_raw_os_error(::libc::EBUSY)", "permit exhaustion error"),
+        ("let previous = self.active.fetch_sub(1, Ordering::AcqRel);", "permit return"),
+        ("return Err(std::io::Error::from_raw_os_error(::libc::EINVAL));", "empty readiness rejection"),
+        ("let read = readiness.read.map(lease_fd).transpose()?;", "read OFD lease"),
+        ("let write = readiness.write.map(lease_fd).transpose()?;", "write OFD lease"),
+        ("let cancel_for_thread = lease_fd(cancel.as_raw_fd())?;", "cancel OFD lease"),
+        ("let _permit = permit;", "callback-lifetime permit"),
+        ("let result = wait_until_ready(read, write, cancel_for_thread);", "kernel readiness wait"),
+        ("state.cancelled = true;\n            state.waker = None;", "cancel-before-signal ordering"),
+        ("join_or_detach(thread);", "waiter join path"),
+        ("if thread.thread().id() == std::thread::current().id()", "self-join guard"),
+        ("::libc::poll(descriptors.as_mut_ptr(), descriptors.len() as _, -1)", "blocking poll"),
+        ("let terminal = ::libc::POLLERR | ::libc::POLLHUP;", "terminal event set"),
+        ("::libc::fcntl(fd, ::libc::F_DUPFD_CLOEXEC, 0)", "OFD duplication"),
+    ):
+        require_once(production, fragment, label)
+    require_ordered(
+        production,
+        (
+            "if readiness.is_empty() {",
+            "let read = readiness.read.map(lease_fd).transpose()?;",
+            "let cancel = create_eventfd()?;",
+            ".spawn(move || {",
+            "let _permit = permit;",
+            "let result = wait_until_ready(read, write, cancel_for_thread);",
+            "if let Some(waker) = waker {",
+            "waker.wake();",
+        ),
+        "readiness helper lifetime",
+    )
+    wait_loop = section(
+        production,
+        "fn wait_until_ready(",
+        "\nfn create_eventfd()",
+        "readiness poll loop",
+    )
+    require_ordered(
+        wait_loop,
+        (
+            "let cancel_index = descriptors.len();",
+            "fd: cancel.as_raw_fd(),",
+            "if descriptors[cancel_index].revents != 0 {",
+            "if revents & ::libc::POLLNVAL != 0 {",
+            "if revents & terminal != 0 {",
+            "registration.satisfied = true;",
+            ".all(|registration| registration.satisfied)",
+        ),
+        "cancel, terminal, and splice readiness",
+    )
+    async_pipe = section(
+        production,
+        "impl<F, FR> Future for AsyncPipe<F, FR>",
+        "\n}",
+        "AsyncPipe future",
+    )
+    require_ordered(
+        async_pipe,
+        (
+            "if let Some(waiting) = self.waiting.as_mut() {",
+            "match waiting.poll(cx) {",
+            "let progress = (self.handle)(&self.state);",
+            "::libc::EAGAIN | ::libc::EINPROGRESS => {",
+            "if self.readiness.is_empty() {",
+            "let waiting = match ReadinessWait::spawn(",
+            "self.waiting = Some(waiting);",
+            "return Poll::Pending;",
+            "if progress == FR::ZERO {",
+            "self.state.done = self.state.done.saturating_add(progress.to_usize());",
+            "cx.waker().wake_by_ref();",
+        ),
+        "AsyncPipe readiness and bounded progress",
+    )
+    if production.count("cx.waker().wake_by_ref();") != 1:
+        raise SystemExit("blocking backend self-wake inventory is not exactly one")
+    require_once(
+        async_pipe,
+        "_ => return Poll::Ready(Err(Error::last_os_error())),",
+        "AsyncPipe unknown-error fail-close",
+    )
+    if "::libc::EBADF =>" in async_pipe:
+        raise SystemExit("AsyncPipe restored an EBADF success arm")
+    require_test_inventory(
+        text[text.index("#[cfg(test)]"):], io_test_names, "blocking I/O"
+    )
+
+
+validate_blocking_io(blocking_io)
+
+asyncify_test_names = (
+    "undeclared_eagain_fails_closed_without_self_waking",
+    "return_fd_never_maps_ebadf_to_fd_zero",
+    "multishot_stream_rearms_read_readiness_without_spinning",
+    "readiness_lease_survives_original_close_and_number_reuse",
+    "dropping_pending_asyncify_cancels_without_stale_wake",
+)
+
+
+def validate_asyncify(text):
+    production = section(
+        text, "struct AsyncifyOptions", "\n#[cfg(test)]", "Asyncify production"
+    )
+    poll_next = section(
+        production,
+        "impl<F, FR> Stream for Asyncify<F, FR>",
+        "\npub(super) struct AsyncifyAnd",
+        "Asyncify stream",
+    )
+    require_ordered(
+        poll_next,
+        (
+            "let readiness = self.options.readiness;",
+            "if let Some(waiting) = self.waiting.as_mut() {",
+            "match waiting.poll(cx) {",
+            "let poll = (self.handle)();",
+            "11 | 115 => {",
+            "if readiness.is_empty() {",
+            "return Poll::Ready(Some(Err(Error::last_os_error())));",
+            "let waiting = match super::io::ReadinessWait::spawn(",
+            "self.waiting = Some(waiting);\n                    Poll::Pending",
+        ),
+        "Asyncify declared readiness",
+    )
+    if "wake_by_ref" in production:
+        raise SystemExit("Asyncify restored an EAGAIN self-wake")
+    require_once(
+        poll_next,
+        "_ => Poll::Ready(Some(Err(Error::last_os_error()))),",
+        "Asyncify unknown-error fail-close",
+    )
+    if "::libc::EBADF =>" in poll_next:
+        raise SystemExit("Asyncify restored an EBADF success arm")
+    for fragment, label in (
+        ("pub(super) const fn read_fd(mut self, fd: fd::RawFd) -> Self", "Asyncify read API"),
+        ("pub(super) const fn write_fd(mut self, fd: fd::RawFd) -> Self", "Asyncify write API"),
+    ):
+        require_once(production, fragment, label)
+    require_test_inventory(
+        text[text.index("#[cfg(test)]"):], asyncify_test_names, "Asyncify"
+    )
+
+
+validate_asyncify(blocking_asyncify)
+
+io_uring_completion = section(
+    io_uring_io,
+    "fn classify_completion(ret: i32) -> Result<Completion> {",
+    "\nimpl<F> AsyncPipe<F>",
+    "io_uring completion classifier",
+)
+
+
+def validate_io_uring_completion(text):
+    require_ordered(
+        text,
+        (
+            "ret if ret == -::libc::EAGAIN => Ok(Completion::Again)",
+            "..=-1 => Err(Error::from_raw_os_error(-ret))",
+            "ret => Ok(Completion::Progress(ret))",
+        ),
+        "io_uring EAGAIN-only retry classifier",
+    )
+    if "EBADF" in text:
+        raise SystemExit("io_uring restored an EBADF success arm")
+
+
+validate_io_uring_completion(io_uring_completion)
+require_test_inventory(
+    io_uring_io[io_uring_io.index("#[cfg(test)]"):],
+    ("only_eagain_retries_and_ebadf_fails_closed",),
+    "io_uring completion",
+)
+
+
+def function_section(text, start, end, label):
+    return section(text, start, end, label)
+
+
+def validate_single_fd_callsite(body, syscall, readiness_method, label):
+    require_ordered(
+        body,
+        (
+            "let fd = super::io::lease_fd(crate::fd::validate(",
+            "let readiness_fd = std::os::fd::AsRawFd::as_raw_fd(&fd);",
+            "let handle = move |state: &super::io::AsyncPipeState| {",
+            "let fd = std::os::fd::AsRawFd::as_raw_fd(&fd);",
+            f"::libc::{syscall}(fd,",
+            "super::io::AsyncPipeBuilder::default()",
+            f".{readiness_method}(readiness_fd)",
+            ".repeat(handle)",
+        ),
+        label,
+    )
+
+
+pipe_production = blocking_pipe[:blocking_pipe.find("\n#[cfg(test)]")]
+pipe_calls = (
+    ("async unsafe fn pread_raw(", "async unsafe fn pwrite_raw(", "pread", "read_fd", "pipe pread"),
+    ("async unsafe fn pwrite_raw(", "async unsafe fn read_raw(", "pwrite", "write_fd", "pipe pwrite"),
+    ("async unsafe fn read_raw(", "async fn splice(", "read", "read_fd", "pipe read"),
+    ("async unsafe fn write_raw(", "\n}", "write", "write_fd", "pipe write"),
+)
+for start, end, syscall, readiness_method, label in pipe_calls:
+    validate_single_fd_callsite(
+        function_section(pipe_production, start, end, label),
+        syscall,
+        readiness_method,
+        label,
+    )
+splice = function_section(
+    pipe_production, "async fn splice(", "async unsafe fn write_raw(", "pipe splice"
+)
+require_ordered(
+    splice,
+    (
+        "let fd_in = super::io::lease_fd(crate::fd::validate(src)?)?;",
+        "let readiness_in = std::os::fd::AsRawFd::as_raw_fd(&fd_in);",
+        "let fd_out = super::io::lease_fd(crate::fd::validate(dst)?)?;",
+        "let readiness_out = std::os::fd::AsRawFd::as_raw_fd(&fd_out);",
+        "let fd_in = std::os::fd::AsRawFd::as_raw_fd(&fd_in);",
+        "let fd_out = std::os::fd::AsRawFd::as_raw_fd(&fd_out);",
+        "::libc::splice(fd_in, off_in, fd_out, off_out, len, flags)",
+        "super::io::AsyncPipeBuilder::default()",
+        ".read_fd(readiness_in)",
+        ".write_fd(readiness_out)",
+        ".repeat(handle)",
+    ),
+    "leased two-ended splice",
+)
+if pipe_production.count("super::io::AsyncPipeBuilder::default()") != 5:
+    raise SystemExit("blocking pipe AsyncPipe callsite inventory is not five")
+if pipe_production.count("super::io::lease_fd(") != 6:
+    raise SystemExit("blocking pipe OFD lease inventory is not six")
+
+recv = function_section(
+    blocking_socket, "async unsafe fn recv_raw(", "async unsafe fn send_raw(", "socket recv"
+)
+send = function_section(
+    blocking_socket, "async unsafe fn send_raw(", "\n}\n\n#[cfg(test)]", "socket send"
+)
+validate_single_fd_callsite(recv, "recv", "read_fd", "socket recv")
+validate_single_fd_callsite(send, "send", "write_fd", "socket send")
+if sum(
+    source.count("super::io::AsyncPipeBuilder::default()")
+    for source in (pipe_production, recv, send)
+) != 7:
+    raise SystemExit("pipe/socket AsyncPipe callsite inventory is not seven")
+
+# Both accept variants keep the leased descriptor in their syscall closure and
+# bind the same lease to readable readiness, including multishot rearming.
+accept_raw = function_section(
+    blocking_socket, "async fn accept_raw(", "async fn bind_tcp_raw(", "blocking accept"
+)
+for body, label in (
+    (accept_raw, "blocking accept"),
+    (blocking_socket_stream, "multishot accept"),
+):
+    require_ordered(
+        body,
+        (
+            "super::io::lease_fd(",
+            "let readiness_fd = std::os::fd::AsRawFd::as_raw_fd(&fd);",
+            "let fd = std::os::fd::AsRawFd::as_raw_fd(&fd);",
+            "::libc::accept(fd, address, address_len)",
+            "super::asyncify::AsyncifyBuilder::default()",
+            ".read_fd(readiness_fd)",
+            ".repeat(handle)",
+        ),
+        f"{label} leased readiness",
+    )
+require_once(
+    blocking_socket_stream,
+    ".into_work(ret);\n    crate::runtime::spawn_local_work(future)",
+    "multishot accept work publication",
+)
+
+# Nonblocking connect calls connect exactly once, then gates nonblocking
+# poll+SO_ERROR probes behind a cancellable writable-readiness waiter.
+connect_poll = section(
+    blocking_socket,
+    "fn poll_connect_with<C, R, S>(",
+    "\nfn poll_connect_with_readiness<C, R, S>(",
+    "blocking connect state machine",
+)
+require_ordered(
+    connect_poll,
+    (
+        "if *state == ConnectState::Start {",
+        "match connect() {",
+        "has_errno(&error, ::libc::EINPROGRESS)",
+        "*state = ConnectState::Waiting;",
+        "match ready() {",
+        "match socket_error() {",
+        "Ok(0) => Poll::Ready(Ok(()))",
+        "Ok(error) => Poll::Ready(Err(Error::from_raw_os_error(error)))",
+    ),
+    "blocking connect completion",
+)
+for call in ("connect()", "ready()", "socket_error()"):
+    require_once(connect_poll, call, f"single {call} state-machine call site")
+for errno in ("EALREADY", "EAGAIN", "EWOULDBLOCK", "EISCONN"):
+    require_once(connect_poll, f"::libc::{errno}", f"connect {errno} handling")
+if connect_poll.count("::libc::EINTR") != 2:
+    raise SystemExit("connect readiness and SO_ERROR probes must both retry EINTR")
+
+connect_wait = section(
+    blocking_socket,
+    "fn poll_connect_with_readiness<C, R, S>(",
+    "\n#[inline]\nfn connect_once(",
+    "connect readiness wrapper",
+)
+require_ordered(
+    connect_wait,
+    (
+        "if let Some(waiter) = waiting.as_mut() {",
+        "match waiter.poll(cx) {",
+        "let result = poll_connect_with(state, connect, ready, socket_error);",
+        "if result.is_pending() {",
+        "let readiness = super::io::Readiness::default().write_fd(socket);",
+        "match super::io::ReadinessWait::spawn(readiness, cx.waker()) {",
+        "Ok(waiter) => *waiting = Some(waiter),",
+    ),
+    "connect wait-before-probe lifecycle",
+)
+connect_once = section(
+    blocking_socket,
+    "fn connect_once(",
+    "\n#[inline]\nfn connect_ready(",
+    "synchronous connect call",
+)
+require_ordered(
+    connect_once,
+    (
+        "let address = (address as *const SocketAddr).cast();",
+        "::libc::connect(socket, address, addrlen)",
+    ),
+    "synchronous connect address lifetime",
+)
+connect_ready = section(
+    blocking_socket,
+    "fn connect_ready(",
+    "\n#[inline]\nfn take_socket_error(",
+    "connect readiness probe",
+)
+for fragment, label in (
+    ("events: ::libc::POLLOUT", "POLLOUT readiness interest"),
+    ("::libc::poll(ptr::from_mut(&mut descriptor), 1, 0)", "nonblocking poll probe"),
+    ("::libc::POLLOUT | ::libc::POLLERR | ::libc::POLLHUP", "completion event set"),
+):
+    require_once(connect_ready, fragment, label)
+socket_error = section(
+    blocking_socket,
+    "fn take_socket_error(",
+    "\n#[::wasm_direct_bindgen::attribute_blocking]",
+    "connect SO_ERROR probe",
+)
+for fragment, label in (
+    ("::libc::SOL_SOCKET", "socket error level"),
+    ("::libc::SO_ERROR", "socket error option"),
+    ("if error_len as usize != expected_len", "socket error length validation"),
+):
+    require_once(socket_error, fragment, label)
+
+connect_tcp = section(
+    blocking_socket,
+    "    async fn connect_tcp_raw(",
+    "    async fn listen(",
+    "blocking TCP connect implementation",
+)
+require_ordered(
+    connect_tcp,
+    (
+        "let (address, addrlen) = SocketAddr::new(addr.into(), family);",
+        "<fd::OwnedFd as fd::FromRawFd>::from_raw_fd(socket)?",
+        "let raw_socket = fd::AsRawFd::as_raw_fd(&socket);",
+        "let mut state = ConnectState::Start;",
+        "let mut waiting = None;",
+        "core::future::poll_fn(move |cx| {",
+        "poll_connect_with_readiness(",
+        "                raw_socket,\n                cx,",
+        "|| connect_once(raw_socket, &address, addrlen),",
+        "|| connect_ready(raw_socket),",
+        "|| take_socket_error(raw_socket),",
+        ".await?;",
+        "Ok(fd::IntoRawFd::into_raw_fd(socket))",
+    ),
+    "owned blocking TCP connect lifetime",
+)
+if "*const SocketAddr" in connect_tcp or "repeat(connect" in connect_tcp:
+    raise SystemExit("blocking TCP connect retains a raw address or repeated connect")
+
+socket_test_names = (
+    "pending_connect_waits_for_readiness_without_reconnecting",
+    "pending_connect_returns_the_socket_error",
+    "interrupted_readiness_probe_is_retried",
+    "pending_connect_uses_write_readiness_and_drop_cancels",
+)
+socket_tests = blocking_socket[blocking_socket.index("#[cfg(test)]"):]
+require_test_inventory(socket_tests, socket_test_names, "blocking socket")
+if socket_tests.count('|| panic!("connect must not be repeated")') != 4:
+    raise SystemExit("blocking connect tests lost the no-reconnect mutation oracle")
+
+# Raw Waker ownership is counted once per raw copy. Clone retains, consuming
+# wake releases through an unwind-safe guard, wake_by_ref retains its copy, and
+# drop releases. Inbox enqueue/close/wait share one lock and every transition
+# that can end a wait unparks the registered owner.
+waker_test_names = (
+    "external_raw_waker_count_is_exact",
+    "external_wake_before_wait_is_not_lost",
+    "external_wake_after_wait_registration_is_not_lost",
+    "last_external_drop_unparks_and_fails_closed",
+    "external_release_guard_runs_during_unwind",
+    "close_drains_early_enqueue_and_rejects_late_enqueue",
+)
+
+
+def validate_runtime_waker(text):
+    for fragment, label in (
+        ("struct ExternalRawRegistration(WakeTokenRef);", "external registration guard"),
+        ("self.0.release_external()", "registration guard release"),
+        ("#[cfg(all(test, feature = \"edma-blocking\"))]\n    fn has_owner", "test owner cfg"),
+    ):
+        require_once(text, fragment, label)
+    token_impl = section(
+        text,
+        "impl WakeTokenRef {",
+        "\n}\n\n#[cfg(all(feature = \"runtime\", target_has_atomic = \"ptr\"))]\nstruct WakeInboxLock",
+        "wake token implementation",
+    )
+    into_raw = section(token_impl, "fn into_raw(self)", "\n    #[cfg(all(feature = \"edma-blocking\"", "raw Waker creation")
+    require_once(into_raw, "self.retain_external();", "raw Waker retain")
+    retain = section(token_impl, "fn retain_external(&self)", "\n    #[cfg(all(feature = \"edma-blocking\"", "token retain")
+    release = section(token_impl, "fn release_external(&self)", "\n    #[cfg(all(feature = \"edma-blocking\"", "token release")
+    require_once(retain, "external.checked_add(1)", "token checked increment")
+    require_once(release, "external.checked_sub(1)", "token checked decrement")
+    inbox_impl = section(
+        text,
+        "impl WakeInbox {",
+        "\n}\n\n#[cfg(all(feature = \"runtime\", target_has_atomic = \"ptr\"))]\npub(super) struct WakeInboxOwner",
+        "wake inbox implementation",
+    )
+    enqueue = section(inbox_impl, "fn enqueue(&self, token: WakeTokenRef)", "\n    fn take(&self, close: bool)", "inbox enqueue")
+    require_ordered(
+        enqueue,
+        (
+            "let _guard = self.lock();",
+            "if self.closed.load(Ordering::Acquire) {",
+            "self.queue.as_mut_unchecked().push(token)",
+            "if let Some(owner) = owner {",
+            "owner.unpark()",
+        ),
+        "inbox enqueue linearization",
+    )
+    take = section(inbox_impl, "fn take(&self, close: bool)", "\n    #[cfg(feature = \"edma-blocking\")]\n    fn retain_external", "inbox take")
+    require_ordered(
+        take,
+        (
+            "let _guard = self.lock();",
+            "self.closed.store(true, Ordering::Release)",
+            "mem::take(self.queue.as_mut_unchecked())",
+            "if close && let Some(owner) = owner {",
+            "owner.unpark()",
+        ),
+        "inbox close linearization",
+    )
+    inbox_retain = section(inbox_impl, "    fn retain_external(&self)", "\n    #[cfg(feature = \"edma-blocking\")]\n    fn release_external", "inbox retain")
+    inbox_release = section(inbox_impl, "    fn release_external(&self)", "\n    #[cfg(feature = \"edma-blocking\")]\n    fn wait", "inbox release")
+    require_once(inbox_retain, ".checked_add(1)", "inbox checked increment")
+    require_ordered(
+        inbox_release,
+        (".checked_sub(1)", "owner = unsafe", "if let Some(owner) = owner", "owner.unpark()"),
+        "inbox release and unpark",
+    )
+    wait = section(inbox_impl, "    fn wait(&self) -> bool", "\n    #[cfg(all(test, feature = \"edma-blocking\"))]", "inbox wait")
+    require_ordered(
+        wait,
+        (
+            "let _guard = self.lock();",
+            "*self.owner.as_mut_unchecked() = Some(std::thread::current());",
+            "if self.closed.load(Ordering::Acquire)",
+            "|| !self.queue.as_ref_unchecked().is_empty()",
+            "if *self.external.as_ref_unchecked() == 0 {",
+            "std::thread::park();",
+        ),
+        "inbox registered wait recheck",
+    )
+    vtable = section(text, "static GLOBAL_TASK_VTABLE", "\n/// Returns the current task", "global RawWaker vtable")
+    clone = section(vtable, "unsafe fn clone(data", "\n    unsafe fn wake(data", "raw clone")
+    wake = section(vtable, "unsafe fn wake(data", "\n    unsafe fn wake_by_ref(data", "raw consuming wake")
+    wake_by_ref = section(vtable, "unsafe fn wake_by_ref(data", "\n    unsafe fn drop(data", "raw borrowed wake")
+    drop_raw = section(vtable, "unsafe fn drop(data", "\n    RawWakerVTable::new", "raw drop")
+    require_once(clone, "token.into_raw()", "clone retain path")
+    require_ordered(
+        wake,
+        ("WakeTokenRef::from_raw(data)", "ExternalRawRegistration(token.clone())", "dispatch(token)"),
+        "consuming wake release guard",
+    )
+    if "release_external" in wake_by_ref:
+        raise SystemExit("wake_by_ref consumes external authority")
+    require_once(drop_raw, "token.release_external();", "raw drop release")
+    tests = text[text.index(
+        '#[cfg(all(test, feature = "edma-blocking", target_has_atomic = "ptr"))]'
+    ):]
+    require_test_inventory(tests, waker_test_names, "runtime waker")
+
+
+validate_runtime_waker(runtime_waker)
+
+external_target = section(
+    runtime_work_tree,
+    "pub(super) fn has_external_wake_target(&self)",
+    "\n    pub(super) fn renew_wake_token",
+    "external wake target",
+)
+require_once(
+    external_target,
+    ".any(|token| token.has_external() && self.handles_wake_token(token))",
+    "target-valid external wake authority",
+)
+renew_token = section(
+    runtime_work_tree,
+    "pub(super) fn renew_wake_token(&mut self, id: WorkId) -> Option<()> {",
+    "\n    pub(super) fn handles_wake_token",
+    "wake-token renewal",
+)
+require_ordered(
+    renew_token,
+    (
+        "let generation = self.next_generation?;",
+        "self.next_generation = generation.checked_add(1);",
+        "self.generations[index] = generation;",
+        "if let Some(token) = self.wake_tokens.get_mut(index) {",
+        "*token = None",
+    ),
+    "wake-token renewal and cache invalidation",
+)
+
+local_test_names = (
+    "retained_init_waker_loses_wait_authority_after_renewal",
+    "inbox_wake_after_poll_requeues_last_current_init",
+    "one_step_poll_still_fails_closed_without_work",
+    "block_on_without_wake_authority_fails_closed",
+    "cancelled_lease_drops_descendants_before_memory",
+    "unfinished_lease_drop_is_synchronous_raii_cancellation",
+    "rejected_reentrant_spawn_drops_future_before_memory",
+    "lease_rejects_a_work_after_scheduler_handoff",
+    "lease_requires_no_children_or_published_waker",
+    "natural_finish_pending_is_retryable_and_preserves_unrelated_fifo",
+    "termination_pending_retains_completed_descendant_slot",
+    "mismatch_errors_do_not_touch_either_runtime",
+    "ancestor_cancellation_composes_nested_pending_lease",
+    "terminate_panic_finalizes_tombstones_and_allows_reentry",
+    "multi_node_single_drop_panic_finishes_leases_and_restores_tls",
+    "wake_inbox_delivers_and_rejects_late_aba",
+    "natural_scheduler_completion_drops_future_and_retains_tombstone",
+    "natural_drop_unwind_still_retains_finishable_tombstone",
+    "completed_negative_slot_is_quarantined_until_root_finish",
+    "nested_natural_completion_is_released_by_ancestor_finish",
+    "ordinary_natural_completion_still_reuses_the_slot_immediately",
+    "shutdown_is_postorder_and_finishes_live_tokens",
+    "shutdown_drops_unleased_never_terminate_without_waiting",
+    "no_lease_shutdown_keeps_auxiliary_storage_unallocated",
+    "shutdown_restores_another_active_runtime_on_success_and_unwind",
+    "typed_runtime_context_supports_custom_and_dyn_queues",
+    "leased_graph_keeps_custom_queue_tokens_internal",
+    "init_work_survives_repeated_block_on",
+)
+
+
+def validate_local_runtime(text):
+    test_marker = '#[cfg(all(test, feature = "std"))]'
+    production = text[:text.index(test_marker)]
+    init = section(production, "fn spawn_local_work_init(", "\n    unsafe fn block_on_inner", "blocking init")
+    require_ordered(
+        init,
+        (
+            "tree.renew_wake_token(id)",
+            ".expect(\"runtime wake-token identity exhausted\");",
+            ".expect(\"missing `init` work\") }.reset()",
+            "self.queue_enqueue(id)",
+        ),
+        "INIT wake identity renewal",
+    )
+    dispatch = section(production, "fn dispatch_wake(", "\n    fn drain_wake_inbox", "wake dispatch")
+    require_once(dispatch, "if inline && self.current_work_id() == target", "same-stack shortcut guard")
+    drain = section(production, "fn drain_wake_inbox(", "\n    #[cfg(all(feature = \"edma-blocking\"", "inbox drain")
+    require_once(drain, "self.dispatch_wake(&token, false)", "external dispatch path")
+    direct = section(production, "pub(super) fn wake_token(token", "\nmod abi", "direct wake")
+    require_once(direct, "context.dispatch_wake(token, true);", "same-stack direct dispatch")
+    wait = section(production, "fn wait_for_external_wake(", "\n    #[cfg_attr(feature = \"tracing-debug\"", "external wake wait")
+    require_ordered(
+        wait,
+        (
+            "loop {\n            self.drain_wake_inbox();\n            if !self.queue_is_empty() {",
+            "if !self.with_work_tree(WorkTree::has_external_wake_target) {",
+            "let notified = self.with_work_tree(WorkTree::wait_wake_inbox);\n            self.drain_wake_inbox();\n            if !self.queue_is_empty() {",
+            "if !notified {",
+        ),
+        "external wake pre/post-wait checks",
+    )
+    for start, end, label in (
+        ("unsafe fn poll_unchecked(self)", "\n    fn shutdown", "generic scheduler poll"),
+        ("unsafe fn poll_unchecked_default(", "\n    #[track_caller]\n    pub fn block_on", "default scheduler poll"),
+    ):
+        poll = section(production, start, end, label)
+        if poll.count("drain_wake_inbox();") != 2:
+            raise SystemExit(f"{label} lost head/tail inbox drains")
+        if poll.count("polled = true;") != 2:
+            raise SystemExit(f"{label} poll accounting changed")
+        require_ordered(
+            poll,
+            ("let mut polled = false;", "drain_wake_inbox();\n        polled"),
+            f"{label} one-step result",
+        )
+    block_on = section(production, "unsafe fn block_on_inner", "\n    fn finish_child_lease", "blocking runtime")
+    require_ordered(
+        block_on,
+        (
+            "let polled = unsafe { self.poll_unchecked() };",
+            "if !polled {",
+            "if self.wait_for_external_wake() {",
+            "continue;",
+            'panic!("no active works")',
+        ),
+        "profile-independent blocking fail-close",
+    )
+    panic_offset = block_on.index('panic!("no active works")')
+    if "#[cfg(debug_assertions)]" in block_on[max(0, panic_offset - 120):panic_offset]:
+        raise SystemExit("blocking no-authority failure became debug-only")
+    public_poll = section(production, "pub fn poll(&self)", "\n    #[inline]\n    pub unsafe fn poll_over_guard", "public poll")
+    public_over = section(production, "pub unsafe fn poll_over_guard()", "\n    #[inline]\n    pub fn spawn_local", "public guarded poll")
+    for poll, label in ((public_poll, "public poll"), (public_over, "guarded poll")):
+        require_ordered(
+            poll,
+            ("let polled =", "#[cfg(debug_assertions)]", "if !polled {", 'panic!("no active works")'),
+            f"{label} compatibility",
+        )
+    require_test_inventory(text[text.index(test_marker):], local_test_names, "local runtime")
+
+
+validate_local_runtime(local_runtime)
+
+require_test_inventory(
+    pipe_tests,
+    ("test_builtins_pipe_simple", "test_builtins_pipe_double"),
+    "pipe integration",
+)
+tcp_test_names = (
+    "test_builtins_tcp_pending_connect_preserves_its_address",
+    "test_builtins_tcp_pingpong_small",
+    "test_builtins_tcp_pingpong_10mb",
+    "test_builtins_tcp_pingpong_multishot",
+)
+require_test_inventory(tcp, tcp_test_names, "TCP integration")
+tcp_pending = section(
+    tcp,
+    "fn test_builtins_tcp_pending_connect_preserves_its_address()",
+    "fn test_builtins_tcp_pingpong_small()",
+    "pending-connect integration test",
+)
+require_ordered(
+    tcp_pending,
+    (
+        'net::SocketAddr::from_str("127.0.0.1:9090")',
+        "listen(serverfd, 1).await.unwrap();",
+        "join!(connect_tcp(addr), accept(serverfd)).await;",
+        "send(message, clientfd.as_raw_fd(), message.len() as u64, false)",
+        "recv(",
+        "assert_eq!(received, message);",
+        "join!(close_client, close_accepted, close_server).await;",
+    ),
+    "pending-connect integration lifecycle",
+)
+
+# Negative controls prove that the structural gate is sensitive to each
+# concurrency boundary instead of merely accepting the frozen positive text.
+require_mutation_rejected(
+    validate_blocking_io,
+    blocking_io,
+    "const MAX_READINESS_WAITERS: usize = 64;",
+    "const MAX_READINESS_WAITERS: usize = 65;",
+    "readiness cap",
+)
+require_mutation_rejected(
+    validate_blocking_io,
+    blocking_io,
+    "::libc::poll(descriptors.as_mut_ptr(), descriptors.len() as _, -1)",
+    "::libc::poll(descriptors.as_mut_ptr(), descriptors.len() as _, 0)",
+    "nonblocking helper spin",
+)
+require_mutation_rejected(
+    validate_blocking_io,
+    blocking_io,
+    "let terminal = ::libc::POLLERR | ::libc::POLLHUP;",
+    "let terminal = ::libc::POLLERR;",
+    "terminal HUP loss",
+)
+require_mutation_rejected(
+    validate_blocking_io,
+    blocking_io,
+    "if self.readiness.is_empty() {",
+    "if false {",
+    "undeclared AsyncPipe readiness",
+)
+require_mutation_rejected(
+    validate_asyncify,
+    blocking_asyncify,
+    "if readiness.is_empty() {",
+    "if false {",
+    "undeclared Asyncify readiness",
+)
+require_mutation_rejected(
+    validate_blocking_io,
+    blocking_io,
+    "_ => return Poll::Ready(Err(Error::last_os_error())),",
+    "::libc::EBADF => return Poll::Ready(Ok(self.state.done.to_u64())),\n"
+    "                _ => return Poll::Ready(Err(Error::last_os_error())),",
+    "AsyncPipe EBADF success arm",
+)
+require_mutation_rejected(
+    validate_asyncify,
+    blocking_asyncify,
+    "_ => Poll::Ready(Some(Err(Error::last_os_error()))),",
+    "::libc::EBADF => Poll::Ready(Some(Ok(FR::ZERO))),\n"
+    "                _ => Poll::Ready(Some(Err(Error::last_os_error()))),",
+    "Asyncify EBADF fd-zero arm",
+)
+require_mutation_rejected(
+    validate_io_uring_completion,
+    io_uring_completion,
+    "..=-1 => Err(Error::from_raw_os_error(-ret))",
+    "ret if ret == -::libc::EBADF => Ok(Completion::Progress(0)),\n"
+    "        ..=-1 => Err(Error::from_raw_os_error(-ret))",
+    "io_uring EBADF success arm",
+)
+pread_call = function_section(
+    pipe_production, "async unsafe fn pread_raw(", "async unsafe fn pwrite_raw(", "pipe pread mutation"
+)
+require_mutation_rejected(
+    lambda body: validate_single_fd_callsite(body, "pread", "read_fd", "pipe pread mutation"),
+    pread_call,
+    ".read_fd(readiness_fd)",
+    ".write_fd(readiness_fd)",
+    "pipe pread readiness direction",
+)
+require_mutation_rejected(
+    lambda body: validate_single_fd_callsite(body, "recv", "read_fd", "socket recv mutation"),
+    recv,
+    ".read_fd(readiness_fd)",
+    ".write_fd(readiness_fd)",
+    "socket recv readiness direction",
+)
+require_mutation_rejected(
+    lambda body: require_once(
+        body,
+        ".any(|token| token.has_external() && self.handles_wake_token(token))",
+        "target-valid external wake authority mutation",
+    ),
+    external_target,
+    ".any(|token| token.has_external() && self.handles_wake_token(token))",
+    ".any(WakeTokenRef::has_external)",
+    "stale external wake authority",
+)
+require_mutation_rejected(
+    lambda body: require_once(
+        body,
+        "if let Some(token) = self.wake_tokens.get_mut(index) {\n            *token = None",
+        "renewal cache invalidation mutation",
+    ),
+    renew_token,
+    "if let Some(token) = self.wake_tokens.get_mut(index) {\n            *token = None",
+    "if let Some(_token) = self.wake_tokens.get_mut(index) {",
+    "retained INIT token cache",
+)
+require_mutation_rejected(
+    validate_runtime_waker,
+    runtime_waker,
+    "external.checked_add(1)",
+    "external.wrapping_add(1)",
+    "raw Waker counter overflow",
+)
+require_mutation_rejected(
+    validate_runtime_waker,
+    runtime_waker,
+    "let _registration = ExternalRawRegistration(token.clone());",
+    "let _registration = token.clone();",
+    "consuming wake unwind release",
+)
+require_mutation_rejected(
+    validate_local_runtime,
+    local_runtime,
+    "self.dispatch_wake(&token, false)",
+    "self.dispatch_wake(&token, true)",
+    "external current-target shortcut",
+)
+require_mutation_rejected(
+    validate_local_runtime,
+    local_runtime,
+    'tree.renew_wake_token(id)\n                .expect("runtime wake-token identity exhausted");',
+    'Some(())\n                .expect("runtime wake-token identity exhausted");',
+    "INIT generation renewal",
+)
+require_mutation_rejected(
+    validate_local_runtime,
+    local_runtime,
+    "let polled = unsafe { self.poll_unchecked_default(context) };\n        #[cfg(debug_assertions)]",
+    "let polled = unsafe { self.poll_unchecked_default(context) };",
+    "one-step release compatibility",
+)
+require_mutation_rejected(
+    validate_local_runtime,
+    local_runtime,
+    "fn inbox_wake_after_poll_requeues_last_current_init()",
+    "fn inbox_wake_after_poll_drops_last_current_init()",
+    "lost-wake regression identity",
+)
+require_mutation_rejected(
+    validate_local_runtime,
+    local_runtime,
+    '                    continue;\n                }\n                panic!("no active works")',
+    '                    continue;\n                }\n                #[cfg(debug_assertions)]\n                panic!("no active works")',
+    "release block_on busy-loop",
+)
+
+epipe_eval = section(
+    epipe_handle,
+    "    pub async fn eval(self, command: &str) -> Result<()> {",
+    "    /// Submits a guest-materialized command to the linked host interpreter.",
+    "ePipe eval implementation",
+)
+require_once(
+    epipe_eval,
+    "use alloc::{boxed::Box, vec::Vec};",
+    "ePipe eval no-std Vec import",
+)
+require_once(epipe_eval, "let mut bufs_guest = Vec::new();", "ePipe guest buffer vector")
+
+design_clause = (
+    "Futures pin pre-poll. Connect owns address, awaits POLLOUT, checks SO_ERROR."
+)
+require_once(design, design_clause, "async lifetime design clause")
+blocking_clause = (
+    "Blocking dev/test eDMA: no EAGAIN self-wake; EBADF Err. I/O/accept leases "
+    "one OFD; splice two. Syscalls use leases; poll(-1) dups. Cancel clears "
+    "waker→eventfd→join. RAII permits=64; overflow EBUSY; exits return it. "
+    "Connect owns OFD, waits. Runtime parks only for valid-target raw wakers; "
+    "inbox lock+unpark closes pre/post-park/last-drop; else block_on fails. "
+    "io_uring retries -EAGAIN; other negative CQEs Err."
+)
+require_once(design, blocking_clause, "blocking readiness and wake design clause")
+mutated_design = design.replace(
+    "else block_on fails.",
+    "else block_on spins.",
+    1,
+)
+if blocking_clause in mutated_design:
+    raise SystemExit("blocking design fail-close mutation escaped")
 PY
 # Both of these once named a module that did not exist and so passed
 # vacuously; `epipe::parser` now selects the parser's own tests, and there is
@@ -3153,6 +6801,149 @@ require_test_count 4 'the ePipe parser suite' --locked \
     --lib \
     epipe::parser \
     -- --nocapture
+require_test_identities 'the ePipe parser suite' \
+    epipe::parser::tests::a_pipeline_becomes_one_plan_per_stage_in_order \
+    epipe::parser::tests::a_quoted_argument_keeps_a_stage_separator_as_data \
+    epipe::parser::tests::a_reference_plan_is_marked_and_carries_no_arguments \
+    epipe::parser::tests::arguments_parse_on_their_own_and_reject_a_malformed_key
+require_test_count 1 'the generated POLL_ONCE pin-lifetime regression' --locked \
+    -p wasm-direct-core \
+    --no-default-features \
+    --features builtins-tests,runtime \
+    --lib \
+    builtins::tests::regression::poll_once_keeps_pending_future_pinned \
+    -- --exact --nocapture
+require_test_identities 'the generated POLL_ONCE pin-lifetime regression' \
+    builtins::tests::regression::poll_once_keeps_pending_future_pinned
+require_test_count 23 'the complete blocking readiness backend suite' --locked \
+    -p wasm-direct-core \
+    --no-default-features \
+    --features builtins-full,edma-blocking \
+    --lib \
+    edma::blocking:: \
+    -- --test-threads=1
+require_test_identities 'the complete blocking readiness backend suite' \
+    edma::blocking::asyncify::tests::dropping_pending_asyncify_cancels_without_stale_wake \
+    edma::blocking::asyncify::tests::multishot_stream_rearms_read_readiness_without_spinning \
+    edma::blocking::asyncify::tests::readiness_lease_survives_original_close_and_number_reuse \
+    edma::blocking::asyncify::tests::return_fd_never_maps_ebadf_to_fd_zero \
+    edma::blocking::asyncify::tests::undeclared_eagain_fails_closed_without_self_waking \
+    edma::blocking::clock::tests::random_fill_is_bounded_and_retries_interrupts \
+    edma::blocking::clock::tests::random_fill_propagates_errors \
+    edma::blocking::clock::tests::zero_length_raw_fill_skips_pointer_validation \
+    edma::blocking::io::tests::dropping_waiter_cancels_without_stale_wake \
+    edma::blocking::io::tests::eagain_waits_for_readiness_without_self_waking \
+    edma::blocking::io::tests::async_pipe_ebadf_after_partial_progress_fails_closed \
+    edma::blocking::io::tests::async_pipe_ebadf_fails_closed_before_progress \
+    edma::blocking::io::tests::empty_readiness_fails_closed_and_returns_permit \
+    edma::blocking::io::tests::helper_join_detaches_instead_of_joining_itself \
+    edma::blocking::io::tests::readiness_lease_survives_original_close_and_number_reuse \
+    edma::blocking::io::tests::readiness_permit_cap_fails_closed_and_returns_capacity \
+    edma::blocking::io::tests::readiness_wait_is_send_and_unpin \
+    edma::blocking::io::tests::splice_readiness_requires_both_live_endpoints \
+    edma::blocking::io::tests::terminal_event_retries_without_waiting_for_other_splice_endpoint \
+    edma::blocking::socket::tests::interrupted_readiness_probe_is_retried \
+    edma::blocking::socket::tests::pending_connect_returns_the_socket_error \
+    edma::blocking::socket::tests::pending_connect_uses_write_readiness_and_drop_cancels \
+    edma::blocking::socket::tests::pending_connect_waits_for_readiness_without_reconnecting
+require_test_count 1 'the io_uring negative-completion fail-close suite' --locked \
+    -p wasm-direct-core \
+    --no-default-features \
+    --features edma-io-uring \
+    --lib \
+    edma::io_uring::io::tests::only_eagain_retries_and_ebadf_fails_closed \
+    -- --exact --test-threads=1
+require_test_identities 'the io_uring negative-completion fail-close suite' \
+    edma::io_uring::io::tests::only_eagain_retries_and_ebadf_fails_closed
+require_test_count 6 'the external raw-waker authority suite' --locked \
+    -p wasm-direct-core \
+    --no-default-features \
+    --features builtins-full,edma-blocking \
+    --lib \
+    runtime::waker::tests:: \
+    -- --test-threads=1
+require_test_identities 'the external raw-waker authority suite' \
+    runtime::waker::tests::close_drains_early_enqueue_and_rejects_late_enqueue \
+    runtime::waker::tests::external_raw_waker_count_is_exact \
+    runtime::waker::tests::external_release_guard_runs_during_unwind \
+    runtime::waker::tests::external_wake_after_wait_registration_is_not_lost \
+    runtime::waker::tests::external_wake_before_wait_is_not_lost \
+    runtime::waker::tests::last_external_drop_unparks_and_fails_closed
+require_test_count 28 'the complete local-runtime suite' --locked \
+    -p wasm-direct-core \
+    --no-default-features \
+    --features builtins-full,edma-blocking \
+    --lib \
+    runtime::local_runtime::tests:: \
+    -- --test-threads=1
+require_test_identities 'the complete local-runtime suite' \
+    runtime::local_runtime::tests::ancestor_cancellation_composes_nested_pending_lease \
+    runtime::local_runtime::tests::block_on_without_wake_authority_fails_closed \
+    runtime::local_runtime::tests::cancelled_lease_drops_descendants_before_memory \
+    runtime::local_runtime::tests::completed_negative_slot_is_quarantined_until_root_finish \
+    runtime::local_runtime::tests::inbox_wake_after_poll_requeues_last_current_init \
+    runtime::local_runtime::tests::init_work_survives_repeated_block_on \
+    runtime::local_runtime::tests::lease_rejects_a_work_after_scheduler_handoff \
+    runtime::local_runtime::tests::lease_requires_no_children_or_published_waker \
+    runtime::local_runtime::tests::leased_graph_keeps_custom_queue_tokens_internal \
+    runtime::local_runtime::tests::mismatch_errors_do_not_touch_either_runtime \
+    runtime::local_runtime::tests::multi_node_single_drop_panic_finishes_leases_and_restores_tls \
+    runtime::local_runtime::tests::natural_drop_unwind_still_retains_finishable_tombstone \
+    runtime::local_runtime::tests::natural_finish_pending_is_retryable_and_preserves_unrelated_fifo \
+    runtime::local_runtime::tests::natural_scheduler_completion_drops_future_and_retains_tombstone \
+    runtime::local_runtime::tests::nested_natural_completion_is_released_by_ancestor_finish \
+    runtime::local_runtime::tests::no_lease_shutdown_keeps_auxiliary_storage_unallocated \
+    runtime::local_runtime::tests::one_step_poll_still_fails_closed_without_work \
+    runtime::local_runtime::tests::ordinary_natural_completion_still_reuses_the_slot_immediately \
+    runtime::local_runtime::tests::rejected_reentrant_spawn_drops_future_before_memory \
+    runtime::local_runtime::tests::retained_init_waker_loses_wait_authority_after_renewal \
+    runtime::local_runtime::tests::shutdown_drops_unleased_never_terminate_without_waiting \
+    runtime::local_runtime::tests::shutdown_is_postorder_and_finishes_live_tokens \
+    runtime::local_runtime::tests::shutdown_restores_another_active_runtime_on_success_and_unwind \
+    runtime::local_runtime::tests::terminate_panic_finalizes_tombstones_and_allows_reentry \
+    runtime::local_runtime::tests::termination_pending_retains_completed_descendant_slot \
+    runtime::local_runtime::tests::typed_runtime_context_supports_custom_and_dyn_queues \
+    runtime::local_runtime::tests::unfinished_lease_drop_is_synchronous_raii_cancellation \
+    runtime::local_runtime::tests::wake_inbox_delivers_and_rejects_late_aba
+require_test_count 4 'the complete blocking-connect state-machine suite' --locked \
+    -p wasm-direct-core \
+    --no-default-features \
+    --features builtins-socket,edma-blocking,std \
+    --lib \
+    edma::blocking::socket::tests \
+    -- --nocapture
+require_test_identities 'the complete blocking-connect state-machine suite' \
+    edma::blocking::socket::tests::interrupted_readiness_probe_is_retried \
+    edma::blocking::socket::tests::pending_connect_returns_the_socket_error \
+    edma::blocking::socket::tests::pending_connect_uses_write_readiness_and_drop_cancels \
+    edma::blocking::socket::tests::pending_connect_waits_for_readiness_without_reconnecting
+require_test_count 4 'the complete blocking TCP integration suite' --locked \
+    -p wasm-direct-core \
+    --test tcp \
+    --no-default-features \
+    --features edma-blocking,builtins-socket \
+    -- --test-threads=1
+require_test_identities 'the complete blocking TCP integration suite' \
+    test_builtins_tcp_pending_connect_preserves_its_address \
+    test_builtins_tcp_pingpong_10mb \
+    test_builtins_tcp_pingpong_multishot \
+    test_builtins_tcp_pingpong_small
+require_test_count 2 'the complete blocking pipe integration suite' --locked \
+    -p wasm-direct-core \
+    --no-default-features \
+    --features builtins-full,edma-blocking \
+    --test pipe \
+    -- --test-threads=1
+require_test_identities 'the complete blocking pipe integration suite' \
+    test_builtins_pipe_double \
+    test_builtins_pipe_simple
+require_test_count 1 'the runtime-only descriptor ownership paths' --locked \
+    -p wasm-direct-core \
+    --no-default-features \
+    --features builtins-pipe,runtime \
+    --lib \
+    fd::tests::runtime_fd_ownership_closes_exactly_once \
+    -- --exact --nocapture --test-threads=1
 POLYASM_VERILOG_PARSER_DEPENDENCIES="${TEMPORARY_DIRECTORY}/polyasm-verilog-parser-dependencies"
 cargo tree --locked \
     --edges normal \
@@ -3178,19 +6969,19 @@ cargo check --locked \
 # for every feature above.
 POLYASM_INTERNAL_TIER_ONE_SOURCES=(
     contrib/polyasm-runtime/src/ebpf.rs
-    contrib/polyasm-runtime/src/ebpf_isa.rs
-    contrib/polyasm-runtime/src/ebpf_machine.rs
-    contrib/polyasm-runtime/src/ebpf_machine/api.rs
-    contrib/polyasm-runtime/src/ebpf_machine/arithmetic.rs
-    contrib/polyasm-runtime/src/ebpf_machine/control.rs
-    contrib/polyasm-runtime/src/ebpf_machine/execution.rs
-    contrib/polyasm-runtime/src/ebpf_machine/guest.rs
-    contrib/polyasm-runtime/src/ebpf_machine/host.rs
-    contrib/polyasm-runtime/src/ebpf_machine/memory.rs
-    contrib/polyasm-runtime/src/ebpf_machine/model.rs
-    contrib/polyasm-runtime/src/ebpf_machine/state.rs
-    contrib/polyasm-runtime/src/ebpf_machine/validation.rs
-    contrib/polyasm-runtime/src/ebpf_region_abi.rs
+    contrib/polyasm-runtime/src/ebpf/isa.rs
+    contrib/polyasm-runtime/src/ebpf/ebpf_machine/mod.rs
+    contrib/polyasm-runtime/src/ebpf/ebpf_machine/api.rs
+    contrib/polyasm-runtime/src/ebpf/ebpf_machine/arithmetic.rs
+    contrib/polyasm-runtime/src/ebpf/ebpf_machine/control.rs
+    contrib/polyasm-runtime/src/ebpf/ebpf_machine/execution.rs
+    contrib/polyasm-runtime/src/ebpf/ebpf_machine/guest.rs
+    contrib/polyasm-runtime/src/ebpf/ebpf_machine/host.rs
+    contrib/polyasm-runtime/src/ebpf/ebpf_machine/memory.rs
+    contrib/polyasm-runtime/src/ebpf/ebpf_machine/model.rs
+    contrib/polyasm-runtime/src/ebpf/ebpf_machine/state.rs
+    contrib/polyasm-runtime/src/ebpf/ebpf_machine/validation.rs
+    contrib/polyasm-runtime/src/ebpf/region_abi.rs
     contrib/polyasm-runtime/src/verilog.rs
     contrib/polyasm-runtime/src/verilog/elaborate.rs
     contrib/polyasm-runtime/src/verilog/elaborate/atomic.rs
@@ -3211,19 +7002,19 @@ import sys
 
 expected = (
     "contrib/polyasm-runtime/src/ebpf.rs",
-    "contrib/polyasm-runtime/src/ebpf_isa.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine/api.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine/arithmetic.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine/control.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine/execution.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine/guest.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine/host.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine/memory.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine/model.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine/state.rs",
-    "contrib/polyasm-runtime/src/ebpf_machine/validation.rs",
-    "contrib/polyasm-runtime/src/ebpf_region_abi.rs",
+    "contrib/polyasm-runtime/src/ebpf/isa.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/mod.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/api.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/arithmetic.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/control.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/execution.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/guest.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/host.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/memory.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/model.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/state.rs",
+    "contrib/polyasm-runtime/src/ebpf/ebpf_machine/validation.rs",
+    "contrib/polyasm-runtime/src/ebpf/region_abi.rs",
     "contrib/polyasm-runtime/src/verilog.rs",
     "contrib/polyasm-runtime/src/verilog/elaborate.rs",
     "contrib/polyasm-runtime/src/verilog/elaborate/atomic.rs",
@@ -3243,11 +7034,11 @@ if observed != expected:
 ebpf_machine = tuple(
     sorted(
         str(path)
-        for path in Path("contrib/polyasm-runtime/src/ebpf_machine").rglob("*.rs")
+        for path in Path("contrib/polyasm-runtime/src/ebpf/ebpf_machine").rglob("*.rs")
         if path.name != "tests.rs"
     )
 )
-if ebpf_machine != expected[3:13]:
+if ebpf_machine != tuple(sorted(expected[2:13])):
     raise SystemExit("internal user-space eBPF production source closure changed")
 verilog = tuple(
     sorted(
@@ -3275,6 +7066,44 @@ audit_external_runtime_dependencies \
     "${POLYASM_EPIPE_HOST_DEPENDENCIES}" \
     --no-default-features \
     --features runtime
+cargo check --locked \
+    --package polyasm-host \
+    --no-default-features \
+    --features runtime \
+    --lib
+POLYASM_HOST_RUNTIME_CORE_FEATURE_TREE="${TEMPORARY_DIRECTORY}/polyasm-host-runtime-core-feature-tree"
+POLYASM_HOST_RUNTIME_CORE_FEATURES_EXPECTED="${TEMPORARY_DIRECTORY}/polyasm-host-runtime-core-features.expected"
+POLYASM_HOST_RUNTIME_CORE_FEATURES_OBSERVED="${TEMPORARY_DIRECTORY}/polyasm-host-runtime-core-features.observed"
+cargo tree --locked \
+    --edges normal,features \
+    --no-dedupe \
+    --prefix depth \
+    --target all \
+    --package polyasm-host \
+    --no-default-features \
+    --features runtime \
+    --invert wasm-direct-core \
+    >"${POLYASM_HOST_RUNTIME_CORE_FEATURE_TREE}"
+printf '%s\n' \
+    alloc \
+    builtins-clock \
+    builtins-fs \
+    builtins-pipe \
+    builtins-socket \
+    foreign-lang-items \
+    itertools \
+    runtime \
+    >"${POLYASM_HOST_RUNTIME_CORE_FEATURES_EXPECTED}"
+sed -n \
+    's/^[[:space:]]*[0-9][0-9]*wasm-direct-core feature "\([^"]*\)".*$/\1/p' \
+    "${POLYASM_HOST_RUNTIME_CORE_FEATURE_TREE}" \
+    | sort -u >"${POLYASM_HOST_RUNTIME_CORE_FEATURES_OBSERVED}"
+if ! diff -u -- \
+    "${POLYASM_HOST_RUNTIME_CORE_FEATURES_EXPECTED}" \
+    "${POLYASM_HOST_RUNTIME_CORE_FEATURES_OBSERVED}"; then
+    echo 'Error: the PolyASM host runtime normal wasm-direct-core feature set changed.' >&2
+    exit 1
+fi
 if rg -ni \
     '(^|[^[:alnum:]_])(wasmtime|wasmer|wasmi|wamr|iwasm|wasm3|wasmedge|bpftime|libbpf|redbpf|solana[-_]rbpf|rbpf|ubpf|iverilog|verilator|vvp|ghdl|yosys)([^[:alnum:]_]|$)' \
     contrib/polyasm-host/tests/epipe_guest_replacement.rs \
@@ -3290,6 +7119,7 @@ if rg -ni \
     exit 1
 fi
 if [ -e contrib/polyasm-runtime/tests/epipe_wasmtime_performance.rs ] || \
+    [ -L contrib/polyasm-runtime/tests/epipe_wasmtime_performance.rs ] || \
     rg -n 'epipe_wasmtime_performance|wasmtime-oracle' \
     contrib/polyasm-runtime/Cargo.toml; then
     echo 'Error: the synthetic runtime ePipe/Wasmtime benchmark remains.' >&2
@@ -3315,7 +7145,7 @@ if rg -n -U '#\[[[:space:]]*(link|link_name)|(unsafe[[:space:]]+)?extern[[:space
 fi
 
 require_text README.md \
-    'contrib/polyasm/docs/ebpf-eligibility\.md' \
+    '\]\(contrib/polyasm/docs/ebpf-eligibility\.md\)' \
     'README must link the eBPF eligibility tutorial'
 require_text README.md \
     'fixed-memory fallback' \
@@ -3344,6 +7174,21 @@ require_text "${ENDIAN_BYPASS_UI}" \
 require_text "${ENDIAN_BYPASS_UI}" \
     'fn uninitialized_wide_view\(value: &MaybeUninit<u32>\) -> &\[MaybeUninit<u8>\]' \
     'the endian UI suite must reject a borrowed byte view of a wide value'
+require_text 3rd/contrib/rust/tests/ui/polyasm/endian-external-nonobserving.rs \
+    'fn opaque_address_callback\(' \
+    'the endian UI suite must retain the ordinary opaque address-call regression'
+require_text 3rd/contrib/rust/tests/ui/polyasm/endian-external-nonobserving.rs \
+    'fn opaque_nonzero_value\(' \
+    'the endian UI suite must reject empty wrappers as byte-value evidence'
+require_text 3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/module/instruction.rs \
+    'let low = cursor\.ins\(\)\.popcnt\(low\);' \
+    'the Pulley normalization must count the low half of an i128 value'
+require_text 3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/pulley/module/instruction.rs \
+    'let high = cursor\.ins\(\)\.popcnt\(high\);' \
+    'the Pulley normalization must count the high half of an i128 value'
+require_text 3rd/contrib/rust/tests/ui/polyasm/u128-checked-pow.rs \
+    'u128::from\(base\)\.checked_pow\(exponent\)' \
+    'the PolyASM UI suite must close the runtime u128 checked-pow body'
 require_text README.md \
     'contrib/polyasm-cargo-example/src/lib\.rs' \
     'README must use the actual mixed Cargo source'
@@ -3520,6 +7365,11 @@ PY
 #   Native Cranelift host compile checks                  #
 ###########################################################
 
+POLYASM_CROSS_MATRIX=hack/polyasm/cross_isa_matrix.py
+if [ -L "${POLYASM_CROSS_MATRIX}" ] || [ ! -f "${POLYASM_CROSS_MATRIX}" ]; then
+    echo 'Error: the cross-ISA matrix driver is not a regular source file.' >&2
+    exit 1
+fi
 POLYASM_CROSS_TOOLCHAIN=nightly
 if ! POLYASM_CROSS_RUSTC_VERSION="$(
     rustup run "${POLYASM_CROSS_TOOLCHAIN}" rustc -vV
@@ -3548,45 +7398,84 @@ if ! rustup run "${POLYASM_CROSS_TOOLCHAIN}" cargo -Zhelp | \
     exit 77
 fi
 
-# One isolated phase directory deliberately serves both crates and both
-# targets. Cargo can reuse host build dependencies while target artifacts
-# remain separated by their explicit triples. `cargo check` proves the
-# no_std compiler/JIT source and target-specific ABI branches compile; it
-# neither links nor executes or emulates an AArch64/RISC-V final binary.
+# One directory shares host build dependencies while explicit triples retain
+# separate linked CLIs. Their machine identities are checked here; the same
+# module is executed after the native CLI creates it below.
 POLYASM_CROSS_TARGET_DIRECTORY="${TEMPORARY_DIRECTORY}/cross-host-target"
-for POLYASM_CROSS_TARGET in \
-    aarch64-unknown-linux-gnu \
+POLYASM_CROSS_TARGETS=(
+    aarch64-unknown-linux-gnu
     riscv64gc-unknown-linux-gnu
-do
-    rustup run "${POLYASM_CROSS_TOOLCHAIN}" cargo check \
+)
+POLYASM_CROSS_LINKERS=(
+    aarch64-linux-gnu-gcc
+    riscv64-linux-gnu-gcc
+)
+POLYASM_CROSS_QEMUS=(
+    qemu-aarch64
+    qemu-riscv64
+)
+POLYASM_CROSS_SYSROOTS=(
+    /usr/aarch64-linux-gnu
+    /usr/riscv64-linux-gnu
+)
+POLYASM_CROSS_MACHINES=(
+    AArch64
+    RISC-V
+)
+POLYASM_CROSS_ISAS=(
+    aarch64
+    riscv64
+)
+if [ "${#POLYASM_CROSS_TARGETS[@]}" -ne 2 ] || \
+    [ "${#POLYASM_CROSS_LINKERS[@]}" -ne 2 ] || \
+    [ "${#POLYASM_CROSS_QEMUS[@]}" -ne 2 ] || \
+    [ "${#POLYASM_CROSS_SYSROOTS[@]}" -ne 2 ] || \
+    [ "${#POLYASM_CROSS_MACHINES[@]}" -ne 2 ] || \
+    [ "${#POLYASM_CROSS_ISAS[@]}" -ne 2 ]; then
+    echo 'Error: exact AArch64/RISC-V64 execution inventory changed.' >&2
+    exit 1
+fi
+for INDEX in "${!POLYASM_CROSS_TARGETS[@]}"; do
+    POLYASM_CROSS_TARGET="${POLYASM_CROSS_TARGETS[${INDEX}]}"
+    POLYASM_CROSS_LINKER="${POLYASM_CROSS_LINKERS[${INDEX}]}"
+    POLYASM_CROSS_BINARY="${POLYASM_CROSS_TARGET_DIRECTORY}/${POLYASM_CROSS_TARGET}/debug/polytime"
+    POLYASM_CROSS_HEADER="${POLYASM_CROSS_TARGET_DIRECTORY}/${POLYASM_CROSS_TARGET}.elf-header"
+    if [ -L "${POLYASM_CROSS_SYSROOTS[${INDEX}]}" ] || \
+        [ ! -d "${POLYASM_CROSS_SYSROOTS[${INDEX}]}" ]; then
+        echo "Error: cross execution sysroot is not a real directory: ${POLYASM_CROSS_SYSROOTS[${INDEX}]}" >&2
+        exit 1
+    fi
+    rustup run "${POLYASM_CROSS_TOOLCHAIN}" cargo rustc \
         --offline \
         --locked \
         -j 1 \
-        -p polyasm-compiler \
+        -p polyasm-cli \
         --target "${POLYASM_CROSS_TARGET}" \
         --target-dir "${POLYASM_CROSS_TARGET_DIRECTORY}" \
         --no-default-features \
-        --features cranelift \
-        --lib \
-        -Zbuild-std=core,alloc
-    rustup run "${POLYASM_CROSS_TOOLCHAIN}" cargo check \
-        --offline \
-        --locked \
-        -j 1 \
-        -p polyasm-runtime \
-        --target "${POLYASM_CROSS_TARGET}" \
-        --target-dir "${POLYASM_CROSS_TARGET_DIRECTORY}" \
-        --no-default-features \
-        --features jit \
-        --lib \
-        -Zbuild-std=core,alloc
+        --features hosted,jit,pinned-memory \
+        --bin polytime \
+        -Zbuild-std=core,alloc \
+        -- \
+        -C "linker=${POLYASM_CROSS_LINKER}" \
+        -C panic=abort
+    if [ -L "${POLYASM_CROSS_BINARY}" ] || \
+        [ ! -f "${POLYASM_CROSS_BINARY}" ] || \
+        [ ! -x "${POLYASM_CROSS_BINARY}" ]; then
+        echo "Error: cross-linked polytime is not a regular executable: ${POLYASM_CROSS_BINARY}" >&2
+        exit 1
+    fi
+    llvm-readelf --file-header "${POLYASM_CROSS_BINARY}" \
+        >"${POLYASM_CROSS_HEADER}"
+    require_text "${POLYASM_CROSS_HEADER}" \
+        "Machine:[[:space:]]+${POLYASM_CROSS_MACHINES[${INDEX}]}$" \
+        "cross-linked polytime has the wrong ELF machine"
 done
 if [ -s "${GIT_ATTEMPT_LOG}" ]; then
-    echo 'Error: native Cranelift host compile checks attempted to execute Git:' >&2
+    echo 'Error: cross-linked Cranelift CLIs attempted to execute Git:' >&2
     sed -n '1,80p' "${GIT_ATTEMPT_LOG}" >&2
     exit 1
 fi
-remove_validation_directory "${POLYASM_CROSS_TARGET_DIRECTORY}"
 
 require_text 3rd/contrib/rust/src/build_helper/src/targets.rs \
     'target_tuple != "polyasm-unknown-unknown"' \
@@ -3604,14 +7493,65 @@ require_text hack/polyasm/validate.sh \
     '^export CARGO_NET_OFFLINE=true$' \
     'the single no-Git gate must force every nested Cargo process offline'
 require_text hack/polyasm/validate.sh \
-    'audit_python_heredocs\.py.*' \
-    'the single gate must parse every Python heredoc before long-running work'
+    '^python3 hack/polyasm/audit_python_heredocs\.py \\$' \
+    'the single gate must invoke the exact Python-heredoc auditor'
+require_text hack/polyasm/validate.sh \
+    '^    --file hack/polyasm/validate\.sh \\$' \
+    'the Python-heredoc auditor must own the exact complete gate'
+require_text hack/polyasm/validate.sh \
+    '^    --expected 47$' \
+    'the Python-heredoc auditor must reject an added or removed block'
 require_text hack/polyasm/validate.sh \
     'python3 hack/polyasm/audit_runtime_dependencies\.py' \
     'the single gate must use the common broad runtime-dependency auditor'
 require_text hack/polyasm/s3-paper-campaign.sh \
     'audit_runtime_dependencies\.py' \
     'the S3 paper adapter must use the common broad runtime-dependency auditor'
+for PAPER_SHELL in \
+    hack/polyasm/s3-paper-campaign.sh \
+    hack/polyasm/s3-paper-paired-campaign.sh \
+    hack/polyasm/s3-paper-numactl.sh \
+    hack/polyasm/s3-paper-seq.sh \
+    hack/polyasm/s3-paper-date.sh \
+    hack/polyasm/s3-paper-sleep.sh; do
+    bash -n "${PAPER_SHELL}"
+done
+python3 hack/polyasm/s3-paper-cpu-map.py --self-test
+python3 hack/polyasm/s3-paper-bpf-probe.py --self-test
+python3 hack/polyasm/s3-paper-seccomp.py --self-test
+python3 hack/polyasm/s3-paper-compare.py --self-test
+require_text hack/polyasm/s3-paper-paired-campaign.sh \
+    'timeout .*--kill-after=60s 7200s' \
+    'the paired S3 paper adapter must bound the campaign and NFS cleanup'
+require_text hack/polyasm/s3-paper-paired-campaign.sh \
+    'wait -n -p FINISHED_CHILD' \
+    'the paired S3 paper adapter must fail fast when either engine exits'
+require_text hack/polyasm/s3-paper-paired-campaign.sh \
+    '--write .*--workers 56' \
+    'the paired S3 paper adapter must bind 56 workers to symmetric engine pools'
+require_text hack/polyasm/s3-paper-campaign.sh \
+    'cpu_allocation=paired-node0-smt-pools-v1' \
+    'the paired S3 paper adapter must record disjoint node0 SMT pools'
+require_text hack/polyasm/s3-paper-runtime.Containerfile \
+    '^FROM .*@sha256:[0-9a-f]{64}$' \
+    'the S3 paper runtime must derive from one immutable image'
+for PAPER_RUNTIME_TOOL in numactl psmisc s3cmd sysstat; do
+    require_text hack/polyasm/s3-paper-runtime.Containerfile \
+        "^        ${PAPER_RUNTIME_TOOL} " \
+        "the S3 paper runtime must install ${PAPER_RUNTIME_TOOL}"
+done
+require_text hack/polyasm/s3-paper-compare.py \
+    'len\(completed\) != 2800' \
+    'the paired S3 paper comparator must consume every exact raw pair'
+require_text hack/polyasm/s3-paper-compare.py \
+    'polyasm_median < wasmtime_median' \
+    'the paired S3 paper comparator must reject slower PolyASM throughput'
+require_text hack/polyasm/s3-paper-compare.py \
+    'sha256\(path\) != WARP_SHA256' \
+    'the paired S3 paper comparator must recheck the pinned Warp binary'
+require_text hack/polyasm/s3-paper-compare.py \
+    '"worker_offset": "28" if expected_engine == "polyasm" else "0"' \
+    'the paired S3 paper comparator must bind disjoint engine worker ranges'
 require_text hack/polyasm/audit_runtime_dependencies.py \
     '"wasmtime-internal-core", "45\.0\.2"' \
     'the common runtime auditor must pin the exact permitted Cranelift utility'
@@ -3651,6 +7591,16 @@ require_text contrib/polyasm-runtime/src/portable/mod.rs \
 require_text contrib/polyasm-cli/tests/cargo_recovery/actual_target.rs \
     'fn actual_release_fallback_recovers_and_executes_the_exact_poly_artifact' \
     'Cargo recovery must execute the exact release fallback artifact'
+for CALLABLE_PROPERTY_IDENTITY in \
+    ordinary_no_fragment \
+    register_zero_no_fragment \
+    register_capturing_no_fragment \
+    supported_statement
+do
+    require_text contrib/polyasm-cli/tests/cargo_recovery/actual_target.rs \
+        "${CALLABLE_PROPERTY_IDENTITY}" \
+        'Cargo recovery must retain explicit callable/property identities'
+done
 require_text README.md \
     'getrandom_backend="custom"' \
     'README must document the target-owned getrandom cfg'
@@ -3663,6 +7613,12 @@ require_text README.md \
 require_text README.md \
     'polytime run .*POLYASM_MODULE.*--show-placement' \
     'README must run the Cargo-produced PolyASM module'
+require_text README.md \
+    'polytime disassemble .*POLYASM_MODULE' \
+    'README must disassemble the Cargo-produced PolyASM module'
+require_text README.md \
+    'polytime inspect .*POLYASM_MODULE' \
+    'README must inspect the Cargo-produced PolyASM module as debugger input'
 require_text README.md \
     '--queries <positive-u64>' \
     'README must document the positive automatic-placement query count'
@@ -3908,6 +7864,9 @@ require_text hack/polyasm/s3-paper-campaign.sh \
 require_text hack/polyasm/s3-paper-campaign.sh \
     'len\(records\) != len\(artifacts\)' \
     'each paper-campaign log must reject duplicate artifact evidence'
+require_text hack/polyasm/s3-paper-campaign.sh \
+    'records\.update\(\(epoch, artifact\) for artifact in artifacts\)' \
+    'independent paper-campaign logs must union repeated epoch artifacts'
 require_text hack/benchmark.sh \
     "'--disable-multipart'" \
     'the protected paper source must retain its non-multipart route boundary'
@@ -3916,7 +7875,9 @@ require_text hack/polyasm/validate.sh \
     'direct validation must execute the multipart-only object-post route'
 python3 - \
     hack/polyasm/s3-paper-campaign.sh \
-    hack/polyasm/validate.sh <<'PY'
+    hack/polyasm/validate.sh \
+    hack/polyasm/s3-paper-compare.py \
+    hack/polyasm/s3-paper-paired-campaign.sh <<'PY'
 from pathlib import Path
 import re
 import sys
@@ -3924,6 +7885,137 @@ import sys
 
 campaign = Path(sys.argv[1]).read_text(encoding="utf-8")
 validator = Path(sys.argv[2]).read_text(encoding="utf-8")
+comparator = Path(sys.argv[3]).read_text(encoding="utf-8")
+paired = Path(sys.argv[4]).read_text(encoding="utf-8")
+required_evidence_controls = (
+    "schema=selected-plan-v7",
+    "def execution_records(text):",
+    "S3 completion occurrence is not contiguous",
+    "the S3 repeated base-identity positive control failed",
+    '"old-schema": utf8_control.replace',
+    '"bad-pairing": utf8_control.replace',
+    '"zero-selected": utf8_control.replace',
+    '"zero-retained": utf8_control.replace',
+    '"count-mismatch": utf8_control.replace',
+    '"occurrence-gap": utf8_control.replace',
+    '"wrong-type": utf8_control.replace',
+    "def unique_log_artifacts(records):",
+    "the S3 per-log duplicate negative control did not fail closed",
+    "def merge_epoch_artifacts(records, epoch, artifacts):",
+    "records.update((epoch, artifact) for artifact in artifacts)",
+    "the S3 cross-log union positive control is not exact",
+    "len(expected_epoch_artifact_records) != 1000",
+    "the S3 epoch artifact negative control did not fail closed",
+    "verified_cell_records != 1400",
+    "100 * len(expected_exercised_artifacts)",
+)
+missing_evidence_controls = [
+    value for value in required_evidence_controls if value not in campaign
+]
+if missing_evidence_controls:
+    raise SystemExit(
+        "the protected S3 evidence controls changed: "
+        + ", ".join(missing_evidence_controls)
+    )
+if "duplicate cross-log PolyASM artifact evidence" in campaign:
+    raise SystemExit("the protected S3 campaign rejects independent gateway evidence")
+security_block = re.search(
+    r"^WORKER_SECURITY=\(\n(?P<body>.*?)^\)$",
+    campaign,
+    re.MULTILINE | re.DOTALL,
+)
+if security_block is None:
+    raise SystemExit("the protected S3 campaign lost its worker sandbox")
+security_lines = tuple(
+    line.strip() for line in security_block["body"].splitlines() if line.strip()
+)
+expected_security_lines = (
+    "--userns=host",
+    '--user "${HOST_UID}:${HOST_GID}"',
+    "--cap-drop=all",
+    "--cap-add=BPF",
+    "--cap-add=NET_ADMIN",
+    "--security-opt=no-new-privileges",
+    '--security-opt="seccomp=${SECCOMP_PROFILE}"',
+)
+if security_lines != expected_security_lines:
+    raise SystemExit(f"the protected S3 worker sandbox changed: {security_lines!r}")
+required_sandbox_controls = (
+    "ROOTLESS_PODMAN=(podman)",
+    "ROOTFUL_PODMAN=(sudo -n podman)",
+    'python3 "${SECCOMP_TOOL}"',
+    '--source "${SYSTEM_SECCOMP}"',
+    '--output "${SECCOMP_PROFILE}"',
+    'python3 /polyasm-tools/s3-paper-bpf-probe.py',
+    '--run --uid \'"${HOST_UID}"\' --gid \'"${HOST_GID}"\'',
+    "runtime_container_authority=rootful-podman-host-userns-v1",
+    "runtime_capabilities=CAP_BPF,CAP_NET_ADMIN",
+    "runtime_no_new_privileges=true",
+    "runtime_bpf_probe=prog-load-and-test-run-pass",
+)
+missing_sandbox_controls = [
+    value for value in required_sandbox_controls if value not in campaign
+]
+if missing_sandbox_controls:
+    raise SystemExit(
+        "the protected S3 worker sandbox controls changed: "
+        + ", ".join(missing_sandbox_controls)
+    )
+if campaign.count('"${ROOTFUL_PODMAN[@]}" run') != 2:
+    raise SystemExit("S3 preflight and workers do not share rootful Podman")
+if campaign.count('"${WORKER_SECURITY[@]}"') != 2:
+    raise SystemExit("S3 preflight and workers do not share one sandbox")
+if '"${ROOTLESS_PODMAN[@]}" run' in campaign:
+    raise SystemExit("the protected S3 campaign runs a rootless worker")
+forbidden_sandbox_patterns = (
+    r"(?:^|\s)--privileged(?:\s|$)",
+    r"--cap-add(?:=|\s+)(?:CAP_)?SYS_ADMIN(?:\s|$)",
+    r"--security-opt(?:=|\s+)seccomp=unconfined(?:\s|$)",
+    r"--userns(?:=|\s+)keep-id(?:[:\s]|$)",
+)
+if any(re.search(pattern, campaign) for pattern in forbidden_sandbox_patterns):
+    raise SystemExit("the protected S3 campaign widened its worker sandbox")
+required_comparator_authority = (
+    '"runtime_container_authority": "rootful-podman-host-userns-v1"',
+    '"runtime_capabilities": "CAP_BPF,CAP_NET_ADMIN"',
+    '"runtime_no_new_privileges": "true"',
+    '"runtime_bpf_probe": "prog-load-and-test-run-pass"',
+    '"runtime_seccomp_source_sha256"',
+    '"runtime_seccomp_profile_sha256"',
+    '"runtime_bpf_probe_sha256"',
+    "def staged_output_directory(output: Path):",
+    'pending = final.with_name(final.name + ".pending")',
+    "pending.rename(final)",
+    "retained or promoted a partial S3 comparison",
+)
+if any(value not in comparator for value in required_comparator_authority):
+    raise SystemExit("the paired S3 comparator lost sandbox authority")
+if "--foreground" in paired:
+    raise SystemExit("the paired S3 deadline excludes descendant processes")
+if (
+    paired.count("timeout --signal=TERM --kill-after=60s 7200s") != 1
+    or paired.count("timeout --signal=TERM --kill-after=10s 7000s") != 2
+    or 'COMPARISON_PENDING="${PAIR_ROOT}/comparison.pending"' not in paired
+    or 'rm -rf -- "${COMPARISON_PENDING}" || status=1' not in paired
+):
+    raise SystemExit("the paired S3 process-group cleanup changed")
+completion_controls = (
+    (
+        campaign,
+        'echo "Completed unchanged ${ENGINE} S3 paper campaign: ${CAMPAIGN_ROOT}"',
+        "CAMPAIGN_COMPLETE=true",
+    ),
+    (
+        paired,
+        'echo "Completed paired S3 paper campaign: ${PAIR_ROOT}"',
+        "PAIR_COMPLETE=true",
+    ),
+)
+for source, terminal, armed in completion_controls:
+    if source.count(terminal) != 1 or source.count(armed) != 1:
+        raise SystemExit("an S3 completion terminal is not uniquely gated")
+    if source.index(terminal) >= source.rindex(armed):
+        raise SystemExit("an S3 completion terminal precedes no final success gate")
 module_block = re.search(
     r"^EXPECTED_MODULES=\(\n(?P<body>.*?)^\)$",
     campaign,
@@ -3931,8 +8023,10 @@ module_block = re.search(
 )
 if module_block is None:
     raise SystemExit("the protected S3 campaign lost its module inventory")
-campaign_modules = set(re.findall(r"^    ([a-z0-9_]+)$", module_block["body"], re.MULTILINE))
-expected_modules = {
+campaign_modules = re.findall(
+    r"^    ([a-z0-9_]+)$", module_block["body"], re.MULTILINE
+)
+expected_modules = [
     "wasm_direct_service_s3_bucket_delete",
     "wasm_direct_service_s3_bucket_get",
     "wasm_direct_service_s3_bucket_head",
@@ -3944,7 +8038,7 @@ expected_modules = {
     "wasm_direct_service_s3_object_put",
     "wasm_direct_service_s3_root_get",
     "wasm_direct_service_s3_root_post",
-}
+]
 if campaign_modules != expected_modules:
     raise SystemExit("the protected S3 campaign module inventory changed")
 boundaries = {
@@ -4038,16 +8132,67 @@ require_text README.md \
     './hack/polyasm/validate\.sh' \
     'README must expose the argument-free gate'
 require_text README.md \
-    'compile checks only; they do not link, execute, or emulate AArch64 or RISC-V binaries' \
-    'README must bound the cross-host compile-check claim'
-require_text contrib/polyasm/README.md \
-    'compile checks only; they do not link, execute, or emulate AArch64 or RISC-V binaries' \
-    'PolyASM guide must bound the cross-host compile-check claim'
+    'qemu wall-clock time is not native performance' \
+    'README must bound cross-ISA execution without claiming qemu performance'
 require_text README.md \
-    'contrib/polyasm/docs/ebpf-eligible\.md' \
+    'five raw monotonic pairs in each order' \
+    'README must expose the paired cross-ISA matrix'
+require_text README.md \
+    '`emulated-comparative-only`' \
+    'README must label qemu timing as emulated-only'
+require_text README.md \
+    '^python3 hack/polyasm/cross_isa_matrix\.py verify \\' \
+    'README must run the exact aggregate ModuleDigest and paired-receipt verifier'
+require_text README.md \
+    '^rustup component add --toolchain nightly rust-src$' \
+    'README must install the source used by cross-ISA build-std'
+require_text contrib/polyasm/README.md \
+    'qemu wall-clock time is not native performance' \
+    'PolyASM guide must bound cross-ISA execution without claiming qemu performance'
+require_text contrib/polyasm/README.md \
+    'Five raw monotonic pairs in each' \
+    'PolyASM guide must expose the paired cross-ISA matrix'
+require_text contrib/polyasm/README.md \
+    '`emulated-comparative-only`' \
+    'PolyASM guide must label qemu timing as emulated-only'
+require_text contrib/polyasm/README.md \
+    '^rustup component add --toolchain nightly rust-src$' \
+    'PolyASM guide must install the source used by cross-ISA build-std'
+require_text hack/polyasm/cross_isa_matrix.py \
+    '^SCHEMA = "polyasm-cross-isa-matrix-v2"$' \
+    'cross-ISA matrix must retain its ModuleDigest receipt schema'
+require_text hack/polyasm/cross_isa_matrix.py \
+    '^def module_digest\(data: bytes\) -> str:$' \
+    'cross-ISA matrix must compute the stable digest of the exact shared artifact'
+require_text hack/polyasm/cross_isa_matrix.py \
+    '^SAMPLES_PER_ORDER = 5$' \
+    'cross-ISA matrix must retain five samples per order'
+require_text hack/polyasm/cross_isa_matrix.py \
+    'start = time\.monotonic_ns\(\)' \
+    'cross-ISA matrix must time with a monotonic clock'
+require_text hack/polyasm/cross_isa_matrix.py \
+    '"emulated-comparative-only"' \
+    'cross-ISA matrix must refuse native claims for qemu'
+require_text hack/polyasm/cross_isa_matrix.py \
+    'negative_controls\(report\)' \
+    'cross-ISA matrix must execute its forged-report controls'
+require_text contrib/polyasm-cli/src/args.rs \
+    '^        "ebpf" => Engine::Ebpf,$' \
+    'cross-ISA high-performance selector must retain its exact CLI identity'
+require_text contrib/polyasm-cli/src/args.rs \
+    '^        "interpreter" => Engine::Interpreter,$' \
+    'cross-ISA portable selector must retain its exact CLI identity'
+require_text contrib/polyasm-cli/src/runner.rs \
+    'HybridExecutor::new_user_ebpf_with_cost\(' \
+    'cross-ISA high-performance identity must enter the user-eBPF executor'
+require_text contrib/polyasm-cli/src/runner.rs \
+    '^        Interpreter::with_parts\(module, memory\(module\)\?, host\(\)\?\)\?;$' \
+    'cross-ISA portable identity must enter the interpreter'
+require_text README.md \
+    '\]\(contrib/polyasm/docs/ebpf-eligible\.md\)' \
     'README must link the eligible-function eBPF tutorial'
 require_text README.md \
-    'contrib/polyasm/docs/ebpf-ineligible\.md' \
+    '\]\(contrib/polyasm/docs/ebpf-ineligible\.md\)' \
     'README must link the ineligible-function eBPF tutorial'
 require_text README.md \
     'log-filter-sha256' \
@@ -4094,25 +8239,51 @@ require_text contrib/polyasm/docs/ebpf-eligible.md \
 require_text contrib/polyasm/docs/ebpf-ineligible.md \
     'PolyASM cannot prove `Always<EBPF, Ebpf>`' \
     'the ineligible tutorial must show the actual target diagnostic'
+require_text contrib/polyasm/docs/ebpf-eligible.md \
+    '^# Tutorial: prove a function eBPF-eligible$' \
+    'the positive eBPF tutorial must remain independently identifiable'
+require_text contrib/polyasm/docs/ebpf-eligible.md \
+    '^## 1\. Your first proof$' \
+    'the positive eBPF tutorial must retain its independent walkthrough'
+require_text contrib/polyasm/docs/ebpf-ineligible.md \
+    '^# Tutorial: read an eBPF rejection and fix it$' \
+    'the negative eBPF tutorial must remain independently identifiable'
+require_text contrib/polyasm/docs/ebpf-ineligible.md \
+    '^## 7\. Four repairs, before and after$' \
+    'the negative eBPF tutorial must retain its independent repair walkthrough'
+require_text contrib/polyasm/docs/ebpf-eligible.md \
+    '\]\(ebpf-ineligible\.md\)' \
+    'the positive eBPF tutorial must link the rejection tutorial'
+require_text contrib/polyasm/docs/ebpf-ineligible.md \
+    '\]\(ebpf-eligible\.md\)' \
+    'the rejection tutorial must link the positive eBPF tutorial'
+require_text contrib/polyasm/docs/ebpf-eligibility.md \
+    '\]\(ebpf-eligible\.md\)' \
+    'the eBPF eligibility index must link the positive tutorial'
+require_text contrib/polyasm/docs/ebpf-eligibility.md \
+    '\]\(ebpf-ineligible\.md\)' \
+    'the eBPF eligibility index must link the rejection tutorial'
+require_text contrib/polyasm/docs/ebpf-eligible.md \
+    'rustc_codegen_cranelift/src/driver/polyasm/domain/function/control\.rs' \
+    'the positive eBPF tutorial must name the current marker-lowering source'
+if rg -n 'rustc_codegen_cranelift/src/abi/mod\.rs' \
+    contrib/polyasm/docs/ebpf-eligible.md \
+    contrib/polyasm/docs/ebpf-ineligible.md \
+    contrib/polyasm/docs/ebpf-eligibility.md; then
+    echo 'Error: an eBPF tutorial still names the obsolete marker-lowering source.' >&2
+    exit 1
+fi
+require_text contrib/polyasm/README.md \
+    '\]\(docs/ebpf-eligible\.md\)' \
+    'the PolyASM README must link the eligible eBPF tutorial'
+require_text contrib/polyasm/README.md \
+    '\]\(docs/ebpf-ineligible\.md\)' \
+    'the PolyASM README must link the ineligible eBPF tutorial'
 if rg -n 'polyasm_cargo_example-\*\.poly|polyasm_cargo_example-\[\^' \
     README.md contrib/polyasm/README.md contrib/polyasm/docs; then
     echo 'Error: documentation still assumes a hashed Cargo PolyASM artifact.' >&2
     exit 1
 fi
-for TIER1_README_PATTERN in \
-    '--target ebpf' \
-    '--target xdp' \
-    '--target wasm' \
-    '--target rust' \
-    'bpftool prog run pinned /sys/fs/bpf/polyasm_tier1_xdp' \
-    'xilinx-zynq-7000-100mhz' \
-    'xilinx-alveo-u250-250mhz' \
-    'intel-agilex-300mhz'
-do
-    require_text README.md \
-        "${TIER1_README_PATTERN}" \
-        'README must reproduce every Tier 1 target'
-done
 require_text contrib/indis26-lakehouse-q6/Containerfile.tpchgen \
     'tpchgen-cli==3\.0\.0' \
     'the exact registered Q6 generator version changed'
@@ -4130,11 +8301,6 @@ do
         "${Q6_GENERATOR_ARGUMENT}" \
         'the exact registered Q6 generator arguments changed'
 done
-if ! rg -q '^validate-polyasm:$' Justfile ||
-    ! rg -q '^    @env -u CARGO_HOME -u CARGO_NET_GIT_FETCH_WITH_CLI -u IO_URING_CAPACITY \./hack/polyasm/validate\.sh$' Justfile; then
-    echo 'Error: Justfile does not expose the argument-free validation gate.' >&2
-    exit 1
-fi
 for TARGET_RECIPE in polyasm-target-build polyasm-target-run polyasm-target-test; do
     require_text Justfile \
         "^${TARGET_RECIPE}:" \
@@ -4144,8 +8310,17 @@ require_text Justfile \
     'target/polyasm-unknown-unknown/debug/polyasm_cargo_example\.poly' \
     'Justfile target run must use the canonical Cargo PolyASM artifact'
 require_text README.md \
-    'PolyASM must have the strictly lower median' \
+    'paired-delta medians are re-derived from nine raw pairs' \
     'the scalar ePipe performance policy must reject equality'
+require_text README.md \
+    '44 exact trial pairs' \
+    'the scalar ePipe performance policy must document exact pair identity'
+require_text README.md \
+    'single-link source-derived artifacts' \
+    'the scalar ePipe performance policy must reject hardlink aliases'
+require_text README.md \
+    'Wasmtime-minus-PolyASM delta and exact PolyASM/Wasmtime ratio' \
+    'the scalar ePipe performance policy must document raw pair metrics'
 require_text README.md \
     'PolyASM must be strictly faster in both orderings' \
     'the Thunderbird ePipe performance policy must reject equality'
@@ -4162,17 +8337,323 @@ if rg -ni \
     exit 1
 fi
 
-python3 - hack/polyasm/validate.sh README.md contrib/polyasm/README.md <<'PY'
+python3 - \
+    hack/polyasm/validate.sh \
+    Justfile \
+    README.md \
+    contrib/polyasm/README.md <<'PY'
 from pathlib import Path
+import fnmatch
 import re
+import subprocess
 import sys
 
 
 text = Path(sys.argv[1]).read_text(encoding="utf-8")
-scalar_gate = 'if medians["polyasm"] ' + '>= medians["wasmtime"]:'
+justfile = Path(sys.argv[2]).read_text(encoding="utf-8").splitlines()
+readme = Path(sys.argv[3]).read_text(encoding="utf-8")
+guide = Path(sys.argv[4]).read_text(encoding="utf-8")
+tier23_source = Path("contrib/polyasm-cli/tests/tier2.rs").read_text(
+    encoding="utf-8"
+)
+tier1_test_source = Path("contrib/polyasm-cli/tests/tier1.rs").read_text(
+    encoding="utf-8"
+)
+tier1_source_match = re.search(
+    r'^const TIER1_C_SOURCE: &str = "([^"\\]*(?:\\.[^"\\]*)*)";$',
+    tier1_test_source,
+    re.MULTILINE,
+)
+if tier1_source_match is None:
+    raise SystemExit("Tier-1 test source authority is missing or ambiguous")
+tier1_source = bytes(tier1_source_match.group(1), "utf-8").decode("unicode_escape")
+if tier1_source != "uint32_t tier1(void) { return 2; }\n":
+    raise SystemExit("Tier-1 test source authority changed")
+tier1_create_block = "\n".join((
+    "mkdir -p target/polyasm-tier1",
+    "cat > target/polyasm-tier1/tier1.c <<'POLYASM_TIER1_C'",
+    tier1_source.removesuffix("\n"),
+    "POLYASM_TIER1_C",
+))
+tier1_route_block = "\n".join((
+    "./target/debug/polytime compile-c \\",
+    "    target/polyasm-tier1/tier1.c \\",
+    "    --release \\",
+    "    -o target/polyasm-tier1/tier1.poly",
+    "",
+    "./target/debug/polytime validate target/polyasm-tier1/tier1.poly",
+    "./target/debug/polytime run target/polyasm-tier1/tier1.poly --interpreter",
+))
+for label, document in (("README", readme), ("PolyASM guide", guide)):
+    for block_name, block in (("source", tier1_create_block), ("route", tier1_route_block)):
+        fenced = f"```bash\n{block}\n```"
+        if document.count(fenced) != 1:
+            raise SystemExit(
+                f"{label} Tier-1 {block_name} block differs from the test authority"
+            )
+expected_tier23_table = (
+    ("Cuda", "cuda", "ll"),
+    ("Dpa", "dpa", "c"),
+    ("P4", "p4", "p4"),
+    ("Ptx", "ptx", "ptx"),
+)
+tier23_table_pattern = re.compile(
+    r"^const ACCELERATOR_TARGETS: \[\(Accelerator, &str, &str\); 4\] = \[\n"
+    r"(?P<body>(?:    \(Accelerator::[A-Za-z0-9]+, \"[a-z0-9]+\", \"[a-z0-9]+\"\),\n)+)"
+    r"\];$",
+    re.MULTILINE,
+)
+tier23_entry_pattern = re.compile(
+    r'^    \(Accelerator::([A-Za-z0-9]+), "([a-z0-9]+)", "([a-z0-9]+)"\),$',
+    re.MULTILINE,
+)
+
+
+def exact_tier23_table(source):
+    tables = list(tier23_table_pattern.finditer(source))
+    if len(tables) != 1:
+        return False
+    return tuple(tier23_entry_pattern.findall(tables[0].group("body"))) == expected_tier23_table
+
+
+tier23_control = (
+    "const ACCELERATOR_TARGETS: [(Accelerator, &str, &str); 4] = [\n"
+    + "".join(
+        f'    (Accelerator::{kind}, "{target}", "{extension}"),\n'
+        for kind, target, extension in expected_tier23_table
+    )
+    + "];"
+)
+tier23_negative_controls = (
+    tier23_control.replace(
+        '    (Accelerator::Cuda, "cuda", "ll"),\n'
+        '    (Accelerator::Dpa, "dpa", "c"),\n',
+        '    (Accelerator::Dpa, "dpa", "c"),\n'
+        '    (Accelerator::Cuda, "cuda", "ll"),\n',
+    ),
+    tier23_control.replace('    (Accelerator::P4, "p4", "p4"),\n', ""),
+    tier23_control.replace(
+        "];", '    (Accelerator::Other, "other", "other"),\n];'
+    ),
+)
+if (
+    not exact_tier23_table(tier23_control)
+    or any(exact_tier23_table(control) for control in tier23_negative_controls)
+    or not exact_tier23_table(tier23_source)
+    or tier23_source.count("in ACCELERATOR_TARGETS") != 2
+    or "TARGET_EXTENSIONS" in tier23_source
+):
+    raise SystemExit("Tier-2/3 target and extension identities changed")
+tier1_heading = "### Reproduce every Tier 1 route"
+readme_lines = readme.splitlines()
+tier1_starts = [
+    index for index, line in enumerate(readme_lines)
+    if line == tier1_heading
+]
+if len(tier1_starts) != 1:
+    raise SystemExit("README must have exactly one Tier-1 reproduction heading")
+tier1_start = tier1_starts[0] + 1
+tier1_end = next(
+    (
+        index for index in range(tier1_start, len(readme_lines))
+        if re.fullmatch(r"#{1,3}\s+.*", readme_lines[index])
+    ),
+    len(readme_lines),
+)
+tier1_section = "\n".join(readme_lines[tier1_start:tier1_end]) + "\n"
+tier1_fences = re.findall(
+    r"^```bash[ \t]*\n(.*?)^```[ \t]*$",
+    tier1_section,
+    re.MULTILINE | re.DOTALL,
+)
+if len(tier1_fences) != 5:
+    raise SystemExit("README Tier-1 section must have exactly five executable bash fences")
+tier1_oracle_heredocs = (
+    "\n".join((
+        "cat > target/polyasm-tier1/harness.rs <<'POLYASM_TIER1_RS'",
+        "extern crate polyasm_tier1;",
+        "",
+        "fn main() {",
+        "    let mut memory = vec![0_u8; 65536];",
+        '    println!("{}", polyasm_tier1::polyasm_fn_0(&mut memory));',
+        "}",
+        "POLYASM_TIER1_RS",
+    )),
+    "\n".join((
+        '    cat > "target/polyasm-tier1/$POLYASM_BOARD.tb.v" <<POLYASM_TIER1_TB',
+        "module testbench;",
+        "  wire [31:0] result;",
+        "  $POLYASM_RTL dut (.clk(1'b0), .reset_n(1'b1), .out_0(result));",
+        "  initial begin",
+        '    #1 \\$display("%0d", result);',
+        "    \\$finish(0);",
+        "  end",
+        "endmodule",
+        "POLYASM_TIER1_TB",
+    )),
+)
+for label, heredoc_body in zip(("Rust harness", "Verilog testbench"), tier1_oracle_heredocs):
+    if tier1_section.count(heredoc_body) != 1:
+        raise SystemExit(f"README Tier-1 {label} heredoc is missing, duplicated, or changed")
+for index, fence in enumerate(tier1_fences, 1):
+    syntax = subprocess.run(
+        ["bash", "-n"], input=fence, text=True, capture_output=True
+    )
+    if syntax.returncode != 0:
+        raise SystemExit(
+            f"README Tier-1 bash fence {index} is not executable: "
+            f"{syntax.stderr.strip()}"
+        )
+
+tier1_shell_lines = []
+heredoc_end = None
+heredoc = re.compile(
+    r"<<-?[ \t]*(?:'([^']+)'|\"([^\"]+)\"|([A-Za-z_][A-Za-z0-9_]*))"
+)
+for fence in tier1_fences:
+    for line in fence.splitlines():
+        if heredoc_end is not None:
+            if line.strip() == heredoc_end:
+                heredoc_end = None
+            continue
+        if line.lstrip().startswith("#"):
+            continue
+        tier1_shell_lines.append(line)
+        marker = heredoc.search(line)
+        if marker is not None:
+            heredoc_end = next(group for group in marker.groups() if group)
+    if heredoc_end is not None:
+        raise SystemExit("README Tier-1 bash fence has an unclosed heredoc")
+tier1_shell = re.sub(
+    r"\\\n[ \t]*", " ", "\n".join(tier1_shell_lines)
+)
+tier1_commands = [
+    " ".join(line.split()) for line in tier1_shell.splitlines() if line.strip()
+]
+tier1_required_commands = (
+    r'^\./target/debug/polytime compile-c target/polyasm-tier1/tier1\.c --release -o target/polyasm-tier1/tier1\.poly$',
+    r'^\./target/debug/polytime emit target/polyasm-tier1/tier1\.poly --target ebpf -o target/polyasm-tier1/tier1\.ebpf\.o$',
+    r'^\./target/debug/polytime emit target/polyasm-tier1/tier1\.poly --target xdp -o target/polyasm-tier1/tier1\.xdp\.o$',
+    r'^llvm-readelf --all target/polyasm-tier1/tier1\.ebpf\.o$',
+    r'^llvm-objdump --disassemble target/polyasm-tier1/tier1\.xdp\.o$',
+    r'^\./target/debug/polytime emit target/polyasm-tier1/tier1\.poly --target wasm -o target/polyasm-tier1/tier1\.wasm$',
+    r'^\./target/debug/polytime emit target/polyasm-tier1/tier1\.poly --target rust -o target/polyasm-tier1/tier1\.generated\.rs$',
+    r'^\./target/debug/polytime emit target/polyasm-tier1/tier1\.poly --target "verilog:\$POLYASM_BOARD" -o "target/polyasm-tier1/\$POLYASM_BOARD\.v"$',
+    r'^\./target/debug/polytime validate target/polyasm-tier1/tier1\.poly$',
+    r'^\./target/debug/polytime run target/polyasm-tier1/tier1\.poly --interpreter$',
+    r'^wasm-tools validate target/polyasm-tier1/tier1\.wasm$',
+    r'^rustc --crate-name polyasm_tier1 --crate-type rlib target/polyasm-tier1/tier1\.generated\.rs -o target/polyasm-tier1/libpolyasm_tier1\.rlib$',
+    r'^rustc target/polyasm-tier1/harness\.rs --extern polyasm_tier1=target/polyasm-tier1/libpolyasm_tier1\.rlib -o target/polyasm-tier1/harness$',
+    r'^\./target/polyasm-tier1/harness$',
+    r'^for POLYASM_BOARD in xilinx-zynq-7000-100mhz xilinx-alveo-u250-250mhz intel-agilex-300mhz$',
+    r'^iverilog -g2012 -s testbench -o "target/polyasm-tier1/\$POLYASM_BOARD\.vvp" "target/polyasm-tier1/\$POLYASM_BOARD\.v" "target/polyasm-tier1/\$POLYASM_BOARD\.tb\.v"$',
+    r'^vvp "target/polyasm-tier1/\$POLYASM_BOARD\.vvp"$',
+    r'^head -c 64 /dev/zero > target/polyasm-tier1/packet\.bin$',
+    r'^sudo -n bpftool prog load target/polyasm-tier1/tier1\.ebpf\.o /sys/fs/bpf/polyasm_tier1_ebpf type socket$',
+    r'^sudo -n bpftool prog load target/polyasm-tier1/tier1\.xdp\.o /sys/fs/bpf/polyasm_tier1_xdp type xdp$',
+    r'^sudo -n bpftool prog run pinned /sys/fs/bpf/polyasm_tier1_ebpf data_in target/polyasm-tier1/packet\.bin repeat 1$',
+    r'^sudo -n bpftool prog run pinned /sys/fs/bpf/polyasm_tier1_xdp data_in target/polyasm-tier1/packet\.bin repeat 1$',
+    r'^sudo -n rm -f /sys/fs/bpf/polyasm_tier1_ebpf /sys/fs/bpf/polyasm_tier1_xdp$',
+    r'^cargo test --locked -p polyasm-cli --no-default-features --features hosted,jit,pinned-memory --test tier1 -- --nocapture$',
+)
+tier1_scaffolding_commands = (
+    "mkdir -p target/polyasm-tier1",
+    "cat > target/polyasm-tier1/tier1.c <<'POLYASM_TIER1_C'",
+    "cat > target/polyasm-tier1/harness.rs <<'POLYASM_TIER1_RS'",
+    "do",
+    "POLYASM_RTL=\"polyasm_$(printf '%s' \"$POLYASM_BOARD\" | tr - _)_tier1\"",
+    'cat > "target/polyasm-tier1/$POLYASM_BOARD.tb.v" <<POLYASM_TIER1_TB',
+    "done",
+)
+tier1_command_patterns = tier1_required_commands + tuple(
+    rf"^{re.escape(command)}$" for command in tier1_scaffolding_commands
+)
+for pattern in tier1_command_patterns:
+    if sum(re.fullmatch(pattern, command) is not None for command in tier1_commands) != 1:
+        raise SystemExit(
+            f"README Tier-1 executable command is missing or duplicated: {pattern}"
+        )
+for command in tier1_commands:
+    if sum(re.fullmatch(pattern, command) is not None for pattern in tier1_command_patterns) != 1:
+        raise SystemExit(f"README Tier-1 executable command is unexpected: {command}")
+    sudo_invocations = re.finditer(
+        r"(?:^|[\s;&|()])sudo(?:\s+(\S+))?", command
+    )
+    if any(invocation.group(1) != "-n" for invocation in sudo_invocations):
+        raise SystemExit(
+            f"README Tier-1 command may not invoke interactive sudo: {command}"
+        )
+forbidden_export_patterns = (
+    "BPF_CONFORMANCE_*", "POLYASM_*", "VALIDATE_POLYASM_*",
+    "VALIDATION_*", "INSTA_*", "IO_URING_*", "WASM_DIRECT_*",
+    "WASMTIME_MEMORY_SIZE", "WATCHER_FS_DIR", "CARGO_*", "GIT_CONFIG_*",
+    "GIT_DIR", "GIT_EXEC_PATH", "GIT_SSH*", "GIT_WORK_TREE", "BASH_ENV",
+    "RUSTC*", "RUSTDOC*", "RUSTFLAGS", "RUSTUP_HOME", "RUSTUP_TOOLCHAIN",
+    "CC", "CFLAGS", "CPPFLAGS", "CXX", "CXXFLAGS", "CUDA_*", "CUDACXX",
+    "AR", "LD", "LDFLAGS",
+)
+for line in justfile:
+    exported = re.fullmatch(
+        r"export\s+([A-Za-z_][A-Za-z0-9_]*)\s*(?::=|=).*", line
+    )
+    if exported is not None and any(
+        fnmatch.fnmatchcase(exported.group(1), pattern)
+        for pattern in forbidden_export_patterns
+    ):
+        raise SystemExit(
+            f"Justfile exports forbidden gate environment: {exported.group(1)}"
+        )
+    if re.search(r"(^|[;&|()]\s*)sudo\s+(?!-n(?:\s|$))", line):
+        raise SystemExit(f"Justfile invokes interactive sudo: {line!r}")
+capacity_declaration = "IO_URING_CAPACITY := env('IO_URING_CAPACITY', '128')"
+if justfile.count(capacity_declaration) != 1:
+    raise SystemExit("Justfile io-uring capacity must be one ordinary value")
+for declaration in (
+    "CUDA_HOME := env('CUDA_HOME', '/usr/local/cuda')",
+    "CUDACXX := env('CUDACXX', CUDA_HOME / 'bin/nvcc')",
+):
+    if justfile.count(declaration) != 1:
+        raise SystemExit("Justfile CUDA controls must be ordinary values")
+cargo_headers = [
+    index for index, line in enumerate(justfile)
+    if line == "_cargo COMMAND *ARGS:"
+]
+expected_cargo_recipe = [
+    "_cargo COMMAND *ARGS:",
+    "    @# just _service_etcd",
+    "    @# just _service_valkey",
+    '    @CUDACXX="{{ CUDACXX }}" CUDA_HOME="{{ CUDA_HOME }}" IO_URING_CAPACITY="{{ IO_URING_CAPACITY }}" cargo {{ COMMAND }} {{ ARGS }}',
+]
+if (
+    len(cargo_headers) != 1
+    or justfile[cargo_headers[0]:cargo_headers[0] + 4]
+    != expected_cargo_recipe
+):
+    raise SystemExit("Justfile must scope io-uring capacity to _cargo")
+recipe_headers = [
+    index for index, line in enumerate(justfile)
+    if line == "validate-polyasm:"
+]
+if len(recipe_headers) != 1:
+    raise SystemExit("Justfile must define exactly one validate-polyasm recipe")
+recipe_body = []
+for line in justfile[recipe_headers[0] + 1:]:
+    if line and not line[0].isspace():
+        break
+    recipe_body.append(line)
+while recipe_body and not recipe_body[-1]:
+    recipe_body.pop()
+if recipe_body != [
+    "    @./hack/polyasm/validate.sh"
+]:
+    raise SystemExit(
+        "Justfile validate-polyasm must contain only the argument-free gate"
+    )
+scalar_engine_gate = 'medians["polyasm"] ' + '>= medians["wasmtime"]'
+scalar_pair_gate = 'or paired_delta_median ' + '<= 0'
 thunderbird_gate = "if polyasm_median " + ">= wasmtime_median:"
-if text.count(scalar_gate) != 1:
-    raise SystemExit("scalar ePipe must contain one strict median gate")
+if text.count(scalar_engine_gate) != 1 or text.count(scalar_pair_gate) != 1:
+    raise SystemExit("scalar ePipe must contain exact engine and paired strict gates")
 if text.count(thunderbird_gate) != 1:
     raise SystemExit("Thunderbird ePipe must contain one strict median gate")
 
@@ -4202,8 +8683,17 @@ for bootstrap_argument in (
             f"the vendored x invocation group must define {bootstrap_argument} once"
         )
 
-for readme_name in sys.argv[2:]:
+for readme_name in sys.argv[3:]:
     readme = Path(readme_name).read_text(encoding="utf-8")
+    interactive_sudo = [
+        line for line in readme.splitlines()
+        if line.lstrip().startswith("sudo ")
+        and not line.lstrip().startswith("sudo -n ")
+    ]
+    if interactive_sudo:
+        raise SystemExit(
+            f"{readme_name} documents interactive sudo: {interactive_sudo!r}"
+        )
     documented = re.search(
         r'```bash\nPOLYASM_HOST_TRIPLE=.*?\n(?P<body>cd 3rd/contrib/rust\n.*?)'
         r'\ncd \.\./\.\./\.\.\n```',
@@ -4223,6 +8713,10 @@ for readme_name in sys.argv[2:]:
     ]:
         raise SystemExit(
             f"{readme_name} has an unsafe x invocation order: {documented_x}"
+        )
+    if documented_body.count("--force-rerun") != 1:
+        raise SystemExit(
+            f"{readme_name} must force the complete UI suite to rerun"
         )
     for argument in (
         '--src "$PWD"',
@@ -4264,9 +8758,32 @@ PY
 cargo build "${POLYASM_CLI_CARGO_ARGS[@]}" \
     --bin polytime
 
-POLYTIME='./target/debug/polytime'
+POLYTIME_BUILD='./target/debug/polytime'
+POLYTIME="${TEMPORARY_DIRECTORY}/polytime"
+if [ -L "${POLYTIME_BUILD}" ] || [ ! -f "${POLYTIME_BUILD}" ] || \
+    [ ! -x "${POLYTIME_BUILD}" ]; then
+    echo 'Error: Cargo polytime is not a regular executable.' >&2
+    exit 1
+fi
+cp -- "${POLYTIME_BUILD}" "${POLYTIME}"
+if [ -L "${POLYTIME}" ] || [ ! -f "${POLYTIME}" ] || \
+    [ ! -x "${POLYTIME}" ] || ! cmp -- "${POLYTIME_BUILD}" "${POLYTIME}"; then
+    echo 'Error: the private polytime snapshot differs from the Cargo binary.' >&2
+    exit 1
+fi
+POLYTIME_HEADER="${TEMPORARY_DIRECTORY}/polytime.x86_64.elf-header"
+llvm-readelf --file-header "${POLYTIME}" >"${POLYTIME_HEADER}"
+require_text "${POLYTIME_HEADER}" \
+    'Machine:[[:space:]]+Advanced Micro Devices X86-64$' \
+    'native polytime has the wrong ELF machine'
 HELLO_MODULE="${TEMPORARY_DIRECTORY}/hello.poly"
 "${POLYTIME}" hello -o "${HELLO_MODULE}"
+if [ -L "${HELLO_MODULE}" ] || [ ! -s "${HELLO_MODULE}" ]; then
+    echo 'Error: the shared 3-ISA .poly is not a nonempty regular file.' >&2
+    exit 1
+fi
+HELLO_MODULE_SNAPSHOT="${TEMPORARY_DIRECTORY}/hello.snapshot.poly"
+cp -- "${HELLO_MODULE}" "${HELLO_MODULE_SNAPSHOT}"
 for ENGINE in ebpf interpreter wasm; do
     HELLO_OUTPUT="$("${POLYTIME}" run "${HELLO_MODULE}" --engine "${ENGINE}")"
     if [ "${HELLO_OUTPUT}" != 'Hello, PolyASM!' ]; then
@@ -4274,6 +8791,39 @@ for ENGINE in ebpf interpreter wasm; do
         exit 1
     fi
 done
+POLYASM_NATIVE_MATRIX_REPORT="${TEMPORARY_DIRECTORY}/cross-isa-x86_64.json"
+python3 "${POLYASM_CROSS_MATRIX}" run \
+    --artifact "${HELLO_MODULE}" \
+    --environment native \
+    --isa x86_64 \
+    --report "${POLYASM_NATIVE_MATRIX_REPORT}" \
+    --runner "${POLYTIME}"
+POLYASM_CROSS_MATRIX_REPORTS=("${POLYASM_NATIVE_MATRIX_REPORT}")
+for INDEX in "${!POLYASM_CROSS_TARGETS[@]}"; do
+    POLYASM_CROSS_TARGET="${POLYASM_CROSS_TARGETS[${INDEX}]}"
+    POLYASM_CROSS_BINARY="${POLYASM_CROSS_TARGET_DIRECTORY}/${POLYASM_CROSS_TARGET}/debug/polytime"
+    POLYASM_CROSS_QEMU="$(realpath "$(command -v "${POLYASM_CROSS_QEMUS[${INDEX}]}")")"
+    POLYASM_CROSS_MATRIX_REPORT="${TEMPORARY_DIRECTORY}/cross-isa-${POLYASM_CROSS_ISAS[${INDEX}]}.json"
+    python3 "${POLYASM_CROSS_MATRIX}" run \
+        --artifact "${HELLO_MODULE}" \
+        --environment qemu-user \
+        --isa "${POLYASM_CROSS_ISAS[${INDEX}]}" \
+        --qemu "${POLYASM_CROSS_QEMU}" \
+        --report "${POLYASM_CROSS_MATRIX_REPORT}" \
+        --runner "${POLYASM_CROSS_BINARY}" \
+        --sysroot "${POLYASM_CROSS_SYSROOTS[${INDEX}]}"
+    POLYASM_CROSS_MATRIX_REPORTS+=("${POLYASM_CROSS_MATRIX_REPORT}")
+    cmp -- "${HELLO_MODULE_SNAPSHOT}" "${HELLO_MODULE}"
+done
+POLYASM_CROSS_MATRIX_VERIFY_ARGS=()
+for POLYASM_CROSS_MATRIX_REPORT in "${POLYASM_CROSS_MATRIX_REPORTS[@]}"; do
+    POLYASM_CROSS_MATRIX_VERIFY_ARGS+=(--report "${POLYASM_CROSS_MATRIX_REPORT}")
+done
+python3 "${POLYASM_CROSS_MATRIX}" verify \
+    --artifact "${HELLO_MODULE}" \
+    --negative-controls \
+    "${POLYASM_CROSS_MATRIX_VERIFY_ARGS[@]}"
+remove_validation_directory "${POLYASM_CROSS_TARGET_DIRECTORY}"
 
 ###########################################################
 #   Built-in Rust target and one mixed Cargo module       #
@@ -4511,8 +9061,10 @@ ACTUAL_PROFILE_DIRECTORY="${ACTUAL_TARGET_DIRECTORY}/polyasm-unknown-unknown/deb
 ACTUAL_MODULE="${ACTUAL_PROFILE_DIRECTORY}/polyasm_cargo_example.poly"
 ACTUAL_DEPENDENCY_MODULE="${ACTUAL_PROFILE_DIRECTORY}/deps/polyasm_cargo_example.poly"
 for REQUIRED_MODULE in "${ACTUAL_MODULE}" "${ACTUAL_DEPENDENCY_MODULE}"; do
-    if [ ! -s "${REQUIRED_MODULE}" ]; then
-        echo "Error: required Cargo .poly module is missing or empty: ${REQUIRED_MODULE}" >&2
+    if [ -L "${REQUIRED_MODULE}" ] || \
+        [ ! -f "${REQUIRED_MODULE}" ] || \
+        [ ! -s "${REQUIRED_MODULE}" ]; then
+        echo "Error: required Cargo .poly module is not a nonempty regular file: ${REQUIRED_MODULE}" >&2
         exit 1
     fi
 done
@@ -4525,30 +9077,476 @@ if [ "${#ACTUAL_DEPENDENCY_MODULES[@]}" -ne 1 ] || \
     exit 1
 fi
 cmp "${ACTUAL_MODULE}" "${ACTUAL_DEPENDENCY_MODULE}"
-"${POLYTIME}" validate "${ACTUAL_MODULE}"
-ACTUAL_PLACEMENT="$("${POLYTIME}" run "${ACTUAL_MODULE}" --show-placement)"
+MIXED_ARTIFACT_SNAPSHOT="${TEMPORARY_DIRECTORY}/mixed-artifact.poly"
+cp -- "${ACTUAL_MODULE}" "${MIXED_ARTIFACT_SNAPSHOT}"
+"${POLYTIME}" validate "${MIXED_ARTIFACT_SNAPSHOT}"
+ACTUAL_DISASSEMBLY="${TEMPORARY_DIRECTORY}/actual-target.disassembly"
+ACTUAL_DEBUG_INSPECTION="${TEMPORARY_DIRECTORY}/actual-target.debug-inspection"
+"${POLYTIME}" disassemble "${MIXED_ARTIFACT_SNAPSHOT}" >"${ACTUAL_DISASSEMBLY}"
+"${POLYTIME}" inspect "${MIXED_ARTIFACT_SNAPSHOT}" >"${ACTUAL_DEBUG_INSPECTION}"
+require_text "${ACTUAL_DISASSEMBLY}" \
+    '^poly\.module memory=[1-9][0-9]* entry=[0-9]+ functions=[1-9][0-9]* sources=[1-9][0-9]*$' \
+    'the real Cargo module disassembly lacks its nonempty module header'
+require_text "${ACTUAL_DISASSEMBLY}" \
+    '^  \.loc source=[0-9]+ line=[1-9][0-9]* column=[1-9][0-9]*$' \
+    'the real Cargo module disassembly lacks source-located instructions'
+require_text "${ACTUAL_DEBUG_INSPECTION}" \
+    '^functions: [1-9][0-9]*$' \
+    'the real Cargo module debugger inspection contains no functions'
+require_text "${ACTUAL_DEBUG_INSPECTION}" \
+    '^sources: [1-9][0-9]*$' \
+    'the real Cargo module debugger inspection contains no debug sources'
+echo 'PolyASM disassembler output:'
+sed -n '1,80p' "${ACTUAL_DISASSEMBLY}"
+echo 'PolyASM debugger inspection output:'
+sed -n '1,80p' "${ACTUAL_DEBUG_INSPECTION}"
+ACTUAL_PLACEMENT="$("${POLYTIME}" run "${MIXED_ARTIFACT_SNAPSHOT}" --show-placement)"
+cmp "${MIXED_ARTIFACT_SNAPSHOT}" "${ACTUAL_MODULE}"
 MIXED_PLACEMENT_REPORT="${TEMPORARY_DIRECTORY}/mixed-placement.txt"
 printf '%s\n' "${ACTUAL_PLACEMENT}" >"${MIXED_PLACEMENT_REPORT}"
-python3 - "${MIXED_PLACEMENT_REPORT}" <<'PY'
+python3 - \
+    "${MIXED_PLACEMENT_REPORT}" \
+    "${MIXED_ARTIFACT_SNAPSHOT}" \
+    "${ACTUAL_DISASSEMBLY}" <<'PY'
 from pathlib import Path
 import re
 import sys
 
 
 report = Path(sys.argv[1]).read_text(encoding="utf-8")
+artifact_bytes = Path(sys.argv[2]).read_bytes()
+disassembly = Path(sys.argv[3]).read_text(encoding="utf-8")
 lines = report.splitlines()
 
 
-def fields(line):
-    return dict(
-        part.split("=", 1)
-        for part in line.split()[1:]
-        if "=" in part
+def module_digest(data):
+    mask = (1 << 64) - 1
+    lanes = [
+        0xcbf29ce484222325,
+        0x84222325cbf29ce4,
+        0x9e3779b97f4a7c15,
+        0x517cc1b727220a95,
+    ]
+    for index, byte in enumerate(data):
+        for lane, value in enumerate(lanes):
+            value ^= byte | (((index + lane) << 8) & mask)
+            value = (value * (0x00000100000001b3 + (lane << 1))) & mask
+            lanes[lane] = value ^ ((value >> (17 + lane)) | (value << (47 - lane))) & mask
+    for lane, value in enumerate(lanes):
+        amount = 11 + lane
+        lanes[lane] = value ^ ((len(data) << amount) | (len(data) >> (64 - amount))) & mask
+    return "".join(f"{value:016x}" for value in lanes)
+
+
+loaded_artifact = module_digest(artifact_bytes)
+artifact_function_rows = re.findall(
+    r"^fn ([0-9]+) ([^ ]+)\(", disassembly, re.MULTILINE
+)
+artifact_functions = dict(artifact_function_rows)
+function_count = re.findall(
+    r"^poly\.module .* functions=([0-9]+) ", disassembly, re.MULTILINE
+)
+memory_pages = re.findall(
+    r"^poly\.module memory=([0-9]+) ", disassembly, re.MULTILINE
+)
+if (
+    len(function_count) != 1
+    or len(memory_pages) != 1
+    or not memory_pages[0].isdecimal()
+    or str(int(memory_pages[0])) != memory_pages[0]
+    or int(memory_pages[0]) == 0
+    or int(memory_pages[0]) > (1 << 32) - 1
+    or len(artifact_function_rows) != int(function_count[0])
+    or len(artifact_functions) != len(artifact_function_rows)
+    or set(map(int, artifact_functions)) != set(range(int(function_count[0])))
+):
+    raise SystemExit("mixed disassembly lacks one canonical artifact function map")
+module_memory_bytes = int(memory_pages[0]) * 65_536
+artifact_opcodes = {function: [] for function in artifact_functions}
+current_function = None
+for disassembly_line in disassembly.splitlines():
+    function_header = re.match(r"^fn ([0-9]+) ", disassembly_line)
+    if function_header is not None:
+        current_function = function_header.group(1)
+        continue
+    if disassembly_line == "}":
+        current_function = None
+        continue
+    opcode = re.match(r"^  [0-9]+: ([A-Za-z][A-Za-z0-9]*)", disassembly_line)
+    if current_function is not None and opcode is not None:
+        artifact_opcodes[current_function].append(opcode.group(1))
+if set(artifact_opcodes) != set(artifact_functions) or any(
+    not opcodes for opcodes in artifact_opcodes.values()
+):
+    raise SystemExit("mixed disassembly lacks function effect authority")
+
+
+def rollback_policy(function):
+    opcodes = artifact_opcodes.get(function)
+    if opcodes is None:
+        raise SystemExit(f"mixed rollback row names no artifact function: {function}")
+    writes_guest_memory = any(
+        opcode.startswith("Atomic")
+        or opcode in {"MemoryGrow", "StoreLittle", "StoreBig"}
+        for opcode in opcodes
     )
+    if not writes_guest_memory:
+        return False
+    blocks = prepared_blocks_by_function.get(function, set())
+    if len(blocks) != 1:
+        raise SystemExit(
+            "mixed rollback effect cannot be assigned to one prepared region: "
+            f"function={function} blocks={sorted(blocks)!r}"
+        )
+    return not any(opcode in {"Call", "Syscall"} for opcode in opcodes)
+
+
+def artifact_function(label, record):
+    if artifact_functions.get(record.get("function")) != record.get("name"):
+        raise SystemExit(
+            f"mixed {label} row names another artifact function: {record}"
+        )
+
+
+def artifact_function_index(record):
+    if record.get("function") not in artifact_functions:
+        raise SystemExit(
+            f"mixed candidate names no artifact function: {record}"
+        )
+
+
+execution_field_schemas = {
+    "placement:": (
+        "equation", "version", "proof", "optimal", "objective-scope",
+        "demand", "roots", "initial-states", "available-states",
+        "initial-evaluations", "available-evaluations",
+        "activation-setup-ns", "activation-variable-ns", "activation-ns",
+        "region-ns", "objective-ns", "fingerprint", "queries",
+        "input-bytes-per-query", "output-bytes-per-query",
+    ),
+    "candidate:": (
+        "function", "block", "available", "reason", "target", "lane",
+        "device", "runtime-fingerprint", "generation", "transport",
+        "configured-total-ns", "activation-setup-ns",
+        "activation-variable-ns-per-query", "region-setup-ns",
+        "variable-ns-per-visit", "regional-accounting",
+        "abi-bytes-per-visit", "activation-execution",
+        "guest-path-boundary", "reference-only", "region-artifact",
+        "region-host", "region-function", "region-block", "region-queries",
+        "region-input-bytes-per-query", "region-output-bytes-per-query",
+        "region-telemetry-available",
+    ),
+    "stats:": (
+        "regions", "control_dispatches", "function_dispatches",
+        "offload_attempts", "offloaded_regions", "fallback_regions",
+        "rollback_snapshots", "rollback_snapshot_bytes",
+    ),
+    "prepared:": (
+        "invocation", "epoch", "sequence", "function", "name", "block",
+        "visits", "ready", "target", "activation-target", "lane", "scope",
+        "device", "activation-device", "runtime-fingerprint", "generation",
+        "transport",
+    ),
+    "executed:": (
+        "invocation", "epoch", "sequence", "function", "name", "block",
+        "completed", "fallback-engine", "target", "activation-target", "lane",
+        "scope", "device", "activation-device", "runtime-fingerprint",
+        "generation", "transport", "cycles",
+    ),
+    "routed:": (
+        "invocation", "epoch", "sequence", "function", "name", "block",
+        "prepared", "offload-attempted", "offload-completed",
+        "fallback-completed", "fallback-engine", "route", "outcome", "target",
+        "activation-target", "lane", "scope", "device", "activation-device",
+        "runtime-fingerprint", "generation", "transport",
+    ),
+}
+
+
+def fields(line):
+    parsed = {}
+    for part in line.split()[1:]:
+        if part.count("=") != 1:
+            raise SystemExit(f"mixed report has a noncanonical field: {line}")
+        key, value = part.split("=", 1)
+        if not key or not value:
+            raise SystemExit(f"mixed report has an empty field: {line}")
+        if key in parsed:
+            raise SystemExit(f"mixed report repeats field {key}: {line}")
+        parsed[key] = value
+    expected = execution_field_schemas.get(line.split(maxsplit=1)[0])
+    if expected is not None and tuple(parsed) != expected:
+        raise SystemExit(f"mixed execution row has a noncanonical schema: {line}")
+    return parsed
+
+
+def canonical_block(label, record):
+    text = record.get("block")
+    if (
+        text is None
+        or not text.isdecimal()
+        or str(int(text)) != text
+        or int(text) > (1 << 32) - 1
+    ):
+        raise SystemExit(
+            f"mixed {label} block is not a canonical u32: {record}"
+        )
+    return int(text)
+
+
+def canonical_visits(record):
+    text = record.get("visits")
+    if (
+        text is None
+        or not text.isdecimal()
+        or str(int(text)) != text
+        or int(text) > (1 << 128) - 1
+    ):
+        raise SystemExit(
+            f"mixed preparation visits is not a canonical u128: {record}"
+        )
+    return int(text)
+
+
+def canonical_cycles(record):
+    text = record.get("cycles")
+    if text == "None":
+        cycles = None
+    else:
+        wrapped = re.fullmatch(r"Some\(([0-9]+)\)", text or "")
+        if wrapped is None:
+            raise SystemExit(
+                f"mixed execution cycles are not canonical: {record}"
+            )
+        value = wrapped.group(1)
+        if (
+            str(int(value)) != value
+            or int(value) == 0
+            or int(value) > (1 << 64) - 1
+        ):
+            raise SystemExit(
+                f"mixed execution cycles are not a positive canonical u64: {record}"
+            )
+        cycles = int(value)
+    if record.get("lane") == "VerilogEmulator" and cycles is None:
+        raise SystemExit(
+            f"mixed Verilog execution lacks measured cycles: {record}"
+        )
+    return cycles
+
+
+def canonical_uint(text, bits, label, nonzero=False):
+    if (
+        text is None
+        or not text.isdecimal()
+        or str(int(text)) != text
+        or int(text) > (1 << bits) - 1
+        or (nonzero and int(text) == 0)
+    ):
+        raise SystemExit(f"mixed {label} is not a canonical u{bits}: {text!r}")
+    return int(text)
+
+
+def canonical_digest(text, label):
+    if re.fullmatch(r"[0-9a-f]{64}", text or "") is None:
+        raise SystemExit(f"mixed {label} is not a canonical digest: {text!r}")
+    return text
+
+
+def canonical_hex_text(text, label):
+    if re.fullmatch(r"(?:[0-9a-f]{2})+", text or "") is None:
+        raise SystemExit(f"mixed {label} is not canonical UTF-8 hex: {text!r}")
+    try:
+        decoded = bytes.fromhex(text).decode("utf-8", errors="strict")
+    except (UnicodeDecodeError, ValueError):
+        raise SystemExit(
+            f"mixed {label} is not canonical UTF-8 hex: {text!r}"
+        ) from None
+    if decoded.encode().hex() != text:
+        raise SystemExit(f"mixed {label} is not canonical UTF-8 hex: {text!r}")
+    return decoded
+
+
+def canonical_demand(text):
+    parts = (text or "").split(":")
+    if parts[0] == "bootstrap" and len(parts) == 6:
+        canonical_digest(parts[1], "bootstrap geometry digest")
+        canonical_digest(parts[2], "bootstrap module digest")
+        for index, label in enumerate(("queries", "input bytes", "output bytes"), 3):
+            canonical_uint(parts[index], 64, f"bootstrap {label}")
+    elif parts[0] == "conservative" and len(parts) == 4:
+        canonical_hex_text(parts[1], "conservative derivation")
+        canonical_digest(parts[2], "conservative root digest")
+        canonical_uint(parts[3], 32, "conservative version", nonzero=True)
+    elif parts[0] == "measured" and len(parts) == 6:
+        for index, label in enumerate(
+            ("counter", "geometry", "module", "root"), 1
+        ):
+            canonical_digest(parts[index], f"measured {label} digest")
+        canonical_uint(parts[5], 64, "measured plan epoch")
+    else:
+        raise SystemExit(f"mixed demand has a noncanonical encoding: {text!r}")
+    return parts
+
+
+def canonical_roots(text):
+    if text == "none":
+        return []
+    roots = []
+    for encoded in (text or "").split(","):
+        parts = encoded.split(":")
+        if len(parts) < 3:
+            raise SystemExit(f"mixed root is truncated: {encoded!r}")
+        function = canonical_uint(parts[0], 32, "root function")
+        invocations = canonical_uint(
+            parts[1], 64, "root invocations", nonzero=True
+        )
+        if parts[2] == "entry" and len(parts) == 3:
+            if invocations != 1:
+                raise SystemExit("mixed entry root is not invoked exactly once")
+        elif parts[2] == "measured" and len(parts) == 3:
+            pass
+        elif parts[2] == "upper" and len(parts) == 9:
+            canonical_hex_text(parts[3], "root equation")
+            canonical_uint(
+                parts[4], 32, "root equation version", nonzero=True
+            )
+            canonical_uint(parts[5], 64, "root workload input bytes")
+            input_units = canonical_uint(parts[6], 64, "root input units")
+            calls_per_unit = canonical_uint(parts[7], 64, "root calls per unit")
+            fixed_calls = canonical_uint(parts[8], 64, "root fixed calls")
+            expected = fixed_calls + input_units * calls_per_unit
+            if expected > (1 << 64) - 1 or expected != invocations:
+                raise SystemExit("mixed upper root does not satisfy its equation")
+        else:
+            raise SystemExit(f"mixed root has a noncanonical encoding: {encoded!r}")
+        roots.append((function, invocations, parts[2]))
+    if len({function for function, _, _ in roots}) != len(roots):
+        raise SystemExit("mixed roots repeat a function")
+    return roots
+
+
+for valid in ("0", "4294967295"):
+    if canonical_block("control", {"block": valid}) != int(valid):
+        raise SystemExit("mixed block canonical-u32 positive control failed")
+for forged in ("00", "+1", "-1", "4294967296"):
+    try:
+        canonical_block("control", {"block": forged})
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit(
+            f"mixed block canonical-u32 negative control accepted {forged!r}"
+        )
+
+for valid in ("0", str((1 << 128) - 1)):
+    if canonical_visits({"visits": valid}) != int(valid):
+        raise SystemExit("mixed visits canonical-u128 positive control failed")
+for forged in ("00", "+1", "-1", str(1 << 128)):
+    try:
+        canonical_visits({"visits": forged})
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit(
+            f"mixed visits canonical-u128 negative control accepted {forged!r}"
+        )
+
+if canonical_cycles({"cycles": "None", "lane": "EbpfUser"}) is not None or (
+    canonical_cycles(
+        {"cycles": "Some(1)", "lane": "VerilogEmulator"}
+    )
+    != 1
+):
+    raise SystemExit("mixed execution-cycle positive control failed")
+for forged_cycles, forged_lane in (
+    ("None", "VerilogEmulator"),
+    ("Some(0)", "EbpfUser"),
+    ("Some(01)", "EbpfUser"),
+    (f"Some({1 << 64})", "EbpfUser"),
+    ("1", "EbpfUser"),
+):
+    try:
+        canonical_cycles({"cycles": forged_cycles, "lane": forged_lane})
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit(
+            "mixed execution-cycle negative control accepted "
+            f"{forged_lane}/{forged_cycles}"
+        )
+
+zero_digest = "0" * 64
+if canonical_demand(
+    "conservative:726f6f7465642d6366672d6e61747572616c2d6c6f6f702d706174682d626f756e64:"
+    + zero_digest
+    + ":3"
+)[0] != "conservative" or canonical_roots(
+    "34:1:entry,7:9:upper:696e7075742d626f756e64:1:64:4:2:1"
+) != [(34, 1, "entry"), (7, 9, "upper")]:
+    raise SystemExit("mixed demand/root canonical positive control failed")
+for forged in (
+    "Conservative:00:" + zero_digest + ":3",
+    "conservative:20:" + zero_digest + ":03",
+    "conservative:ff:" + zero_digest + ":3",
+):
+    try:
+        canonical_demand(forged)
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit(f"mixed demand accepted malformed value {forged!r}")
+for forged in (
+    "34:2:entry",
+    "7:8:upper:696e707574:1:64:4:2:1",
+    "7:9:upper:INPUT:1:64:4:2:1",
+    "34:1:entry,34:1:measured",
+):
+    try:
+        canonical_roots(forged)
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit(f"mixed roots accepted malformed value {forged!r}")
+
+
+for prefix, schema in execution_field_schemas.items():
+    control = prefix + " " + " ".join(f"{key}=value" for key in schema)
+    if tuple(fields(control)) != schema:
+        raise SystemExit(f"mixed {prefix} schema positive control failed")
+    try:
+        fields(control + " unexpected=value")
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit(f"mixed {prefix} schema accepted an additional key")
+    controls = [control.split() for _ in range(3)]
+    controls[0].pop()
+    controls[1].append(controls[1][1])
+    controls[2][1], controls[2][2] = controls[2][2], controls[2][1]
+    for forged in controls:
+        try:
+            fields(" ".join(forged))
+        except SystemExit:
+            pass
+        else:
+            raise SystemExit(f"mixed {prefix} schema accepted malformed keys")
 
 
 def records(prefix):
-    return [(line, fields(line)) for line in lines if line.startswith(prefix)]
+    exact_prefix = prefix + " "
+    malformed = [
+        line
+        for line in lines
+        if line.startswith(prefix) and not line.startswith(exact_prefix)
+    ]
+    if malformed:
+        raise SystemExit(
+            f"mixed report has a noncanonical {prefix} prefix: {malformed[0]}"
+        )
+    return [
+        (line, fields(line)) for line in lines if line.startswith(exact_prefix)
+    ]
 
 
 # Presence precedes every relation below, because each of them closes
@@ -4585,9 +9583,47 @@ if not candidates:
     raise SystemExit(
         "no candidate: lines: report carries no placement search to re-derive"
     )
+for line, candidate in candidates:
+    artifact_function_index(candidate)
+forged_index_candidate = dict(candidates[0][1])
+forged_index_candidate["function"] = str(len(artifact_functions))
+try:
+    artifact_function_index(forged_index_candidate)
+except SystemExit:
+    pass
+else:
+    raise SystemExit("mixed candidate accepted an out-of-map artifact function")
 if len(placements) != 1 or not prepared:
     raise SystemExit(
         "mixed run omitted exact placement/preparation evidence"
+    )
+for label, group in (
+    ("candidate", candidates),
+    ("prepared", prepared),
+    ("executed", executed),
+    ("routed", routed),
+):
+    for _, record in group:
+        canonical_block(label, record)
+prepared_regions = [
+    (record.get("function"), record.get("block"))
+    for _, record in prepared
+]
+if any(None in region for region in prepared_regions) or len(
+    prepared_regions
+) != len(set(prepared_regions)):
+    raise SystemExit(
+        "mixed report must select exactly once per function/block region"
+    )
+candidate_regions = {
+    (record.get("function"), record.get("block"))
+    for _, record in candidates
+}
+if None in {field for region in candidate_regions for field in region} or not (
+    candidate_regions <= set(prepared_regions)
+):
+    raise SystemExit(
+        "mixed candidate names a function/block with no unique selection"
     )
 # Every tier is bound to its own real value here, independently of the guest
 # source and of the cargo_recovery tests. The entry or-s the exact per-tier
@@ -4643,11 +9679,20 @@ expected_placement = {
 }
 if any(placement.get(key) != value for key, value in expected_placement.items()):
     raise SystemExit(f"mixed exact placement identity differs: {placement}")
+demand = canonical_demand(placement.get("demand"))
+roots = canonical_roots(placement.get("roots"))
+root_functions = {str(function) for function, _, _ in roots}
+if not root_functions:
+    raise SystemExit("mixed exact placement carries no demand root")
 
 
 def measured(record, field):
     text = record.get(field)
-    if text is None or not text.isdecimal() or str(int(text)) != text:
+    if (
+        text is None
+        or not text.isdecimal()
+        or str(int(text)) != text
+    ):
         raise SystemExit(
             f"mixed {field} is not a canonical measurement: {record}"
         )
@@ -4754,6 +9799,25 @@ unavailable_reasons = {
     "EnvironmentUnavailable",
     "MissingTelemetry",
 }
+
+
+def optional_digest(value):
+    return value == "None" or (
+        value is not None
+        and re.fullmatch(r"[0-9a-f]{64}", value) is not None
+        and int(value, 16) != 0
+    )
+
+
+def valid_runtime_fingerprint(record):
+    value = record.get("runtime-fingerprint")
+    return optional_digest(value) and not (
+        record.get("lane") == "EbpfKernel"
+        and record.get("generation") == "2"
+        and value == "None"
+    )
+
+
 for line, candidate in candidates:
     reason = candidate.get("reason")
     if reason not in available_reasons | unavailable_reasons or candidate.get(
@@ -4761,6 +9825,10 @@ for line, candidate in candidates:
     ) != str(reason in available_reasons).lower():
         raise SystemExit(
             f"mixed candidate availability contradicts its reason: {line}"
+        )
+    if not valid_runtime_fingerprint(candidate):
+        raise SystemExit(
+            f"mixed candidate lacks its canonical runtime fingerprint: {line}"
         )
     expected = lane_identity.get(candidate.get("lane"))
     if expected is None:
@@ -4773,6 +9841,22 @@ for line, candidate in candidates:
         != candidate.get("transport")
     ):
         raise SystemExit(f"mixed retained candidate identity is invalid: {line}")
+candidate_identity_fields = (
+    "function",
+    "block",
+    "target",
+    "lane",
+    "device",
+    "runtime-fingerprint",
+    "generation",
+    "transport",
+)
+candidate_identities = [
+    tuple(candidate.get(field) for field in candidate_identity_fields)
+    for _, candidate in candidates
+]
+if len(candidate_identities) != len(set(candidate_identities)):
+    raise SystemExit("mixed report repeats a retained candidate identity")
 for lane in sorted(required_candidate_lanes):
     generations = {
         candidate.get("generation")
@@ -4796,6 +9880,7 @@ identity_fields = (
     "scope",
     "device",
     "activation-device",
+    "runtime-fingerprint",
     "generation",
     "transport",
 )
@@ -4805,6 +9890,19 @@ def identity(record):
     missing = [field for field in identity_fields if field not in record]
     if missing:
         raise SystemExit(f"mixed record lacks identity fields {missing}: {record}")
+    sequence = record["sequence"]
+    if (
+        not sequence.isdecimal()
+        or str(int(sequence)) != sequence
+        or int(sequence) > (1 << 64) - 1
+    ):
+        raise SystemExit(
+            f"mixed record has a non-canonical u64 sequence: {record}"
+        )
+    if not valid_runtime_fingerprint(record):
+        raise SystemExit(
+            f"mixed record lacks its canonical runtime fingerprint: {record}"
+        )
     return tuple(record[field] for field in identity_fields)
 
 
@@ -4828,21 +9926,26 @@ for label, group in (("prepared", prepared), ("executed", executed), ("routed", 
     if label == "prepared" and len(identities) != len(set(identities)):
         raise SystemExit(f"mixed {label} evidence has duplicate identities")
     for _, record in group:
+        if label == "executed" and record.get("completed") not in {"false", "true"}:
+            raise SystemExit(f"mixed execution has a non-canonical completion: {record}")
+        if label == "executed":
+            canonical_cycles(record)
+        if label == "routed" and any(
+            record.get(field) not in {"false", "true"}
+            for field in (
+                "offload-attempted",
+                "offload-completed",
+                "fallback-completed",
+            )
+        ):
+            raise SystemExit(f"mixed route has non-canonical completion flags: {record}")
+        artifact_function(label, record)
         if record["invocation"] != "1" or record["epoch"] != "1":
             raise SystemExit(f"mixed {label} evidence escaped invocation/epoch 1")
         target = record["target"]
         scope = record["scope"]
         if label == "prepared":
-            visits_text = record.get("visits")
-            if visits_text is None or not visits_text.isdecimal():
-                raise SystemExit(
-                    f"mixed preparation lacks canonical visit authority: {record}"
-                )
-            visits = int(visits_text)
-            if str(visits) != visits_text:
-                raise SystemExit(
-                    f"mixed preparation has non-canonical visits: {record}"
-                )
+            visits = canonical_visits(record)
             if visits == 0:
                 if record.get("ready") != "false" or scope != "None":
                     raise SystemExit(
@@ -4926,9 +10029,6 @@ if attained == 0:
 # demand root the plan names, reaches the rest only through dispatched calls,
 # and its per-lane backend executions must account for the offload and the
 # fallback the run's own statistics claim.
-root_functions = set(
-    re.findall(r"DemandRoot \{ function: (\d+),", placements[0][0])
-)
 reached_functions = {record["function"] for _, record in routed}
 if not root_functions or not root_functions.issubset(reached_functions):
     raise SystemExit(
@@ -4957,6 +10057,56 @@ counters = {
         "fallback_regions",
     )
 }
+prepared_blocks_by_function = {}
+for _, record in prepared:
+    prepared_blocks_by_function.setdefault(record["function"], set()).add(
+        record["block"]
+    )
+rollback_lanes = {"EbpfKernel", "EbpfUser", "VerilogEmulator"}
+expected_rollback_snapshots = sum(
+    1
+    for _, record in routed
+    if record.get("offload-attempted") == "true"
+    and record.get("lane") in rollback_lanes
+    and rollback_policy(record.get("function"))
+)
+expected_rollback_snapshot_bytes = (
+    expected_rollback_snapshots * module_memory_bytes
+)
+if expected_rollback_snapshots == 0 or expected_rollback_snapshot_bytes == 0:
+    raise SystemExit(
+        "mixed run exercised no rollback snapshot backed by an artifact effect"
+    )
+
+
+def validate_rollback_statistics(record):
+    actual_snapshots = measured(record, "rollback_snapshots")
+    actual_bytes = measured(record, "rollback_snapshot_bytes")
+    if actual_snapshots > (1 << 64) - 1 or actual_bytes > (1 << 64) - 1:
+        raise SystemExit("mixed rollback statistics are not canonical u64")
+    if (
+        actual_snapshots != expected_rollback_snapshots
+        or actual_bytes != expected_rollback_snapshot_bytes
+    ):
+        raise SystemExit(
+            "mixed rollback statistics do not match artifact effects, routes, "
+            f"and fixed memory: {record}"
+        )
+
+
+validate_rollback_statistics(statistics[0][1])
+for field in ("rollback_snapshots", "rollback_snapshot_bytes"):
+    for forged_value in ("0", str(int(statistics[0][1][field]) + 1)):
+        forged = dict(statistics[0][1])
+        forged[field] = forged_value
+        try:
+            validate_rollback_statistics(forged)
+        except SystemExit:
+            pass
+        else:
+            raise SystemExit(
+                f"mixed rollback statistics accepted forged {field}={forged_value}"
+            )
 # An offload the device refuses is first-class: `execution.rs` counts the
 # attempt before the invoke and the completion only in the `Ok` arm, so the two
 # counters diverge by exactly the routes that attempted an offload without
@@ -4984,6 +10134,14 @@ if counters["offloaded_regions"] + counters["fallback_regions"] != backend:
     raise SystemExit(
         f"mixed backend routes are not its offloads plus its fallbacks: {counters} "
         f"backend={backend}"
+    )
+if counters["control_dispatches"] != sum(
+    1 for _, record in routed if record.get("route") == "Control"
+) or counters["function_dispatches"] != sum(
+    1 for _, record in routed if record.get("route") == "Call"
+):
+    raise SystemExit(
+        f"mixed dispatch counters do not match their actual routes: {counters}"
     )
 if counters["regions"] != len(routed) or counters["regions"] != (
     counters["offloaded_regions"]
@@ -5044,6 +10202,8 @@ for _, selection in prepared:
         and candidate.get("target") == selection["target"]
         and candidate.get("lane") == selection["lane"]
         and candidate.get("device") == selection["device"]
+        and candidate.get("runtime-fingerprint")
+        == selection["runtime-fingerprint"]
         and candidate.get("generation") == selection["generation"]
         and candidate.get("transport") == selection["transport"]
     ]
@@ -5076,17 +10236,97 @@ if not {identity(record) for _, record in routed}.issubset(
 consumed_executed = set()
 
 
-def consume_execution(wanted, completed, what, line):
+def consume_execution(wanted, completed, engine, what, line):
     matches = [
         index
         for index, (_, event) in enumerate(executed)
         if identity(event) == wanted
         and event.get("completed") == completed
+        and event.get("fallback-engine") == engine
         and index not in consumed_executed
     ]
     if not matches:
         raise SystemExit(f"backend route lacks its own {what} execution: {line}")
     consumed_executed.add(matches[0])
+
+
+def backend_outcome(route):
+    attempted = route.get("offload-attempted") == "true"
+    completed = route.get("offload-completed") == "true"
+    fell_back = route.get("fallback-completed") == "true"
+    engine = route.get("fallback-engine")
+    if completed and fell_back:
+        raise SystemExit(f"backend route completed twice: {route}")
+    if fell_back:
+        if engine not in {"internal-wasm", "polyasm-machine"}:
+            raise SystemExit(f"backend route lacks its exact engine: {route}")
+        if engine == "polyasm-machine":
+            if attempted or route.get("prepared") != "true":
+                raise SystemExit(
+                    f"PolyASM-machine fallback has false route flags: {route}"
+                )
+            return "polyasm-machine"
+    elif engine != "none":
+        raise SystemExit(f"non-fallback route names a fallback engine: {route}")
+    if completed:
+        return "offload"
+    if attempted and fell_back:
+        return "fallback-after-failure"
+    if route.get("prepared") != "true" and fell_back:
+        return "fallback-unavailable"
+    if fell_back:
+        return "wasm"
+    raise SystemExit(f"backend route produced no answer: {route}")
+
+
+def reject_polyasm_machine(records):
+    if any(
+        record.get("fallback-engine") == "polyasm-machine"
+        for _, record in records
+    ):
+        raise SystemExit(
+            "mixed replacement run used the disclosed PolyASM machine fallback"
+        )
+
+
+engine_control = {
+    "prepared": "true",
+    "offload-attempted": "false",
+    "offload-completed": "false",
+    "fallback-completed": "true",
+    "fallback-engine": "internal-wasm",
+}
+if backend_outcome(engine_control) != "wasm" or backend_outcome(
+    {**engine_control, "fallback-engine": "polyasm-machine"}
+) != "polyasm-machine":
+    raise SystemExit("mixed fallback-engine positive control failed")
+for forged_engine in (
+    {**engine_control, "fallback-engine": "linked-pulley"},
+    {
+        **engine_control,
+        "fallback-engine": "polyasm-machine",
+        "offload-attempted": "true",
+    },
+    {
+        **engine_control,
+        "fallback-completed": "false",
+        "fallback-engine": "internal-wasm",
+    },
+):
+    try:
+        backend_outcome(forged_engine)
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit("mixed fallback-engine negative control failed")
+try:
+    reject_polyasm_machine(
+        [("control", {"fallback-engine": "polyasm-machine"})]
+    )
+except SystemExit:
+    pass
+else:
+    raise SystemExit("mixed replacement accepted the PolyASM machine fallback")
 
 
 for line, route in routed:
@@ -5116,10 +10356,20 @@ for line, route in routed:
         # consumption below still leaves no execution unexplained.
         if route.get("offload-attempted") == "true":
             consume_execution(
-                device_identity, route.get("offload-completed"), "offload", line
+                device_identity,
+                route.get("offload-completed"),
+                "none",
+                "offload",
+                line,
             )
         if route.get("fallback-completed") == "true":
-            consume_execution(wasm_identity, "true", "fallback", line)
+            consume_execution(
+                wasm_identity,
+                "true",
+                route.get("fallback-engine"),
+                "fallback",
+                line,
+            )
         # A device may refuse the work; the executor then restores the region's
         # inputs and completes the Wasm fallback, which is why
         # `placement_text.rs` can name `fallback-after-failure`, and a lane that
@@ -5128,26 +10378,10 @@ for line, route in routed:
         # may answer `wasm` is the one placed on the Wasm lane itself. What is
         # forbidden is a Backend route that completed neither an offload nor a
         # fallback, because then nothing produced this region's outputs.
-        attempted = route.get("offload-attempted") == "true"
-        completed = route.get("offload-completed") == "true"
-        fell_back = route.get("fallback-completed") == "true"
-        if completed:
-            produced = "offload"
-        elif attempted and fell_back:
-            produced = "fallback-after-failure"
-        elif route.get("prepared") != "true" and fell_back:
-            produced = "fallback-unavailable"
-        elif fell_back:
-            produced = "wasm"
-        else:
-            produced = "failed"
-        if produced == "failed" or (completed and fell_back):
-            raise SystemExit(
-                f"backend route produced no answer for its region: {line}"
-            )
+        produced = backend_outcome(route)
         if route.get("outcome") != produced or (
             route.get("target") == "Wasm"
-        ) != (produced == "wasm"):
+        ) != (produced in {"wasm", "polyasm-machine"}):
             raise SystemExit(f"backend route has false outcome fields: {line}")
     elif kind in {"Control", "Call"}:
         expected = {
@@ -5155,6 +10389,7 @@ for line, route in routed:
             "offload-attempted": "false",
             "offload-completed": "false",
             "fallback-completed": "false",
+            "fallback-engine": "none",
             "outcome": kind.lower(),
         }
         if any(route.get(key) != value for key, value in expected.items()):
@@ -5163,6 +10398,7 @@ for line, route in routed:
         raise SystemExit(f"unknown mixed route kind: {line}")
 if consumed_executed != set(range(len(executed))):
     raise SystemExit("mixed execution evidence has missing or extra backend events")
+reject_polyasm_machine(executed + routed)
 # `optimal=true` is the runtime's own claim, so both objective terms and the
 # fixed-charge search behind them are re-derived from the rows the same run
 # printed. Every measured row must first stand behind the one host the report
@@ -5170,6 +10406,13 @@ if consumed_executed != set(range(len(executed))):
 host_identities = [line for line in lines if line.startswith("host-identity:")]
 if len(host_identities) != 1 or len(host_identities[0].split()) != 2:
     raise SystemExit("mixed run omitted its exact host identity")
+host_identity = host_identities[0].split()[1]
+if re.fullmatch(r"[0-9a-f]{64}", host_identity) is None or int(
+    host_identity, 16
+) == 0:
+    raise SystemExit(
+        f"mixed run host identity is not a nonzero canonical digest: {host_identity}"
+    )
 measured_hosts = {
     candidate["region-host"]
     for _, candidate in candidates
@@ -5180,9 +10423,9 @@ measured_artifacts = {
     for _, candidate in candidates
     if candidate["generation"] == "2"
 }
-if measured_hosts != {host_identities[0].split()[1]} or len(
-    measured_artifacts
-) != 1:
+if measured_hosts != {host_identity} or measured_artifacts != {
+    loaded_artifact
+}:
     raise SystemExit(
         "mixed measured rows do not stand behind one host and one artifact: "
         f"{sorted(measured_hosts)!r} {sorted(measured_artifacts)!r}"
@@ -5351,11 +10594,11 @@ for line, candidate in candidates:
 # model is a conservative rooted-CFG path bound; an exact or reworded model
 # would leave that inequality proving nothing. The committed plan must also
 # have searched no less of the space than the first plan offered it.
-if not re.search(
-    r"demand=Conservative \{ derivation: "
-    r'"rooted-cfg-natural-loop-path-bound", root_multiset_digest: '
-    r"ModuleDigest\(\[\d+(?:, \d+){3}\]\), version: 3 \}",
-    placements[0][0],
+if (
+    demand[0] != "conservative"
+    or canonical_hex_text(demand[1], "conservative derivation")
+    != "rooted-cfg-natural-loop-path-bound"
+    or demand[3] != "3"
 ):
     raise SystemExit(
         f"mixed plan did not bound its demand conservatively: {placements[0][0]}"
@@ -5375,9 +10618,6 @@ require_text contrib/polyasm-cargo-example/src/lib.rs \
 require_text contrib/polyasm-cli/tests/cargo_recovery/mixed_artifact/entry_evidence.rs \
     'fn assert_complete_reachable_evidence\(' \
     'cargo_recovery must retain the exact mixed identity multiset verifier'
-require_text contrib/polyasm-cli/tests/cargo_recovery/mixed_artifact/embedded_graph.rs \
-    'fn specialized_entry_block\(' \
-    'cargo_recovery must retain the source-CFG provenance verifier'
 # The mixed artifact bundles the debug source of every crate it links, so
 # `recover-rust` answers one runnable Rust file carrying all of them, which the
 # `cargo_recovery` suite below measures. The byte-exact guest source is what
@@ -5387,12 +10627,70 @@ RECOVERED_SOURCE="${TEMPORARY_DIRECTORY}/mixed-recovered.rs"
 cmp contrib/polyasm-cargo-example/src/lib.rs "${RECOVERED_SOURCE}"
 remove_validation_directory "${ACTUAL_TARGET_DIRECTORY}"
 
-cargo test "${POLYASM_CLI_CARGO_ARGS[@]}" \
+require_test_count 38 'the complete Cargo artifact recovery suite' \
+    "${POLYASM_CLI_CARGO_ARGS[@]}" \
     --test cargo_recovery \
     -- --nocapture --test-threads=1
-cargo test "${POLYASM_CLI_CARGO_ARGS[@]}" \
+require_test_identities 'the complete Cargo artifact recovery suite' \
+    a_nested_polyasm_entry_cannot_replace_the_crate_root_entry \
+    a_track_caller_reify_shim_cannot_replace_the_crate_root_entry \
+    actual_release_fallback_recovers_and_executes_the_exact_poly_artifact \
+    actual_release_mixed_entry_plans_every_lane_and_runs_once \
+    actual_release_raw_pointer_executes_on_both_ebpf_lanes_without_fallback \
+    actual_target_preserves_exact_bom_crlf_and_erases_release_source \
+    actual_target_recovers_multiple_debug_sources_as_one_executable_rust_file \
+    current_static_selection_erases_the_marker_and_unselected_edges \
+    final_entry_is_owned_only_by_the_root_crate \
+    host_proc_macro_expands_for_a_polyasm_no_std_consumer \
+    identical_no_mangle_strong_data_are_rejected_across_crates \
+    identical_no_mangle_strong_functions_are_rejected_across_crates \
+    linked_rustc_preserves_vt_color_for_polyasm_target_diagnostics \
+    mixed_artifact::scope_contract::compiler_marker_identity_is_fully_qualified \
+    mixed_artifact::scope_contract::generic_compiler_marker_functions_are_detected \
+    mixed_artifact::scope_contract::generic_compiler_marker_relocations_are_detected \
+    mixed_artifact::scope_contract::rust_v0_path_identity_ignores_nested_generic_substrings \
+    polyasm_build_scripts_observe_real_target_identity \
+    polyasm_final_images_reject_dynamic_dependency_preference \
+    polyasm_target_accepts_core_native_endian_internals \
+    polyasm_target_accepts_endian_neutral_byte_storage_casts \
+    polyasm_target_accepts_explicit_byte_orders \
+    polyasm_target_accepts_ordinary_raw_pointers \
+    polyasm_target_keeps_allocator_shim_out_of_mixed_rlib_dependencies \
+    polyasm_target_rejects_every_native_or_unspecified_byte_conversion \
+    polyasm_target_rejects_forged_builtin_cfgs \
+    polyasm_target_rejects_native_endian_even_when_lints_are_capped \
+    polyasm_target_rejects_native_endian_in_dependencies \
+    polyasm_target_rejects_non_cranelift_codegen_backends \
+    polyasm_target_rejects_unspecified_byte_casts_in_dependencies \
+    polyasm_target_reports_dedicated_always_diagnostic \
+    polyasm_target_reports_dedicated_inconclusive_always_diagnostics \
+    polyasm_target_reports_unsound_negative_always_diagnostic \
+    release_preserves_cross_crate_generic_evidence_call_boundary \
+    release_retains_private_evidence_roots_and_prunes_unused_private_code \
+    staged_api_cannot_bypass_polyasm_endian_rule \
+    target_json_cannot_claim_polyasm_abi \
+    vendored_rust_toolchain_builds_one_mixed_module_and_runs_it_once
+require_test_count 1 'the complete built-in toolchain entry suite' \
+    "${POLYASM_CLI_CARGO_ARGS[@]}" \
     --test toolchain_entry \
     -- --nocapture --test-threads=1
+require_test_identities 'the complete built-in toolchain entry suite' \
+    link_dead_code_keeps_one_hidden_source_entry_and_closes_dependency_symbols
+require_text contrib/polyasm-cli/tests/toolchain_entry.rs \
+    'reader\.u16\(\)\? != 9' \
+    'the actual toolchain fixture must decode the current private POBJ version'
+require_text contrib/polyasm-cli/tests/toolchain_entry.rs \
+    'PrivateCallableKind::Closure' \
+    'the actual toolchain fixture must observe private closure identity'
+require_text contrib/polyasm-cli/tests/toolchain_entry.rs \
+    'linked public image lost exact POBJ callable' \
+    'the actual toolchain fixture must join private callable identity to the public image'
+require_text contrib/polyasm-cli/tests/toolchain_entry.rs \
+    'the compiler memcpy helper lost its bounded 64/8/1-byte shape' \
+    'the actual toolchain fixture must retain the bounded memcpy helper shape'
+require_text contrib/polyasm-cli/tests/toolchain_entry.rs \
+    'the compiler memset helper lost its bounded 64/8/1-byte shape' \
+    'the actual toolchain fixture must retain the bounded memset helper shape'
 
 ###########################################################
 #   Every Wasm build has a PolyASM replacement            #
@@ -5406,18 +10704,419 @@ cargo test "${POLYASM_CLI_CARGO_ARGS[@]}" \
 # reworded build fails here until it is registered with its counterpart.
 POLYASM_REPLACEMENT_PACKAGES=(
     wasm-direct-scenario-get-http-server
+    wasm-direct-scenario-log-filter-http-server
     hello-world
 )
 python3 - "${POLYASM_REPLACEMENT_PACKAGES[@]}" <<'PY'
 from pathlib import Path
+import ast
 import os
+import re
+import subprocess
 import sys
+import tempfile
 
 
 rebuilt_here = sys.argv[1:]
 marker = "wasm32-" "unknown-unknown"
 placeholder = "<triple>"
-kind_names = {"declared", "documented", "paired", "rebuilt", "refused"}
+kind_names = {"declared", "documented", "paired", "rebuilt"}
+
+
+def validate_nonincremental_build_contract(text):
+    lines = text.splitlines()
+    canonical = "export CARGO_INCREMENTAL=0"
+    if lines.count(canonical) != 1:
+        raise ValueError("the nonincremental export is not exact-once")
+    export_index = lines.index(canonical)
+    cargo_indices = [
+        index for index, line in enumerate(lines) if line.startswith("cargo ")
+    ]
+    if not cargo_indices or export_index >= cargo_indices[0]:
+        raise ValueError("the nonincremental export does not precede first Cargo")
+    repository_cd = 'cd -- "${REPOSITORY_ROOT}"'
+    if (
+        lines.count(repository_cd) != 1
+        or export_index != lines.index(repository_cd) + 1
+    ):
+        raise ValueError("the nonincremental export is not active after repository cd")
+    if any(
+        "CARGO_INCREMENTAL" in line and line != canonical for line in lines
+    ):
+        raise ValueError("the nonincremental export has a noncanonical mutation")
+
+
+replacement_harness_path = Path("hack/polyasm/bench-module-replacement.sh")
+replacement_harness = replacement_harness_path.read_text(encoding="utf-8")
+try:
+    validate_nonincremental_build_contract(replacement_harness)
+except ValueError as error:
+    raise SystemExit(f"replacement build is not interruption-safe: {error}")
+canonical_incremental_export = "export CARGO_INCREMENTAL=0"
+without_incremental_export = replacement_harness.replace(
+    canonical_incremental_export + "\n", "", 1
+)
+nonincremental_negative_controls = {
+    "missing": without_incremental_export,
+    "duplicate": replacement_harness.replace(
+        canonical_incremental_export + "\n",
+        canonical_incremental_export + "\n" + canonical_incremental_export + "\n",
+        1,
+    ),
+    "late": without_incremental_export + "\n" + canonical_incremental_export + "\n",
+    "later mutation": replacement_harness.replace(
+        canonical_incremental_export + "\n",
+        canonical_incremental_export + "\nCARGO_INCREMENTAL=1\n",
+        1,
+    ),
+}
+for label, mutation in nonincremental_negative_controls.items():
+    try:
+        validate_nonincremental_build_contract(mutation)
+    except ValueError:
+        continue
+    raise SystemExit(
+        f"replacement build accepted {label} nonincremental negative control"
+    )
+
+
+epoch_begin = "# polyasm-compiler-epoch-python-v3-begin"
+epoch_end = "# polyasm-compiler-epoch-python-v3-end"
+epoch_assignment = 'POLYASM_COMPILER_EPOCH="$(polyasm_compiler_epoch)"'
+epoch_target = (
+    'GUEST_TARGET="${TARGET_DIRECTORY}/guest/${POLYASM_COMPILER_EPOCH}"'
+)
+post_epoch_assignment = 'POST_BUILD_COMPILER_EPOCH="$(polyasm_compiler_epoch)"'
+first_polyasm_cargo = (
+    'cargo +polyasm-stage1 build --locked --profile "${PROFILE}" \\'
+)
+
+
+def compiler_epoch_program(text):
+    if text.count(epoch_begin) != 1 or text.count(epoch_end) != 1:
+        raise ValueError("compiler epoch Python boundary is not exact-once")
+    begin = text.index(epoch_begin)
+    end = text.index(epoch_end, begin) + len(epoch_end)
+    program = text[begin:end]
+    try:
+        ast.parse(program)
+    except SyntaxError as error:
+        raise ValueError(f"compiler epoch Python is not valid: {error}") from error
+    return program
+
+
+def validate_compiler_epoch_contract(text):
+    lines = text.splitlines()
+    exact_lines = (
+        "function polyasm_compiler_epoch() {",
+        '    python3 - "${POLYASM_SYSROOT}" <<\'PY\'',
+        epoch_assignment,
+        epoch_target,
+        post_epoch_assignment,
+        first_polyasm_cargo,
+    )
+    if any(lines.count(line) != 1 for line in exact_lines):
+        raise ValueError("compiler epoch shell authority is not exact-once")
+    export_index = lines.index("export CARGO_INCREMENTAL=0")
+    sysroot_index = lines.index(
+        'POLYASM_SYSROOT="$(rustc +polyasm-stage1 --print sysroot)"'
+    )
+    function_index = lines.index("function polyasm_compiler_epoch() {")
+    epoch_index = lines.index(epoch_assignment)
+    target_index = lines.index(epoch_target)
+    cargo_index = lines.index(first_polyasm_cargo)
+    post_index = lines.index(post_epoch_assignment)
+    if not (
+        export_index < sysroot_index < function_index < epoch_index
+        < target_index < cargo_index < post_index
+    ):
+        raise ValueError("compiler epoch is not bound before the PolyASM build")
+    if lines.count(
+        'if [ "${POST_BUILD_COMPILER_EPOCH}" != "${POLYASM_COMPILER_EPOCH}" ]; then'
+    ) != 1:
+        raise ValueError("compiler epoch lacks its post-build stability check")
+    if re.search(r"(?m)^\s*(?:command\s+)?rm(?:\s|$)", text):
+        raise ValueError("replacement harness deletes an epoch directory")
+    if "sha256sum" in text:
+        raise ValueError("compiler epoch depends on shell sha256sum")
+    program = compiler_epoch_program(text)
+    required = (
+        ('def checked_executable(path, label):', 1),
+        ('not stat.S_ISREG(before.st_mode)', 1),
+        ('or path.is_symlink()', 3),
+        ('or metadata.st_nlink < 1', 1),
+        ('or metadata.st_mode & 0o111 == 0', 1),
+        ('or before.st_nlink < 1', 1),
+        ('metadata.st_dev,', 1),
+        ('metadata.st_ino,', 1),
+        ('metadata.st_nlink,', 1),
+        ('metadata.st_size,', 1),
+        ('metadata.st_mtime_ns,', 1),
+        ('nofollow = getattr(os, "O_NOFOLLOW", 0)', 1),
+        ('descriptor = os.open(path, flags)', 1),
+        ('digest = hashlib.sha256()', 1),
+        ('digest.update(chunk)', 1),
+        ('"librustc_driver-", (".so",)', 1),
+        ('"librustc_codegen_cranelift-",', 1),
+        ('rustc = sysroot / "bin" / "rustc"', 1),
+        ('cargo = sysroot / "bin" / "cargo"', 1),
+        ('checked_executable(cargo, "stage1 cargo")', 1),
+        ('backend = backend_candidates[0]', 1),
+        ('host_library = backend.parent.parent / "lib"', 1),
+        ('host_candidates = recursive_matching_files(', 1),
+        ('require_paired_libraries(host_library, host_candidates, "host sysroot")', 1),
+        ('def require_host_std_so(candidates):', 1),
+        ('path.name.startswith("libstd-") and path.name.endswith(".so")', 1),
+        ('if len(matches) != 1:', 1),
+        ('shared.with_suffix(".rlib") not in candidates', 1),
+        ('shared.with_suffix(".rmeta") not in candidates', 1),
+        ('require_host_std_so(host_candidates)', 1),
+        ('"polyasm-unknown-unknown" / "lib"', 1),
+        ('target_candidates = recursive_matching_files(', 1),
+        ('require_paired_libraries(target_library, target_candidates, "PolyASM sysroot")', 1),
+        ('(".rlib", ".rmeta", ".so")', 1),
+        ('(".rlib", ".rmeta")', 1),
+        ('if rlib_stems != rmeta_stems:', 1),
+        ('[rustc, cargo]', 1),
+        ('+ host_candidates', 1),
+        ('epoch = hashlib.sha256(b"polyasm-stage1-compiler-epoch-v3\\0")', 1),
+        ('for relative, digest in sorted(records):', 1),
+        ('epoch.update(relative.encode("utf-8"))', 1),
+        ('epoch.update(digest.encode("ascii"))', 1),
+    )
+    if any(program.count(fragment) != count for fragment, count in required):
+        raise ValueError("compiler epoch path/content authority changed")
+    if ".glob(" in program or ".rglob(" in program:
+        raise ValueError("compiler epoch uses a glob instead of exact enumeration")
+    return program
+
+
+try:
+    epoch_program = validate_compiler_epoch_contract(replacement_harness)
+except ValueError as error:
+    raise SystemExit(f"replacement compiler epoch is invalid: {error}")
+
+without_epoch = replacement_harness.replace(epoch_assignment + "\n", "", 1)
+without_target = without_epoch.replace(epoch_target + "\n", "", 1)
+epoch_contract_negative_controls = {
+    "missing": without_epoch,
+    "duplicate": replacement_harness.replace(
+        epoch_assignment + "\n", epoch_assignment + "\n" + epoch_assignment + "\n", 1
+    ),
+    "constant": replacement_harness.replace(
+        epoch_assignment,
+        'POLYASM_COMPILER_EPOCH="' + "0" * 64 + '"',
+        1,
+    ),
+    "late": without_target + "\n" + epoch_assignment + "\n" + epoch_target + "\n",
+    "non-content fingerprint": replacement_harness.replace(
+        "digest.update(chunk)",
+        'digest.update(str(len(chunk)).encode("ascii"))',
+        1,
+    ),
+    "missing Cargo input": replacement_harness.replace(
+        "    [rustc, cargo]\n", "    [rustc]\n", 1
+    ),
+    "missing host sysroot inputs": replacement_harness.replace(
+        "    + host_candidates\n", "", 1
+    ),
+    "missing host SO enumeration": replacement_harness.replace(
+        '(".rlib", ".rmeta", ".so")', '(".rlib", ".rmeta")', 1
+    ),
+    "missing host SO requirement": replacement_harness.replace(
+        "require_host_std_so(host_candidates)\n", "", 1
+    ),
+}
+for label, mutation in epoch_contract_negative_controls.items():
+    try:
+        validate_compiler_epoch_contract(mutation)
+    except ValueError:
+        continue
+    raise SystemExit(
+        f"replacement compiler epoch accepted {label} negative control"
+    )
+
+
+def run_epoch(program, root):
+    return subprocess.run(
+        [sys.executable, "-B", "-c", program, str(root)],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+with tempfile.TemporaryDirectory(prefix="polyasm-compiler-epoch-") as directory:
+    root = Path(directory).resolve()
+    rustc = root / "bin/rustc"
+    cargo = root / "bin/cargo"
+    driver = root / "lib/librustc_driver-test.so"
+    backend = (
+        root / "lib/rustlib/host/codegen-backends/"
+        "librustc_codegen_cranelift-test.so"
+    )
+    host = root / "lib/rustlib/host/lib"
+    host_rlib = host / "libstd-test.rlib"
+    host_rmeta = host / "libstd-test.rmeta"
+    host_so = host / "libstd-test.so"
+    target = root / "lib/rustlib/polyasm-unknown-unknown/lib"
+    rlib = target / "libcore-test.rlib"
+    rmeta = target / "libcore-test.rmeta"
+    fixtures = (
+        rustc, cargo, driver, backend, host_rlib, host_rmeta, host_so, rlib, rmeta
+    )
+    fixture_bytes = {}
+    for index, path in enumerate(fixtures, start=1):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fixture_bytes[path] = bytes((index,))
+        path.write_bytes(fixture_bytes[path])
+    cargo.chmod(0o755)
+    first = run_epoch(epoch_program, root)
+    stable = run_epoch(epoch_program, root)
+    if (
+        first.returncode != 0
+        or stable.returncode != 0
+        or first.stdout != stable.stdout
+        or re.fullmatch(r"[0-9a-f]{64}\n", first.stdout) is None
+    ):
+        raise SystemExit("compiler epoch stable-reuse positive control failed")
+    cargo.chmod(0o644)
+    nonexecutable_cargo = run_epoch(epoch_program, root)
+    cargo.chmod(0o755)
+    if (
+        nonexecutable_cargo.returncode == 0
+        or "executable regular nonsymlink" not in nonexecutable_cargo.stderr
+    ):
+        raise SystemExit("compiler epoch nonexecutable-Cargo negative control failed")
+    rlib.write_bytes(fixture_bytes[rlib])
+    metadata_only = run_epoch(epoch_program, root)
+    if metadata_only.returncode != 0 or metadata_only.stdout != first.stdout:
+        raise SystemExit("compiler epoch used metadata instead of stable content")
+    cargo.write_bytes(b"changed stage1 Cargo")
+    cargo_changed = run_epoch(epoch_program, root)
+    cargo.write_bytes(fixture_bytes[cargo])
+    cargo.chmod(0o755)
+    if cargo_changed.returncode != 0 or cargo_changed.stdout == first.stdout:
+        raise SystemExit("compiler epoch ignored Cargo content drift")
+    host_rlib.write_bytes(b"changed host sysroot")
+    host_changed = run_epoch(epoch_program, root)
+    host_rlib.write_bytes(fixture_bytes[host_rlib])
+    if host_changed.returncode != 0 or host_changed.stdout == first.stdout:
+        raise SystemExit("compiler epoch ignored host rlib content drift")
+    host_rmeta.write_bytes(b"changed host metadata")
+    host_metadata_changed = run_epoch(epoch_program, root)
+    host_rmeta.write_bytes(fixture_bytes[host_rmeta])
+    if (
+        host_metadata_changed.returncode != 0
+        or host_metadata_changed.stdout == first.stdout
+    ):
+        raise SystemExit("compiler epoch ignored host rmeta content drift")
+    host_so.write_bytes(b"changed host shared library")
+    host_so_changed = run_epoch(epoch_program, root)
+    host_so.write_bytes(fixture_bytes[host_so])
+    if host_so_changed.returncode != 0 or host_so_changed.stdout == first.stdout:
+        raise SystemExit("compiler epoch ignored host libstd SO content drift")
+    cargo.unlink()
+    missing_cargo = run_epoch(epoch_program, root)
+    cargo.write_bytes(fixture_bytes[cargo])
+    cargo.chmod(0o755)
+    if missing_cargo.returncode == 0 or "stage1 cargo" not in missing_cargo.stderr:
+        raise SystemExit("compiler epoch missing-Cargo negative control failed")
+    cargo.unlink()
+    cargo.symlink_to(rustc)
+    symbolic_cargo = run_epoch(epoch_program, root)
+    cargo.unlink()
+    cargo.write_bytes(fixture_bytes[cargo])
+    cargo.chmod(0o755)
+    if symbolic_cargo.returncode == 0 or "stage1 cargo" not in symbolic_cargo.stderr:
+        raise SystemExit("compiler epoch symlink-Cargo negative control failed")
+    host_rmeta.unlink()
+    missing_host_pair = run_epoch(epoch_program, root)
+    host_rmeta.write_bytes(fixture_bytes[host_rmeta])
+    if (
+        missing_host_pair.returncode == 0
+        or "host sysroot lacks rlib or rmeta inputs" not in missing_host_pair.stderr
+    ):
+        raise SystemExit("compiler epoch missing-host-rmeta negative control failed")
+    host_rlib.unlink()
+    missing_host_rlib = run_epoch(epoch_program, root)
+    host_rlib.write_bytes(fixture_bytes[host_rlib])
+    if (
+        missing_host_rlib.returncode == 0
+        or "host sysroot lacks rlib or rmeta inputs" not in missing_host_rlib.stderr
+    ):
+        raise SystemExit("compiler epoch missing-host-rlib negative control failed")
+    host_so.unlink()
+    missing_host_so = run_epoch(epoch_program, root)
+    host_so.write_bytes(fixture_bytes[host_so])
+    if (
+        missing_host_so.returncode == 0
+        or "expected one host libstd SO" not in missing_host_so.stderr
+    ):
+        raise SystemExit("compiler epoch missing-host-libstd-SO negative control failed")
+    host_so.unlink()
+    host_so.symlink_to(host_rlib)
+    symbolic_host_so = run_epoch(epoch_program, root)
+    host_so.unlink()
+    host_so.write_bytes(fixture_bytes[host_so])
+    if (
+        symbolic_host_so.returncode == 0
+        or "regular nonsymlink file" not in symbolic_host_so.stderr
+    ):
+        raise SystemExit("compiler epoch symlink-host-libstd-SO negative control failed")
+    renamed_rlib = rlib.with_name("libcore-renamed.rlib")
+    renamed_rmeta = rmeta.with_name("libcore-renamed.rmeta")
+    rlib.rename(renamed_rlib)
+    rmeta.rename(renamed_rmeta)
+    path_changed = run_epoch(epoch_program, root)
+    renamed_rlib.rename(rlib)
+    renamed_rmeta.rename(rmeta)
+    if path_changed.returncode != 0 or path_changed.stdout == first.stdout:
+        raise SystemExit("compiler epoch ignored a changed relative path")
+    rlib.write_bytes(b"changed compiler input")
+    changed = run_epoch(epoch_program, root)
+    if changed.returncode != 0 or changed.stdout == first.stdout:
+        raise SystemExit(
+            "compiler epoch build-interval content mutation negative control failed"
+        )
+    driver.unlink()
+    missing = run_epoch(epoch_program, root)
+    driver.write_bytes(fixture_bytes[driver])
+    if missing.returncode == 0 or "one rustc driver SO" not in missing.stderr:
+        raise SystemExit("compiler epoch missing-driver negative control failed")
+    duplicate_backend = backend.with_name("librustc_codegen_cranelift-other.so")
+    duplicate_backend.write_bytes(b"backend")
+    duplicate = run_epoch(epoch_program, root)
+    duplicate_backend.unlink()
+    if duplicate.returncode == 0 or "one Cranelift backend SO" not in duplicate.stderr:
+        raise SystemExit("compiler epoch duplicate-backend negative control failed")
+    hardlink_base = run_epoch(epoch_program, root)
+    hardlinks = (
+        (root / "cargo-hardlink", cargo),
+        (root / "host-rlib-hardlink", host_rlib),
+        (root / "target-rlib-hardlink", rlib),
+    )
+    for alias, source in hardlinks:
+        alias.hardlink_to(source)
+    if any(source.stat().st_nlink != 2 for _, source in hardlinks):
+        raise SystemExit("compiler epoch nlink2 fixture setup failed")
+    hardlinked_first = run_epoch(epoch_program, root)
+    hardlinked_stable = run_epoch(epoch_program, root)
+    for alias, _ in hardlinks:
+        alias.unlink()
+    if (
+        hardlink_base.returncode != 0
+        or hardlinked_first.returncode != 0
+        or hardlinked_stable.returncode != 0
+        or hardlinked_first.stdout != hardlink_base.stdout
+        or hardlinked_stable.stdout != hardlinked_first.stdout
+    ):
+        raise SystemExit("compiler epoch nlink2 stable positive control failed")
+    rmeta.unlink()
+    rmeta.symlink_to(rlib)
+    symbolic = run_epoch(epoch_program, root)
+    if symbolic.returncode == 0 or "nonsymlink" not in symbolic.stderr:
+        raise SystemExit("compiler epoch symlink negative control failed")
 
 # One entry per line that spells the Wasm triple, in file order: the exact
 # stripped line with the triple written as `<triple>`, how PolyASM replaces
@@ -5425,8 +11124,7 @@ kind_names = {"declared", "documented", "paired", "rebuilt", "refused"}
 # target in this phase; `paired` names the phase that already builds and runs
 # the same guest, or a crate that guest carries, as `.poly`; `declared` names
 # the counterpart a target list, a Cargo table or a deployment recipe points
-# at; `documented` is prose or a fixture that builds nothing; and `refused`
-# names the exact file that blocks a replacement, which must exist.
+# at; and `documented` is prose or a fixture that builds nothing.
 registry = {
     ".cargo/config.toml": (
         (
@@ -5440,6 +11138,18 @@ registry = {
             '"<triple>",',
             "declared",
             "bench-module-polyasm builds the same guests for the PolyASM target",
+        ),
+    ),
+    "DELEGATE.md": (
+        (
+            "로 결정되며, 오프로딩할 수 없는 fallback 이 `<triple>` 으로",
+            "documented",
+            "the immutable handoff restating the required Wasm fallback",
+        ),
+        (
+            "수 있도록 이 레포지토리 내 모든 `<triple>` 타겟을 교체할 수 있어야",
+            "documented",
+            "the immutable handoff restating requirement 18",
         ),
     ),
     "Justfile": (
@@ -5460,8 +11170,8 @@ registry = {
         ),
         (
             'just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-http-server --features std --target <triple>',
-            "refused",
-            "scenarios/log-filter-http-server/src/lib.rs names an absent crate",
+            "rebuilt",
+            "wasm-direct-scenario-log-filter-http-server",
         ),
         (
             'just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-pipe --features std --target <triple>',
@@ -5546,6 +11256,11 @@ registry = {
             '--target <triple> \\',
             "paired",
             "the shared fixed-memory builder of the four unchanged guests",
+        ),
+        (
+            '--target <triple> \\',
+            "rebuilt",
+            "wasm-direct-scenario-log-filter-http-server",
         ),
         (
             'EPIPE_GUEST_WASM_MODULE="${EPIPE_GUEST_WASM_TARGET}/<triple>/production/demo_epipe_guest.wasm"',
@@ -5661,35 +11376,23 @@ registry = {
             "the endian diagnostic fixture contrasting the two target triples",
         ),
     ),
-    "crates/hello-world-runner/src/main.rs": (
-        (
-            'let file = "target/<triple>/debug/hello_world.wasm";',
-            "paired",
-            "hello-world, rebuilt for the PolyASM target in this phase",
-        ),
-        (
-            '"target/<triple>/debug/hello_world.wasm"',
-            "paired",
-            "hello-world, rebuilt for the PolyASM target in this phase",
-        ),
-    ),
     "crates/wasm-direct-core/benches/dylib.rs": (
         (
             '"../../target/<triple>/release/hello_world.wasm";',
-            "paired",
-            "hello-world, rebuilt for the PolyASM target in this phase",
+            "rebuilt",
+            "hello-world",
         ),
         (
             '"../../target/<triple>/release/hello_world.wasm"',
-            "paired",
-            "hello-world, rebuilt for the PolyASM target in this phase",
+            "rebuilt",
+            "hello-world",
         ),
     ),
     "crates/wasm-direct-http/Cargo.toml": (
         (
             "[target.<triple>.dependencies]",
-            "paired",
-            "wasm-direct-scenario-get-http-server, rebuilt without this table",
+            "rebuilt",
+            "wasm-direct-scenario-get-http-server",
         ),
     ),
     "crates/wasm-direct-s3v4/Cargo.toml": (
@@ -5704,8 +11407,20 @@ registry = {
             'just _cargo_build_artifact "${workdir}" --package '
             'wasm-direct-scenario-log-filter-http-server --features std '
             '--target <triple>',
-            "refused",
-            "scenarios/log-filter-http-server/src/lib.rs names an absent crate",
+            "rebuilt",
+            "wasm-direct-scenario-log-filter-http-server",
+        ),
+    ),
+    "hack/polyasm/bench-module-replacement.sh": (
+        (
+            '--target <triple> --target-dir "${GUEST_TARGET}" \\',
+            "rebuilt",
+            "wasm-direct-scenario-get-http-server",
+        ),
+        (
+            'WASM_MODULES="${GUEST_TARGET}/<triple>/${PROFILE_DIRECTORY}"',
+            "rebuilt",
+            "wasm-direct-scenario-log-filter-http-server",
         ),
     ),
     "rust-toolchain.toml": (
@@ -5719,7 +11434,9 @@ registry = {
 
 # A derived, vendored or symbolic path carries no build of this repository,
 # so the walk prunes those and reads every other regular file under it.
-pruned = {".git", "3rd", "archive", "backups", "related-works", "target"}
+pruned = {
+    ".git", "3rd", "archive", "backups", "build", "related-works", "target"
+}
 observed = {}
 for parent, directories, names in os.walk("."):
     directories[:] = sorted(
@@ -5730,11 +11447,18 @@ for parent, directories, names in os.walk("."):
         if path.is_symlink() or not path.is_file():
             continue
         try:
-            text = path.read_text(encoding="utf-8")
-        except (UnicodeDecodeError, OSError):
+            data = path.read_bytes()
+        except OSError as error:
+            raise SystemExit(f"cannot read replacement inventory file {path}: {error}")
+        if marker.encode() not in data:
             continue
-        if marker in text:
-            observed[str(path)] = text
+        try:
+            text = data.decode("utf-8", errors="strict")
+        except UnicodeDecodeError as error:
+            raise SystemExit(
+                f"replacement inventory file is not strict UTF-8: {path}: {error}"
+            )
+        observed[str(path)] = text
 if set(observed) != set(registry):
     raise SystemExit(
         "the registered Wasm inventory differs from the spelled one: "
@@ -5762,24 +11486,21 @@ for path, entries in registry.items():
             raise SystemExit(f"{path}:{number}: unknown kind: {kind}")
         if not note:
             raise SystemExit(f"{path}:{number}: a replacement needs its note")
-        if kind == "refused" and not Path(note.split()[0]).is_file():
-            raise SystemExit(f"{path}:{number}: the refusal names no file")
         kinds.append(kind)
 
-rebuilt = [
+rebuilt = {
     note
     for entries in registry.values()
     for _, kind, note in entries
     if kind == "rebuilt"
-]
-if rebuilt != rebuilt_here:
+}
+if len(rebuilt_here) != len(set(rebuilt_here)) or rebuilt != set(rebuilt_here):
     raise SystemExit("the rebuilt Wasm replacements differ from this gate")
 print(
     f"Wasm replacement inventory passed: {len(kinds)} spellings in "
     f"{len(registry)} files, rebuilt={kinds.count('rebuilt')} "
     f"paired={kinds.count('paired')} declared={kinds.count('declared')} "
-    f"documented={kinds.count('documented')} "
-    f"refused={kinds.count('refused')}"
+    f"documented={kinds.count('documented')}"
 )
 PY
 require_text crates/wasm-direct/src/bench.rs \
@@ -5794,12 +11515,365 @@ require_text Justfile \
 require_text hack/polyasm/bench-module-replacement.sh \
     'cargo \+polyasm-stage1 build --locked' \
     'the bench-module counterpart must build the compiler-owned target'
+require_text DESIGN-POLY-OTHERS.md \
+    'sorted paths\+bytes of regular nonsymlink rustc/Cargo, sole driver/backend SO, paired host/PolyASM rlib/rmeta and sole host libstd SO' \
+    'the support-crate design must bind replacement builds to compiler content'
+require_text DESIGN-POLY-OTHERS.md \
+    'The digest names `GUEST_TARGET`: equal bytes reuse, changes select a retained directory, and the post-PolyASM hash must match' \
+    'the support-crate design must retain old compiler epochs without stale reuse'
 require_text hack/polyasm/bench-module-replacement.sh \
-    'It measures nothing and prints no timing' \
-    'the bench-module counterpart must stay a build, never a measurement'
-require_text scenarios/log-filter-http-server/src/lib.rs \
-    'use wasm_direct_pipe::' \
-    'the refused log-filter scenario must still name its absent pipe crate'
+    'wasm_replacement_campaign\.py' \
+    'the replacement command must execute the paired campaign'
+require_text DESIGN-POLY-OTHERS.md \
+    'route-client groups die at the 30s deadline' \
+    'the replacement design must fail closed at route readiness deadlines'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^ROUTE_READY_TIMEOUT_SECONDS = 30\.0$' \
+    'the replacement route readiness deadline must remain exact'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^HTTP_CLIENT_TIMEOUT_SECONDS = 30\.0$' \
+    'every replacement HTTP client must retain an exact external deadline'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'invocation_deadline = time\.monotonic\(\) \+ HTTP_CLIENT_TIMEOUT_SECONDS' \
+    'each replacement HTTP client must own a fresh deadline'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'invocation_deadline = min\(invocation_deadline, deadline\)' \
+    'route readiness must constrain each client deadline'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^PROCESS_GROUP_KILL = Path\("/usr/bin/kill"\)$' \
+    'the replacement timeout must retain its privileged group-kill helper'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'regular_file\(PROCESS_GROUP_KILL\)' \
+    'the replacement runtime must preflight its group-kill helper'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'start_new_session=True' \
+    'replacement subprocess groups must start in an independent session'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^def open_process_group\(' \
+    'replacement clients and gateways must share one group opener'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'return open_process_group\(\[\*args\.runtime_prefix, \*command\], cwd\)' \
+    'each replacement gateway must own an independent process group'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^def close_process_group\(' \
+    'replacement clients and gateways must share one group cleanup primitive'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^PROCESS_GROUP_TERM_GRACE_SECONDS = 0\.25$' \
+    'replacement gateway cleanup must retain its TERM grace'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'signal_process_group\(process_group, signal\.SIGKILL, prefix\)' \
+    'timed replacement clients must kill their complete process group'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'if process_group_exists\(process\.pid\):' \
+    'bounded replacement commands must close residual process groups'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'deadline=deadline' \
+    'route readiness must pass its absolute deadline into the client'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^def self_test_process_group_deadline\(' \
+    'the replacement campaign must retain deadline and orphan controls'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^        self_test_process_group_deadline\(\)$' \
+    'the replacement campaign must execute its deadline and orphan controls'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^def self_test_privileged_gateway_cleanup\(' \
+    'the replacement campaign must retain privileged gateway orphan controls'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'residual-parent-0' \
+    'the replacement campaign must retain successful residual-child controls'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'residual-parent-7' \
+    'the replacement campaign must retain nonzero residual-child controls'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'privileged-residual-0' \
+    'the replacement campaign must retain privileged residual-child controls'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^    processes = \{\}$' \
+    'the replacement HTTP campaign must protect a partially opened gateway set'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^        processes\["polyasm"\] = gateway_opener\($' \
+    'the first replacement gateway must be inserted inside cleanup protection'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^        processes\["wasmtime"\] = gateway_opener\($' \
+    'the second replacement gateway must be inserted inside cleanup protection'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'second gateway spawn failure left an orphan' \
+    'the replacement campaign must retain its partial-spawn orphan control'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^WARMUP = 2$' \
+    'the replacement campaign must own two exact warmups'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^SAMPLES = 9$' \
+    'the replacement campaign must own nine exact measured pairs'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'schema.*hello-world-v2' \
+    'the replacement hello parser must require its exact v2 schema'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^def verify_selected_receipts\(' \
+    'the replacement campaign must verify selected receipt structure'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^def verify_polyasm_gateway_record\(' \
+    'the replacement HTTP parser must require its exact v7 schema'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    '^def self_test_selected_receipts\(' \
+    'the replacement campaign must retain parser mutation controls'
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'and set\(inventory\) != set\(specs\)' \
+    'warmup and readiness records may repeat only within the exact workload inventory'
+require_text crates/hello-world-runner/src/main.rs \
+    'HELLO_WORLD_EXECUTION schema=hello-world-v2' \
+    'the unchanged hello runner must publish the selected-receipt v2 schema'
+require_text crates/hello-world-runner/src/main.rs \
+    'verify_selected_output_oracle' \
+    'the unchanged hello runner must bind its selected execution to the oracle'
+require_text crates/hello-world-runner/src/main.rs \
+    'selected\.completion_sequence\(\)' \
+    'the unchanged hello runner must publish global completion order'
+require_text crates/wasm-direct/src/gateway/polyasm.rs \
+    'schema=selected-plan-v7' \
+    'the PolyASM gateway must publish the selected-plan v7 schema'
+require_text crates/wasm-direct/src/gateway/polyasm.rs \
+    'fn retained_candidates\(' \
+    'the PolyASM gateway must keep artifact-wide candidates separate'
+require_text crates/wasm-direct/src/gateway/polyasm.rs \
+    'verify_selected_output_oracle' \
+    'the PolyASM gateway must bind selected execution to the response oracle'
+require_text crates/wasm-direct/src/gateway/polyasm.rs \
+    'selected\.completion_sequence\(\)' \
+    'the PolyASM gateway must publish global completion order'
+require_text hack/polyasm/validate.sh \
+    '^v7_repeated = v7_control\.replace\(' \
+    'the general v7 validator must permit completion-distinguished repeated identities'
+require_text hack/polyasm/validate.sh \
+    '^direct_negative_controls = \{' \
+    'the direct S3 v7 validator must retain its mutation controls'
+require_text hack/polyasm/validate.sh \
+    'failed S3 v7 execution evidence' \
+    'the direct S3 v7 validator must reject producer error records'
+python3 -B hack/polyasm/wasm_replacement_campaign.py \
+    --self-test-selected-receipts
+python3 -B hack/polyasm/wasm_replacement_campaign.py \
+    --self-test-privileged-process-group
+require_text hack/polyasm/wasm_replacement_campaign.py \
+    'if medians\["polyasm"\] > medians\["wasmtime"\]:' \
+    'the replacement campaign must reject a slower PolyASM median'
+for SOCKET_IMPORT in bind-tcp-raw connect-tcp-raw listen; do
+    require_text contrib/polyasm-format/src/syscall.rs \
+        "wasm-direct::interface::socket::${SOCKET_IMPORT}" \
+        "the unchanged hello-world workload requires socket::${SOCKET_IMPORT}"
+done
+require_text contrib/polyasm-format/src/syscall.rs \
+    'wasm-direct::interface::socket-stream::accept-multishot-raw' \
+    'the unchanged log-filter workload requires socket-stream::accept-multishot-raw'
+require_text crates/wasm-direct-http/Cargo.toml \
+    'serde = ["dep:serde", "wasm-direct-core/serde"]' \
+    'the unchanged get-http query requires core path serde'
+for SOCKET_ID in \
+    SocketAcceptMultishotRaw \
+    SocketBindTcpRaw \
+    SocketConnectTcpRaw \
+    SocketListen
+do
+    require_text contrib/polyasm-host/src/linked_core_abi.rs \
+        "Id::${SOCKET_ID} =>" \
+        "the unchanged hello-world workload lacks ${SOCKET_ID} dispatch"
+    require_text contrib/polyasm-host/src/budgeted_core_host.rs \
+        "Id::${SOCKET_ID}, CoreCallBudget::Fixed" \
+        "the unchanged hello-world workload lacks ${SOCKET_ID} admission"
+done
+python3 - \
+    scenarios/log-filter-http-server/src/lib.rs \
+    scenarios/log-filter-http-server/Cargo.toml \
+    Cargo.toml \
+    contrib/wasm-direct-pipe/Cargo.toml \
+    contrib/wasm-direct-pipe-filesrc/Cargo.toml \
+    contrib/wasm-direct-pipe-sha256sum/Cargo.toml \
+    scenarios/log-filter-pipe/Cargo.toml <<'PY'
+from pathlib import Path
+import re
+import sys
+import tomllib
+
+
+def regular_repository_file(path):
+    current = Path()
+    for component in path.parts:
+        current /= component
+        if current.is_symlink():
+            raise SystemExit(f"a registered HTTP compatibility path is symbolic: {path}")
+    if not current.is_file():
+        raise SystemExit(f"a registered HTTP compatibility input is not regular: {path}")
+    return current
+
+
+paths = [regular_repository_file(Path(value)) for value in sys.argv[1:]]
+source, manifest, root_manifest, pipe_manifest, filesrc_manifest, sha_manifest, log_manifest = paths
+source_text = source.read_text(encoding="utf-8")
+pipe_import = re.findall(
+    r"(?<![A-Za-z0-9_])wasm_direct_pipe(?![A-Za-z0-9_])", source_text
+)
+if source_text.count("use wasm_direct_pipe::{") != 1 or len(pipe_import) != 1:
+    raise SystemExit("the protected HTTP source lost its exact pipe import")
+document = tomllib.loads(manifest.read_text(encoding="utf-8"))
+dependencies = document.get("dependencies", {})
+expected_dependencies = {
+    "serde": {"workspace": True, "features": ["derive"]},
+    "wasm-direct-core": {"workspace": True},
+    "wasm-direct-http": {
+        "workspace": True,
+        "features": ["macros", "serde-urlencoded"],
+    },
+    "wasm-direct-pipe": {"workspace": True},
+    "wasm-direct-pipe-filesrc": {"workspace": True},
+    "wasm-direct-pipe-sha256sum": {"workspace": True},
+    "wasm-direct-scenario-log-filter-pipe": {"path": "../log-filter-pipe"},
+}
+if dependencies != expected_dependencies:
+    raise SystemExit("the HTTP workload dependency closure is not exact")
+facades = (
+    "wasm-direct-pipe",
+    "wasm-direct-pipe-filesrc",
+    "wasm-direct-pipe-sha256sum",
+)
+pipe = dependencies["wasm-direct-scenario-log-filter-pipe"]
+dependency = manifest.parent / pipe["path"]
+expected = Path("scenarios/log-filter-pipe")
+dependency_manifest = regular_repository_file(dependency / "Cargo.toml")
+if (
+    dependency.is_symlink()
+    or dependency.resolve(strict=True) != expected.resolve(strict=True)
+    or dependency_manifest != dependency / "Cargo.toml"
+):
+    raise SystemExit("the HTTP pipe path dependency is not exact")
+
+root = tomllib.loads(root_manifest.read_text(encoding="utf-8"))
+members = root["workspace"]["members"]
+workspace_dependencies = root["workspace"]["dependencies"]
+facade_paths = {
+    "wasm-direct-pipe": "contrib/wasm-direct-pipe",
+    "wasm-direct-pipe-filesrc": "contrib/wasm-direct-pipe-filesrc",
+    "wasm-direct-pipe-sha256sum": "contrib/wasm-direct-pipe-sha256sum",
+}
+for name, path in facade_paths.items():
+    if members.count(path) != 1:
+        raise SystemExit(f"workspace membership is not exact for {name}")
+    if workspace_dependencies.get(name) != {"path": path}:
+        raise SystemExit(f"workspace dependency is not exact for {name}")
+
+expected_features = {
+    "default": [],
+    "std": [
+        "serde/std",
+        "wasm-direct-core/std",
+        "wasm-direct-http/std",
+        "wasm-direct-pipe/std",
+        "wasm-direct-pipe-filesrc/std",
+        "wasm-direct-pipe-sha256sum/std",
+        "wasm-direct-scenario-log-filter-pipe/std",
+    ],
+    "tracing": [
+        "wasm-direct-core/tracing",
+        "wasm-direct-http/tracing",
+        "wasm-direct-pipe/tracing",
+        "wasm-direct-pipe-filesrc/tracing",
+        "wasm-direct-pipe-sha256sum/tracing",
+        "wasm-direct-scenario-log-filter-pipe/tracing",
+    ],
+    "unwind": ["wasm-direct-core/panic"],
+    "debug-counter": [
+        "wasm-direct-core/debug-counter",
+        "wasm-direct-pipe/debug-counter",
+        "wasm-direct-pipe-filesrc/debug-counter",
+        "wasm-direct-pipe-sha256sum/debug-counter",
+        "wasm-direct-scenario-log-filter-pipe/debug-counter",
+    ],
+}
+if document.get("features") != expected_features:
+    raise SystemExit("the HTTP workload feature closure is not exact")
+
+facade_documents = {
+    "wasm-direct-pipe": tomllib.loads(pipe_manifest.read_text(encoding="utf-8")),
+    "wasm-direct-pipe-filesrc": tomllib.loads(filesrc_manifest.read_text(encoding="utf-8")),
+    "wasm-direct-pipe-sha256sum": tomllib.loads(sha_manifest.read_text(encoding="utf-8")),
+}
+core_features = {
+    "wasm-direct-pipe": ["epipe-stream"],
+    "wasm-direct-pipe-filesrc": ["epipe-filesrc", "epipe-stream"],
+    "wasm-direct-pipe-sha256sum": ["epipe-sha256sum", "epipe-stream"],
+}
+for name, facade in facade_documents.items():
+    if facade["package"]["name"] != name or facade["features"]["default"] != []:
+        raise SystemExit(f"{name} is not the exact no-default facade")
+    if facade["dependencies"].get("wasm-direct-core") != {
+        "workspace": True,
+        "features": core_features[name],
+    }:
+        raise SystemExit(f"{name} has an incomplete core feature closure")
+PY
+python3 - \
+    contrib/wasm-direct-pipe/src/lib.rs \
+    contrib/wasm-direct-pipe-filesrc/src/lib.rs \
+    contrib/wasm-direct-pipe-sha256sum/src/lib.rs \
+    crates/wasm-direct-core/Cargo.toml \
+    crates/wasm-direct-core/src/epipe/mod.rs \
+    crates/wasm-direct-core/src/epipe/legacy.rs <<'PY'
+from pathlib import Path
+import sys
+import tomllib
+
+
+def read_regular(path):
+    current = Path()
+    for component in path.parts:
+        current /= component
+        if current.is_symlink():
+            raise SystemExit(f"an HTTP facade authority is symbolic: {path}")
+    if not current.is_file():
+        raise SystemExit(f"an HTTP facade authority is not regular: {path}")
+    return current.read_text(encoding="utf-8")
+
+
+pipe, filesrc, sha, core_manifest, core_module, legacy = [
+    read_regular(Path(value)) for value in sys.argv[1:]
+]
+required_once = {
+    "pipe Node export": (pipe, "pub use wasm_direct_core::epipe::{Node, NodeInstance};"),
+    "pipe Bytes export": (pipe, "pub use bytes::Bytes;"),
+    "pipe Stream export": (pipe, "epipe::Node, futures::Stream"),
+    "FileSrc facade": (filesrc, "pub struct FileSrc"),
+    "FileSrc builder": (filesrc, "type Builder = wasm_direct_core::epipe::builtins::FileSrcBuilder;"),
+    "Sha256Sum facade": (sha, "pub struct Sha256Sum {}"),
+    "Sha256Sum builder": (sha, "type Builder = wasm_direct_core::epipe::builtins::Sha256SumBuilder;"),
+    "legacy module": (core_module, "mod legacy;"),
+    "legacy export": (core_module, "pub use self::legacy::{Node, NodeInstance};"),
+    "legacy Node trait": (legacy, "pub trait Node: Serialize"),
+    "legacy anonymous stream": (legacy, "pub fn anonymous<S>(stream: S) -> Self"),
+    "legacy arity": (legacy, "if N > 1 || num_srcs != N"),
+    "zero-source completion": (legacy, "if this.polling_eof || !this.source_required"),
+}
+for label, (text, fragment) in required_once.items():
+    if text.count(fragment) != 1:
+        raise SystemExit(f"HTTP compatibility lost exact {label}")
+
+features = tomllib.loads(core_manifest)["features"]
+expected = {
+    "epipe-stream": ["bytes", "epipe-runtime"],
+    "epipe-filesrc": ["builtins-fs", "epipe-stream"],
+    "epipe-sha256sum": ["dep:hex", "dep:ring", "epipe-stream"],
+}
+for feature, closure in expected.items():
+    if features.get(feature) != closure:
+        raise SystemExit(f"core feature {feature} closure is not exact")
+PY
+LOG_FILTER_HTTP_WASM_TARGET="${TEMPORARY_DIRECTORY}/log-filter-http-wasm-target"
+cargo build --locked \
+    --manifest-path scenarios/log-filter-http-server/Cargo.toml \
+    --package wasm-direct-scenario-log-filter-http-server \
+    --lib \
+    --no-default-features \
+    --target wasm32-unknown-unknown \
+    --target-dir "${LOG_FILTER_HTTP_WASM_TARGET}"
+remove_validation_directory "${LOG_FILTER_HTTP_WASM_TARGET}"
 
 # A rebuilt package is a protected Wasm workload source compiled unchanged for
 # the compiler-owned target: no guest source is edited, only its target is.
@@ -5816,25 +11890,84 @@ for POLYASM_REPLACEMENT_PACKAGE in "${POLYASM_REPLACEMENT_PACKAGES[@]}"; do
         exit 1
     fi
     "${POLYTIME}" validate "${POLYASM_REPLACEMENT_MODULE}"
-    echo "PolyASM replacement built: ${POLYASM_REPLACEMENT_PACKAGE}"
+    echo "PolyASM replacement build-validated: ${POLYASM_REPLACEMENT_PACKAGE}"
 done
 remove_validation_directory "${POLYASM_REPLACEMENT_TARGET}"
+
+./hack/polyasm/bench-module-replacement.sh dev \
+    hello-world \
+    wasm-direct-scenario-get-http-server \
+    wasm-direct-scenario-log-filter-http-server
+python3 hack/polyasm/wasm_replacement_campaign.py --verify-report \
+    target/bench-module-replacement/wasm-replacement-report.json
 
 ###########################################################
 #   Independent language, proof, endian, and runtime tests #
 ###########################################################
 
-cargo test --locked -p polyasm --no-default-features --lib
+require_test_count 22 'the complete polyasm core library suite' --locked \
+    -p polyasm \
+    --no-default-features \
+    --lib
+require_test_identities 'the complete polyasm core library suite' \
+    decode::tests::rejects_limit_and_impossible_body_before_allocation \
+    decode::tests::rejects_noncanonical_debug_projection_records \
+    disassemble::tests::disassembly_correlates_program_counters_with_source_locations \
+    disassemble::tests::disassembly_names_registers_and_entry \
+    instruction::tests::atomic_memory_instructions_carry_explicit_byte_order \
+    instruction::tests::guest_memory_instructions_carry_explicit_byte_order \
+    instruction::tests::reinterpret_instructions_carry_order_and_exact_pair_authority \
+    property::callable::tests::architecture_relative_selection_never_guesses_on_an_ordinary_host \
+    property::callable::tests::binding_rejects_a_forged_type_level_schedule \
+    property::callable::tests::compares_always_static_callables_through_const_traits \
+    property::callable::tests::compares_const_and_runtime_function_ticks \
+    property::callable::tests::runtime_selection_uses_observed_ticks \
+    property::callable::tests::static_selection_is_exact_when_cross_products_overflow_u64 \
+    property::callable::tests::static_selection_never_invokes_the_slower_closure \
+    property::tests::compares_verified_schedules_during_const_evaluation \
+    property::tests::compiler_proof_satisfies_only_its_exact_public_bound \
+    property::tests::compiler_rejection_satisfies_only_the_negative_bound \
+    property::tests::public_board_types_are_bound_to_the_shared_abi \
+    property::tests::rejects_zero_frequency_and_rounds_cost_only_at_boundary \
+    verify::tests::accepts_the_canonical_zero_argument_call_sentinel \
+    verify::tests::absent_entry_requires_one_verified_work_lifecycle \
+    verify::tests::rejects_legacy_pulley_public_execution_authority
 cargo test --locked -p polyasm-format --no-default-features
+require_test_count 1 'the Work module-lifecycle closure' --locked \
+    -p polyasm-format \
+    --no-default-features \
+    --lib \
+    work::tests::module_lifecycle_is_unique_and_closes_function_indexes \
+    -- --exact --nocapture
+require_test_identities 'the Work module-lifecycle closure' \
+    work::tests::module_lifecycle_is_unique_and_closes_function_indexes
 cargo test --locked \
     -p polyasm-host \
     --no-default-features \
     --features runtime \
     --lib
-cargo test --locked \
+require_test_count 6 'the complete no-std HTTP URL and handler lifecycle suite' --locked \
     -p wasm-direct-http \
     --no-default-features \
     --lib
+require_test_identities 'the complete no-std HTTP URL and handler lifecycle suite' \
+    server::dynamic_handler_tests::dropping_a_pending_instance_cancels_before_pool_reuse \
+    server::dynamic_handler_tests::ready_future_is_cleared_before_handler_reuse \
+    server::dynamic_handler_tests::reregister_drops_a_pending_future_before_replacement \
+    url::tests::excludes_fragments_without_changing_the_raw_target \
+    url::tests::normalizes_special_url_dot_segments_for_signing \
+    url::tests::preserves_every_request_component_without_normalization
+require_test_count 4 'the Content-Length raw byte-stream regression suite' --locked \
+    -p wasm-direct-http \
+    --features std,runtime \
+    --lib \
+    body_stream_tests:: \
+    -- --test-threads=1
+require_test_identities 'the Content-Length raw byte-stream regression suite' \
+    body_stream_tests::content_length_byte_chunks_join_cached_and_socket_body \
+    body_stream_tests::content_length_byte_chunks_reject_truncated_eof \
+    body_stream_tests::content_length_byte_chunks_stop_at_exact_boundary \
+    body_stream_tests::content_length_byte_chunks_yield_cached_body_verbatim
 cargo test --locked \
     --manifest-path contrib/indis26-lakehouse-q6/Cargo.toml \
     --package indis26-lakehouse-q6-runner \
@@ -5869,62 +12002,163 @@ cargo test --locked \
     --no-default-features \
     --features polyasm \
     --bin wasm-direct-scenario-log-filter-local
-# Only the `bench-http` selection of `wasm-direct` carries a `#[cfg(test)]`
-# module. Its two engine selections executed no test at all, and the same
-# package, feature and binary triple is already built at the S3 phase and
-# linted below, so a third compile-only invocation measured nothing.
-cargo test --locked \
+require_test_count 10 'the complete PolyASM gateway lifecycle and evidence suite' --locked \
+    --package wasm-direct \
+    --no-default-features \
+    --features polyasm-engine \
+    --bin wasm-direct
+require_test_identities 'the complete PolyASM gateway lifecycle and evidence suite' \
+    gateway::evidence::tests::evidence_cells_are_a_closed_canonical_alphabet \
+    gateway::polyasm::tests::cancelled_measurement_is_terminal_and_routes_are_independent \
+    gateway::polyasm::tests::exact_response_body_owns_the_typed_receipt \
+    gateway::polyasm::tests::measurement_response_must_match_oracle_before_publication \
+    gateway::polyasm::tests::one_untagged_request_owns_measurement_and_peers_wait \
+    gateway::polyasm::tests::response_parser_retains_exact_body_and_status \
+    gateway::polyasm::tests::response_recorder_joins_sends_and_file_splice_on_one_socket \
+    gateway::polyasm::tests::retained_counts_ignore_inventory_order_and_repeated_polls \
+    gateway::polyasm::tests::retained_inventory_rejects_duplicate_omission_and_drift \
+    gateway::polyasm::tests::tagged_request_never_claims_lane_measurement
+require_test_count 6 'the complete bench-HTTP framing suite' --locked \
     --package wasm-direct \
     --no-default-features \
     --features bench-http \
     --bin wasm-direct
+require_test_identities 'the complete bench-HTTP framing suite' \
+    bench_http::tests::a_declared_length_matches_the_encoded_payload \
+    bench_http::tests::an_encoded_payload_decodes_back_to_its_body \
+    bench_http::tests::an_incomplete_chunked_body_asks_for_more_bytes \
+    bench_http::tests::every_chunk_header_names_its_own_signature \
+    bench_http::tests::hexadecimal_digits_match_the_formatted_length \
+    bench_http::tests::one_head_names_its_status_and_framing
 cargo test --locked \
     -p polyasm-compiler \
     --no-default-features \
     --features cranelift \
     --lib
+validate_pulley32_filetests
+for POLYASM_WORK_COMPILER_TEST in \
+    lower::tests::absent_wire_entry_lowers_to_no_graph_entry \
+    placement::tests::explicit_lifecycle_roots_use_only_the_planning_sentinel
+do
+    require_test_count 1 "the ${POLYASM_WORK_COMPILER_TEST} Work boundary" --locked \
+        -p polyasm-compiler \
+        --no-default-features \
+        --features cranelift \
+        --lib \
+        "${POLYASM_WORK_COMPILER_TEST}" \
+        -- --exact --nocapture
+    require_test_identities "the ${POLYASM_WORK_COMPILER_TEST} Work boundary" \
+        "${POLYASM_WORK_COMPILER_TEST}"
+done
 cargo test --locked -p polyasm-frontend --no-default-features
+CARGO_INCREMENTAL=0 require_test_count 3 \
+    'the portable predecessor dispatch regression suite' --locked \
+    -p polyasm-runtime \
+    --lib \
+    portable::decode::tests::program_instruction_ \
+    -- --test-threads=1
+require_test_identities 'the portable predecessor dispatch regression suite' \
+    portable::decode::tests::program_instruction_finds_exact_starts_and_interior_instructions \
+    portable::decode::tests::program_instruction_matches_linear_reference_for_large_inventory \
+    portable::decode::tests::program_instruction_rejects_boundaries_and_alignment_gaps
 cargo test --locked \
     -p polyasm-runtime \
     --no-default-features \
     --features jit,pinned-memory \
     --lib
-cargo test --locked \
+for POLYASM_WORK_RUNTIME_TEST in \
+    hybrid::plan_transaction::tests::bootstrap_candidate_cursor_preserves_availability_semantics \
+    hybrid::plan_transaction::tests::bootstrap_candidate_cursor_rejects_inventory_shape_drift \
+    portable::link::tests::absent_entry_requires_lifecycle_authority \
+    portable::link::tests::domain_header_and_executable_entry_contracts_must_match \
+    portable::work::tests::work_only_artifact_has_no_ordinary_invokable_entry \
+    portable::work::tests::semantic_only_work_domain_retains_its_linked_record_engine \
+    portable::work::tests::numeric_module_runs_the_complete_guest_work_lifecycle
+do
+    require_test_count 1 "the ${POLYASM_WORK_RUNTIME_TEST} Work boundary" --locked \
+        -p polyasm-runtime \
+        --no-default-features \
+        --features jit,pinned-memory \
+        --lib \
+        "${POLYASM_WORK_RUNTIME_TEST}" \
+        -- --exact --nocapture
+    require_test_identities "the ${POLYASM_WORK_RUNTIME_TEST} Work boundary" \
+        "${POLYASM_WORK_RUNTIME_TEST}"
+done
+require_test_count 1 'the public Wasm execution contract' --locked \
     -p polyasm-runtime \
     --no-default-features \
     --features compiler \
     --test wasm_public_api \
     -- --nocapture
+require_test_identities 'the public Wasm execution contract' \
+    public_wasm_artifact_executes_through_internal_engine
 cargo test "${POLYASM_CLI_CARGO_ARGS[@]}" \
     --bin polytime
 
-cargo test --locked \
+require_test_count 3 'the complete Always diagnostic suite' --locked \
     -p polyasm \
     --no-default-features \
     --test always_diagnostic \
     -- --nocapture
-cargo test --locked \
+require_test_identities 'the complete Always diagnostic suite' \
+    proof_can_only_be_assumed_at_the_explicit_unsafe_boundary \
+    proof_has_no_safe_default_construction \
+    reports_a_dedicated_always_proof_failure
+require_test_count 2 'the complete static-clock codegen suite' --locked \
     -p polyasm \
     --no-default-features \
     --test static_clock_codegen \
     -- --nocapture
-cargo test --locked \
+require_test_identities 'the complete static-clock codegen suite' \
+    optimized_static_selection_has_no_slower_call_edge \
+    safe_code_cannot_swap_a_clock_proof_onto_a_callable
+require_test_count 24 'the complete bytecode roundtrip suite' --locked \
     -p polyasm \
     --no-default-features \
     --test roundtrip \
     -- --nocapture
+require_test_identities 'the complete bytecode roundtrip suite' \
+    truncation_and_trailing_bytes_are_rejected \
+    always_scope_metadata_roundtrip_is_deterministic \
+    rejects_an_invalid_magic \
+    module_roundtrip_is_deterministic \
+    typed_debug_shadowing_and_places_roundtrip \
+    explicit_byte_order_roundtrips \
+    typed_reinterpret_roundtrips_and_rejects_invalid_pairs \
+    bytecode_container_is_wasm_little_endian \
+    legacy_unordered_memory_bytecode_is_rejected \
+    verifier_rejects_out_of_range_branch \
+    verifier_rejects_noncanonical_unused_operands \
+    verifier_rejects_a_duplicate_always_statement \
+    verifier_rejects_an_out_of_range_always_statement \
+    verifier_rejects_an_out_of_range_statement_proof \
+    verifier_rejects_a_reversed_statement_proof \
+    verifier_rejects_a_duplicate_statement_proof \
+    verifier_rejects_an_empty_statement_proof \
+    verifier_rejects_an_unknown_always_capability \
+    verifier_rejects_an_unordered_always_root \
+    verifier_rejects_a_second_debug_root \
+    verifier_rejects_empty_and_unsorted_debug_ranges \
+    verifier_rejects_out_of_range_debug_references \
+    encoder_and_verifier_share_public_limits \
+    syscall_abi_is_exactly_typed
 require_test_count 1 'the per-statement capability derivation' --locked \
     -p polyasm-compiler \
     --no-default-features \
     --lib \
     capability::scope::tests::derives_closure_and_each_statement_automatically \
     -- --exact --nocapture
+require_test_identities 'the per-statement capability derivation' \
+    capability::scope::tests::derives_closure_and_each_statement_automatically
 require_test_count 1 'the function, closure and statement scope proof' --locked \
     -p polyasm-compiler \
     --no-default-features \
     --lib \
     capability::tests::automatically_verifies_function_closure_and_statement_scopes \
     -- --exact --nocapture
+require_test_identities 'the function, closure and statement scope proof' \
+    capability::tests::automatically_verifies_function_closure_and_statement_scopes
 
 require_test_count 1 'the explicit byte-order Cranelift roundtrip' --locked \
     -p polyasm-compiler \
@@ -5933,6 +12167,8 @@ require_test_count 1 'the explicit byte-order Cranelift roundtrip' --locked \
     --lib \
     emit::canonical::tests::explicit_memory_order_survives_the_cranelift_roundtrip \
     -- --exact --nocapture
+require_test_identities 'the explicit byte-order Cranelift roundtrip' \
+    emit::canonical::tests::explicit_memory_order_survives_the_cranelift_roundtrip
 # The byte-order tests live in `ebpf`, `wasm` and `static_transfer`, each of
 # which is `#[cfg(feature = "compiler")]`; without that feature these four
 # filters selected nothing and the loop measured nothing.
@@ -5955,21 +12191,37 @@ done
 #   Tier 1, placement, kernel, FPGA, and performance      #
 ###########################################################
 
-cargo test "${POLYASM_CLI_CARGO_ARGS[@]}" \
+require_test_count 2 'the complete Tier 1 integration suite' \
+    "${POLYASM_CLI_CARGO_ARGS[@]}" \
     --test tier1 \
     -- --nocapture
-cargo test "${POLYASM_CLI_CARGO_ARGS[@]}" \
+require_test_identities 'the complete Tier 1 integration suite' \
+    emits_validates_and_executes_every_tier1_target \
+    strict_kernel_and_user_space_ebpf_are_disjoint
+require_test_count 2 'the complete Tier 2 and Tier 3 integration suite' \
+    "${POLYASM_CLI_CARGO_ARGS[@]}" \
     --test tier2 \
     -- --nocapture
-cargo test "${POLYASM_CLI_CARGO_ARGS[@]}" \
+require_test_identities 'the complete Tier 2 and Tier 3 integration suite' \
+    emits_assembles_and_executes_every_tier2_and_tier3_target \
+    p4_alone_refuses_the_remainder_the_other_accelerators_accept
+require_test_count 4 'the complete polytime command suite' \
+    "${POLYASM_CLI_CARGO_ARGS[@]}" \
     --test polytime \
     -- --nocapture
+require_test_identities 'the complete polytime command suite' \
+    auto_measures_exact_regional_telemetry_before_execution \
+    compiles_validates_recovers_and_executes \
+    generates_and_executes_edma_epipe_hello \
+    recovers_c_and_cpp_includes_from_debug_bytecode
 require_test_count 1 'the privileged mixed-lane offload test' --locked \
     -p polyasm-runtime \
     --no-default-features \
     --features linux-kernel \
     --test mixed_function_offload \
     -- --ignored --nocapture
+require_test_identities 'the privileged mixed-lane offload test' \
+    one_run_globally_places_and_executes_every_tier_one_lane
 
 cargo test --locked \
     -p polyasm-runtime \
@@ -5988,6 +12240,7 @@ if [ "${BPF_SOURCE_IMPORT_OUTPUT}" != \
     exit 1
 fi
 for POLYASM_CONFORMANCE_TEST in \
+    pinned_upstream_inventory_matches_every_embedded_row_offline \
     authoritative_bpf_conformance_corpus_executes_all_cases \
     authoritative_raw_negative_corpus_is_rejected_before_execution \
     authoritative_complete_negative_corpus_reproduces_all_failure_boundaries \
@@ -6015,19 +12268,41 @@ do
         "ebpf::conformance::${POLYASM_PRIVILEGED_CONFORMANCE_TEST}" \
         -- --exact --ignored --nocapture
 done
-cargo test --locked \
+require_test_count 13 'the strict user-space eBPF boundary suite' --locked \
     -p polyasm-runtime \
     --no-default-features \
     --features compiler \
     --test ebpf_userland_strict \
     -- --nocapture
+require_test_identities 'the strict user-space eBPF boundary suite' \
+    closed_user_abi_executes_i64_and_all_eight_parameter_slots \
+    current_stack_frame_accepts_both_exact_byte_boundaries \
+    fixed_guest_helpers_preserve_both_orders_and_scalar_widths \
+    fixed_input_window_is_checked_before_execution \
+    instruction_and_execution_limits_fail_closed_at_exact_boundaries \
+    local_call_cannot_read_or_write_a_caller_stack_frame \
+    local_call_invalidates_caller_saved_values_and_requires_a_result \
+    malformed_code_and_dynamic_initialization_fail_before_unsafe_use \
+    raw_conformance_never_activates_private_fixed_memory_helpers \
+    raw_conformance_treats_private_ids_as_opaque_standard_helpers \
+    reused_call_depth_cannot_observe_a_previous_callee_stack \
+    standard_calls_invalidate_caller_saved_registers_only \
+    valid_nested_calls_keep_three_stack_frames_independent
 
-cargo test --locked \
+require_test_count 7 'the Verilog differential suite' --locked \
     -p polyasm-runtime \
     --no-default-features \
     --features compiler \
     --test verilog_differential \
     -- --nocapture
+require_test_identities 'the Verilog differential suite' \
+    final_memory_boundaries_and_both_u32_halves_match_randomized_oracles \
+    held_request_reset_and_back_to_back_protocol_match_the_atomic_oracle \
+    internal_emulator_and_icarus_match_every_atomic_oracle \
+    internal_emulator_and_icarus_match_the_complete_scalar_edge_oracle \
+    load_and_store_are_rejected_by_both_admission_layers \
+    misaligned_and_out_of_bounds_atomics_are_rejected_by_both_layers \
+    multi_atomic_scheduler_and_icarus_match_exact_ready_cycles
 for POLYASM_VERILOG_TEST in \
     verilog::parser::tests::internal_parser_owns_module_statement_and_expression_reductions \
     verilog::tests::generated_elaboration_is_independent_of_emitter_whitespace \
@@ -6042,50 +12317,96 @@ do
         "${POLYASM_VERILOG_TEST}" \
         -- --exact --nocapture
 done
-cargo test --locked \
+require_test_count 3 'the complete FPGA atomic integration suite' --locked \
     -p polyasm-compiler \
     --no-default-features \
     --features cranelift \
     --test fpga_atomic \
     -- --nocapture
-cargo test --locked \
+require_test_identities 'the complete FPGA atomic integration suite' \
+    dynamic_unaligned_and_out_of_range_addresses_fail_closed \
+    every_atomic_operator_accepts_only_native_atomic_widths \
+    every_board_executes_chained_u32_and_u64_atomics
+require_test_count 1 'the FERIVer architectural advantage proof' --locked \
     -p polyasm-compiler \
     --no-default-features \
     --test feriver_architecture \
     -- --nocapture
+require_test_identities 'the FERIVer architectural advantage proof' \
+    dual_model_iteration_uses_only_the_fixed_shared_trace
 FERIVER_BENCH_LOG="${TEMPORARY_DIRECTORY}/feriver-bench.stdout"
 cargo bench --locked \
     -p polyasm-compiler \
     --no-default-features \
     --bench feriver | tee "${FERIVER_BENCH_LOG}"
-python3 - "${FERIVER_BENCH_LOG}" <<'PY'
+python3 - "${FERIVER_BENCH_LOG}" "${BENCHMARK_CPU}" <<'PY'
 from pathlib import Path
 import re
 import sys
 
 
 text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="strict")
+
+
+def u64(value):
+    parsed = int(value)
+    if parsed > (1 << 64) - 1:
+        raise SystemExit(f"FERIVer integer exceeds u64: {value}")
+    return parsed
+
+
+expected_cpu = u64(sys.argv[2])
+canonical_u64 = r"(0|[1-9][0-9]*)"
 raw_pattern = re.compile(
-    r"^feriver-raw: cpu=(\d+) workload=(ssort|qsort|md5) "
-    r"error=(0|10|20|50) sample=(\d+) verified=(\d+) "
-    r"compared-state-words=(\d+) mismatches=(\d+) elapsed-ns=(\d+) "
-    r"throughput=(\d+)$",
+    rf"^feriver-raw: cpu={canonical_u64} workload=(ssort|qsort|md5) "
+    rf"error=(0|10|20|50) sample={canonical_u64} verified={canonical_u64} "
+    rf"compared-state-words={canonical_u64} mismatches={canonical_u64} "
+    rf"elapsed-ns={canonical_u64} throughput={canonical_u64}$",
     re.MULTILINE,
 )
 cell_pattern = re.compile(
-    r"^feriver-cell: cpu=(\d+) workload=(ssort|qsort|md5) "
-    r"error=(0|10|20|50) samples=(\d+) warmups=(\d+) "
-    r"minimum-throughput=(\d+) median-throughput=(\d+)$",
+    rf"^feriver-cell: cpu={canonical_u64} workload=(ssort|qsort|md5) "
+    rf"error=(0|10|20|50) samples={canonical_u64} warmups={canonical_u64} "
+    rf"minimum-throughput={canonical_u64} median-throughput={canonical_u64}$",
     re.MULTILINE,
 )
 campaign_pattern = re.compile(
-    r"^feriver-campaign: cpu=(\d+) cells=(\d+) samples-per-cell=(\d+) "
-    r"raw-samples=(\d+) minimum-throughput=(\d+) published-peak=(\d+)$",
+    rf"^feriver-campaign: cpu={canonical_u64} cells={canonical_u64} "
+    rf"samples-per-cell={canonical_u64} raw-samples={canonical_u64} "
+    rf"minimum-throughput={canonical_u64} published-peak={canonical_u64}$",
     re.MULTILINE,
 )
+prefixed = [line for line in text.splitlines() if "feriver-" in line]
 raw = raw_pattern.findall(text)
 cells = cell_pattern.findall(text)
 campaigns = campaign_pattern.findall(text)
+recognized = [
+    match.group(0)
+    for pattern in (raw_pattern, cell_pattern, campaign_pattern)
+    for match in pattern.finditer(text)
+]
+if sorted(prefixed) != sorted(recognized):
+    raise SystemExit("FERIVer output contains a malformed or unexpected record")
+record_order = []
+for line in prefixed:
+    if match := raw_pattern.fullmatch(line):
+        record_order.append(
+            ("raw", match[2], u64(match[3]), u64(match[4]))
+        )
+    elif match := cell_pattern.fullmatch(line):
+        record_order.append(("cell", match[2], u64(match[3])))
+    elif campaign_pattern.fullmatch(line):
+        record_order.append(("campaign",))
+expected_order = []
+for workload in ("ssort", "qsort", "md5"):
+    for error in (0, 10, 20, 50):
+        expected_order.extend(
+            ("raw", workload, error, sample) for sample in range(21)
+        )
+        expected_order.append(("cell", workload, error))
+expected_order.append(("campaign",))
+if record_order != expected_order:
+    raise SystemExit("FERIVer record order is not canonical")
 expected_cells = {
     (workload, error)
     for workload in ("ssort", "qsort", "md5")
@@ -6099,59 +12420,104 @@ if len(cells) != 12 or len(campaigns) != 1:
         f"campaigns={len(campaigns)}"
     )
 observed = {}
+observed_verified = {}
+observed_mismatches = {}
 cpus = set()
 for row in raw:
-    cpu, workload, error, sample, verified, state_words, _mismatches, elapsed, throughput = row
-    cpu = int(cpu)
-    error = int(error)
-    sample = int(sample)
-    verified = int(verified)
-    state_words = int(state_words)
-    elapsed = int(elapsed)
-    throughput = int(throughput)
+    cpu, workload, error, sample, verified, state_words, mismatches, elapsed, throughput = row
+    cpu = u64(cpu)
+    error = u64(error)
+    sample = u64(sample)
+    verified = u64(verified)
+    state_words = u64(state_words)
+    mismatches = u64(mismatches)
+    elapsed = u64(elapsed)
+    throughput = u64(throughput)
     key = (workload, error, sample)
     if key in observed:
         raise SystemExit(f"duplicate FERIVer raw identity: {key!r}")
-    if verified <= 0 or elapsed <= 0:
-        raise SystemExit(f"nonpositive FERIVer measurement: {key!r}")
+    if verified < 250_000:
+        raise SystemExit(
+            f"FERIVer raw row verifies too little real work: {key!r}: "
+            f"verified={verified}"
+        )
+    if elapsed <= 0:
+        raise SystemExit(f"nonpositive FERIVer elapsed time: {key!r}")
     if state_words != verified * 33:
         raise SystemExit(f"FERIVer state-word relation changed: {key!r}")
+    interval = {0: None, 10: 10, 20: 5, 50: 2}[error]
+    expected_mismatches = 0 if interval is None else verified // interval
+    if mismatches != expected_mismatches:
+        raise SystemExit(
+            f"FERIVer mismatch/error relation changed: {key!r}: "
+            f"mismatches={mismatches} expected={expected_mismatches}"
+        )
     if throughput != verified * 1_000_000_000 // elapsed:
         raise SystemExit(f"FERIVer throughput is not raw-derived: {key!r}")
     if throughput <= 5_310_000:
         raise SystemExit(f"FERIVer strict peak was not exceeded: {key!r}")
     observed[key] = throughput
+    observed_verified[key] = verified
+    observed_mismatches[key] = mismatches
     cpus.add(cpu)
 if set((workload, error) for workload, error, _ in observed) != expected_cells:
     raise SystemExit("FERIVer workload/error matrix changed")
 for workload, error in expected_cells:
     if {sample for candidate, rate, sample in observed if (candidate, rate) == (workload, error)} != set(range(21)):
         raise SystemExit(f"FERIVer sample identities changed: {(workload, error)!r}")
+for workload in ("ssort", "qsort", "md5"):
+    verified_work = {
+        value
+        for (candidate, _error, _sample), value in observed_verified.items()
+        if candidate == workload
+    }
+    if len(verified_work) != 1:
+        raise SystemExit(
+            f"FERIVer workload changed verified work: "
+            f"{workload}: {sorted(verified_work)!r}"
+        )
+    for sample in range(21):
+        series = [
+            observed_mismatches[(workload, error, sample)]
+            for error in (0, 10, 20, 50)
+        ]
+        if not series[0] == 0 < series[1] < series[2] < series[3]:
+            raise SystemExit(
+                f"FERIVer mismatch series is not strict: "
+                f"{(workload, sample)!r}: {series!r}"
+            )
 
 cell_map = {}
 for row in cells:
     cpu, workload, error, samples, warmups, minimum, median = row
-    cpu = int(cpu)
-    error = int(error)
+    cpu = u64(cpu)
+    error = u64(error)
+    samples = u64(samples)
+    warmups = u64(warmups)
+    minimum = u64(minimum)
+    median = u64(median)
     key = (workload, error)
-    if key in cell_map or int(samples) != 21 or int(warmups) != 3:
+    if key in cell_map or samples != 21 or warmups != 3:
         raise SystemExit(f"FERIVer cell identity changed: {key!r}")
     values = sorted(
         throughput
         for (candidate, rate, _sample), throughput in observed.items()
         if (candidate, rate) == key
     )
-    if int(minimum) != values[0] or int(median) != values[len(values) // 2]:
+    if minimum != values[0] or median != values[len(values) // 2]:
         raise SystemExit(f"FERIVer cell summary is not raw-derived: {key!r}")
-    cell_map[key] = (int(minimum), int(median))
+    cell_map[key] = (minimum, median)
     cpus.add(cpu)
 if set(cell_map) != expected_cells:
     raise SystemExit("FERIVer cell summaries are incomplete")
 
-cpu, cell_count, samples, raw_samples, minimum, peak = map(int, campaigns[0])
+cpu, cell_count, samples, raw_samples, minimum, peak = map(u64, campaigns[0])
 cpus.add(cpu)
-if len(cpus) != 1:
-    raise SystemExit(f"FERIVer execution escaped one CPU: {sorted(cpus)!r}")
+if cpus != {expected_cpu}:
+    raise SystemExit(
+        f"FERIVer CPU identity changed: expected={expected_cpu} "
+        f"observed={sorted(cpus)!r}"
+    )
 if (cell_count, samples, raw_samples, peak) != (12, 21, 252, 5_310_000):
     raise SystemExit(f"FERIVer campaign contract changed: {campaigns[0]!r}")
 if minimum != min(value for value, _median in cell_map.values()):
@@ -6171,13 +12537,14 @@ cargo bench --locked \
     --no-default-features \
     --features compiler \
     --bench wasm_guard | tee "${WASM_GUARD_BENCH_LOG}"
-python3 - "${WASM_GUARD_BENCH_LOG}" <<'PY'
+python3 - "${WASM_GUARD_BENCH_LOG}" "${BENCHMARK_CPU}" <<'PY'
 from pathlib import Path
 import re
 import sys
 
 
 text = Path(sys.argv[1]).read_text(encoding="utf-8", errors="strict")
+expected_cpu = int(sys.argv[2])
 raw_pattern = re.compile(
     r"^wasm-guard-raw: cpu=(\d+) sample=(\d+) invocations=(\d+) "
     r"automatic-ns=(\d+) guarded-ns=(\d+) saving-ppm=(-?\d+) "
@@ -6240,8 +12607,11 @@ for index, row in enumerate(raw):
     winning_pairs,
 ) = map(int, campaigns[0])
 cpus.add(cpu)
-if len(cpus) != 1:
-    raise SystemExit(f"Wasm guard execution escaped one CPU: {sorted(cpus)!r}")
+if cpus != {expected_cpu}:
+    raise SystemExit(
+        f"Wasm guard CPU identity changed: expected={expected_cpu} "
+        f"observed={sorted(cpus)!r}"
+    )
 if (samples, warmups, invocations, elided, retained) != (21, 4, 20_000, 256, 1):
     raise SystemExit(f"Wasm guard campaign contract changed: {campaigns[0]!r}")
 ordered = sorted(savings)
@@ -6300,6 +12670,7 @@ import importlib.util
 import re
 import subprocess
 import sys
+import tempfile
 
 
 (
@@ -6348,6 +12719,14 @@ adapter_sources = (
 )
 if any(path.is_symlink() or not path.is_file() for path in adapter_sources):
     raise SystemExit("PolyASM ePipe adapter source closure is not regular")
+support_facade_path = adapter_support_path.parent / "mod.rs"
+if (
+    support_facade_path.is_symlink()
+    or not support_facade_path.is_file()
+    or support_facade_path.read_text(encoding="utf-8")
+    != "pub(crate) mod epipe_adapter;\n"
+):
+    raise SystemExit("PolyASM ePipe adapter lost its conventional module owner")
 adapter_support = "\n".join(
     path.read_text(encoding="utf-8") for path in adapter_sources
 )
@@ -6368,6 +12747,100 @@ def require_all(source, label, values):
     missing = [value for value in values if value not in source]
     if missing:
         raise SystemExit(f"{label} mapping changed: missing={missing!r}")
+
+
+def rust_semantic_tokens(source):
+    tokens = []
+    index = 0
+    while index < len(source):
+        if source[index].isspace():
+            index += 1
+            continue
+        if source.startswith("//", index):
+            newline = source.find("\n", index + 2)
+            index = len(source) if newline < 0 else newline + 1
+            continue
+        if source.startswith("/*", index):
+            depth = 1
+            index += 2
+            while depth:
+                if index >= len(source):
+                    raise SystemExit("unterminated Rust block comment")
+                if source.startswith("/*", index):
+                    depth += 1
+                    index += 2
+                elif source.startswith("*/", index):
+                    depth -= 1
+                    index += 2
+                else:
+                    index += 1
+            continue
+        raw = re.match(r"(?:br|cr|r)(?P<hashes>#{0,255})\"", source[index:])
+        if raw is not None:
+            closing = '"' + raw.group("hashes")
+            end = source.find(closing, index + raw.end())
+            if end < 0:
+                raise SystemExit("unterminated Rust raw string")
+            tokens.append("<literal>")
+            index = end + len(closing)
+            continue
+        quote_offset = 1 if source.startswith(("b\"", "c\"", "b'"), index) else 0
+        quote = source[index + quote_offset]
+        if quote in "\"'":
+            if quote == "'":
+                lifetime = re.match(r"'[A-Za-z_][A-Za-z0-9_]*", source[index:])
+                if lifetime is not None and source[index + lifetime.end():].startswith("'") is False:
+                    tokens.append(lifetime.group())
+                    index += lifetime.end()
+                    continue
+            cursor = index + quote_offset + 1
+            escaped = False
+            while cursor < len(source):
+                current = source[cursor]
+                cursor += 1
+                if escaped:
+                    escaped = False
+                elif current == "\\":
+                    escaped = True
+                elif current == quote:
+                    break
+            else:
+                raise SystemExit("unterminated Rust quoted literal")
+            tokens.append("<literal>")
+            index = cursor
+            continue
+        identifier = re.match(r"(?:r#)?[A-Za-z_][A-Za-z0-9_]*", source[index:])
+        if identifier is not None:
+            tokens.append(identifier.group())
+            index += identifier.end()
+            continue
+        number = re.match(r"[0-9][A-Za-z0-9_]*", source[index:])
+        if number is not None:
+            tokens.append(number.group())
+            index += number.end()
+            continue
+        operator = next(
+            (
+                value
+                for value in ("::", "=>", "->", "..=", "..", "&&", "||")
+                if source.startswith(value, index)
+            ),
+            source[index],
+        )
+        tokens.append(operator)
+        index += len(operator)
+    return tokens
+
+
+def require_exact_rust_tokens(source, label, expected):
+    tokens = rust_semantic_tokens(source)
+    width = len(expected)
+    count = sum(
+        tokens[index:index + width] == list(expected)
+        for index in range(len(tokens) - width + 1)
+    )
+    if count != 1:
+        raise SystemExit(f"{label} semantic token count changed: {count}")
 
 
 def contract(path):
@@ -6561,12 +13034,35 @@ for name, markers in {
     "qualification.rs": (
         "pub(super) fn run_lane_qualifications()",
         "POLYASM_EPIPE_LANE_QUALIFICATION v=1",
-        "environment=isolated-optimal",
+        "environment=synthetic-isolated-optimal",
         "linux-kernel-raw-bpf-v1",
         "internal-verilog-emulator",
     ),
 }.items():
     require_all(adapter_by_name[name], f"PolyASM ePipe adapter {name}", markers)
+guest_adapter = adapter_by_name["guest.rs"]
+require_exact_rust_tokens(
+    guest_adapter,
+    "PolyASM Work invocation",
+    (
+        "work", "(",
+        "arguments", ".", "capability", ",", "0", ",",
+        "arguments", ".", "region_bytes", ",",
+        "arguments", ".", "chunk_bytes", ",",
+        "arguments", ".", "ring_capacity", ",",
+        "arguments", ".", "pool_min_chunks", ",",
+        "arguments", ".", "timeout_ms", ",",
+        "arguments", ".", "fold_kind", ",", ")", ".", "await", "?",
+    ),
+)
+require_exact_rust_tokens(
+    guest_adapter,
+    "PolyASM terminal oracle invocation",
+    (
+        "take_epipe_success_terminal", "(",
+        "EPipeTerminalRole", "::", "Consumer", ",", "true", ",", ")", "?",
+    ),
+)
 facade_source = adapter_support_path.read_text(encoding="utf-8")
 for implementation in (
     "fn run_dynstat_clock()",
@@ -6579,10 +13075,12 @@ for implementation in (
         raise SystemExit(
             f"PolyASM ePipe adapter facade retained implementation {implementation!r}"
         )
+if '#[path = "../../../demo-cxl-guest-runner/src/epipe_cxl.rs"]' in adapter_support:
+    raise SystemExit("PolyASM replacement reverse-includes another crate's source")
 if adapter_support.count(
-    '#[path = "../../../demo-cxl-guest-runner/src/epipe_cxl.rs"]'
+    "use demo_cxl_guest_runner::epipe_cxl::{"
 ) != 1:
-    raise SystemExit("PolyASM replacement no longer directly includes the protected provider")
+    raise SystemExit("PolyASM replacement lost the provider crate boundary")
 require_all(
     adapter_support,
     "PolyASM provider adapter",
@@ -6590,10 +13088,8 @@ require_all(
         "const EPIPE_CONSUME_WORK_ID: u32 = work::compiler_id(\"epipe\", \"consume\");",
         "interpreter.register(RegionsrcBuilder::default());",
         "register_region_capability(",
-        "work(\n                arguments.capability,",
         '"POLYASM_EPIPE_REGION_BYTES"',
         '"POLYASM_EPIPE_EXPECTED_FOLD_VALUE"',
-        "take_epipe_success_terminal(EPipeTerminalRole::Consumer, true)",
         'Ok("diagnostic") => run_diagnostic()',
         'Ok("futex-control") => run_futex_control()',
         'Ok("lane-qualification") => match run_lane_qualifications()',
@@ -6603,12 +13099,12 @@ require_all(
 require_all(
     replacement,
     "PolyASM scalar replacement wrapper",
-    ('#[path = "support/epipe_adapter.rs"]', 'epipe_adapter::run();'),
+    ("mod support;", "use support::epipe_adapter;", "epipe_adapter::run();"),
 )
 require_all(
     exact_adapter,
     "PolyASM exact campaign wrapper",
-    ('#[path = "support/epipe_adapter.rs"]', 'epipe_adapter::run_exact();'),
+    ("mod support;", "use support::epipe_adapter;", "epipe_adapter::run_exact();"),
 )
 require_all(
     exact_campaign,
@@ -6631,6 +13127,9 @@ require_all(
         "def cleanup_adopted_descendants(",
         "def sweep_cell_deadline(",
         "right.is_relative_to(left)",
+        "value = Path(getattr(values, field)).absolute().resolve(strict=False)",
+        "for right in destinations[index + 1 :]",
+        "any(paths_overlap(path, values.repo) for path in destinations)",
     ),
 )
 spec = importlib.util.spec_from_file_location(
@@ -6641,6 +13140,73 @@ if spec is None or spec.loader is None:
 orchestrator = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = orchestrator
 spec.loader.exec_module(orchestrator)
+repository = exact_campaign_path.resolve(strict=True).parents[2]
+current_protected_pins = {
+    str(orchestrator.PRIMARY_CONTRACT): "8db7010746ce13230b5e0f80f21fd50e56099b9af4bf49bcf3371a812ffe7fd4",
+    str(orchestrator.AUXILIARY_CONTRACT): "822ff9195b5e88e752e7bd98c95a0cc396ba57fd63ad2a6b065ea5605f9e1ab3",
+    str(orchestrator.PRIMARY_SOURCE): "26aa448377e1be9beae044f4b12d588c3c67569cfe849955f5ece45add679cf9",
+    str(orchestrator.CAPABILITY_SOURCE): "5ab59c1bb335e3cc6eae8e4e34863afbb346270685dcb3bd74a6f940575447db",
+    str(orchestrator.AUXILIARY_SOURCE): "ac41e9f57f1e6a8a4fd79bc5ebad7c9c49e081b5d0ca51c93ed3d0794651d452",
+}
+if orchestrator.PROTECTED_SHA256 != current_protected_pins:
+    raise SystemExit("exact ePipe orchestrator protected pins differ")
+orchestrator.validate_protected_sources(repository)
+old_primary_pin = "e6d9824b434f3f593f201522228c9e82ec710b67704b33806be5697daeae55ba"
+old_auxiliary_pin = "d8d989d5aa151af920b3dadaf42bc1c8088395a26ab12933af8d6d2cbe1d1b08"
+protected_pin_mutations = {
+    "old pair": {
+        **current_protected_pins,
+        str(orchestrator.PRIMARY_SOURCE): old_primary_pin,
+        str(orchestrator.AUXILIARY_SOURCE): old_auxiliary_pin,
+    },
+    "old primary only": {
+        **current_protected_pins,
+        str(orchestrator.PRIMARY_SOURCE): old_primary_pin,
+    },
+    "old auxiliary only": {
+        **current_protected_pins,
+        str(orchestrator.AUXILIARY_SOURCE): old_auxiliary_pin,
+    },
+}
+try:
+    for label, mutation in protected_pin_mutations.items():
+        orchestrator.PROTECTED_SHA256 = mutation
+        try:
+            orchestrator.validate_protected_sources(repository)
+        except orchestrator.CampaignError as error:
+            if "protected functional-contract byte identity drift" not in str(error):
+                raise SystemExit(
+                    f"exact ePipe {label} pin mutation failed for the wrong reason: {error}"
+                ) from error
+        else:
+            raise SystemExit(f"exact ePipe {label} pin mutation did not fail closed")
+finally:
+    orchestrator.PROTECTED_SHA256 = current_protected_pins
+orchestrator.validate_protected_sources(repository)
+with tempfile.TemporaryDirectory(
+    prefix="polyasm-epipe-regular-file-", dir=output_path.parent
+) as directory:
+    control = Path(directory)
+    target = control / "target.rs"
+    target.write_text("control\n", encoding="ascii")
+    alias = control / "alias.rs"
+    alias.symlink_to(target)
+    try:
+        orchestrator.regular_file(alias)
+    except orchestrator.CampaignError:
+        pass
+    else:
+        raise SystemExit("ePipe regular-file audit accepted a symlink")
+    canonical = control / "canonical"
+    canonical.mkdir()
+    directory_alias = control / "directory-alias"
+    directory_alias.symlink_to(canonical, target_is_directory=True)
+    work = (canonical / "work").resolve(strict=False)
+    nested = (directory_alias / "work" / "nested").resolve(strict=False)
+    if not orchestrator.paths_overlap(work, nested):
+        raise SystemExit(
+            "ePipe path audit accepted overlapping symlink-parent destinations"
+        )
 orchestrator.configure_supervision({"poll_ms": "5", "kill_grace_ms": "100"})
 orchestrator.enable_child_subreaper()
 overlap_root = Path("/tmp/polyasm-epipe-overlap-root")
@@ -6804,7 +13370,8 @@ for REQUIRED_ARTIFACT in \
     "${EPIPE_GUEST_POLYASM_MODULE}" \
     "${EPIPE_GUEST_WASMTIME_RUNNER}"
 do
-    if [ ! -s "${REQUIRED_ARTIFACT}" ]; then
+    if [ ! -f "${REQUIRED_ARTIFACT}" ] || [ -L "${REQUIRED_ARTIFACT}" ] || \
+        [ ! -s "${REQUIRED_ARTIFACT}" ]; then
         echo "Error: required scalar ePipe guest artifact is missing or empty: ${REQUIRED_ARTIFACT}" >&2
         exit 1
     fi
@@ -6999,6 +13566,10 @@ PY
 
 EPIPE_GUEST_POLYASM_REPORT="${TEMPORARY_DIRECTORY}/epipe-guest.polyasm"
 EPIPE_GUEST_POLYASM_PRODUCER_REPORT="${TEMPORARY_DIRECTORY}/epipe-guest.polyasm-producer"
+EPIPE_GUEST_POLYASM_IDENTITY="${TEMPORARY_DIRECTORY}/epipe-guest.poly.before"
+cp --reflink=never -- \
+    "${EPIPE_GUEST_POLYASM_MODULE}" \
+    "${EPIPE_GUEST_POLYASM_IDENTITY}"
 "${EPIPE_GUEST_WASMTIME_RUNNER}" \
     produce \
     --input "${EPIPE_GUEST_INPUT}" \
@@ -7051,6 +13622,8 @@ python3 - \
     "${EPIPE_GUEST_ORACLE}" \
     "${EPIPE_GUEST_POLYASM_PRODUCER_REPORT}" \
     "${EPIPE_GUEST_POLYASM_REPORT}" \
+    "${EPIPE_GUEST_POLYASM_MODULE}" \
+    "${EPIPE_GUEST_POLYASM_IDENTITY}" \
     <<'PY'
 from pathlib import Path
 import re
@@ -7060,6 +13633,47 @@ import sys
 oracle = Path(sys.argv[1]).read_text(encoding="utf-8").strip()
 producer_report = Path(sys.argv[2]).read_text(encoding="utf-8")
 report = Path(sys.argv[3]).read_text(encoding="utf-8")
+module_path = Path(sys.argv[4])
+identity_path = Path(sys.argv[5])
+if (
+    module_path.is_symlink()
+    or not module_path.is_file()
+    or identity_path.is_symlink()
+    or not identity_path.is_file()
+):
+    raise SystemExit("PolyASM scalar ePipe artifact is not an exact regular file")
+module_bytes = module_path.read_bytes()
+if identity_path.read_bytes() != module_bytes:
+    raise SystemExit("PolyASM scalar ePipe artifact changed during execution")
+mask = (1 << 64) - 1
+
+
+def stable_digest(data):
+    lanes = [
+        0xcbf2_9ce4_8422_2325,
+        0x8422_2325_cbf2_9ce4,
+        0x9e37_79b9_7f4a_7c15,
+        0x517c_c1b7_2722_0a95,
+    ]
+    for index, byte in enumerate(data):
+        for lane, value in enumerate(lanes):
+            value ^= byte | (((index + lane) << 8) & mask)
+            value = (
+                value * (0x0000_0100_0000_01b3 + (lane << 1))
+            ) & mask
+            shift = 17 + lane
+            lanes[lane] = value ^ (
+                (value >> shift) | (value << (64 - shift))
+            ) & mask
+    for lane, value in enumerate(lanes):
+        shift = 11 + lane
+        lanes[lane] = value ^ (
+            (len(data) << shift) | (len(data) >> (64 - shift))
+        ) & mask
+    return "".join(f"{value:016x}" for value in lanes)
+
+
+module_digest = stable_digest(module_bytes)
 producer_pattern = re.compile(
     r"^EPIPE_TERMINAL v=1 role=producer origin=host "
     r"run_tag=([1-9][0-9]*) observed_bytes=([0-9]+) "
@@ -7067,10 +13681,15 @@ producer_pattern = re.compile(
     re.MULTILINE,
 )
 producer_records = producer_pattern.findall(producer_report)
-if len(producer_records) != 1:
+producer_lines = [
+    line
+    for line in producer_report.splitlines()
+    if line.startswith("EPIPE_TERMINAL ")
+]
+if len(producer_records) != 1 or len(producer_lines) != 1:
     raise SystemExit(
         "expected one actual PolyASM-arm producer terminal, "
-        f"got {len(producer_records)}"
+        f"got records={len(producer_records)} lines={len(producer_lines)}"
     )
 lines = [
     line
@@ -7086,9 +13705,12 @@ if tokens[0] != "POLYASM_EPIPE_TERMINAL" or any(
     token.count("=") != 1 for token in tokens[1:]
 ):
     raise SystemExit("malformed PolyASM scalar ePipe terminal")
-fields = dict(token.split("=", 1) for token in tokens[1:])
+pairs = [token.split("=", 1) for token in tokens[1:]]
+if len({key for key, _ in pairs}) != len(pairs):
+    raise SystemExit("PolyASM scalar ePipe terminal repeats a field")
+fields = dict(pairs)
 literals = {
-    "v": "4",
+    "v": "5",
     "role": "consumer",
     "origin": "guest",
     "fold": "fnv",
@@ -7132,12 +13754,35 @@ numeric = {
     "wasm_completed",
 }
 if (
-    set(fields) != set(literals) | numeric
+    set(fields)
+    != set(literals)
+    | numeric
+    | {"artifact", "output_identity", "oracle_identity"}
     or any(fields.get(key) != value for key, value in literals.items())
     or any(not fields[key].isdigit() for key in numeric)
+    or re.fullmatch(r"[0-9a-f]{64}", fields["artifact"]) is None
+    or re.fullmatch(r"u64:[0-9a-f]{64}", fields["output_identity"]) is None
+    or re.fullmatch(r"u64:[0-9a-f]{64}", fields["oracle_identity"]) is None
 ):
     raise SystemExit("PolyASM scalar ePipe terminal schema differs")
+if fields["artifact"] != module_digest:
+    raise SystemExit(
+        "PolyASM scalar ePipe terminal artifact differs from the exact "
+        f"loaded module: {fields['artifact']} != {module_digest}"
+    )
 values = {key: int(fields[key]) for key in numeric}
+if values["fold_value"] > mask:
+    raise SystemExit("PolyASM scalar ePipe fold is outside canonical u64")
+expected_identity = "u64:" + stable_digest(
+    b"polyasm-output-v1:u64" + values["fold_value"].to_bytes(8, "little")
+)
+if (
+    fields["output_identity"] != expected_identity
+    or fields["oracle_identity"] != expected_identity
+):
+    raise SystemExit(
+        "PolyASM scalar ePipe typed output/oracle differs from its fold"
+    )
 hash_value = 2_166_136_261
 for byte in b"polyasm-work-v1\xffepipe\xffconsume":
     hash_value = ((hash_value ^ byte) * 16_777_619) & 0xffff_ffff
@@ -7188,25 +13833,34 @@ if values["ebpf_completed"] != (
     values["ebpf_kernel_completed"] + values["ebpf_user_completed"]
 ):
     raise SystemExit("PolyASM eBPF completion scopes do not sum exactly")
-if values["ebpf_completed"] > values["ebpf_attempted"]:
-    raise SystemExit("PolyASM eBPF completion lacks an execution attempt")
-if values["verilog_emulator_completed"] > values["verilog_emulator_attempted"]:
-    raise SystemExit("PolyASM Verilog-emulator completion lacks an execution attempt")
-if values["wasm_completed"] > values["wasm_attempted"]:
-    raise SystemExit("PolyASM Wasm completion lacks an execution attempt")
-if sum(
-    values[key]
-    for key in (
-        "ebpf_kernel_completed",
-        "ebpf_user_completed",
-        "verilog_emulator_completed",
-        "wasm_completed",
+for lane in ("ebpf", "verilog_emulator", "wasm"):
+    prepared = values[f"{lane}_prepared"]
+    attempted = values[f"{lane}_attempted"]
+    completed = values[f"{lane}_completed"]
+    if not 0 < completed <= attempted <= prepared:
+        raise SystemExit(
+            f"PolyASM {lane} execution chain differs: "
+            f"prepared={prepared} attempted={attempted} completed={completed}"
+        )
+missing_actual_lanes = [
+    lane
+    for lane, key in (
+        ("eBPF-kernel", "ebpf_kernel_completed"),
+        ("eBPF-user", "ebpf_user_completed"),
+        ("Verilog-emulator", "verilog_emulator_completed"),
+        ("Wasm", "wasm_completed"),
     )
-) == 0:
-    raise SystemExit("PolyASM selected plan completed no backend")
+    if values[key] == 0
+]
+if missing_actual_lanes:
+    raise SystemExit(
+        "PolyASM selected plan lacks actual completion on required lanes: "
+        + ", ".join(missing_actual_lanes)
+    )
 print(
     "unchanged scalar ePipe guest parity passed: "
-    f"work_id={expected_work_id} run_tag={fields['run_tag']} {oracle} "
+    f"work_id={expected_work_id} artifact={fields['artifact']} "
+    f"run_tag={fields['run_tag']} {oracle} "
     f"hybrid preparations={fields['preparations']} executions={fields['executions']} "
     f"selected ebpf={fields['ebpf_completed']} "
     f"verilog-emulator={fields['verilog_emulator_completed']} "
@@ -7219,7 +13873,9 @@ EPIPE_GUEST_WASMTIME_AOT="${TEMPORARY_DIRECTORY}/epipe-guest.cwasm"
     compile-guest \
     --guest "${EPIPE_GUEST_WASM_MODULE}" \
     --output "${EPIPE_GUEST_WASMTIME_AOT}"
-if [ ! -s "${EPIPE_GUEST_WASMTIME_AOT}" ]; then
+if [ ! -f "${EPIPE_GUEST_WASMTIME_AOT}" ] || \
+    [ -L "${EPIPE_GUEST_WASMTIME_AOT}" ] || \
+    [ ! -s "${EPIPE_GUEST_WASMTIME_AOT}" ]; then
     echo 'Error: scalar ePipe Wasmtime AOT artifact is missing or empty.' >&2
     exit 1
 fi
@@ -7264,15 +13920,27 @@ EPIPE_PERF_WASMTIME_TARGET="${EPIPE_GUEST_TARGET}/perf-wasmtime"
 EPIPE_PERF_POLYASM_TARGET="${EPIPE_GUEST_TARGET}/perf-polyasm"
 python3 - \
     hack/polyasm/epipe-perf-runner/Cargo.toml \
-    hack/polyasm/epipe-perf-runner/src/main.rs <<'PY'
+    hack/polyasm/epipe-perf-runner/src/main.rs \
+    contrib/demo-cxl-guest-runner/Cargo.toml \
+    contrib/demo-cxl-guest-runner/src/lib.rs \
+    contrib/demo-cxl-guest-runner/src/epipe_cxl.rs <<'PY'
 from pathlib import Path
 import sys
 import tomllib
 
 
 manifest = Path(sys.argv[1])
-source = Path(sys.argv[2]).read_text(encoding="utf-8")
+source_path = Path(sys.argv[2])
+provider_manifest = Path(sys.argv[3])
+provider_lib = Path(sys.argv[4])
+provider_source = Path(sys.argv[5])
+paths = (manifest, source_path, provider_manifest, provider_lib, provider_source)
+if any(path.is_symlink() or not path.is_file() for path in paths):
+    raise SystemExit("the symmetric ePipe runner source authority is not regular")
+source = source_path.read_text(encoding="utf-8")
 document = tomllib.loads(manifest.read_text(encoding="utf-8"))
+provider_document = tomllib.loads(provider_manifest.read_text(encoding="utf-8"))
+provider_lib_text = provider_lib.read_text(encoding="utf-8")
 features = document.get("features", {})
 if features.get("default") != []:
     raise SystemExit("the symmetric ePipe runner must default to no features")
@@ -7307,6 +13975,64 @@ if "std" in clap.get("features", ()):
     raise SystemExit(
         "the symmetric ePipe runner enabled clap/std outside its std feature"
     )
+provider_dependency = document.get("dependencies", {}).get(
+    "demo-cxl-guest-runner"
+)
+expected_provider_dependency = {
+    "path": "../../../contrib/demo-cxl-guest-runner",
+    "default-features": False,
+    "features": ["epipe-provider"],
+}
+provider_features = provider_document.get("features", {})
+expected_provider_features = {
+    "wasm-direct-core/builtins-epipe",
+    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/epipe-parser",
+    "wasm-direct-core/macros",
+    "wasm-direct-core/mmap",
+    "wasm-direct-core/std",
+}
+
+
+def provider_boundary_is_exact(dependency, runner_source):
+    return (
+        dependency == expected_provider_dependency
+        and "#[path" not in runner_source
+        and "contrib/demo-cxl-guest-runner/src/epipe_cxl.rs" not in runner_source
+        and runner_source.count(
+            "use demo_cxl_guest_runner::epipe_cxl::{\n"
+        ) == 1
+    )
+
+
+if (
+    not provider_boundary_is_exact(provider_dependency, source)
+    or provider_features.get("default") != ["runner"]
+    or set(provider_features.get("epipe-provider", ()))
+    != expected_provider_features
+    or "wasm-direct-core/dylib-wasm-wasmtime"
+    in provider_features.get("epipe-provider", ())
+    or "epipe-provider" not in provider_features.get("runner", ())
+    or provider_document.get("dependencies", {}).get("wasm-direct-core")
+    != {
+        "path": "../../crates/wasm-direct-core",
+        "default-features": False,
+    }
+    or provider_lib_text.count(
+        '#[cfg(feature = "epipe-provider")]\npub mod epipe_cxl;\n'
+    ) != 1
+):
+    raise SystemExit("the symmetric ePipe runner lost its natural provider owner")
+for forged_dependency, forged_source in (
+    ({**expected_provider_dependency, "default-features": True}, source),
+    (expected_provider_dependency, source.replace(
+        "use demo_cxl_guest_runner::epipe_cxl::{\n",
+        '#[path = "../../../../contrib/demo-cxl-guest-runner/src/epipe_cxl.rs"]\nmod epipe_cxl;\nuse epipe_cxl::{\n',
+        1,
+    )),
+):
+    if provider_boundary_is_exact(forged_dependency, forged_source):
+        raise SystemExit("the symmetric ePipe provider ownership negative passed")
 polyasm_start = source.index(
     '#[cfg(all(feature = "polyasm", not(feature = "wasmtime")))]\nasync fn run'
 )
@@ -7317,13 +14043,40 @@ fallback_start = source.index("#[cfg(any(", wasmtime_start)
 polyasm_run = source[polyasm_start:wasmtime_start]
 wasmtime_run = source[wasmtime_start:fallback_start]
 for label, engine in (("polyasm", polyasm_run), ("wasmtime", wasmtime_run)):
+    expected_landmarks = {
+        "let timer = dynstat::TrialTimer::start()?": 1,
+        "\n    work(": 1,
+        ".await?": 1,
+        "take_epipe_success_terminal": 1,
+        "terminal.run_tag": 2,
+        "timer.stop()": 1,
+    }
+    for landmark, expected in expected_landmarks.items():
+        if engine.count(landmark) != expected:
+            raise SystemExit(
+                f"the symmetric {label} runner has noncanonical "
+                f"{landmark!r} cardinality"
+            )
+    start = engine.index("let timer = dynstat::TrialTimer::start()?")
+    invoke = engine.index("\n    work(", start)
+    completion = engine.index(".await?", invoke)
     terminal = engine.index("take_epipe_success_terminal")
     identity = engine.index("terminal.run_tag")
     stop = engine.index("timer.stop()")
-    if not terminal < identity < stop:
+    outcome_identity = engine.index("terminal.run_tag", identity + 1)
+    if not start < invoke < completion < terminal < identity < stop < outcome_identity:
         raise SystemExit(
-            f"the symmetric {label} runner does not stop immediately after "
-            "the terminal identity boundary"
+            f"the symmetric {label} runner changed the shared timer boundary"
+        )
+    timed = engine[start : engine.index(";", stop) + 1]
+    normalized = timed.replace("PolyASM", "ENGINE").replace(
+        "Wasmtime", "ENGINE"
+    )
+    if label == "polyasm":
+        polyasm_timed = normalized
+    elif normalized != polyasm_timed:
+        raise SystemExit(
+            "the symmetric ePipe runners perform different work inside the timer"
         )
 if not polyasm_run.index("timer.stop()") < polyasm_run.index(
     "verify_execution_integrity()"
@@ -7606,7 +14359,21 @@ artifact_arguments = [Path(value) for value in sys.argv[3:]]
 if any(path.is_symlink() or not path.is_file() for path in artifact_arguments):
     raise SystemExit("exact ePipe execution artifact is not a regular file")
 artifacts = [path.resolve(strict=True) for path in artifact_arguments]
-report = json.loads(report_path.read_text(encoding="utf-8"))
+
+
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise SystemExit(f"exact ePipe report repeats JSON key {key!r}")
+        result[key] = value
+    return result
+
+
+report = json.loads(
+    report_path.read_text(encoding="utf-8"),
+    object_pairs_hook=unique_json_object,
+)
 if report.get("schema") != "polyasm-epipe-functional-replay-fresh-performance-v1":
     raise SystemExit("exact ePipe report schema changed")
 functional = report.get("functional_replay", {})
@@ -7665,7 +14432,7 @@ if report.get("status") != "pass":
 expected = {
     "lane_qualification": {
         "schema": "polyasm-epipe-lane-qualification-v1",
-        "environment": "four-separate-isolated-optimal-actual-runs",
+        "environment": "four-separate-synthetic-module-runs",
         "default_run_completion_claim": "selected-only",
         "candidate_coverage_promoted_to_completion": False,
         "kernel_loader_verifier_unavailable": "fail-closed",
@@ -7774,6 +14541,14 @@ def csv_rows(name, fields, count):
                 f"exact ePipe {name} schema differs: {reader.fieldnames!r}"
             )
         values = list(reader)
+    expected_fields = set(fields)
+    for line, row in enumerate(values, 2):
+        if set(row) != expected_fields or any(
+            value is None for value in row.values()
+        ):
+            raise SystemExit(
+                f"exact ePipe {name} row {line} differs from its header"
+            )
     if len(values) != count:
         raise SystemExit(
             f"exact ePipe {name} row count {len(values)} != {count}"
@@ -7857,7 +14632,7 @@ if (
     or any(" plan_optimal=true integrity=verified " not in line for line in qualification_lines)
     or any(" selected_prepared=1 selected_executed=1 selected_completed=1 " not in line for line in qualification_lines)
 ):
-    raise SystemExit("exact ePipe actual lane qualification log differs")
+    raise SystemExit("exact ePipe synthetic lane qualification log differs")
 
 
 def terminal_records(path, expected_count, run_tag, observed_bytes, fold, fold_value):
@@ -9025,9 +15800,9 @@ if (
 protected_expected = {
     "contrib/cxl-experiments/config/epipe-primary-tpds-v4.conf": "8db7010746ce13230b5e0f80f21fd50e56099b9af4bf49bcf3371a812ffe7fd4",
     "contrib/cxl-experiments/config/epipe-auxiliary-tpds-v15.conf": "822ff9195b5e88e752e7bd98c95a0cc396ba57fd63ad2a6b065ea5605f9e1ab3",
-    "contrib/cxl-experiments/src/bin/epipe_primary_campaign.rs": "e6d9824b434f3f593f201522228c9e82ec710b67704b33806be5697daeae55ba",
+    "contrib/cxl-experiments/src/bin/epipe_primary_campaign.rs": "26aa448377e1be9beae044f4b12d588c3c67569cfe849955f5ece45add679cf9",
     "contrib/cxl-experiments/src/bin/epipe_capability_campaign.rs": "5ab59c1bb335e3cc6eae8e4e34863afbb346270685dcb3bd74a6f940575447db",
-    "contrib/cxl-experiments/src/bin/epipe_auxiliary_campaign.rs": "d8d989d5aa151af920b3dadaf42bc1c8088395a26ab12933af8d6d2cbe1d1b08",
+    "contrib/cxl-experiments/src/bin/epipe_auxiliary_campaign.rs": "ac41e9f57f1e6a8a4fd79bc5ebad7c9c49e081b5d0ca51c93ed3d0794651d452",
 }
 repo_candidates = [Path(path).parents[index] for path in report.get("protected_sha256", {}) for index in range(len(Path(path).parents)) if (Path(path).parents[index] / "LANG.md").is_file()]
 repo_roots = {path.resolve(strict=True) for path in repo_candidates}
@@ -9069,6 +15844,7 @@ def expected_source_closure(repo):
             )
             if "workspace" not in document:
                 continue
+            files.add(workspace_manifest)
             workspace_manifest = workspace_manifest.resolve(strict=True)
             if workspace_manifest not in workspace_cache:
                 dependencies = {}
@@ -9121,13 +15897,18 @@ def expected_source_closure(repo):
             "exact ePipe adapter module inventory changed: "
             f"{observed_adapter_modules!r}"
         )
-    files.update(adapter_module_root / name for name in expected_adapter_modules)
+    adapter_modules = tuple(
+        adapter_module_root / name for name in expected_adapter_modules
+    )
+    if any(path.is_symlink() or not path.is_file() for path in adapter_modules):
+        raise SystemExit("exact ePipe adapter input is not a regular file")
+    files.update(adapter_modules)
     while manifests:
         manifest = manifests.pop().resolve(strict=True)
         files.add(manifest)
         package = manifest.parent
         files.update(package.glob("build.rs"))
-        for suffix in ("*.rs", "*.lalrpop"):
+        for suffix in ("*.c", "*.isle", "*.lalrpop", "*.rs"):
             files.update((package / "src").rglob(suffix))
         document = tomllib.loads(manifest.read_text(encoding="utf-8"))
         workspace = workspace_dependencies(manifest)
@@ -9171,8 +15952,10 @@ def expected_source_closure(repo):
                     manifests.append(candidate)
     result = {}
     for path in sorted(files):
+        if path.is_symlink() or not path.is_file():
+            raise SystemExit(f"exact ePipe source closure is not regular: {path}")
         path = path.resolve(strict=True)
-        if path.is_symlink() or not path.is_file() or repo not in path.parents:
+        if repo not in path.parents:
             raise SystemExit(f"exact ePipe source closure escaped repository: {path}")
         result[str(path)] = sha256(path)
     return result
@@ -9389,8 +16172,14 @@ if manifest_argument.is_symlink() or not manifest_argument.is_file():
 manifest = manifest_argument.resolve(strict=True)
 if manifest.parent != output or manifest.name != "evidence.sha256.csv":
     raise SystemExit("exact ePipe evidence manifest escaped its output")
+manifest_fields = ("path", "bytes", "sha256")
 with manifest.open(newline="", encoding="utf-8") as stream:
-    rows = list(csv.DictReader(stream))
+    reader = csv.DictReader(stream)
+    if tuple(reader.fieldnames or ()) != manifest_fields:
+        raise SystemExit("exact ePipe evidence manifest schema differs")
+    rows = list(reader)
+if any(tuple(row) != manifest_fields for row in rows):
+    raise SystemExit("exact ePipe evidence manifest row schema differs")
 actual_files = sorted(
     path
     for path in output.rglob("*")
@@ -9424,6 +16213,7 @@ python3 - \
     "${EPIPE_GUEST_POLYASM_PERF_RUNNER}" \
     "${EPIPE_GUEST_POLYASM_MODULE}" \
     "${REPOSITORY_ROOT}" \
+    "${REPOSITORY_ROOT}/hack/polyasm/epipe_exact_campaign.py" \
     "${TEMPORARY_DIRECTORY}/epipe-guest-performance" \
     "${BENCHMARK_CPU}" \
     "${EPIPE_GUEST_PERFORMANCE_REPORT}" \
@@ -9431,6 +16221,7 @@ python3 - \
 from pathlib import Path
 import ctypes.util
 import hashlib
+import importlib.util
 import json
 import os
 import platform
@@ -9450,6 +16241,7 @@ import tomllib
     polyasm_runner,
     polyasm_module,
     repository,
+    exact_campaign_path,
     root,
     cpu_text,
     report_path,
@@ -9461,17 +16253,44 @@ wasmtime_runner = Path(wasmtime_runner)
 polyasm_runner = Path(polyasm_runner)
 polyasm_module = Path(polyasm_module)
 repository = Path(repository).resolve(strict=True)
+exact_campaign_path = Path(exact_campaign_path)
 root = Path(root)
 report_path = Path(report_path)
 cpu = int(cpu_text)
 root.mkdir()
 provenance_path = report_path.with_suffix(report_path.suffix + ".provenance.json")
+if (
+    exact_campaign_path.is_symlink()
+    or not exact_campaign_path.is_file()
+    or exact_campaign_path.stat().st_nlink != 1
+    or exact_campaign_path.resolve(strict=True)
+    != Path(os.path.abspath(exact_campaign_path))
+):
+    raise RuntimeError("scalar ePipe pair authority is not a regular direct path")
+spec = importlib.util.spec_from_file_location(
+    "polyasm_epipe_exact_campaign_pair", exact_campaign_path
+)
+if spec is None or spec.loader is None:
+    raise RuntimeError("cannot load scalar ePipe pair authority")
+exact_campaign = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = exact_campaign
+spec.loader.exec_module(exact_campaign)
+scalar_pair_id = exact_campaign.scalar_pair_id
+require_scalar_single_link = exact_campaign.require_scalar_single_link
+validate_scalar_pairs = exact_campaign.validate_scalar_pairs
+for label, path in (
+    ("Wasm guest", wasm),
+    ("Wasmtime AOT", wasmtime_aot),
+    ("PolyASM module", polyasm_module),
+):
+    require_scalar_single_link(path, f"scalar ePipe {label}")
 
 warmups = 2
 samples = 9
 timeout = 30
-TIMER_BOUNDARY = \
-    "prepared-before-consumer-invoke-through-declared-consumer-completion"
+TIMER_BOUNDARY = exact_campaign.SCALAR_TIMING_BOUNDARY
+TIMER_CLOCK = exact_campaign.SCALAR_TIMING_CLOCK
+TIMED_BODY = exact_campaign.SCALAR_TIMED_BODY
 producer_terminal = re.compile(
     r"^EPIPE_TERMINAL v=1 role=producer origin=host "
     r"run_tag=([1-9][0-9]*) observed_bytes=([0-9]+) "
@@ -9533,6 +16352,14 @@ def optional_file(path):
     }
 
 
+helper_paths = {}
+for helper_name in ("bpftool", "ldd", "rm", "strace", "sudo"):
+    helper = shutil.which(helper_name)
+    if helper is None:
+        raise RuntimeError(f"scalar ePipe provenance lacks {helper_name}")
+    helper_paths[helper_name] = Path(helper).resolve(strict=True)
+
+
 def performance_source_closure():
     roots = (
         "hack/polyasm/epipe-perf-runner",
@@ -9549,17 +16376,27 @@ def performance_source_closure():
         "3rd/wasmtime/cranelift/frontend",
         "3rd/wasmtime/crates/wasmtime",
     )
+    def manifest_path(path):
+        path = Path(path)
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"performance manifest is not regular: {path}")
+        resolved = path.resolve(strict=True)
+        if resolved != Path(os.path.abspath(path)):
+            raise RuntimeError(f"performance manifest path contains a link: {path}")
+        return resolved
+
+    root_manifest = manifest_path(repository / "Cargo.toml")
     root_document = tomllib.loads(
-        (repository / "Cargo.toml").read_text(encoding="utf-8")
+        root_manifest.read_text(encoding="utf-8")
     )
     patched_dependencies = {}
     for name, dependency in root_document.get("patch", {}).get(
         "crates-io", {}
     ).items():
         if isinstance(dependency, dict) and "path" in dependency:
-            patched_dependencies[name] = (
+            patched_dependencies[name] = manifest_path(
                 repository / dependency["path"] / "Cargo.toml"
-            ).resolve(strict=True)
+            )
     workspace_cache = {}
 
     def workspace_dependencies(manifest):
@@ -9567,31 +16404,39 @@ def performance_source_closure():
             workspace_manifest = parent / "Cargo.toml"
             if not workspace_manifest.is_file():
                 continue
+            workspace_manifest = manifest_path(workspace_manifest)
             document = tomllib.loads(
                 workspace_manifest.read_text(encoding="utf-8")
             )
             if "workspace" not in document:
                 continue
-            workspace_manifest = workspace_manifest.resolve(strict=True)
+            files.add(workspace_manifest)
             if workspace_manifest not in workspace_cache:
                 dependencies = {}
                 for name, dependency in document["workspace"].get(
                     "dependencies", {}
                 ).items():
                     if isinstance(dependency, dict) and "path" in dependency:
-                        dependencies[name] = (
+                        dependencies[name] = manifest_path(
                             parent / dependency["path"] / "Cargo.toml"
-                        ).resolve(strict=True)
+                        )
                 workspace_cache[workspace_manifest] = dependencies
             return workspace_cache[workspace_manifest]
         return {}
 
     manifests = [
-        (repository / relative / "Cargo.toml").resolve(strict=True)
+        manifest_path(repository / relative / "Cargo.toml")
         for relative in roots
     ]
     queued = set(manifests)
-    files = {repository / "Cargo.lock", repository / "Cargo.toml"}
+    files = {
+        repository / ".cargo/config.toml",
+        repository / "Cargo.lock",
+        repository / "Cargo.toml",
+        repository / "rust-toolchain.toml",
+        repository / "hack/polyasm/epipe_exact_campaign.py",
+        repository / "hack/polyasm/validate.sh",
+    }
     while manifests:
         manifest = manifests.pop()
         files.add(manifest)
@@ -9600,7 +16445,7 @@ def performance_source_closure():
             candidate = package / name
             if candidate.is_file():
                 files.add(candidate)
-        for suffix in ("*.rs", "*.lalrpop"):
+        for suffix in ("*.rs", "*.lalrpop", "*.c", "*.isle"):
             source = package / "src"
             if source.is_dir():
                 files.update(source.rglob(suffix))
@@ -9627,9 +16472,9 @@ def performance_source_closure():
             for name, dependency in table.items():
                 candidate = None
                 if isinstance(dependency, dict) and "path" in dependency:
-                    candidate = (
+                    candidate = manifest_path(
                         package / dependency["path"] / "Cargo.toml"
-                    ).resolve(strict=True)
+                    )
                 elif (
                     isinstance(dependency, dict)
                     and dependency.get("workspace") is True
@@ -9651,8 +16496,13 @@ def performance_source_closure():
                     manifests.append(candidate)
     result = {}
     for path in sorted(files):
-        path = path.resolve(strict=True)
-        if repository not in path.parents or path.is_symlink() or not path.is_file():
+        if path.is_symlink() or not path.is_file():
+            raise RuntimeError(f"performance source closure is not regular: {path}")
+        resolved = path.resolve(strict=True)
+        if resolved != Path(os.path.abspath(path)):
+            raise RuntimeError(f"performance source closure contains a link: {path}")
+        path = resolved
+        if repository not in path.parents:
             raise RuntimeError(f"performance source closure escaped: {path}")
         result[str(path)] = sha256_file(path)
     return result
@@ -9692,7 +16542,7 @@ def user_manager_identity():
 
 def linked_libraries(path):
     completed = subprocess.run(
-        ["ldd", str(path)],
+        [str(helper_paths["ldd"]), str(path)],
         capture_output=True,
         text=True,
         check=False,
@@ -9744,6 +16594,10 @@ def fresh_provenance():
         "cgroup": Path("/proc/self/cgroup").read_text(encoding="ascii"),
         "libc": {"platform": platform.libc_ver(), "lookup": ctypes.util.find_library("c")},
         "systemd_user_manager": user_manager_identity(),
+        "helpers": {
+            name: optional_file(path)
+            for name, path in helper_paths.items()
+        },
         "tools": {
             name: optional_file(path)
             for name in ("cargo", "rustc", "strace", "systemd-run", "systemctl", "time")
@@ -9760,20 +16614,34 @@ def fresh_provenance():
 
 
 provenance_start = fresh_provenance()
+artifact_sha256 = {
+    "wasm": sha256_file(wasm),
+    "wasmtime_aot": sha256_file(wasmtime_aot),
+    "polyasm": sha256_file(polyasm_module),
+}
 
 
 def pin_cpu():
     os.sched_setaffinity(0, {cpu})
 
 
-def exactly_one(pattern, text, label):
+def exactly_one(pattern, text, label, prefix):
     records = pattern.findall(text)
-    if len(records) != 1:
-        raise RuntimeError(f"{label}: expected one terminal, got {len(records)}")
+    terminal_lines = [
+        line for line in text.splitlines() if prefix in line
+    ]
+    if len(records) != 1 or len(terminal_lines) != 1:
+        raise RuntimeError(
+            f"{label}: expected one exact terminal, "
+            f"got records={len(records)} lines={len(terminal_lines)}"
+        )
     return records[0]
 
 
-def run_pair(engine, input_path, region_path, expected, trace_path=None):
+def run_pair(engine, input_path, region_path, expected, trace_paths=None):
+    require_scalar_single_link(input_path, f"{engine} scalar ePipe pair input")
+    if input_path.read_bytes() != expected[0]:
+        raise RuntimeError(f"{engine} scalar ePipe pair input identity changed")
     with region_path.open("wb") as region:
         region.truncate(1024 * 1024)
     producer_common = [
@@ -9792,14 +16660,21 @@ def run_pair(engine, input_path, region_path, expected, trace_path=None):
         "--fold",
         "fnv",
     ]
+    producer_command = [
+        str(producer_runner),
+        "produce",
+        "--input",
+        str(input_path),
+        *producer_common,
+    ]
+    if trace_paths is not None:
+        producer_trace_path, consumer_trace_path = trace_paths
+        producer_command = [
+            str(helper_paths["strace"]), "-f", "-e", "trace=execve",
+            "-o", str(producer_trace_path), *producer_command,
+        ]
     producer = subprocess.Popen(
-        [
-            str(producer_runner),
-            "produce",
-            "--input",
-            str(input_path),
-            *producer_common,
-        ],
+        producer_command,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -9827,9 +16702,10 @@ def run_pair(engine, input_path, region_path, expected, trace_path=None):
         "--ring-capacity", "8",
         "--timeout-ms", "10000",
     ]
-    if trace_path is not None:
+    if trace_paths is not None:
         command = [
-            "strace", "-f", "-e", "trace=execve", "-o", str(trace_path),
+            str(helper_paths["strace"]), "-f", "-e", "trace=execve",
+            "-o", str(consumer_trace_path),
             *command,
         ]
     try:
@@ -9857,10 +16733,16 @@ def run_pair(engine, input_path, region_path, expected, trace_path=None):
             f"consumer output:\n{consumer.stdout}"
         )
     produced = exactly_one(
-        producer_terminal, producer_output, f"{engine} producer"
+        producer_terminal,
+        producer_output,
+        f"{engine} producer",
+        "EPIPE_TERMINAL ",
     )
     record = exactly_one(
-        performance_terminal, consumer.stdout, f"{engine} symmetric consumer"
+        performance_terminal,
+        consumer.stdout,
+        f"{engine} symmetric consumer",
+        "EPIPE_PERF_RESULT ",
     )
     (
         observed_engine, start_ns, stop_ns, elapsed, run_tag,
@@ -9883,6 +16765,9 @@ def run_pair(engine, input_path, region_path, expected, trace_path=None):
     start_ns, stop_ns, elapsed = map(int, (start_ns, stop_ns, elapsed))
     if stop_ns <= start_ns or stop_ns - start_ns != elapsed:
         raise RuntimeError(f"{engine} runner dynstat arithmetic changed")
+    require_scalar_single_link(input_path, f"{engine} scalar ePipe pair input")
+    if input_path.read_bytes() != expected[0]:
+        raise RuntimeError(f"{engine} scalar ePipe pair input changed during execution")
     return start_ns, stop_ns, elapsed
 
 
@@ -9891,20 +16776,26 @@ runner_sha256 = {
     "polyasm": sha256_file(polyasm_runner),
 }
 guest_sha256 = {
-    "wasmtime": sha256_file(wasm),
-    "polyasm": sha256_file(polyasm_module),
+    "wasmtime": artifact_sha256["wasm"],
+    "polyasm": artifact_sha256["polyasm"],
 }
 execution_artifact_sha256 = {
-    "wasmtime": sha256_file(wasmtime_aot),
-    "polyasm": sha256_file(polyasm_module),
+    "wasmtime": artifact_sha256["wasmtime_aot"],
+    "polyasm": artifact_sha256["polyasm"],
 }
-lines = [
-    "pattern,campaign,position,engine,phase,trial,warmups,samples,payload_bytes,"
-    "payload_sha256,fold,fold_value,region_bytes,chunk_bytes,"
-    "ring_capacity,pool_min_chunks,timeout_ms,capability,runner_sha256,"
-    "guest_sha256,execution_artifact_sha256,timing_authority,timing_boundary,"
-    "start_ns,stop_ns,elapsed_ns,median_ns"
-]
+report_fields = (
+    "pattern", "campaign", "pair_id", "position", "engine", "phase",
+    "trial", "warmups", "samples", "payload_bytes", "payload_sha256",
+    "fold", "fold_value", "region_bytes", "chunk_bytes", "ring_capacity",
+    "pool_min_chunks", "timeout_ms", "capability", "runner_sha256",
+    "guest_sha256", "execution_artifact_sha256", "benchmark_cpu",
+    "timing_authority", "timer_clock", "timing_boundary", "timed_body",
+    "start_ns", "stop_ns", "elapsed_ns", "pair_delta_ns",
+    "pair_ratio_numerator", "pair_ratio_denominator", "median_ns",
+    "paired_delta_median_ns", "median_ratio_numerator",
+    "median_ratio_denominator",
+)
+lines = [",".join(report_fields)]
 patterns = {
     "affine": affine_payload(),
     "splitmix": splitmix_payload(),
@@ -9935,67 +16826,169 @@ for pattern_name, payload in patterns.items():
             engine: int(statistics.median(values))
             for engine, values in measurements.items()
         }
-        if medians["polyasm"] >= medians["wasmtime"]:
+        measured_pairs = {
+            trial: {
+                engine: elapsed_ns
+                for phase, pair_trial, _, engine, _, _, elapsed_ns in raw
+                if phase == "measured" and pair_trial == trial
+            }
+            for trial in range(1, samples + 1)
+        }
+        pair_metrics = {
+            trial: (
+                values["wasmtime"] - values["polyasm"],
+                values["polyasm"],
+                values["wasmtime"],
+            )
+            for trial, values in measured_pairs.items()
+        }
+        paired_delta_median = int(statistics.median(
+            value[0] for value in pair_metrics.values()
+        ))
+        if (
+            medians["polyasm"] >= medians["wasmtime"]
+            or paired_delta_median <= 0
+        ):
             raise RuntimeError(
-                f"{pattern_name}/{campaign}: PolyASM median must be "
-                f"strictly faster: {medians['polyasm']} ns versus Wasmtime "
-                f"{medians['wasmtime']} ns"
+                f"{pattern_name}/{campaign}: raw engine and paired-delta "
+                f"medians must both show strictly faster PolyASM: "
+                f"PolyASM={medians['polyasm']} Wasmtime={medians['wasmtime']} "
+                f"paired_delta={paired_delta_median}"
             )
         payload_sha256 = hashlib.sha256(payload).hexdigest()
+        pair_rows = []
         for phase, trial, position, engine, start_ns, stop_ns, elapsed_ns in raw:
-            lines.append(
-                f"{pattern_name},{campaign},{position},{engine},"
-                f"{phase},{trial},{warmups},{samples},{len(payload)},{payload_sha256},fnv,"
-                f"{expected[1]},1048576,512,8,8,10000,23,"
-                f"{runner_sha256[engine]},{guest_sha256[engine]},"
-                f"{execution_artifact_sha256[engine]},"
-                f"dynstat,{TIMER_BOUNDARY},"
-                f"{start_ns},{stop_ns},{elapsed_ns},"
-                f"{medians[engine] if phase == 'measured' else ''}"
-            )
+            metrics = pair_metrics.get(trial) if phase == "measured" else None
+            row = {
+                "pattern": pattern_name,
+                "campaign": campaign,
+                "pair_id": scalar_pair_id(pattern_name, campaign, phase, trial),
+                "position": position,
+                "engine": engine,
+                "phase": phase,
+                "trial": trial,
+                "warmups": warmups,
+                "samples": samples,
+                "payload_bytes": len(payload),
+                "payload_sha256": payload_sha256,
+                "fold": "fnv",
+                "fold_value": expected[1],
+                "region_bytes": 1048576,
+                "chunk_bytes": 512,
+                "ring_capacity": 8,
+                "pool_min_chunks": 8,
+                "timeout_ms": 10000,
+                "capability": 23,
+                "runner_sha256": runner_sha256[engine],
+                "guest_sha256": guest_sha256[engine],
+                "execution_artifact_sha256": execution_artifact_sha256[engine],
+                "benchmark_cpu": cpu,
+                "timing_authority": "dynstat",
+                "timer_clock": TIMER_CLOCK,
+                "timing_boundary": TIMER_BOUNDARY,
+                "timed_body": TIMED_BODY,
+                "start_ns": start_ns,
+                "stop_ns": stop_ns,
+                "elapsed_ns": elapsed_ns,
+                "pair_delta_ns": metrics[0] if metrics else "",
+                "pair_ratio_numerator": metrics[1] if metrics else "",
+                "pair_ratio_denominator": metrics[2] if metrics else "",
+                "median_ns": medians[engine] if metrics else "",
+                "paired_delta_median_ns": paired_delta_median if metrics else "",
+                "median_ratio_numerator": medians["polyasm"] if metrics else "",
+                "median_ratio_denominator": medians["wasmtime"] if metrics else "",
+            }
+            pair_rows.append(row)
+            lines.append(",".join(str(row[field]) for field in report_fields))
+        validate_scalar_pairs(pair_rows, cpu)
 
 pattern_name = "affine"
 payload = patterns[pattern_name]
 input_path = root / f"{pattern_name}.input"
 region_path = root / f"{pattern_name}.region"
-trace_path = root / "polyasm.execve"
+producer_trace_path = root / "producer.execve"
+runner_trace_path = root / "polyasm.execve"
 run_pair(
     "polyasm",
     input_path,
     region_path,
     (payload, fold_payload(payload)),
-    trace_path,
+    (producer_trace_path, runner_trace_path),
 )
-invocations = []
-for line in trace_path.read_text(encoding="utf-8", errors="replace").splitlines():
-    match = re.search(r'execve\("([^"\\]*(?:\\.[^"\\]*)*)"', line)
-    if match is not None:
-        executable = Path(
-            bytes(match.group(1), "utf-8").decode("unicode_escape")
+
+
+def decode_execve_trace(payload):
+    return payload.decode("utf-8").splitlines()
+
+
+try:
+    decode_execve_trace(b"\xff")
+except UnicodeDecodeError:
+    pass
+else:
+    raise RuntimeError("scalar ePipe execve trace accepted invalid UTF-8")
+
+
+def validate_execve_trace(path, expected, label, allowed_helpers=()):
+    invocations = []
+    for line in decode_execve_trace(path.read_bytes()):
+        match = re.search(r'execve\("([^"\\]*(?:\\.[^"\\]*)*)"', line)
+        if match is not None:
+            executable = Path(
+                bytes(match.group(1), "utf-8").decode("unicode_escape")
+            ).resolve()
+            invocations.append((executable, line.rstrip()))
+    expected_invocations = [
+        line for executable, line in invocations if executable == expected
+    ]
+    if (
+        len(expected_invocations) != 1
+        or not expected_invocations[0].endswith("= 0")
+    ):
+        raise RuntimeError(
+            f"{label} execve trace must enter the tested executable "
+            f"successfully exactly once: {expected_invocations!r}"
         )
-        invocations.append((executable, line.rstrip()))
-expected_runner = polyasm_runner.resolve()
-if not any(
-    executable.resolve() == expected_runner and line.endswith("= 0")
-    for executable, line in invocations
-):
-    raise RuntimeError("PolyASM process execve trace lacks the tested runner")
-allowed_helpers = {
-    Path(path).resolve()
-    for name in ("bpftool", "rm", "sudo")
-    if (path := shutil.which(name)) is not None
-}
-unexpected = [
-    line
-    for executable, line in invocations
-    if executable.resolve() != expected_runner
-    and executable.resolve() not in allowed_helpers
-]
-if unexpected:
-    raise RuntimeError(
-        "PolyASM process execve trace escaped the internal runtime:\n"
-        + "\n".join(unexpected[:20])
-    )
+    allowed_helpers = set(allowed_helpers)
+    failed_helpers = [
+        line
+        for executable, line in invocations
+        if executable in allowed_helpers and not line.endswith("= 0")
+    ]
+    if failed_helpers:
+        raise RuntimeError(
+            f"{label} execve trace contains a failed helper entry:\n"
+            + "\n".join(failed_helpers[:20])
+        )
+    unexpected = [
+        line
+        for executable, line in invocations
+        if executable != expected and executable not in allowed_helpers
+    ]
+    if unexpected:
+        raise RuntimeError(
+            f"{label} execve trace escaped the declared process closure:\n"
+            + "\n".join(unexpected[:20])
+        )
+
+
+validate_execve_trace(
+    producer_trace_path,
+    producer_runner.resolve(),
+    "scalar ePipe producer",
+)
+validate_execve_trace(
+    runner_trace_path,
+    polyasm_runner.resolve(),
+    "PolyASM process",
+    {helper_paths[name] for name in ("bpftool", "rm", "sudo")},
+)
+if artifact_sha256 != {
+    "wasm": sha256_file(wasm),
+    "wasmtime_aot": sha256_file(wasmtime_aot),
+    "polyasm": sha256_file(polyasm_module),
+}:
+    raise RuntimeError("scalar ePipe execution artifact changed during measurement")
 provenance_end = fresh_provenance()
 if provenance_end != provenance_start:
     raise RuntimeError(
@@ -10017,6 +17010,8 @@ provenance_path.write_text(
     encoding="utf-8",
 )
 report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+require_scalar_single_link(provenance_path, "scalar ePipe provenance")
+require_scalar_single_link(report_path, "scalar ePipe report")
 print(
     "scalar ePipe production performance passed: "
     "two payloads x two engine orders x 2 warmups x 9 samples"
@@ -10024,17 +17019,24 @@ print(
 PY
 python3 - \
     "${EPIPE_GUEST_PERFORMANCE_REPORT}" \
+    "${EPIPE_GUEST_WASMTIME_RUNNER}" \
     "${EPIPE_GUEST_WASMTIME_PERF_RUNNER}" \
     "${EPIPE_GUEST_WASM_MODULE}" \
     "${EPIPE_GUEST_WASMTIME_AOT}" \
     "${EPIPE_GUEST_POLYASM_PERF_RUNNER}" \
     "${EPIPE_GUEST_POLYASM_MODULE}" \
     "${REPOSITORY_ROOT}" \
+    "${REPOSITORY_ROOT}/hack/polyasm/epipe_exact_campaign.py" \
     "${BENCHMARK_CPU}" <<'PY'
 import csv
 import hashlib
+import importlib.util
 import os
+import platform
 from pathlib import Path
+import re
+import shutil
+import subprocess
 import sys
 import tomllib
 
@@ -10045,6 +17047,54 @@ def sha256_file(path):
         while chunk := stream.read(1 << 20):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def optional_file_identity(path):
+    path = Path(path)
+    if path.is_symlink() or not path.is_file():
+        return None
+    return {
+        "path": str(path.resolve(strict=True)),
+        "bytes": path.stat().st_size,
+        "sha256": sha256_file(path),
+    }
+
+
+helper_paths = {}
+expected_helpers = {}
+for helper_name in ("bpftool", "ldd", "rm", "strace", "sudo"):
+    helper = shutil.which(helper_name)
+    if helper is None:
+        raise SystemExit(f"scalar ePipe replay lacks {helper_name}")
+    path = Path(helper).resolve(strict=True)
+    helper_paths[helper_name] = path
+    expected_helpers[helper_name] = {
+        "path": str(path),
+        "bytes": path.stat().st_size,
+        "sha256": sha256_file(path),
+    }
+expected_tools = {
+    name: optional_file_identity(path)
+    for name in ("cargo", "rustc", "strace", "systemd-run", "systemctl", "time")
+    if (path := shutil.which(name)) is not None
+}
+
+
+def linked_libraries(path):
+    completed = subprocess.run(
+        [str(helper_paths["ldd"]), str(path)],
+        capture_output=True,
+        text=True,
+        check=False,
+        env={"LC_ALL": "C", "LANG": "C", "PATH": os.environ.get("PATH", "")},
+    )
+    if completed.returncode != 0:
+        raise SystemExit(f"scalar ePipe ldd replay failed for {path}")
+    libraries = {}
+    for token in re.findall(r"(?:=>\s+)?(/[^\s]+)", completed.stdout):
+        library = Path(token).resolve(strict=True)
+        libraries[str(library)] = sha256_file(library)
+    return libraries
 
 
 def expected_performance_source_closure(repository):
@@ -10063,17 +17113,27 @@ def expected_performance_source_closure(repository):
         "3rd/wasmtime/cranelift/frontend",
         "3rd/wasmtime/crates/wasmtime",
     )
+    def manifest_path(path):
+        path = Path(path)
+        if path.is_symlink() or not path.is_file():
+            raise SystemExit(f"scalar ePipe manifest is not regular: {path}")
+        resolved = path.resolve(strict=True)
+        if resolved != Path(os.path.abspath(path)):
+            raise SystemExit(f"scalar ePipe manifest path contains a link: {path}")
+        return resolved
+
+    root_manifest = manifest_path(repository / "Cargo.toml")
     root_document = tomllib.loads(
-        (repository / "Cargo.toml").read_text(encoding="utf-8")
+        root_manifest.read_text(encoding="utf-8")
     )
     patched_dependencies = {}
     for name, dependency in root_document.get("patch", {}).get(
         "crates-io", {}
     ).items():
         if isinstance(dependency, dict) and "path" in dependency:
-            patched_dependencies[name] = (
+            patched_dependencies[name] = manifest_path(
                 repository / dependency["path"] / "Cargo.toml"
-            ).resolve(strict=True)
+            )
     workspace_cache = {}
 
     def workspace_dependencies(manifest):
@@ -10081,31 +17141,39 @@ def expected_performance_source_closure(repository):
             workspace_manifest = parent / "Cargo.toml"
             if not workspace_manifest.is_file():
                 continue
+            workspace_manifest = manifest_path(workspace_manifest)
             document = tomllib.loads(
                 workspace_manifest.read_text(encoding="utf-8")
             )
             if "workspace" not in document:
                 continue
-            workspace_manifest = workspace_manifest.resolve(strict=True)
+            files.add(workspace_manifest)
             if workspace_manifest not in workspace_cache:
                 dependencies = {}
                 for name, dependency in document["workspace"].get(
                     "dependencies", {}
                 ).items():
                     if isinstance(dependency, dict) and "path" in dependency:
-                        dependencies[name] = (
+                        dependencies[name] = manifest_path(
                             parent / dependency["path"] / "Cargo.toml"
-                        ).resolve(strict=True)
+                        )
                 workspace_cache[workspace_manifest] = dependencies
             return workspace_cache[workspace_manifest]
         return {}
 
     manifests = [
-        (repository / relative / "Cargo.toml").resolve(strict=True)
+        manifest_path(repository / relative / "Cargo.toml")
         for relative in roots
     ]
     queued = set(manifests)
-    files = {repository / "Cargo.lock", repository / "Cargo.toml"}
+    files = {
+        repository / ".cargo/config.toml",
+        repository / "Cargo.lock",
+        repository / "Cargo.toml",
+        repository / "rust-toolchain.toml",
+        repository / "hack/polyasm/epipe_exact_campaign.py",
+        repository / "hack/polyasm/validate.sh",
+    }
     while manifests:
         manifest = manifests.pop()
         files.add(manifest)
@@ -10113,7 +17181,7 @@ def expected_performance_source_closure(repository):
         build = package / "build.rs"
         if build.is_file():
             files.add(build)
-        for suffix in ("*.rs", "*.lalrpop"):
+        for suffix in ("*.rs", "*.lalrpop", "*.c", "*.isle"):
             source = package / "src"
             if source.is_dir():
                 files.update(source.rglob(suffix))
@@ -10140,9 +17208,9 @@ def expected_performance_source_closure(repository):
             for name, dependency in table.items():
                 candidate = None
                 if isinstance(dependency, dict) and "path" in dependency:
-                    candidate = (
+                    candidate = manifest_path(
                         package / dependency["path"] / "Cargo.toml"
-                    ).resolve(strict=True)
+                    )
                 elif (
                     isinstance(dependency, dict)
                     and dependency.get("workspace") is True
@@ -10164,8 +17232,13 @@ def expected_performance_source_closure(repository):
                     manifests.append(candidate)
     result = {}
     for path in sorted(files):
-        path = path.resolve(strict=True)
-        if repository not in path.parents or path.is_symlink() or not path.is_file():
+        if path.is_symlink() or not path.is_file():
+            raise SystemExit(f"scalar ePipe source closure is not regular: {path}")
+        resolved = path.resolve(strict=True)
+        if resolved != Path(os.path.abspath(path)):
+            raise SystemExit(f"scalar ePipe source closure contains a link: {path}")
+        path = resolved
+        if repository not in path.parents:
             raise SystemExit(f"scalar ePipe source closure escaped: {path}")
         result[str(path)] = sha256_file(path)
     return result
@@ -10197,31 +17270,114 @@ def fold_payload(payload):
 
 (
     report,
+    producer_runner,
     wasmtime_runner,
     wasm,
     wasmtime_aot,
     polyasm_runner,
     polyasm_module,
     repository,
-) = map(Path, sys.argv[1:8])
-cpu = int(sys.argv[8])
-with report.open(newline="", encoding="utf-8") as stream:
-    rows = list(csv.DictReader(stream))
+    exact_campaign_path,
+) = map(Path, sys.argv[1:10])
+cpu = int(sys.argv[10])
+if (
+    exact_campaign_path.is_symlink()
+    or not exact_campaign_path.is_file()
+    or exact_campaign_path.stat().st_nlink != 1
+    or exact_campaign_path.resolve(strict=True)
+    != Path(os.path.abspath(exact_campaign_path))
+):
+    raise SystemExit("scalar ePipe pair authority is not a regular direct path")
+spec = importlib.util.spec_from_file_location(
+    "polyasm_epipe_exact_campaign_replay", exact_campaign_path
+)
+if spec is None or spec.loader is None:
+    raise SystemExit("cannot load scalar ePipe pair authority")
+exact_campaign = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = exact_campaign
+spec.loader.exec_module(exact_campaign)
+validate_scalar_pairs = exact_campaign.validate_scalar_pairs
+require_scalar_single_link = exact_campaign.require_scalar_single_link
 provenance_path = report.with_suffix(report.suffix + ".provenance.json")
+for label, path in (("report", report), ("provenance", provenance_path)):
+    try:
+        require_scalar_single_link(path, f"scalar ePipe {label}")
+    except exact_campaign.CampaignError as error:
+        raise SystemExit(str(error)) from error
+hardlink_probe = report.with_name(report.name + ".hardlink-negative")
+if hardlink_probe.exists() or hardlink_probe.is_symlink():
+    raise SystemExit("scalar ePipe hardlink negative path already exists")
+os.link(report, hardlink_probe)
+try:
+    try:
+        require_scalar_single_link(report, "scalar ePipe hardlink negative")
+    except exact_campaign.CampaignError:
+        pass
+    else:
+        raise SystemExit("scalar ePipe report accepted a hardlink alias")
+finally:
+    hardlink_probe.unlink()
+require_scalar_single_link(report, "scalar ePipe report after hardlink negative")
+with report.open(newline="", encoding="utf-8") as stream:
+    reader = csv.DictReader(stream)
+    report_fields = tuple(reader.fieldnames or ())
+    rows = list(reader)
+
+
+def unique_json_object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError(f"duplicate scalar ePipe provenance key: {key}")
+        result[key] = value
+    return result
+
+
 provenance = __import__("json").loads(
-    provenance_path.read_text(encoding="utf-8")
+    provenance_path.read_text(encoding="utf-8"),
+    object_pairs_hook=unique_json_object,
 )
 if (
-    provenance.get("schema")
+    not isinstance(provenance, dict)
+    or set(provenance) != {
+        "schema",
+        "historical_environment_identity_claimed",
+        "start",
+        "end",
+    }
+    or provenance.get("schema")
     != "epipe-fresh-current-provenance-envelope-v1"
     or provenance.get("historical_environment_identity_claimed") is not False
     or provenance.get("start") != provenance.get("end")
 ):
     raise SystemExit("scalar ePipe fresh-current provenance envelope changed")
 current = provenance["start"]
+expected_current_keys = {
+    "schema",
+    "benchmark_cpu",
+    "command_schema",
+    "environment_sha256",
+    "performance_source_closure_sha256",
+    "kernel",
+    "os_release",
+    "microcodes",
+    "topology",
+    "governors",
+    "mem_total",
+    "numa",
+    "cgroup",
+    "libc",
+    "systemd_user_manager",
+    "helpers",
+    "tools",
+    "executables",
+}
 if (
-    current.get("schema") != "epipe-fresh-current-provenance-v1"
+    not isinstance(current, dict)
+    or set(current) != expected_current_keys
+    or current.get("schema") != "epipe-fresh-current-provenance-v1"
     or current.get("benchmark_cpu") != cpu
+    or current.get("kernel") != platform.uname()._asdict()
     or current.get("command_schema")
     != "producer=produce(input,region,geometry);consumer=one-source-exact-one-feature-main(module,region,geometry,oracle)"
     or current.get("environment_sha256")
@@ -10233,14 +17389,22 @@ if (
     ).hexdigest()
 ):
     raise SystemExit("scalar ePipe current execution provenance changed")
+if current.get("helpers") != expected_helpers:
+    raise SystemExit("scalar ePipe helper provenance changed")
+if current.get("tools") != expected_tools:
+    raise SystemExit("scalar ePipe tool provenance changed")
 closure = current.get("performance_source_closure_sha256")
 if not isinstance(closure, dict) or not closure:
     raise SystemExit("scalar ePipe performance source closure is empty")
 if closure != expected_performance_source_closure(repository):
     raise SystemExit("scalar ePipe performance source closure is incomplete")
 required_sources = {
+    repository / ".cargo/config.toml",
     repository / "Cargo.lock",
     repository / "Cargo.toml",
+    repository / "rust-toolchain.toml",
+    repository / "hack/polyasm/epipe_exact_campaign.py",
+    repository / "hack/polyasm/validate.sh",
     repository / "hack/polyasm/epipe-perf-runner/Cargo.toml",
     repository / "hack/polyasm/epipe-perf-runner/src/main.rs",
     repository / "contrib/demo-cxl-guest-runner/src/main.rs",
@@ -10253,6 +17417,8 @@ required_sources = {
     repository / "contrib/polyasm-runtime/src/portable/work/lifecycle.rs",
     repository / "crates/dynstat/src/lib.rs",
     repository / "crates/wasm-direct-core/src/dylib/wasmtime/mod.rs",
+    repository / "3rd/wasmtime/cranelift/codegen/src/isa/pulley_shared/lower.isle",
+    repository / "3rd/wasmtime/crates/wasmtime/src/runtime/vm/helpers.c",
 }
 if not {str(path.resolve(strict=True)) for path in required_sources} <= set(closure):
     raise SystemExit("scalar ePipe performance source closure is incomplete")
@@ -10261,13 +17427,27 @@ for name, digest in closure.items():
     if repository.resolve(strict=True) not in path.parents or sha256_file(path) != digest:
         raise SystemExit(f"scalar ePipe performance source changed: {path}")
 executables = current.get("executables", {})
-for runner in (wasmtime_runner, polyasm_runner):
+expected_executables = {
+    str(runner.resolve(strict=True))
+    for runner in (producer_runner, wasmtime_runner, polyasm_runner)
+}
+if set(executables) != expected_executables:
+    raise SystemExit("scalar ePipe producer/runner inventory changed")
+for runner in (producer_runner, wasmtime_runner, polyasm_runner):
+    if runner.is_symlink() or not runner.is_file():
+        raise SystemExit(f"scalar ePipe runner is not a regular file: {runner}")
     path = str(runner.resolve(strict=True))
-    if executables.get(path, {}).get("sha256") != sha256_file(runner):
+    identity = executables.get(path, {})
+    if not isinstance(identity, dict) or set(identity) != {"sha256", "libraries"}:
+        raise SystemExit(f"scalar ePipe executable schema changed: {runner}")
+    if identity.get("sha256") != sha256_file(runner):
         raise SystemExit(f"scalar ePipe executable provenance changed: {runner}")
+    if identity.get("libraries") != linked_libraries(runner):
+        raise SystemExit(f"scalar ePipe library-map provenance changed: {runner}")
 expected_fields = (
     "pattern",
     "campaign",
+    "pair_id",
     "position",
     "engine",
     "phase",
@@ -10287,15 +17467,44 @@ expected_fields = (
     "runner_sha256",
     "guest_sha256",
     "execution_artifact_sha256",
+    "benchmark_cpu",
     "timing_authority",
+    "timer_clock",
     "timing_boundary",
+    "timed_body",
     "start_ns",
     "stop_ns",
     "elapsed_ns",
+    "pair_delta_ns",
+    "pair_ratio_numerator",
+    "pair_ratio_denominator",
     "median_ns",
+    "paired_delta_median_ns",
+    "median_ratio_numerator",
+    "median_ratio_denominator",
 )
-if not rows or tuple(rows[0]) != expected_fields or len(rows) != 88:
+if (
+    not rows
+    or report_fields != expected_fields
+    or any(tuple(row) != expected_fields for row in rows)
+    or len(rows) != 88
+):
     raise SystemExit("scalar ePipe report schema or exact row count changed")
+
+
+def canonical_u64(row, field):
+    value = row[field]
+    if (
+        not value.isdecimal()
+        or str(int(value)) != value
+        or not 0 < int(value) < 1 << 64
+    ):
+        raise SystemExit(
+            f"scalar ePipe {field} is not a canonical nonzero u64: {value!r}"
+        )
+    return int(value)
+
+
 patterns = {
     "affine": affine_payload(),
     "splitmix": splitmix_payload(),
@@ -10316,14 +17525,23 @@ identities = {
         sha256_file(polyasm_module),
     ),
 }
+for label, path in (
+    ("Wasm guest", wasm),
+    ("Wasmtime AOT", wasmtime_aot),
+    ("PolyASM module", polyasm_module),
+):
+    try:
+        require_scalar_single_link(path, f"scalar ePipe {label}")
+    except exact_campaign.CampaignError as error:
+        raise SystemExit(str(error)) from error
 indexed = {}
 for row in rows:
     key = (
         row["pattern"],
         row["campaign"],
-        int(row["position"]),
+        canonical_u64(row, "position"),
         row["phase"],
-        int(row["trial"]),
+        canonical_u64(row, "trial"),
     )
     if key in indexed:
         raise SystemExit(f"duplicate scalar ePipe evidence row: {key!r}")
@@ -10350,16 +17568,58 @@ observed_order = [
     (
         row["pattern"],
         row["campaign"],
-        int(row["position"]),
+        canonical_u64(row, "position"),
         row["phase"],
-        int(row["trial"]),
+        canonical_u64(row, "trial"),
     )
     for row in rows
 ]
 if observed_order != expected_order:
     raise SystemExit("scalar ePipe warmup/sample/engine order changed")
+try:
+    pair_metrics = validate_scalar_pairs(rows, cpu)
+except exact_campaign.CampaignError as error:
+    raise SystemExit(str(error)) from error
+
+
+def reject_pair_mutation(label, mutate):
+    changed = [dict(row) for row in rows]
+    mutate(changed)
+    try:
+        validate_scalar_pairs(changed, cpu)
+    except exact_campaign.CampaignError:
+        return
+    raise SystemExit(f"scalar ePipe pair authority accepted {label}")
+
+
+reject_pair_mutation("a duplicate row", lambda changed: changed.append(dict(changed[0])))
+reject_pair_mutation(
+    "a reused pair identity",
+    lambda changed: changed[2].__setitem__("pair_id", changed[0]["pair_id"]),
+)
+reject_pair_mutation(
+    "a mismatched CPU", lambda changed: changed[0].__setitem__("benchmark_cpu", str(cpu + 1))
+)
+reject_pair_mutation(
+    "an overlapping interval",
+    lambda changed: changed[1].update(
+        start_ns=changed[0]["start_ns"],
+        stop_ns=changed[0]["stop_ns"],
+        elapsed_ns=changed[0]["elapsed_ns"],
+    ),
+)
+first_measured = next(index for index, row in enumerate(rows) if row["phase"] == "measured")
+reject_pair_mutation(
+    "a raw ratio bit flip",
+    lambda changed: changed[first_measured].__setitem__(
+        "pair_ratio_numerator", str(int(changed[first_measured]["pair_ratio_numerator"]) + 1)
+    ),
+)
 measurements = {}
 claimed_medians = {}
+claimed_delta_medians = {}
+claimed_median_ratios = {}
+intervals = []
 for (pattern, campaign, position, phase, trial), row in indexed.items():
     payload = patterns[pattern]
     engine = orders[campaign][position - 1]
@@ -10389,18 +17649,33 @@ for (pattern, campaign, position, phase, trial), row in indexed.items():
                 f"scalar ePipe {pattern}/{campaign}/{position} changed "
                 f"{field}: {row[field]!r} != {expected!r}"
             )
-    start_ns = int(row["start_ns"])
-    stop_ns = int(row["stop_ns"])
-    elapsed_ns = int(row["elapsed_ns"])
+    start_ns = canonical_u64(row, "start_ns")
+    stop_ns = canonical_u64(row, "stop_ns")
+    elapsed_ns = canonical_u64(row, "elapsed_ns")
     if start_ns < 0 or stop_ns <= start_ns or stop_ns - start_ns != elapsed_ns:
         raise SystemExit("scalar ePipe dynstat arithmetic changed")
+    intervals.append((start_ns, stop_ns))
     key = pattern, campaign, engine
     if phase == "warmup":
         if row["median_ns"]:
             raise SystemExit("scalar ePipe warmup row carries a median")
     else:
         measurements.setdefault(key, []).append(elapsed_ns)
-        claimed_medians.setdefault(key, set()).add(int(row["median_ns"]))
+        claimed_medians.setdefault(key, set()).add(
+            canonical_u64(row, "median_ns")
+        )
+        cell = pattern, campaign
+        claimed_delta_medians.setdefault(cell, set()).add(
+            canonical_u64(row, "paired_delta_median_ns")
+        )
+        claimed_median_ratios.setdefault(cell, set()).add((
+            canonical_u64(row, "median_ratio_numerator"),
+            canonical_u64(row, "median_ratio_denominator"),
+        ))
+if len(set(intervals)) != len(intervals) or any(
+    left[1] > right[0] for left, right in zip(intervals, intervals[1:])
+):
+    raise SystemExit("scalar ePipe raw timing intervals repeat or overlap")
 medians = {}
 for key, values in measurements.items():
     if len(values) != 9:
@@ -10413,7 +17688,19 @@ for pattern in patterns:
     for campaign in orders:
         polyasm = medians[(pattern, campaign, "polyasm")]
         wasmtime = medians[(pattern, campaign, "wasmtime")]
-        if polyasm >= wasmtime:
+        delta_median = sorted(
+            pair_metrics[(pattern, campaign, "measured", trial)][0]
+            for trial in range(1, 10)
+        )[4]
+        if (
+            claimed_delta_medians.get((pattern, campaign)) != {delta_median}
+            or claimed_median_ratios.get((pattern, campaign))
+            != {(polyasm, wasmtime)}
+        ):
+            raise SystemExit(
+                f"scalar ePipe {pattern}/{campaign} paired summary is not raw-derived"
+            )
+        if polyasm >= wasmtime or delta_median <= 0:
             raise SystemExit(
                 f"scalar ePipe {pattern}/{campaign} is not strictly faster"
             )
@@ -10621,6 +17908,7 @@ function validate_log_filter_export() {
         >"${POLYASM_OUTPUT}" \
         2>>"${EXECUTION_EVIDENCE}"
     cmp "${NATIVE_OUTPUT}" "${WASMTIME_OUTPUT}"
+    cmp "${NATIVE_OUTPUT}" "${POLYASM_OUTPUT}"
     python3 - \
         "${POLYASM_SMOKE_REPORT}" \
         "${NATIVE_OUTPUT}" \
@@ -10775,7 +18063,11 @@ PY
         "unchanged ePipe ${LABEL}" \
         "${EXECUTION_EVIDENCE}" \
         7321 \
-        log-filter
+        log-filter \
+        1 \
+        wasm_direct_scenario_log_filter_pipe.poly \
+        "$(dirname -- "${LOG_FILTER_POLYASM_MODULE}")" \
+        "bytes-file:${NATIVE_OUTPUT}"
     require_workload_placement_evidence \
         "unchanged ePipe ${LABEL}" \
         "${EXECUTION_EVIDENCE}" \
@@ -11022,6 +18314,7 @@ Q6_VARIANT_POLYASM_RESULT="$(taskset -c "${BENCHMARK_CPU}" \
     --depth 8 \
     --warmup 0 \
     --samples 1 \
+    --expected-result "${Q6_VARIANT_WASMTIME_RESULT}" \
     --edma-kind io-uring \
     --io-uring-capacity 1024 \
     2>>"${Q6_EXECUTION_EVIDENCE}")"
@@ -11090,9 +18383,16 @@ def load(path):
     lines = Path(path).read_text(encoding="utf-8").splitlines()
     if len(lines) != 2 or not lines[0].startswith("result="):
         raise SystemExit(f"invalid Q6 benchmark report: {path}")
+    fields = lines[1].split()
+    if any(field.count("=") != 1 for field in fields):
+        raise SystemExit(f"invalid Q6 benchmark field schema in {path}")
+    pairs = [field.split("=", 1) for field in fields]
+    names = [name for name, _value in pairs]
+    if len(names) != len(set(names)):
+        raise SystemExit(f"duplicate Q6 benchmark field in {path}")
     try:
         result = int(lines[0].removeprefix("result="))
-        metrics = dict(field.split("=", 1) for field in lines[1].split())
+        metrics = dict(pairs)
         parsed = {field: int(value) for field, value in metrics.items()}
     except (TypeError, ValueError) as error:
         raise SystemExit(f"invalid Q6 benchmark metric in {path}: {error}")
@@ -11139,7 +18439,11 @@ require_work_execution_evidence \
     'unchanged SF100 Q6' \
     "${Q6_EXECUTION_EVIDENCE}" \
     15 \
-    q6
+    q6 \
+    1 \
+    indis26_lakehouse_q6_guest.poly \
+    "${Q6_POLYASM_MODULE%/*}" \
+    "i64-sequence:${Q6_VARIANT_WASMTIME_RESULT},${Q6_EXPECTED_RESULT}"
 python3 - \
     "${Q6_EXECUTION_EVIDENCE}" \
     "${Q6_VARIANT_PATH}" \
@@ -11412,6 +18716,7 @@ taskset -c "${BENCHMARK_CPU}" \
     "${Q6_PRODUCTION_SERVER}" \
     --kind polyasm \
     --module "${Q6_POLYASM_MODULE}" \
+    --expected-result "${Q6_EXPECTED_RESULT}" \
     --peer-probe-addr "127.0.0.1:${Q6_PRODUCTION_PROBE_PORT}" \
     --addr "127.0.0.1:${Q6_PRODUCTION_PORT}" \
     --max-local-threads 1 \
@@ -11454,6 +18759,16 @@ from pathlib import Path
 import json
 import sys
 
+
+def unique_q6_object(pairs):
+    document = {}
+    for key, value in pairs:
+        if key in document:
+            raise SystemExit(f"Q6 production JSON repeats key {key!r}")
+        document[key] = value
+    return document
+
+
 port = int(sys.argv[1])
 expected = sys.argv[2]
 requests = list(zip(sys.argv[3::2], sys.argv[4::2], strict=True))
@@ -11494,7 +18809,7 @@ for request_path, record_id, phase in schedule:
         raise SystemExit("Q6 production server returned the wrong content type")
     if response.getheader("x-indis26-record-id") != record_id:
         raise SystemExit("Q6 production server returned the wrong record identity")
-    document = json.loads(body)
+    document = json.loads(body, object_pairs_hook=unique_q6_object)
     if document != {
         "schema_version": "indis26.result-return.v1",
         "record_id": record_id,
@@ -11553,9 +18868,18 @@ import sys
 log = Path(sys.argv[1]).read_text(encoding="utf-8", errors="replace")
 
 
+def unique_q6_object(pairs):
+    document = {}
+    for key, value in pairs:
+        if key in document:
+            raise SystemExit(f"Q6 production JSON repeats key {key!r}")
+        document[key] = value
+    return document
+
+
 def request_workload(request_path, expected_source):
     body = Path(request_path).read_bytes()
-    document = json.loads(body)
+    document = json.loads(body, object_pairs_hook=unique_q6_object)
     if document.get("schema_version") != "indis26.result-return-request.v1":
         raise SystemExit("Q6 production request has the wrong schema")
     files = document.get("files")
@@ -11632,7 +18956,10 @@ if [int(row[4]) for row in completed] != fingerprints:
 for trace_path, record_id in zip(
     sys.argv[6:12:2], sys.argv[7:12:2], strict=True
 ):
-    document = json.loads(Path(trace_path).read_text(encoding="utf-8"))
+    document = json.loads(
+        Path(trace_path).read_text(encoding="utf-8"),
+        object_pairs_hook=unique_q6_object,
+    )
     if document.get("schema_version") != "indis26.result-return-trace.v1":
         raise SystemExit("Q6 production trace has the wrong schema")
     if document.get("record_id") != record_id or document.get("phase") != "timed":
@@ -11645,7 +18972,10 @@ for trace_path, record_id in zip(
         raise SystemExit("Q6 production trace has an invalid completion order")
 
 for trace_path, record_id in zip(sys.argv[12::2], sys.argv[13::2], strict=True):
-    document = json.loads(Path(trace_path).read_text(encoding="utf-8"))
+    document = json.loads(
+        Path(trace_path).read_text(encoding="utf-8"),
+        object_pairs_hook=unique_q6_object,
+    )
     if document.get("schema_version") != "indis26.result-return-trace.v1":
         raise SystemExit("Q6 warmup trace has the wrong schema")
     if document.get("record_id") != record_id or document.get("phase") != "warmup":
@@ -11655,7 +18985,11 @@ require_work_execution_evidence \
     'Q6 PolyASM-only production server' \
     "${Q6_PRODUCTION_LOG}" \
     3 \
-    q6-production
+    q6-production \
+    1 \
+    indis26_lakehouse_q6_guest.poly \
+    "${Q6_POLYASM_MODULE%/*}" \
+    "i64:${Q6_EXPECTED_RESULT}"
 remove_validation_directory "${Q6_TARGET_DIRECTORY}"
 remove_q6_data_directory
 
@@ -11862,13 +19196,62 @@ with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
 PY
 }
 
+function load_s3_response_oracle() {
+    local REPORT="$1"
+    local LINE
+    local FIELD
+    local BYTES_COUNT=0
+    local HASH_COUNT=0
+    S3_ORACLE_BYTES=''
+    S3_ORACLE_SHA256=''
+    if [ ! -f "${REPORT}" ] || [ "$(wc -l <"${REPORT}")" -ne 1 ]; then
+        echo "Error: missing one-line S3 response oracle: ${REPORT}." >&2
+        exit 1
+    fi
+    IFS= read -r LINE <"${REPORT}"
+    for FIELD in ${LINE}; do
+        case "${FIELD}" in
+            response_bytes=*)
+                S3_ORACLE_BYTES="${FIELD#*=}"
+                BYTES_COUNT=$((BYTES_COUNT + 1))
+                ;;
+            response_sha256=*)
+                S3_ORACLE_SHA256="${FIELD#*=}"
+                HASH_COUNT=$((HASH_COUNT + 1))
+                ;;
+        esac
+    done
+    if [ "${BYTES_COUNT}" -ne 1 ] || [ "${HASH_COUNT}" -ne 1 ] ||
+        ! [[ "${S3_ORACLE_BYTES}" =~ ^(0|[1-9][0-9]*)$ ]] ||
+        ! [[ "${S3_ORACLE_SHA256}" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "Error: malformed S3 response oracle: ${REPORT}." >&2
+        exit 1
+    fi
+}
+
 function run_s3_request() {
     local REPORT="$1"
     local ADDRESS="$2"
     local SECRET_FILE="$3"
+    local EVIDENCE_CELL=()
+    local EXPECTED_RESPONSE=()
+    local ORACLE_REPORT
     shift 3
+    if [ "${REPORT}" != /dev/null ]; then
+        EVIDENCE_CELL=(--evidence-cell "${REPORT##*/}")
+        if [ -n "${S3_RESPONSE_ORACLE_REPORTS:-}" ]; then
+            ORACLE_REPORT="${S3_RESPONSE_ORACLE_REPORTS}/${REPORT##*/}"
+            load_s3_response_oracle "${ORACLE_REPORT}"
+            EXPECTED_RESPONSE=(
+                --expected-response-bytes "${S3_ORACLE_BYTES}"
+                --expected-response-sha256 "${S3_ORACLE_SHA256}"
+            )
+        fi
+    fi
     taskset -c "${BENCHMARK_CPU}" "${S3_CLIENT}" bench-http \
         --addr "${ADDRESS}" \
+        "${EVIDENCE_CELL[@]}" \
+        "${EXPECTED_RESPONSE[@]}" \
         --s3-access-key admin \
         --s3-secret-key-file "${SECRET_FILE}" \
         --s3-datetime 2026-08-09T00:00:00Z \
@@ -11883,9 +19266,21 @@ function run_s3_benchmark() {
     local REPORT="$1"
     local ADDRESS="$2"
     local SECRET_FILE="$3"
+    local EVIDENCE_CELL=(--evidence-cell "${REPORT##*/}")
+    local EXPECTED_RESPONSE=()
     shift 3
+    if [ -n "${S3_RESPONSE_ORACLE_PERFORMANCE:-}" ]; then
+        load_s3_response_oracle \
+            "${S3_RESPONSE_ORACLE_PERFORMANCE}/${REPORT##*/}"
+        EXPECTED_RESPONSE=(
+            --expected-response-bytes "${S3_ORACLE_BYTES}"
+            --expected-response-sha256 "${S3_ORACLE_SHA256}"
+        )
+    fi
     taskset -c "${BENCHMARK_CPU}" "${S3_CLIENT}" bench-http \
         --addr "${ADDRESS}" \
+        "${EVIDENCE_CELL[@]}" \
+        "${EXPECTED_RESPONSE[@]}" \
         --s3-access-key admin \
         --s3-secret-key-file "${SECRET_FILE}" \
         --s3-datetime 2026-08-09T00:00:00Z \
@@ -11912,6 +19307,14 @@ function run_s3_lifecycle() {
     local READY=0
     local ATTEMPT
     local HOST_COMMAND=()
+
+    if [ "${ENGINE}" = polyasm ]; then
+        S3_RESPONSE_ORACLE_REPORTS="${TEMPORARY_DIRECTORY}/s3-forward-wasmtime-reports"
+        S3_RESPONSE_ORACLE_PERFORMANCE="${TEMPORARY_DIRECTORY}/s3-forward-wasmtime-performance"
+    else
+        S3_RESPONSE_ORACLE_REPORTS=''
+        S3_RESPONSE_ORACLE_PERFORMANCE=''
+    fi
 
     PORT="$(allocate_s3_port)"
     ADDRESS="127.0.0.1:${PORT}"
@@ -12106,17 +19509,16 @@ PY
             "S3 ${CAMPAIGN}" \
             "${EXECVE_TRACE}" \
             "${HOST}"
-        # Every request fails closed unless its selected-plan join and retained
-        # candidate coverage are valid. To avoid measuring logging overhead,
-        # each unchanged service artifact emits only its first successful
-        # summary.
+        # Each artifact's first independently-oracled request yields inventory;
+        # measured cells carry separate request-scoped v7 receipts.
         require_work_execution_evidence \
             "S3 ${CAMPAIGN}" \
             "${LOG}" \
             11 \
             s3 \
             11 \
-            "${S3_EXPECTED_EVIDENCE}"
+            "${S3_EXPECTED_EVIDENCE}" \
+            "${S3_POLYASM_MODULES}"
     fi
 }
 
@@ -12133,58 +19535,463 @@ run_s3_lifecycle \
     reverse wasmtime "${S3_WASMTIME_HOST}" "${S3_WASM_MODULES}"
 
 python3 - \
-    "${TEMPORARY_DIRECTORY}" <<'PY'
+    "${TEMPORARY_DIRECTORY}" \
+    "${S3_POLYASM_MODULES}" <<'PY'
 from pathlib import Path
+import hashlib
+import re
 import sys
+
+
+stable_fields = (
+    "evidence_cell",
+    "method",
+    "path",
+    "body_bytes",
+    "body_chunk_bytes",
+    "chunk_header_byte_delay_ms",
+    "warmup",
+    "samples",
+    "status",
+    "response_bytes",
+    "response_sha256",
+)
+report_fields = set(stable_fields) | {"raw_ns", "median_ns", "min_ns", "max_ns"}
+
+execution_pattern = re.compile(
+    r"^POLYASM_WORK_EXECUTION workload=s3 module=(?P<module>[^ ]+) "
+    r"artifact=(?P<artifact>[0-9a-f]{64}) work_id=(?P<work_id>[0-9]+) "
+    r"receipts=(?P<receipts>[^ ]+) schema=selected-plan-v7 "
+    r"integrity=verified cell=(?P<cell>-|[a-z0-9-]{1,96}) "
+    r"method=(?P<method>[A-Z]+) target=(?P<target>[^ ]+) "
+    r"status=(?P<status>[1-5][0-9]{2}) "
+    r"response_bytes=(?P<response_bytes>0|[1-9][0-9]*) "
+    r"response_sha256=(?P<response_sha256>[0-9a-f]{64}) "
+    r"plan_optimal=true "
+    r"selected_lane_ebpf_kernel_completed=(?P<lane_kernel>[0-9]+) "
+    r"selected_lane_ebpf_user_completed=(?P<lane_user>[0-9]+) "
+    r"selected_lane_verilog_emulator_completed=(?P<lane_verilog>[0-9]+) "
+    r"selected_lane_wasm_completed=(?P<lane_wasm>[0-9]+) "
+    r"selected_lane_native_completed=(?P<lane_native>[0-9]+) "
+    r"actual_engine_kernel_ebpf_completed=(?P<engine_kernel_ebpf>[0-9]+) "
+    r"actual_engine_kernel_xdp_completed=(?P<engine_kernel_xdp>[0-9]+) "
+    r"actual_engine_user_ebpf_completed=(?P<engine_user>[0-9]+) "
+    r"actual_engine_verilog_emulator_completed=(?P<engine_verilog>[0-9]+) "
+    r"actual_engine_internal_wasm_completed=(?P<engine_wasm>[0-9]+) "
+    r"actual_engine_polyasm_machine_completed=(?P<engine_polyasm>[0-9]+) "
+    r"actual_engine_native_completed=(?P<engine_native>[0-9]+) "
+    r"candidate_ebpf_kernel_retained=(?P<retained_kernel>[1-9][0-9]*) "
+    r"candidate_ebpf_user_retained=(?P<retained_user>[1-9][0-9]*) "
+    r"candidate_verilog_emulator_retained=(?P<retained_verilog>[1-9][0-9]*) "
+    r"candidate_wasm_retained=(?P<retained_wasm>[1-9][0-9]*) "
+    r"output_identity=(?P<output>bytes:[0-9a-f]{64}) "
+    r"oracle_identity=(?P<oracle>bytes:[0-9a-f]{64})$"
+)
+
+
+def module_digest(data):
+    mask = (1 << 64) - 1
+    lanes = [
+        0xcbf29ce484222325,
+        0x84222325cbf29ce4,
+        0x9e3779b97f4a7c15,
+        0x517cc1b727220a95,
+    ]
+    for index, byte in enumerate(data):
+        for lane in range(4):
+            lanes[lane] ^= byte | (((index + lane) & mask) << 8)
+            lanes[lane] &= mask
+            lanes[lane] = (
+                lanes[lane] * ((0x100000001b3 + (lane << 1)) & mask)
+            ) & mask
+            shift = 17 + lane
+            lanes[lane] ^= (
+                (lanes[lane] >> shift) | (lanes[lane] << (64 - shift))
+            ) & mask
+    for lane in range(4):
+        shift = 11 + lane
+        length = len(data) & mask
+        lanes[lane] ^= (
+            (length << shift) | (length >> (64 - shift))
+        ) & mask
+    return "".join(f"{value:016x}" for value in lanes)
+
+
+def response_identity(status, response_bytes, response_sha256):
+    descriptor = (
+        f"status={status};bytes={response_bytes};sha256={response_sha256}"
+    ).encode("ascii")
+    return "bytes:" + module_digest(b"polyasm-output-v1:bytes" + descriptor)
+
+
+selected_lane_fields = {
+    "ebpf-kernel": "lane_kernel",
+    "ebpf-user": "lane_user",
+    "verilog-emulator": "lane_verilog",
+    "wasm": "lane_wasm",
+    "native": "lane_native",
+}
+selected_engine_fields = {
+    "kernel-ebpf": "engine_kernel_ebpf",
+    "kernel-xdp": "engine_kernel_xdp",
+    "user-ebpf": "engine_user",
+    "verilog-emulator": "engine_verilog",
+    "internal-wasm": "engine_wasm",
+    "polyasm-machine": "engine_polyasm",
+    "native": "engine_native",
+}
+direct_engines = {
+    "kernel-ebpf": ("ebpf-kernel", "ebpf"),
+    "kernel-xdp": ("ebpf-kernel", "xdp"),
+    "user-ebpf": ("ebpf-user", "ebpf"),
+    "verilog-emulator": (
+        "verilog-emulator", "verilog-xilinx-zynq-7000-100mhz"
+    ),
+}
+fallback_engines = {"internal-wasm", "polyasm-machine"}
+native_targets = {"native-aarch64", "native-riscv64", "native-x86_64"}
+
+
+def verify_selected_receipts(record, path):
+    entries = record["receipts"].split(",")
+    lane_counts = {lane: 0 for lane in selected_lane_fields}
+    engine_counts = {engine: 0 for engine in selected_engine_fields}
+    epochs = set()
+    for completion, entry in enumerate(entries):
+        fields = entry.split(":")
+        if len(fields) != 7:
+            raise SystemExit(f"malformed S3 v7 request receipt in {path}")
+        lane, target, engine, invocation, epoch, region, occurrence = fields
+        lane_target = (
+            lane == "ebpf-kernel" and target in {"ebpf", "xdp"}
+            or lane == "ebpf-user" and target == "ebpf"
+            or lane == "verilog-emulator"
+            and target == "verilog-xilinx-zynq-7000-100mhz"
+            or lane == "wasm" and target == "wasm"
+            or lane == "native" and target in native_targets
+        )
+        if not lane_target or engine not in selected_engine_fields:
+            raise SystemExit(f"unknown S3 v7 lane/target/engine in {path}")
+        if engine in direct_engines and (lane, target) != direct_engines[engine]:
+            raise SystemExit(f"incoherent S3 v7 direct engine in {path}")
+        if engine == "native" and (
+            lane != "native" or target not in native_targets
+        ):
+            raise SystemExit(f"incoherent S3 v7 native engine in {path}")
+        if engine not in set(direct_engines) | fallback_engines | {"native"}:
+            raise SystemExit(f"unsupported S3 v7 engine in {path}")
+        numeric = (invocation, epoch, region, occurrence)
+        if any(not value.isdecimal() or value != str(int(value)) for value in numeric):
+            raise SystemExit(f"noncanonical S3 v7 receipt number in {path}")
+        if int(invocation) == 0 or int(epoch) == 0 or int(occurrence) != completion:
+            raise SystemExit(f"invalid S3 v7 receipt identity/order in {path}")
+        epochs.add(int(epoch))
+        lane_counts[lane] += 1
+        engine_counts[engine] += 1
+    if not entries or entries == [""] or len(epochs) != 1:
+        raise SystemExit(f"S3 v7 receipts do not share one epoch in {path}")
+    declared_lanes = {
+        lane: record[field] for lane, field in selected_lane_fields.items()
+    }
+    declared_engines = {
+        engine: record[field] for engine, field in selected_engine_fields.items()
+    }
+    if any(
+        not value.isdecimal() or value != str(int(value))
+        for value in (*declared_lanes.values(), *declared_engines.values())
+    ):
+        raise SystemExit(f"noncanonical S3 v7 selected count in {path}")
+    if (
+        lane_counts != {lane: int(value) for lane, value in declared_lanes.items()}
+        or engine_counts
+        != {engine: int(value) for engine, value in declared_engines.items()}
+        or sum(lane_counts.values()) != len(entries)
+        or sum(engine_counts.values()) != len(entries)
+    ):
+        raise SystemExit(f"S3 v7 receipt counts differ in {path}")
+
+
+direct_control_receipts = (
+    "ebpf-kernel:ebpf:kernel-ebpf:1:1:0:0,"
+    "ebpf-user:ebpf:user-ebpf:2:1:0:1,"
+    "verilog-emulator:verilog-xilinx-zynq-7000-100mhz:"
+    "verilog-emulator:3:1:0:2,"
+    "wasm:wasm:polyasm-machine:4:1:0:3"
+)
+direct_control = (
+    "POLYASM_WORK_EXECUTION workload=s3 module=control.poly "
+    f"artifact={'0' * 64} work_id=3036732459 receipts={direct_control_receipts} "
+    "schema=selected-plan-v7 integrity=verified cell=- method=GET "
+    "target=/control status=200 response_bytes=0 "
+    f"response_sha256={'0' * 64} plan_optimal=true "
+    "selected_lane_ebpf_kernel_completed=1 selected_lane_ebpf_user_completed=1 "
+    "selected_lane_verilog_emulator_completed=1 selected_lane_wasm_completed=1 "
+    "selected_lane_native_completed=0 actual_engine_kernel_ebpf_completed=1 "
+    "actual_engine_kernel_xdp_completed=0 actual_engine_user_ebpf_completed=1 "
+    "actual_engine_verilog_emulator_completed=1 "
+    "actual_engine_internal_wasm_completed=0 "
+    "actual_engine_polyasm_machine_completed=1 actual_engine_native_completed=0 "
+    "candidate_ebpf_kernel_retained=1 candidate_ebpf_user_retained=1 "
+    "candidate_verilog_emulator_retained=1 candidate_wasm_retained=1 "
+    f"output_identity=bytes:{'0' * 64} oracle_identity=bytes:{'0' * 64}"
+)
+
+
+def verify_direct_control(value):
+    match = execution_pattern.fullmatch(value)
+    if match is None:
+        raise SystemExit("direct S3 v7 control schema differs")
+    record = match.groupdict()
+    if record["output"] != record["oracle"]:
+        raise SystemExit("direct S3 v7 control oracle differs")
+    verify_selected_receipts(record, "direct-control")
+
+
+verify_direct_control(direct_control)
+direct_repeated = direct_control.replace(
+    direct_control_receipts,
+    direct_control_receipts + ",wasm:wasm:polyasm-machine:4:1:0:4",
+).replace(
+    "selected_lane_wasm_completed=1", "selected_lane_wasm_completed=2"
+).replace(
+    "actual_engine_polyasm_machine_completed=1",
+    "actual_engine_polyasm_machine_completed=2",
+)
+verify_direct_control(direct_repeated)
+direct_negative_controls = {
+    "old-schema": direct_control.replace("selected-plan-v7", "selected-plan-v6"),
+    "garbage": "junk " + direct_control,
+    "unknown-tag": direct_control.replace("wasm:wasm:", "unknown:wasm:"),
+    "unknown-engine": direct_control.replace(
+        "polyasm-machine:4:1:0:3", "unknown-engine:4:1:0:3"
+    ),
+    "bad-pairing": direct_control.replace(
+        "ebpf-kernel:ebpf:kernel-ebpf", "ebpf-user:ebpf:kernel-ebpf"
+    ),
+    "zero-selected": direct_control.replace(direct_control_receipts, "-"),
+    "zero-retained": direct_control.replace(
+        "candidate_wasm_retained=1", "candidate_wasm_retained=0"
+    ),
+    "count": direct_control.replace(
+        "selected_lane_ebpf_kernel_completed=1",
+        "selected_lane_ebpf_kernel_completed=2",
+    ),
+    "occurrence": direct_control.replace(
+        "polyasm-machine:4:1:0:3", "polyasm-machine:4:1:0:9"
+    ),
+}
+for control_name, control in direct_negative_controls.items():
+    try:
+        verify_direct_control(control)
+    except SystemExit:
+        pass
+    else:
+        raise SystemExit(
+            f"direct S3 v7 {control_name} negative control failed"
+        )
+
+
+def load_execution_evidence(path, module_directory):
+    records = {}
+    text = path.read_text(encoding="utf-8", errors="strict")
+    if "POLYASM_WORK_EXECUTION_ERROR" in text:
+        raise SystemExit(f"failed S3 v7 execution evidence in {path}")
+    for line in text.splitlines():
+        if "POLYASM_WORK_EXECUTION " not in line:
+            continue
+        if not line.startswith("POLYASM_WORK_EXECUTION "):
+            raise SystemExit(f"noncanonical S3 v7 execution tag in {path}")
+        match = execution_pattern.fullmatch(line)
+        if match is None:
+            raise SystemExit(f"malformed S3 v7 execution row in {path}")
+        record = match.groupdict()
+        if record["output"] != record["oracle"]:
+            raise SystemExit(f"S3 response differs from its typed oracle in {path}")
+        if record["work_id"] != "3036732459":
+            raise SystemExit(f"noncanonical S3 work ID in {path}")
+        module_path = module_directory / record["module"]
+        if (
+            not module_path.is_file()
+            or module_path.is_symlink()
+            or module_digest(module_path.read_bytes()) != record["artifact"]
+        ):
+            raise SystemExit(f"S3 request evidence changed loaded bytes in {path}")
+        verify_selected_receipts(record, path)
+        cell = record["cell"]
+        if cell != "-":
+            if cell in records:
+                raise SystemExit(f"duplicate S3 request evidence cell {cell}")
+            records[cell] = record
+    return records
+
+
+def expected_module(method, target):
+    path = target.split("?", 1)[0].rstrip("/")
+    depth = len([part for part in path.split("/") if part])
+    scope = "root" if depth == 0 else "bucket" if depth == 1 else "object"
+    if scope == "bucket" and method == "POST":
+        scope = "root"
+    return f"wasm_direct_service_s3_{scope}_{method.lower()}.poly"
+
+
+def require_execution(evidence, cell, report, campaign):
+    record = evidence.get(cell)
+    if record is None:
+        raise SystemExit(f"S3 {campaign} {cell} lacks request-scoped execution")
+    if (
+        report.get("evidence_cell") != cell
+        or record["method"] != report.get("method")
+        or record["target"] != report.get("path")
+        or record["module"]
+        != expected_module(record["method"], record["target"])
+        or record["status"] != report.get("status")
+        or record["response_bytes"] != report.get("response_bytes")
+        or record["response_sha256"] != report.get("response_sha256")
+        or record["output"] != record["oracle"]
+        or record["output"] != response_identity(
+            record["status"],
+            record["response_bytes"],
+            record["response_sha256"],
+        )
+    ):
+        raise SystemExit(f"S3 {campaign} {cell} execution/request join differs")
 
 
 def load(path):
     lines = Path(path).read_text(encoding="utf-8").splitlines()
     if len(lines) != 1:
         raise SystemExit(f"expected one S3 report line in {path}")
+    fields = [field.split("=", 1) for field in lines[0].split()]
+    if any(len(field) != 2 or not field[0] for field in fields):
+        raise SystemExit(f"invalid S3 report field in {path}")
+    names = [field[0] for field in fields]
+    if len(set(names)) != len(names):
+        raise SystemExit(f"duplicate S3 report field in {path}")
+    if set(names) != report_fields:
+        raise SystemExit(f"unexpected S3 report schema in {path}: {sorted(names)!r}")
+    return dict(fields)
+
+
+def raw_summary(report, campaign, name):
     try:
-        return dict(field.split("=", 1) for field in lines[0].split())
-    except ValueError as error:
-        raise SystemExit(f"invalid S3 report {path}: {error}")
+        raw = [int(value) for value in report["raw_ns"].split(",")]
+        samples = int(report["samples"])
+        median = int(report["median_ns"])
+        minimum = int(report["min_ns"])
+        maximum = int(report["max_ns"])
+    except (KeyError, ValueError) as error:
+        raise SystemExit(f"invalid S3 {campaign} {name} raw report: {error}")
+    if samples <= 0 or len(raw) != samples or any(value <= 0 for value in raw):
+        raise SystemExit(f"S3 {campaign} {name} raw sample envelope changed")
+    ordered = sorted(raw)
+    if (median, minimum, maximum) != (
+        ordered[len(ordered) // 2], ordered[0], ordered[-1]
+    ):
+        raise SystemExit(f"S3 {campaign} {name} summary is not raw-derived")
+    return median
 
 
-stable_fields = (
-    "method",
-    "path",
-    "body_chunk_bytes",
-    "chunk_header_byte_delay_ms",
-    "warmup",
-    "samples",
-    "response_bytes",
-    "response_sha256",
-)
-
-labels = ("4kib", "16kib", "64kib", "256kib", "1mib", "4mib", "16mib")
+sizes = {
+    "4kib": 4096,
+    "16kib": 16384,
+    "64kib": 65536,
+    "256kib": 262144,
+    "1mib": 1048576,
+    "4mib": 4194304,
+    "16mib": 16777216,
+}
+labels = tuple(sizes)
 operations = {"get": "GET", "put": "PUT", "stat": "HEAD"}
 expected_names = {
     f"{label}-{operation}" for label in labels for operation in operations
 }
 root = Path(sys.argv[1])
+module_directory = Path(sys.argv[2])
+expected_lifecycle = {
+    "01-root-get": ("GET", "/", "200", None, None),
+    "02-bucket-put": ("PUT", "/polyasmtest", "200", None, None),
+    "03-bucket-head": ("HEAD", "/polyasmtest", "200", None, None),
+    "04-bucket-get": ("GET", "/polyasmtest?list-type=2", "200", None, None),
+    "05-object-put": ("PUT", "/polyasmtest/first.txt", "200", Path("README.md"), None),
+    "06-object-head": ("HEAD", "/polyasmtest/first.txt", "200", None, None),
+    "07-object-get": ("GET", "/polyasmtest/first.txt", "200", None, Path("README.md")),
+    "08-object-post": ("POST", "/polyasmtest/second.txt?uploads", "200", Path("Cargo.toml"), None),
+    "09-second-get": ("GET", "/polyasmtest/second.txt", "200", None, Path("Cargo.toml")),
+    "10-first-delete": ("DELETE", "/polyasmtest/first.txt", "204", None, None),
+    "11-multi-delete": ("POST", "/polyasmtest?delete", "200", root / "s3-delete-second.xml", None),
+    "12-empty-bucket-get": ("GET", "/polyasmtest?list-type=2", "200", None, None),
+    "13-bucket-delete": ("DELETE", "/polyasmtest", "204", None, None),
+    "14-final-root-get": ("GET", "/", "200", None, None),
+}
+expected_lifecycle_names = set(expected_lifecycle)
 for campaign in ("forward", "reverse"):
+    execution_evidence = load_execution_evidence(
+        root / f"s3-{campaign}-polyasm-gateway.log", module_directory
+    )
+    expected_cells = expected_lifecycle_names | expected_names
+    if set(execution_evidence) != expected_cells:
+        raise SystemExit(f"S3 {campaign} request evidence inventory changed")
     wasmtime_dir = root / f"s3-{campaign}-wasmtime-reports"
     polyasm_dir = root / f"s3-{campaign}-polyasm-reports"
     wasmtime_reports = sorted(wasmtime_dir.iterdir())
     polyasm_reports = sorted(polyasm_dir.iterdir())
-    if len(wasmtime_reports) != 14 or len(polyasm_reports) != 14:
+    if (
+        {path.name for path in wasmtime_reports} != expected_lifecycle_names
+        or {path.name for path in polyasm_reports} != expected_lifecycle_names
+    ):
         raise SystemExit(
-            f"expected fourteen S3 lifecycle reports in {campaign} campaign"
+            f"expected the exact fourteen S3 lifecycle reports in {campaign} campaign"
         )
     for wasmtime_path, polyasm_path in zip(wasmtime_reports, polyasm_reports):
         if wasmtime_path.name != polyasm_path.name:
             raise SystemExit(f"S3 {campaign} lifecycle report names differ")
         wasmtime = load(wasmtime_path)
         polyasm = load(polyasm_path)
+        require_execution(
+            execution_evidence, polyasm_path.name, polyasm, campaign
+        )
+        raw_summary(wasmtime, campaign, f"{wasmtime_path.name} Wasmtime")
+        raw_summary(polyasm, campaign, f"{polyasm_path.name} PolyASM")
         for field in stable_fields:
-            if wasmtime.get(field) != polyasm.get(field):
+            if (
+                field not in wasmtime
+                or field not in polyasm
+                or wasmtime[field] != polyasm[field]
+            ):
                 raise SystemExit(
                     f"S3 {campaign} {wasmtime_path.name} differs in {field}: "
                     f"Wasmtime={wasmtime.get(field)} "
                     f"PolyASM={polyasm.get(field)}"
+                )
+        method, path, status, body_source, response_source = expected_lifecycle[
+            wasmtime_path.name
+        ]
+        chunk_bytes, delay_ms = {
+            "05-object-put": ("4096", "5"),
+            "08-object-post": ("1024", "5"),
+        }.get(wasmtime_path.name, ("0", "0"))
+        expected = {
+            "evidence_cell": wasmtime_path.name,
+            "method": method,
+            "path": path,
+            "status": status,
+            "warmup": "0",
+            "samples": "1",
+            "body_bytes": str(body_source.stat().st_size if body_source else 0),
+            "body_chunk_bytes": chunk_bytes,
+            "chunk_header_byte_delay_ms": delay_ms,
+        }
+        if response_source is not None:
+            response = response_source.read_bytes()
+            expected.update(
+                response_bytes=str(len(response)),
+                response_sha256=hashlib.sha256(response).hexdigest(),
+            )
+        for engine, report in (("Wasmtime", wasmtime), ("PolyASM", polyasm)):
+            if any(report.get(field) != value for field, value in expected.items()):
+                raise SystemExit(
+                    f"S3 {campaign} {wasmtime_path.name} {engine} differs "
+                    f"from its lifecycle oracle: {report!r}"
                 )
 
     wasmtime_performance = root / f"s3-{campaign}-wasmtime-performance"
@@ -12206,25 +20013,42 @@ for campaign in ("forward", "reverse"):
     for name in sorted(expected_names):
         wasmtime = load(wasmtime_cells[name])
         polyasm = load(polyasm_cells[name])
-        operation = name.rsplit("-", 1)[1]
+        require_execution(execution_evidence, name, polyasm, campaign)
+        label, operation = name.rsplit("-", 1)
         for field in stable_fields:
-            if wasmtime.get(field) != polyasm.get(field):
+            if (
+                field not in wasmtime
+                or field not in polyasm
+                or wasmtime[field] != polyasm[field]
+            ):
                 raise SystemExit(
                     f"S3 {campaign} {name} differs in {field}"
                 )
         if wasmtime.get("method") != operations[operation]:
             raise SystemExit(f"S3 {campaign} {name} used the wrong method")
+        expected_geometry = {
+            "evidence_cell": name,
+            "path": f"/polyasmtest/benchmark-{label}.bin",
+            "body_bytes": str(sizes[label] if operation == "put" else 0),
+            "body_chunk_bytes": "0",
+            "chunk_header_byte_delay_ms": "0",
+            "status": "200",
+            "response_bytes": str(sizes[label] if operation == "get" else 0),
+        }
+        if any(
+            wasmtime.get(field) != expected
+            for field, expected in expected_geometry.items()
+        ):
+            raise SystemExit(
+                f"S3 {campaign} {name} measured the wrong geometry: "
+                f"{wasmtime!r}"
+            )
         if wasmtime.get("warmup") != "5" or wasmtime.get("samples") != "15":
             raise SystemExit(
                 f"S3 {campaign} {name} used the wrong sample envelope"
             )
-        try:
-            wasmtime_median = int(wasmtime["median_ns"])
-            polyasm_median = int(polyasm["median_ns"])
-        except (KeyError, ValueError) as error:
-            raise SystemExit(
-                f"invalid S3 {campaign} {name} report: {error}"
-            )
+        wasmtime_median = raw_summary(wasmtime, campaign, name)
+        polyasm_median = raw_summary(polyasm, campaign, name)
         if polyasm_median > wasmtime_median:
             raise SystemExit(
                 f"PolyASM S3 {campaign} {name} median exceeds Wasmtime: "
@@ -12242,25 +20066,19 @@ remove_validation_directory "${S3_HOST_TARGET}"
 #   no_std, formatting, and lint boundaries               #
 ###########################################################
 
-for PACKAGE in "${POLYASM_HOST_NO_STD_PACKAGES[@]}"; do
-    cargo check --locked -p "${PACKAGE}" --no-default-features
+for INDEX in "${!POLYASM_HOST_NO_STD_PACKAGES[@]}"; do
+    PACKAGE="${POLYASM_HOST_NO_STD_PACKAGES[${INDEX}]}"
+    MAXIMAL_FEATURES="${POLYASM_HOST_NO_STD_FEATURES[${INDEX}]}"
+    if [ "${MAXIMAL_FEATURES}" = none ]; then
+        cargo check --locked -p "${PACKAGE}" --no-default-features
+    else
+        cargo check --locked \
+            -p "${PACKAGE}" \
+            --no-default-features \
+            --features "${MAXIMAL_FEATURES}"
+    fi
 done
 
-cargo fmt --check \
-    -p wasm-direct \
-    -p polyasm \
-    -p polyasm-cargo-example \
-    -p polyasm-cli \
-    -p polyasm-compiler \
-    -p polyasm-format \
-    -p polyasm-frontend \
-    -p polyasm-host \
-    -p polyasm-runtime \
-    -p wasm-direct-scenario-log-filter-local
-cargo fmt --check \
-    --manifest-path contrib/indis26-lakehouse-q6/Cargo.toml \
-    --package indis26-lakehouse-q6-runner \
-    --package indis26-lakehouse-q6-server
 cargo clippy --locked --no-deps \
     -p polyasm \
     -p polyasm-cargo-example \

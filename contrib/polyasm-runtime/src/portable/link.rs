@@ -5,7 +5,7 @@ use core::ops::Range;
 
 use polyasm_format::{
     Header, Section, SectionKind,
-    pulley::{
+    executable::{
         self, AbiParam, Image, Relocation, RelocationKind, RelocationTarget,
     },
     syscall::{self, Id},
@@ -19,6 +19,7 @@ const NULL_DATA_BYTES: u32 = 1;
 #[derive(Clone, Debug)]
 pub(super) struct RawFunction {
     pub(super) code: Vec<u8>,
+    pub(super) code_size: u32,
     pub(super) params: Vec<AbiParam>,
     pub(super) record: u32,
     pub(super) returns: Vec<AbiParam>,
@@ -28,7 +29,7 @@ pub(super) struct RawFunction {
 #[derive(Clone, Debug)]
 pub(super) struct LinkedImage {
     pub(super) data: Vec<u8>,
-    pub(super) entry: u32,
+    pub(super) entry: Option<u32>,
     pub(super) functions: Vec<RawFunction>,
     pub(super) imports: Vec<Id>,
     pub(super) lifecycle: Option<Table>,
@@ -37,35 +38,40 @@ pub(super) struct LinkedImage {
 
 pub(super) fn link(
     sections: &[Section],
-    _header: Header,
+    header: Header,
 ) -> Result<LinkedImage> {
-    let mut pulley_section = None;
-    let mut work_section = None;
+    let mut executable_section = None;
     for section in sections {
         match section.standardized_kind() {
-            Some(SectionKind::Pulley32) => {
-                set_once(&mut pulley_section, section)?;
+            Some(SectionKind::PolyasmExecutable) => {
+                set_once(&mut executable_section, section)?;
+            }
+            Some(SectionKind::ReservedLegacyExecutable1) => {
+                return Err(invalid(u32::MAX));
             }
             Some(SectionKind::WorkLifecycle) => {
-                set_once(&mut work_section, section)?;
+                // Decoded once below together with its function-index closure.
             }
             _ => {}
         }
     }
-    let section = pulley_section.ok_or_else(|| invalid(u32::MAX))?;
-    let image = pulley::decode(section).map_err(|_| invalid(u32::MAX))?;
+    let section = executable_section.ok_or_else(|| invalid(u32::MAX))?;
+    let executable =
+        executable::decode(section).map_err(|_| invalid(u32::MAX))?;
+    let image = &executable;
     let function_count = u32::try_from(image.functions().len())
         .map_err(|_| invalid(u32::MAX))?;
-    let lifecycle = work_section
-        .map(work::decode)
-        .transpose()
+    if image.entry() != header.entry()
+        || function_count != header.function_count()
+    {
+        return Err(invalid(u32::MAX));
+    }
+    let lifecycle = work::decode_for_module(sections, function_count)
         .map_err(|_| invalid(u32::MAX))?;
     if let Some(table) = &lifecycle {
-        work::verify_functions(table, function_count)
-            .map_err(|_| invalid(u32::MAX))?;
-        verify_work_abi(&image, table)?;
+        verify_work_abi(image, table)?;
     }
-    let mut linked = link_image(&image)?;
+    let mut linked = link_image(image, lifecycle.is_some())?;
     linked.lifecycle = lifecycle;
     Ok(linked)
 }
@@ -80,7 +86,7 @@ fn set_once<'a>(
     Ok(())
 }
 
-fn link_image(image: &Image) -> Result<LinkedImage> {
+fn link_image(image: &Image, allow_absent_entry: bool) -> Result<LinkedImage> {
     let mut function_starts = vec![None; image.functions().len()];
     let mut code_len = 0_u32;
     for (record, function) in image.functions().iter().enumerate() {
@@ -90,10 +96,7 @@ fn link_image(image: &Image) -> Result<LinkedImage> {
         code_len = align(code_len, function.alignment())?;
         function_starts[record] = Some(code_len);
         code_len = code_len
-            .checked_add(
-                u32::try_from(function.code().len())
-                    .map_err(|_| invalid(record as u32))?,
-            )
+            .checked_add(function.code_size())
             .ok_or_else(|| overflow(record as u32))?;
     }
 
@@ -101,9 +104,9 @@ fn link_image(image: &Image) -> Result<LinkedImage> {
     data_starts
         .try_reserve_exact(image.data().len())
         .map_err(|_| invalid(u32::MAX))?;
-    // Pulley32 uses zero as the Rust null-pointer representation. Keep the
-    // first byte unmapped from every initialized-data symbol so that a valid
-    // first object can never become indistinguishable from null.
+    // The portable ABI uses zero as the Rust null-pointer representation. Keep
+    // the first byte unmapped from every initialized-data symbol so that a
+    // valid first object can never become indistinguishable from null.
     let mut data_len = if image.data().is_empty() {
         0
     } else {
@@ -143,6 +146,7 @@ fn link_image(image: &Image) -> Result<LinkedImage> {
         )?;
         functions.push(RawFunction {
             code,
+            code_size: function.code_size(),
             params: function.params().to_vec(),
             record: record as u32,
             returns: function.returns().to_vec(),
@@ -176,10 +180,18 @@ fn link_image(image: &Image) -> Result<LinkedImage> {
         }
     }
 
-    let entry = usize::try_from(image.entry())
-        .ok()
-        .and_then(|record| function_starts.get(record).copied().flatten())
-        .ok_or_else(|| invalid(image.entry()))?;
+    let entry = if image.entry() == u32::MAX && allow_absent_entry {
+        None
+    } else {
+        Some(
+            usize::try_from(image.entry())
+                .ok()
+                .and_then(|record| {
+                    function_starts.get(record).copied().flatten()
+                })
+                .ok_or_else(|| invalid(image.entry()))?,
+        )
+    };
     let mut imports = Vec::new();
     for function in image.functions() {
         let Some(id) = function.syscall_id() else {
@@ -205,15 +217,13 @@ fn link_image(image: &Image) -> Result<LinkedImage> {
 }
 
 fn verify_work_abi(image: &Image, table: &Table) -> Result<()> {
-    use polyasm_format::pulley::{AbiExtension, AbiParam, AbiPurpose, AbiType};
+    use polyasm_format::executable::{
+        AbiParam, Extension, Purpose, ScalarType,
+    };
 
-    let i32 = AbiParam::normal(AbiType::I32);
-    let guest_poll = AbiParam::new(
-        AbiType::I8,
-        AbiExtension::Unsigned,
-        AbiPurpose::Normal,
-        0,
-    );
+    let i32 = AbiParam::normal(ScalarType::I32);
+    let guest_poll =
+        AbiParam::new(ScalarType::I8, Extension::Unsigned, Purpose::Normal, 0);
     verify_signature(image, table.heap_alloc(), &[i32, i32], &[i32])?;
     verify_signature(image, table.heap_dealloc(), &[i32, i32, i32], &[])?;
     for work in table.works() {
@@ -239,8 +249,8 @@ fn verify_work_abi(image: &Image, table: &Table) -> Result<()> {
 fn verify_signature(
     image: &Image,
     record: u32,
-    params: &[polyasm_format::pulley::AbiParam],
-    returns: &[polyasm_format::pulley::AbiParam],
+    params: &[polyasm_format::executable::AbiParam],
+    returns: &[polyasm_format::executable::AbiParam],
 ) -> Result<()> {
     let function = usize::try_from(record)
         .ok()
@@ -291,13 +301,13 @@ fn relocate(
                     .and_then(syscall::by_id)
                     .map(|descriptor| descriptor.id() as u8)
                     .ok_or_else(|| invalid(record))?;
-                if relocation.kind() != RelocationKind::HostCallU8 {
+                if relocation.kind() != RelocationKind::HostCall8 {
                     return Err(invalid(record));
                 }
                 bytes[offset] = id;
                 continue;
             }
-            RelocationTarget::SelfFunctionOffset => base
+            RelocationTarget::FunctionOffset => base
                 .checked_add(relocation.target_offset())
                 .map(u64::from)
                 .ok_or_else(|| overflow(record))?,
@@ -305,24 +315,24 @@ fn relocate(
         let target =
             add(target, relocation.addend()).ok_or_else(|| overflow(record))?;
         match relocation.kind() {
-            RelocationKind::Abs4 => {
+            RelocationKind::Absolute32 => {
                 let value = u32::try_from(target)
                     .map_err(|_| overflow(record))?
                     .to_le_bytes();
                 bytes[offset..end].copy_from_slice(&value);
             }
-            RelocationKind::Abs8 if width == 4 => {
+            RelocationKind::Absolute64 if width == 4 => {
                 let value = u32::try_from(target)
                     .map_err(|_| overflow(record))?
                     .to_le_bytes();
                 bytes[offset..end].copy_from_slice(&value);
             }
-            RelocationKind::Abs8 => {
+            RelocationKind::Absolute64 => {
                 bytes[offset..end].copy_from_slice(&target.to_le_bytes());
             }
-            RelocationKind::PcRelative4 => {
+            RelocationKind::PcRelative32 => {
                 let place = base
-                    .checked_add(relocation.offset())
+                    .checked_add(relocation.place_offset())
                     .ok_or_else(|| overflow(record))?;
                 let encoded =
                     i32::from_le_bytes(bytes[offset..end].try_into().unwrap());
@@ -333,7 +343,7 @@ fn relocate(
                     .to_le_bytes();
                 bytes[offset..end].copy_from_slice(&value);
             }
-            RelocationKind::HostCallU8 => return Err(invalid(record)),
+            RelocationKind::HostCall8 => return Err(invalid(record)),
         }
     }
     Ok(())
@@ -347,12 +357,12 @@ enum RelocationSite {
 
 const fn relocation_width(kind: RelocationKind, site: RelocationSite) -> usize {
     match (kind, site) {
-        (RelocationKind::Abs4 | RelocationKind::PcRelative4, _) => 4,
-        // Cranelift uses its generic Abs8 relocation for Pulley32 symbol
-        // materialization even though xconst32 has a four-byte pointer field.
-        (RelocationKind::Abs8, RelocationSite::Code) => 4,
-        (RelocationKind::Abs8, RelocationSite::Data) => 8,
-        (RelocationKind::HostCallU8, _) => 1,
+        (RelocationKind::Absolute32 | RelocationKind::PcRelative32, _) => 4,
+        // The compiler translation inlet normalizes a wide symbol relocation
+        // over a 32-bit executable instruction operand to four wire bytes.
+        (RelocationKind::Absolute64, RelocationSite::Code) => 4,
+        (RelocationKind::Absolute64, RelocationSite::Data) => 8,
+        (RelocationKind::HostCall8, _) => 1,
     }
 }
 
@@ -383,26 +393,40 @@ fn overflow(record: u32) -> Error {
 mod tests {
     use alloc::{string::ToString, vec};
 
-    use polyasm_format::pulley::{
-        AbiParam, AbiType, CallConv, Data, Function, Linkage,
+    use polyasm_format::executable::{
+        CallingConvention, Data, Function, InstructionRecord,
+        InstructionStream, Linkage, Opcode, ScalarType,
     };
 
     use super::*;
 
+    fn constant_stream() -> (InstructionStream, u32) {
+        let stream = InstructionStream::new(&[
+            InstructionRecord::new(Opcode::Xconst32, 6, 1, vec![0, 0, 0, 0, 0])
+                .unwrap(),
+            InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
+        ])
+        .unwrap();
+        let immediate = stream.operand_wire_offset(0, 1).unwrap();
+        (stream, immediate)
+    }
+
     fn image(name: &str, addend: i64) -> Image {
+        let (stream, immediate) = constant_stream();
         let mut image = Image::new(0);
         image.push_function(Function::defined(
             "entry",
             Linkage::Export,
-            CallConv::Fast,
+            CallingConvention::Fast,
             vec![],
             vec![],
             1,
-            vec![0; 4],
+            stream,
             vec![Relocation::new(
-                0,
-                RelocationKind::Abs4,
-                RelocationTarget::SelfFunctionOffset,
+                immediate,
+                2,
+                RelocationKind::Absolute32,
+                RelocationTarget::FunctionOffset,
                 name.to_string(),
                 addend,
                 u32::MAX,
@@ -414,8 +438,8 @@ mod tests {
 
     #[test]
     fn audit_names_never_select_a_link_target() {
-        let left = link_image(&image("left", 0)).unwrap();
-        let right = link_image(&image("right", 0)).unwrap();
+        let left = link_image(&image("left", 0), false).unwrap();
+        let right = link_image(&image("right", 0), false).unwrap();
 
         assert_eq!(left.functions[0].code, right.functions[0].code);
     }
@@ -423,9 +447,36 @@ mod tests {
     #[test]
     fn relocation_overflow_fails_closed() {
         assert_eq!(
-            link_image(&image("audit", i64::MAX)).unwrap_err().kind(),
+            link_image(&image("audit", i64::MAX), false)
+                .unwrap_err()
+                .kind(),
             ErrorKind::NumericOverflow
         );
+    }
+
+    #[test]
+    fn absent_entry_requires_lifecycle_authority() {
+        let mut image = Image::new(u32::MAX);
+        image.push_function(Function::defined(
+            "role",
+            Linkage::Local,
+            CallingConvention::Fast,
+            vec![],
+            vec![],
+            1,
+            InstructionStream::new(&[InstructionRecord::new(
+                Opcode::Ret,
+                1,
+                1,
+                vec![],
+            )
+            .unwrap()])
+            .unwrap(),
+            vec![],
+        ));
+
+        assert!(link_image(&image, false).is_err());
+        assert_eq!(link_image(&image, true).unwrap().entry, None);
     }
 
     #[test]
@@ -433,8 +484,9 @@ mod tests {
         let mut bytes = 3_i32.to_le_bytes();
         let relocation = Relocation::new(
             0,
-            RelocationKind::PcRelative4,
-            RelocationTarget::SelfFunctionOffset,
+            0,
+            RelocationKind::PcRelative32,
+            RelocationTarget::FunctionOffset,
             "local".to_string(),
             0,
             u32::MAX,
@@ -456,19 +508,21 @@ mod tests {
     }
 
     #[test]
-    fn pulley32_absolute_code_relocations_preserve_the_next_instruction() {
+    fn executable_absolute_code_relocations_preserve_the_next_instruction() {
+        let (stream, immediate) = constant_stream();
         let mut image = Image::new(0);
         image.push_function(Function::defined(
             "entry",
             Linkage::Export,
-            CallConv::Fast,
+            CallingConvention::Fast,
             vec![],
             vec![],
             1,
-            vec![70, 0, 0, 0, 0, 0, 1, 0xaa, 0xbb, 0xcc],
+            stream,
             vec![Relocation::new(
+                immediate,
                 2,
-                RelocationKind::Abs8,
+                RelocationKind::Absolute64,
                 RelocationTarget::Function,
                 "target".to_string(),
                 0,
@@ -479,11 +533,18 @@ mod tests {
         image.push_function(Function::defined(
             "target",
             Linkage::Local,
-            CallConv::Fast,
+            CallingConvention::Fast,
             vec![],
             vec![],
             1,
-            vec![1],
+            InstructionStream::new(&[InstructionRecord::new(
+                Opcode::Ret,
+                1,
+                1,
+                vec![],
+            )
+            .unwrap()])
+            .unwrap(),
             vec![],
         ));
         image.push_data(Data::new(
@@ -495,7 +556,8 @@ mod tests {
             vec![0; 8],
             vec![Relocation::new(
                 0,
-                RelocationKind::Abs8,
+                0,
+                RelocationKind::Absolute64,
                 RelocationTarget::Function,
                 "target".to_string(),
                 0,
@@ -504,30 +566,45 @@ mod tests {
             )],
         ));
 
-        let linked = link_image(&image).unwrap();
+        let linked = link_image(&image, false).unwrap();
+        let immediate = immediate as usize;
 
         assert_eq!(
-            linked.functions[0].code,
-            [70, 0, 10, 0, 0, 0, 1, 0xaa, 0xbb, 0xcc]
+            u32::from_le_bytes(
+                linked.functions[0].code[immediate..immediate + 4]
+                    .try_into()
+                    .unwrap(),
+            ),
+            7,
         );
+        let decoded = executable::instructions(
+            &linked.functions[0].code,
+            linked.functions[0].code_size,
+        )
+        .unwrap()
+        .map(|instruction| instruction.opcode())
+        .collect::<Vec<_>>();
+        assert_eq!(decoded, [Opcode::Xconst32, Opcode::Ret]);
         assert_eq!(linked.data[0], 0);
-        assert_eq!(&linked.data[1..], &10_u64.to_le_bytes());
+        assert_eq!(&linked.data[1..], &7_u64.to_le_bytes());
     }
 
     #[test]
     fn initialized_data_symbols_never_alias_the_null_pointer() {
+        let (stream, immediate) = constant_stream();
         let mut image = Image::new(0);
         image.push_function(Function::defined(
             "entry",
             Linkage::Export,
-            CallConv::Fast,
+            CallingConvention::Fast,
             vec![],
             vec![],
             1,
-            vec![0; 4],
+            stream,
             vec![Relocation::new(
-                0,
-                RelocationKind::Abs4,
+                immediate,
+                2,
+                RelocationKind::Absolute32,
                 RelocationTarget::Data,
                 "first",
                 0,
@@ -545,26 +622,28 @@ mod tests {
             vec![],
         ));
 
-        let linked = link_image(&image).unwrap();
+        let linked = link_image(&image, false).unwrap();
+        let immediate = immediate as usize;
 
-        assert_eq!(linked.functions[0].code, 1_u32.to_le_bytes());
+        assert_eq!(
+            &linked.functions[0].code[immediate..immediate + 4],
+            &1_u32.to_le_bytes(),
+        );
         assert_eq!(linked.data, [0, 7]);
-        assert_eq!(linked.read_only.len(), 1);
-        assert_eq!(linked.read_only[0], 1..2);
+        assert_eq!(linked.read_only, [1..2]);
     }
 
     #[test]
-    fn domain_header_and_pulley_function_namespaces_are_independent() {
-        let image = image("audit", 0);
-        let section = pulley::encode(&image).unwrap();
+    fn domain_header_and_executable_entry_contracts_must_match() {
+        let section = executable::encode(&image("audit", 0)).unwrap();
 
         assert!(
             link(core::slice::from_ref(&section), Header::new(1, 1, 1, 0))
-                .is_ok()
+                .is_err()
         );
         assert!(
             link(core::slice::from_ref(&section), Header::new(1, 0, 2, 0))
-                .is_ok()
+                .is_err()
         );
         assert!(link(&[section], Header::new(1, 0, 1, 0)).is_ok());
     }
@@ -572,23 +651,30 @@ mod tests {
     #[test]
     fn link_preserves_the_encoded_parameter_signature() {
         let params = vec![
-            AbiParam::normal(AbiType::F32),
-            AbiParam::normal(AbiType::I32),
-            AbiParam::normal(AbiType::F64),
-            AbiParam::normal(AbiType::I64),
+            AbiParam::normal(ScalarType::F32),
+            AbiParam::normal(ScalarType::I32),
+            AbiParam::normal(ScalarType::F64),
+            AbiParam::normal(ScalarType::I64),
         ];
         let mut image = Image::new(0);
         image.push_function(Function::defined(
             "entry",
             Linkage::Export,
-            CallConv::Fast,
+            CallingConvention::Fast,
             params.clone(),
-            vec![AbiParam::normal(AbiType::F64)],
+            vec![AbiParam::normal(ScalarType::F64)],
             1,
-            vec![1],
+            InstructionStream::new(&[InstructionRecord::new(
+                Opcode::Ret,
+                1,
+                1,
+                vec![],
+            )
+            .unwrap()])
+            .unwrap(),
             vec![],
         ));
-        let section = pulley::encode(&image).unwrap();
+        let section = executable::encode(&image).unwrap();
 
         let linked = link(&[section], Header::new(1, 0, 1, 0)).unwrap();
 

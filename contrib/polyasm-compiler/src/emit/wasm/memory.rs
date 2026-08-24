@@ -12,6 +12,56 @@ use super::value::{
     emit_local_tee, emit_memarg,
 };
 
+macro_rules! wasm_integer_carrier {
+    ($carrier:expr, $i32:expr, $i64:expr) => {
+        match $carrier {
+            ValueType::I32 => $i32,
+            ValueType::I64 => $i64,
+            _ => unreachable!(),
+        }
+    };
+}
+
+macro_rules! wasm_float_reinterpret {
+    ($ty:expr, $output:expr, $f32:expr, $f64:expr) => {
+        match $ty {
+            ValueType::F32 => $output.push($f32),
+            ValueType::F64 => $output.push($f64),
+            _ => {}
+        }
+    };
+}
+
+macro_rules! wasm_big_endian_bytes {
+    (
+        $function:expr,
+        $ty:expr,
+        $width:expr,
+        $address:expr,
+        $address_local:expr,
+        $memory_bytes:expr,
+        $output:expr,
+        |$carrier:ident, $byte:ident, $shift:ident| $emit:block
+    ) => {{
+        let $carrier = integer_carrier($ty);
+        emit_address(
+            $function,
+            $address,
+            $width,
+            $address_local,
+            $memory_bytes,
+            $output,
+        )?;
+        $output.push(0xad);
+        emit_local_set($address_local, $output);
+        for $byte in 0..$width.bytes() {
+            emit_byte_address($address_local, $byte, $output);
+            let $shift = u32::from($width.bytes() - $byte - 1) * 8;
+            $emit
+        }
+    }};
+}
+
 pub(super) fn emit_address(
     function: &Function,
     address: MemoryAddress,
@@ -71,52 +121,36 @@ pub(super) fn emit_big_load(
     memory_bytes: u64,
     output: &mut Vec<u8>,
 ) -> Result<()> {
-    let carrier = integer_carrier(ty);
-    emit_address(
+    wasm_big_endian_bytes!(
         function,
-        address,
+        ty,
         width,
+        address,
         address_local,
         memory_bytes,
         output,
-    )?;
-    output.push(0xad);
-    emit_local_set(address_local, output);
-    for byte in 0..width.bytes() {
-        emit_byte_address(address_local, byte, output);
-        output.push(match carrier {
-            ValueType::I32 => 0x2d,
-            ValueType::I64 => 0x31,
-            _ => unreachable!(),
-        });
-        emit_memarg(MemoryWidth::U8, output);
-        let shift = u32::from(width.bytes() - byte - 1) * 8;
-        if shift != 0 {
-            match carrier {
-                ValueType::I32 => {
-                    emit_i32_const(shift as i32, output);
-                    output.push(0x74);
-                }
-                ValueType::I64 => {
-                    emit_i64_const(i64::from(shift), output);
-                    output.push(0x86);
-                }
-                _ => unreachable!(),
+        |carrier, byte, shift| {
+            output.push(wasm_integer_carrier!(carrier, 0x2d, 0x31));
+            emit_memarg(MemoryWidth::U8, output);
+            if shift != 0 {
+                wasm_integer_carrier!(
+                    carrier,
+                    {
+                        emit_i32_const(shift as i32, output);
+                        output.push(0x74);
+                    },
+                    {
+                        emit_i64_const(i64::from(shift), output);
+                        output.push(0x86);
+                    }
+                );
+            }
+            if byte != 0 {
+                output.push(wasm_integer_carrier!(carrier, 0x72, 0x84));
             }
         }
-        if byte != 0 {
-            output.push(match carrier {
-                ValueType::I32 => 0x72,
-                ValueType::I64 => 0x84,
-                _ => unreachable!(),
-            });
-        }
-    }
-    match ty {
-        ValueType::F32 => output.push(0xbe),
-        ValueType::F64 => output.push(0xbf),
-        _ => {}
-    }
+    );
+    wasm_float_reinterpret!(ty, output, 0xbe, 0xbf);
     Ok(())
 }
 
@@ -131,46 +165,34 @@ pub(super) fn emit_big_store(
     memory_bytes: u64,
     output: &mut Vec<u8>,
 ) -> Result<()> {
-    let carrier = integer_carrier(ty);
-    emit_address(
+    wasm_big_endian_bytes!(
         function,
-        address,
+        ty,
         width,
+        address,
         address_local,
         memory_bytes,
         output,
-    )?;
-    output.push(0xad);
-    emit_local_set(address_local, output);
-    for byte in 0..width.bytes() {
-        emit_byte_address(address_local, byte, output);
-        emit_local_get(u32::from(src), output);
-        match ty {
-            ValueType::F32 => output.push(0xbc),
-            ValueType::F64 => output.push(0xbd),
-            _ => {}
-        }
-        let shift = u32::from(width.bytes() - byte - 1) * 8;
-        if shift != 0 {
-            match carrier {
-                ValueType::I32 => {
-                    emit_i32_const(shift as i32, output);
-                    output.push(0x76);
-                }
-                ValueType::I64 => {
-                    emit_i64_const(i64::from(shift), output);
-                    output.push(0x88);
-                }
-                _ => unreachable!(),
+        |carrier, _byte, shift| {
+            emit_local_get(u32::from(src), output);
+            wasm_float_reinterpret!(ty, output, 0xbc, 0xbd);
+            if shift != 0 {
+                wasm_integer_carrier!(
+                    carrier,
+                    {
+                        emit_i32_const(shift as i32, output);
+                        output.push(0x76);
+                    },
+                    {
+                        emit_i64_const(i64::from(shift), output);
+                        output.push(0x88);
+                    }
+                );
             }
+            output.push(wasm_integer_carrier!(carrier, 0x3a, 0x3c));
+            emit_memarg(MemoryWidth::U8, output);
         }
-        output.push(match carrier {
-            ValueType::I32 => 0x3a,
-            ValueType::I64 => 0x3c,
-            _ => unreachable!(),
-        });
-        emit_memarg(MemoryWidth::U8, output);
-    }
+    );
     Ok(())
 }
 

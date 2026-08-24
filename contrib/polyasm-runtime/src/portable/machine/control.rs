@@ -1,7 +1,8 @@
 use super::{
-    AbiType, EXTENDED_BASE, ErrorKind, FixedMemory, Instruction, Limits,
-    Memory, PortableHost, Program, Result,
-    abi::{initialize_arguments, normal_scalar},
+    AbiType, ErrorKind, FixedMemory, Instruction, Limits, Memory, PortableHost,
+    Program, Result,
+    abi::{canonical_argument, initialize_arguments, normal_scalar},
+    primary_index,
     state::{
         LINK_REGISTER_SENTINEL, Machine, ResultRegister, STACK_POINTER,
         failure, target,
@@ -25,13 +26,13 @@ where
             failure(ErrorKind::InvalidArgument, u32::MAX, entry)
         })?;
         let result_register = match function.returns.as_slice() {
-            [] => ResultRegister::Integer,
+            [] => ResultRegister::None,
             [result] if normal_scalar(*result) => match result.ty() {
                 AbiType::I8 | AbiType::I16 | AbiType::I32 | AbiType::I64 => {
-                    ResultRegister::Integer
+                    ResultRegister::Integer(result.ty())
                 }
                 AbiType::F16 | AbiType::F32 | AbiType::F64 => {
-                    ResultRegister::Float
+                    ResultRegister::Float(result.ty())
                 }
                 AbiType::I128 | AbiType::F128 => {
                     return Err(failure(
@@ -97,8 +98,13 @@ where
             if self.execute(function, &instruction)? {
                 self.memory.check_identity(function, instruction.pc)?;
                 let result = match self.result_register {
-                    ResultRegister::Float => self.floating[0],
-                    ResultRegister::Integer => self.registers[0],
+                    ResultRegister::None => 0,
+                    ResultRegister::Float(ty) => {
+                        canonical_argument(ty, self.floating[0])
+                    }
+                    ResultRegister::Integer(ty) => {
+                        canonical_argument(ty, self.registers[0])
+                    }
                 };
                 return Ok((result, self.fuel));
             }
@@ -110,7 +116,11 @@ where
         function: u32,
         instruction: &Instruction,
     ) -> Result<bool> {
-        match instruction.opcode {
+        let Some(opcode) = primary_index(instruction.opcode) else {
+            self.extended(instruction, function)?;
+            return Ok(false);
+        };
+        match opcode {
             0 => {}
             1 => {
                 if self.lr == LINK_REGISTER_SENTINEL {
@@ -142,13 +152,13 @@ where
                 }
             }
             12..=23 => {
-                if self.branch_register(instruction.opcode, instruction.regs) {
+                if self.branch_register(opcode, instruction.regs) {
                     self.pc = target(instruction, function)?;
                 }
             }
             24..=63 => {
                 if self.branch_immediate(
-                    instruction.opcode,
+                    opcode,
                     instruction.regs[0],
                     instruction.aux,
                 ) {
@@ -180,9 +190,6 @@ where
             }
             174..=181 => self.convert(instruction),
             182..=219 => self.integer(instruction, function)?,
-            opcode if opcode >= EXTENDED_BASE => {
-                self.extended(instruction, function)?
-            }
             _ => {
                 return Err(failure(
                     ErrorKind::UnsupportedInstruction,
@@ -202,9 +209,11 @@ where
             self.get64(instruction.regs[2]),
             self.get64(instruction.regs[3]),
         ];
-        let arity = usize::try_from(instruction.opcode - 2).map_err(|_| {
-            failure(ErrorKind::InvalidModule, function, instruction.pc)
-        })?;
+        let arity =
+            usize::try_from(primary_index(instruction.opcode).unwrap() - 2)
+                .map_err(|_| {
+                    failure(ErrorKind::InvalidModule, function, instruction.pc)
+                })?;
         self.registers[..arity].copy_from_slice(&values[..arity]);
         self.lr = instruction.next;
         self.pc = target(instruction, function)?;
@@ -237,7 +246,7 @@ where
     }
 
     fn constant(&mut self, instruction: &Instruction) {
-        let value = match instruction.opcode {
+        let value = match primary_index(instruction.opcode).unwrap() {
             68 => i64::from(instruction.immediate as i8),
             69 => i64::from(instruction.immediate as i16),
             70 => i64::from(instruction.immediate as i32),
@@ -312,9 +321,7 @@ where
         instruction: &Instruction,
         function: u32,
     ) -> Result<u32> {
-        let pc = u32::try_from(self.get64(register)).map_err(|_| {
-            failure(ErrorKind::InvalidModule, function, instruction.pc)
-        })?;
+        let pc = self.get32(register);
         self.program.instruction(pc).map(|_| pc).ok_or_else(|| {
             failure(ErrorKind::InvalidModule, function, instruction.pc)
         })
@@ -336,8 +343,8 @@ fn compare_signed(operation: u32, a: i64, b: i64) -> bool {
 fn compare_unsigned(operation: u32, a: u64, b: u64) -> bool {
     match operation {
         0 => a < b,
-        1 => a > b,
-        2 => a <= b,
+        1 => a <= b,
+        2 => a > b,
         3 => a >= b,
         _ => false,
     }

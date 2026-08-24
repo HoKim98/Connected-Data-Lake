@@ -1,6 +1,70 @@
+macro_rules! define_canonical_module {
+    (
+        visibility = private;
+        debug = $debug_policy:ident;
+    ) => {
+        define_canonical_module!(@define [] $debug_policy);
+    };
+    (
+        visibility = pub(super);
+        debug = $debug_policy:ident;
+    ) => {
+        define_canonical_module!(@define [pub(super)] $debug_policy);
+    };
+    (@define [$($visibility:tt)*] $debug_policy:ident) => {
+        $($visibility)* struct CanonicalModule {
+            module: $crate::graph::Module,
+        }
+
+        impl CanonicalModule {
+            $($visibility)* fn new(
+                source: &$crate::graph::Module,
+            ) -> $crate::Result<Self> {
+                let mut functions =
+                    ::alloc::vec::Vec::with_capacity(source.functions.len());
+                for (function_index, function) in
+                    source.functions.iter().enumerate()
+                {
+                    let canonical = super::canonicalize_aot(
+                        function,
+                        source.memory_pages,
+                    )
+                    .map_err(|error| {
+                        error.at_function(function_index as u32)
+                    })?;
+                    functions.push(canonical.function().clone());
+                }
+                Ok(Self {
+                    module: $crate::graph::Module {
+                        functions,
+                        entry: source.entry,
+                        memory_pages: source.memory_pages,
+                        debug: define_canonical_module!(
+                            @debug $debug_policy, source
+                        ),
+                    },
+                })
+            }
+
+            #[inline]
+            $($visibility)* const fn module(&self) -> &$crate::graph::Module {
+                &self.module
+            }
+        }
+    };
+    (@debug preserve, $source:ident) => {
+        $source.debug.clone()
+    };
+    (@debug remove, $source:ident) => {
+        None
+    };
+}
+
 pub mod accelerator;
 mod canonical;
 pub mod ebpf;
+mod ebpf_abi;
+mod ebpf_elf;
 pub mod llvm;
 pub mod rust;
 pub mod verilog;
@@ -17,6 +81,17 @@ pub use self::{
     },
     wasm::{WasmEmission, WasmEmitter},
 };
+
+const FLOAT_TYPE_NAMES: [(crate::graph::ValueType, &str); 2] = [
+    (crate::graph::ValueType::F32, "float"),
+    (crate::graph::ValueType::F64, "double"),
+];
+
+fn float_type_name(ty: crate::graph::ValueType) -> Option<&'static str> {
+    FLOAT_TYPE_NAMES
+        .iter()
+        .find_map(|&(candidate, name)| (candidate == ty).then_some(name))
+}
 
 pub(crate) fn canonicalize_aot(
     function: &crate::graph::Function,

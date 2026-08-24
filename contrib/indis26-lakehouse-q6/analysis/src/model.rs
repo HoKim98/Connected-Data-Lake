@@ -11,7 +11,7 @@ pub const T_975_DF5: f64 = 2.570_581_835_636_314;
 pub const GIB: f64 = 1_073_741_824.0;
 pub const NSEC_PER_SEC: f64 = 1_000_000_000.0;
 
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct RunRow {
     pub global_order: u32,
     pub record_id: String,
@@ -36,7 +36,7 @@ where
     }
 }
 
-#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Sample {
     pub sequence: u64,
     pub monotonic_ns: u64,

@@ -304,6 +304,11 @@ mod enabled {
                 InstructionData::Unary { opcode, arg } => {
                     self.emit_unary(inst, *opcode, *arg, output)
                 }
+                InstructionData::LoadNoOffset {
+                    opcode: Opcode::Bitcast,
+                    arg,
+                    ..
+                } => self.emit_bitcast(inst, *arg, output),
                 InstructionData::Binary { opcode, args } => {
                     self.emit_binary(inst, *opcode, args, output)
                 }
@@ -428,6 +433,26 @@ mod enabled {
                 _ => return Err(Error::new(ErrorKind::UnsupportedOpcode)),
             };
             writeln!(output, "  %{result} = {operation}").map_err(fmt_error)
+        }
+
+        fn emit_bitcast(
+            &mut self,
+            inst: Inst,
+            arg: Value,
+            output: &mut String,
+        ) -> Result<()> {
+            if self.is_pointer(arg) {
+                return Err(Error::new(ErrorKind::UnsupportedOpcode));
+            }
+            let result = self.result(inst)?;
+            writeln!(
+                output,
+                "  %{result} = bitcast {} {} to {}",
+                self.value_type(arg)?,
+                self.value_name(arg),
+                self.value_type(result)?
+            )
+            .map_err(fmt_error)
         }
 
         fn emit_binary(
@@ -798,34 +823,41 @@ mod enabled {
         )
     }
 
-    fn llvm_clif_type(ty: Type) -> Result<&'static str> {
-        match ty {
-            types::I8 => Ok("i8"),
-            types::I16 => Ok("i16"),
-            types::I32 => Ok("i32"),
-            types::I64 => Ok("i64"),
-            types::F32 => Ok("float"),
-            types::F64 => Ok("double"),
-            _ => Err(Error::new(ErrorKind::UnsupportedOpcode)),
-        }
+    macro_rules! llvm_integer_types {
+        ($($clif:pat = $size:literal => $llvm:literal),+ $(,)?) => {
+            fn llvm_clif_type(ty: Type) -> Result<&'static str> {
+                match ty {
+                    $($clif => Ok($llvm),)+
+                    types::F32 => Ok("float"),
+                    types::F64 => Ok("double"),
+                    _ => Err(Error::new(ErrorKind::UnsupportedOpcode)),
+                }
+            }
+
+            fn llvm_slot_type(size: u32) -> Result<&'static str> {
+                match size {
+                    $($size => Ok($llvm),)+
+                    _ => Err(Error::new(ErrorKind::UnsupportedOpcode)),
+                }
+            }
+        };
     }
 
-    fn llvm_slot_type(size: u32) -> Result<&'static str> {
-        match size {
-            1 => Ok("i8"),
-            2 => Ok("i16"),
-            4 => Ok("i32"),
-            8 => Ok("i64"),
-            _ => Err(Error::new(ErrorKind::UnsupportedOpcode)),
-        }
+    llvm_integer_types! {
+        types::I8 = 1 => "i8",
+        types::I16 = 2 => "i16",
+        types::I32 = 4 => "i32",
+        types::I64 = 8 => "i64",
     }
 
     fn llvm_graph_type(ty: ValueType) -> &'static str {
         match ty {
             ValueType::I32 | ValueType::U32 => "i32",
             ValueType::I64 | ValueType::U64 => "i64",
-            ValueType::F32 => "float",
-            ValueType::F64 => "double",
+            ValueType::F32 | ValueType::F64 => {
+                super::super::float_type_name(ty)
+                    .expect("float scalar has a spelling")
+            }
         }
     }
 
@@ -867,7 +899,8 @@ mod tests {
     use super::LlvmBridgeEmitter;
     use crate::graph::{
         BasicBlock, BinaryOperator, Function, Instruction, MemoryAddress,
-        MemoryWidth, Module, Operand, Signature, Terminator, ValueType,
+        MemoryWidth, Module, Operand, Signature, Terminator, UnaryOperator,
+        ValueType,
     };
 
     #[test]
@@ -968,6 +1001,32 @@ mod tests {
         let llvm = LlvmBridgeEmitter.emit(&module(function)).unwrap();
         assert!(llvm.contains("bitcast i32 1065353216 to float"));
         assert!(llvm.contains(" = fadd float "));
+        validate_with_llvm_as(&llvm);
+    }
+
+    #[test]
+    fn emits_typed_reinterpret_through_clif() {
+        let mut function = Function::new(
+            "reinterpret",
+            Signature {
+                params: vec![ValueType::F64],
+                returns: vec![ValueType::U64],
+            },
+        );
+        function.registers.push(ValueType::U64);
+        function.blocks.push(BasicBlock::new(
+            vec![Instruction::Unary {
+                operator: UnaryOperator::Reinterpret(polyasm::ByteOrder::Big),
+                ty: ValueType::U64,
+                dst: 1,
+                src: 0,
+            }],
+            Terminator::Return(vec![1]),
+        ));
+
+        let llvm = LlvmBridgeEmitter.emit(&module(function)).unwrap();
+        assert!(llvm.contains(" = bitcast double "));
+        assert!(llvm.contains(" to i64"));
         validate_with_llvm_as(&llvm);
     }
 

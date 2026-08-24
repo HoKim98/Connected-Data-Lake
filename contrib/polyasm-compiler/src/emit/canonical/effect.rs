@@ -15,11 +15,22 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
         AtomicOperator, ByteOrder, Function, Instruction, MemoryAddress,
-        MemoryUpperBound, MemoryWidth, ValueType,
+        MemoryUpperBound, MemoryWidth, ValueType, for_each_atomic_rmw_operator,
     },
 };
 
 use super::value::{decode_load, decode_store, register_ty};
+
+macro_rules! claim_group_value {
+    ($clif:expr, $value:expr, $group:expr, $used:expr, $error:ident) => {{
+        let ValueDef::Result(inst, 0) = $clif.dfg.value_def($value) else {
+            return Err(Error::new(ErrorKind::$error));
+        };
+        ensure_group_inst($group, inst)?;
+        mark($used, inst);
+        inst
+    }};
+}
 
 pub(super) fn decode_effect(
     annotations: &Function,
@@ -355,7 +366,7 @@ fn decode_atomic(
     })
 }
 
-fn byte_order(flags: MemFlags) -> Result<ByteOrder> {
+pub(super) fn byte_order(flags: MemFlags) -> Result<ByteOrder> {
     for order in [ByteOrder::Little, ByteOrder::Big] {
         if flags == memory_flags(order) {
             return Ok(order);
@@ -373,11 +384,7 @@ fn decode_memory_address(
     group: &[Inst],
     used: &mut Vec<Inst>,
 ) -> Result<MemoryAddress> {
-    let ValueDef::Result(inst, 0) = clif.dfg.value_def(value) else {
-        return Err(Error::new(ErrorKind::InvalidMemory));
-    };
-    ensure_group_inst(group, inst)?;
-    mark(used, inst);
+    let inst = claim_group_value!(clif, value, group, used, InvalidMemory);
     match clif.dfg.insts[inst] {
         InstructionData::StackLoad {
             opcode: Opcode::StackAddr,
@@ -453,11 +460,7 @@ fn decode_dynamic_index(
     group: &[Inst],
     used: &mut Vec<Inst>,
 ) -> Result<(u16, i32, bool)> {
-    let ValueDef::Result(inst, 0) = clif.dfg.value_def(value) else {
-        return Err(Error::new(ErrorKind::InvalidMemory));
-    };
-    ensure_group_inst(group, inst)?;
-    mark(used, inst);
+    let inst = claim_group_value!(clif, value, group, used, InvalidMemory);
     match clif.dfg.insts[inst] {
         InstructionData::StackLoad {
             opcode: Opcode::StackLoad,
@@ -516,11 +519,7 @@ fn decode_register_value(
     group: &[Inst],
     used: &mut Vec<Inst>,
 ) -> Result<u16> {
-    let ValueDef::Result(inst, 0) = clif.dfg.value_def(value) else {
-        return Err(Error::new(ErrorKind::InvalidRegister));
-    };
-    ensure_group_inst(group, inst)?;
-    mark(used, inst);
+    let inst = claim_group_value!(clif, value, group, used, InvalidRegister);
     decode_load(clif, inst)
 }
 
@@ -530,11 +529,7 @@ fn decode_iconst_value(
     group: &[Inst],
     used: &mut Vec<Inst>,
 ) -> Result<i64> {
-    let ValueDef::Result(inst, 0) = clif.dfg.value_def(value) else {
-        return Err(Error::new(ErrorKind::InvalidImmediate));
-    };
-    ensure_group_inst(group, inst)?;
-    mark(used, inst);
+    let inst = claim_group_value!(clif, value, group, used, InvalidImmediate);
     let InstructionData::UnaryImm {
         opcode: Opcode::Iconst,
         imm,
@@ -666,21 +661,27 @@ fn require_all_used(group: &[Inst], used: &[Inst]) -> Result<()> {
     }
 }
 
-const fn atomic_operator(operator: AtomicRmwOp) -> Result<AtomicOperator> {
-    match operator {
-        AtomicRmwOp::Add => Ok(AtomicOperator::Add),
-        AtomicRmwOp::And => Ok(AtomicOperator::And),
-        AtomicRmwOp::Or => Ok(AtomicOperator::Or),
-        AtomicRmwOp::Xor => Ok(AtomicOperator::Xor),
-        AtomicRmwOp::Xchg => Ok(AtomicOperator::Exchange),
-        AtomicRmwOp::Nand
-        | AtomicRmwOp::Sub
-        | AtomicRmwOp::Smax
-        | AtomicRmwOp::Smin
-        | AtomicRmwOp::Umax
-        | AtomicRmwOp::Umin => Err(Error::new(ErrorKind::UnsupportedOpcode)),
-    }
+macro_rules! decode_atomic_rmw_operator {
+    ($($operator:ident => $rmw:ident),+ $(,)?) => {
+        const fn atomic_operator(
+            operator: AtomicRmwOp,
+        ) -> Result<AtomicOperator> {
+            match operator {
+                $(AtomicRmwOp::$rmw => Ok(AtomicOperator::$operator),)+
+                AtomicRmwOp::Nand
+                | AtomicRmwOp::Sub
+                | AtomicRmwOp::Smax
+                | AtomicRmwOp::Smin
+                | AtomicRmwOp::Umax
+                | AtomicRmwOp::Umin => {
+                    Err(Error::new(ErrorKind::UnsupportedOpcode))
+                }
+            }
+        }
+    };
 }
+
+for_each_atomic_rmw_operator!(decode_atomic_rmw_operator);
 
 const fn memory_width(ty: cranelift_codegen::ir::Type) -> Result<MemoryWidth> {
     match ty {

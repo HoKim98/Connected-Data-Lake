@@ -73,7 +73,9 @@ impl Architecture {
             SectionKind::NativeX86_64 => Some(Self::X86_64),
             SectionKind::NativeAarch64 => Some(Self::Aarch64),
             SectionKind::NativeRiscv64 => Some(Self::Riscv64),
-            SectionKind::Pulley32 | SectionKind::WorkLifecycle => None,
+            SectionKind::ReservedLegacyExecutable1
+            | SectionKind::PolyasmExecutable
+            | SectionKind::WorkLifecycle => None,
         }
     }
 

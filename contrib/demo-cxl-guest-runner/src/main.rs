@@ -65,8 +65,7 @@ use wasm_direct_core::{
 
 // ePipe elements that bridge a pipeline to the shared CXL region (a real ePipe
 // slab pool in CXL + an idle child work owning the mmap), zero-copy by index.
-mod epipe_cxl;
-use self::epipe_cxl::{
+use demo_cxl_guest_runner::epipe_cxl::{
     CxlfilesrcBuilder, CxlsrcBuilder, EPipeSuccessTerminal, EPipeTerminalRole,
     RegionsrcBuilder, clear_epipe_success_terminal, clear_region_capabilities,
     register_region_capability, take_epipe_success_terminal,

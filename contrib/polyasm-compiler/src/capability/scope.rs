@@ -109,6 +109,13 @@ fn statement(
     instruction_index: u32,
 ) -> ScopeReport {
     let facts = InstructionFacts::new(function, instruction);
+    let host_statement = !matches!(
+        instruction,
+        crate::graph::Instruction::Unary {
+            operator: crate::graph::UnaryOperator::Reinterpret(_),
+            ..
+        }
+    );
     let mut capabilities = 0_u32;
     let mut rejections = Vec::new();
     let clocked = machine_clock
@@ -152,7 +159,7 @@ fn statement(
         &mut capabilities,
         &mut rejections,
         Capability::Rust,
-        facts.supports(BACKEND_RUST),
+        host_statement && facts.supports(BACKEND_RUST),
         RejectionReason::UnsupportedInstruction,
         block,
         instruction_index,
@@ -161,7 +168,7 @@ fn statement(
         &mut capabilities,
         &mut rejections,
         Capability::Native,
-        facts.supports(BACKEND_NATIVE),
+        host_statement && facts.supports(BACKEND_NATIVE),
         RejectionReason::UnsupportedInstruction,
         block,
         instruction_index,

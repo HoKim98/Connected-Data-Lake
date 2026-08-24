@@ -3,8 +3,9 @@
 #![feature(derive_const)]
 #![feature(type_alias_impl_trait)]
 
-#[path = "support/epipe_adapter.rs"]
-pub mod epipe_adapter;
+mod support;
+
+use support::epipe_adapter;
 
 fn main() {
     epipe_adapter::run_exact();

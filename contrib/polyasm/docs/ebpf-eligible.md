@@ -184,8 +184,8 @@ board schedule to a callable instead of proving a property.
 identity of the function item, analyzes that body, and satisfies the bound only
 when every reachable operation is admitted. The marker is compile-time only:
 the Cranelift backend replaces the call with a jump instead of lowering it
-(`3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/abi/mod.rs`), so no
-marker call reaches the `.poly` artifact.
+(`3rd/contrib/rust/compiler/rustc_codegen_cranelift/src/driver/polyasm/domain/function/control.rs`),
+so no marker call reaches the `.poly` artifact.
 
 Two answers are checked at two different moments, and the difference decides
 which Cargo command tells you:

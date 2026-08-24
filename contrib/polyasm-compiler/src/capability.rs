@@ -12,6 +12,7 @@ pub(crate) mod validate;
 
 use self::rejection::RejectionCollector;
 
+pub(crate) use self::cfg::natural_loop_members;
 pub(crate) use self::validate::{
     module_call_types as validate_module_call_types,
     store_types as validate_store_types,

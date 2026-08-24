@@ -8,7 +8,12 @@ use core::slice;
 
 use polyasm_compiler::{
     ActivationIdentity, CandidateAvailabilityReason, Region,
-    environment::RegionTelemetryIdentity, target::Target,
+    environment::{
+        ActivationTelemetrySample, MetricKind, MetricOrigin,
+        PlacementEnvironment, RegionTelemetryIdentity, RegionTelemetrySample,
+    },
+    target::Target,
+    telemetry::{MetricStream, RuntimeMetrics, collect_metrics},
 };
 
 use crate::{
@@ -21,10 +26,9 @@ use crate::{
 };
 
 use super::{
-    HybridExecutor, RegionContext, RegionExecutor,
-    execution::{snapshot, validate_outputs},
-    execution_scope, invalid_module,
-    plan_transaction::region_fallback,
+    HybridExecutor, RegionContext, RegionExecutor, execution::snapshot,
+    execution_scope, invalid_module, plan_transaction::region_fallback,
+    validate_outputs,
 };
 
 /// A monotonic nanosecond source owned by the process running the guest.
@@ -54,12 +58,150 @@ pub struct LaneMeasurement {
 pub struct LaneMeasurements {
     /// One record per region and lane the guest really prepared and ran.
     pub measurements: Vec<LaneMeasurement>,
-    /// Activations no demanded region could enter on this exact host.
+    /// Activations an executor explicitly observed as environment-unavailable.
     ///
-    /// The pass offered every demanded region to each of these lanes and the
-    /// lane refused all of them, so their unavailability is observed, not
-    /// assumed, and no measurement of them can exist.
+    /// Missing, non-transactional, or rejecting executors are capability gaps,
+    /// not environment observations, and therefore do not enter this list.
     pub unavailable: Vec<ActivationIdentity>,
+}
+
+/// Publishes one measurement guest's elapsed lane times into its exact host
+/// environment.
+///
+/// Existing exact observations win, so a caller may safely combine explicit
+/// operator telemetry with this one runtime epoch. Every new sample enters
+/// through the compiler's ordinary runtime-metrics transport rather than
+/// mutating the planner snapshot out of band.
+pub fn publish_lane_measurements(
+    environment: &mut PlacementEnvironment,
+    measured: &LaneMeasurements,
+) -> Result<()> {
+    let mut epoch = MeasuredMetrics {
+        activations: Vec::new(),
+        regions: Vec::new(),
+    };
+    let mut sequence = environment
+        .telemetry
+        .activation_samples()
+        .iter()
+        .map(|sample| sample.sequence)
+        .chain(
+            environment
+                .telemetry
+                .region_samples()
+                .iter()
+                .map(|sample| sample.sequence),
+        )
+        .max()
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(invalid_module)?;
+    for activation in &measured.unavailable {
+        epoch.activations.push(ActivationTelemetrySample {
+            activation: activation.clone(),
+            host: None,
+            kind: MetricKind::Available,
+            origin: MetricOrigin::Runtime,
+            sequence,
+            value: 0,
+        });
+        sequence = sequence.checked_add(1).ok_or_else(invalid_module)?;
+    }
+    let mut activations = Vec::new();
+    for measurement in &measured.measurements {
+        let region = &measurement.region;
+        if !activations.contains(&region.activation) {
+            activations.push(region.activation.clone());
+            if !environment
+                .telemetry
+                .has_exact_activation_setup_observation(
+                    &region.activation,
+                    region.host,
+                )
+            {
+                epoch.activations.push(ActivationTelemetrySample {
+                    activation: region.activation.clone(),
+                    host: Some(region.host),
+                    kind: MetricKind::ExecutionSetupNs,
+                    origin: MetricOrigin::Runtime,
+                    sequence,
+                    value: measurement.activation_setup_ns,
+                });
+                sequence =
+                    sequence.checked_add(1).ok_or_else(invalid_module)?;
+            }
+        }
+        if !environment
+            .telemetry
+            .has_exact_region_preparation_observation(region)
+        {
+            epoch.regions.push(RegionTelemetrySample {
+                region: region.clone(),
+                kind: MetricKind::RegionPreparationNs,
+                origin: MetricOrigin::Runtime,
+                sequence,
+                value: measurement.preparation_ns,
+            });
+            sequence = sequence.checked_add(1).ok_or_else(invalid_module)?;
+        }
+        if !environment
+            .telemetry
+            .has_exact_region_execution_observation(region)
+        {
+            epoch.regions.push(RegionTelemetrySample {
+                region: region.clone(),
+                kind: MetricKind::RegionExecutionNsPerVisit,
+                origin: MetricOrigin::Runtime,
+                sequence,
+                value: measurement.execution_ns,
+            });
+            sequence = sequence.checked_add(1).ok_or_else(invalid_module)?;
+        }
+    }
+    // A pull-based stream drains from the end, so preserve publication order.
+    epoch.activations.reverse();
+    epoch.regions.reverse();
+    match collect_metrics(
+        &mut environment.telemetry,
+        &mut RuntimeMetrics(epoch),
+    ) {
+        Ok(()) => Ok(()),
+        Err(error) => match error {},
+    }
+}
+
+struct MeasuredMetrics {
+    activations: Vec<ActivationTelemetrySample>,
+    regions: Vec<RegionTelemetrySample>,
+}
+
+impl MetricStream for MeasuredMetrics {
+    type Error = core::convert::Infallible;
+
+    #[inline]
+    fn next_sample(
+        &mut self,
+    ) -> core::result::Result<
+        Option<polyasm_compiler::environment::TelemetrySample>,
+        Self::Error,
+    > {
+        Ok(None)
+    }
+
+    #[inline]
+    fn next_activation_sample(
+        &mut self,
+    ) -> core::result::Result<Option<ActivationTelemetrySample>, Self::Error>
+    {
+        Ok(self.activations.pop())
+    }
+
+    #[inline]
+    fn next_region_sample(
+        &mut self,
+    ) -> core::result::Result<Option<RegionTelemetrySample>, Self::Error> {
+        Ok(self.regions.pop())
+    }
 }
 
 /// State retained for the duration of one measurement guest.
@@ -78,30 +220,31 @@ where
     M: GuestMemory,
     R: RegionExecutor,
 {
-    /// Executes the planned entry once and measures every demanded region on
-    /// every lane that region's executor genuinely offers.
+    /// Returns whether this disposable executor owns an unfinished lane pass.
+    #[inline]
+    pub const fn is_lane_measurement_active(&self) -> bool {
+        self.measurement.is_some()
+    }
+
+    /// Starts one caller-clocked lane pass before any guest lifecycle call.
     ///
-    /// The guest runs exactly as it would without measurement; each trial
-    /// restores fixed memory byte-identically afterwards. Externally visible
-    /// eDMA/ePipe effects are not undone, so this guest process, its host and
-    /// its lane set must be discarded before the reported placement is run.
-    pub fn measure_entry(
+    /// This form deliberately does not require a domain entry: work-library
+    /// containers are rooted by their lifecycle table and use the closed
+    /// graph's absent-entry sentinel.
+    pub fn begin_lane_measurement(
         &mut self,
         module: &polyasm::Module,
-        args: &[Value],
         clock: MonotonicClock,
-    ) -> Result<LaneMeasurements> {
-        let entry = self.source_graph.entry.ok_or_else(invalid_module)?;
-        // The internal engine's one activation for this guest is the artifact
-        // the coordinator builds for it: a linked Pulley image where the
-        // container carries one, the whole-module Wasm artifact otherwise.
-        // Timing exactly that once keeps it out of every region preparation.
+    ) -> Result<()> {
+        if self.measurement.is_some() {
+            return Err(invalid_module());
+        }
         let opened = clock()?;
         let activated = match PortableArtifact::for_domain(module) {
             Ok(Some(_)) => true,
-            Ok(None) => {
+            Ok(None) => self.source_graph.entry.is_some_and(|entry| {
                 WasmArtifact::compile_graph(&self.source_graph, entry).is_ok()
-            }
+            }),
             Err(_) => false,
         };
         let closed = clock()?;
@@ -117,14 +260,14 @@ where
             pending: Vec::new(),
             probed: Vec::new(),
         });
-        let executed = self.invoke_entry(args);
-        let remaining = if executed.is_ok() {
-            self.measure_unreached()
-        } else {
-            Ok(())
-        };
+        Ok(())
+    }
+
+    /// Finishes one full lifecycle pass and measures demanded but unreached
+    /// regions before the caller discards the measurement guest.
+    pub fn finish_lane_measurement(&mut self) -> Result<LaneMeasurements> {
+        let remaining = self.measure_unreached();
         let mut pass = self.measurement.take().ok_or_else(invalid_module)?;
-        executed?;
         remaining?;
         for (_, _, index) in pass.pending.iter().rev() {
             pass.measurements.remove(*index);
@@ -140,7 +283,32 @@ where
         })
     }
 
-    /// Records whether one lane admitted one demanded region.
+    /// Executes the planned entry once and measures every demanded region on
+    /// every lane that region's executor genuinely offers.
+    ///
+    /// The guest runs exactly as it would without measurement; each trial
+    /// restores fixed memory byte-identically afterwards. Externally visible
+    /// eDMA/ePipe effects are not undone, so this guest process, its host and
+    /// its lane set must be discarded before the reported placement is run.
+    pub fn measure_entry(
+        &mut self,
+        module: &polyasm::Module,
+        args: &[Value],
+        clock: MonotonicClock,
+    ) -> Result<LaneMeasurements> {
+        if self.source_graph.entry.is_none() {
+            return Err(invalid_module());
+        }
+        self.begin_lane_measurement(module, clock)?;
+        let executed = self.invoke_entry(args);
+        if let Err(error) = executed {
+            self.measurement = None;
+            return Err(error);
+        }
+        self.finish_lane_measurement()
+    }
+
+    /// Records explicit environment availability or successful admission.
     fn note_probe(
         &mut self,
         activation: &ActivationIdentity,
@@ -276,9 +444,15 @@ where
     ) -> Result<Option<(LaneMeasurement, bool)>> {
         let clock = self.measurement_clock()?;
         let scope = execution_scope(region);
-        let ready = self.regions.probe_candidate(scope, region)
-            == CandidateAvailabilityReason::Ready;
-        self.note_probe(&region.placement().activation, ready)?;
+        let availability = self.regions.probe_candidate(scope, region);
+        let ready = availability == CandidateAvailabilityReason::Ready;
+        if matches!(
+            availability,
+            CandidateAvailabilityReason::Ready
+                | CandidateAvailabilityReason::EnvironmentUnavailable
+        ) {
+            self.note_probe(&region.placement().activation, ready)?;
+        }
         if !ready {
             return Ok(None);
         }
@@ -308,6 +482,16 @@ where
         let closed = clock()?;
         let restore = snapshot(&self.memory, function, region.block())?;
         let started = clock()?;
+        let identity = self
+            .preparations
+            .iter()
+            .find(|preparation| {
+                preparation.function == function
+                    && preparation.block == region.block()
+            })
+            .map(|preparation| preparation.identity)
+            .ok_or_else(invalid_module)?;
+        self.regions.set_execution_identity(identity);
         let output = self.regions.invoke(
             scope,
             region,

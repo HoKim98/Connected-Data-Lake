@@ -18,7 +18,16 @@ use crate::{
     target::Target,
 };
 
-use super::{lower_function, lower_module};
+use super::{
+    explicit_function, lower_function, lower_module, lowered_module_entry,
+    source_callable_kind,
+};
+
+#[test]
+fn absent_wire_entry_lowers_to_no_graph_entry() {
+    assert_eq!(lowered_module_entry(0), Some(0));
+    assert_eq!(lowered_module_entry(u32::MAX), None);
+}
 
 fn lower(
     function: polyasm::Function,
@@ -42,7 +51,7 @@ fn load_address(function: &crate::graph::Function) -> MemoryAddress {
 }
 
 fn ranged_load() -> polyasm::Function {
-    polyasm::Function::new(
+    explicit_function(
         "ranged",
         vec![polyasm::ValueType::U64],
         Some(polyasm::ValueType::U32),
@@ -76,7 +85,7 @@ fn ranged_load() -> polyasm::Function {
 #[test]
 fn splits_linear_bytecode_at_branches() {
     let mut module = polyasm::Module::new(1);
-    let function = polyasm::Function::new(
+    let function = explicit_function(
         "entry",
         vec![],
         None,
@@ -94,7 +103,7 @@ fn splits_linear_bytecode_at_branches() {
 
 #[test]
 fn proven_constant_divisor_lowers_to_an_immediate_operand() {
-    let function = polyasm::Function::new(
+    let function = explicit_function(
         "division",
         vec![polyasm::ValueType::I32],
         Some(polyasm::ValueType::I32),
@@ -153,7 +162,7 @@ fn proven_constant_divisor_lowers_to_an_immediate_operand() {
 fn folds_raw_pointer_guards_into_a_kernel_ebpf_function() {
     use polyasm::{Instruction, Opcode, ValueType};
 
-    let function = polyasm::Function::new(
+    let function = explicit_function(
         "ebpf_only",
         vec![],
         Some(ValueType::U32),
@@ -339,7 +348,7 @@ fn verified_callable_kind_survives_raw_symbol_lowering() {
 
 #[test]
 fn retains_a_branch_when_its_condition_is_not_statically_known() {
-    let function = polyasm::Function::new(
+    let function = explicit_function(
         "unknown",
         vec![polyasm::ValueType::U32],
         None,
@@ -366,13 +375,21 @@ fn retains_a_branch_when_its_condition_is_not_statically_known() {
 
 #[test]
 fn lowers_portable_fallback_as_an_opaque_terminal() {
-    let function = polyasm::Function::new(
+    use polyasm::{AlwaysScope, AlwaysScopeKind};
+
+    let mut function = polyasm::Function::new(
         "portable",
         vec![],
         None,
         vec![],
         vec![polyasm::Instruction::portable_fallback(17)],
     );
+    function.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        0,
+    ));
     let lowered = lower_function(&function).unwrap();
     assert!(lowered.blocks[0].instructions.is_empty());
     assert_eq!(
@@ -390,9 +407,66 @@ fn lowers_portable_fallback_as_an_opaque_terminal() {
 }
 
 #[test]
+fn callable_kind_requires_one_explicit_root() {
+    use polyasm::{AlwaysScope, AlwaysScopeKind};
+
+    let absent = polyasm::Function::new(
+        "absent",
+        vec![],
+        None,
+        vec![],
+        vec![polyasm::Instruction::return_void()],
+    );
+    assert_eq!(
+        source_callable_kind(&absent).unwrap_err().kind(),
+        ErrorKind::InvalidProperty,
+    );
+
+    let fallback = || {
+        polyasm::Function::new(
+            "portable",
+            vec![],
+            None,
+            vec![],
+            vec![polyasm::Instruction::portable_fallback(0)],
+        )
+    };
+    assert_eq!(
+        lower_function(&fallback()).unwrap_err().kind(),
+        ErrorKind::InvalidProperty,
+    );
+
+    let mut forged = fallback();
+    forged.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Statement,
+        u32::MAX,
+        u32::MAX,
+        0,
+    ));
+    assert_eq!(
+        source_callable_kind(&forged).unwrap_err().kind(),
+        ErrorKind::InvalidSignature,
+    );
+
+    let mut conflicting = fallback();
+    for kind in [AlwaysScopeKind::Function, AlwaysScopeKind::Closure] {
+        conflicting.push_always_scope(AlwaysScope::new(
+            kind,
+            u32::MAX,
+            u32::MAX,
+            0,
+        ));
+    }
+    assert_eq!(
+        source_callable_kind(&conflicting).unwrap_err().kind(),
+        ErrorKind::InvalidProperty,
+    );
+}
+
+#[test]
 fn lowers_all_hint_kinds() {
     let mut module = polyasm::Module::new(1);
-    let mut function = polyasm::Function::new(
+    let mut function = explicit_function(
         "hinted",
         vec![],
         None,
@@ -435,7 +509,7 @@ fn maps_bytecode_pcs_to_exact_rust_source_offsets() {
         "answer.rs",
         source.clone(),
     ));
-    let mut function = polyasm::Function::new(
+    let mut function = explicit_function(
         "answer",
         vec![],
         Some(polyasm::ValueType::I32),
@@ -471,6 +545,86 @@ fn maps_bytecode_pcs_to_exact_rust_source_offsets() {
 }
 
 #[test]
+fn lowers_typed_debug_scope_place_and_live_range_without_source_tokens() {
+    let mut function = explicit_function(
+        "answer",
+        vec![],
+        Some(polyasm::ValueType::I32),
+        vec![polyasm::ValueType::I32],
+        vec![
+            polyasm::Instruction::constant(polyasm::ValueType::I32, 0, 42),
+            polyasm::Instruction::return_(polyasm::ValueType::I32, 0),
+        ],
+    );
+    function.push_debug_scope(polyasm::DebugScope::new(None));
+    function.push_debug_scope(polyasm::DebugScope::new(Some(0)));
+    function.push_debug_variable(polyasm::DebugVariable::new(
+        "answer",
+        1,
+        2,
+        Some(0),
+        vec![
+            polyasm::DebugProjection::Deref,
+            polyasm::DebugProjection::Field(3),
+            polyasm::DebugProjection::Index(2),
+            polyasm::DebugProjection::ConstantIndex {
+                offset: 1,
+                min_length: 4,
+                from_end: true,
+            },
+            polyasm::DebugProjection::Subslice {
+                from: 1,
+                to: 2,
+                from_end: false,
+            },
+            polyasm::DebugProjection::Downcast(5),
+            polyasm::DebugProjection::OpaqueCast,
+            polyasm::DebugProjection::UnwrapUnsafeBinder,
+        ],
+        vec![polyasm::DebugRange::new(0, 2)],
+    ));
+
+    let lowered = lower(function, 1);
+    assert_eq!(
+        lowered.debug_scopes,
+        [
+            crate::graph::DebugScope { parent: None },
+            crate::graph::DebugScope { parent: Some(0) }
+        ]
+    );
+    assert_eq!(lowered.debug_variables.len(), 1);
+    let variable = &lowered.debug_variables[0];
+    assert_eq!(variable.name, "answer");
+    assert_eq!(variable.scope, 1);
+    assert_eq!(variable.register, Some(0));
+    assert_eq!(
+        variable.projections,
+        [
+            crate::graph::DebugProjection::Deref,
+            crate::graph::DebugProjection::Field(3),
+            crate::graph::DebugProjection::Index(2),
+            crate::graph::DebugProjection::ConstantIndex {
+                offset: 1,
+                min_length: 4,
+                from_end: true,
+            },
+            crate::graph::DebugProjection::Subslice {
+                from: 1,
+                to: 2,
+                from_end: false,
+            },
+            crate::graph::DebugProjection::Downcast(5),
+            crate::graph::DebugProjection::OpaqueCast,
+            crate::graph::DebugProjection::UnwrapUnsafeBinder,
+        ]
+    );
+    assert_eq!(
+        variable.ranges,
+        [crate::graph::DebugRange { start: 0, end: 2 }]
+    );
+}
+
+#[test]
 fn remaps_debug_locations_after_impossible_blocks_are_removed() {
     let mut module = polyasm::Module::new(1);
     let source = module.push_source(polyasm::Source::new(
@@ -478,7 +632,7 @@ fn remaps_debug_locations_after_impossible_blocks_are_removed() {
         "guard.rs",
         b"abc".to_vec(),
     ));
-    let mut function = polyasm::Function::new(
+    let mut function = explicit_function(
         "guard",
         vec![],
         Some(polyasm::ValueType::U32),
@@ -492,6 +646,15 @@ fn remaps_debug_locations_after_impossible_blocks_are_removed() {
         ],
     );
     function.set_source(Some(source));
+    function.push_debug_scope(polyasm::DebugScope::new(None));
+    function.push_debug_variable(polyasm::DebugVariable::new(
+        "answer",
+        0,
+        1,
+        Some(1),
+        vec![],
+        vec![polyasm::DebugRange::new(0, 5)],
+    ));
     for (pc, column) in [(0, 1), (2, 2), (3, 3)] {
         function
             .push_location(polyasm::DebugLocation::new(pc, source, 1, column));
@@ -502,6 +665,12 @@ fn remaps_debug_locations_after_impossible_blocks_are_removed() {
     let debug = lowered.debug.unwrap();
 
     assert_eq!(lowered.functions[0].blocks.len(), 2);
+    assert_eq!(lowered.functions[0].debug_variables.len(), 1);
+    assert_eq!(
+        lowered.functions[0].debug_variables[0].ranges,
+        [crate::graph::DebugRange { start: 0, end: 4 }]
+    );
+    assert_eq!(lowered.functions[0].debug_variables[0].register, Some(0));
     assert_eq!(debug.mappings.len(), 2);
     assert_eq!(debug.mappings[0].block, 0);
     assert_eq!(debug.mappings[0].instruction, 0);
@@ -513,7 +682,7 @@ fn remaps_debug_locations_after_impossible_blocks_are_removed() {
 #[test]
 fn folds_only_in_bounds_constant_addresses() {
     let function = |address, offset| {
-        polyasm::Function::new(
+        explicit_function(
             "load",
             vec![],
             Some(polyasm::ValueType::U32),
@@ -585,7 +754,7 @@ fn proves_masked_ranges_and_fails_closed_after_redefinition() {
     assert!(report.proves(Capability::StaticMemoryUpper));
     assert!(report.proves(Capability::Native));
 
-    let redefined = polyasm::Function::new(
+    let redefined = explicit_function(
         "redefined",
         vec![],
         Some(polyasm::ValueType::U32),
@@ -614,7 +783,7 @@ fn proves_masked_ranges_and_fails_closed_after_redefinition() {
 
 #[test]
 fn joins_cfg_ranges_and_widens_loops() {
-    let joined = polyasm::Function::new(
+    let joined = explicit_function(
         "joined",
         vec![polyasm::ValueType::I32],
         Some(polyasm::ValueType::U32),
@@ -648,7 +817,7 @@ fn joins_cfg_ranges_and_widens_loops() {
         }
     );
 
-    let looped = polyasm::Function::new(
+    let looped = explicit_function(
         "looped",
         vec![polyasm::ValueType::I32],
         Some(polyasm::ValueType::U32),
@@ -731,7 +900,7 @@ fn binds_memory_proofs_to_the_verified_graph() {
 #[test]
 fn seals_verified_call_contracts_for_portable_backends() {
     let caller = || {
-        polyasm::Function::new(
+        explicit_function(
             "caller",
             vec![],
             Some(polyasm::ValueType::I32),
@@ -751,7 +920,7 @@ fn seals_verified_call_contracts_for_portable_backends() {
     assert!(!report.proves(Capability::Wasm));
 
     let mut module = polyasm::Module::new(1);
-    module.push_function(polyasm::Function::new(
+    module.push_function(explicit_function(
         "callee",
         vec![],
         Some(polyasm::ValueType::I32),

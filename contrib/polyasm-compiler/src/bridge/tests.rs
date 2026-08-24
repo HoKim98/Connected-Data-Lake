@@ -4,7 +4,7 @@ use crate::{
     capability::{AnalysisHints, Capability, FunctionAnalyzer},
     graph::{
         BasicBlock, BinaryOperator, Function, Instruction, Operand, Signature,
-        Terminator, ValueType,
+        Terminator, UnaryOperator, ValueType,
     },
     target::Target,
 };
@@ -41,6 +41,31 @@ fn portable_clif_has_hidden_memory_and_is_deterministic() {
     assert!(first.has_hidden_guest_memory());
     assert_eq!(first.text(), second.text());
     assert!(first.text().contains("(i64, i64) -> i64"));
+}
+
+#[test]
+fn ordered_reinterpret_lowers_to_one_typed_clif_bitcast() {
+    let mut function = Function::new(
+        "reinterpret",
+        Signature {
+            params: vec![ValueType::F32],
+            returns: vec![ValueType::U32],
+        },
+    );
+    function.registers.push(ValueType::U32);
+    function.blocks.push(BasicBlock::new(
+        vec![Instruction::Unary {
+            operator: UnaryOperator::Reinterpret(polyasm::ByteOrder::Big),
+            ty: ValueType::U32,
+            dst: 1,
+            src: 0,
+        }],
+        Terminator::Return(vec![1]),
+    ));
+
+    let clif = CraneliftBridge.lower(&function, 1).unwrap();
+    assert_eq!(clif.text().matches("bitcast").count(), 1);
+    assert!(clif.text().contains("bitcast.i32 big"));
 }
 
 #[test]

@@ -328,7 +328,7 @@ pub(crate) fn atomic(
     location: AccessLocation,
 ) -> Result<u64> {
     let AccessLocation { function, pc } = location;
-    // The guest address decides indivisibility, exactly as on the Pulley lane:
+    // The guest address decides indivisibility, as on the PolyASM lane:
     // an access that straddles its own width is refused like an address
     // outside the memory, and where the host placed the allocation never
     // changes that verdict. A base too coarse to carry the width the guest did

@@ -3,7 +3,7 @@ extern crate alloc;
 use alloc::{boxed::Box, vec::Vec};
 use core::{mem, ops::Range};
 
-use polyasm_format::pulley::AtomicOperation;
+use polyasm_format::executable::AtomicOperation;
 use wasm_direct_core::atomic::{self, AccessMode};
 
 use crate::{
@@ -11,17 +11,23 @@ use crate::{
     fixed::{FixedMemory, MemoryLayout},
 };
 
-/// Fixed byte length of the private Pulley execution stack.
+/// Fixed byte length of the private PolyASM execution stack.
 pub const PORTABLE_STACK_BYTES: usize = 8 * 1024 * 1024;
 
-/// Virtual base used only for the private Pulley execution stack.
-pub const PORTABLE_STACK_BASE: u64 = 1 << 63;
+/// Largest linear-memory page count that leaves the private stack disjoint.
+pub const PORTABLE_MAX_MEMORY_PAGES: u32 = 65_407;
 
-/// The single discipline every atomic Pulley access shares: one sequentially
+/// Virtual base used only for the private PolyASM execution stack.
+pub const PORTABLE_STACK_BASE: u64 = 0xff7f_0000;
+
+/// Exclusive stack end, with one virtual page left above it as a guard.
+const PORTABLE_STACK_TOP: u64 = 0xffff_0000;
+
+/// The single discipline every atomic PolyASM access shares: one sequentially
 /// consistent total order over the whole fixed guest memory.
 const SEQ_CST: AccessMode = AccessMode::AtomicSeqCst;
 
-/// The host alignment one indivisible access of the widest Pulley atomic width
+/// The host alignment one indivisible access of the widest PolyASM atomic width
 /// needs, and therefore the alignment both memory bases already carry.
 const ATOMIC_ALIGNMENT: usize = mem::size_of::<u64>();
 
@@ -33,7 +39,21 @@ const _: () = {
     // alone decide an atomic's alignment.
     assert!(polyasm::LINEAR_MEMORY_BASE.is_multiple_of(ATOMIC_ALIGNMENT));
     assert!(PORTABLE_STACK_BASE.is_multiple_of(ATOMIC_ALIGNMENT as u64));
+    assert!(
+        PORTABLE_STACK_BASE
+            == PORTABLE_MAX_MEMORY_PAGES as u64 * polyasm::PAGE_SIZE as u64
+    );
+    assert!(
+        PORTABLE_STACK_BASE + PORTABLE_STACK_BYTES as u64 == PORTABLE_STACK_TOP
+    );
+    assert!(PORTABLE_STACK_TOP <= u32::MAX as u64);
 };
+
+/// Returns whether one fixed linear extent leaves the 32-bit stack namespace
+/// disjoint. The global format limit remains larger for stackless engines.
+pub(crate) const fn private_stack_pages(pages: u32) -> bool {
+    pages != 0 && pages <= PORTABLE_MAX_MEMORY_PAGES
+}
 
 /// A permission-checked view of fixed PolyASM guest memory.
 pub trait PortableGuestMemory {
@@ -43,14 +63,14 @@ pub trait PortableGuestMemory {
     /// Returns the mutable physical base of the fixed linear allocation.
     fn linear_base_mut_ptr(&mut self) -> *mut u8;
 
-    /// Returns the fixed linear-memory byte length.
-    fn len(&self) -> usize;
-
     /// Returns whether the fixed linear memory is empty.
     #[inline]
     fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Returns the fixed linear-memory byte length.
+    fn len(&self) -> usize;
 
     /// Borrows a validated linear-memory or private-stack range.
     fn read(
@@ -282,6 +302,9 @@ where
         clear: bool,
         with_stack: bool,
     ) -> Result<Self> {
+        if with_stack && !private_stack_pages(pages) {
+            return Err(failure(ErrorKind::InvalidModule, u32::MAX, u32::MAX));
+        }
         let mut linear = Box::new(linear);
         let layout =
             MemoryLayout::capture(&mut *linear, pages).ok_or_else(|| {
@@ -299,7 +322,7 @@ where
         }
         bytes[..initialized.len()].copy_from_slice(initialized);
 
-        // A domain carrying no linked Pulley image runs no Pulley code and
+        // A domain carrying no linked PolyASM image runs no portable code and
         // therefore owns no private stack; it is exactly as complete over its
         // linear memory as one that does, so the extent is captured here and
         // `observe` names that capture instead of the constant.
@@ -368,7 +391,7 @@ where
         pc: u32,
     ) -> Result<()> {
         self.check_linear_identity(function, pc)?;
-        // Only the Pulley machine calls this, and it executes on the private
+        // Only the PolyASM machine calls this, and it executes on the private
         // stack, so here the instance must both own that stack and still hold
         // the extent captured for it.
         if self.stack.as_ptr() as usize != self.stack_address
@@ -392,7 +415,7 @@ where
 
     #[inline]
     pub(super) const fn stack_pointer(&self) -> u64 {
-        PORTABLE_STACK_BASE + PORTABLE_STACK_BYTES as u64
+        PORTABLE_STACK_TOP
     }
 
     pub(super) fn load_little(
@@ -740,6 +763,36 @@ mod tests {
             PORTABLE_STACK_BASE + PORTABLE_STACK_BYTES as u64
         );
         memory.check_identity(1, 7).unwrap();
+    }
+
+    #[test]
+    fn private_stack_namespace_has_one_exact_linear_page_limit() {
+        assert!(private_stack_pages(PORTABLE_MAX_MEMORY_PAGES));
+        assert!(!private_stack_pages(0));
+        assert!(!private_stack_pages(PORTABLE_MAX_MEMORY_PAGES + 1));
+        assert_eq!(
+            u64::from(PORTABLE_MAX_MEMORY_PAGES) * polyasm::PAGE_SIZE as u64,
+            PORTABLE_STACK_BASE,
+        );
+        assert_eq!(
+            PORTABLE_STACK_BASE + PORTABLE_STACK_BYTES as u64,
+            PORTABLE_STACK_TOP,
+        );
+
+        let memory = Memory::new([0_u8; PAGE_SIZE], 1, &[], &[]).unwrap();
+        assert!(memory.read(PORTABLE_STACK_BASE, 1, 1, 8).is_ok());
+        assert!(memory.read(PORTABLE_STACK_TOP - 1, 1, 1, 9).is_ok());
+        for address in [
+            PAGE_SIZE as u64,
+            PORTABLE_STACK_BASE - 1,
+            PORTABLE_STACK_TOP,
+            u64::from(u32::MAX),
+        ] {
+            assert_eq!(
+                memory.read(address, 1, 1, 10).unwrap_err().kind(),
+                ErrorKind::MemoryOutOfBounds,
+            );
+        }
     }
 
     #[test]

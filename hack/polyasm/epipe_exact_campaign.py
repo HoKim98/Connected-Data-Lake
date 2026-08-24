@@ -48,9 +48,9 @@ AUXILIARY_SOURCE = Path("contrib/cxl-experiments/src/bin/epipe_auxiliary_campaig
 PROTECTED_SHA256 = {
     str(PRIMARY_CONTRACT): "8db7010746ce13230b5e0f80f21fd50e56099b9af4bf49bcf3371a812ffe7fd4",
     str(AUXILIARY_CONTRACT): "822ff9195b5e88e752e7bd98c95a0cc396ba57fd63ad2a6b065ea5605f9e1ab3",
-    str(PRIMARY_SOURCE): "e6d9824b434f3f593f201522228c9e82ec710b67704b33806be5697daeae55ba",
+    str(PRIMARY_SOURCE): "26aa448377e1be9beae044f4b12d588c3c67569cfe849955f5ece45add679cf9",
     str(CAPABILITY_SOURCE): "5ab59c1bb335e3cc6eae8e4e34863afbb346270685dcb3bd74a6f940575447db",
-    str(AUXILIARY_SOURCE): "d8d989d5aa151af920b3dadaf42bc1c8088395a26ab12933af8d6d2cbe1d1b08",
+    str(AUXILIARY_SOURCE): "ac41e9f57f1e6a8a4fd79bc5ebad7c9c49e081b5d0ca51c93ed3d0794651d452",
 }
 
 PRIMARY_EXPECTED = {
@@ -159,6 +159,159 @@ CAPABILITY_CRC32C = 0x86AE6A8B
 
 class CampaignError(RuntimeError):
     pass
+
+
+SCALAR_ENGINE_ORDERS = {
+    "wasmtime-first": ("wasmtime", "polyasm"),
+    "polyasm-first": ("polyasm", "wasmtime"),
+}
+SCALAR_TIMING_AUTHORITY = "dynstat"
+SCALAR_TIMING_CLOCK = "CLOCK_MONOTONIC_RAW"
+SCALAR_TIMING_BOUNDARY = (
+    "prepared-before-consumer-invoke-through-declared-consumer-completion"
+)
+SCALAR_TIMED_BODY = "consumer-invoke-completion-terminal-identity"
+
+
+def scalar_pair_id(pattern: str, campaign: str, phase: str, trial: int) -> str:
+    if (
+        pattern not in ("affine", "splitmix")
+        or campaign not in SCALAR_ENGINE_ORDERS
+        or phase not in ("warmup", "measured")
+        or trial < 1
+    ):
+        raise CampaignError(
+            f"invalid scalar ePipe pair identity: "
+            f"{(pattern, campaign, phase, trial)!r}"
+        )
+    return f"scalar-v1/{pattern}/{campaign}/{phase}/{trial}"
+
+
+def require_scalar_single_link(path: Path | str, label: str) -> Path:
+    path = Path(path)
+    if path.is_symlink() or not path.is_file() or path.stat().st_nlink != 1:
+        raise CampaignError(f"{label} is not a single-link regular file: {path}")
+    return path
+
+
+def _scalar_u64(value: object, label: str) -> int:
+    text = str(value)
+    if not text.isdecimal() or str(int(text)) != text or not 0 < int(text) <= MASK64:
+        raise CampaignError(f"{label} is not a canonical nonzero u64: {text!r}")
+    return int(text)
+
+
+def validate_scalar_pairs(
+    rows: Sequence[Mapping[str, object]], expected_cpu: int
+) -> dict[tuple[str, str, str, int], tuple[int, int, int]]:
+    """Validate request-paired scalar rows and return delta/ratio authorities."""
+    pairs: dict[str, list[Mapping[str, object]]] = {}
+    identities: dict[str, tuple[str, str, str, int]] = {}
+    row_keys: set[tuple[str, str, str, int, int]] = set()
+    intervals: list[tuple[int, int]] = []
+    for row in rows:
+        pattern = str(row["pattern"])
+        campaign = str(row["campaign"])
+        phase = str(row["phase"])
+        trial = _scalar_u64(row["trial"], "scalar trial")
+        position = _scalar_u64(row["position"], "scalar position")
+        context = (pattern, campaign, phase, trial)
+        row_key = (*context, position)
+        if row_key in row_keys:
+            raise CampaignError(f"duplicate scalar ePipe pair row: {row_key!r}")
+        row_keys.add(row_key)
+        identity = str(row["pair_id"])
+        if identity != scalar_pair_id(*context):
+            raise CampaignError(f"scalar ePipe pair identity changed: {identity!r}")
+        if identity in identities and identities[identity] != context:
+            raise CampaignError(f"reused scalar ePipe pair identity: {identity!r}")
+        identities[identity] = context
+        pairs.setdefault(identity, []).append(row)
+        start = _scalar_u64(row["start_ns"], "scalar start_ns")
+        stop = _scalar_u64(row["stop_ns"], "scalar stop_ns")
+        elapsed = _scalar_u64(row["elapsed_ns"], "scalar elapsed_ns")
+        if stop <= start or stop - start != elapsed:
+            raise CampaignError("scalar ePipe dynstat arithmetic changed")
+        intervals.append((start, stop))
+    if len(identities) != len(pairs):
+        raise CampaignError("scalar ePipe pair identity is not one-to-one")
+    if len(set(intervals)) != len(intervals) or any(
+        left[1] > right[0] for left, right in zip(intervals, intervals[1:])
+    ):
+        raise CampaignError("scalar ePipe raw timing intervals repeat or overlap")
+
+    results = {}
+    shared_fields = (
+        "pattern", "campaign", "phase", "trial", "warmups", "samples",
+        "payload_bytes", "payload_sha256", "fold", "fold_value",
+        "region_bytes", "chunk_bytes", "ring_capacity", "pool_min_chunks",
+        "timeout_ms", "capability", "pair_id", "benchmark_cpu",
+        "timing_authority", "timer_clock", "timing_boundary", "timed_body",
+    )
+    for identity, pair in pairs.items():
+        if len(pair) != 2:
+            raise CampaignError(
+                f"scalar ePipe pair {identity!r} has {len(pair)} rows, expected two"
+            )
+        ordered = sorted(pair, key=lambda row: _scalar_u64(row["position"], "position"))
+        context = identities[identity]
+        expected_order = SCALAR_ENGINE_ORDERS[context[1]]
+        if tuple(_scalar_u64(row["position"], "position") for row in ordered) != (1, 2):
+            raise CampaignError(f"scalar ePipe pair positions changed: {identity!r}")
+        if tuple(str(row["engine"]) for row in ordered) != expected_order:
+            raise CampaignError(f"scalar ePipe pair engine order changed: {identity!r}")
+        if ordered[0]["stop_ns"] is None or (
+            _scalar_u64(ordered[0]["stop_ns"], "stop_ns")
+            > _scalar_u64(ordered[1]["start_ns"], "start_ns")
+        ):
+            raise CampaignError(f"scalar ePipe pair intervals overlap: {identity!r}")
+        reference = ordered[0]
+        if any(
+            str(row[field]) != str(reference[field])
+            for row in ordered[1:]
+            for field in shared_fields
+        ):
+            raise CampaignError(f"scalar ePipe pair context differs: {identity!r}")
+        for row in ordered:
+            if (
+                str(row["benchmark_cpu"]) != str(expected_cpu)
+                or str(row["timing_authority"]) != SCALAR_TIMING_AUTHORITY
+                or str(row["timer_clock"]) != SCALAR_TIMING_CLOCK
+                or str(row["timing_boundary"]) != SCALAR_TIMING_BOUNDARY
+                or str(row["timed_body"]) != SCALAR_TIMED_BODY
+            ):
+                raise CampaignError(f"scalar ePipe CPU/timer identity changed: {identity!r}")
+        by_engine = {str(row["engine"]): row for row in ordered}
+        if context[2] == "warmup":
+            if any(
+                str(row[field])
+                for row in ordered
+                for field in (
+                    "pair_delta_ns", "pair_ratio_numerator",
+                    "pair_ratio_denominator", "median_ns",
+                    "paired_delta_median_ns", "median_ratio_numerator",
+                    "median_ratio_denominator",
+                )
+            ):
+                raise CampaignError(f"scalar ePipe warmup carries metrics: {identity!r}")
+            continue
+        wasmtime = _scalar_u64(by_engine["wasmtime"]["elapsed_ns"], "wasmtime elapsed")
+        polyasm = _scalar_u64(by_engine["polyasm"]["elapsed_ns"], "polyasm elapsed")
+        delta = wasmtime - polyasm
+        expected = (str(delta), str(polyasm), str(wasmtime))
+        for row in ordered:
+            observed = tuple(
+                str(row[field])
+                for field in (
+                    "pair_delta_ns", "pair_ratio_numerator", "pair_ratio_denominator"
+                )
+            )
+            if observed != expected:
+                raise CampaignError(
+                    f"scalar ePipe raw pair metrics changed: {observed!r} != {expected!r}"
+                )
+        results[context] = (delta, polyasm, wasmtime)
+    return results
 
 
 SUPERVISION_CONTRACT: tuple[float, float] | None = None
@@ -451,6 +604,9 @@ class Terminal:
     effective: int | None = None
     set_ok: bool | None = None
     nodelay: str | None = None
+    artifact: str | None = None
+    output_identity: str | None = None
+    oracle_identity: str | None = None
 
 
 def fail(message: str) -> None:
@@ -593,7 +749,7 @@ def functional_source_closure(repo: Path) -> dict[str, str]:
         package = manifest.parent
         for path in sorted(package.glob("build.rs")):
             files.add(regular_file(path))
-        for suffix in ("*.rs", "*.lalrpop"):
+        for suffix in ("*.c", "*.isle", "*.lalrpop", "*.rs"):
             for path in sorted((package / "src").rglob(suffix)):
                 files.add(regular_file(path))
         document = tomllib.loads(manifest.read_text(encoding="utf-8"))
@@ -961,7 +1117,11 @@ TRANSPORT_TERMINAL = re.compile(
     r"set_ok=(true|false) nodelay=(true|false|na)$"
 )
 POLYASM_TERMINAL = re.compile(
-    r"^POLYASM_EPIPE_TERMINAL v=4 work_id=(?P<work_id>[0-9]+) role=consumer origin=guest "
+    r"^POLYASM_EPIPE_TERMINAL v=5 work_id=(?P<work_id>[0-9]+) "
+    r"artifact=(?P<artifact>[0-9a-f]{64}) "
+    r"output_identity=(?P<output_identity>u64:[0-9a-f]{64}) "
+    r"oracle_identity=(?P<oracle_identity>u64:[0-9a-f]{64}) "
+    r"role=consumer origin=guest "
     r"run_tag=(?P<run_tag>[1-9][0-9]*) observed_bytes=(?P<observed_bytes>[0-9]+) "
     r"fold=(?P<fold>fnv|crc32c) fold_value=(?P<fold_value>[0-9]+) "
     r"capability=(?P<capability>[0-9]+) region_bytes=(?P<region_bytes>[0-9]+) "
@@ -990,12 +1150,36 @@ POLYASM_TERMINAL = re.compile(
 )
 LANE_QUALIFICATION = re.compile(
     r"^POLYASM_EPIPE_LANE_QUALIFICATION v=1 lane=(?P<lane>ebpf-kernel|ebpf-user|verilog-emulator|wasm) "
-    r"environment=isolated-optimal challenge=(?P<challenge>[0-9]+) output=(?P<output>[0-9]+) "
+    r"environment=synthetic-isolated-optimal challenge=(?P<challenge>[0-9]+) output=(?P<output>[0-9]+) "
     r"plan_optimal=true integrity=verified selected_prepared=(?P<prepared>[1-9][0-9]*) "
     r"selected_executed=(?P<executed>[1-9][0-9]*) selected_completed=(?P<completed>[1-9][0-9]*) "
     r"scope=(?P<scope>linux-kernel|user-space|device) device=(?P<device>[^ ]+) "
     r"backend=(?P<backend>[^ ]+) terminal=success$"
 )
+
+
+def module_digest(data: bytes) -> str:
+    mask = (1 << 64) - 1
+    lanes = [0xcbf29ce484222325, 0x84222325cbf29ce4,
+             0x9e3779b97f4a7c15, 0x517cc1b727220a95]
+    for index, byte in enumerate(data):
+        for lane in range(4):
+            lanes[lane] ^= byte | (((index + lane) & mask) << 8)
+            lanes[lane] &= mask
+            lanes[lane] = (lanes[lane] * (0x100000001b3 + (lane << 1))) & mask
+            shift = 17 + lane
+            lanes[lane] ^= ((lanes[lane] >> shift)
+                            | (lanes[lane] << (64 - shift))) & mask
+    for lane in range(4):
+        shift = 11 + lane
+        length = len(data)
+        lanes[lane] ^= ((length << shift) | (length >> (64 - shift))) & mask
+    return "".join(f"{value:016x}" for value in lanes)
+
+
+def work_output_u64(value: int) -> str:
+    data = b"polyasm-output-v1:u64" + value.to_bytes(8, "little")
+    return "u64:" + module_digest(data)
 
 
 def terminals(text: str) -> list[Terminal]:
@@ -1009,9 +1193,18 @@ def terminals(text: str) -> list[Terminal]:
             found.append(Terminal(role, origin, int(tag), int(count), fold, int(value), transport, endpoint, direction, int(requested), int(effective), set_ok == "true", nodelay))
         elif match := POLYASM_TERMINAL.fullmatch(line):
             values = match.groupdict()
-            numbers = {key: int(value) for key, value in values.items() if key not in ("fold",)}
+            numbers = {
+                key: int(value)
+                for key, value in values.items()
+                if key not in (
+                    "artifact", "fold", "oracle_identity", "output_identity"
+                )
+            }
             if (
-                numbers["candidate_ebpf_kernel_ready"]
+                values["output_identity"] != values["oracle_identity"]
+                or values["output_identity"]
+                != work_output_u64(numbers["fold_value"])
+                or numbers["candidate_ebpf_kernel_ready"]
                 + numbers["candidate_ebpf_kernel_prepare_rejected"]
                 != numbers["candidate_ebpf_kernel_retained"]
                 or numbers["candidate_ebpf_user_ready"]
@@ -1032,7 +1225,15 @@ def terminals(text: str) -> list[Terminal]:
                 == 0
             ):
                 fail("PolyASM terminal has inconsistent backend execution accounting")
-            found.append(Terminal("consumer", "guest", numbers["run_tag"], numbers["observed_bytes"], values["fold"], numbers["fold_value"]))
+            found.append(Terminal(
+                "consumer", "guest", numbers["run_tag"],
+                numbers["observed_bytes"], values["fold"],
+                numbers["fold_value"], artifact=values["artifact"],
+                output_identity=values["output_identity"],
+                oracle_identity=values["oracle_identity"],
+            ))
+        elif line.startswith("POLYASM_EPIPE_TERMINAL"):
+            fail(f"malformed PolyASM terminal receipt: {line!r}")
     return found
 
 
@@ -1591,7 +1792,7 @@ def run_lane_qualification(args: argparse.Namespace, output: Path) -> dict[str, 
     )
     log = output / "lane-qualification.log"
     log_sha256 = write_log(log, [completed])
-    require_success([completed], "ePipe isolated actual lane qualification")
+    require_success([completed], "ePipe synthetic lane qualification")
     rows = lane_qualification_records(
         completed.stdout + "\n" + completed.stderr,
         challenge,
@@ -1600,7 +1801,7 @@ def run_lane_qualification(args: argparse.Namespace, output: Path) -> dict[str, 
     write_csv(receipt, tuple(rows[0]), rows)
     return {
         "schema": "polyasm-epipe-lane-qualification-v1",
-        "environment": "four-separate-isolated-optimal-actual-runs",
+        "environment": "four-separate-synthetic-module-runs",
         "default_run_completion_claim": "selected-only",
         "candidate_coverage_promoted_to_completion": False,
         "kernel_loader_verifier_unavailable": "fail-closed",
@@ -1615,7 +1816,7 @@ def run_lane_qualification(args: argparse.Namespace, output: Path) -> dict[str, 
     }
 
 
-def validate_terminal_set(found: Sequence[Terminal], arm: str, expected_bytes: int, fold: str, expected_fold: int, requested: int) -> tuple[int, str]:
+def validate_terminal_set(found: Sequence[Terminal], arm: str, expected_bytes: int, fold: str, expected_fold: int, requested: int, expected_artifact: str | None = None) -> tuple[int, str]:
     expected_keys = {
         "guest": {("producer", "host", None, None), ("consumer", "guest", None, None)},
         "host": {("producer", "host", None, None), ("consumer", "host", None, None)},
@@ -1639,6 +1840,15 @@ def validate_terminal_set(found: Sequence[Terminal], arm: str, expected_bytes: i
                 fail(f"{arm} effective transport bytes differ: {value}")
             if arm == "tcp" and (value.effective is None or value.effective < requested or value.nodelay != "true"):
                 fail(f"TCP transport fallback/nodelay evidence differs: {value}")
+    if arm == "guest":
+        guest = [value for value in found if value.origin == "guest"]
+        if (
+            expected_artifact is None
+            or len(guest) != 1
+            or guest[0].artifact != expected_artifact
+            or guest[0].output_identity != guest[0].oracle_identity
+        ):
+            fail("guest terminal is not bound to the loaded module/output oracle")
     effective = "|".join(str(value.effective) for value in found if value.effective is not None)
     return next(iter(tags)), effective
 
@@ -2109,7 +2319,15 @@ def execute_arm(args: argparse.Namespace, arm: str, payload: Path, invocation_ro
     if len(marker_lines) != expected_markers or len(observed) != expected_markers:
         fail(f"{arm} has malformed/extra terminal markers: marker_lines={marker_lines!r} parsed={observed!r}")
     requested = chunk * capacity
-    observed_tag, effective = validate_terminal_set(observed, arm, expected_bytes, fold, expected_fold, requested)
+    observed_tag, effective = validate_terminal_set(
+        observed,
+        arm,
+        expected_bytes,
+        fold,
+        expected_fold,
+        requested,
+        module_digest(args.polyasm_module.read_bytes()) if arm == "guest" else None,
+    )
     elapsed = max(item.elapsed_ns for item in completed)
     start_ns = min(item.start_ns for item in completed if item.start_ns)
     stop_ns = max(item.stop_ns for item in completed if item.stop_ns)
@@ -2190,7 +2408,8 @@ def summarize(rows: Sequence[dict[str, object]], blocks: int, cell: str, require
         assigned = row["control"] in ("pipe", "tcp")
         row["transport_confirmatory_cell"] = int(assigned)
         row["transport_confirmatory_cell_pass"] = int(assigned and float(row["pointwise_95_lower"]) > 1.0 and adjusted < 0.05)
-    if require_assigned_significance and not all(row["transport_confirmatory_cell_pass"] for row in summaries if row["transport_confirmatory_cell"]):
+    confirmatory = [row for row in summaries if row["transport_confirmatory_cell"]]
+    if require_assigned_significance and (not confirmatory or not all(row["transport_confirmatory_cell_pass"] for row in confirmatory)):
         fail(f"{cell} protected-contract assigned pipe/TCP significance criterion failed")
     return summaries
 
@@ -2342,7 +2561,15 @@ def run_capability(args: argparse.Namespace, output: Path, work: Path) -> dict[s
     require_process_groups_gone([producer, consumer], args.kill_grace)
     require_success(positive, "capability positive")
     found = terminals("\n".join(item.stdout + "\n" + item.stderr for item in positive))
-    validate_terminal_set(found, "guest", stream_bytes, fold, folds[fold], chunk * capacity)
+    validate_terminal_set(
+        found,
+        "guest",
+        stream_bytes,
+        fold,
+        folds[fold],
+        chunk * capacity,
+        module_digest(args.polyasm_module.read_bytes()),
+    )
     validate_region_header(
         region,
         logs / "valid.header.bin",
@@ -2825,7 +3052,15 @@ def run_auxiliary_futex(args: argparse.Namespace, contract: Mapping[str, str], o
     require_process_groups_gone([actual_process], args.kill_grace)
     require_success([actual], "auxiliary futex actual")
     observed = terminals(actual.stdout + "\n" + actual.stderr)
-    validate_terminal_set(observed, "guest", size, fold, values[fold], chunk * capacity)
+    validate_terminal_set(
+        observed,
+        "guest",
+        size,
+        fold,
+        values[fold],
+        chunk * capacity,
+        module_digest(args.polyasm_module.read_bytes()),
+    )
     validate_region_header(
         region,
         output / "auxiliary.futex.actual.header.bin",
@@ -3109,11 +3344,21 @@ def parse_arguments(argv: Sequence[str]) -> argparse.Namespace:
     for field in ("runner", "adapter", "polyasm_module", "foldpipe", "foldwindow", "strace", "systemd_run"):
         value = regular_file(Path(getattr(values, field)), executable=field != "polyasm_module")
         setattr(values, field, value)
-    values.work_dir = values.work_dir.absolute()
-    values.output = values.output.absolute()
-    values.report = values.report.absolute()
-    if len({values.work_dir, values.output, values.report}) != 3 or values.report.is_dir():
-        fail("--work-dir, --output, and --report must be three distinct paths")
+    for field in ("work_dir", "output", "report"):
+        value = Path(getattr(values, field)).absolute().resolve(strict=False)
+        setattr(values, field, value)
+    destinations = (values.work_dir, values.output, values.report)
+    if any(
+        paths_overlap(left, right)
+        for index, left in enumerate(destinations)
+        for right in destinations[index + 1 :]
+    ) or values.report.is_dir():
+        fail(
+            "--work-dir, --output, and --report must be distinct, "
+            "non-overlapping canonical paths"
+        )
+    if any(paths_overlap(path, values.repo) for path in destinations):
+        fail("work/output/report paths must not overlap the protected repository")
     if values.work_dir.exists() or values.output.exists() or values.report.exists():
         fail("work/output/report paths must not exist before the exact campaign")
     return values

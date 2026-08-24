@@ -20,6 +20,12 @@ pub enum SyscallBuffer<'memory> {
 }
 
 impl SyscallBuffer<'_> {
+    /// Returns whether the transfer buffer is empty.
+    #[inline]
+    pub const fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
     /// Returns the transfer-buffer length.
     #[inline]
     pub const fn len(&self) -> usize {
@@ -27,12 +33,6 @@ impl SyscallBuffer<'_> {
             Self::GuestRead(memory) => memory.len(),
             Self::GuestWrite(memory) => memory.len(),
         }
-    }
-
-    /// Returns whether the transfer buffer is empty.
-    #[inline]
-    pub const fn is_empty(&self) -> bool {
-        self.len() == 0
     }
 }
 
@@ -139,11 +139,11 @@ pub trait Host {
         Ok(())
     }
 
-    /// Executes one linked Pulley call against the canonical fixed memory.
+    /// Executes one linked PolyASM-machine call against fixed memory.
     ///
     /// The default maps the four transport IDs back to [`Self::syscall`]. A
     /// hosted numeric provider can override this method while every graph
-    /// region and its Pulley fallback continue sharing one host value.
+    /// region and its PolyASM fallback continue sharing one host value.
     fn portable_call(
         &mut self,
         id: PortableSyscall,
@@ -155,7 +155,7 @@ pub trait Host {
         crate::portable::call_host(self, id, args, memory, function, pc)
     }
 
-    /// Returns whether the same provider implements one linked Pulley call.
+    /// Returns whether the provider implements one PolyASM-machine call.
     ///
     /// The default exposes only PolyASM's closed eDMA/ePipe transport ABI.
     /// Hosted providers may override this method to expose the wider numeric

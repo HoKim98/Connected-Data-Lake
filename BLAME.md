@@ -1,7 +1,7 @@
 # BLAME.md
 
-Ledger; at most 100 lines / 8 KiB. PolyASM code belongs in `contrib/` and `3rd/contrib/`, this
-project's own. `crates/` is edited only when necessary, each edit named below with its reason.
+Ledger; at most 100 lines / 8 KiB. PolyASM code and its closed syscall table belong in `contrib/` and `3rd/contrib/`, this
+project's own; shared providers cross crate roots only through their owner API. `crates/` is edited only when necessary, each edit named below with its reason.
 `scenarios/` and `services/` hold guest sources and are never edited.
 
 ## Why `3rd/contrib` is used at all
@@ -9,15 +9,14 @@ project's own. `crates/` is edited only when necessary, each edit named below wi
 All PolyASM code belongs in `contrib/`; three kinds cannot. `3rd/contrib` is in-repository
 because `hack/polyasm/validate.sh:486` rejects a protected path resolving outside the root.
 
-- **`3rd/contrib/rust`** — a Rust target, an `auto trait`, a MIR rule and a codegen backend can only
-  exist inside `rustc`. The fork holds the `polyasm-unknown-unknown` target, the four `polyasm` lang
-  items (`rustc_hir/src/lang_items.rs:368`-`:379`) and their trait selection, the byte-order rule
-  (`rustc_mir_transform/src/polyasm_endian.rs`) with its post-monomorphization check
-  (`rustc_monomorphize/src/mono_checks/polyasm.rs`), `core::polyasm`, and the Cranelift driver whose
-  link step writes the `.poly` image (`src/driver/polyasm/link.rs:188`). `polyasm-format` is the
-  only `contrib/` path in any manifest under the fork (`rustc_trait_selection/Cargo.toml:9`,
-  `rustc_codegen_cranelift/Cargo.toml:20`); `contrib/polyasm-compiler` is in none, serving
-  `polyasm-cli`, `polyasm-frontend` and `polyasm-runtime`. See DESIGN-POLY-COMPILER.md.
+- **`3rd/contrib/rust`** — target, auto trait, MIR rules and codegen must live in
+  `rustc`. The fork holds `polyasm-unknown-unknown`, four `polyasm` lang items
+  (`rustc_hir/src/lang_items.rs:368`-`:379`), trait selection, byte-order checks
+  and ordered scalar/four-byte-helper lowering (opaque ABI needs exclusive byte/wide values; typed metadata writes stay address-only), `core::polyasm`, plus the Cranelift driver that
+  preserves callable `DefKind`, rejects other kinds, binds semantic source/debug/closure records to the retained Pulley body, synthesizes heap boundaries at final link, retains Wasm-only reinterpret scopes, pair-lowers wide popcount, and alone translates private records/ABI; `build_helper` owns compiletest arg files and `cg_clif_build_system` owns `cargo-clif` flags; no runtime backend model survives. Only
+  `polyasm-format` enters fork manifests (`rustc_trait_selection/Cargo.toml:9`,
+  `rustc_codegen_cranelift/Cargo.toml:20`); `polyasm-compiler` remains external.
+  See DESIGN-POLY-COMPILER.md.
 - **`3rd/contrib/<crate>`** — guest-graph crates that named or relied on a native byte order, each
   materialized by a path override (`Cargo.toml:231`-`:255`) and made explicit, the minimum edit that
   compiles an unchanged guest. `zerocopy-derive` is overridden only to hold `zerocopy`'s version and
@@ -37,8 +36,8 @@ because `hack/polyasm/validate.sh:486` rejects a protected path resolving outsid
     `value_bytes`/`bytes_value_slice` (`src/util/wire.rs:347`, `:373`), called from
     `src/dfa/accel.rs:215`, `:238` and `src/dfa/dense.rs:3442`, `:4072`, `:4406`, `:4434`;
     `zerocopy`'s `raw_from_ptr_len` (`src/util/macros.rs:467`); `portable-atomic`'s
-    `same_layout`/`same_layout_pointer` (`src/utils.rs:981`, `:993`), used at `src/lib.rs:2978`,
-    `src/imp/core_atomic.rs:296` and `src/imp/fallback/mod.rs:114`.
+    `same_layout`/`same_layout_pointer` (`src/utils.rs:981`, `:993`), used in lib/core/fallback;
+    its version/detect/outline/table/lock/macro/intrinsics/interrupt sources each have one natural owner.
   - _what cannot exist without a native order is gone_: `zerocopy` compiles no `native_endian`
     module and no `NativeEndian` alias, each gated on a set `target_endian` (`src/byteorder.rs:148`,
     `:155`, `:1009`); `num-traits` drops `ops::bytes` and its re-export (`src/ops/mod.rs:1`,
@@ -47,8 +46,7 @@ because `hack/polyasm/validate.sh:486` rejects a protected path resolving outsid
   - _an unconditional explicit-endian call, with no `cfg` at all_: `httparse` turned all eight of
     its native-order calls little-endian (`src/simd/swar.rs:127`, `:151`, `:170`, `:232`,
     `src/simd/neon.rs:174`, `src/lib.rs:761`-`:767`) and spells `polyasm`, `target_abi` and
-    `target_endian` nowhere; `getrandom` builds `inner_u32`/`inner_u64` from filled bytes with
-    `from_le_bytes` (`src/util.rs:44`-`:56`), naming `polyasm` only in a doc comment (`:41`);
+    `target_endian` nowhere; `getrandom` uses `from_le_bytes` (`src/util.rs:44`-`:56`) and owns `utils/{get_errno,lazy_bool,lazy_ptr,sanitizer,sys_fill_exact}.rs`;
     `ring`'s `xor_16` xors both inputs as `u128::from_le_bytes` values (`src/bb/bytes.rs:72`-`:79`);
     `zerocopy`'s `hash_name` returns `i128::from_le_bytes` (`src/util/macro_util.rs:497`, `:512`).
   - _build script only_: `ring`'s `ring_build_rs_main` returns as soon as `CARGO_CFG_TARGET_ABI` is
@@ -61,35 +59,28 @@ because `hack/polyasm/validate.sh:486` rejects a protected path resolving outsid
 Most share one reason: unchanged `services/s3` guests must run on PolyASM inside the real gateway
 binary `crates/wasm-direct`, to which no `contrib/` crate can add an engine or a signing half.
 
-- `crates/wasm-direct/src/gateway/polyasm.rs` — new; the PolyASM engine, flattened into the same
-  clap group and dispatched by the same match as the Wasmtime one.
-- `crates/wasm-direct/src/bench_http.rs` — new; the signed S3 measurement client the validator runs
-  as `wasm-direct bench-http` for 14 lifecycle requests and a 21-cell matrix, 7 sizes by
-  PUT/GET/HEAD; its `bench-http` feature names no engine (`wasm-direct/Cargo.toml:43`).
-- `crates/wasm-direct/src/gateway.rs` — the engine set, its command-line group and dispatch are
-  feature-selected (`:56`, `:84`, `:217`-`:234`): a build refuses a kind it has no engine for.
+- `crates/hello-world-runner`, `crates/wasm-direct/src/gateway{,/evidence,/polyasm}.rs` — exact-one
+  engines run unchanged hello/HTTP work; loaded bytes, request cell, actual completion and oracle join.
+- `crates/wasm-direct/src/bench_http.rs` — engine-free S3/generic client; exact responses and optional
+  raw intervals serve both gateways without moving signing or setup into the timed body.
 - `crates/wasm-direct/src/watcher.rs` — `.poly` joins `.so` and `.wasm` (`:24`); the file extension
   stays the only place a module kind is decided.
 - `crates/wasm-direct/src/bench.rs`, `src/main.rs` — the criterion driver became a feature
   (`main.rs:3`) and refuses `.poly` (`bench.rs:559`), having no PolyASM engine; `:5183` pins it.
-- `crates/wasm-direct-s3v4/src/lib.rs`, `crates/wasm-direct-http/src/lib.rs` — the `s3v4` verifier
-  gained the `Signer` half producing one (`:232`); `HttpMethod` gained `FromStr` (`:97`).
-- `crates/wasm-direct/Cargo.toml`, `Cargo.toml`, `Cargo.lock` — the features `bench` (`:27`),
-  `bench-http` (`:43`), `gateway-wasmtime` (`:67`) and `polyasm-engine` (`:68`), and `polyasm-host`,
-  `polyasm-runtime`, `httparse`, `jiff` and `wasm-direct-s3v4` in the dependency tables. No other
-  feature names `dylib-wasm-wasmtime` or a `polyasm-*` dependency, so the gateway engine set holds
-  exactly the engines a build names. `jiff` is pinned `=0.2` and sorted (`Cargo.toml:127`).
+- `crates/wasm-direct-s3v4/src/lib.rs`, `crates/wasm-direct-http/src/{lib,server}.rs` — the `s3v4`
+  verifier gained its `Signer`; HTTP owns method parsing and non-consuming fixed-buffer body prefetch.
+- `crates/wasm-direct{,-core}/Cargo.toml`, `Cargo.toml`, `Cargo.lock` — granular engine, client,
+  PolyASM host/runtime, parser, timer and signing dependencies; one-engine builds share no engine.
 - `Justfile:187` — the benchmark gateway is built `--no-default-features --features
 gateway-wasmtime`, naming one engine and no Wasm target triple.
-- `crates/wasm-direct-core/src/{alloc,epipe}/*,panic/mod.rs,{page,path}.rs` — `imp_abort`
-  `not(test)`, `path` tests `std`-gated, `PAGE_EXP` an `option_env!` of 12, parser tests, a gate
-  per never-built `epipe` item; `LinuxAllocator` public, so `foreign-lang-items` artifacts own it.
+- `crates/wasm-direct-core/src/{alloc,epipe}/*,{fd,page,path}.rs`, `panic/mod.rs`, and
+  `crates/wasm-direct-bindgen/src/interface.rs` — granular no-std abort, parser, page/path,
+  cross-target allocator, runtime TLS-link and owned-fd-close boundaries; PolyASM enables no `std` suite.
 
 ## Failure boundary
 
-- Guests do produce `.poly`: the vendored rustc writes v5 images for its `ui/polyasm` tests — four
-  under its build tree, each opening `POLY` then `05 00`, the largest 15,299 bytes, matching
-  `FORMAT_VERSION = 5` (`polyasm-format/src/lib.rs:61`); and `AtomicLoadLittle` is a real `0x3d`
+- Four old `ui/polyasm` build artifacts open `POLY` then `05 00`; public v6 rejects them, so no
+  fresh current-format guest artifact is recorded. `AtomicLoadLittle` remains a real `0x3d`
   opcode (`polyasm/src/instruction.rs:115`, lowered by `polyasm-compiler/src/lower.rs:638`).
 - No `services/s3` guest `.poly` exists in the tree, and no line of `bench_http`'s report format
   (`bench_http.rs:672`) is recorded anywhere in it: outside this ledger, `median_ns=` occurs only in

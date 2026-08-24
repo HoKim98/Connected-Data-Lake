@@ -1,19 +1,23 @@
 extern crate alloc;
 
 use alloc::{vec, vec::Vec};
+use polyasm_format::work;
 
 use crate::{
     AlwaysScopeKind, Function, HintKind, INSTRUCTION_SIZE, Instruction, Module,
     Opcode, SectionKind, Syscall, UNUSED_REGISTER, ValueType,
     error::{Error, ErrorKind},
     format::{
-        ALWAYS_SCOPE_SIZE, FUNCTION_HEADER_SIZE, HINT_SIZE, LOCATION_SIZE,
-        SOURCE_HEADER_SIZE,
+        ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
+        DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, FUNCTION_HEADER_SIZE,
+        HINT_SIZE, LOCATION_SIZE, SOURCE_HEADER_SIZE,
     },
     limits::{
-        MAX_ALWAYS_SCOPES, MAX_CODE, MAX_FUNCTIONS, MAX_HINTS, MAX_LOCATIONS,
-        MAX_MEMORY_PAGES, MAX_NAME_BYTES, MAX_PARAMETERS, MAX_PATH_BYTES,
-        MAX_PAYLOAD_BYTES, MAX_REGISTERS, MAX_SOURCE_BYTES, MAX_SOURCES,
+        MAX_ALWAYS_SCOPES, MAX_CODE, MAX_DEBUG_PROJECTIONS, MAX_DEBUG_RANGES,
+        MAX_DEBUG_SCOPES, MAX_DEBUG_VARIABLES, MAX_FUNCTIONS, MAX_HINTS,
+        MAX_LOCATIONS, MAX_MEMORY_PAGES, MAX_NAME_BYTES, MAX_PARAMETERS,
+        MAX_PATH_BYTES, MAX_PAYLOAD_BYTES, MAX_REGISTERS, MAX_SOURCE_BYTES,
+        MAX_SOURCES,
     },
     result::Result,
 };
@@ -28,9 +32,16 @@ pub fn verify(module: &Module) -> Result<()> {
     {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
-    if module.functions().is_empty()
-        || module.entry() as usize >= module.functions().len()
-    {
+    let function_count = u32::try_from(module.functions().len())
+        .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
+    let has_work =
+        work::decode_for_module(module.sections(), function_count)?.is_some();
+    let valid_entry = if module.entry() == u32::MAX {
+        has_work
+    } else {
+        (module.entry() as usize) < module.functions().len()
+    };
+    if module.functions().is_empty() || !valid_entry {
         return Err(Error::module(ErrorKind::InvalidEntry));
     }
     if module.sources().iter().any(|source| {
@@ -76,6 +87,8 @@ fn verify_function(
         || function.params().len() > MAX_PARAMETERS
         || function.registers().len() > MAX_REGISTERS
         || function.code().len() > MAX_CODE
+        || function.debug_scopes().len() > MAX_DEBUG_SCOPES
+        || function.debug_variables().len() > MAX_DEBUG_VARIABLES
         || function.hints().len() > MAX_HINTS
         || function.locations().len() > MAX_LOCATIONS
     {
@@ -159,10 +172,62 @@ fn verify_function(
         }
         previous_pc = Some(location.pc);
     }
+    verify_debug_variables(function, function_index, code_len)?;
+    Ok(())
+}
+
+fn verify_debug_variables(
+    function: &Function,
+    function_index: u32,
+    code_len: u32,
+) -> Result<()> {
+    let error = |pc| {
+        Error::instruction(ErrorKind::InvalidDebugInfo, function_index, pc)
+    };
+    for (index, scope) in function.debug_scopes().iter().enumerate() {
+        match (index, scope.parent()) {
+            (0, None) => {}
+            (0, Some(_)) | (_, None) => return Err(error(0)),
+            (_, Some(parent)) if parent as usize >= index => {
+                return Err(error(0));
+            }
+            _ => {}
+        }
+    }
+    for variable in function.debug_variables() {
+        if variable.name().is_empty()
+            || variable.name().len() > MAX_NAME_BYTES
+            || variable.scope() as usize >= function.debug_scopes().len()
+            || variable.register().is_some_and(|register| {
+                register as usize >= function.registers().len()
+            })
+            || variable.projections().len() > MAX_DEBUG_PROJECTIONS
+            || variable.ranges().is_empty()
+            || variable.ranges().len() > MAX_DEBUG_RANGES
+        {
+            return Err(error(0));
+        }
+        let mut previous_end = None;
+        for range in variable.ranges() {
+            if range.start >= range.end
+                || range.end > code_len
+                || previous_end.is_some_and(|end| range.start < end)
+            {
+                return Err(error(range.start));
+            }
+            previous_end = Some(range.end);
+        }
+    }
     Ok(())
 }
 
 fn verify_portable_fallbacks(module: &Module) -> Result<()> {
+    if module.sections().iter().any(|section| {
+        section.standardized_kind()
+            == Some(SectionKind::ReservedLegacyExecutable1)
+    }) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     let has_fallback = module.functions().iter().any(|function| {
         function
             .code()
@@ -170,7 +235,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
             .any(|instruction| instruction.opcode == Opcode::PortableFallback)
     });
     let mut sections = module.sections().iter().filter(|section| {
-        section.standardized_kind() == Some(SectionKind::Pulley32)
+        section.standardized_kind() == Some(SectionKind::PolyasmExecutable)
     });
     let section = match (sections.next(), has_fallback) {
         (None, false) => return Ok(()),
@@ -180,7 +245,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
     if sections.next().is_some() {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
-    let image = crate::pulley::decode(section)?;
+    let image = crate::executable::decode(section)?;
     if image.entry() != module.entry()
         || image.functions().len() != module.functions().len()
     {
@@ -237,7 +302,7 @@ fn has_domain_caller(module: &Module, target: u32) -> bool {
 
 fn portable_signature_matches(
     function: &Function,
-    portable: &crate::pulley::Function,
+    portable: &crate::executable::Function,
 ) -> bool {
     let returns_match = if let Some(domain) = function.result() {
         portable.returns().len() == 1
@@ -257,36 +322,36 @@ fn portable_signature_matches(
 
 fn compatible_abi(
     domain: ValueType,
-    portable: crate::pulley::AbiParam,
+    portable: crate::executable::AbiParam,
 ) -> bool {
-    use crate::pulley::{AbiExtension, AbiPurpose, AbiType};
+    use crate::executable::{Extension, Purpose, ScalarType};
 
-    if portable.purpose() != AbiPurpose::Normal || portable.struct_size() != 0 {
+    if portable.purpose() != Purpose::Normal || portable.struct_size() != 0 {
         return false;
     }
     matches!(
         (domain, portable.ty(), portable.extension()),
-        (ValueType::F32, AbiType::F32, AbiExtension::None)
-            | (ValueType::F64, AbiType::F64, AbiExtension::None)
+        (ValueType::F32, ScalarType::F32, Extension::None)
+            | (ValueType::F64, ScalarType::F64, Extension::None)
             | (
                 ValueType::I32,
-                AbiType::I8 | AbiType::I16 | AbiType::I32,
-                AbiExtension::None | AbiExtension::Signed,
+                ScalarType::I8 | ScalarType::I16 | ScalarType::I32,
+                Extension::None | Extension::Signed,
             )
             | (
                 ValueType::U32,
-                AbiType::I8 | AbiType::I16 | AbiType::I32,
-                AbiExtension::None | AbiExtension::Unsigned,
+                ScalarType::I8 | ScalarType::I16 | ScalarType::I32,
+                Extension::None | Extension::Unsigned,
             )
             | (
                 ValueType::I64,
-                AbiType::I64,
-                AbiExtension::None | AbiExtension::Signed,
+                ScalarType::I64,
+                Extension::None | Extension::Signed,
             )
             | (
                 ValueType::U64,
-                AbiType::I64,
-                AbiExtension::None | AbiExtension::Unsigned,
+                ScalarType::I64,
+                Extension::None | Extension::Unsigned,
             )
     )
 }
@@ -429,6 +494,13 @@ fn verify_instruction(
         Opcode::Move | Opcode::Neg => {
             register(function, instruction.dst, ty, error)?;
             register(function, instruction.src0, ty, error)?;
+        }
+        Opcode::ReinterpretLittle | Opcode::ReinterpretBig => {
+            let source = register_type(function, instruction.src0, error)?;
+            if !ty.reinterprets(source) {
+                return Err(error(ErrorKind::InvalidType));
+            }
+            register(function, instruction.dst, ty, error)?;
         }
         Opcode::Not => {
             require_integer(ty, error)?;
@@ -601,7 +673,11 @@ fn canonical(
                 && instruction.src1 == unused
                 && canonical_constant(instruction.ty, instruction.immediate)
         }
-        Opcode::Move | Opcode::Neg | Opcode::Not => {
+        Opcode::Move
+        | Opcode::Neg
+        | Opcode::Not
+        | Opcode::ReinterpretLittle
+        | Opcode::ReinterpretBig => {
             instruction.src1 == unused && instruction.immediate == 0
         }
         Opcode::Add
@@ -707,6 +783,23 @@ fn encoded_payload_len(module: &Module) -> Option<usize> {
         );
         add!(function.hints().len().checked_mul(HINT_SIZE)?);
         add!(function.locations().len().checked_mul(LOCATION_SIZE)?);
+        add!(
+            function
+                .debug_scopes()
+                .len()
+                .checked_mul(DEBUG_SCOPE_SIZE)?
+        );
+        for variable in function.debug_variables() {
+            add!(DEBUG_VARIABLE_HEADER_SIZE);
+            add!(variable.name().len());
+            add!(
+                variable
+                    .projections()
+                    .len()
+                    .checked_mul(DEBUG_PROJECTION_SIZE)?
+            );
+            add!(variable.ranges().len().checked_mul(DEBUG_RANGE_SIZE)?);
+        }
     }
     Some(length)
 }
@@ -801,8 +894,12 @@ mod tests {
     extern crate alloc;
 
     use alloc::vec;
+    use polyasm_format::work::{self, Table, Work};
 
-    use crate::{Function, Instruction, Module, ValueType, verify};
+    use crate::{
+        ErrorKind, Function, Instruction, Module, Section, SectionKind,
+        ValueType, verify,
+    };
 
     #[test]
     fn accepts_the_canonical_zero_argument_call_sentinel() {
@@ -829,5 +926,75 @@ mod tests {
         ));
         module.set_entry(1);
         assert!(verify(&module).is_ok());
+    }
+
+    #[test]
+    fn rejects_legacy_pulley_public_execution_authority() {
+        let mut module = Module::new(1);
+        module.push_function(Function::new(
+            "entry",
+            vec![],
+            None,
+            vec![],
+            vec![Instruction::return_void()],
+        ));
+        module.push_section(Section::standardized(
+            SectionKind::ReservedLegacyExecutable1,
+            1,
+            vec![],
+        ));
+        assert!(verify(&module).is_err());
+    }
+
+    fn entryless_work_module() -> Module {
+        let mut module = Module::new(1);
+        module.push_function(Function::new(
+            "work-role",
+            vec![],
+            None,
+            vec![],
+            vec![Instruction::return_void()],
+        ));
+        let mut table = Table::new(0, 0);
+        table.push(Work::new(7, 0, 0, 0, 0, 0, vec![]));
+        module.push_section(work::encode(&table).unwrap());
+        module.set_entry(u32::MAX);
+        module
+    }
+
+    #[test]
+    fn absent_entry_requires_one_verified_work_lifecycle() {
+        let module = entryless_work_module();
+        assert!(verify(&module).is_ok());
+        let encoded = crate::encode(&module).unwrap();
+        assert_eq!(crate::decode(&encoded).unwrap(), module);
+
+        let mut out_of_range = module.clone();
+        out_of_range.set_entry(1);
+        assert_eq!(
+            verify(&out_of_range).unwrap_err().kind(),
+            ErrorKind::InvalidEntry
+        );
+
+        let mut ordinary = Module::new(1);
+        ordinary.push_function(Function::new(
+            "entry",
+            vec![],
+            None,
+            vec![],
+            vec![Instruction::return_void()],
+        ));
+        ordinary.set_entry(u32::MAX);
+        assert_eq!(
+            verify(&ordinary).unwrap_err().kind(),
+            ErrorKind::InvalidEntry
+        );
+
+        let mut duplicate = module;
+        duplicate.push_section(duplicate.sections()[0].clone());
+        assert_eq!(
+            verify(&duplicate).unwrap_err().kind(),
+            ErrorKind::InvalidSection
+        );
     }
 }

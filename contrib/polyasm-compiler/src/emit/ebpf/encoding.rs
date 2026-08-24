@@ -7,9 +7,17 @@ use crate::{
     graph::{
         AtomicOperator, BinaryOperator, ByteOrder, CompareOperator, Immediate,
         Instruction, MemoryAddress, MemoryWidth, Operand, Terminator,
-        ValueType,
+        ValueType, integer_division_operators,
     },
 };
+
+macro_rules! ebpf_shift_operators {
+    () => {
+        BinaryOperator::ShiftLeft
+            | BinaryOperator::ShiftRightSigned
+            | BinaryOperator::ShiftRightUnsigned
+    };
+}
 
 const BPF_ALU: u8 = 0x04;
 const BPF_ALU64: u8 = 0x07;
@@ -110,10 +118,7 @@ pub(super) fn emit_binary(
         BinaryOperator::Add => BPF_ADD,
         BinaryOperator::Sub => BPF_SUB,
         BinaryOperator::Mul => BPF_MUL,
-        BinaryOperator::DivSigned
-        | BinaryOperator::DivUnsigned
-        | BinaryOperator::RemSigned
-        | BinaryOperator::RemUnsigned => {
+        integer_division_operators!() => {
             return Err(Error::new(ErrorKind::UnsupportedOpcode));
         }
         BinaryOperator::And => BPF_AND,
@@ -131,12 +136,7 @@ pub(super) fn emit_binary(
                 rhs = TEMP_REGISTER;
             }
             emit_operand_into(dst, lhs, ty, output)?;
-            let rhs = if matches!(
-                operator,
-                BinaryOperator::ShiftLeft
-                    | BinaryOperator::ShiftRightSigned
-                    | BinaryOperator::ShiftRightUnsigned
-            ) {
+            let rhs = if matches!(operator, ebpf_shift_operators!()) {
                 emit_mov_register(TEMP_REGISTER, rhs, ty, output)?;
                 output.push(insn(
                     alu_class(ty)? | BPF_AND | BPF_K,
@@ -160,12 +160,7 @@ pub(super) fn emit_binary(
         Operand::Immediate(value) => {
             emit_operand_into(dst, lhs, ty, output)?;
             let mut immediate = immediate_i32(value)?;
-            if matches!(
-                operator,
-                BinaryOperator::ShiftLeft
-                    | BinaryOperator::ShiftRightSigned
-                    | BinaryOperator::ShiftRightUnsigned
-            ) {
+            if matches!(operator, ebpf_shift_operators!()) {
                 immediate &= i32::from(ty.width() - 1);
             }
             output.push(insn(
@@ -572,24 +567,25 @@ fn immediate_i32(value: Immediate) -> Result<i32> {
     }
 }
 
-pub(super) fn alu_class(ty: ValueType) -> Result<u8> {
-    match ty {
-        ValueType::I32 | ValueType::U32 => Ok(BPF_ALU),
-        ValueType::I64 | ValueType::U64 => Ok(BPF_ALU64),
-        ValueType::F32 | ValueType::F64 => {
-            Err(Error::new(ErrorKind::UnsupportedOpcode))
-        }
-    }
+macro_rules! ebpf_integer_classes {
+    ($($visibility:vis fn $name:ident($word:expr, $wide:expr);)+) => {
+        $(
+            $visibility fn $name(ty: ValueType) -> Result<u8> {
+                match ty {
+                    ValueType::I32 | ValueType::U32 => Ok($word),
+                    ValueType::I64 | ValueType::U64 => Ok($wide),
+                    ValueType::F32 | ValueType::F64 => {
+                        Err(Error::new(ErrorKind::UnsupportedOpcode))
+                    }
+                }
+            }
+        )+
+    };
 }
 
-fn jump_class(ty: ValueType) -> Result<u8> {
-    match ty {
-        ValueType::I32 | ValueType::U32 => Ok(BPF_JMP32),
-        ValueType::I64 | ValueType::U64 => Ok(BPF_JMP),
-        ValueType::F32 | ValueType::F64 => {
-            Err(Error::new(ErrorKind::UnsupportedOpcode))
-        }
-    }
+ebpf_integer_classes! {
+    pub(super) fn alu_class(BPF_ALU, BPF_ALU64);
+    fn jump_class(BPF_JMP32, BPF_JMP);
 }
 
 pub(super) fn register(register: u16) -> Result<u8> {

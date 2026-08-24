@@ -6,15 +6,15 @@ use crate::{
     capability::FunctionCfg,
     error::{Error, ErrorKind, Result},
     graph::{
-        AtomicOperator, BinaryOperator, Function, Instruction, MemoryAddress,
-        Terminator, ValueType,
+        AtomicOperator, Function, Instruction, MemoryAddress, Terminator,
+        ValueType, integer_division_operators,
     },
 };
 
 use super::{
+    UserEbpfAbi,
     encoding::{EbpfProgramKind, STACK_BYTES},
     lowering::{lower_program, lower_user_program},
-    user_abi::UserEbpfAbi,
 };
 
 pub(crate) fn validate_program(
@@ -74,10 +74,27 @@ fn validate_shape(function: &Function, cfg: &FunctionCfg) -> Result<()> {
     Ok(())
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-enum MemoryFlavor {
-    KernelStack,
-    UserSpace,
+macro_rules! memory_flavors {
+    ($($variant:ident => $error:ident),+ $(,)?) => {
+        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        enum MemoryFlavor {
+            $($variant),+
+        }
+
+        impl MemoryFlavor {
+            #[inline]
+            const fn definition_error(self) -> ErrorKind {
+                match self {
+                    $(Self::$variant => ErrorKind::$error),+
+                }
+            }
+        }
+    };
+}
+
+memory_flavors! {
+    KernelStack => InvalidRegister,
+    UserSpace => OpenEbpfRegion,
 }
 
 fn validate_definitions(
@@ -123,10 +140,7 @@ fn validate_definitions(
                 invalid |= !defined[register as usize];
             });
             if invalid {
-                let kind = match flavor {
-                    MemoryFlavor::KernelStack => ErrorKind::InvalidRegister,
-                    MemoryFlavor::UserSpace => ErrorKind::OpenEbpfRegion,
-                };
+                let kind = flavor.definition_error();
                 return Err(Error::new(kind)
                     .at_block(block_index as u32)
                     .at_instruction(instruction_index as u32));
@@ -147,10 +161,7 @@ fn validate_definitions(
         });
         if invalid || matches!(block.terminator, Terminator::Unreachable) {
             return Err(Error::new(if invalid {
-                match flavor {
-                    MemoryFlavor::KernelStack => ErrorKind::InvalidRegister,
-                    MemoryFlavor::UserSpace => ErrorKind::OpenEbpfRegion,
-                }
+                flavor.definition_error()
             } else {
                 ErrorKind::UnsupportedOpcode
             })
@@ -207,11 +218,7 @@ fn validate_instruction_memory(
             *operator != AtomicOperator::Load,
         ),
         Instruction::Binary {
-            operator:
-                BinaryOperator::DivSigned
-                | BinaryOperator::DivUnsigned
-                | BinaryOperator::RemSigned
-                | BinaryOperator::RemUnsigned,
+            operator: integer_division_operators!(),
             ..
         } => return Err(Error::new(ErrorKind::UnsupportedOpcode)),
         _ => return Ok(()),

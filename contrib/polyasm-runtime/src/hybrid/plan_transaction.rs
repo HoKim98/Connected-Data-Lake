@@ -8,7 +8,8 @@ use alloc::{vec, vec::Vec};
 use polyasm_compiler::{
     AnalysisHints, CandidateAvailability, CandidateAvailabilityReason,
     DemandEvidence, DemandRoot, ErrorKind as CompilerErrorKind,
-    GlobalPlacementEvidence, GraphPlan, GuestPlacementPlanner, Region,
+    GlobalPlacementEvidence, GraphPlan, GuestPlacementPlanner,
+    PlacementCandidate, Region,
     cost::{
         Cost, CostModel, ExecutionCost, PaperIndis2026, TargetCost,
         TransferCost, Workload,
@@ -32,9 +33,9 @@ use crate::{
 };
 
 use super::{
-    ExecutionStats, FunctionPlan, HybridExecutor, RegionExecutor,
-    RegionPreparation, RuntimePlanReplacement, UnsupportedRegionExecutor,
-    execution_scope, invalid_module,
+    ExecutionIdentity, ExecutionStats, FunctionPlan, HybridExecutor,
+    RegionExecutor, RegionPreparation, RuntimePlanReplacement,
+    UnsupportedRegionExecutor, execution_scope, invalid_module,
 };
 
 impl HybridExecutor<UnsupportedHost, DefaultMemory, UnsupportedRegionExecutor> {
@@ -50,7 +51,7 @@ where
     H: Host,
     M: GuestMemory,
 {
-    /// Creates the import-free Wasm engine while retaining a linked Pulley
+    /// Creates the import-free Wasm engine while retaining a linked PolyASM
     /// whole-program fallback when one is carried by the same module.
     pub fn new_wasm(
         module: &polyasm::Module,
@@ -259,7 +260,7 @@ where
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn with_parts_and_cost_for_measured_bootstrap_reachability<C>(
+    pub(crate) fn with_parts_and_cost_for_measured_bootstrap_reachability<C>(
         module: &polyasm::Module,
         memory: M,
         host: H,
@@ -301,7 +302,10 @@ where
             cost, &roots,
         )?;
         for record in &mut executor.candidate_availability {
-            if record.activation.target != Target::Wasm {
+            if record.activation.target != Target::Wasm
+                && record.reason
+                    != CandidateAvailabilityReason::EnvironmentUnavailable
+            {
                 record.available = false;
                 record.reason = CandidateAvailabilityReason::BootstrapDeferred;
             }
@@ -357,11 +361,13 @@ where
             WorkloadGeometry::entry(workload).map_err(|_| invalid_module())?;
         let source_graph =
             lower_module(module).map_err(|_| invalid_module())?;
-        let entry = source_graph.entry.ok_or_else(invalid_module)?;
-        let fallback = portable
-            .is_none()
-            .then(|| WasmArtifact::compile_graph(&source_graph, entry))
-            .transpose()?;
+        let entry = source_graph.entry.unwrap_or(u32::MAX);
+        let fallback = if portable.is_none() {
+            let wasm_entry = source_graph.entry.ok_or_else(invalid_module)?;
+            Some(WasmArtifact::compile_graph(&source_graph, wasm_entry)?)
+        } else {
+            None
+        };
         let graph = specialize_closed_calls(&source_graph)
             .map_err(|_| invalid_module())?;
         let candidate = GuestPlacementPlanner
@@ -518,10 +524,12 @@ where
                         candidates: region.candidates().to_vec(),
                         device: region.placement().device.clone(),
                         function: function as u32,
-                        invocation_id: 1,
-                        plan_epoch: 1,
+                        identity: ExecutionIdentity {
+                            invocation_id: 1,
+                            plan_epoch: 1,
+                            region_sequence,
+                        },
                         ready,
-                        region_sequence,
                         scope,
                         target,
                         visits: region.visits(),
@@ -687,7 +695,7 @@ where
                 .reselect_graphs_with_demand(
                     &mut replacements,
                     &availability,
-                    self.graph.entry.ok_or_else(invalid_module)?,
+                    self.placement_evidence.entry,
                     equation,
                     workload,
                     demand,
@@ -769,10 +777,12 @@ where
                         candidates: region.candidates().to_vec(),
                         device: region.placement().device.clone(),
                         function: function as u32,
-                        invocation_id: self.next_invocation_id,
-                        plan_epoch: next_epoch,
+                        identity: ExecutionIdentity {
+                            invocation_id: self.next_invocation_id,
+                            plan_epoch: next_epoch,
+                            region_sequence,
+                        },
                         ready,
-                        region_sequence,
                         scope,
                         target,
                         visits: region.visits(),
@@ -869,10 +879,8 @@ where
                 let selected = region
                     .with_candidate(candidate_index)
                     .map_err(|_| invalid_module())?;
-                let reason = if let Some(reason) =
-                    CandidateAvailabilityReason::static_unavailable(candidate)
-                {
-                    reason
+                let reason = if !candidate.environment_available {
+                    CandidateAvailabilityReason::EnvironmentUnavailable
                 } else if region.visits() == 0
                     && candidate.reference_only
                     && candidate.target == Target::Wasm
@@ -880,6 +888,10 @@ where
                     CandidateAvailabilityReason::PortableBootstrap
                 } else if candidate.reference_only {
                     CandidateAvailabilityReason::BootstrapDeferred
+                } else if region.visits() == 0
+                    && !candidate.region_telemetry_available
+                {
+                    CandidateAvailabilityReason::MissingTelemetry
                 } else {
                     regions
                         .probe_candidate(execution_scope(&selected), &selected)
@@ -902,50 +914,91 @@ where
     Ok(availability)
 }
 
+struct CandidateRecordCursor<'a> {
+    next: usize,
+    records: &'a [CandidateAvailability],
+}
+
+impl<'a> CandidateRecordCursor<'a> {
+    #[inline]
+    const fn new(records: &'a [CandidateAvailability]) -> Self {
+        Self { next: 0, records }
+    }
+
+    fn take(
+        &mut self,
+        function: u32,
+        region: &Region,
+        candidate: &PlacementCandidate,
+    ) -> Result<(usize, &'a CandidateAvailability)> {
+        let index = self.next;
+        let record = self.records.get(index).ok_or_else(invalid_module)?;
+        self.next = self.next.checked_add(1).ok_or_else(invalid_module)?;
+        if record.function != function
+            || record.block != region.block()
+            || record.activation != candidate.activation
+        {
+            return Err(invalid_module());
+        }
+        Ok((index, record))
+    }
+
+    fn finish(self) -> Result<()> {
+        if self.next != self.records.len() {
+            return Err(invalid_module());
+        }
+        Ok(())
+    }
+}
+
 fn enable_portable_bootstrap(
     graphs: &[GraphPlan],
     availability: &mut [CandidateAvailability],
 ) -> Result<bool> {
     let mut enabled = Vec::new();
     let mut already_enabled = false;
+    let mut environment_unavailable = false;
+    let mut records = CandidateRecordCursor::new(availability);
     for (function, graph) in graphs.iter().enumerate() {
         let function = u32::try_from(function).map_err(|_| invalid_module())?;
         for region in graph.regions() {
-            let mut reference =
-                region.candidates().iter().filter(|candidate| {
-                    candidate.reference_only && candidate.target == Target::Wasm
-                });
-            let candidate = reference.next().ok_or_else(invalid_module)?;
-            if reference.next().is_some() {
+            let mut portable_reference = false;
+            for candidate in region.candidates() {
+                let (record_index, record) =
+                    records.take(function, region, candidate)?;
+                if !candidate.reference_only || candidate.target != Target::Wasm
+                {
+                    continue;
+                }
+                if portable_reference {
+                    return Err(invalid_module());
+                }
+                portable_reference = true;
+                if !candidate.environment_available {
+                    environment_unavailable = true;
+                } else if region.visits() == 0
+                    && record.available
+                    && record.reason
+                        == CandidateAvailabilityReason::PortableBootstrap
+                {
+                    already_enabled = true;
+                } else if record.available
+                    || record.reason
+                        != CandidateAvailabilityReason::BootstrapDeferred
+                {
+                    return Err(invalid_module());
+                } else {
+                    enabled.push(record_index);
+                }
+            }
+            if !portable_reference {
                 return Err(invalid_module());
             }
-            let record = availability
-                .iter()
-                .position(|record| {
-                    record.function == function
-                        && record.block == region.block()
-                        && record.activation == candidate.activation
-                })
-                .ok_or_else(invalid_module)?;
-            if !candidate.environment_available {
-                return Ok(false);
-            }
-            if region.visits() == 0
-                && availability[record].available
-                && availability[record].reason
-                    == CandidateAvailabilityReason::PortableBootstrap
-            {
-                already_enabled = true;
-                continue;
-            }
-            if availability[record].available
-                || availability[record].reason
-                    != CandidateAvailabilityReason::BootstrapDeferred
-            {
-                return Err(invalid_module());
-            }
-            enabled.push(record);
         }
+    }
+    records.finish()?;
+    if environment_unavailable {
+        return Ok(false);
     }
     for record in &enabled {
         availability[*record].available = true;
@@ -959,40 +1012,39 @@ fn enable_incomplete_telemetry_bootstrap(
     graphs: &[GraphPlan],
     availability: &mut [CandidateAvailability],
 ) -> Result<bool> {
-    let incomplete = graphs.iter().any(|graph| {
-        graph.regions().iter().any(|region| {
-            region.visits() != 0
-                && region.candidates().iter().any(|candidate| {
-                    !candidate.reference_only
-                        && candidate.environment_available
-                        && !candidate.region_telemetry_available
-                })
-        })
-    });
-    if !incomplete {
-        return Ok(false);
-    }
+    let mut incomplete = false;
+    let mut records = CandidateRecordCursor::new(availability);
     for (function, graph) in graphs.iter().enumerate() {
         let function = u32::try_from(function).map_err(|_| invalid_module())?;
         for region in graph.regions() {
-            for candidate in region
-                .candidates()
-                .iter()
-                .filter(|candidate| !candidate.reference_only)
-            {
-                let record = availability
-                    .iter_mut()
-                    .find(|record| {
-                        record.function == function
-                            && record.block == region.block()
-                            && record.activation == candidate.activation
-                    })
-                    .ok_or_else(invalid_module)?;
-                if record.available {
-                    record.available = false;
-                    record.reason =
+            for candidate in region.candidates() {
+                let (_, record) = records.take(function, region, candidate)?;
+                incomplete |= region.visits() != 0
+                    && !candidate.reference_only
+                    && candidate.environment_available
+                    && !candidate.region_telemetry_available
+                    && matches!(
+                        record.reason,
+                        CandidateAvailabilityReason::InternalWasm
+                            | CandidateAvailabilityReason::Ready
+                    );
+            }
+        }
+    }
+    records.finish()?;
+    if !incomplete {
+        return Ok(false);
+    }
+    let mut record = 0_usize;
+    for graph in graphs {
+        for region in graph.regions() {
+            for candidate in region.candidates() {
+                if !candidate.reference_only && availability[record].available {
+                    availability[record].available = false;
+                    availability[record].reason =
                         CandidateAvailabilityReason::BootstrapDeferred;
                 }
+                record += 1;
             }
         }
     }

@@ -85,6 +85,13 @@ fn wrap_function_hints_roundtrip_and_reach_each_consumer() {
         block.branch_likelihood == Some(BranchLikelihood::True)
     }));
 
+    let unclocked = FunctionAnalyzer
+        .analyze(function, AnalysisHints::default())
+        .unwrap();
+    assert!(!unclocked.proves(Capability::StaticClock));
+    assert_eq!(unclocked.static_cycles(), None);
+    assert_eq!(unclocked.runtime_hints(), function.runtime_hints);
+
     let report = FunctionAnalyzer
         .analyze(
             function,

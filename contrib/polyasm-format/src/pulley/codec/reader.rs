@@ -24,7 +24,8 @@ use super::{ABI_PARAM_SIZE, RELOCATION_HEADER_SIZE};
 
 /// Decodes a canonical Pulley32 executable section.
 pub fn decode(section: &Section) -> Result<Image> {
-    if section.standardized_kind() != Some(SectionKind::Pulley32)
+    if section.standardized_kind()
+        != Some(SectionKind::ReservedLegacyExecutable1)
         || section.version() != VERSION
     {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));

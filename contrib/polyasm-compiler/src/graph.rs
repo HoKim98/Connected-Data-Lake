@@ -43,6 +43,18 @@ macro_rules! scalar_types {
                     $(Self::$variant => $signed),+
                 }
             }
+
+            /// Returns whether `source` has the one permitted bitcast shape.
+            #[inline]
+            pub const fn reinterprets(self, source: Self) -> bool {
+                matches!(
+                    (source, self),
+                    (Self::F32, Self::U32)
+                        | (Self::U32, Self::F32)
+                        | (Self::F64, Self::U64)
+                        | (Self::U64, Self::F64)
+                )
+            }
         }
 
         /// A typed immediate value.
@@ -52,6 +64,18 @@ macro_rules! scalar_types {
         }
 
         impl Immediate {
+            /// Classifies an integer divisor as zero and negative one.
+            #[inline]
+            pub(crate) const fn integer_divisor_flags(self) -> Option<(bool, bool)> {
+                match self {
+                    Self::I32(value) => Some((value == 0, value == -1)),
+                    Self::I64(value) => Some((value == 0, value == -1)),
+                    Self::U32(value) => Some((value == 0, false)),
+                    Self::U64(value) => Some((value == 0, false)),
+                    Self::F32(_) | Self::F64(_) => None,
+                }
+            }
+
             /// Returns the immediate value type.
             #[inline]
             pub const fn value_type(self) -> ValueType {
@@ -93,6 +117,7 @@ pub enum Operand {
 pub enum UnaryOperator {
     Not,
     Neg,
+    Reinterpret(ByteOrder),
 }
 
 /// A binary operation.
@@ -113,6 +138,26 @@ pub enum BinaryOperator {
     ShiftRightUnsigned,
 }
 
+macro_rules! integer_division_operators {
+    () => {
+        $crate::graph::BinaryOperator::DivSigned
+            | $crate::graph::BinaryOperator::DivUnsigned
+            | $crate::graph::BinaryOperator::RemSigned
+            | $crate::graph::BinaryOperator::RemUnsigned
+    };
+}
+
+pub(crate) use integer_division_operators;
+
+macro_rules! signed_integer_division_operators {
+    () => {
+        $crate::graph::BinaryOperator::DivSigned
+            | $crate::graph::BinaryOperator::RemSigned
+    };
+}
+
+pub(crate) use signed_integer_division_operators;
+
 /// A comparison operation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum CompareOperator {
@@ -126,6 +171,21 @@ pub enum CompareOperator {
     GreaterUnsigned,
     GreaterOrEqualSigned,
     GreaterOrEqualUnsigned,
+}
+
+impl CompareOperator {
+    /// Returns the relation symbol shared by source-like emitter dialects.
+    #[inline]
+    pub const fn relation_symbol(self) -> &'static str {
+        match self {
+            Self::Equal => "==",
+            Self::NotEqual => "!=",
+            Self::LessSigned | Self::LessUnsigned => "<",
+            Self::LessOrEqualSigned | Self::LessOrEqualUnsigned => "<=",
+            Self::GreaterSigned | Self::GreaterUnsigned => ">",
+            Self::GreaterOrEqualSigned | Self::GreaterOrEqualUnsigned => ">=",
+        }
+    }
 }
 
 /// A memory access width.
@@ -212,63 +272,71 @@ impl MemoryAddress {
     }
 }
 
-/// An atomic memory operation.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum AtomicOperator {
-    Add,
-    And,
-    Or,
-    Xor,
-    Exchange,
-    CompareExchange,
-    Load,
-    Store,
+macro_rules! atomic_operators {
+    ($($variant:ident = $marker:literal),+ $(,)?) => {
+        /// An atomic memory operation.
+        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        pub enum AtomicOperator {
+            $($variant),+
+        }
+
+        impl AtomicOperator {
+            /// Returns whether the previous value is written to the destination.
+            #[inline]
+            pub const fn defines_destination(self) -> bool {
+                !matches!(self, Self::Store)
+            }
+
+            /// Decodes the stable internal-Wasm marker number.
+            #[inline]
+            pub const fn from_wasm_marker(number: u32) -> Option<Self> {
+                match number {
+                    $($marker => Some(Self::$variant),)+
+                    _ => None,
+                }
+            }
+
+            /// Returns whether the source operand register is read.
+            #[inline]
+            pub const fn reads_source(self) -> bool {
+                !matches!(self, Self::Load)
+            }
+
+            /// Returns the stable internal-Wasm marker number.
+            #[inline]
+            pub const fn wasm_marker(self) -> u32 {
+                match self {
+                    $(Self::$variant => $marker),+
+                }
+            }
+        }
+    };
 }
 
-impl AtomicOperator {
-    /// Returns whether the previous value is written to the destination.
-    #[inline]
-    pub const fn defines_destination(self) -> bool {
-        !matches!(self, Self::Store)
-    }
-
-    /// Decodes the stable internal-Wasm marker number.
-    #[inline]
-    pub const fn from_wasm_marker(number: u32) -> Option<Self> {
-        match number {
-            0 => Some(Self::Add),
-            1 => Some(Self::And),
-            2 => Some(Self::Or),
-            3 => Some(Self::Xor),
-            4 => Some(Self::Exchange),
-            5 => Some(Self::CompareExchange),
-            6 => Some(Self::Load),
-            7 => Some(Self::Store),
-            _ => None,
-        }
-    }
-
-    /// Returns whether the source operand register is read.
-    #[inline]
-    pub const fn reads_source(self) -> bool {
-        !matches!(self, Self::Load)
-    }
-
-    /// Returns the stable internal-Wasm marker number.
-    #[inline]
-    pub const fn wasm_marker(self) -> u32 {
-        match self {
-            Self::Add => 0,
-            Self::And => 1,
-            Self::Or => 2,
-            Self::Xor => 3,
-            Self::Exchange => 4,
-            Self::CompareExchange => 5,
-            Self::Load => 6,
-            Self::Store => 7,
-        }
-    }
+atomic_operators! {
+    Add = 0,
+    And = 1,
+    Or = 2,
+    Xor = 3,
+    Exchange = 4,
+    CompareExchange = 5,
+    Load = 6,
+    Store = 7,
 }
+
+macro_rules! for_each_atomic_rmw_operator {
+    ($consumer:ident) => {
+        $consumer! {
+            Add => Add,
+            And => And,
+            Or => Or,
+            Xor => Xor,
+            Exchange => Xchg,
+        }
+    };
+}
+
+pub(crate) use for_each_atomic_rmw_operator;
 
 /// A normalized compiler instruction.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -765,6 +833,51 @@ pub struct Signature {
     pub returns: Vec<ValueType>,
 }
 
+/// One lexical source scope retained by the compiler debug profile.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct DebugScope {
+    pub parent: Option<u32>,
+}
+
+/// One typed projection in a compiler-retained MIR place.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DebugProjection {
+    Deref,
+    Field(u32),
+    Index(u32),
+    ConstantIndex {
+        offset: u32,
+        min_length: u32,
+        from_end: bool,
+    },
+    Subslice {
+        from: u32,
+        to: u32,
+        from_end: bool,
+    },
+    Downcast(u32),
+    OpaqueCast,
+    UnwrapUnsafeBinder,
+}
+
+/// One nonempty half-open executable range for a lexical binding.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub struct DebugRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// A compiler-authored variable binding, independent of embedded source text.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DebugVariable {
+    pub name: String,
+    pub scope: u32,
+    pub local: u32,
+    pub register: Option<Register>,
+    pub projections: Vec<DebugProjection>,
+    pub ranges: Vec<DebugRange>,
+}
+
 /// A normalized function graph.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Function {
@@ -776,6 +889,8 @@ pub struct Function {
     pub entry: BlockId,
     /// Opaque keys selecting runtime telemetry for this function.
     pub runtime_hints: Vec<u64>,
+    pub(crate) debug_scopes: Vec<DebugScope>,
+    pub(crate) debug_variables: Vec<DebugVariable>,
     callable_kind: CallableKind,
     capability_ceiling: u32,
     call_contracts: Option<Box<[Signature]>>,
@@ -817,6 +932,8 @@ impl Function {
             blocks: Vec::new(),
             entry: 0,
             runtime_hints: Vec::new(),
+            debug_scopes: Vec::new(),
+            debug_variables: Vec::new(),
             callable_kind: CallableKind::Function,
             capability_ceiling: polyasm::ALWAYS_CAPABILITY_MASK,
             call_contracts: None,
@@ -840,6 +957,8 @@ impl Function {
             blocks,
             entry,
             runtime_hints,
+            debug_scopes: Vec::new(),
+            debug_variables: Vec::new(),
             callable_kind: CallableKind::Function,
             capability_ceiling: polyasm::ALWAYS_CAPABILITY_MASK,
             call_contracts: None,
@@ -858,6 +977,15 @@ impl Function {
             }));
         }
         function
+    }
+
+    pub(crate) fn set_debug(
+        &mut self,
+        scopes: Vec<DebugScope>,
+        variables: Vec<DebugVariable>,
+    ) {
+        self.debug_scopes = scopes;
+        self.debug_variables = variables;
     }
 
     /// Returns the callable identity retained by verified bytecode lowering.

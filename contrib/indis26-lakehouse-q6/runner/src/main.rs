@@ -7,15 +7,16 @@ use std::{
 };
 
 #[cfg(feature = "polyasm")]
-use std::{cell::RefCell, fs, io::Read, mem::size_of};
+use std::{cell::RefCell, fs, io::Read, mem::size_of, path::Path};
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]
 use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(feature = "polyasm")]
 use polyasm_runtime::{
-    MeasuredDemandSnapshot, PolyasmWorkModule, PolyasmWorkTemplate,
-    WorkExecutionSummary, Workload, WorkloadGeometry,
+    ExecutionIdentity, MeasuredDemandSnapshot, ModuleDigest, PolyasmWorkModule,
+    PolyasmWorkTemplate, WorkExecutionSummary, WorkOutputIdentity,
+    WorkOutputReceipt, Workload, WorkloadGeometry,
     polyasm_compiler::ExecutionLane,
 };
 #[cfg(feature = "wasmtime")]
@@ -42,48 +43,113 @@ const ENGINE_LABEL: &str = "polyasm";
 const ENGINE_LABEL: &str = "wasmtime";
 
 #[cfg(feature = "polyasm")]
-fn selected_plan_evidence(
+const Q6_MODULE_NAME: &str = "indis26_lakehouse_q6_guest.poly";
+
+#[cfg(feature = "polyasm")]
+struct SelectedPlanRecord {
+    lanes: Vec<(ExecutionLane, ExecutionIdentity)>,
+    module_digest: ModuleDigest,
+    oracle: WorkOutputIdentity,
+    output: WorkOutputIdentity,
     summary: WorkExecutionSummary,
-    lanes: impl IntoIterator<Item = ExecutionLane>,
+}
+
+#[cfg(feature = "polyasm")]
+impl From<&WorkOutputReceipt> for SelectedPlanRecord {
+    fn from(receipt: &WorkOutputReceipt) -> Self {
+        Self {
+            lanes: receipt
+                .lanes()
+                .iter()
+                .map(|receipt| (receipt.lane(), receipt.identity()))
+                .collect(),
+            module_digest: receipt.module_digest(),
+            oracle: receipt.oracle(),
+            output: receipt.output(),
+            summary: receipt.summary(),
+        }
+    }
+}
+
+#[cfg(feature = "polyasm")]
+fn selected_plan_evidence(
+    work_id: u32,
+    loaded_module: ModuleDigest,
+    result: i64,
+    expected: i64,
+    record: &SelectedPlanRecord,
 ) -> Result<String> {
-    let mut retained = [0_usize; 4];
-    for lane in lanes {
+    let output = WorkOutputIdentity::i64(result);
+    let oracle = WorkOutputIdentity::i64(expected);
+    if result != expected
+        || record.module_digest != loaded_module
+        || record.output != output
+        || record.oracle != oracle
+    {
+        bail!(InvalidData, "Q6 selected-plan artifact or oracle mismatch")
+    }
+    let mut completed = [0_usize; 4];
+    let mut receipts = Vec::with_capacity(record.lanes.len());
+    for (offset, &(lane, identity)) in record.lanes.iter().enumerate() {
         let index = match lane {
             ExecutionLane::EbpfKernel => 0,
             ExecutionLane::EbpfUser => 1,
             ExecutionLane::VerilogEmulator => 2,
             ExecutionLane::Wasm => 3,
             ExecutionLane::VerilogDevice | ExecutionLane::OtherDevice => {
-                continue;
+                bail!(
+                    InvalidData,
+                    "Q6 selected plan contains a non-Tier-1 lane"
+                )
             }
         };
-        retained[index] = retained[index].checked_add(1).ok_or_else(|| {
-            Error::InvalidData(format_args!(
-                "PolyASM retained-candidate count overflow"
-            ))
-        })?;
+        if record.lanes[..offset]
+            .iter()
+            .any(|(_, prior)| *prior == identity)
+        {
+            bail!(InvalidData, "Q6 selected plan reuses an execution identity")
+        }
+        completed[index] =
+            completed[index].checked_add(1).ok_or_else(|| {
+                Error::InvalidData(format_args!(
+                    "PolyASM completed-lane count overflow"
+                ))
+            })?;
+        receipts.push(format!(
+            "{index}:{}:{}:{}",
+            identity.invocation_id,
+            identity.plan_epoch,
+            identity.region_sequence,
+        ));
     }
-    if retained.contains(&0) {
+    let expected_completed = [
+        record.summary.ebpf_kernel,
+        record.summary.ebpf_user,
+        record.summary.verilog,
+        record.summary.wasm,
+    ];
+    if completed.contains(&0) || completed != expected_completed {
         bail!(
             InvalidData,
-            "PolyASM selected plan lacks complete four-lane candidate coverage"
+            "Q6 selected plan lacks exact four-lane completion coverage"
         )
     }
     Ok(format!(
-        "schema=selected-plan-v1 integrity=verified plan_optimal=true \
+        "module={Q6_MODULE_NAME} artifact={} work_id={work_id} \
+         receipts={} schema=selected-plan-v4 integrity=verified \
+         plan_optimal=true \
          selected_ebpf_kernel_completed={} \
          selected_ebpf_user_completed={} \
          selected_verilog_emulator_completed={} selected_wasm_completed={} \
-         candidate_ebpf_kernel_retained={} candidate_ebpf_user_retained={} \
-         candidate_verilog_emulator_retained={} candidate_wasm_retained={}",
-        summary.ebpf_kernel,
-        summary.ebpf_user,
-        summary.verilog,
-        summary.wasm,
-        retained[0],
-        retained[1],
-        retained[2],
-        retained[3],
+         output_identity={} oracle_identity={}",
+        loaded_module,
+        receipts.join(","),
+        record.summary.ebpf_kernel,
+        record.summary.ebpf_user,
+        record.summary.verilog,
+        record.summary.wasm,
+        output,
+        oracle,
     ))
 }
 
@@ -150,14 +216,30 @@ struct Args {
 
 #[cfg(feature = "polyasm")]
 struct WorkTemplate {
+    module_digest: ModuleDigest,
     snapshot: RefCell<Option<MeasuredDemandSnapshot>>,
     template: PolyasmWorkTemplate<CorePortableHost<LinkedWorkCoreAbi>>,
+    work_id: u32,
 }
 
 #[cfg(feature = "polyasm")]
 impl WorkTemplate {
     fn load(_kind: Kind, path: &str) -> Result<Self> {
+        let path = Path::new(path);
+        if path.file_name().and_then(|name| name.to_str())
+            != Some(Q6_MODULE_NAME)
+        {
+            bail!(InvalidInput, "Q6 PolyASM module has the wrong leaf name")
+        }
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            bail!(InvalidInput, "Q6 PolyASM module is not a regular file")
+        }
         let bytes = fs::read(path)?;
+        if bytes.is_empty() {
+            bail!(InvalidData, "Q6 PolyASM module is empty")
+        }
+        let module_digest = ModuleDigest::from_bytes(&bytes);
         let module = map_result(PolyasmWorkModule::decode(&bytes))?;
         // SAFETY: every instance owns this provider and its fixed guest
         // memory through finalization inside one active runtime parent.
@@ -169,8 +251,10 @@ impl WorkTemplate {
             "q6",
         );
         Ok(Self {
+            module_digest,
             snapshot: RefCell::new(None),
             template: map_result(module.get(id))?,
+            work_id: id,
         })
     }
 
@@ -219,7 +303,7 @@ impl WorkTemplate {
         Ok(Some(result))
     }
 
-    async fn invoke(&self, path: &str, depth: u32) -> Result<i64> {
+    async fn invoke(&self, path: &str, depth: u32, oracle: i64) -> Result<i64> {
         let snapshot = self.snapshot.borrow().clone().ok_or_else(|| {
             Error::InvalidData(format_args!(
                 "PolyASM Q6 was invoked before measured bootstrap"
@@ -262,16 +346,17 @@ impl WorkTemplate {
             instance.typed()?;
         let result = instance(virtual_address, size, depth).await?;
         map_result(instance.complete_measured_execution())?;
-        let summary = map_result(instance.verify_execution_integrity())?;
         let evidence = instance.execution_evidence();
+        let receipt = map_result(evidence.verify_output_oracle(
+            WorkOutputIdentity::i64(result),
+            WorkOutputIdentity::i64(oracle),
+        ))?;
         let selected = selected_plan_evidence(
-            summary,
-            evidence.invocations().iter().flat_map(|invocation| {
-                invocation
-                    .candidate_availability()
-                    .iter()
-                    .map(|candidate| candidate.activation.lane)
-            }),
+            self.work_id,
+            self.module_digest,
+            result,
+            oracle,
+            &SelectedPlanRecord::from(&receipt),
         )?;
         eprintln!("POLYASM_WORK_EXECUTION workload=q6 {selected}");
         Ok(result)
@@ -298,7 +383,12 @@ impl WorkTemplate {
         Ok(None)
     }
 
-    async fn invoke(&self, path: &str, depth: u32) -> Result<i64> {
+    async fn invoke(
+        &self,
+        path: &str,
+        depth: u32,
+        _oracle: i64,
+    ) -> Result<i64> {
         let mut instance = self.template.instantiate()?;
         let size = path_size(path)?;
         let (virtual_address, physical_address) =
@@ -463,8 +553,9 @@ async fn invoke(
     template: &WorkTemplate,
     path: &str,
     depth: u32,
+    oracle: i64,
 ) -> Result<i64> {
-    template.invoke(path, depth).await
+    template.invoke(path, depth, oracle).await
 }
 
 async fn run(
@@ -479,15 +570,23 @@ async fn run(
     // Compilation and module loading occur exactly once, outside both the
     // warmup and timed samples. Each sample still creates a fresh work
     // instance and executes its full exported lifecycle.
+    let mut oracle = expected_result;
+    #[cfg(feature = "polyasm")]
+    if oracle.is_none() {
+        return Err(Error::InvalidInput(format_args!(
+            "Q6 requires an independent --expected-result oracle"
+        )));
+    }
     let template = WorkTemplate::load(kind, module)?;
     let bootstrap = template.calibrate(path, depth).await?;
     if let Some(result) = bootstrap {
-        match expected_result {
+        match oracle {
             Some(expected) if result != expected => {
                 return Err(Error::InvalidData(format_args!(
                     "Q6 bootstrap differs: expected {expected}, got {result}"
                 )));
             }
+            None => oracle = Some(result),
             _ => {}
         }
     }
@@ -495,11 +594,11 @@ async fn run(
     let iterations = warmup.checked_add(samples).ok_or_else(|| {
         Error::InvalidInput(format_args!("warmup plus samples exceeds u32"))
     })?;
-    let mut oracle = expected_result.or(bootstrap);
     let mut durations = Vec::with_capacity(samples as usize);
     for index in 0..iterations {
         let start = Instant::now();
-        let result = invoke(&template, path, depth).await?;
+        let result =
+            invoke(&template, path, depth, oracle.unwrap_or_default()).await?;
         let elapsed = start.elapsed();
         match oracle {
             Some(expected) if result != expected => {
@@ -507,14 +606,19 @@ async fn run(
                     "Q6 result differs: expected {expected}, got {result}"
                 )));
             }
-            Some(_) => {}
             None => oracle = Some(result),
+            _ => {}
         }
         if index >= warmup {
             durations.push(elapsed);
         }
     }
-    Ok((oracle.expect("at least one timed sample"), durations))
+    Ok((
+        oracle.ok_or_else(|| {
+            Error::InvalidData(format_args!("Q6 produced no scalar result"))
+        })?,
+        durations,
+    ))
 }
 
 fn percentile(samples: &[Duration], numerator: usize) -> Duration {
@@ -584,40 +688,78 @@ mod tests {
 
     #[cfg(feature = "polyasm")]
     #[test]
-    fn selected_plan_schema_separates_execution_from_retained_candidates() {
+    fn selected_plan_schema_binds_digest_oracle_and_actual_lanes() {
         use polyasm_runtime::{
-            WorkExecutionSummary, polyasm_compiler::ExecutionLane,
+            ExecutionIdentity, ModuleDigest, WorkExecutionSummary,
+            WorkOutputIdentity, polyasm_compiler::ExecutionLane,
         };
 
-        let schema = super::selected_plan_evidence(
-            WorkExecutionSummary {
-                ebpf_kernel: 0,
-                ebpf_user: 0,
-                verilog: 0,
-                wasm: 3,
-            },
-            [
-                ExecutionLane::EbpfKernel,
-                ExecutionLane::EbpfUser,
-                ExecutionLane::VerilogEmulator,
-                ExecutionLane::Wasm,
+        let module_digest = ModuleDigest::from_bytes(b"q6-module");
+        let identity = |invocation_id, region_sequence| ExecutionIdentity {
+            invocation_id,
+            plan_epoch: 7,
+            region_sequence,
+        };
+        let record = super::SelectedPlanRecord {
+            lanes: vec![
+                (ExecutionLane::EbpfKernel, identity(1, 0)),
+                (ExecutionLane::EbpfUser, identity(2, 1)),
+                (ExecutionLane::VerilogEmulator, identity(3, 2)),
+                (ExecutionLane::Wasm, identity(4, 3)),
             ],
-        )
-        .unwrap();
+            module_digest,
+            oracle: WorkOutputIdentity::i64(42),
+            output: WorkOutputIdentity::i64(42),
+            summary: WorkExecutionSummary {
+                ebpf_kernel: 1,
+                ebpf_user: 1,
+                verilog: 1,
+                wasm: 1,
+            },
+        };
+        let schema =
+            super::selected_plan_evidence(17, module_digest, 42, 42, &record)
+                .unwrap();
+        assert!(schema.starts_with("module=indis26_lakehouse_q6_guest.poly"));
+        assert!(schema.contains(&format!("artifact={module_digest}")));
+        assert!(schema.contains("receipts=0:1:7:0,1:2:7:1,2:3:7:2,3:4:7:3"));
 
-        assert_eq!(
-            schema,
-            "schema=selected-plan-v1 integrity=verified plan_optimal=true \
-             selected_ebpf_kernel_completed=0 \
-             selected_ebpf_user_completed=0 \
-             selected_verilog_emulator_completed=0 selected_wasm_completed=3 \
-             candidate_ebpf_kernel_retained=1 candidate_ebpf_user_retained=1 \
-             candidate_verilog_emulator_retained=1 candidate_wasm_retained=1",
-        );
         assert!(
             super::selected_plan_evidence(
-                WorkExecutionSummary::default(),
-                [ExecutionLane::Wasm],
+                17,
+                ModuleDigest::from_bytes(b"forged-module"),
+                42,
+                42,
+                &record,
+            )
+            .is_err()
+        );
+        let mut forged_oracle = super::SelectedPlanRecord {
+            lanes: record.lanes.clone(),
+            module_digest: record.module_digest,
+            oracle: WorkOutputIdentity::i64(41),
+            output: record.output,
+            summary: record.summary,
+        };
+        assert!(
+            super::selected_plan_evidence(
+                17,
+                module_digest,
+                42,
+                42,
+                &forged_oracle,
+            )
+            .is_err()
+        );
+        forged_oracle.oracle = WorkOutputIdentity::i64(42);
+        forged_oracle.lanes[3].0 = ExecutionLane::OtherDevice;
+        assert!(
+            super::selected_plan_evidence(
+                17,
+                module_digest,
+                42,
+                42,
+                &forged_oracle,
             )
             .is_err()
         );

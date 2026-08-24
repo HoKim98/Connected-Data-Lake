@@ -11,17 +11,23 @@ use std::{
 };
 
 #[cfg(feature = "polyasm")]
-use std::{collections::BTreeMap, mem::size_of};
+use std::{
+    collections::BTreeMap,
+    mem::{self, size_of},
+    path::Path,
+};
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]
-use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
+use polyasm_host::{CoreAbi, CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(all(feature = "polyasm", test))]
 use polyasm_runtime::WorkloadGeometry;
 #[cfg(feature = "polyasm")]
 use polyasm_runtime::{
-    MeasuredDemandSnapshot, PolyasmWork, PolyasmWorkModule,
-    WorkExecutionSummary, Workload, polyasm_compiler::ExecutionLane,
+    MeasuredDemandSnapshot, ModuleDigest, PolyasmWork, PolyasmWorkModule,
+    PortableGuestMemory, WorkOutputIdentity, WorkOutputReceipt, Workload,
+    polyasm::{polyasm_format::syscall::Id, polyasm_format::work::compiler_id},
+    polyasm_compiler::ExecutionLane,
 };
 #[cfg(feature = "wasmtime")]
 use wasm_direct_core::dylib::wasmtime::{WasmWork, WasmtimeEngineBuilder};
@@ -31,7 +37,6 @@ use wasm_direct_core::{
     dylib::handle::{GuestWorkHandle, GuestWorkHandleExt, TypedGuestWork},
     error::{Error, bail},
     fd::AsRawFd,
-    net::peer_ip,
     result::Result,
 };
 use wasm_direct_http::{
@@ -60,48 +65,335 @@ type CompletedExecution = MeasuredDemandSnapshot;
 struct CompletedExecution;
 
 #[cfg(feature = "polyasm")]
-fn selected_plan_evidence(
-    summary: WorkExecutionSummary,
-    lanes: impl IntoIterator<Item = ExecutionLane>,
-) -> Result<String> {
-    let mut retained = [0_usize; 4];
-    for lane in lanes {
-        let index = match lane {
-            ExecutionLane::EbpfKernel => 0,
-            ExecutionLane::EbpfUser => 1,
-            ExecutionLane::VerilogEmulator => 2,
-            ExecutionLane::Wasm => 3,
-            ExecutionLane::VerilogDevice | ExecutionLane::OtherDevice => {
-                continue;
-            }
+const MAX_RECORDED_RESPONSE_BYTES: usize = 1 << 20;
+#[cfg(feature = "polyasm")]
+const Q6_MODULE_NAME: &str = "indis26_lakehouse_q6_guest.poly";
+
+#[cfg(feature = "polyasm")]
+#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct ResultReturnReceipt {
+    schema_version: String,
+    record_id: String,
+    canonical_scaled_integer: String,
+}
+
+#[cfg(feature = "polyasm")]
+#[derive(Debug)]
+struct RecordingCoreAbi {
+    expected_result: i64,
+    inner: LinkedWorkCoreAbi,
+    loaded_digest: ModuleDigest,
+    module_name: String,
+    record_id: Option<String>,
+    sent: Vec<u8>,
+    work_id: u32,
+}
+
+#[cfg(feature = "polyasm")]
+impl RecordingCoreAbi {
+    /// Creates a request-local response recorder around the ordinary linked
+    /// provider. The safety contract is exactly `LinkedWorkCoreAbi`'s.
+    unsafe fn new_for_work(
+        expected_result: i64,
+        loaded_digest: ModuleDigest,
+        module_name: String,
+        work_id: u32,
+    ) -> Self {
+        Self {
+            expected_result,
+            // SAFETY: inherited by this constructor.
+            inner: unsafe { LinkedWorkCoreAbi::new_for_work() },
+            loaded_digest,
+            module_name,
+            record_id: None,
+            sent: Vec::new(),
+            work_id,
+        }
+    }
+
+    fn bind_record_id(&mut self, record_id: &str) -> Result<()> {
+        if !valid_record_id(record_id) || self.record_id.is_some() {
+            bail!(InvalidData, "invalid or repeated Q6 result identity")
+        }
+        self.record_id = Some(record_id.to_owned());
+        Ok(())
+    }
+
+    fn take_result(&mut self) -> Result<i64> {
+        let record_id = self.record_id.take().ok_or_else(|| {
+            Error::InvalidData(format_args!("Q6 result identity was not bound"))
+        })?;
+        let response = mem::take(&mut self.sent);
+        q6_result_from_response(&response, &record_id)
+    }
+
+    fn recorded_send(
+        &self,
+        id: Id,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> polyasm_runtime::Result<Option<Vec<u8>>> {
+        if id != Id::SocketSendRaw {
+            return Ok(None);
+        }
+        let [_ret_offset, src_offset, _dst, count, _nonblock] = args else {
+            return Err(polyasm_runtime::Error::new(
+                polyasm_runtime::ErrorKind::InvalidArgument,
+                function,
+                pc,
+            ));
         };
-        retained[index] = retained[index].checked_add(1).ok_or_else(|| {
+        let count = usize::try_from(*count).map_err(|_| {
+            polyasm_runtime::Error::new(
+                polyasm_runtime::ErrorKind::NumericOverflow,
+                function,
+                pc,
+            )
+        })?;
+        if self
+            .sent
+            .len()
+            .checked_add(count)
+            .is_none_or(|length| length > MAX_RECORDED_RESPONSE_BYTES)
+        {
+            return Err(polyasm_runtime::Error::new(
+                polyasm_runtime::ErrorKind::InvalidArgument,
+                function,
+                pc,
+            ));
+        }
+        Ok(Some(
+            memory.read(*src_offset, count, function, pc)?.to_vec(),
+        ))
+    }
+}
+
+#[cfg(feature = "polyasm")]
+impl Clone for RecordingCoreAbi {
+    fn clone(&self) -> Self {
+        Self {
+            expected_result: self.expected_result,
+            inner: self.inner.clone(),
+            loaded_digest: self.loaded_digest,
+            module_name: self.module_name.clone(),
+            record_id: None,
+            sent: Vec::new(),
+            work_id: self.work_id,
+        }
+    }
+}
+
+#[cfg(feature = "polyasm")]
+impl CoreAbi for RecordingCoreAbi {
+    fn call(
+        &mut self,
+        id: Id,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> polyasm_runtime::Result<u64> {
+        let sent = self.recorded_send(id, args, memory, function, pc)?;
+        let work =
+            CoreAbi::call(&mut self.inner, id, args, memory, function, pc)?;
+        if let Some(sent) = sent {
+            self.sent.extend_from_slice(&sent);
+        }
+        Ok(work)
+    }
+
+    #[inline]
+    fn finalize_work(
+        &mut self,
+        cancelled: bool,
+    ) -> polyasm_runtime::Result<()> {
+        CoreAbi::finalize_work(&mut self.inner, cancelled)
+    }
+
+    #[inline]
+    fn supports(&self, id: Id) -> bool {
+        CoreAbi::supports(&self.inner, id)
+    }
+}
+
+#[cfg(feature = "polyasm")]
+fn q6_result_from_response(
+    response: &[u8],
+    expected_record: &str,
+) -> Result<i64> {
+    let header_end = response
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .ok_or_else(|| {
             Error::InvalidData(format_args!(
-                "PolyASM retained-candidate count overflow"
+                "Q6 response has no header boundary"
             ))
         })?;
+    let header =
+        std::str::from_utf8(&response[..header_end]).map_err(|_| {
+            Error::InvalidData(format_args!("Q6 response header is not UTF-8"))
+        })?;
+    let mut lines = header.split("\r\n");
+    if lines.next() != Some("HTTP/1.1 200") {
+        bail!(InvalidData, "Q6 response has the wrong status line")
     }
-    if retained.contains(&0) {
+    let mut names = BTreeSet::new();
+    let mut content_length = None;
+    let mut content_type = None;
+    let mut record_id = None;
+    for line in lines {
+        let (name, value) = line.split_once(": ").ok_or_else(|| {
+            Error::InvalidData(format_args!(
+                "Q6 response has a malformed header"
+            ))
+        })?;
+        let canonical_name = name.to_ascii_lowercase();
+        if !names.insert(canonical_name.clone()) {
+            bail!(InvalidData, "Q6 response repeats a header")
+        }
+        match canonical_name.as_str() {
+            "content-length" => {
+                content_length = Some(parse_content_length(value)?)
+            }
+            "content-type" => content_type = Some(value),
+            "x-indis26-record-id" => record_id = Some(value),
+            _ => {}
+        }
+    }
+    let body = response.get(header_end + 4..).ok_or_else(|| {
+        Error::InvalidData(format_args!("Q6 response body boundary overflow"))
+    })?;
+    if content_length != Some(body.len() as u64)
+        || content_type != Some("application/json")
+        || record_id != Some(expected_record)
+    {
         bail!(
             InvalidData,
-            "PolyASM selected plan lacks complete four-lane candidate coverage"
+            "Q6 response headers do not bind its exact body"
         )
     }
-    Ok(format!(
-        "schema=selected-plan-v1 integrity=verified plan_optimal=true \
-         selected_ebpf_kernel_completed={} \
-         selected_ebpf_user_completed={} \
-         selected_verilog_emulator_completed={} selected_wasm_completed={} \
-         candidate_ebpf_kernel_retained={} candidate_ebpf_user_retained={} \
-         candidate_verilog_emulator_retained={} candidate_wasm_retained={}",
+    let receipt: ResultReturnReceipt =
+        serde_json::from_slice(body).map_err(|_| {
+            Error::InvalidData(format_args!(
+                "Q6 response body is not exact JSON"
+            ))
+        })?;
+    if receipt.schema_version != "indis26.result-return.v1"
+        || receipt.record_id != expected_record
+        || serde_json::to_vec(&receipt).ok().as_deref() != Some(body)
+    {
+        bail!(InvalidData, "Q6 response body identity is not canonical")
+    }
+    let result =
+        receipt
+            .canonical_scaled_integer
+            .parse::<i64>()
+            .map_err(|_| {
+                Error::InvalidData(format_args!(
+                    "Q6 response scalar is not i64"
+                ))
+            })?;
+    if result.to_string() != receipt.canonical_scaled_integer {
+        bail!(InvalidData, "Q6 response scalar is not canonical")
+    }
+    Ok(result)
+}
+
+#[cfg(feature = "polyasm")]
+const fn evidence_lane(lane: ExecutionLane) -> Option<usize> {
+    match lane {
+        ExecutionLane::EbpfKernel => Some(0),
+        ExecutionLane::EbpfUser => Some(1),
+        ExecutionLane::VerilogEmulator => Some(2),
+        ExecutionLane::Wasm => Some(3),
+        ExecutionLane::VerilogDevice | ExecutionLane::OtherDevice => None,
+    }
+}
+
+#[cfg(feature = "polyasm")]
+fn require_expected_result(actual: i64, expected: i64) -> Result<()> {
+    if actual != expected {
+        bail!(
+            InvalidData,
+            "Q6 result differs: expected {expected}, got {actual}"
+        )
+    }
+    Ok(())
+}
+
+#[cfg(feature = "polyasm")]
+fn require_loaded_digest(
+    receipt: ModuleDigest,
+    loaded: ModuleDigest,
+    work: ModuleDigest,
+) -> Result<()> {
+    if receipt == ModuleDigest::ZERO || receipt != loaded || receipt != work {
+        bail!(InvalidData, "Q6 loaded-module receipt is invalid")
+    }
+    Ok(())
+}
+
+#[cfg(feature = "polyasm")]
+fn require_actual_lanes(counts: [usize; 4]) -> Result<()> {
+    if counts.contains(&0) {
+        bail!(InvalidData, "Q6 execution lacks an actual tier-one lane")
+    }
+    Ok(())
+}
+
+#[cfg(feature = "polyasm")]
+fn selected_plan_evidence(
+    module: &str,
+    work_id: u32,
+    receipt: &WorkOutputReceipt,
+) -> Result<String> {
+    if module != Q6_MODULE_NAME {
+        bail!(InvalidData, "invalid Q6 module inventory name")
+    }
+    let receipts = receipt
+        .lanes()
+        .iter()
+        .map(|receipt| {
+            let lane = evidence_lane(receipt.lane()).ok_or_else(|| {
+                Error::InvalidData(format_args!("invalid Q6 lane receipt"))
+            })?;
+            let identity = receipt.identity();
+            Ok(format!(
+                "{lane}:{}:{}:{}",
+                identity.invocation_id,
+                identity.plan_epoch,
+                identity.region_sequence,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .join(",");
+    if receipts.is_empty() {
+        bail!(InvalidData, "Q6 execution has no actual lane receipt")
+    }
+    let summary = receipt.summary();
+    require_actual_lanes([
         summary.ebpf_kernel,
         summary.ebpf_user,
         summary.verilog,
         summary.wasm,
-        retained[0],
-        retained[1],
-        retained[2],
-        retained[3],
+    ])?;
+    Ok(format!(
+        "module={module} artifact={} work_id={work_id} receipts={receipts} \
+         schema=selected-plan-v4 integrity=verified plan_optimal=true \
+         selected_ebpf_kernel_completed={} \
+         selected_ebpf_user_completed={} \
+         selected_verilog_emulator_completed={} selected_wasm_completed={} \
+         output_identity={} oracle_identity={}",
+        receipt.module_digest(),
+        summary.ebpf_kernel,
+        summary.ebpf_user,
+        summary.verilog,
+        summary.wasm,
+        receipt.output(),
+        receipt.oracle(),
     ))
 }
 
@@ -161,19 +453,35 @@ struct EngineOptions {
 trait GuestHttpWork: GuestWorkHandle {
     fn alloc_http(&mut self) -> Result<(Arch, *mut LazyHttpHandle<Arch>)>;
 
+    fn bind_result_identity(&mut self, record_id: Option<&str>) -> Result<()>;
+
     fn complete_execution(&mut self) -> Result<Option<CompletedExecution>>;
 }
 
 #[cfg(feature = "polyasm")]
-impl GuestHttpWork for PolyasmWork<CorePortableHost<LinkedWorkCoreAbi>> {
+impl GuestHttpWork for PolyasmWork<CorePortableHost<RecordingCoreAbi>> {
     fn alloc_http(&mut self) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
         map_result(self.alloc_uninit())
+    }
+
+    fn bind_result_identity(&mut self, record_id: Option<&str>) -> Result<()> {
+        let record_id = record_id.ok_or_else(|| {
+            Error::InvalidData(format_args!(
+                "Q6 request has no result identity"
+            ))
+        })?;
+        self.host_mut().abi_mut().bind_record_id(record_id)
     }
 
     fn complete_execution(&mut self) -> Result<Option<CompletedExecution>> {
         if self.is_measured_bootstrap() {
             let (update, snapshot) =
                 map_result(self.complete_measured_bootstrap())?;
+            let (actual, expected) = {
+                let authority = self.host_mut().abi_mut();
+                (authority.take_result()?, authority.expected_result)
+            };
+            require_expected_result(actual, expected)?;
             let evidence = self.placement_evidence().ok_or_else(|| {
                 Error::InvalidData(format_args!(
                     "Q6 bootstrap completion lacks placement evidence"
@@ -195,17 +503,28 @@ impl GuestHttpWork for PolyasmWork<CorePortableHost<LinkedWorkCoreAbi>> {
             return Ok(Some(snapshot));
         }
         map_result(self.complete_measured_execution())?;
-        let summary = map_result(self.verify_execution_integrity())?;
+        let (actual, expected, loaded_digest, module_name, work_id) = {
+            let authority = self.host_mut().abi_mut();
+            (
+                authority.take_result()?,
+                authority.expected_result,
+                authority.loaded_digest,
+                authority.module_name.clone(),
+                authority.work_id,
+            )
+        };
         let evidence = self.execution_evidence();
-        let selected = selected_plan_evidence(
-            summary,
-            evidence.invocations().iter().flat_map(|invocation| {
-                invocation
-                    .candidate_availability()
-                    .iter()
-                    .map(|candidate| candidate.activation.lane)
-            }),
+        require_expected_result(actual, expected)?;
+        let receipt = map_result(evidence.verify_output_oracle(
+            WorkOutputIdentity::i64(actual),
+            WorkOutputIdentity::i64(expected),
+        ))?;
+        require_loaded_digest(
+            receipt.module_digest(),
+            loaded_digest,
+            self.module_digest(),
         )?;
+        let selected = selected_plan_evidence(&module_name, work_id, &receipt)?;
         eprintln!("POLYASM_WORK_EXECUTION workload=q6-production {selected}");
         Ok(None)
     }
@@ -215,6 +534,11 @@ impl GuestHttpWork for PolyasmWork<CorePortableHost<LinkedWorkCoreAbi>> {
 impl GuestHttpWork for WasmWork<Arch> {
     fn alloc_http(&mut self) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
         self.alloc_uninit()
+    }
+
+    #[inline]
+    fn bind_result_identity(&mut self, _record_id: Option<&str>) -> Result<()> {
+        Ok(())
     }
 
     #[inline]
@@ -231,6 +555,10 @@ struct Args {
 
     #[arg(long)]
     module: String,
+
+    /// Independently derived signed scale-4 Q6 result required by PolyASM.
+    #[arg(long)]
+    expected_result: Option<i64>,
 
     #[arg(long, default_value = "0.0.0.0:7071")]
     peer_probe_addr: SocketAddr,
@@ -643,6 +971,15 @@ fn valid_phase(value: &str) -> bool {
     matches!(value, "warmup" | "timed" | "oracle")
 }
 
+fn peer_ip(fd: i32) -> std::io::Result<IpAddr> {
+    use std::{mem::ManuallyDrop, os::fd::FromRawFd};
+
+    // SAFETY: `fd` belongs to the live HTTP handle for this call. Wrapping it
+    // in `ManuallyDrop` borrows the socket without closing or transferring it.
+    let socket = ManuallyDrop::new(unsafe { TcpStream::from_raw_fd(fd) });
+    socket.peer_addr().map(|address| address.ip())
+}
+
 fn proc_ip(value: &str) -> std::io::Result<IpAddr> {
     let mut bytes = Vec::with_capacity(value.len() / 2);
     for pair in value.as_bytes().as_chunks::<2>().0 {
@@ -907,6 +1244,7 @@ where
                 )?;
                 #[cfg(feature = "wasmtime")]
                 let mut instance = instantiate(input_bytes, &geometry)?;
+                instance.bind_result_identity(record_id.as_deref())?;
                 let (virtual_address, physical_address) =
                     instance.alloc_http()?;
                 let mut instance: TypedGuestWork<(Arch,), (), _> =
@@ -940,26 +1278,77 @@ where
 #[cfg(feature = "polyasm")]
 async fn serve_polyasm(
     module_path: String,
+    expected_result: i64,
     server_builder: HttpServerPoolBuilder,
     observer: Arc<EndpointObserver>,
 ) -> Result<()> {
-    let bytes = std::fs::read(module_path)?;
-    let module = map_result(PolyasmWorkModule::decode(&bytes))?;
-    // SAFETY: every request instance owns this provider and its fixed guest
-    // memory through finalization inside one active runtime parent.
-    let abi = unsafe { LinkedWorkCoreAbi::new_for_work() };
-    let host = CorePortableHost::with_abi(abi)?;
-    let module = map_result(module.with_host(host))?;
-    let id = polyasm_runtime::polyasm::polyasm_format::work::compiler_id(
-        "rpc", "http",
-    );
-    let template = map_result(module.get(id))?;
+    use std::os::unix::fs::MetadataExt;
+
+    let module_path = Path::new(&module_path);
+    if module_path.file_name().and_then(|name| name.to_str())
+        != Some(Q6_MODULE_NAME)
+    {
+        bail!(InvalidInput, "Q6 PolyASM module has the wrong leaf name")
+    }
+    let path_metadata = std::fs::symlink_metadata(module_path)?;
+    if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
+        bail!(InvalidInput, "Q6 PolyASM module is not a regular file")
+    }
+    let identity = |metadata: &std::fs::Metadata| {
+        (
+            metadata.dev(),
+            metadata.ino(),
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.ctime(),
+            metadata.ctime_nsec(),
+        )
+    };
+    let mut file = std::fs::File::open(module_path)?;
+    let opened_metadata = file.metadata()?;
+    if identity(&opened_metadata) != identity(&path_metadata) {
+        bail!(
+            InvalidData,
+            "Q6 PolyASM module identity changed before read"
+        )
+    }
+    let mut bytes = Vec::new();
+    file.read_to_end(&mut bytes)?;
+    let final_metadata = file.metadata()?;
+    if bytes.is_empty()
+        || u64::try_from(bytes.len()).ok() != Some(opened_metadata.len())
+        || identity(&final_metadata) != identity(&opened_metadata)
+    {
+        bail!(InvalidData, "Q6 PolyASM module changed while read")
+    }
+    let loaded_digest = ModuleDigest::from_bytes(&bytes);
+    let id = compiler_id("rpc", "http");
+    let module_bytes = Arc::new(bytes);
     let profiles =
         Arc::new(Mutex::new(BTreeMap::<Vec<u8>, ExecutionProfile>::new()));
+    let instantiate_bytes = Arc::clone(&module_bytes);
     let instantiate_profiles = Arc::clone(&profiles);
     let remember_profiles = Arc::clone(&profiles);
     serve_template(
         move |input_bytes, geometry| {
+            let module = map_result(PolyasmWorkModule::decode(
+                instantiate_bytes.as_slice(),
+            ))?;
+            // SAFETY: every request instance owns this provider and its fixed
+            // guest memory through finalization inside one active runtime
+            // parent.
+            let abi = unsafe {
+                RecordingCoreAbi::new_for_work(
+                    expected_result,
+                    loaded_digest,
+                    Q6_MODULE_NAME.to_owned(),
+                    id,
+                )
+            };
+            let host = CorePortableHost::with_abi(abi)?;
+            let module = map_result(module.with_host(host))?;
+            let template = map_result(module.get(id))?;
             let route_probe = geometry == b"polyasm-q6-http-route-probe-v1";
             let workload = Workload {
                 queries: 1,
@@ -995,6 +1384,9 @@ async fn serve_polyasm(
                         .instantiate_for_measured_bootstrap(workload, geometry),
                 )?,
             };
+            if work.module_digest() != loaded_digest {
+                bail!(InvalidData, "Q6 instantiated-module digest changed")
+            }
             let evidence = work.placement_evidence().ok_or_else(|| {
                 Error::InvalidData(format_args!(
                     "PolyASM did not retain Q6 placement evidence"
@@ -1057,6 +1449,7 @@ async fn serve_polyasm(
 async fn serve(
     kind: Kind,
     module_path: String,
+    expected_result: Option<i64>,
     engine: EngineOptions,
     server_builder: HttpServerPoolBuilder,
     observer: Arc<EndpointObserver>,
@@ -1065,10 +1458,27 @@ async fn serve(
         #[cfg(feature = "polyasm")]
         Kind::Polyasm => {
             let _ = engine;
-            serve_polyasm(module_path, server_builder, observer).await
+            let expected_result = expected_result.ok_or_else(|| {
+                Error::InvalidInput(format_args!(
+                    "the PolyASM Q6 server requires --expected-result"
+                ))
+            })?;
+            serve_polyasm(
+                module_path,
+                expected_result,
+                server_builder,
+                observer,
+            )
+            .await
         }
         #[cfg(feature = "wasmtime")]
         Kind::Wasmtime => {
+            if expected_result.is_some() {
+                bail!(
+                    InvalidInput,
+                    "--expected-result is exclusive to the PolyASM Q6 server"
+                )
+            }
             let engine = engine.wasmtime.build()?;
             let module = engine.load::<Arch>(&module_path)?;
             let template = module.get("rpc".into(), "http".into())?;
@@ -1087,6 +1497,7 @@ fn main() -> Result<()> {
     let Args {
         kind,
         module,
+        expected_result,
         peer_probe_addr,
         observer_only,
         observed_result_return_port,
@@ -1111,7 +1522,7 @@ fn main() -> Result<()> {
     }
     let runtime = RuntimeBuilder::try_default()?;
     runtime.try_block_on(async move {
-        serve(kind, module, engine, server, observer).await
+        serve(kind, module, expected_result, engine, server, observer).await
     })
 }
 
@@ -1121,39 +1532,37 @@ mod tests {
 
     #[cfg(feature = "polyasm")]
     #[test]
-    fn selected_plan_schema_separates_execution_from_retained_candidates() {
-        let schema = selected_plan_evidence(
-            WorkExecutionSummary {
-                ebpf_kernel: 0,
-                ebpf_user: 0,
-                verilog: 0,
-                wasm: 3,
-            },
-            [
-                ExecutionLane::EbpfKernel,
-                ExecutionLane::EbpfUser,
-                ExecutionLane::VerilogEmulator,
-                ExecutionLane::Wasm,
-            ],
-        )
+    fn q6_receipt_rejects_forged_digest_oracle_and_lane() {
+        let body = serde_json::to_vec(&ResultReturnReceipt {
+            schema_version: "indis26.result-return.v1".to_owned(),
+            record_id: "record-1".to_owned(),
+            canonical_scaled_integer: "42".to_owned(),
+        })
         .unwrap();
+        let mut response = format!(
+            "HTTP/1.1 200\r\nConnection: Keep-Alive\r\nContent-Type: \
+             application/json\r\nX-Indis26-Record-Id: record-1\r\n\
+             Content-Length: {}\r\n\r\n",
+            body.len(),
+        )
+        .into_bytes();
+        response.extend_from_slice(&body);
+        assert_eq!(q6_result_from_response(&response, "record-1").unwrap(), 42);
+        assert!(q6_result_from_response(&response, "record-2").is_err());
+        assert!(require_expected_result(42, 41).is_err());
 
-        assert_eq!(
-            schema,
-            "schema=selected-plan-v1 integrity=verified plan_optimal=true \
-             selected_ebpf_kernel_completed=0 \
-             selected_ebpf_user_completed=0 \
-             selected_verilog_emulator_completed=0 selected_wasm_completed=3 \
-             candidate_ebpf_kernel_retained=1 candidate_ebpf_user_retained=1 \
-             candidate_verilog_emulator_retained=1 candidate_wasm_retained=1",
-        );
+        let digest = ModuleDigest::from_bytes(b"q6-module");
+        assert!(require_loaded_digest(digest, digest, digest).is_ok());
         assert!(
-            selected_plan_evidence(
-                WorkExecutionSummary::default(),
-                [ExecutionLane::Wasm],
+            require_loaded_digest(
+                digest,
+                ModuleDigest::from_bytes(b"forged-module"),
+                digest,
             )
             .is_err()
         );
+        assert!(require_actual_lanes([1, 1, 1, 1]).is_ok());
+        assert!(require_actual_lanes([1, 1, 1, 0]).is_err());
     }
 
     #[test]

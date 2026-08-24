@@ -1,4 +1,5 @@
 //! Strict Linux verifier and JIT execution for kernel-scoped eBPF regions.
+//! This child is owned by `ebpf.rs` through normal module resolution.
 
 use polyasm_compiler::{
     ModuleDigest,

@@ -22,8 +22,20 @@ const ARGUMENTS: [&str; 2] = ["7", "11"];
 const EXPECTED_RESULT: u32 = 70;
 /// The shader model the PTX emitter names in its own preamble.
 const PTX_ARCHITECTURE: &str = "sm_70";
-const TARGET_EXTENSIONS: [(&str, &str); 4] =
-    [("cuda", "ll"), ("dpa", "c"), ("p4", "p4"), ("ptx", "ptx")];
+const ACCELERATOR_TARGETS: [(Accelerator, &str, &str); 4] = [
+    (Accelerator::Cuda, "cuda", "ll"),
+    (Accelerator::Dpa, "dpa", "c"),
+    (Accelerator::P4, "p4", "p4"),
+    (Accelerator::Ptx, "ptx", "ptx"),
+];
+
+#[derive(Copy, Clone, Eq, PartialEq)]
+enum Accelerator {
+    Cuda,
+    Dpa,
+    P4,
+    Ptx,
+}
 
 fn polytime(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_polytime"))
@@ -77,24 +89,35 @@ fn emits_assembles_and_executes_every_tier2_and_tier3_target() {
     let entry = graph.entry.unwrap() as usize;
     let function = &graph.functions[entry];
 
-    let (cuda_path, cuda) = emit(&bytecode, directory.path(), "cuda");
-    assert_eq!(cuda, CudaEmitter.emit(function).unwrap());
-    validate_nvvm(&cuda);
-    assemble_cuda_with_installed_tools(&cuda_path, directory.path());
-
-    let (dpa_path, dpa) = emit(&bytecode, directory.path(), "dpa");
-    assert_eq!(dpa, DpaEmitter.emit(function).unwrap());
-    validate_dpa_c(&dpa);
-    execute_dpa_c_with_installed_tools(&dpa_path, directory.path());
-
-    let (ptx_path, ptx) = emit(&bytecode, directory.path(), "ptx");
-    assert_eq!(ptx, PtxEmitter.emit(function).unwrap());
-    validate_ptx(&ptx);
-    assemble_ptx_with_installed_tools(&ptx_path, directory.path(), "ptx");
-
-    let (_, p4) = emit(&bytecode, directory.path(), "p4");
-    assert_eq!(p4, P4Emitter.emit(function).unwrap());
-    validate_p4(&p4);
+    for (accelerator, target, extension) in ACCELERATOR_TARGETS {
+        let (path, output) =
+            emit(&bytecode, directory.path(), target, extension);
+        match accelerator {
+            Accelerator::Cuda => {
+                assert_eq!(output, CudaEmitter.emit(function).unwrap());
+                validate_nvvm(&output);
+                assemble_cuda_with_installed_tools(&path, directory.path());
+            }
+            Accelerator::Dpa => {
+                assert_eq!(output, DpaEmitter.emit(function).unwrap());
+                validate_dpa_c(&output);
+                execute_dpa_c_with_installed_tools(&path, directory.path());
+            }
+            Accelerator::P4 => {
+                assert_eq!(output, P4Emitter.emit(function).unwrap());
+                validate_p4(&output);
+            }
+            Accelerator::Ptx => {
+                assert_eq!(output, PtxEmitter.emit(function).unwrap());
+                validate_ptx(&output);
+                assemble_ptx_with_installed_tools(
+                    &path,
+                    directory.path(),
+                    target,
+                );
+            }
+        }
+    }
 }
 
 #[test]
@@ -111,30 +134,34 @@ fn p4_alone_refuses_the_remainder_the_other_accelerators_accept() {
         "-o",
         bytecode.to_str().unwrap(),
     ]));
-    for (target, _) in TARGET_EXTENSIONS {
-        if target != "p4" {
-            emit(&bytecode, directory.path(), target);
+    for (accelerator, target, extension) in ACCELERATOR_TARGETS {
+        let artifact = directory
+            .path()
+            .join(format!("remainder-{target}.{extension}"));
+        let output = polytime(&[
+            "emit",
+            bytecode.to_str().unwrap(),
+            "--target",
+            target,
+            "-o",
+            artifact.to_str().unwrap(),
+        ]);
+        if accelerator == Accelerator::P4 {
+            assert!(!output.status.success());
+            assert!(!artifact.exists());
+        } else {
+            success(output);
+            assert!(artifact.is_file());
         }
     }
-
-    let artifact = directory.path().join("remainder.p4");
-    let output = polytime(&[
-        "emit",
-        bytecode.to_str().unwrap(),
-        "--target",
-        "p4",
-        "-o",
-        artifact.to_str().unwrap(),
-    ]);
-    assert!(!output.status.success());
-    assert!(!artifact.exists());
 }
 
-fn emit(bytecode: &Path, directory: &Path, target: &str) -> (PathBuf, String) {
-    let extension = TARGET_EXTENSIONS
-        .iter()
-        .find_map(|&(name, extension)| (name == target).then_some(extension))
-        .unwrap();
+fn emit(
+    bytecode: &Path,
+    directory: &Path,
+    target: &str,
+    extension: &str,
+) -> (PathBuf, String) {
     let path = directory.join(format!("tier2-{target}.{extension}"));
     success(polytime(&[
         "emit",

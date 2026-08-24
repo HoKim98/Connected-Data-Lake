@@ -39,6 +39,9 @@ wasmtime = [
 ]
 
 [dependencies]
+demo-cxl-guest-runner = { path = "../../../contrib/demo-cxl-guest-runner", default-features = false, features = [
+    "epipe-provider",
+] }
 dynstat = { path = "../../../crates/dynstat" }
 polyasm-host = { path = "../../../contrib/polyasm-host", optional = true, features = [
     "epipe-runtime",

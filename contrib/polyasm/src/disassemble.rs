@@ -3,7 +3,7 @@ extern crate alloc;
 use alloc::string::String;
 use core::fmt::Write;
 
-use crate::{Module, Opcode, UNUSED_REGISTER, ValueType};
+use crate::{Module, Opcode, SectionKind, UNUSED_REGISTER, ValueType};
 
 /// Produces a deterministic, AI-readable PolyASM disassembly.
 pub fn disassemble(module: &Module) -> String {
@@ -16,6 +16,32 @@ pub fn disassemble(module: &Module) -> String {
         module.functions().len(),
         module.sources().len(),
     );
+
+    for section in module.sections() {
+        match section.standardized_kind() {
+            Some(SectionKind::PolyasmExecutable) => {
+                if let Ok(image) = crate::executable::decode(section) {
+                    let _ = writeln!(
+                        output,
+                        "poly.executable version={} isa={} abi={} relocations={} entry={} functions={} data={}",
+                        crate::executable::VERSION,
+                        crate::executable::ISA_VERSION,
+                        crate::executable::ABI_VERSION,
+                        crate::executable::RELOCATION_VERSION,
+                        image.entry(),
+                        image.functions().len(),
+                        image.data().len(),
+                    );
+                } else {
+                    output.push_str("poly.executable invalid\n");
+                }
+            }
+            Some(SectionKind::ReservedLegacyExecutable1) => {
+                output.push_str("poly.executable rejected-legacy-pulley32\n");
+            }
+            _ => {}
+        }
+    }
 
     for (index, source) in module.sources().iter().enumerate() {
         let _ = writeln!(
@@ -102,6 +128,16 @@ pub fn disassemble(module: &Module) -> String {
                     register(&mut output, instruction.dst);
                     register(&mut output, instruction.src0);
                     let _ = write!(output, " {}", type_name(instruction.ty));
+                }
+                Opcode::ReinterpretLittle | Opcode::ReinterpretBig => {
+                    register(&mut output, instruction.dst);
+                    register(&mut output, instruction.src0);
+                    let _ = write!(
+                        output,
+                        " {} order={:?}",
+                        type_name(instruction.ty),
+                        instruction.opcode.byte_order().unwrap(),
+                    );
                 }
                 Opcode::Add
                 | Opcode::And

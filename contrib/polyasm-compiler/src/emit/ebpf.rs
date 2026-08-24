@@ -1,13 +1,9 @@
 extern crate alloc;
 
-#[path = "ebpf_elf.rs"]
-mod elf;
 mod encoding;
 mod lowering;
 #[cfg(test)]
 mod tests;
-#[path = "ebpf_abi.rs"]
-mod user_abi;
 mod validation;
 
 use alloc::vec::Vec;
@@ -19,18 +15,16 @@ use crate::{
 };
 
 use self::lowering::{lower_program, lower_user_program};
+use super::ebpf_elf as elf;
 
+pub use self::encoding::{
+    EbpfInstruction, EbpfProgramKind, USER_EBPF_LOAD_BIG_HELPER,
+    USER_EBPF_LOAD_HELPER, USER_EBPF_STORE_BIG_HELPER, USER_EBPF_STORE_HELPER,
+};
 pub(crate) use self::validation::{validate_program, validate_user_program};
-pub use self::{
-    encoding::{
-        EbpfInstruction, EbpfProgramKind, USER_EBPF_LOAD_BIG_HELPER,
-        USER_EBPF_LOAD_HELPER, USER_EBPF_STORE_BIG_HELPER,
-        USER_EBPF_STORE_HELPER,
-    },
-    user_abi::{
-        USER_EBPF_FIRST_PARAMETER_REGISTER, USER_EBPF_MAX_PARAMETERS,
-        USER_EBPF_RESULT_REGISTER, UserEbpfAbi,
-    },
+pub use super::ebpf_abi::{
+    USER_EBPF_FIRST_PARAMETER_REGISTER, USER_EBPF_MAX_PARAMETERS,
+    USER_EBPF_RESULT_REGISTER, UserEbpfAbi,
 };
 
 /// Emits a verifier-oriented raw eBPF/XDP instruction stream.

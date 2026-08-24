@@ -8,18 +8,19 @@ use alloc::{vec, vec::Vec};
 use crate::{
     cost::{ActivationIdentity, Workload},
     error::{Error, ErrorKind, Result},
-    partition::GraphPlan,
+    partition::{GraphPlan, Region},
     target::Target,
 };
 
 use super::{
-    CandidateAvailability, CandidateAvailabilityReason, MAX_ACTIVATIONS,
+    CandidateAvailability, CandidateAvailabilityIndex,
+    CandidateAvailabilityReason, ExecutionLane, MAX_ACTIVATIONS,
     MAX_STATE_CANDIDATES, SemanticCandidateKey, candidate_available,
     compare_activations,
 };
 
 const MAX_CANDIDATES_PER_REGION: usize = 16;
-const MAX_REGIONS: usize = 4096;
+const MAX_REGIONS: usize = 65_536;
 
 pub(super) struct FixedChargeSolution {
     pub(super) activation_cost_ns: u128,
@@ -41,10 +42,35 @@ struct BestSolution {
     semantics: Vec<SemanticCandidateKey>,
 }
 
-pub(super) fn validate_availability(
+fn has_enabled_portable_reference(
+    availability: &CandidateAvailabilityIndex<'_>,
+    function: u32,
+    region: &Region,
+) -> bool {
+    region
+        .candidates()
+        .iter()
+        .filter(|candidate| {
+            candidate.reference_only
+                && candidate.environment_available
+                && candidate.target == Target::Wasm
+                && availability
+                    .get(function, region.block(), &candidate.activation)
+                    .is_some_and(|record| {
+                        record.available
+                            && record.reason
+                                == CandidateAvailabilityReason::PortableBootstrap
+                    })
+        })
+        .count()
+        == 1
+}
+
+pub(super) fn validate_availability<'a>(
     graphs: &[GraphPlan],
-    availability: &[CandidateAvailability],
-) -> Result<()> {
+    availability: &'a [CandidateAvailability],
+) -> Result<CandidateAvailabilityIndex<'a>> {
+    let availability = CandidateAvailabilityIndex::new(availability)?;
     let mut expected = 0_usize;
     for graph in graphs {
         for region in graph.regions() {
@@ -53,7 +79,7 @@ pub(super) fn validate_availability(
                 .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
         }
     }
-    if availability.len() != expected {
+    if availability.records.len() != expected {
         return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint));
     }
     let reason_valid = |record: &CandidateAvailability| match record.reason {
@@ -72,33 +98,42 @@ pub(super) fn validate_availability(
     if availability.iter().any(|record| !reason_valid(record)) {
         return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint));
     }
-    let incomplete_telemetry = graphs.iter().any(|graph| {
+    let incomplete_telemetry = graphs.iter().enumerate().any(|(function, graph)| {
         graph.regions().iter().any(|region| {
             region.visits() != 0
                 && region.candidates().iter().any(|candidate| {
                     !candidate.reference_only
                         && candidate.environment_available
                         && !candidate.region_telemetry_available
+                        && availability
+                            .get(
+                                function as u32,
+                                region.block(),
+                                &candidate.activation,
+                            )
+                            .is_some_and(|record| {
+                                !record.available
+                                    && record.reason
+                                        == CandidateAvailabilityReason::BootstrapDeferred
+                            })
+                        && has_enabled_portable_reference(
+                            &availability,
+                            function as u32,
+                            region,
+                        )
                 })
         })
     });
-    let portable_bootstrap = availability.iter().any(|record| {
-        record.available
-            && record.reason == CandidateAvailabilityReason::PortableBootstrap
-    });
-    if incomplete_telemetry && !portable_bootstrap {
-        return Err(Error::new(ErrorKind::TargetIneligible));
-    }
     for (function, graph) in graphs.iter().enumerate() {
         for region in graph.regions() {
+            let portable_reference = has_enabled_portable_reference(
+                &availability,
+                function as u32,
+                region,
+            );
             for candidate in region.candidates() {
-                let mut matches = availability.iter().filter(|record| {
-                    record.function == function as u32
-                        && record.block == region.block()
-                        && record.activation == candidate.activation
-                });
-                let record = matches
-                    .next()
+                let record = availability
+                    .get(function as u32, region.block(), &candidate.activation)
                     .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
                 let identity_valid = if !candidate.environment_available {
                     !record.available
@@ -110,25 +145,31 @@ pub(super) fn validate_availability(
                             == CandidateAvailabilityReason::BootstrapDeferred)
                         || (candidate.target == Target::Wasm
                             && record.available
-                            && record.reason
-                                == CandidateAvailabilityReason::PortableBootstrap)
-                } else if incomplete_telemetry && portable_bootstrap {
+                                && record.reason
+                                    == CandidateAvailabilityReason::PortableBootstrap)
+                } else if incomplete_telemetry && record.available {
+                    false
+                } else if record.reason
+                    == CandidateAvailabilityReason::BootstrapDeferred
+                {
                     !record.available
-                        && if let Some(reason) =
-                            CandidateAvailabilityReason::static_unavailable(
-                                candidate,
-                            )
-                        {
-                            record.reason == reason
-                        } else {
-                            matches!(
-                                record.reason,
-                                CandidateAvailabilityReason::BootstrapDeferred
-                                    | CandidateAvailabilityReason::MissingRuntime
-                                    | CandidateAvailabilityReason::NonTransactionalRuntime
-                                    | CandidateAvailabilityReason::PrepareRejected
-                            )
-                        }
+                        && incomplete_telemetry
+                        && portable_reference
+                        && (region.visits() != 0
+                            || candidate.region_telemetry_available)
+                } else if !candidate.region_telemetry_available {
+                    !record.available
+                        && (matches!(
+                            record.reason,
+                            CandidateAvailabilityReason::MissingRuntime
+                                | CandidateAvailabilityReason::NonTransactionalRuntime
+                                | CandidateAvailabilityReason::PrepareRejected
+                        ) && region.visits() != 0
+                            && candidate.activation.lane != ExecutionLane::Wasm
+                            && candidate.target != Target::Wasm
+                            || (region.visits() == 0
+                            && record.reason
+                                == CandidateAvailabilityReason::MissingTelemetry))
                 } else if let Some(reason) =
                     CandidateAvailabilityReason::static_unavailable(candidate)
                 {
@@ -149,7 +190,7 @@ pub(super) fn validate_availability(
                         && record.reason
                             != CandidateAvailabilityReason::PortableBootstrap
                 };
-                if matches.next().is_some() || !identity_valid {
+                if !identity_valid {
                     return Err(Error::new(
                         ErrorKind::UnmodeledGlobalConstraint,
                     ));
@@ -157,11 +198,20 @@ pub(super) fn validate_availability(
             }
         }
     }
-    Ok(())
+    Ok(availability)
 }
 pub(super) fn exact_fixed_charge(
     functions: &[&GraphPlan],
     availability: &[CandidateAvailability],
+    workload: Workload,
+) -> Result<FixedChargeSolution> {
+    let availability = CandidateAvailabilityIndex::new(availability)?;
+    exact_fixed_charge_indexed(functions, &availability, workload)
+}
+
+pub(super) fn exact_fixed_charge_indexed(
+    functions: &[&GraphPlan],
+    availability: &CandidateAvailabilityIndex<'_>,
     workload: Workload,
 ) -> Result<FixedChargeSolution> {
     if availability.is_empty()

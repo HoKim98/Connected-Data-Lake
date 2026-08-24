@@ -121,6 +121,70 @@ fixed-memory eDMA endpoint, reads it back, and sends it to ePipe. The loopback
 host copies into owned endpoint and pipe buffers, so this first example proves
 the ABI and engine parity; it is not the zero-copy result described below.
 
+The complete gate also links `polytime` for AArch64 and RISC-V64 and executes
+those binaries with qemu-user against the same `target/hello.poly` bytes and
+`ModuleDigest` used by the native x86-64 binary. Install the distribution tools and the
+nightly standard-library source used by the gate:
+
+```bash
+sudo -n apt-get install -y --no-install-recommends \
+    qemu-user gcc-aarch64-linux-gnu gcc-riscv64-linux-gnu \
+    libc6-dev-arm64-cross libc6-dev-riscv64-cross
+rustup component add --toolchain nightly rust-src
+```
+
+The gate uses the equivalent locked, offline commands below, with an isolated
+target directory and `-Zbuild-std=core,alloc`:
+
+```bash
+rustup run nightly cargo rustc --offline --locked \
+    -p polyasm-cli --target aarch64-unknown-linux-gnu \
+    --target-dir target/polyasm-cross \
+    --no-default-features --features hosted,jit,pinned-memory \
+    --bin polytime -Zbuild-std=core,alloc -- \
+    -C linker=aarch64-linux-gnu-gcc -C panic=abort
+rustup run nightly cargo rustc --offline --locked \
+    -p polyasm-cli --target riscv64gc-unknown-linux-gnu \
+    --target-dir target/polyasm-cross \
+    --no-default-features --features hosted,jit,pinned-memory \
+    --bin polytime -Zbuild-std=core,alloc -- \
+    -C linker=riscv64-linux-gnu-gcc -C panic=abort
+
+CROSS_ISA_REPORTS="$(mktemp -d)"
+python3 hack/polyasm/cross_isa_matrix.py run \
+    --artifact target/hello.poly --environment native --isa x86_64 \
+    --report "${CROSS_ISA_REPORTS}/x86_64.json" \
+    --runner target/debug/polytime
+python3 hack/polyasm/cross_isa_matrix.py run \
+    --artifact target/hello.poly --environment qemu-user --isa aarch64 \
+    --qemu /usr/bin/qemu-aarch64 \
+    --report "${CROSS_ISA_REPORTS}/aarch64.json" \
+    --runner target/polyasm-cross/aarch64-unknown-linux-gnu/debug/polytime \
+    --sysroot /usr/aarch64-linux-gnu
+python3 hack/polyasm/cross_isa_matrix.py run \
+    --artifact target/hello.poly --environment qemu-user --isa riscv64 \
+    --qemu /usr/bin/qemu-riscv64 \
+    --report "${CROSS_ISA_REPORTS}/riscv64.json" \
+    --runner target/polyasm-cross/riscv64gc-unknown-linux-gnu/debug/polytime \
+    --sysroot /usr/riscv64-linux-gnu
+python3 hack/polyasm/cross_isa_matrix.py verify \
+    --artifact target/hello.poly --negative-controls \
+    --report "${CROSS_ISA_REPORTS}/x86_64.json" \
+    --report "${CROSS_ISA_REPORTS}/aarch64.json" \
+    --report "${CROSS_ISA_REPORTS}/riscv64.json"
+```
+
+Every command must print the same `Hello, PolyASM!` oracle from the same
+unchanged artifact; every ISA report recomputes and binds its `ModuleDigest`.
+The gate runs five raw monotonic pairs in each order
+(`ebpf→interpreter` and `interpreter→ebpf`) on native x86-64 and both
+qemu-user runners, binds the exact `polyasm-user-ebpf` high-performance and
+`polyasm-interpreter` portable-baseline identities, and re-derives each
+order's median from its raw start/end intervals. The qemu rows are explicitly
+`emulated-comparative-only`: qemu wall-clock time is not native performance
+evidence. A cross-ISA high-performance claim still requires this same timed
+body and raw paired sampling on real AArch64 and RISC-V64 hardware.
+
 ### Add, build, run, and test the actual Rust target
 
 `polyasm-unknown-unknown` is built into the vendored rustc. It is not a target
@@ -251,7 +315,25 @@ unhashed copy under `deps/`. Use the canonical path for tools and scripts:
 POLYASM_MODULE='target/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly'
 
 ./target/debug/polytime validate "$POLYASM_MODULE"
+./target/debug/polytime disassemble "$POLYASM_MODULE"
+./target/debug/polytime inspect "$POLYASM_MODULE"
 ./target/debug/polytime run "$POLYASM_MODULE" --show-placement
+```
+
+`disassemble` prints the AI-readable instruction stream; `inspect` is the
+debugger view of retained source records, source locations, signatures, and
+fixed-memory metadata from that same Cargo-produced `.poly`.
+
+Run the repository-wide replacement campaign with the exact closed workload
+set. It builds unchanged guests for both targets, alternates the one-engine
+runners/gateways, verifies scalar or body/status/hash oracles, and accepts only
+raw-derived PolyASM medians no slower than Wasmtime:
+
+```bash
+./hack/polyasm/bench-module-replacement.sh production \
+    hello-world \
+    wasm-direct-scenario-get-http-server \
+    wasm-direct-scenario-log-filter-http-server
 ```
 
 The one-run entry checks each workload against its own exact value and or-s
@@ -426,30 +508,27 @@ Create the directory first, then save this source as
 ```bash
 mkdir -p target/polyasm-tier1
 cat > target/polyasm-tier1/tier1.c <<'POLYASM_TIER1_C'
-#include <stdint.h>
-
-uint32_t polyasm_entry(void) {
-    return 1U + 1U;
-}
+uint32_t tier1(void) { return 2; }
 POLYASM_TIER1_C
 ```
 
 The single source function is the module entry, so no `main` is required.
-Compile it once and run the same bytecode on all portable engines:
+Compile the default PolyASM target exactly as the Tier 1 test does, validate it,
+and run its portable interpreter route:
 
 ```bash
 ./target/debug/polytime compile-c \
     target/polyasm-tier1/tier1.c \
+    --release \
     -o target/polyasm-tier1/tier1.poly
 
-./target/debug/polytime run target/polyasm-tier1/tier1.poly --engine ebpf
-./target/debug/polytime run target/polyasm-tier1/tier1.poly --engine interpreter
-./target/debug/polytime run target/polyasm-tier1/tier1.poly --engine wasm
+./target/debug/polytime validate target/polyasm-tier1/tier1.poly
+./target/debug/polytime run target/polyasm-tier1/tier1.poly --interpreter
 ```
 
-All three print `2`. Emit strict eBPF and XDP objects, validate the emitted
-Wasm, compile and execute recovered structural Rust, and elaborate and
-simulate all board-specific Verilog:
+The run prints `2`. Emit strict eBPF and XDP objects, validate the emitted
+Wasm, compile recovered structural Rust into its rlib and executable harness,
+run that harness, and elaborate and simulate all board-specific Verilog:
 
 ```bash
 ./target/debug/polytime emit target/polyasm-tier1/tier1.poly \
@@ -473,7 +552,7 @@ extern crate polyasm_tier1;
 
 fn main() {
     let mut memory = vec![0_u8; 65536];
-    println!("{}", polyasm_tier1::polyasm_entry(&mut memory));
+    println!("{}", polyasm_tier1::polyasm_fn_0(&mut memory));
 }
 POLYASM_TIER1_RS
 rustc target/polyasm-tier1/harness.rs \
@@ -489,7 +568,7 @@ do
     ./target/debug/polytime emit target/polyasm-tier1/tier1.poly \
         --target "verilog:$POLYASM_BOARD" \
         -o "target/polyasm-tier1/$POLYASM_BOARD.v"
-    POLYASM_RTL="polyasm_$(printf '%s' "$POLYASM_BOARD" | tr - _)_polyasm_entry"
+    POLYASM_RTL="polyasm_$(printf '%s' "$POLYASM_BOARD" | tr - _)_tier1"
     cat > "target/polyasm-tier1/$POLYASM_BOARD.tb.v" <<POLYASM_TIER1_TB
 module testbench;
   wire [31:0] result;
@@ -509,10 +588,10 @@ done
 ```
 
 The recovered Rust crate is `#![no_std]`, contains no `unsafe`, and exposes
-`polyasm_entry(&mut [u8]) -> u32` over the module's fixed 65,536-byte guest
+`polyasm_fn_0(&mut [u8]) -> u32` over the module's fixed 65,536-byte guest
 memory, which is why the harness allocates exactly that length; the crate
-asserts the length on entry. The frontend folds `1U + 1U` into one constant,
-so the structural body keeps a single register `r0` whose zero initialization
+asserts the length on entry. The direct constant return becomes a structural
+body with one register `r0` whose zero initialization
 is immediately overwritten by `r0 = 2_u32;`; `rustc` therefore reports exactly
 one `unused_assignments` warning and still produces the `rlib`.
 The harness is an ordinary `std` binary that only links that artifact, and it
@@ -521,28 +600,29 @@ prints `2`.
 The emitted register-transfer module is named
 `polyasm_<board>_<function>` with every `-` replaced by `_`, so the three
 board simulations instantiate
-`polyasm_xilinx_zynq_7000_100mhz_polyasm_entry`,
-`polyasm_xilinx_alveo_u250_250mhz_polyasm_entry`, and
-`polyasm_intel_agilex_300mhz_polyasm_entry`. Each simulation prints exactly
-`2`, the same value the eBPF, interpreter, Wasm, and recovered-Rust routes
-print. The testbench is a local oracle only; the emitted `.v` file is the
-artifact, and Icarus is never part of production.
+`polyasm_xilinx_zynq_7000_100mhz_tier1`,
+`polyasm_xilinx_alveo_u250_250mhz_tier1`, and
+`polyasm_intel_agilex_300mhz_tier1`. Icarus elaborates every emitted
+module before `vvp`; each simulation prints exactly `2`, the same value the
+eBPF, interpreter, Wasm, and recovered-Rust routes print. The testbench is a
+local oracle only; the emitted `.v` file is the artifact, and Icarus is never
+part of production.
 
 Both emitted kernel objects also execute in the real Linux verifier and JIT.
 `BPF_PROG_LOAD` and `BPF_PROG_TEST_RUN` need BPF privileges, so this route
-runs under `sudo`:
+runs under `sudo -n`:
 
 ```bash
 head -c 64 /dev/zero > target/polyasm-tier1/packet.bin
-sudo bpftool prog load target/polyasm-tier1/tier1.ebpf.o \
+sudo -n bpftool prog load target/polyasm-tier1/tier1.ebpf.o \
     /sys/fs/bpf/polyasm_tier1_ebpf type socket
-sudo bpftool prog load target/polyasm-tier1/tier1.xdp.o \
+sudo -n bpftool prog load target/polyasm-tier1/tier1.xdp.o \
     /sys/fs/bpf/polyasm_tier1_xdp type xdp
-sudo bpftool prog run pinned /sys/fs/bpf/polyasm_tier1_ebpf \
+sudo -n bpftool prog run pinned /sys/fs/bpf/polyasm_tier1_ebpf \
     data_in target/polyasm-tier1/packet.bin repeat 1
-sudo bpftool prog run pinned /sys/fs/bpf/polyasm_tier1_xdp \
+sudo -n bpftool prog run pinned /sys/fs/bpf/polyasm_tier1_xdp \
     data_in target/polyasm-tier1/packet.bin repeat 1
-sudo rm -f /sys/fs/bpf/polyasm_tier1_ebpf /sys/fs/bpf/polyasm_tier1_xdp
+sudo -n rm -f /sys/fs/bpf/polyasm_tier1_ebpf /sys/fs/bpf/polyasm_tier1_xdp
 ```
 
 Both runs print `Return value: 2`, so the socket-filter and XDP programs
@@ -766,11 +846,10 @@ at their respective bytecode, assembler, data, or result boundary, the real
 Linux verifier/JIT over all 48 kernel-representable rejection cases,
 the internal Verilog emulator against Icarus, FPGA atomics, Wasm guard-removal
 performance, and the protected ePipe functional replay. It also
-uses the installed nightly plus `rust-src` to check the no-std Cranelift
-compiler and JIT crates for `aarch64-unknown-linux-gnu` and
-`riscv64gc-unknown-linux-gnu` with an offline, locked `core`/`alloc` sysroot
-build.
-These are compile checks only; they do not link, execute, or emulate AArch64 or RISC-V binaries.
+uses the installed nightly plus `rust-src`, GNU cross linkers and qemu-user to
+link the no-std Cranelift CLI for `aarch64-unknown-linux-gnu` and
+`riscv64gc-unknown-linux-gnu`, then execute the same `.poly` and compare its
+oracle with native x86-64. Emulator timing is excluded from performance claims.
 The ePipe proof deliberately separates immutable functional replay from
 fresh-current performance. It byte-binds the protected guest, runner,
 primary/capability/auxiliary drivers and configurations, `dynstat`, and their
@@ -807,10 +886,14 @@ no external WebAssembly runtime.
 Performance is a separate fresh-current result. One validation-only source is
 compiled twice with exactly one engine feature and separate dependency
 closures, giving Wasmtime and PolyASM the same CLI, producer, payload, terminal,
-and linked-`dynstat` consumer boundary. Two payload patterns run in both engine
-orders with two warmups and nine measured samples, producing 88 independently
-replayed raw rows. PolyASM must have the strictly lower median in every
-pattern/order cell. Both timers stop immediately after the same terminal
+and linked-`dynstat` consumer boundary. Affine and SplitMix payloads run in both
+engine orders with two warmups and nine measured samples: 44 exact trial pairs,
+88 raw rows. Each unique pair pins single-link source-derived artifacts, input,
+one CPU, `CLOCK_MONOTONIC_RAW` and timed body, rejects reused or overlapping
+intervals, and records its signed
+Wasmtime-minus-PolyASM delta and exact PolyASM/Wasmtime ratio. The engine and
+paired-delta medians are re-derived from nine raw pairs; both must show strictly
+faster PolyASM in every pattern/order cell. Timers stop after the same terminal
 identity check; PolyASM backend-evidence validation runs after that boundary.
 The report explicitly marks historical performance as
 blocked instead of comparing fresh measurements with an unreproducible
@@ -875,7 +958,7 @@ You need to install `just` with your distributions package manager, or build the
 On Debian/Ubuntu they can be installed with
 
 ```bash
-apt-get install just
+sudo -n apt-get install -y just
 ```
 
 The other suggested packages can be installed with

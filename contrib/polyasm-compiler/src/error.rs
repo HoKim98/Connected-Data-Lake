@@ -12,6 +12,7 @@ pub enum ErrorKind {
     InvalidEntry,
     InvalidImmediate,
     InvalidMemory,
+    InvalidProperty,
     InvalidRegister,
     InvalidSignature,
     MissingMachineClock,

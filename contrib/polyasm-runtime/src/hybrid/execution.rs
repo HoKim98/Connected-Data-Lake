@@ -23,9 +23,10 @@ use crate::{
 };
 
 use super::{
-    ExecutionIdentity, ExecutionScope, ExecutionStats, HybridExecutor,
-    RegionContext, RegionExecution, RegionExecutor, RegionFailurePolicy,
-    RegionRoute, execution_scope, invalid_module,
+    ExecutionIdentity, ExecutionScope, ExecutionStats, FallbackEngine,
+    HybridExecutor, RegionContext, RegionExecution, RegionExecutor,
+    RegionFailurePolicy, RegionRoute, execution_scope, invalid_module,
+    validate_outputs,
 };
 
 impl<H, M, R> HybridExecutor<H, M, R>
@@ -72,7 +73,7 @@ where
     /// Invokes one function through its graph plan using canonical ABI bits.
     ///
     /// This is the fixed-memory bridge used by the numeric work-lifecycle
-    /// table. The domain function record and its Pulley fallback have the same
+    /// table. The domain function record and its PolyASM fallback have the same
     /// execution-authoritative index, so no symbol lookup or dynamic ABI is
     /// introduced at the boundary.
     pub(crate) fn invoke_record(
@@ -258,8 +259,9 @@ where
                     &source.name,
                     block,
                     invocation.is_ok(),
+                    FallbackEngine::PolyasmMachine,
                     &activation,
-                );
+                )?;
                 if let (Some(clock), Some(started)) = (clock, started) {
                     let finished = clock()?;
                     self.measure_dispatch(
@@ -273,13 +275,12 @@ where
                     block,
                     device: selected_device,
                     fallback_completed: invocation.is_ok(),
+                    fallback_engine: Some(FallbackEngine::PolyasmMachine),
                     function,
-                    invocation_id: identity.invocation_id,
+                    identity,
                     offload_attempted: false,
                     offload_completed: false,
                     prepared: true,
-                    plan_epoch: identity.plan_epoch,
-                    region_sequence: identity.region_sequence,
                     route: RegionRoute::Backend,
                     scope: selected_scope,
                     target: selected_target,
@@ -300,7 +301,7 @@ where
                     function,
                     block,
                     identity,
-                    RegionRoute::Control,
+                    DispatchRoute::Control,
                 )?;
                 self.last_stats.control_dispatches =
                     self.last_stats.control_dispatches.saturating_add(1);
@@ -355,7 +356,7 @@ where
                     function,
                     block,
                     identity,
-                    RegionRoute::Call,
+                    DispatchRoute::Call,
                 )?;
                 self.last_stats.function_dispatches =
                     self.last_stats.function_dispatches.saturating_add(1);
@@ -398,20 +399,20 @@ where
                     &region.function().name,
                     block,
                     output.is_ok(),
+                    FallbackEngine::InternalWasm,
                     &region.placement().activation,
-                );
+                )?;
                 self.executions.push(RegionExecution {
                     activation: region.placement().activation.clone(),
                     block,
                     device: None,
                     fallback_completed: output.is_ok(),
+                    fallback_engine: Some(FallbackEngine::InternalWasm),
                     function,
-                    invocation_id: identity.invocation_id,
+                    identity,
                     offload_attempted: false,
                     offload_completed: false,
                     prepared: true,
-                    plan_epoch: identity.plan_epoch,
-                    region_sequence: identity.region_sequence,
                     route: RegionRoute::Backend,
                     scope: Some(ExecutionScope::UserSpace),
                     target: Target::Wasm,
@@ -439,20 +440,20 @@ where
                         &region.function().name,
                         block,
                         output.is_ok(),
+                        FallbackEngine::InternalWasm,
                         &region.placement().activation,
-                    );
+                    )?;
                     self.executions.push(RegionExecution {
                         activation: region.placement().activation.clone(),
                         block,
                         device: region.placement().device.clone(),
                         fallback_completed: output.is_ok(),
+                        fallback_engine: Some(FallbackEngine::InternalWasm),
                         function,
-                        invocation_id: identity.invocation_id,
+                        identity,
                         offload_attempted: false,
                         offload_completed: false,
                         prepared: false,
-                        plan_epoch: identity.plan_epoch,
-                        region_sequence: identity.region_sequence,
                         route: RegionRoute::Backend,
                         scope: Some(scope),
                         target: region.placement().target.clone(),
@@ -506,13 +507,12 @@ where
                                 block,
                                 device: region.placement().device.clone(),
                                 fallback_completed: false,
+                                fallback_engine: None,
                                 function,
-                                invocation_id: identity.invocation_id,
+                                identity,
                                 offload_attempted: true,
                                 offload_completed: true,
                                 prepared: true,
-                                plan_epoch: identity.plan_epoch,
-                                region_sequence: identity.region_sequence,
                                 route: RegionRoute::Backend,
                                 scope: Some(scope),
                                 target: region.placement().target.clone(),
@@ -533,14 +533,12 @@ where
                                             .device
                                             .clone(),
                                         fallback_completed: false,
+                                        fallback_engine: None,
                                         function,
-                                        invocation_id: identity.invocation_id,
+                                        identity,
                                         offload_attempted: true,
                                         offload_completed: false,
                                         prepared: true,
-                                        plan_epoch: identity.plan_epoch,
-                                        region_sequence: identity
-                                            .region_sequence,
                                         route: RegionRoute::Backend,
                                         scope: Some(scope),
                                         target: region
@@ -578,8 +576,9 @@ where
                                 &region.function().name,
                                 block,
                                 output.is_ok(),
+                                FallbackEngine::InternalWasm,
                                 &region.placement().activation,
-                            );
+                            )?;
                             self.executions.push(RegionExecution {
                                 activation: region
                                     .placement()
@@ -588,13 +587,14 @@ where
                                 block,
                                 device: region.placement().device.clone(),
                                 fallback_completed: output.is_ok(),
+                                fallback_engine: Some(
+                                    FallbackEngine::InternalWasm,
+                                ),
                                 function,
-                                invocation_id: identity.invocation_id,
+                                identity,
                                 offload_attempted: true,
                                 offload_completed: false,
                                 prepared: true,
-                                plan_epoch: identity.plan_epoch,
-                                region_sequence: identity.region_sequence,
                                 route: RegionRoute::Backend,
                                 scope: Some(scope),
                                 target: region.placement().target.clone(),
@@ -637,7 +637,7 @@ where
         let identity = self.execution_identity(function, block)?;
         let (activation, selected_device, selected_scope, selected_target) =
             self.selected_region_identity(function, block)?;
-        let result = if let Some(portable) = &self.portable {
+        let (result, fallback_engine) = if let Some(portable) = &self.portable {
             if args.len() != params.len()
                 || args
                     .iter()
@@ -657,7 +657,7 @@ where
                 [ty] => Some(wasm::value_type(*ty)),
                 _ => return Err(invalid_module()),
             };
-            portable
+            let result = portable
                 .invoke_domain_record(
                     &mut self.memory,
                     &mut self.host,
@@ -670,16 +670,18 @@ where
                         .map(|ty| Value::from_bits(ty, bits))
                         .into_iter()
                         .collect()
-                })
+                });
+            (result, FallbackEngine::PolyasmMachine)
         } else {
             let fallback = self.fallback.as_ref().ok_or_else(invalid_module)?;
-            fallback.invoke_with_host(
+            let result = fallback.invoke_with_host(
                 function,
                 args,
                 &mut self.memory,
                 &mut self.host,
                 self.limits,
-            )
+            );
+            (result, FallbackEngine::InternalWasm)
         };
         self.regions.set_execution_identity(identity);
         self.regions.observe_wasm(
@@ -687,20 +689,20 @@ where
             &name,
             block,
             result.is_ok(),
+            fallback_engine,
             &activation,
-        );
+        )?;
         self.executions.push(RegionExecution {
             activation,
             block,
             device: selected_device,
             fallback_completed: result.is_ok(),
+            fallback_engine: Some(fallback_engine),
             function,
-            invocation_id: identity.invocation_id,
+            identity,
             offload_attempted: false,
             offload_completed: false,
             prepared: true,
-            plan_epoch: identity.plan_epoch,
-            region_sequence: identity.region_sequence,
             route: RegionRoute::Backend,
             scope: selected_scope,
             target: selected_target,
@@ -787,8 +789,11 @@ where
             .checked_add(1)
             .ok_or_else(invalid_module)?;
         for preparation in &mut self.preparations {
-            preparation.invocation_id = invocation_id;
-            preparation.plan_epoch = self.plan_epoch;
+            preparation.identity = ExecutionIdentity {
+                invocation_id,
+                plan_epoch: self.plan_epoch,
+                region_sequence: preparation.identity.region_sequence,
+            };
         }
         Ok(invocation_id)
     }
@@ -805,11 +810,7 @@ where
                 preparation.function == function && preparation.block == block
             })
             .ok_or_else(invalid_module)?;
-        Ok(ExecutionIdentity {
-            invocation_id: preparation.invocation_id,
-            plan_epoch: preparation.plan_epoch,
-            region_sequence: preparation.region_sequence,
-        })
+        Ok(preparation.identity)
     }
 
     fn push_dispatch_execution(
@@ -817,7 +818,7 @@ where
         function: u32,
         block: u32,
         identity: ExecutionIdentity,
-        route: RegionRoute,
+        route: DispatchRoute,
     ) -> Result<()> {
         let preparation = self
             .preparations
@@ -826,19 +827,24 @@ where
                 preparation.function == function && preparation.block == block
             })
             .ok_or_else(invalid_module)?;
+        if identity != preparation.identity {
+            return Err(invalid_module());
+        }
         self.executions.push(RegionExecution {
             activation: preparation.activation.clone(),
             block,
             device: preparation.device.clone(),
             fallback_completed: false,
+            fallback_engine: None,
             function,
-            invocation_id: identity.invocation_id,
+            identity,
             offload_attempted: false,
             offload_completed: false,
             prepared: preparation.ready,
-            plan_epoch: identity.plan_epoch,
-            region_sequence: identity.region_sequence,
-            route,
+            route: match route {
+                DispatchRoute::Call => RegionRoute::Call,
+                DispatchRoute::Control => RegionRoute::Control,
+            },
             scope: preparation.scope,
             target: preparation.target.clone(),
         });
@@ -874,6 +880,11 @@ where
     fn validate_memory(&mut self, function: u32, pc: u32) -> Result<()> {
         self.memory.check_linear_identity(function, pc)
     }
+}
+
+enum DispatchRoute {
+    Call,
+    Control,
 }
 
 enum ExecutionFlow {
@@ -996,23 +1007,4 @@ fn record_visit(visits: &mut u64, function: u32, block: u32) -> Result<()> {
         block,
     ))?;
     Ok(())
-}
-
-pub(super) fn validate_outputs(
-    region: &Region,
-    output: Vec<Value>,
-) -> Result<Vec<Value>> {
-    if output.len() != region.outputs().len()
-        || output
-            .iter()
-            .zip(&region.function().signature.returns)
-            .any(|(value, ty)| value.ty() != wasm::value_type(*ty))
-    {
-        return Err(Error::new(
-            ErrorKind::InvalidArgument,
-            u32::MAX,
-            region.block(),
-        ));
-    }
-    Ok(output)
 }

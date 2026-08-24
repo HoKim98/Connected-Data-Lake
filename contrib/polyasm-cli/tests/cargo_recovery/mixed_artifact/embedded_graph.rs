@@ -4,6 +4,10 @@ use super::scope_contract::direct_source_function_index;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) enum OperationAnchor {
+    Binary {
+        operator: BinaryOperator,
+        ty: GraphValueType,
+    },
     BinaryImmediate {
         operator: BinaryOperator,
         rhs: Immediate,
@@ -11,11 +15,23 @@ pub(super) enum OperationAnchor {
     },
     Const(Immediate),
     LoadLittleU32,
+    Reinterpret {
+        order: ByteOrder,
+        ty: GraphValueType,
+    },
 }
 
 impl OperationAnchor {
     pub(super) fn matches(self, instruction: &GraphInstruction) -> bool {
         match (self, instruction) {
+            (
+                Self::Binary { operator, ty },
+                GraphInstruction::Binary {
+                    operator: actual_operator,
+                    ty: actual_ty,
+                    ..
+                },
+            ) => operator == *actual_operator && ty == *actual_ty,
             (
                 Self::BinaryImmediate { operator, rhs, ty },
                 GraphInstruction::Binary {
@@ -42,6 +58,14 @@ impl OperationAnchor {
                     ..
                 },
             ) => true,
+            (
+                Self::Reinterpret { order, ty },
+                GraphInstruction::Unary {
+                    operator: UnaryOperator::Reinterpret(actual_order),
+                    ty: actual_ty,
+                    ..
+                },
+            ) => order == *actual_order && ty == *actual_ty,
             _ => false,
         }
     }
@@ -552,23 +576,6 @@ impl<'graph> EmbeddedFunctionMatcher<'graph> {
     }
 }
 
-pub(super) fn specialized_entry_block(
-    module: &polyasm::Module,
-    lowered: &polyasm_compiler::graph::Module,
-    specialized: &polyasm_compiler::graph::Module,
-    source_name: &str,
-    anchor: OperationAnchor,
-) -> SourceBlockIdentity {
-    specialized_embedded_block(
-        module,
-        lowered,
-        specialized,
-        specialized.entry.unwrap(),
-        source_name,
-        anchor,
-    )
-}
-
 pub(super) fn specialized_function_block(
     module: &polyasm::Module,
     lowered: &polyasm_compiler::graph::Module,
@@ -577,24 +584,32 @@ pub(super) fn specialized_function_block(
     source_name: &str,
     anchor: OperationAnchor,
 ) -> SourceBlockIdentity {
-    specialized_embedded_block(
+    let matches = specialized_function_blocks(
         module,
         lowered,
         specialized,
-        direct_source_function_index(module, candidate_name) as u32,
+        candidate_name,
         source_name,
         anchor,
-    )
+    );
+    assert_eq!(
+        matches.len(),
+        1,
+        "{source_name} full register/CFG graph does not identify exactly one specialized origin: {matches:?}",
+    );
+    matches[0]
 }
 
-fn specialized_embedded_block(
+pub(super) fn specialized_function_blocks(
     module: &polyasm::Module,
     lowered: &polyasm_compiler::graph::Module,
     specialized: &polyasm_compiler::graph::Module,
-    candidate_index: u32,
+    candidate_name: &str,
     source_name: &str,
     anchor: OperationAnchor,
-) -> SourceBlockIdentity {
+) -> Vec<SourceBlockIdentity> {
+    let candidate_index =
+        direct_source_function_index(module, candidate_name) as u32;
     let source_index = direct_source_function_index(module, source_name);
     let direct = &lowered.functions[source_index];
     assert!(
@@ -648,22 +663,22 @@ fn specialized_embedded_block(
                 })
         })
         .collect::<Vec<_>>();
-    assert_eq!(
-        matches.len(),
-        1,
-        "{source_name} full register/CFG graph does not identify exactly one specialized origin: {matches:?}",
+    assert!(
+        !matches.is_empty(),
+        "{source_name} full register/CFG graph has no specialized origin",
     );
-    let identity = matches[0];
-    assert_eq!(
-        identity.source_function,
-        u32::try_from(source_index).unwrap(),
-        "{source_name} lost its source-function identity",
-    );
-    assert_eq!(
-        identity.source_block, source_block,
-        "{source_name} lost its source-block identity",
-    );
-    identity
+    for identity in &matches {
+        assert_eq!(
+            identity.source_function,
+            u32::try_from(source_index).unwrap(),
+            "{source_name} lost its source-function identity",
+        );
+        assert_eq!(
+            identity.source_block, source_block,
+            "{source_name} lost its source-block identity",
+        );
+    }
+    matches
 }
 
 fn assert_source_signature(
@@ -674,6 +689,14 @@ fn assert_source_signature(
         "ebpf_only" => (&[][..], &[GraphValueType::I32][..]),
         "verilog_only" => (
             &[GraphValueType::U32, GraphValueType::U32][..],
+            &[GraphValueType::U32][..],
+        ),
+        "tier_difference" => (
+            &[
+                GraphValueType::U32,
+                GraphValueType::U32,
+                GraphValueType::U32,
+            ][..],
             &[GraphValueType::U32][..],
         ),
         "wasm_only" => (&[][..], &[GraphValueType::F32][..]),

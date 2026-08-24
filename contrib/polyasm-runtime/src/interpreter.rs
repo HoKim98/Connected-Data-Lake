@@ -235,6 +235,13 @@ where
                     let value = read_register!(instruction.src0);
                     write_register!(instruction.dst, value);
                 }
+                Opcode::ReinterpretLittle | Opcode::ReinterpretBig => {
+                    let value = read_register!(instruction.src0);
+                    write_register!(
+                        instruction.dst,
+                        Value::from_bits(instruction.ty, value.bits())
+                    );
+                }
                 Opcode::Neg | Opcode::Not => {
                     let value = read_register!(instruction.src0);
                     let value =
@@ -809,12 +816,70 @@ mod tests {
     use super::*;
     use crate::memory::LinearMemory;
     use polyasm::{
-        ByteOrder, Function, Instruction, Syscall, ValueType,
-        pulley::{
-            self, AbiParam, AbiType, CallConv, Function as PulleyFunction,
-            Image, Linkage,
+        ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, ByteOrder,
+        Function, Instruction, Syscall, ValueType,
+        executable::{
+            self, AbiParam, CallingConvention, Function as ExecutableFunction,
+            Image, InstructionRecord, InstructionStream, Linkage,
+            Opcode as ExecutableOpcode, ScalarType,
         },
     };
+
+    fn explicit_function(
+        name: &str,
+        params: Vec<ValueType>,
+        result: Option<ValueType>,
+        registers: Vec<ValueType>,
+        code: Vec<Instruction>,
+    ) -> Function {
+        let mut function = Function::new(name, params, result, registers, code);
+        let root_capabilities = if matches!(
+            function.code(),
+            [instruction] if instruction.opcode == Opcode::PortableFallback
+        ) {
+            0
+        } else {
+            ALWAYS_CAPABILITY_MASK
+        };
+        function.push_always_scope(AlwaysScope::new(
+            AlwaysScopeKind::Function,
+            u32::MAX,
+            u32::MAX,
+            root_capabilities,
+        ));
+        let starts = polyasm::always_block_starts(&function)
+            .expect("test fixture must have representable block starts");
+        for (block, &start) in starts.iter().enumerate() {
+            let end = starts
+                .get(block + 1)
+                .copied()
+                .unwrap_or(function.code().len() as u32);
+            let body_end = end
+                - u32::from(
+                    end.checked_sub(1)
+                        .and_then(|pc| function.code().get(pc as usize))
+                        .is_some_and(|instruction| {
+                            matches!(
+                                instruction.opcode,
+                                Opcode::Branch
+                                    | Opcode::BranchIf
+                                    | Opcode::PortableFallback
+                                    | Opcode::Return
+                                    | Opcode::Trap
+                            )
+                        }),
+                );
+            for pc in start..body_end {
+                function.push_always_scope(AlwaysScope::new(
+                    AlwaysScopeKind::Statement,
+                    block as u32,
+                    pc - start,
+                    ALWAYS_CAPABILITY_MASK,
+                ));
+            }
+        }
+        function
+    }
 
     #[derive(Clone, Debug, Default)]
     struct RecordingHost {
@@ -844,23 +909,23 @@ mod tests {
         name: &str,
         params: Vec<AbiParam>,
         returns: Vec<AbiParam>,
-        code: Vec<u8>,
-    ) -> PulleyFunction {
-        PulleyFunction::defined(
+        code: Vec<InstructionRecord>,
+    ) -> ExecutableFunction {
+        ExecutableFunction::defined(
             name,
             Linkage::Local,
-            CallConv::Fast,
+            CallingConvention::Fast,
             params,
             returns,
             1,
-            code,
+            InstructionStream::new(&code).unwrap(),
             Vec::new(),
         )
     }
 
     fn portable_entry_module() -> Module {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "entry",
             vec![],
             Some(ValueType::I32),
@@ -868,23 +933,30 @@ mod tests {
             vec![Instruction::portable_fallback(0)],
         ));
 
-        let mut code = vec![69, 0];
-        code.extend_from_slice(&42_i16.to_le_bytes());
-        code.push(1);
         let mut image = Image::new(0);
         image.push_function(defined_portable(
             "entry",
             vec![],
-            vec![AbiParam::normal(AbiType::I32)],
-            code,
+            vec![AbiParam::normal(ScalarType::I32)],
+            vec![
+                InstructionRecord::new(
+                    ExecutableOpcode::Xconst16,
+                    4,
+                    1,
+                    vec![0, 42, 0],
+                )
+                .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                    .unwrap(),
+            ],
         ));
-        module.push_section(pulley::encode(&image).unwrap());
+        module.push_section(executable::encode(&image).unwrap());
         module
     }
 
     fn nested_portable_module() -> Module {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "a-entry",
             vec![],
             Some(ValueType::U64),
@@ -897,7 +969,7 @@ mod tests {
                 Instruction::return_(ValueType::U64, 1),
             ],
         ));
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "b-portable",
             vec![],
             Some(ValueType::U64),
@@ -905,27 +977,42 @@ mod tests {
             vec![Instruction::portable_fallback(1)],
         ));
 
-        let i64 = AbiParam::normal(AbiType::I64);
+        let i64 = AbiParam::normal(ScalarType::I64);
         let mut image = Image::new(0);
         image.push_function(defined_portable(
             "a-entry",
             vec![],
             vec![i64],
-            vec![67, 0, 1],
+            vec![
+                InstructionRecord::new(ExecutableOpcode::Xone, 2, 1, vec![0])
+                    .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                    .unwrap(),
+            ],
         ));
         image.push_function(defined_portable(
             "b-portable",
             vec![],
             vec![i64],
-            vec![133, 0, 1, 8, 0, 0, 0, 1],
+            vec![
+                InstructionRecord::new(
+                    ExecutableOpcode::XLoad64LeO32,
+                    7,
+                    1,
+                    vec![0, 1, 8, 0, 0, 0],
+                )
+                .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                    .unwrap(),
+            ],
         ));
-        module.push_section(pulley::encode(&image).unwrap());
+        module.push_section(executable::encode(&image).unwrap());
         module
     }
 
     fn portable_call_module() -> Module {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "a-entry",
             vec![],
             Some(ValueType::U64),
@@ -935,14 +1022,14 @@ mod tests {
                 Instruction::return_(ValueType::U64, 0),
             ],
         ));
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "b-portable",
             vec![],
             Some(ValueType::U64),
             vec![],
             vec![Instruction::portable_fallback(1)],
         ));
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "c-helper",
             vec![],
             Some(ValueType::U64),
@@ -953,28 +1040,99 @@ mod tests {
             ],
         ));
 
-        let i64 = AbiParam::normal(AbiType::I64);
+        let i64 = AbiParam::normal(ScalarType::I64);
         let mut image = Image::new(0);
         image.push_function(defined_portable(
             "a-entry",
             vec![],
             vec![i64],
-            vec![67, 0, 1],
+            vec![
+                InstructionRecord::new(ExecutableOpcode::Xone, 2, 1, vec![0])
+                    .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                    .unwrap(),
+            ],
         ));
         image.push_function(defined_portable(
             "b-portable",
             vec![],
             vec![i64],
-            vec![168, 2, 7, 0, 0, 0, 169, 1],
+            vec![
+                InstructionRecord::new(
+                    ExecutableOpcode::PushFrame,
+                    1,
+                    1,
+                    vec![],
+                )
+                .unwrap(),
+                InstructionRecord::new(
+                    ExecutableOpcode::Call,
+                    5,
+                    1,
+                    vec![7, 0, 0, 0],
+                )
+                .unwrap(),
+                InstructionRecord::new(
+                    ExecutableOpcode::PopFrame,
+                    1,
+                    1,
+                    vec![],
+                )
+                .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                    .unwrap(),
+            ],
         ));
         image.push_function(defined_portable(
             "c-helper",
             vec![],
             vec![i64],
-            vec![69, 0, 42, 0, 1],
+            vec![
+                InstructionRecord::new(
+                    ExecutableOpcode::Xconst16,
+                    4,
+                    1,
+                    vec![0, 42, 0],
+                )
+                .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                    .unwrap(),
+            ],
         ));
-        module.push_section(pulley::encode(&image).unwrap());
+        module.push_section(executable::encode(&image).unwrap());
         module
+    }
+
+    #[test]
+    fn ordered_reinterpret_preserves_every_float_integer_bit() {
+        let _memory = crate::memory::lock_default_memory();
+        let cases = [
+            (ValueType::F32, ValueType::U32, 0x7fc0_1234),
+            (ValueType::U32, ValueType::F32, 0x8000_0001),
+            (ValueType::F64, ValueType::U64, 0x7ff8_1234_5678_9abc),
+            (ValueType::U64, ValueType::F64, 0x8000_0000_0000_0001),
+        ];
+        for order in [ByteOrder::Little, ByteOrder::Big] {
+            for (source, destination, bits) in cases {
+                let mut module = Module::new(1);
+                module.push_function(explicit_function(
+                    "reinterpret",
+                    vec![],
+                    Some(destination),
+                    vec![source, destination],
+                    vec![
+                        Instruction::constant(source, 0, bits as i64),
+                        Instruction::reinterpret(order, destination, 1, 0),
+                        Instruction::return_(destination, 1),
+                    ],
+                ));
+                let mut interpreter = Interpreter::new(&module).unwrap();
+                assert_eq!(
+                    interpreter.invoke_entry(&[]),
+                    Ok(Some(Value::from_bits(destination, bits))),
+                );
+            }
+        }
     }
 
     #[test]
@@ -1079,7 +1237,7 @@ mod tests {
     fn executes_integer_function() {
         let _memory = crate::memory::lock_default_memory();
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "sum",
             vec![ValueType::I64, ValueType::I64],
             Some(ValueType::I64),
@@ -1117,7 +1275,7 @@ mod tests {
     #[test]
     fn executes_zero_argument_calls_without_indexing_the_sentinel() {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "constant",
             vec![],
             Some(ValueType::I32),
@@ -1127,7 +1285,7 @@ mod tests {
                 Instruction::return_(ValueType::I32, 0),
             ],
         ));
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "entry",
             vec![],
             Some(ValueType::I32),
@@ -1148,7 +1306,7 @@ mod tests {
     #[test]
     fn rejects_invalid_module_before_memory_allocation() {
         let mut module = Module::new(polyasm::limits::MAX_MEMORY_PAGES + 1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "empty",
             vec![],
             None,
@@ -1164,7 +1322,7 @@ mod tests {
     #[test]
     fn validates_syscall_request_and_result_abi() {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "edma_read",
             vec![ValueType::U64; 4],
             Some(ValueType::U64),

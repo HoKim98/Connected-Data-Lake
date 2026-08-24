@@ -9,9 +9,24 @@ use crate::{
     graph::{
         BinaryOperator, CompareOperator, Function, Immediate, Instruction,
         Operand, Terminator, UnaryOperator, ValueType,
+        integer_division_operators, signed_integer_division_operators,
     },
     target::Target,
 };
+
+macro_rules! ptx_shift_operators {
+    () => {
+        BinaryOperator::ShiftLeft
+            | BinaryOperator::ShiftRightSigned
+            | BinaryOperator::ShiftRightUnsigned
+    };
+}
+
+macro_rules! no_float_backends {
+    () => {
+        Backend::P4 | Backend::Ptx
+    };
+}
 
 /// Emits CUDA-compatible NVVM LLVM text through verified Cranelift IR.
 #[derive(Copy, Clone, Debug, Default)]
@@ -96,10 +111,7 @@ impl PtxEmitter {
                     )?;
                 }
                 Instruction::Binary {
-                    operator:
-                        BinaryOperator::ShiftLeft
-                        | BinaryOperator::ShiftRightSigned
-                        | BinaryOperator::ShiftRightUnsigned,
+                    operator: ptx_shift_operators!(),
                     dst,
                     ..
                 } => {
@@ -250,6 +262,19 @@ enum Flavor {
     P4,
 }
 
+macro_rules! accelerator_side_effects {
+    () => {
+        Instruction::Load { .. }
+            | Instruction::Store { .. }
+            | Instruction::Atomic { .. }
+            | Instruction::Call { .. }
+            | Instruction::Syscall { .. }
+            | Instruction::MemoryGrow { .. }
+            | Instruction::MemorySize { .. }
+            | Instruction::HeapAlloc { .. }
+    };
+}
+
 fn pure_expression(
     function: &Function,
     instruction: &Instruction,
@@ -369,19 +394,7 @@ fn pure_expression(
         } => {
             let lhs = accelerator_operand(*lhs, flavor)?;
             let rhs = accelerator_operand(*rhs, flavor)?;
-            let symbol = match operator {
-                CompareOperator::Equal => "==",
-                CompareOperator::NotEqual => "!=",
-                CompareOperator::LessSigned | CompareOperator::LessUnsigned => {
-                    "<"
-                }
-                CompareOperator::LessOrEqualSigned
-                | CompareOperator::LessOrEqualUnsigned => "<=",
-                CompareOperator::GreaterSigned
-                | CompareOperator::GreaterUnsigned => ">",
-                CompareOperator::GreaterOrEqualSigned
-                | CompareOperator::GreaterOrEqualUnsigned => ">=",
-            };
+            let symbol = operator.relation_symbol();
             let signed = matches!(
                 operator,
                 CompareOperator::LessSigned
@@ -446,14 +459,7 @@ fn pure_expression(
                 ),
             ))
         }
-        Instruction::Load { .. }
-        | Instruction::Store { .. }
-        | Instruction::Atomic { .. }
-        | Instruction::Call { .. }
-        | Instruction::Syscall { .. }
-        | Instruction::MemoryGrow { .. }
-        | Instruction::MemorySize { .. }
-        | Instruction::HeapAlloc { .. } => {
+        accelerator_side_effects!() => {
             Err(Error::new(ErrorKind::UnsupportedOpcode))
         }
     }
@@ -492,6 +498,9 @@ fn emit_ptx_instruction(
             let operation = match operator {
                 UnaryOperator::Not => "not.b",
                 UnaryOperator::Neg => "neg.s",
+                UnaryOperator::Reinterpret(_) => {
+                    return Err(Error::new(ErrorKind::UnsupportedOpcode));
+                }
             };
             writeln!(output, "    {operation}{} %r{dst}, %r{src};", ty.width())
                 .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
@@ -503,12 +512,7 @@ fn emit_ptx_instruction(
             lhs,
             rhs,
         } => {
-            if matches!(
-                operator,
-                BinaryOperator::ShiftLeft
-                    | BinaryOperator::ShiftRightSigned
-                    | BinaryOperator::ShiftRightUnsigned
-            ) {
+            if matches!(operator, ptx_shift_operators!()) {
                 emit_ptx_shift(*operator, *ty, *dst, *lhs, *rhs, output)?;
                 return Ok(());
             }
@@ -576,14 +580,7 @@ fn emit_ptx_instruction(
             )
             .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
         }
-        Instruction::Load { .. }
-        | Instruction::Store { .. }
-        | Instruction::Atomic { .. }
-        | Instruction::Call { .. }
-        | Instruction::Syscall { .. }
-        | Instruction::MemoryGrow { .. }
-        | Instruction::MemorySize { .. }
-        | Instruction::HeapAlloc { .. } => {
+        accelerator_side_effects!() => {
             return Err(Error::new(ErrorKind::UnsupportedOpcode));
         }
     }
@@ -603,9 +600,7 @@ fn ptx_binary(operator: BinaryOperator, ty: ValueType) -> Result<String> {
         BinaryOperator::And => format!("and.b{width}"),
         BinaryOperator::Or => format!("or.b{width}"),
         BinaryOperator::Xor => format!("xor.b{width}"),
-        BinaryOperator::ShiftLeft
-        | BinaryOperator::ShiftRightSigned
-        | BinaryOperator::ShiftRightUnsigned => {
+        ptx_shift_operators!() => {
             return Err(Error::new(ErrorKind::UnsupportedOpcode));
         }
     };
@@ -682,7 +677,7 @@ pub(crate) fn validate_target(
 }
 
 fn validate_pure_body(function: &Function, backend: Backend) -> Result<()> {
-    if matches!(backend, Backend::P4 | Backend::Ptx)
+    if matches!(backend, no_float_backends!())
         && function.registers.iter().any(|ty| ty.is_float())
     {
         return Err(Error::new(ErrorKind::UnsupportedOpcode));
@@ -746,20 +741,14 @@ fn validate_backend_instruction(
     match instruction {
         Instruction::Const { value, .. }
             if value.value_type().is_float()
-                && matches!(backend, Backend::P4 | Backend::Ptx) =>
+                && matches!(backend, no_float_backends!()) =>
         {
             Err(Error::new(ErrorKind::UnsupportedOpcode))
         }
         Instruction::Binary {
             operator, ty, rhs, ..
         } if !ty.is_float()
-            && matches!(
-                operator,
-                BinaryOperator::DivSigned
-                    | BinaryOperator::DivUnsigned
-                    | BinaryOperator::RemSigned
-                    | BinaryOperator::RemUnsigned
-            ) =>
+            && matches!(operator, integer_division_operators!()) =>
         {
             if backend == Backend::P4 {
                 return Err(Error::new(ErrorKind::UnsupportedOpcode));
@@ -770,19 +759,11 @@ fn validate_backend_instruction(
         | Instruction::Binary { ty, .. }
         | Instruction::Compare { ty, .. }
         | Instruction::Select { ty, .. }
-            if ty.is_float()
-                && matches!(backend, Backend::P4 | Backend::Ptx) =>
+            if ty.is_float() && matches!(backend, no_float_backends!()) =>
         {
             Err(Error::new(ErrorKind::UnsupportedOpcode))
         }
-        Instruction::Load { .. }
-        | Instruction::Store { .. }
-        | Instruction::Atomic { .. }
-        | Instruction::Call { .. }
-        | Instruction::Syscall { .. }
-        | Instruction::MemoryGrow { .. }
-        | Instruction::MemorySize { .. }
-        | Instruction::HeapAlloc { .. } => {
+        accelerator_side_effects!() => {
             Err(Error::new(ErrorKind::UnsupportedOpcode))
         }
         _ => Ok(()),
@@ -793,17 +774,10 @@ fn validate_divisor(operator: BinaryOperator, rhs: Operand) -> Result<()> {
     let Operand::Immediate(value) = rhs else {
         return Err(Error::new(ErrorKind::UnsupportedOpcode));
     };
-    let (zero, negative_one) = match value {
-        Immediate::I32(value) => (value == 0, value == -1),
-        Immediate::I64(value) => (value == 0, value == -1),
-        Immediate::U32(value) => (value == 0, false),
-        Immediate::U64(value) => (value == 0, false),
-        Immediate::F32(_) | Immediate::F64(_) => return Ok(()),
+    let Some((zero, negative_one)) = value.integer_divisor_flags() else {
+        return Ok(());
     };
-    let signed = matches!(
-        operator,
-        BinaryOperator::DivSigned | BinaryOperator::RemSigned
-    );
+    let signed = matches!(operator, signed_integer_division_operators!());
     if zero || (signed && negative_one) {
         Err(Error::new(ErrorKind::InvalidImmediate))
     } else {
@@ -899,8 +873,9 @@ fn c_type(ty: ValueType) -> &'static str {
     match ty {
         ValueType::I32 | ValueType::U32 => "uint32_t",
         ValueType::I64 | ValueType::U64 => "uint64_t",
-        ValueType::F32 => "float",
-        ValueType::F64 => "double",
+        ValueType::F32 | ValueType::F64 => {
+            super::float_type_name(ty).expect("float scalar has a spelling")
+        }
     }
 }
 

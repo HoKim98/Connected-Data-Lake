@@ -6,6 +6,15 @@ use crate::{
     },
 };
 
+macro_rules! signature_integer_types {
+    (32) => {
+        $crate::graph::ValueType::I32 | $crate::graph::ValueType::U32
+    };
+    (64) => {
+        $crate::graph::ValueType::I64 | $crate::graph::ValueType::U64
+    };
+}
+
 pub(super) fn function(function: &Function) -> Result<()> {
     if !function.memory_proofs_valid() {
         return Err(Error::new(ErrorKind::InvalidMemory));
@@ -200,8 +209,22 @@ pub(crate) fn instruction_types(
         Instruction::Move { dst, src } => {
             register_type(*dst) == register_type(*src)
         }
-        Instruction::Unary { ty, dst, src, .. } => {
-            register_type(*dst) == *ty && register_type(*src) == *ty
+        Instruction::Unary {
+            operator,
+            ty,
+            dst,
+            src,
+        } => {
+            register_type(*dst) == *ty
+                && match operator {
+                    crate::graph::UnaryOperator::Reinterpret(_) => {
+                        ty.reinterprets(register_type(*src))
+                    }
+                    crate::graph::UnaryOperator::Not
+                    | crate::graph::UnaryOperator::Neg => {
+                        register_type(*src) == *ty
+                    }
+                }
         }
         Instruction::Binary {
             ty, dst, lhs, rhs, ..
@@ -213,7 +236,7 @@ pub(crate) fn instruction_types(
         Instruction::Compare {
             ty, dst, lhs, rhs, ..
         } => {
-            matches!(register_type(*dst), ValueType::I32 | ValueType::U32)
+            matches!(register_type(*dst), signature_integer_types!(32))
                 && operand_type(*lhs) == *ty
                 && operand_type(*rhs) == *ty
         }
@@ -264,19 +287,13 @@ pub(crate) fn instruction_types(
             results,
         } => syscall_types(function, *number, args, results).is_ok(),
         Instruction::MemoryGrow { dst, pages } => {
-            matches!(register_type(*dst), ValueType::I32 | ValueType::U32)
-                && matches!(
-                    register_type(*pages),
-                    ValueType::I32 | ValueType::U32
-                )
+            matches!(register_type(*dst), signature_integer_types!(32))
+                && matches!(register_type(*pages), signature_integer_types!(32))
         }
         Instruction::MemorySize { dst } => !register_type(*dst).is_float(),
         Instruction::HeapAlloc { dst, bytes } => {
-            matches!(register_type(*dst), ValueType::I64 | ValueType::U64)
-                && matches!(
-                    register_type(*bytes),
-                    ValueType::I64 | ValueType::U64
-                )
+            matches!(register_type(*dst), signature_integer_types!(64))
+                && matches!(register_type(*bytes), signature_integer_types!(64))
         }
     };
     if valid {

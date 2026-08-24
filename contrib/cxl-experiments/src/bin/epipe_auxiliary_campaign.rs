@@ -24,7 +24,6 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-#[path = "../primary_cli_schema.rs"]
 mod primary_cli_schema;
 use primary_cli_schema::{
     PRIMARY_DELEGATED_PROVENANCE_SCHEMA,

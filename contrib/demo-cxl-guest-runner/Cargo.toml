@@ -22,27 +22,36 @@ workspace = true
 [[bin]]
 name = "cxl-guest-runner"
 path = "src/main.rs"
+required-features = ["runner"]
+
+[features]
+default = ["runner"]
+epipe-provider = [
+    "wasm-direct-core/builtins-epipe",
+    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/epipe-parser",
+    "wasm-direct-core/macros",
+    "wasm-direct-core/mmap",
+    "wasm-direct-core/std",
+]
+runner = [
+    "dep:clap",
+    "epipe-provider",
+    "wasm-direct-core/clap",
+    "wasm-direct-core/dylib-native",
+    "wasm-direct-core/dylib-wasm-wasmtime",
+    "wasm-direct-core/epipe-filesink",
+    "wasm-direct-core/epipe-filesrc",
+    "wasm-direct-core/epipe-sha256sum",
+    "wasm-direct-core/runtime",
+]
 
 [dependencies]
 # Host side: maps the CXL device (mmap), runs the wasm-direct runtime, and loads
 # the guest via the native backend. (No `hw`/`nvme`, no heavy wasm engines.)
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
-    "builtins-epipe",
-    "clap",
-    "dylib-native",
-    "dylib-wasm-wasmtime",
-    "edma-blocking",
-    "epipe-filesink",
-    "epipe-filesrc",
-    "epipe-parser",
-    "epipe-sha256sum",
-    "macros",
-    "mmap",
-    "runtime",
-    "std",
-] }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false }
 
-clap = { workspace = true, features = [
+clap = { workspace = true, optional = true, features = [
     "color",
     "derive",
     "env",

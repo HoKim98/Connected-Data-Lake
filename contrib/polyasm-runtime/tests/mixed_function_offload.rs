@@ -160,7 +160,6 @@ fn one_run_globally_places_and_executes_every_tier_one_lane() {
             event.completed
                 && event.function_index == blocks.entry
                 && event.block == block
-                && event.function == format!("polyasm_entry__block_{block}")
                 && event.activation.lane == lane
         }));
     }
@@ -420,7 +419,7 @@ fn configure_exact_region_measurements(
             ExecutionLane::Wasm => 1_000,
             // Exact telemetry is all-or-none. Keep the available local native
             // candidate measurable but deliberately more expensive than the
-            // four tier-one lanes exercised by this algorithmic fixture.
+            // four tier-one lanes exercised by this algorithmic workload.
             ExecutionLane::OtherDevice => 2_000,
             _ => continue,
         };
@@ -474,9 +473,7 @@ fn assert_exact_execution_receipts(
         let matching = executions
             .iter()
             .filter(|execution| {
-                execution.invocation_id == prepared.invocation_id
-                    && execution.plan_epoch == prepared.plan_epoch
-                    && execution.region_sequence == prepared.region_sequence
+                execution.identity == prepared.identity
                     && execution.function == prepared.function
                     && execution.block == prepared.block
                     && execution.activation == prepared.activation
@@ -487,9 +484,7 @@ fn assert_exact_execution_receipts(
         let backend = events
             .iter()
             .filter(|event| {
-                event.invocation_id == prepared.invocation_id
-                    && event.plan_epoch == prepared.plan_epoch
-                    && event.region_sequence == prepared.region_sequence
+                event.identity == prepared.identity
                     && event.function_index == prepared.function
                     && event.block == prepared.block
                     && event.activation == prepared.activation

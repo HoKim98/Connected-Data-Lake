@@ -51,8 +51,8 @@ impl NativeAotCompiler {
     }
 
     /// Emits relocation-free raw code. Calls and runtime operations fail
-    /// closed. Memory-bearing functions receive the pinned guest base as a
-    /// hidden first parameter; pure functions retain their source ABI.
+    /// closed. Memory-bearing functions receive the caller's stable guest base
+    /// as a hidden first parameter; pure functions retain their source ABI.
     pub fn compile(
         &self,
         function: &Function,

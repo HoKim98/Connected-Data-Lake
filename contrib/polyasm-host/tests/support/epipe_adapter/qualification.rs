@@ -203,9 +203,7 @@ fn qualify_lane(
         || !event.completed
         || event.device != execution.device
         || event.function_index != execution.function
-        || event.invocation_id != execution.invocation_id
-        || event.plan_epoch != execution.plan_epoch
-        || event.region_sequence != execution.region_sequence
+        || event.identity != execution.identity
         || Some(event.scope) != execution.scope
         || event.target != execution.target
     {
@@ -213,7 +211,7 @@ fn qualify_lane(
     }
 
     println!(
-        "POLYASM_EPIPE_LANE_QUALIFICATION v=1 lane={} environment=isolated-optimal challenge={challenge} output={} plan_optimal=true integrity=verified selected_prepared=1 selected_executed=1 selected_completed=1 scope={} device={} backend={} terminal=success",
+        "POLYASM_EPIPE_LANE_QUALIFICATION v=1 lane={} environment=synthetic-isolated-optimal challenge={challenge} output={} plan_optimal=true integrity=verified selected_prepared=1 selected_executed=1 selected_completed=1 scope={} device={} backend={} terminal=success",
         lane_name(lane),
         output[0].bits(),
         scope_name(expected_scope),
@@ -389,9 +387,7 @@ fn execution_matches(
         && execution.block == prepared.block
         && execution.device == prepared.device
         && execution.function == prepared.function
-        && execution.invocation_id == prepared.invocation_id
-        && execution.plan_epoch == prepared.plan_epoch
-        && execution.region_sequence == prepared.region_sequence
+        && execution.identity == prepared.identity
         && execution.scope == prepared.scope
         && execution.target == prepared.target
 }

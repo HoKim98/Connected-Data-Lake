@@ -33,7 +33,7 @@ runtime = [
     "wasm-direct-core/builtins-fs",
     "wasm-direct-core/builtins-pipe",
     "wasm-direct-core/builtins-socket",
-    "wasm-direct-core/edma-blocking",
+    "wasm-direct-core/runtime",
 ]
 std = []
 
@@ -41,9 +41,11 @@ std = []
 polyasm-runtime = { path = "../polyasm-runtime", default-features = false }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
     "alloc",
+    "foreign-lang-items",
 ] }
 
 [dev-dependencies]
+demo-cxl-guest-runner = { path = "../demo-cxl-guest-runner" }
 dynstat = { path = "../../crates/dynstat" }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
     "builtins-epipe",

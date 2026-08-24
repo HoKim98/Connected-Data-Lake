@@ -3,9 +3,9 @@ extern crate alloc;
 use alloc::{format, vec::Vec};
 
 use polyasm::{
-    DebugLocation, Function, Hint, Instruction as PolyInstruction, Module,
-    Opcode, Register as PolyRegister, Source, SourceLanguage, UNUSED_REGISTER,
-    ValueType, limits,
+    DebugLocation, DebugScope, Function, Hint, Instruction as PolyInstruction,
+    Module, Opcode, Register as PolyRegister, Source, SourceLanguage,
+    UNUSED_REGISTER, ValueType, limits,
 };
 use wasm_direct_core::{error::bail, result::Result};
 
@@ -104,6 +104,7 @@ fn emit_function(
 
     if let Some(source_index) = source_index {
         output.set_source(Some(source_index));
+        output.push_debug_scope(DebugScope::new(None));
         for (pc, instruction) in instructions.iter().enumerate() {
             let pc = u32::try_from(pc).map_err(|_| {
                 wasm_direct_core::error::error!(

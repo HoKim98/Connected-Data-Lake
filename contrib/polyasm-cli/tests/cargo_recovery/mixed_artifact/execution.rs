@@ -3,15 +3,24 @@ use std::collections::BTreeSet;
 use crate::test_support::*;
 
 use super::{
-    embedded_graph::{OperationAnchor, specialized_function_block},
+    embedded_graph::{
+        OperationAnchor, specialized_function_block,
+        specialized_function_blocks,
+    },
     entry_evidence::assert_complete_reachable_evidence,
     lane_evidence::{ExpectedTarget, LaneEvidence, assert_joined_lane},
-    report::{parse_report_field, report_field, required_report_field},
+    report::{
+        assert_report_schema_controls, parse_report_field, report_field,
+        required_report_field,
+    },
     runtime_contract::assert_runtime_clock_runs,
 };
 
 pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
-    let module = polyasm::decode(&fs::read(artifact).unwrap()).unwrap();
+    let artifact_bytes = fs::read(artifact).unwrap();
+    let artifact_digest =
+        polyasm_compiler::ModuleDigest::from_bytes(&artifact_bytes).to_string();
+    let module = polyasm::decode(&artifact_bytes).unwrap();
     let lowered = lower_module(&module).unwrap();
     let specialized = specialize_closed_calls(&lowered).unwrap();
     let entry = specialized.entry.unwrap();
@@ -28,38 +37,80 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
             .unwrap_or_else(|| panic!("mixed artifact lost {name}"))
             as u32
     };
-    let anchored_block = |function: u32, anchor: OperationAnchor| {
-        let blocks = specialized.functions[function as usize]
-            .blocks
-            .iter()
-            .enumerate()
-            .filter_map(|(block, body)| {
-                body.instructions
-                    .iter()
-                    .any(|instruction| anchor.matches(instruction))
-                    .then_some(block as u32)
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(blocks.len(), 1, "non-unique lane anchor: {blocks:?}");
-        blocks[0]
-    };
-    let raw = source_function("ebpf_only_u32");
-    let user = source_function("ebpf_user_only");
-    let verilog = source_function("verilog_only");
-    let wasm = source_function("wasm_only_bits");
-    let raw_block = specialized_function_block(
+    let raw_identity = specialized_function_block(
         &module,
         &lowered,
         &specialized,
-        "ebpf_only_u32",
+        "polyasm_entry",
         "ebpf_only",
         OperationAnchor::Const(Immediate::I32(42)),
-    )
-    .entry_block;
+    );
+    let user_identity = specialized_function_block(
+        &module,
+        &lowered,
+        &specialized,
+        "polyasm_entry",
+        "ebpf_user_only",
+        OperationAnchor::LoadLittleU32,
+    );
+    let verilog_identity = specialized_function_block(
+        &module,
+        &lowered,
+        &specialized,
+        "polyasm_entry",
+        "verilog_only",
+        OperationAnchor::BinaryImmediate {
+            operator: BinaryOperator::DivUnsigned,
+            ty: GraphValueType::U32,
+            rhs: Immediate::U32(31),
+        },
+    );
+    let wasm_identity = specialized_function_block(
+        &module,
+        &lowered,
+        &specialized,
+        "polyasm_entry",
+        "wasm_only_bits",
+        OperationAnchor::Reinterpret {
+            order: ByteOrder::Little,
+            ty: GraphValueType::U32,
+        },
+    );
+    let difference_identities = specialized_function_blocks(
+        &module,
+        &lowered,
+        &specialized,
+        "polyasm_entry",
+        "tier_difference",
+        OperationAnchor::Binary {
+            operator: BinaryOperator::Xor,
+            ty: GraphValueType::U32,
+        },
+    );
+    for (identity, source) in [
+        (raw_identity, "ebpf_only"),
+        (user_identity, "ebpf_user_only"),
+        (verilog_identity, "verilog_only"),
+        (wasm_identity, "wasm_only_bits"),
+    ] {
+        assert_eq!(
+            identity.source_function,
+            source_function(source),
+            "embedded {source} block lost its direct source function"
+        );
+    }
+    assert_eq!(
+        difference_identities.len(),
+        14,
+        "entry lost one of its fourteen exact embedded tier comparisons"
+    );
+    assert!(difference_identities.iter().all(|identity| {
+        identity.source_function == source_function("tier_difference")
+    }));
     let lanes = [
         (
-            raw,
-            raw_block,
+            entry,
+            raw_identity.entry_block,
             "EbpfKernel",
             LaneEvidence::retained(
                 "ebpf_only_u32",
@@ -69,8 +120,8 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
             ),
         ),
         (
-            user,
-            anchored_block(user, OperationAnchor::LoadLittleU32),
+            entry,
+            user_identity.entry_block,
             "EbpfUser",
             LaneEvidence::retained(
                 "ebpf_user_only",
@@ -80,15 +131,8 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
             ),
         ),
         (
-            verilog,
-            anchored_block(
-                verilog,
-                OperationAnchor::BinaryImmediate {
-                    operator: BinaryOperator::DivUnsigned,
-                    ty: GraphValueType::U32,
-                    rhs: Immediate::U32(31),
-                },
-            ),
+            entry,
+            verilog_identity.entry_block,
             "VerilogEmulator",
             LaneEvidence::retained(
                 "verilog_only",
@@ -102,12 +146,17 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
             ),
         ),
         (
-            wasm,
-            specialized.functions[wasm as usize].entry,
+            entry,
+            wasm_identity.entry_block,
             "Wasm",
-            LaneEvidence::wasm(
+            LaneEvidence::retained(
                 "wasm_only_bits",
-                OperationAnchor::Const(Immediate::F32(3.75_f32.to_bits())),
+                OperationAnchor::Reinterpret {
+                    order: ByteOrder::Little,
+                    ty: GraphValueType::U32,
+                },
+                ExpectedTarget::Wasm,
+                "UserSpace",
             ),
         ),
     ];
@@ -115,12 +164,18 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
         .iter()
         .map(|&(function, block, lane, _)| ((function, block), lane))
         .collect::<BTreeMap<_, _>>();
+    assert_eq!(
+        desired.len(),
+        lanes.len(),
+        "mixed lanes did not retain four distinct embedded entry blocks"
+    );
 
     let mut plan = privileged_polytime();
     plan.arg("plan").arg(artifact);
     let plan = run_required(&mut plan, "reachable mixed telemetry preflight");
     let plan = String::from_utf8(plan.stdout).unwrap();
-    let telemetry = algorithmic_exact_metric_fixture(&plan, &desired);
+    let telemetry =
+        algorithmic_exact_metric_fixture(&plan, &desired, &artifact_digest);
     let metrics_directory = TemporaryDirectory::new();
     let metrics = metrics_directory.path().join("reachable-mixed-exact.prom");
     fs::write(&metrics, telemetry).unwrap();
@@ -132,6 +187,7 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
         .arg(&metrics);
     let output = run_required(&mut run, "one reachable mixed-device run");
     let stdout = String::from_utf8(output.stdout).unwrap();
+    assert_report_schema_controls(&stdout);
     assert!(stdout.lines().any(|line| {
         line.starts_with("placement:")
             && report_field(line, "optimal") == Some("true")
@@ -143,7 +199,14 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
     assert_exhaustive_objective(&stdout);
     assert_selected_lanes(&stdout, &desired);
     for &(function, block, _, lane) in &lanes {
-        assert_joined_lane(&stdout, &module, function, block, lane);
+        assert_joined_lane(
+            &stdout,
+            &module,
+            &artifact_digest,
+            function,
+            block,
+            lane,
+        );
     }
 
     let mut reachable = vec![false; specialized.functions.len()];
@@ -162,29 +225,15 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
         }
     }
     assert_complete_reachable_evidence(&stdout, &specialized, &reachable);
-    for name in [
-        "polyasm_entry",
-        "ebpf_only_u32",
-        "ebpf_compatible",
-        "ebpf_user_only",
-        "verilog_only",
-        "universal",
-        "static_function_choice",
-        "static_closure_choice",
-        "static_current_function_choice",
-        "static_current_closure_choice",
-        "static_safe_function_choice",
-        "wasm_only_bits",
-        "fixed_pointer_filter",
-        "fixed_chunk_sum",
-        "generic_registered",
-        "tier_difference",
-    ] {
-        assert!(
-            reachable[source_function(name) as usize],
-            "{name} is not reachable"
-        );
-    }
+    assert_eq!(
+        reachable
+            .iter()
+            .enumerate()
+            .filter_map(|(function, &reached)| reached.then_some(function))
+            .collect::<Vec<_>>(),
+        vec![entry as usize],
+        "closed mixed callees were not represented solely by their embedded entry graphs"
+    );
     for (function, reached) in reachable.into_iter().enumerate() {
         let function = function.to_string();
         let prepared = stdout
@@ -212,12 +261,27 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
             }));
         }
     }
-    let difference = source_function("tier_difference").to_string();
-    assert!(stdout.lines().any(|line| {
-        line.starts_with("prepared:")
-            && report_field(line, "function") == Some(&difference)
-            && report_field(line, "visits") == Some("14")
-    }));
+    let entry = entry.to_string();
+    let difference_blocks = difference_identities
+        .iter()
+        .map(|identity| identity.entry_block.to_string())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(difference_blocks.len(), 14);
+    let difference_preparations = stdout
+        .lines()
+        .filter(|line| {
+            line.starts_with("prepared:")
+                && report_field(line, "function") == Some(&entry)
+                && report_field(line, "block")
+                    .is_some_and(|block| difference_blocks.contains(block))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(difference_preparations.len(), 14);
+    assert!(
+        difference_preparations
+            .iter()
+            .all(|line| { report_field(line, "visits") == Some("1") })
+    );
     assert_eq!(
         stdout.lines().next_back(),
         Some("0"),
@@ -350,6 +414,7 @@ impl ExactCandidate {
 fn algorithmic_exact_metric_fixture(
     plan: &str,
     desired: &BTreeMap<(u32, u32), &'static str>,
+    artifact_digest: &str,
 ) -> String {
     // These deterministic values are an algorithmic contract fixture, not a
     // physical-device benchmark or a production performance claim. The test
@@ -388,6 +453,12 @@ fn algorithmic_exact_metric_fixture(
     assert!(
         !candidates.is_empty(),
         "preflight has no exact candidates:\n{plan}"
+    );
+    assert!(
+        candidates
+            .iter()
+            .all(|candidate| candidate.artifact.as_str() == artifact_digest),
+        "preflight exact telemetry is not bound to the loaded artifact",
     );
     for (&region, &lane) in desired {
         assert!(

@@ -2,28 +2,17 @@
 
 extern crate alloc;
 
-#[path = "ebpf_machine/api.rs"]
 mod api;
-#[path = "ebpf_machine/arithmetic.rs"]
 mod arithmetic;
-#[path = "ebpf_machine/control.rs"]
 mod control;
-#[path = "ebpf_machine/execution.rs"]
 mod execution;
-#[path = "ebpf_machine/guest.rs"]
 mod guest;
-#[path = "ebpf_machine/host.rs"]
 mod host;
-#[path = "ebpf_machine/memory.rs"]
 mod memory;
-#[path = "ebpf_machine/model.rs"]
 mod model;
-#[path = "ebpf_machine/state.rs"]
 mod state;
 #[cfg(test)]
-#[path = "ebpf_machine/tests.rs"]
 mod tests;
-#[path = "ebpf_machine/validation.rs"]
 mod validation;
 
 #[cfg(test)]

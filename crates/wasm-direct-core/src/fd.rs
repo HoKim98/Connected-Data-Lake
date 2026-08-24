@@ -257,7 +257,7 @@ mod owned {
     impl IntoRawFd for CowFd {
         #[inline]
         fn into_raw_fd(self) -> RawFd {
-            self.fd.into_raw_fd()
+            mem::ManuallyDrop::new(self).fd.into_raw_fd()
         }
     }
 
@@ -290,9 +290,10 @@ mod owned {
                     let _ = unsafe { ::libc::close(fd) };
                 },
                 feature = "runtime" => {
+                    let fd = self.as_raw_fd();
                     crate::runtime::spawn_local(async move {
                         // ignore errors
-                        ::core::mem::drop(crate::builtins::pipe::close(fd));
+                        let _ = crate::builtins::pipe::close(fd).await;
                     });
                 },
                 _ => panic!("must call `CowFd::close`"),
@@ -302,3 +303,198 @@ mod owned {
 }
 #[cfg(feature = "builtins-pipe")]
 pub use self::owned::{CowFd, OwnedFd};
+
+#[cfg(all(
+    test,
+    feature = "builtins-pipe",
+    feature = "runtime",
+    not(feature = "sys")
+))]
+mod tests {
+    use core::{
+        ffi::c_void,
+        future::Future,
+        pin::Pin,
+        sync::atomic::{AtomicI32, AtomicUsize, Ordering},
+        task::{Context, Poll},
+    };
+
+    use crate::{
+        builtins::pipe::{self, Pipe, PipeModule},
+        default::TryDefault,
+        edma::link::LinkGuard,
+        error::error,
+        pipe::Pipe2,
+        result::Result,
+        runtime::{LocalRuntime, WorkHandle, WorkId, WorkModule},
+    };
+
+    use super::{CowFd, Fd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
+
+    static CLOSE_COUNT: AtomicUsize = AtomicUsize::new(0);
+    static LAST_CLOSED: AtomicI32 = AtomicI32::new(-1);
+
+    #[derive(Default)]
+    struct CloseOnlyPipe {
+        guard: Option<LinkGuard<dyn PipeModule>>,
+    }
+
+    impl Future for CloseOnlyPipe {
+        type Output = ();
+
+        #[inline]
+        fn poll(
+            self: Pin<&mut Self>,
+            _cx: &mut Context<'_>,
+        ) -> Poll<Self::Output> {
+            Poll::Pending
+        }
+    }
+
+    impl WorkHandle for CloseOnlyPipe {}
+
+    impl WorkModule for CloseOnlyPipe {
+        fn start(&mut self, id: WorkId) -> Result<()> {
+            let guard = unsafe { pipe::__link_runtime(id, self)? };
+            self.guard = Some(guard);
+            Ok(())
+        }
+    }
+
+    impl Pipe for CloseOnlyPipe {
+        async fn close(&self, fd: RawFd) -> Result<()> {
+            LAST_CLOSED.store(fd, Ordering::SeqCst);
+            CLOSE_COUNT.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        }
+
+        async fn copy_piped(
+            &self,
+            _src: RawFd,
+            _src_offset: i64,
+            _dst: RawFd,
+            _dst_offset: i64,
+            _count: u64,
+        ) -> Result<u64> {
+            unsupported()
+        }
+
+        async fn get_max_pipe_size(&self) -> Result<i32> {
+            unsupported()
+        }
+
+        async fn get_pipe_size(&self, _fd: RawFd) -> Result<i32> {
+            unsupported()
+        }
+
+        async fn pipe2_raw(&self, _size: i32) -> Result<Pipe2<RawFd, RawFd>> {
+            unsupported()
+        }
+
+        async unsafe fn pread_raw(
+            &self,
+            _src: RawFd,
+            _src_offset: i64,
+            _dst: *mut c_void,
+            _count: u64,
+            _nonblock: bool,
+        ) -> Result<u64> {
+            unsupported()
+        }
+
+        async unsafe fn pwrite_raw(
+            &self,
+            _src: *const c_void,
+            _dst: RawFd,
+            _dst_offset: i64,
+            _count: u64,
+            _nonblock: bool,
+        ) -> Result<u64> {
+            unsupported()
+        }
+
+        async unsafe fn read_raw(
+            &self,
+            _src: RawFd,
+            _dst: *mut c_void,
+            _count: u64,
+            _nonblock: bool,
+        ) -> Result<u64> {
+            unsupported()
+        }
+
+        async fn splice(
+            &self,
+            _src: RawFd,
+            _src_offset: i64,
+            _dst: RawFd,
+            _dst_offset: i64,
+            _count: u64,
+            _nonblock: bool,
+        ) -> Result<u64> {
+            unsupported()
+        }
+
+        async unsafe fn write_raw(
+            &self,
+            _src: *const c_void,
+            _dst: RawFd,
+            _count: u64,
+            _nonblock: bool,
+        ) -> Result<u64> {
+            unsupported()
+        }
+    }
+
+    fn unsupported<T>() -> Result<T> {
+        Err(error!(Unsupported, "close-only test pipe"))
+    }
+
+    #[test]
+    fn runtime_fd_ownership_closes_exactly_once() {
+        CLOSE_COUNT.store(0, Ordering::SeqCst);
+        LAST_CLOSED.store(-1, Ordering::SeqCst);
+
+        let mut runtime = LocalRuntime::try_default().unwrap();
+        runtime
+            .spawn_local_module(CloseOnlyPipe::default())
+            .unwrap();
+        runtime.block_on(async {
+            let owned = unsafe { OwnedFd::from_raw_fd(41).unwrap() };
+            drop(CowFd::from(owned));
+            crate::future::yield_now().await;
+            crate::future::yield_now().await;
+        });
+        assert_eq!(CLOSE_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(LAST_CLOSED.load(Ordering::SeqCst), 41);
+
+        runtime.block_on(async {
+            let borrowed = unsafe { Fd::from_raw_fd(43).unwrap() };
+            drop(CowFd::from(borrowed));
+            crate::future::yield_now().await;
+            crate::future::yield_now().await;
+        });
+        assert_eq!(CLOSE_COUNT.load(Ordering::SeqCst), 1);
+        assert_eq!(LAST_CLOSED.load(Ordering::SeqCst), 41);
+
+        runtime.block_on(async {
+            let owned = unsafe { OwnedFd::from_raw_fd(47).unwrap() };
+            CowFd::from(owned).close().await.unwrap();
+            crate::future::yield_now().await;
+            crate::future::yield_now().await;
+        });
+        assert_eq!(CLOSE_COUNT.load(Ordering::SeqCst), 2);
+        assert_eq!(LAST_CLOSED.load(Ordering::SeqCst), 47);
+
+        let transferred = runtime.block_on(async {
+            let owned = unsafe { OwnedFd::from_raw_fd(53).unwrap() };
+            let transferred = CowFd::from(owned).into_raw_fd();
+            crate::future::yield_now().await;
+            crate::future::yield_now().await;
+            transferred
+        });
+        assert_eq!(transferred, 53);
+        assert_eq!(CLOSE_COUNT.load(Ordering::SeqCst), 2);
+        assert_eq!(LAST_CLOSED.load(Ordering::SeqCst), 47);
+    }
+}

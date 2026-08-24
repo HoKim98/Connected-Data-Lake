@@ -1,4 +1,4 @@
-//! Fixed-memory execution of linked PolyASM Pulley sections.
+//! Fixed-memory execution of linked PolyASM portable executables.
 
 extern crate alloc;
 
@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 use core::ops::Range;
 
 use polyasm::{Module, Opcode};
-use polyasm_format::{Header, SectionKind, pulley, syscall::Id};
+use polyasm_format::{Header, SectionKind, executable, syscall::Id};
 
 use crate::{
     error::{Error, ErrorKind, Result},
@@ -22,16 +22,26 @@ use crate::{
     limits::Limits,
 };
 
-use self::{decode::Program, link::LinkedImage, memory::Memory};
+use self::{
+    decode::Program,
+    link::LinkedImage,
+    memory::{Memory, private_stack_pages},
+};
 
 #[cfg(feature = "compiler")]
 pub use self::work::{
     WorkDemand, WorkExecutionEvidence, WorkExecutionSummary,
-    WorkInvocationEvidence, WorkPollDemand,
+    WorkInvocationEvidence, WorkLaneReceipt, WorkOutputIdentity,
+    WorkOutputKind, WorkOutputReceipt, WorkPollDemand,
+    WorkSelectedExecutionEngine, WorkSelectedExecutionReceipt,
+    WorkSelectedOutputReceipt,
 };
 pub use self::{
     hostcall::{HostAdapter, PortableHost, UnsupportedPortableHost},
-    memory::{PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES, PortableGuestMemory},
+    memory::{
+        PORTABLE_MAX_MEMORY_PAGES, PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES,
+        PortableGuestMemory,
+    },
     work::{PolyasmWork, PolyasmWorkModule, PolyasmWorkTemplate, WorkHost},
 };
 pub(crate) use self::{
@@ -39,11 +49,11 @@ pub(crate) use self::{
     memory::Memory as DomainMemory,
 };
 
-/// A verified, numerically linked Pulley execution image.
+/// A verified, numerically linked PolyASM execution image.
 #[derive(Clone, Debug)]
 pub struct PortableArtifact {
     data: Vec<u8>,
-    entry: u32,
+    entry: Option<u32>,
     imports: Vec<Id>,
     lifecycle: Option<polyasm_format::work::Table>,
     pages: u32,
@@ -65,7 +75,10 @@ impl PortableArtifact {
                 instruction.opcode == Opcode::PortableFallback
             })
         });
-        if !has_fallback && !has_initialized_data(module)? {
+        let has_work = module.sections().iter().any(|section| {
+            section.standardized_kind() == Some(SectionKind::WorkLifecycle)
+        });
+        if !has_fallback && !has_work && !has_initialized_data(module)? {
             return Ok(None);
         }
         let function_count =
@@ -86,6 +99,9 @@ impl PortableArtifact {
         sections: &[polyasm_format::Section],
     ) -> Result<Self> {
         let pages = header.memory_pages();
+        if !private_stack_pages(pages) {
+            return Err(invalid());
+        }
         let LinkedImage {
             data,
             entry,
@@ -205,18 +221,18 @@ impl PortableArtifact {
 fn has_initialized_data(module: &Module) -> Result<bool> {
     let mut initialized = false;
     for section in module.sections() {
-        if section.standardized_kind() != Some(SectionKind::Pulley32) {
+        if section.standardized_kind() != Some(SectionKind::PolyasmExecutable) {
             continue;
         }
-        let image = pulley::decode(section).map_err(|_| invalid())?;
+        let image = executable::decode(section).map_err(|_| invalid())?;
         initialized |= image.data().iter().any(|data| !data.bytes().is_empty());
     }
     Ok(initialized)
 }
 
-/// One fixed-memory Pulley execution instance.
+/// One fixed-memory PolyASM-machine execution instance.
 pub struct PortableInstance<M, H> {
-    entry: u32,
+    entry: Option<u32>,
     host: H,
     memory: Memory<M>,
     program: Program,
@@ -233,11 +249,12 @@ where
         args: &[u64],
         limits: Limits,
     ) -> Result<u64> {
+        let entry = self.entry.ok_or_else(invalid)?;
         machine::invoke(
             &self.program,
             &mut self.memory,
             &mut self.host,
-            self.entry,
+            entry,
             args,
             limits,
         )
@@ -307,11 +324,15 @@ fn invalid() -> Error {
 mod tests {
     use alloc::{vec, vec::Vec};
 
-    use polyasm::{ByteOrder, Function, Instruction, ValueType};
-    use polyasm_format::pulley::{
-        AbiParam, AbiType, AtomicOperation, CallConv, Data,
-        Function as PulleyFunction, Image, Linkage, Relocation, RelocationKind,
-        RelocationTarget,
+    use polyasm::{
+        ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, ByteOrder,
+        Function, Instruction, Opcode, ValueType,
+    };
+    use polyasm_format::executable::{
+        self, AbiParam, AtomicOperation, CallingConvention, Data,
+        Function as ExecutableFunction, Image, InstructionRecord,
+        InstructionStream, Linkage, Opcode as ExecutableOpcode, Relocation,
+        RelocationKind, RelocationTarget, ScalarType,
     };
 
     use super::*;
@@ -319,10 +340,66 @@ mod tests {
         Interpreter, Value, memory::LinearMemory, syscall::UnsupportedHost,
     };
 
+    fn explicit_function(
+        name: &str,
+        params: Vec<ValueType>,
+        result: Option<ValueType>,
+        registers: Vec<ValueType>,
+        code: Vec<Instruction>,
+    ) -> Function {
+        let mut function = Function::new(name, params, result, registers, code);
+        let root_capabilities = if matches!(
+            function.code(),
+            [instruction] if instruction.opcode == Opcode::PortableFallback
+        ) {
+            0
+        } else {
+            ALWAYS_CAPABILITY_MASK
+        };
+        function.push_always_scope(AlwaysScope::new(
+            AlwaysScopeKind::Function,
+            u32::MAX,
+            u32::MAX,
+            root_capabilities,
+        ));
+        let starts = polyasm::always_block_starts(&function)
+            .expect("test fixture must have representable block starts");
+        for (block, &start) in starts.iter().enumerate() {
+            let end = starts
+                .get(block + 1)
+                .copied()
+                .unwrap_or(function.code().len() as u32);
+            let body_end = end
+                - u32::from(
+                    end.checked_sub(1)
+                        .and_then(|pc| function.code().get(pc as usize))
+                        .is_some_and(|instruction| {
+                            matches!(
+                                instruction.opcode,
+                                Opcode::Branch
+                                    | Opcode::BranchIf
+                                    | Opcode::PortableFallback
+                                    | Opcode::Return
+                                    | Opcode::Trap
+                            )
+                        }),
+                );
+            for pc in start..body_end {
+                function.push_always_scope(AlwaysScope::new(
+                    AlwaysScopeKind::Statement,
+                    block as u32,
+                    pc - start,
+                    ALWAYS_CAPABILITY_MASK,
+                ));
+            }
+        }
+        function
+    }
+
     #[test]
     fn domain_without_a_linked_image_serves_its_linear_memory() {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "entry",
             Vec::new(),
             Some(ValueType::U32),
@@ -370,7 +447,7 @@ mod tests {
     #[test]
     fn preserves_relocated_initialized_data_without_a_portable_fallback() {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "entry",
             Vec::new(),
             Some(ValueType::U32),
@@ -389,14 +466,20 @@ mod tests {
         }));
 
         let mut image = Image::new(0);
-        image.push_function(PulleyFunction::defined(
+        image.push_function(ExecutableFunction::defined(
             "entry",
             Linkage::Export,
-            CallConv::Fast,
+            CallingConvention::Fast,
             Vec::new(),
-            vec![AbiParam::normal(AbiType::I32)],
+            vec![AbiParam::normal(ScalarType::I32)],
             1,
-            vec![67, 0, 1],
+            InstructionStream::new(&[
+                InstructionRecord::new(ExecutableOpcode::Xone, 2, 1, vec![0])
+                    .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                    .unwrap(),
+            ])
+            .unwrap(),
             Vec::new(),
         ));
         image.push_data(Data::new(
@@ -426,7 +509,8 @@ mod tests {
             vec![0; 4],
             vec![Relocation::new(
                 0,
-                RelocationKind::Abs4,
+                0,
+                RelocationKind::Absolute32,
                 RelocationTarget::Data,
                 "b_value",
                 0,
@@ -434,7 +518,7 @@ mod tests {
                 0,
             )],
         ));
-        module.push_section(pulley::encode(&image).unwrap());
+        module.push_section(executable::encode(&image).unwrap());
 
         let artifact = PortableArtifact::for_domain(&module).unwrap().unwrap();
         assert_eq!(&artifact.data[4..8], &42_u32.to_le_bytes());
@@ -449,7 +533,7 @@ mod tests {
     #[test]
     fn domain_fallback_executes_a_mixed_float_integer_signature() {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "entry",
             vec![
                 ValueType::F32,
@@ -467,22 +551,33 @@ mod tests {
             vec![Instruction::portable_fallback(0)],
         ));
         let mut image = Image::new(0);
-        image.push_function(PulleyFunction::defined(
+        image.push_function(ExecutableFunction::defined(
             "entry",
             Linkage::Export,
-            CallConv::Fast,
+            CallingConvention::Fast,
             vec![
-                AbiParam::normal(AbiType::F32),
-                AbiParam::normal(AbiType::I32),
-                AbiParam::normal(AbiType::F64),
-                AbiParam::normal(AbiType::I64),
+                AbiParam::normal(ScalarType::F32),
+                AbiParam::normal(ScalarType::I32),
+                AbiParam::normal(ScalarType::F64),
+                AbiParam::normal(ScalarType::I64),
             ],
-            vec![AbiParam::normal(AbiType::F64)],
+            vec![AbiParam::normal(ScalarType::F64)],
             1,
-            vec![220, 42, 0, 0, 1, 1],
+            InstructionStream::new(&[
+                InstructionRecord::new(
+                    ExecutableOpcode::Fmov,
+                    5,
+                    3,
+                    vec![0, 1],
+                )
+                .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                    .unwrap(),
+            ])
+            .unwrap(),
             Vec::new(),
         ));
-        module.push_section(pulley::encode(&image).unwrap());
+        module.push_section(executable::encode(&image).unwrap());
         let mut interpreter = Interpreter::with_parts(
             &module,
             LinearMemory::new(1).unwrap(),

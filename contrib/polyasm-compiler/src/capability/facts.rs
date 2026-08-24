@@ -5,8 +5,9 @@ use alloc::vec::Vec;
 use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
-        BinaryOperator, Function, Immediate, Instruction, MemoryAddress,
-        Operand, UnaryOperator,
+        BinaryOperator, Function, Instruction, MemoryAddress, Operand,
+        UnaryOperator, integer_division_operators,
+        signed_integer_division_operators,
     },
 };
 
@@ -16,6 +17,31 @@ pub(super) const BACKEND_NATIVE: u8 = 1 << 0;
 pub(super) const BACKEND_RUST: u8 = 1 << 1;
 pub(super) const BACKEND_WASM: u8 = 1 << 2;
 const PORTABLE_BACKENDS: u8 = BACKEND_NATIVE | BACKEND_RUST | BACKEND_WASM;
+
+enum MemoryAddressClass {
+    Bounded(u64),
+    Stack,
+    Unbounded,
+}
+
+macro_rules! memory_address_class {
+    ($address:expr) => {
+        match $address {
+            MemoryAddress::Fixed(address) => {
+                MemoryAddressClass::Bounded(u64::from(address))
+            }
+            MemoryAddress::Register {
+                offset,
+                upper_bound: Some(upper_bound),
+                ..
+            } if offset >= 0 => {
+                MemoryAddressClass::Bounded(u64::from(upper_bound.get()))
+            }
+            MemoryAddress::Register { .. } => MemoryAddressClass::Unbounded,
+            MemoryAddress::Stack(_) => MemoryAddressClass::Stack,
+        }
+    };
+}
 
 #[derive(Copy, Clone, Debug)]
 pub(super) struct InstructionFacts {
@@ -69,7 +95,8 @@ impl InstructionFacts {
                 facts.backends = PORTABLE_BACKENDS;
             }
             Instruction::Unary { operator, ty, .. } => {
-                facts.float = ty.is_float();
+                facts.float = ty.is_float()
+                    || matches!(operator, UnaryOperator::Reinterpret(_));
                 facts.class = if facts.float {
                     InstructionClass::Float
                 } else {
@@ -80,8 +107,12 @@ impl InstructionFacts {
                         operator,
                         UnaryOperator::Not | UnaryOperator::Neg
                     );
-                facts.accelerator = true;
-                if !facts.float || matches!(operator, UnaryOperator::Neg) {
+                facts.accelerator =
+                    !matches!(operator, UnaryOperator::Reinterpret(_));
+                if matches!(operator, UnaryOperator::Reinterpret(_)) {
+                    facts.backends = PORTABLE_BACKENDS;
+                } else if !facts.float || matches!(operator, UnaryOperator::Neg)
+                {
                     facts.backends = PORTABLE_BACKENDS;
                 }
             }
@@ -93,13 +124,7 @@ impl InstructionFacts {
                     InstructionClass::Integer
                 };
                 facts.ebpf = !facts.float
-                    && !matches!(
-                        operator,
-                        BinaryOperator::DivSigned
-                            | BinaryOperator::DivUnsigned
-                            | BinaryOperator::RemSigned
-                            | BinaryOperator::RemUnsigned
-                    );
+                    && !matches!(operator, integer_division_operators!());
                 facts.accelerator = true;
                 if !facts.float
                     || matches!(
@@ -220,10 +245,7 @@ impl InstructionFacts {
 }
 
 fn legal_integer_divisor(operator: BinaryOperator, rhs: Operand) -> bool {
-    let signed = matches!(
-        operator,
-        BinaryOperator::DivSigned | BinaryOperator::RemSigned
-    );
+    let signed = matches!(operator, signed_integer_division_operators!());
     if !signed
         && !matches!(
             operator,
@@ -235,25 +257,17 @@ fn legal_integer_divisor(operator: BinaryOperator, rhs: Operand) -> bool {
     let Operand::Immediate(value) = rhs else {
         return false;
     };
-    match value {
-        Immediate::I32(value) => value != 0 && (!signed || value != -1),
-        Immediate::I64(value) => value != 0 && (!signed || value != -1),
-        Immediate::U32(value) => value != 0,
-        Immediate::U64(value) => value != 0,
-        Immediate::F32(_) | Immediate::F64(_) => true,
+    match value.integer_divisor_flags() {
+        Some((zero, negative_one)) => !zero && (!signed || !negative_one),
+        None => true,
     }
 }
 
 fn memory_backends(address: MemoryAddress, native_width: bool) -> u8 {
-    let backends = match address {
-        MemoryAddress::Fixed(_) => PORTABLE_BACKENDS,
-        MemoryAddress::Register {
-            offset,
-            upper_bound: Some(_),
-            ..
-        } if offset >= 0 => PORTABLE_BACKENDS,
-        MemoryAddress::Register { .. } => BACKEND_RUST | BACKEND_WASM,
-        MemoryAddress::Stack(_) => 0,
+    let backends = match memory_address_class!(address) {
+        MemoryAddressClass::Bounded(_) => PORTABLE_BACKENDS,
+        MemoryAddressClass::Unbounded => BACKEND_RUST | BACKEND_WASM,
+        MemoryAddressClass::Stack => 0,
     };
     if native_width {
         backends
@@ -280,14 +294,9 @@ pub(super) fn validate_native_memory(
                     .filter(|&pages| pages != 0)
                     .ok_or(Error::new(ErrorKind::InvalidMemory))?,
             ) * polyasm::PAGE_SIZE as u64;
-            let upper_bound = match address {
-                MemoryAddress::Fixed(address) => u64::from(address),
-                MemoryAddress::Register {
-                    offset,
-                    upper_bound: Some(upper_bound),
-                    ..
-                } if offset >= 0 => u64::from(upper_bound.get()),
-                MemoryAddress::Register { .. } | MemoryAddress::Stack(_) => {
+            let upper_bound = match memory_address_class!(address) {
+                MemoryAddressClass::Bounded(upper_bound) => upper_bound,
+                MemoryAddressClass::Stack | MemoryAddressClass::Unbounded => {
                     return Err(Error::new(ErrorKind::InvalidMemory)
                         .at_block(block as u32)
                         .at_instruction(instruction as u32));
@@ -322,15 +331,10 @@ pub(super) fn validate_static_memory_upper(
                 }
                 _ => continue,
             };
-            let upper_bound = match address {
-                MemoryAddress::Stack(_) => continue,
-                MemoryAddress::Fixed(address) => u64::from(address),
-                MemoryAddress::Register {
-                    offset,
-                    upper_bound: Some(upper_bound),
-                    ..
-                } if offset >= 0 => u64::from(upper_bound.get()),
-                MemoryAddress::Register { .. } => {
+            let upper_bound = match memory_address_class!(address) {
+                MemoryAddressClass::Bounded(upper_bound) => upper_bound,
+                MemoryAddressClass::Stack => continue,
+                MemoryAddressClass::Unbounded => {
                     errors.push(
                         Error::new(ErrorKind::InvalidMemory)
                             .at_block(block as u32)
@@ -361,8 +365,29 @@ mod tests {
         memory_backends,
     };
     use crate::graph::{
-        Function, Instruction, MemoryAddress, MemoryWidth, Signature, ValueType,
+        Function, Instruction, MemoryAddress, MemoryWidth, Signature,
+        UnaryOperator, ValueType,
     };
+
+    #[test]
+    fn reinterpret_is_portable_but_not_a_hardware_instruction() {
+        let mut function = Function::new("reinterpret", Signature::default());
+        function.registers.extend([ValueType::F32, ValueType::U32]);
+        let facts = InstructionFacts::new(
+            &function,
+            &Instruction::Unary {
+                operator: UnaryOperator::Reinterpret(polyasm::ByteOrder::Big),
+                ty: ValueType::U32,
+                dst: 1,
+                src: 0,
+            },
+        );
+
+        assert_eq!(facts.backends, super::PORTABLE_BACKENDS);
+        assert!(!facts.ebpf);
+        assert!(!facts.accelerator);
+        assert!(!facts.verilog);
+    }
 
     #[test]
     fn fixed_integer_load_store_are_user_ebpf_instruction_facts() {

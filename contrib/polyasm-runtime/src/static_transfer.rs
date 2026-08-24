@@ -255,14 +255,65 @@ const fn unsupported(function: u32, pc: u32) -> Error {
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+
     use super::*;
     use crate::{LinearMemory, LoopbackHost};
 
     const MESSAGE: &[u8; 8] = b"transfer";
 
+    fn explicit_function(
+        name: &str,
+        params: Vec<polyasm::ValueType>,
+        result: Option<polyasm::ValueType>,
+        registers: Vec<polyasm::ValueType>,
+        code: Vec<polyasm::Instruction>,
+    ) -> polyasm::Function {
+        let mut function =
+            polyasm::Function::new(name, params, result, registers, code);
+        function.push_always_scope(polyasm::AlwaysScope::new(
+            polyasm::AlwaysScopeKind::Function,
+            u32::MAX,
+            u32::MAX,
+            polyasm::ALWAYS_CAPABILITY_MASK,
+        ));
+        let starts = polyasm::always_block_starts(&function)
+            .expect("test fixture must have representable block starts");
+        for (block, &start) in starts.iter().enumerate() {
+            let end = starts
+                .get(block + 1)
+                .copied()
+                .unwrap_or(function.code().len() as u32);
+            let body_end = end
+                - u32::from(
+                    end.checked_sub(1)
+                        .and_then(|pc| function.code().get(pc as usize))
+                        .is_some_and(|instruction| {
+                            matches!(
+                                instruction.opcode,
+                                polyasm::Opcode::Branch
+                                    | polyasm::Opcode::BranchIf
+                                    | polyasm::Opcode::PortableFallback
+                                    | polyasm::Opcode::Return
+                                    | polyasm::Opcode::Trap
+                            )
+                        }),
+                );
+            for pc in start..body_end {
+                function.push_always_scope(polyasm::AlwaysScope::new(
+                    polyasm::AlwaysScopeKind::Statement,
+                    block as u32,
+                    pc - start,
+                    polyasm::ALWAYS_CAPABILITY_MASK,
+                ));
+            }
+        }
+        function
+    }
+
     fn transfer_module() -> polyasm::Module {
         let mut module = polyasm::Module::new(1);
-        module.push_function(polyasm::Function::new(
+        module.push_function(explicit_function(
             "transfer",
             vec![],
             None,
@@ -329,7 +380,7 @@ mod tests {
     #[test]
     fn preserves_both_explicit_store_orders_in_the_aot_plan() {
         let mut module = polyasm::Module::new(1);
-        module.push_function(polyasm::Function::new(
+        module.push_function(explicit_function(
             "orders",
             vec![],
             None,

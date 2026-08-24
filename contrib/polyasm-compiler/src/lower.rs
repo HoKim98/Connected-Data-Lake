@@ -11,9 +11,10 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
         AtomicOperator, BasicBlock, BinaryOperator, BlockId, BranchLikelihood,
-        CallableKind, CompareOperator, DebugSource, Function, Immediate,
-        Instruction, MemoryWidth, Module, Operand, Signature, SourceMapping,
-        Terminator, UnaryOperator, ValueType,
+        CallableKind, CompareOperator, DebugProjection, DebugRange, DebugScope,
+        DebugSource, DebugVariable, Function, Immediate, Instruction,
+        MemoryWidth, Module, Operand, Signature, SourceMapping, Terminator,
+        UnaryOperator, ValueType,
     },
 };
 
@@ -64,12 +65,17 @@ pub fn lower_module_with_block_starts(
     Ok((
         Module {
             functions: lowered.into_iter().map(|item| item.function).collect(),
-            entry: Some(module.entry()),
+            entry: lowered_module_entry(module.entry()),
             memory_pages: module.memory_pages(),
             debug,
         },
         block_starts,
     ))
+}
+
+#[inline]
+const fn lowered_module_entry(entry: u32) -> Option<u32> {
+    if entry == u32::MAX { None } else { Some(entry) }
 }
 
 fn retained_block_starts(lowered: &LoweredFunction) -> Vec<u32> {
@@ -87,6 +93,56 @@ fn retained_block_starts(lowered: &LoweredFunction) -> Vec<u32> {
 #[inline]
 pub fn lower_function(function: &polyasm::Function) -> Result<Function> {
     lower_function_with_memory(function, None, None).map(|item| item.function)
+}
+
+#[cfg(test)]
+pub(crate) fn explicit_function(
+    name: impl Into<alloc::string::String>,
+    params: Vec<polyasm::ValueType>,
+    result: Option<polyasm::ValueType>,
+    registers: Vec<polyasm::ValueType>,
+    code: Vec<polyasm::Instruction>,
+) -> polyasm::Function {
+    let mut function =
+        polyasm::Function::new(name, params, result, registers, code);
+    function.push_always_scope(polyasm::AlwaysScope::new(
+        polyasm::AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        polyasm::ALWAYS_CAPABILITY_MASK,
+    ));
+    // Test bytecode is a serialized-domain fixture: its statement proofs must
+    // obey the same complete, normalized scope contract as production output.
+    let starts = polyasm::always_block_starts(&function)
+        .expect("test fixture must have representable block starts");
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let statements = end
+            - u32::from(function.code().get(end as usize - 1).is_some_and(
+                |instruction| {
+                    matches!(
+                        instruction.opcode,
+                        polyasm::Opcode::Branch
+                            | polyasm::Opcode::BranchIf
+                            | polyasm::Opcode::PortableFallback
+                            | polyasm::Opcode::Return
+                            | polyasm::Opcode::Trap
+                    )
+                },
+            ));
+        for instruction in start..statements {
+            function.push_always_scope(polyasm::AlwaysScope::new(
+                polyasm::AlwaysScopeKind::Statement,
+                block as u32,
+                instruction - start,
+                polyasm::ALWAYS_CAPABILITY_MASK,
+            ));
+        }
+    }
+    function
 }
 
 struct LoweredFunction {
@@ -243,7 +299,49 @@ fn lower_function_with_memory(
                 | Capability::LlvmBridge.bit()
         },
     );
-    let callable_kind = source_callable_kind(function.always_scopes());
+    let callable_kind = source_callable_kind(function)?;
+    let debug_scopes = function
+        .debug_scopes()
+        .iter()
+        .map(|scope| DebugScope {
+            parent: scope.parent(),
+        })
+        .collect();
+    let debug_variables = function
+        .debug_variables()
+        .iter()
+        .filter_map(|variable| {
+            let ranges = match remap_debug_ranges(
+                variable.ranges(),
+                &starts,
+                &normalized.block_map,
+                &normalized.blocks,
+                function.code().len() as u32,
+            ) {
+                Ok(Some(ranges)) => ranges,
+                Ok(None) => return None,
+                Err(error) => return Some(Err(error)),
+            };
+            Some(Ok(DebugVariable {
+                name: variable.name().to_string(),
+                scope: variable.scope(),
+                local: variable.local(),
+                register: variable
+                    .register()
+                    .and_then(|register| {
+                        normalized.register_map.get(register as usize)
+                    })
+                    .copied()
+                    .flatten(),
+                projections: variable
+                    .projections()
+                    .iter()
+                    .map(lower_debug_projection)
+                    .collect(),
+                ranges,
+            }))
+        })
+        .collect::<Result<Vec<_>>>()?;
     let mut function = Function::from_verified_parts(
         function.name().to_string(),
         signature,
@@ -253,6 +351,7 @@ fn lower_function_with_memory(
         runtime_hints,
         call_contracts,
     );
+    function.set_debug(debug_scopes, debug_variables);
     function.set_callable_kind(callable_kind);
     function.restrict_capabilities(capability_ceiling);
     Ok(LoweredFunction {
@@ -262,26 +361,120 @@ fn lower_function_with_memory(
     })
 }
 
-fn source_callable_kind(scopes: &[polyasm::AlwaysScope]) -> CallableKind {
-    scopes
-        .iter()
-        .find(|scope| {
-            scope.block() == u32::MAX
-                && scope.instruction() == u32::MAX
-                && matches!(
-                    scope.kind(),
-                    polyasm::AlwaysScopeKind::Closure
-                        | polyasm::AlwaysScopeKind::Function
-                )
-        })
-        .map_or(CallableKind::Function, |scope| match scope.kind() {
-            polyasm::AlwaysScopeKind::Closure => CallableKind::Closure,
-            polyasm::AlwaysScopeKind::Function
-            | polyasm::AlwaysScopeKind::Statement
-            | polyasm::AlwaysScopeKind::StatementRange => {
-                CallableKind::Function
+fn lower_debug_projection(
+    projection: &polyasm::DebugProjection,
+) -> DebugProjection {
+    match projection {
+        polyasm::DebugProjection::Deref => DebugProjection::Deref,
+        polyasm::DebugProjection::Field(field) => {
+            DebugProjection::Field(*field)
+        }
+        polyasm::DebugProjection::Index(local) => {
+            DebugProjection::Index(*local)
+        }
+        polyasm::DebugProjection::ConstantIndex {
+            offset,
+            min_length,
+            from_end,
+        } => DebugProjection::ConstantIndex {
+            offset: *offset,
+            min_length: *min_length,
+            from_end: *from_end,
+        },
+        polyasm::DebugProjection::Subslice { from, to, from_end } => {
+            DebugProjection::Subslice {
+                from: *from,
+                to: *to,
+                from_end: *from_end,
             }
-        })
+        }
+        polyasm::DebugProjection::Downcast(variant) => {
+            DebugProjection::Downcast(*variant)
+        }
+        polyasm::DebugProjection::OpaqueCast => DebugProjection::OpaqueCast,
+        polyasm::DebugProjection::UnwrapUnsafeBinder => {
+            DebugProjection::UnwrapUnsafeBinder
+        }
+    }
+}
+
+fn remap_debug_ranges(
+    ranges: &[polyasm::DebugRange],
+    starts: &[u32],
+    block_map: &[Option<BlockId>],
+    blocks: &[BasicBlock],
+    code_len: u32,
+) -> Result<Option<Vec<DebugRange>>> {
+    let mut bases = Vec::with_capacity(blocks.len());
+    let mut graph_end = 0_u32;
+    for block in blocks {
+        bases.push(graph_end);
+        graph_end = graph_end
+            .checked_add(
+                u32::try_from(block.instructions.len())
+                    .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?,
+            )
+            .and_then(|end| end.checked_add(1))
+            .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
+    }
+    let mut remapped = Vec::<DebugRange>::new();
+    for range in ranges {
+        for (original, &block_start) in starts.iter().enumerate() {
+            let block_end =
+                starts.get(original + 1).copied().unwrap_or(code_len);
+            let start = range.start.max(block_start);
+            let end = range.end.min(block_end);
+            if start >= end {
+                continue;
+            }
+            let Some(block) = block_map.get(original).copied().flatten() else {
+                continue;
+            };
+            let block = block as usize;
+            let base = *bases
+                .get(block)
+                .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
+            let mapped_start = base
+                .checked_add(start - block_start)
+                .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
+            let mut mapped_end = base
+                .checked_add(end - block_start)
+                .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
+            if end == block_end && range.end > block_end {
+                mapped_end = bases.get(block + 1).copied().unwrap_or(graph_end);
+            }
+            if let Some(previous) = remapped.last_mut()
+                && mapped_start <= previous.end
+            {
+                previous.end = previous.end.max(mapped_end);
+            } else {
+                remapped.push(DebugRange {
+                    start: mapped_start,
+                    end: mapped_end,
+                });
+            }
+        }
+    }
+    Ok((!remapped.is_empty()).then_some(remapped))
+}
+
+fn source_callable_kind(function: &polyasm::Function) -> Result<CallableKind> {
+    let mut roots = function.always_scopes().iter().filter(|scope| {
+        scope.block() == u32::MAX && scope.instruction() == u32::MAX
+    });
+    let root = roots.next();
+    if roots.next().is_some() {
+        return Err(Error::new(ErrorKind::InvalidProperty));
+    }
+    match root.map(polyasm::AlwaysScope::kind) {
+        Some(polyasm::AlwaysScopeKind::Closure) => Ok(CallableKind::Closure),
+        Some(polyasm::AlwaysScopeKind::Function) => Ok(CallableKind::Function),
+        Some(
+            polyasm::AlwaysScopeKind::Statement
+            | polyasm::AlwaysScopeKind::StatementRange,
+        ) => Err(Error::new(ErrorKind::InvalidSignature)),
+        None => Err(Error::new(ErrorKind::InvalidProperty)),
+    }
 }
 
 fn lower_signature(function: &polyasm::Function) -> Signature {
@@ -307,6 +500,16 @@ fn block_starts(function: &polyasm::Function) -> Result<Vec<u32>> {
         // A serialized statement range is not capability authority. It is a
         // compiler-recorded partition boundary only; each resulting region is
         // independently reanalyzed before target admission.
+        starts.push(range.start);
+        if range.end < function.code().len() as u32 {
+            starts.push(range.end);
+        }
+    }
+    for range in function
+        .debug_variables()
+        .iter()
+        .flat_map(polyasm::DebugVariable::ranges)
+    {
         starts.push(range.start);
         if range.end < function.code().len() as u32 {
             starts.push(range.end);
@@ -578,6 +781,17 @@ fn lower_instruction(
         },
         P::Not => Instruction::Unary {
             operator: UnaryOperator::Not,
+            ty,
+            dst: instruction.dst,
+            src: instruction.src0,
+        },
+        P::ReinterpretLittle | P::ReinterpretBig => Instruction::Unary {
+            operator: UnaryOperator::Reinterpret(
+                instruction
+                    .opcode
+                    .byte_order()
+                    .ok_or(Error::new(ErrorKind::UnsupportedOpcode))?,
+            ),
             ty,
             dst: instruction.dst,
             src: instruction.src0,

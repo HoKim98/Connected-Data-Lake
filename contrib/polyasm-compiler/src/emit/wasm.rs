@@ -28,6 +28,11 @@ use self::{
 
 pub use self::model::{ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION};
 
+define_canonical_module! {
+    visibility = private;
+    debug = preserve;
+}
+
 /// Emits a deterministic Wasm fallback module without imports.
 #[derive(Copy, Clone, Debug, Default)]
 pub struct WasmEmitter;
@@ -81,7 +86,7 @@ impl WasmEmitter {
     }
 
     fn emit_canonical(&self, canonical: &CanonicalModule) -> Result<Vec<u8>> {
-        let module = &canonical.module;
+        let module = canonical.module();
         validate_module(module)?;
         let mut output = Vec::new();
         output.extend_from_slice(WASM_MAGIC);
@@ -124,31 +129,5 @@ impl WasmEmitter {
             )?;
         }
         Ok(output)
-    }
-}
-
-struct CanonicalModule {
-    module: Module,
-}
-
-impl CanonicalModule {
-    fn new(source: &Module) -> Result<Self> {
-        let mut functions = Vec::with_capacity(source.functions.len());
-        for (function_index, function) in source.functions.iter().enumerate() {
-            let canonical =
-                super::canonicalize_aot(function, source.memory_pages)
-                    .map_err(|error| {
-                        error.at_function(function_index as u32)
-                    })?;
-            functions.push(canonical.function().clone());
-        }
-        Ok(Self {
-            module: Module {
-                functions,
-                entry: source.entry,
-                memory_pages: source.memory_pages,
-                debug: source.debug.clone(),
-            },
-        })
     }
 }

@@ -11,6 +11,7 @@ use crate::{
 };
 
 use super::{
+    USER_EBPF_RESULT_REGISTER,
     encoding::{
         BPF_CALL, BPF_JMP, BPF_K, BPF_LDX, BPF_MEM, BPF_NEG, BPF_STX, BPF_XOR,
         EbpfInstruction, KERNEL_RESULT_REGISTER, MAX_EBPF_INSTRUCTIONS,
@@ -20,7 +21,6 @@ use super::{
         emit_load_immediate, emit_mov_register, emit_terminator, insn,
         integer_type, memory_address, register, size,
     },
-    user_abi::USER_EBPF_RESULT_REGISTER,
 };
 
 pub(super) fn lower_program(
@@ -198,6 +198,9 @@ fn emit_instruction(
             let (operation, immediate) = match operator {
                 UnaryOperator::Neg => (BPF_NEG, 0),
                 UnaryOperator::Not => (BPF_XOR, -1),
+                UnaryOperator::Reinterpret(_) => {
+                    return Err(Error::new(ErrorKind::UnsupportedOpcode));
+                }
             };
             output.push(insn(
                 alu_class(*ty)? | operation | BPF_K,

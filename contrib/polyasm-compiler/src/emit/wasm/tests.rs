@@ -10,9 +10,9 @@ use std::{
 use polyasm::Syscall;
 
 use crate::graph::{
-    AtomicOperator, BasicBlock, BinaryOperator, Function, Instruction,
-    MemoryAddress, MemoryWidth, Module, Operand, Signature, Terminator,
-    ValueType,
+    AtomicOperator, BasicBlock, BinaryOperator, DebugSource, Function,
+    Instruction, MemoryAddress, MemoryWidth, Module, Operand, Signature,
+    Terminator, UnaryOperator, ValueType,
 };
 
 use super::{ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION, WasmEmitter};
@@ -42,6 +42,88 @@ fn emits_import_free_fixed_memory_module() {
 }
 
 #[test]
+fn emits_all_wasm_typed_reinterpret_opcodes_for_both_orders() {
+    let pairs = [
+        (ValueType::F32, ValueType::U32, 0xbc),
+        (ValueType::F64, ValueType::U64, 0xbd),
+        (ValueType::U32, ValueType::F32, 0xbe),
+        (ValueType::U64, ValueType::F64, 0xbf),
+    ];
+    for order in [polyasm::ByteOrder::Little, polyasm::ByteOrder::Big] {
+        for (source, destination, opcode) in pairs {
+            let mut function = Function::new(
+                "reinterpret",
+                Signature {
+                    params: vec![source],
+                    returns: vec![destination],
+                },
+            );
+            function.registers.push(destination);
+            function.blocks.push(BasicBlock::new(
+                vec![Instruction::Unary {
+                    operator: UnaryOperator::Reinterpret(order),
+                    ty: destination,
+                    dst: 1,
+                    src: 0,
+                }],
+                Terminator::Return(vec![1]),
+            ));
+            let module = Module {
+                functions: vec![function],
+                entry: Some(0),
+                memory_pages: 1,
+                debug: None,
+            };
+            let bytes = WasmEmitter.emit(&module).unwrap();
+            assert!(bytes.contains(&opcode));
+            validate_with_wasm_tools(&bytes);
+        }
+    }
+}
+
+#[test]
+fn big_endian_load_and_store_emit_each_width_byte() {
+    let mut function = Function::new(
+        "big_endian_memory",
+        Signature {
+            params: vec![ValueType::U32],
+            returns: vec![ValueType::U32],
+        },
+    );
+    function.registers.push(ValueType::U32);
+    function.blocks.push(BasicBlock::new(
+        vec![
+            Instruction::Store {
+                order: polyasm::ByteOrder::Big,
+                width: MemoryWidth::U32,
+                address: MemoryAddress::Fixed(0),
+                src: 0,
+            },
+            Instruction::Load {
+                order: polyasm::ByteOrder::Big,
+                ty: ValueType::U32,
+                width: MemoryWidth::U32,
+                dst: 1,
+                address: MemoryAddress::Fixed(0),
+            },
+        ],
+        Terminator::Return(vec![1]),
+    ));
+    let bytes = WasmEmitter
+        .emit(&Module {
+            functions: vec![function],
+            entry: Some(0),
+            memory_pages: 1,
+            debug: None,
+        })
+        .unwrap();
+
+    assert!(bytes.iter().filter(|&&byte| byte == 0x3a).count() >= 4);
+    assert!(bytes.iter().filter(|&&byte| byte == 0x2d).count() >= 4);
+    validate_with_wasm_tools(&bytes);
+}
+
+#[test]
 fn emitted_bytes_remain_bound_to_the_normalized_memory_graph() {
     let mut function = Function::new(
         "load",
@@ -65,7 +147,10 @@ fn emitted_bytes_remain_bound_to_the_normalized_memory_graph() {
         functions: vec![function],
         entry: Some(0),
         memory_pages: 1,
-        debug: None,
+        debug: Some(DebugSource {
+            rust: b"compiler-authored-debug".to_vec(),
+            mappings: vec![],
+        }),
     };
 
     let emission = WasmEmitter.emit_with_graph(&source).unwrap();
@@ -79,6 +164,10 @@ fn emitted_bytes_remain_bound_to_the_normalized_memory_graph() {
             ..
         }
     ));
+    assert_eq!(
+        emission.graph().debug.as_ref().unwrap().rust,
+        b"compiler-authored-debug"
+    );
 }
 
 #[test]

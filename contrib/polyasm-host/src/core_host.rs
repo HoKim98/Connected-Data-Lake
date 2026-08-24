@@ -3,7 +3,7 @@
 use polyasm_runtime::{
     Host, PortableGuestMemory, PortableHost, SyscallBuffer, SyscallRequest,
     polyasm::polyasm_format::{
-        pulley::{AbiExtension, AbiPurpose, AbiType},
+        executable::{AbiParam, Extension, Purpose, ScalarType},
         syscall::{self, Id},
     },
 };
@@ -28,6 +28,10 @@ pub(crate) const CORE_IDS: &[Id] = &[
     Id::PipeWriteRaw,
     Id::SocketRecvRaw,
     Id::SocketSendRaw,
+    Id::SocketAcceptMultishotRaw,
+    Id::SocketBindTcpRaw,
+    Id::SocketConnectTcpRaw,
+    Id::SocketListen,
     Id::FilesystemOpenFileRaw,
     Id::FilesystemOpenFileWithStatxRaw,
     Id::FilesystemStatxRaw,
@@ -301,17 +305,14 @@ fn validate_inventory() -> CoreResult<()> {
 }
 
 #[inline]
-fn value_matches(
-    param: polyasm_runtime::polyasm::polyasm_format::pulley::AbiParam,
-    value: u64,
-) -> bool {
-    if param.purpose() != AbiPurpose::Normal || param.struct_size() != 0 {
+fn value_matches(param: AbiParam, value: u64) -> bool {
+    if param.purpose() != Purpose::Normal || param.struct_size() != 0 {
         return false;
     }
     match (param.ty(), param.extension()) {
-        (AbiType::I8, AbiExtension::Unsigned) => value <= 1,
-        (AbiType::I32, AbiExtension::None) => value <= u32::MAX as u64,
-        (AbiType::I64, AbiExtension::None) => true,
+        (ScalarType::I8, Extension::Unsigned) => value <= 1,
+        (ScalarType::I32, Extension::None) => value <= u32::MAX as u64,
+        (ScalarType::I64, Extension::None) => true,
         _ => false,
     }
 }
@@ -455,7 +456,7 @@ mod tests {
     #[test]
     fn core_inventory_is_exactly_the_nontransport_format_inventory() {
         validate_inventory().unwrap();
-        assert_eq!(CORE_IDS.len(), 26);
+        assert_eq!(CORE_IDS.len(), 30);
         for descriptor in syscall::DESCRIPTORS {
             let expected = !matches!(
                 descriptor.id(),

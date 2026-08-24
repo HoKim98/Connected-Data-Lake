@@ -1,8 +1,9 @@
 use polyasm::{
-    AlwaysScope, AlwaysScopeKind, ByteOrder, DebugLocation, ErrorKind,
-    FORMAT_VERSION, Function, Hint, HintKind, Instruction, Module, Opcode,
-    Source, SourceLanguage, Syscall, ValueType, decode, disassemble, encode,
-    limits::MAX_PATH_BYTES, verify,
+    AlwaysScope, AlwaysScopeKind, ByteOrder, DebugLocation, DebugProjection,
+    DebugRange, DebugScope, DebugVariable, ErrorKind, FORMAT_VERSION, Function,
+    Hint, HintKind, Instruction, Module, Opcode, Source, SourceLanguage,
+    Syscall, ValueType, decode, disassemble, encode, limits::MAX_PATH_BYTES,
+    verify,
 };
 
 fn module() -> Module {
@@ -38,6 +39,41 @@ fn module() -> Module {
     function.push_always_scope(AlwaysScope::statement_range(0, 1, 0x00ff));
     function.push_hint(Hint::new(HintKind::Machine, 0, 1, 1));
     function.push_location(DebugLocation::new(0, source, 1, 42));
+    function.push_debug_scope(DebugScope::new(None));
+    function.push_debug_scope(DebugScope::new(Some(0)));
+    function.push_debug_variable(DebugVariable::new(
+        "value",
+        0,
+        2,
+        Some(2),
+        vec![
+            DebugProjection::Deref,
+            DebugProjection::Field(1),
+            DebugProjection::Index(3),
+            DebugProjection::ConstantIndex {
+                from_end: true,
+                min_length: 8,
+                offset: 2,
+            },
+            DebugProjection::Subslice {
+                from: 1,
+                from_end: false,
+                to: 2,
+            },
+            DebugProjection::Downcast(4),
+            DebugProjection::OpaqueCast,
+            DebugProjection::UnwrapUnsafeBinder,
+        ],
+        vec![DebugRange::new(0, 1), DebugRange::new(1, 2)],
+    ));
+    function.push_debug_variable(DebugVariable::new(
+        "value",
+        1,
+        0,
+        Some(0),
+        vec![],
+        vec![DebugRange::new(1, 2)],
+    ));
     module.push_function(function);
     module
 }
@@ -86,6 +122,27 @@ fn module_roundtrip_is_deterministic() {
     let second = encode(&decoded).unwrap();
     assert_eq!(module, decoded);
     assert_eq!(first, second);
+}
+
+#[test]
+fn typed_debug_shadowing_and_places_roundtrip() {
+    let module = module();
+    let decoded = decode(&encode(&module).unwrap()).unwrap();
+    let function = &decoded.functions()[0];
+    assert_eq!(
+        function.debug_scopes(),
+        module.functions()[0].debug_scopes()
+    );
+    assert_eq!(
+        function.debug_variables(),
+        module.functions()[0].debug_variables()
+    );
+    assert_eq!(function.debug_variables()[0].name(), "value");
+    assert_eq!(function.debug_variables()[1].name(), "value");
+    assert_ne!(
+        function.debug_variables()[0].scope(),
+        function.debug_variables()[1].scope()
+    );
 }
 
 #[test]
@@ -169,7 +226,39 @@ fn explicit_byte_order_roundtrips() {
 }
 
 #[test]
+fn typed_reinterpret_roundtrips_and_rejects_invalid_pairs() {
+    let mut module = Module::new(1);
+    module.push_function(Function::new(
+        "reinterpret",
+        vec![ValueType::F32, ValueType::U64],
+        Some(ValueType::F64),
+        vec![
+            ValueType::F32,
+            ValueType::U64,
+            ValueType::U32,
+            ValueType::F64,
+        ],
+        vec![
+            Instruction::reinterpret(ByteOrder::Little, ValueType::U32, 2, 0),
+            Instruction::reinterpret(ByteOrder::Big, ValueType::F64, 3, 1),
+            Instruction::return_(ValueType::F64, 3),
+        ],
+    ));
+
+    let bytes = encode(&module).unwrap();
+    let decoded = decode(&bytes).unwrap();
+    assert_eq!(decoded, module);
+    assert!(disassemble(&decoded).contains("ReinterpretBig"));
+
+    module.functions_mut()[0].code_mut()[0].ty = ValueType::U64;
+    assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidType);
+    module.functions_mut()[0].code_mut()[0].ty = ValueType::I32;
+    assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidType);
+}
+
+#[test]
 fn bytecode_container_is_wasm_little_endian() {
+    assert_eq!(FORMAT_VERSION, 6);
     let mut module = Module::new(1);
     module.push_function(Function::new(
         "bits",
@@ -184,7 +273,7 @@ fn bytecode_container_is_wasm_little_endian() {
 
     let bytes = encode(&module).unwrap();
     assert_eq!(&bytes[4..6], &FORMAT_VERSION.to_le_bytes());
-    let instruction = 28 + 28 + "bits".len() + 1;
+    let instruction = 28 + 36 + "bits".len() + 1;
     assert_eq!(
         &bytes[instruction + 8..instruction + 16],
         &0x0102_0304_0506_0708_i64.to_le_bytes(),
@@ -286,6 +375,64 @@ fn verifier_rejects_an_unordered_always_root() {
     let mut module = module();
     module.functions_mut()[0].always_scopes_mut().swap(0, 1);
     assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
+}
+
+#[test]
+fn verifier_rejects_a_second_debug_root() {
+    let mut module = module();
+    module.functions_mut()[0].push_debug_scope(DebugScope::new(None));
+    assert_eq!(
+        verify(&module).unwrap_err().kind(),
+        ErrorKind::InvalidDebugInfo
+    );
+}
+
+#[test]
+fn verifier_rejects_empty_and_unsorted_debug_ranges() {
+    let mut empty_module = module();
+    empty_module.functions_mut()[0].push_debug_variable(DebugVariable::new(
+        "empty",
+        0,
+        0,
+        None,
+        vec![],
+        vec![],
+    ));
+    assert_eq!(
+        verify(&empty_module).unwrap_err().kind(),
+        ErrorKind::InvalidDebugInfo
+    );
+
+    let mut module = module();
+    module.functions_mut()[0].push_debug_variable(DebugVariable::new(
+        "overlap",
+        0,
+        0,
+        None,
+        vec![],
+        vec![DebugRange::new(1, 2), DebugRange::new(0, 1)],
+    ));
+    assert_eq!(
+        verify(&module).unwrap_err().kind(),
+        ErrorKind::InvalidDebugInfo
+    );
+}
+
+#[test]
+fn verifier_rejects_out_of_range_debug_references() {
+    let mut module = module();
+    module.functions_mut()[0].push_debug_variable(DebugVariable::new(
+        "register",
+        0,
+        0,
+        Some(10),
+        vec![],
+        vec![DebugRange::new(0, 1)],
+    ));
+    assert_eq!(
+        verify(&module).unwrap_err().kind(),
+        ErrorKind::InvalidDebugInfo
+    );
 }
 
 #[test]

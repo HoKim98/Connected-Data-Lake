@@ -68,9 +68,11 @@ pub fn verify(image: &Image) -> Result<()> {
             Some(id) => {
                 let descriptor = syscall::by_id(id)
                     .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
-                if function.params != descriptor.params()
-                    || function.returns != descriptor.returns()
-                {
+                if !syscall::matches_compiler_private(
+                    descriptor,
+                    &function.params,
+                    &function.returns,
+                ) {
                     return Err(Error::module(ErrorKind::InvalidType));
                 }
             }

@@ -7,7 +7,7 @@ where
 {
     pub(super) fn convert(&mut self, instruction: &Instruction) {
         let value = self.get64(instruction.regs[1]);
-        let output = match instruction.opcode {
+        let output = match super::primary_index(instruction.opcode).unwrap() {
             174 => u64::from(value as u8),
             175 => u64::from(value as u16),
             176 => u64::from(value as u32),

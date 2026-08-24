@@ -1,7 +1,7 @@
 use alloc::{string::String, vec};
 
 use polyasm::{
-    Function, Instruction, Module as BytecodeModule, Opcode, Syscall, ValueType,
+    Instruction, Module as BytecodeModule, Opcode, Syscall, ValueType,
 };
 
 use crate::{
@@ -16,7 +16,7 @@ use crate::{
         TelemetrySnapshot,
     },
     error::Result,
-    lower_module,
+    lower::{explicit_function, lower_module},
     target::Target,
 };
 
@@ -26,7 +26,7 @@ pub(super) const FPGA: &str = "xilinx-alveo-u250-250mhz";
 
 pub(super) fn mixed_guest() -> BytecodeModule {
     let mut module = BytecodeModule::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "heterogeneous",
         vec![],
         Some(ValueType::U64),
@@ -170,7 +170,7 @@ pub(super) fn whole_path_paper_model() -> CostModel {
 
 pub(super) fn rooted_call_guest() -> crate::graph::Module {
     let mut module = BytecodeModule::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "callee",
         vec![],
         Some(ValueType::U32),
@@ -180,7 +180,7 @@ pub(super) fn rooted_call_guest() -> crate::graph::Module {
             Instruction::return_(ValueType::U32, 0),
         ],
     ));
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "unused",
         vec![],
         Some(ValueType::U32),
@@ -190,7 +190,7 @@ pub(super) fn rooted_call_guest() -> crate::graph::Module {
             Instruction::return_(ValueType::U32, 0),
         ],
     ));
-    let entry = module.push_function(Function::new(
+    let entry = module.push_function(explicit_function(
         "caller",
         vec![],
         Some(ValueType::U32),

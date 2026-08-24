@@ -295,6 +295,17 @@ enum Alu {
     Xor,
 }
 
+macro_rules! rv32_shift_alu {
+    ($funct7:expr, $funct3:expr, $otherwise:expr) => {
+        match ($funct7, $funct3) {
+            (0x00, 0x1) => Alu::ShiftLeft,
+            (0x00, 0x5) => Alu::ShiftRightUnsigned,
+            (0x20, 0x5) => Alu::ShiftRightSigned,
+            _ => $otherwise,
+        }
+    };
+}
+
 impl Alu {
     #[inline]
     fn evaluate(self, lhs: u32, rhs: u32) -> u32 {
@@ -409,18 +420,19 @@ fn decode(instruction: u32, state: &Rv32State) -> Result<Decoded> {
             decoded.immediate = signed(instruction >> 20, 12);
             decoded.operand = decoded.immediate;
             let funct7 = instruction >> 25;
-            Control::Alu(match (funct7, funct3) {
-                (_, 0x0) => Alu::Add,
-                (0x00, 0x1) => Alu::ShiftLeft,
-                (_, 0x2) => Alu::SetLessSigned,
-                (_, 0x3) => Alu::SetLessUnsigned,
-                (_, 0x4) => Alu::Xor,
-                (0x00, 0x5) => Alu::ShiftRightUnsigned,
-                (0x20, 0x5) => Alu::ShiftRightSigned,
-                (_, 0x6) => Alu::Or,
-                (_, 0x7) => Alu::And,
-                _ => return Err(unsupported()),
-            })
+            Control::Alu(rv32_shift_alu!(
+                funct7,
+                funct3,
+                match funct3 {
+                    0x0 => Alu::Add,
+                    0x2 => Alu::SetLessSigned,
+                    0x3 => Alu::SetLessUnsigned,
+                    0x4 => Alu::Xor,
+                    0x6 => Alu::Or,
+                    0x7 => Alu::And,
+                    _ => return Err(unsupported()),
+                }
+            ))
         }
         0x17 => {
             decoded.immediate = instruction & 0xffff_f000;
@@ -438,19 +450,23 @@ fn decode(instruction: u32, state: &Rv32State) -> Result<Decoded> {
                 _ => return Err(unsupported()),
             })
         }
-        0x33 => Control::Alu(match (instruction >> 25, funct3) {
-            (0x00, 0x0) => Alu::Add,
-            (0x20, 0x0) => Alu::Subtract,
-            (0x00, 0x1) => Alu::ShiftLeft,
-            (0x00, 0x2) => Alu::SetLessSigned,
-            (0x00, 0x3) => Alu::SetLessUnsigned,
-            (0x00, 0x4) => Alu::Xor,
-            (0x00, 0x5) => Alu::ShiftRightUnsigned,
-            (0x20, 0x5) => Alu::ShiftRightSigned,
-            (0x00, 0x6) => Alu::Or,
-            (0x00, 0x7) => Alu::And,
-            _ => return Err(unsupported()),
-        }),
+        0x33 => {
+            let funct7 = instruction >> 25;
+            Control::Alu(rv32_shift_alu!(
+                funct7,
+                funct3,
+                match (funct7, funct3) {
+                    (0x00, 0x0) => Alu::Add,
+                    (0x20, 0x0) => Alu::Subtract,
+                    (0x00, 0x2) => Alu::SetLessSigned,
+                    (0x00, 0x3) => Alu::SetLessUnsigned,
+                    (0x00, 0x4) => Alu::Xor,
+                    (0x00, 0x6) => Alu::Or,
+                    (0x00, 0x7) => Alu::And,
+                    _ => return Err(unsupported()),
+                }
+            ))
+        }
         0x37 => {
             decoded.immediate = instruction & 0xffff_f000;
             Control::Lui

@@ -1,70 +1,71 @@
-//! Canonical graph and exact-debug source validation.
+//! Canonical graph and compiler-authored debug binding validation.
 
 extern crate alloc;
 
-use alloc::{string::String, vec::Vec};
-
 use crate::{
     error::{Error, ErrorKind, Result},
-    graph::{DebugSource, Module},
+    graph::Module,
 };
 
-pub(super) struct CanonicalModule {
-    module: Module,
+define_canonical_module! {
+    visibility = pub(super);
+    debug = remove;
 }
 
-impl CanonicalModule {
-    pub(super) fn new(source: &Module) -> Result<Self> {
-        let mut functions = Vec::with_capacity(source.functions.len());
-        for (function_index, function) in source.functions.iter().enumerate() {
-            let canonical =
-                super::canonicalize_aot(function, source.memory_pages)
-                    .map_err(|error| {
-                        error.at_function(function_index as u32)
-                    })?;
-            functions.push(canonical.function().clone());
+pub(super) fn validate_typed_debug(
+    module: &Module,
+    require_profile: bool,
+) -> Result<()> {
+    if require_profile && module.debug.is_none() {
+        return Err(Error::new(ErrorKind::InvalidEntry));
+    }
+    for (function_index, function) in module.functions.iter().enumerate() {
+        let error = || {
+            Error::new(ErrorKind::InvalidEntry)
+                .at_function(function_index as u32)
+        };
+        if require_profile && function.debug_scopes.is_empty() {
+            return Err(error());
         }
-        Ok(Self {
-            module: Module {
-                functions,
-                entry: source.entry,
-                memory_pages: source.memory_pages,
-                debug: None,
-            },
-        })
-    }
-
-    #[inline]
-    pub(super) fn module(&self) -> &Module {
-        &self.module
-    }
-}
-
-pub(super) fn emit_exact(module: &Module) -> Result<String> {
-    let debug = module
-        .debug
-        .as_ref()
-        .ok_or(Error::new(ErrorKind::InvalidEntry))?;
-    validate_debug(module, debug)?;
-    String::from_utf8(debug.rust.clone())
-        .map_err(|_| Error::new(ErrorKind::Utf8))
-}
-
-fn validate_debug(module: &Module, debug: &DebugSource) -> Result<()> {
-    for mapping in &debug.mappings {
-        let function = module
-            .functions
-            .get(mapping.function as usize)
-            .ok_or(Error::new(ErrorKind::InvalidEntry))?;
-        let block = function
-            .blocks
-            .get(mapping.block as usize)
-            .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
-        if mapping.instruction as usize > block.instructions.len()
-            || mapping.source_start > mapping.source_end
-            || mapping.source_end as usize > debug.rust.len()
-        {
-            return Err(Error::new(ErrorKind::InvalidEntry));
+        for (scope_index, scope) in function.debug_scopes.iter().enumerate() {
+            match (scope_index, scope.parent) {
+                (0, None) => {}
+                (0, Some(_)) | (_, None) => return Err(error()),
+                (_, Some(parent)) if parent as usize >= scope_index => {
+                    return Err(error());
+                }
+                _ => {}
+            }
+        }
+        let code_len =
+            function.blocks.iter().try_fold(0_u32, |total, block| {
+                let instructions = u32::try_from(block.instructions.len())
+                    .map_err(|_| error())?;
+                total
+                    .checked_add(instructions)
+                    .and_then(|value| value.checked_add(1))
+                    .ok_or_else(error)
+            })?;
+        for variable in &function.debug_variables {
+            if variable.name.is_empty()
+                || variable.scope as usize >= function.debug_scopes.len()
+                || variable.register.is_some_and(|register| {
+                    register as usize >= function.registers.len()
+                })
+                || variable.ranges.is_empty()
+            {
+                return Err(error());
+            }
+            let mut previous_end = None;
+            for range in &variable.ranges {
+                if range.start >= range.end
+                    || range.end > code_len
+                    || previous_end.is_some_and(|end| range.start < end)
+                {
+                    return Err(error());
+                }
+                previous_end = Some(range.end);
+            }
         }
     }
     Ok(())

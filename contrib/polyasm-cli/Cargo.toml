@@ -45,7 +45,7 @@ required-features = ["hosted", "jit", "pinned-memory"]
 
 [[test]]
 name = "cargo_recovery"
-path = "tests/cargo_recovery.rs"
+path = "tests/cargo_recovery/mod.rs"
 required-features = ["hosted", "jit", "pinned-memory"]
 
 [[test]]

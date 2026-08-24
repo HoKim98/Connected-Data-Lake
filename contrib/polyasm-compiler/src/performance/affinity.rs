@@ -1,3 +1,5 @@
+//! Linux benchmark-thread affinity without an external runtime dependency.
+
 #[cfg(all(
     target_os = "linux",
     any(
@@ -20,7 +22,7 @@ type AffinityMask = [u8; AFFINITY_BYTES];
 
 /// Restores the benchmark thread's original Linux affinity when dropped.
 #[must_use = "the affinity guard must live for the complete benchmark"]
-pub(super) struct AffinityGuard {
+pub struct AffinityGuard {
     #[cfg(all(
         target_os = "linux",
         any(
@@ -55,7 +57,7 @@ impl Drop for AffinityGuard {
         target_arch = "x86_64"
     )
 ))]
-pub(super) fn pin_to_one_cpu() -> (AffinityGuard, usize) {
+pub fn pin_to_one_cpu() -> (AffinityGuard, usize) {
     let original = current_affinity();
     let cpu = first_cpu(&original)
         .unwrap_or_else(|| panic!("the benchmark thread has no allowed CPU"));
@@ -75,7 +77,7 @@ pub(super) fn pin_to_one_cpu() -> (AffinityGuard, usize) {
         target_arch = "x86_64"
     )
 )))]
-pub(super) fn pin_to_one_cpu() -> (AffinityGuard, usize) {
+pub fn pin_to_one_cpu() -> (AffinityGuard, usize) {
     panic!("a PolyASM benchmark requires Linux x86_64, AArch64, or RISC-V")
 }
 
@@ -88,7 +90,7 @@ pub(super) fn pin_to_one_cpu() -> (AffinityGuard, usize) {
         target_arch = "x86_64"
     )
 ))]
-pub(super) fn assert_pinned(cpu: usize) {
+pub fn assert_pinned(cpu: usize) {
     let current = current_affinity();
     assert_eq!(current.iter().map(|byte| byte.count_ones()).sum::<u32>(), 1,);
     assert!(mask_contains(&current, cpu));
@@ -103,7 +105,7 @@ pub(super) fn assert_pinned(cpu: usize) {
         target_arch = "x86_64"
     )
 )))]
-pub(super) fn assert_pinned(_: usize) {
+pub fn assert_pinned(_: usize) {
     unreachable!("unsupported benchmark affinity host")
 }
 

@@ -1,5 +1,5 @@
 use byte_unit::Byte;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     builtins,
@@ -27,7 +27,7 @@ const fn default_fd() -> RawFd {
     print::STDIN.as_raw_fd()
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct FdSrcTemplate {
     #[serde(default = "default_fd")]
@@ -86,7 +86,7 @@ impl StaticElement for FdSrc {
         let [] = srcs;
 
         // get sinks
-        let [_sink] = sinks;
+        let [sink] = sinks;
 
         // read a chunk size
         let chunk_size = match chunk_size.as_u64() {
@@ -99,7 +99,8 @@ impl StaticElement for FdSrc {
                 builtins::pipe::get_pipe_size(fd).await?.to_usize()
             }
             size => size.to_usize_or_max(),
-        };
+        }
+        .min(sink.chunk_size());
         let nonblock = nonblock.unwrap_or_default();
 
         // done

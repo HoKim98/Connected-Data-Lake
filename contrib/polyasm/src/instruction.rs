@@ -51,6 +51,18 @@ macro_rules! value_types {
                     $(Self::$variant => $signed),+
                 }
             }
+
+            /// Returns whether `source` may be bit-reinterpreted as this type.
+            #[inline]
+            pub const fn reinterprets(self, source: Self) -> bool {
+                matches!(
+                    (source, self),
+                    (Self::F32, Self::U32)
+                        | (Self::U32, Self::F32)
+                        | (Self::F64, Self::U64)
+                        | (Self::U64, Self::F64)
+                )
+            }
         }
     };
 }
@@ -86,6 +98,8 @@ stable_enum! {
         Move = 0x02,
         Neg = 0x03,
         Not = 0x04,
+        ReinterpretLittle = 0x05,
+        ReinterpretBig = 0x06,
         Add = 0x10,
         And = 0x11,
         Div = 0x12,
@@ -355,7 +369,7 @@ impl Instruction {
 
     operandless_instruction!(nop, Nop, "Creates a no-operation instruction.");
 
-    /// Creates a cross-section transfer to the Pulley function at the same
+    /// Creates a cross-section transfer to the portable function at the same
     /// dense function index.
     #[inline]
     pub const fn portable_fallback(function: u32) -> Self {
@@ -367,6 +381,21 @@ impl Instruction {
             UNUSED_REGISTER,
             function as i64,
         )
+    }
+
+    /// Reinterprets one float/integer register under an explicit byte order.
+    #[inline]
+    pub const fn reinterpret(
+        order: ByteOrder,
+        ty: ValueType,
+        dst: Register,
+        src: Register,
+    ) -> Self {
+        let opcode = match order {
+            ByteOrder::Little => Opcode::ReinterpretLittle,
+            ByteOrder::Big => Opcode::ReinterpretBig,
+        };
+        Self::new(opcode, ty, dst, src, UNUSED_REGISTER, 0)
     }
 
     /// Creates a return instruction.
@@ -429,11 +458,12 @@ impl Instruction {
 }
 
 impl Opcode {
-    /// Returns the explicit byte order carried by a guest memory operation.
+    /// Returns the explicit byte order carried by an ordered operation.
     #[inline]
     pub const fn byte_order(self) -> Option<ByteOrder> {
         match self {
             Self::LoadLittle
+            | Self::ReinterpretLittle
             | Self::StoreLittle
             | Self::AtomicAddLittle
             | Self::AtomicAndLittle
@@ -443,6 +473,7 @@ impl Opcode {
             | Self::AtomicStoreLittle
             | Self::AtomicXorLittle => Some(ByteOrder::Little),
             Self::LoadBig
+            | Self::ReinterpretBig
             | Self::StoreBig
             | Self::AtomicAddBig
             | Self::AtomicAndBig
@@ -529,5 +560,22 @@ mod tests {
         assert_eq!(big.opcode, Opcode::StoreBig);
         assert_eq!(big.opcode.byte_order(), Some(ByteOrder::Big));
         assert_eq!(Opcode::Add.byte_order(), None);
+    }
+
+    #[test]
+    fn reinterpret_instructions_carry_order_and_exact_pair_authority() {
+        let little =
+            Instruction::reinterpret(ByteOrder::Little, ValueType::U32, 1, 0);
+        let big =
+            Instruction::reinterpret(ByteOrder::Big, ValueType::F64, 3, 2);
+
+        assert_eq!(little.opcode, Opcode::ReinterpretLittle);
+        assert_eq!(little.opcode.byte_order(), Some(ByteOrder::Little));
+        assert_eq!(big.opcode, Opcode::ReinterpretBig);
+        assert_eq!(big.opcode.byte_order(), Some(ByteOrder::Big));
+        assert!(ValueType::U32.reinterprets(ValueType::F32));
+        assert!(ValueType::F64.reinterprets(ValueType::U64));
+        assert!(!ValueType::I32.reinterprets(ValueType::F32));
+        assert!(!ValueType::U64.reinterprets(ValueType::F32));
     }
 }

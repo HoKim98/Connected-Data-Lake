@@ -1,0 +1,1400 @@
+//! PolyASM-owned portable executable model, codec and translation boundary.
+
+extern crate alloc;
+
+mod opcode;
+
+use alloc::{string::String, vec::Vec};
+
+use crate::{
+    Section, SectionKind,
+    error::{Error, ErrorKind},
+    limits::{
+        MAX_NAME_BYTES, MAX_PULLEY_DATA, MAX_PULLEY_FUNCTIONS,
+        MAX_PULLEY_RELOCATIONS, MAX_SECTION_BYTES,
+    },
+    result::Result,
+};
+
+pub use self::opcode::{Opcode, OperandLayout};
+
+pub const VERSION: u16 = 2;
+pub const ISA_VERSION: u16 = 2;
+pub const ABI_VERSION: u16 = 1;
+pub const RELOCATION_VERSION: u16 = 1;
+
+const ABI_PARAM_BYTES: usize = 8;
+const DATA_HEADER_BYTES: usize = 16;
+const FRAME_HEADER_BYTES: usize = 10;
+const FUNCTION_HEADER_BYTES: usize = 28;
+const HEADER_BYTES: usize = 24;
+const RELOCATION_HEADER_BYTES: usize = 28;
+const MAGIC: [u8; 4] = *b"PXE2";
+
+stable_enum! {
+    /// A scalar type in the public PolyASM executable ABI.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ScalarType: u8 {
+        I8 = 0x11, I16 = 0x12, I32 = 0x13, I64 = 0x14, I128 = 0x15,
+        F16 = 0x16, F32 = 0x17, F64 = 0x18, F128 = 0x19
+    }
+    from_byte(u8), "Decodes one PolyASM scalar ABI tag."
+}
+
+stable_enum! {
+    /// Integer extension at a public PolyASM ABI boundary.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Extension: u8 { None = 0x20, Unsigned = 0x21, Signed = 0x22 }
+    from_byte(u8), "Decodes one PolyASM ABI extension tag."
+}
+
+stable_enum! {
+    /// Purpose of one public PolyASM ABI value.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Purpose: u8 {
+        Normal = 0x30, StructArgument = 0x31,
+        StructReturn = 0x32, VmContext = 0x33
+    }
+    from_byte(u8), "Decodes one PolyASM ABI purpose tag."
+}
+
+stable_enum! {
+    /// Link visibility carried by the PolyASM executable model.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum Linkage: u8 {
+        Import = 0x40, Local = 0x41, Hidden = 0x42,
+        Preemptible = 0x43, Export = 0x44
+    }
+    from_byte(u8), "Decodes one PolyASM executable linkage tag."
+}
+
+stable_enum! {
+    /// Calling convention at a PolyASM portable boundary.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum CallingConvention: u8 {
+        Fast = 0x50, Cold = 0x51, Tail = 0x52, SystemV = 0x53
+    }
+    from_byte(u8), "Decodes one PolyASM calling-convention tag."
+}
+
+stable_enum! {
+    /// Relocation encoding owned by the public PolyASM executable.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum RelocationKind: u8 {
+        Absolute32 = 0x60, Absolute64 = 0x61,
+        PcRelative32 = 0x62, HostCall8 = 0x63
+    }
+    from_byte(u8), "Decodes one PolyASM relocation encoding."
+}
+
+stable_enum! {
+    /// Relocation target namespace owned by the PolyASM executable.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum RelocationTarget: u8 {
+        Function = 0x70, Data = 0x71,
+        Syscall = 0x72, FunctionOffset = 0x73
+    }
+    from_byte(u8), "Decodes one PolyASM relocation target namespace."
+}
+
+/// One typed value in the public PolyASM executable ABI.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct AbiParam {
+    extension: Extension,
+    purpose: Purpose,
+    struct_size: u32,
+    ty: ScalarType,
+}
+
+impl AbiParam {
+    #[inline]
+    pub const fn normal(ty: ScalarType) -> Self {
+        Self::new(ty, Extension::None, Purpose::Normal, 0)
+    }
+
+    #[inline]
+    pub const fn new(
+        ty: ScalarType,
+        extension: Extension,
+        purpose: Purpose,
+        struct_size: u32,
+    ) -> Self {
+        Self {
+            extension,
+            purpose,
+            struct_size,
+            ty,
+        }
+    }
+
+    #[inline]
+    pub const fn extension(self) -> Extension {
+        self.extension
+    }
+    #[inline]
+    pub const fn purpose(self) -> Purpose {
+        self.purpose
+    }
+    #[inline]
+    pub const fn struct_size(self) -> u32 {
+        self.struct_size
+    }
+    #[inline]
+    pub const fn ty(self) -> ScalarType {
+        self.ty
+    }
+}
+
+/// One closed relocation over PolyASM instruction operands or data bytes.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Relocation {
+    addend: i64,
+    kind: RelocationKind,
+    name: String,
+    offset: u32,
+    place_offset: u32,
+    target: RelocationTarget,
+    target_index: u32,
+    target_offset: u32,
+}
+
+impl Relocation {
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        offset: u32,
+        place_offset: u32,
+        kind: RelocationKind,
+        target: RelocationTarget,
+        name: impl Into<String>,
+        addend: i64,
+        target_index: u32,
+        target_offset: u32,
+    ) -> Self {
+        Self {
+            addend,
+            kind,
+            name: name.into(),
+            offset,
+            place_offset,
+            target,
+            target_index,
+            target_offset,
+        }
+    }
+
+    #[inline]
+    pub const fn addend(&self) -> i64 {
+        self.addend
+    }
+    #[inline]
+    pub const fn kind(&self) -> RelocationKind {
+        self.kind
+    }
+    #[inline]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    #[inline]
+    pub const fn offset(&self) -> u32 {
+        self.offset
+    }
+    #[inline]
+    pub const fn place_offset(&self) -> u32 {
+        self.place_offset
+    }
+    #[inline]
+    pub const fn target(&self) -> RelocationTarget {
+        self.target
+    }
+    #[inline]
+    pub const fn target_index(&self) -> u32 {
+        self.target_index
+    }
+    #[inline]
+    pub const fn target_offset(&self) -> u32 {
+        self.target_offset
+    }
+}
+
+/// First PolyASM-owned atomic instruction.
+pub const FIRST_ATOMIC_OPCODE: Opcode = Opcode::AtomicLoadI8;
+/// Last PolyASM-owned atomic instruction.
+pub const LAST_ATOMIC_OPCODE: Opcode = Opcode::AtomicFence;
+
+stable_enum! {
+    /// Explicit byte order of a PolyASM executable memory operation.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum ByteOrder: u8 { Little = 0, Big = 1 }
+    from_byte(u8), "Decodes a PolyASM executable byte order."
+}
+
+stable_enum! {
+    /// Closed atomic operation set of the PolyASM executable ISA.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum AtomicOperation: u8 {
+        Load = 0, Store = 1, CompareAndSwap = 2, Add = 3, Sub = 4,
+        And = 5, Nand = 6, Or = 7, Xor = 8, Exchange = 9,
+        SignedMin = 10, SignedMax = 11, UnsignedMin = 12, UnsignedMax = 13
+    }
+    from_byte(u8), "Decodes a PolyASM executable atomic operation."
+}
+
+impl AtomicOperation {
+    #[inline]
+    pub const fn from_opcode(opcode: Opcode) -> Option<Self> {
+        let index = match atomic_index(opcode) {
+            Some(index) if !matches!(opcode, Opcode::AtomicFence) => index,
+            _ => return None,
+        };
+        Self::from_byte((index / 7) as u8)
+    }
+
+    #[inline]
+    pub const fn names_destination(self) -> bool {
+        !matches!(self, Self::Store)
+    }
+    #[inline]
+    pub const fn names_source(self) -> bool {
+        !matches!(self, Self::Load)
+    }
+}
+
+stable_enum! {
+    /// Atomic width and explicit byte order in the PolyASM executable ISA.
+    #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+    pub enum AtomicSpelling: u8 {
+        I8 = 0, I16Little = 1, I16Big = 2, I32Little = 3,
+        I32Big = 4, I64Little = 5, I64Big = 6
+    }
+    from_byte(u8), "Decodes a PolyASM executable atomic spelling."
+}
+
+impl AtomicSpelling {
+    #[inline]
+    pub const fn from_opcode(opcode: Opcode) -> Option<Self> {
+        let index = match atomic_index(opcode) {
+            Some(index) if !matches!(opcode, Opcode::AtomicFence) => index,
+            _ => return None,
+        };
+        Self::from_byte((index % 7) as u8)
+    }
+
+    #[inline]
+    pub const fn byte_order(self) -> Option<ByteOrder> {
+        match self {
+            Self::I8 => None,
+            Self::I16Little | Self::I32Little | Self::I64Little => {
+                Some(ByteOrder::Little)
+            }
+            Self::I16Big | Self::I32Big | Self::I64Big => Some(ByteOrder::Big),
+        }
+    }
+
+    #[inline]
+    pub const fn bytes(self) -> usize {
+        match self {
+            Self::I8 => 1,
+            Self::I16Little | Self::I16Big => 2,
+            Self::I32Little | Self::I32Big => 4,
+            Self::I64Little | Self::I64Big => 8,
+        }
+    }
+}
+
+/// One independently framed PolyASM instruction.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Instruction<'a> {
+    advance: u16,
+    opcode: Opcode,
+    operand_offset: u16,
+    operands: &'a [u8],
+}
+
+/// One owned instruction supplied by the compiler-private translation inlet.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstructionRecord {
+    advance: u16,
+    opcode: Opcode,
+    operand_offset: u16,
+    operands: Vec<u8>,
+}
+
+impl InstructionRecord {
+    /// Creates one instruction in the independent PolyASM operand schema.
+    pub fn new(
+        opcode: Opcode,
+        advance: u16,
+        operand_offset: u16,
+        operands: Vec<u8>,
+    ) -> Result<Self> {
+        if advance == 0
+            || usize::from(operand_offset) + operands.len()
+                != usize::from(advance)
+            || operand_len(opcode, &operands)? != operands.len()
+        {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+        Ok(Self {
+            advance,
+            opcode,
+            operand_offset,
+            operands,
+        })
+    }
+}
+
+/// Canonical encoding of owned PolyASM instruction records.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InstructionStream {
+    bytes: Vec<u8>,
+    code_size: u32,
+    operand_starts: Vec<u32>,
+}
+
+impl InstructionStream {
+    /// Encodes a sequence and retains each frame's operand start for
+    /// relocation.
+    pub fn new(records: &[InstructionRecord]) -> Result<Self> {
+        let mut bytes = Vec::new();
+        let mut code_size = 0_u32;
+        let mut operand_starts = Vec::with_capacity(records.len());
+        for record in records {
+            bytes.extend_from_slice(&record.opcode.tag().to_le_bytes());
+            bytes.extend_from_slice(
+                &u16_len(record.operands.len())?.to_le_bytes(),
+            );
+            bytes.extend_from_slice(&record.advance.to_le_bytes());
+            bytes.extend_from_slice(&record.operand_offset.to_le_bytes());
+            bytes.extend_from_slice(&0_u16.to_le_bytes());
+            operand_starts.push(u32_len(bytes.len())?);
+            bytes.extend_from_slice(&record.operands);
+            code_size = code_size
+                .checked_add(u32::from(record.advance))
+                .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?;
+        }
+        verify_frames(&bytes, code_size)?;
+        Ok(Self {
+            bytes,
+            code_size,
+            operand_starts,
+        })
+    }
+
+    /// Maps one record-local operand byte into canonical wire storage.
+    pub fn operand_wire_offset(
+        &self,
+        record: usize,
+        operand: usize,
+    ) -> Option<u32> {
+        let start = *self.operand_starts.get(record)?;
+        start.checked_add(u32::try_from(operand).ok()?)
+    }
+
+    /// Returns the canonical framed bytes produced by this builder.
+    #[inline]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+
+    /// Returns the virtual code length advanced by the framed instructions.
+    #[inline]
+    pub const fn code_size(&self) -> u32 {
+        self.code_size
+    }
+}
+
+impl<'a> Instruction<'a> {
+    #[inline]
+    pub const fn advance(self) -> u16 {
+        self.advance
+    }
+    #[inline]
+    pub const fn opcode(self) -> Opcode {
+        self.opcode
+    }
+    #[inline]
+    pub const fn operand_offset(self) -> u16 {
+        self.operand_offset
+    }
+    #[inline]
+    pub const fn operands(self) -> &'a [u8] {
+        self.operands
+    }
+}
+
+/// Iterator over already-verified instruction frames.
+#[derive(Clone, Debug)]
+pub struct Instructions<'a> {
+    bytes: &'a [u8],
+    position: usize,
+}
+
+impl<'a> Iterator for Instructions<'a> {
+    type Item = Instruction<'a>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.position == self.bytes.len() {
+            return None;
+        }
+        let start = self.position;
+        let opcode = Opcode::from_tag(u16::from_le_bytes(
+            self.bytes[start..start + 2].try_into().unwrap(),
+        ))
+        .unwrap();
+        let operands_len = u16::from_le_bytes(
+            self.bytes[start + 2..start + 4].try_into().unwrap(),
+        ) as usize;
+        let advance = u16::from_le_bytes(
+            self.bytes[start + 4..start + 6].try_into().unwrap(),
+        );
+        let operand_offset = u16::from_le_bytes(
+            self.bytes[start + 6..start + 8].try_into().unwrap(),
+        );
+        let operands_start = start + FRAME_HEADER_BYTES;
+        self.position = operands_start + operands_len;
+        Some(Instruction {
+            advance,
+            opcode,
+            operand_offset,
+            operands: &self.bytes[operands_start..self.position],
+        })
+    }
+}
+
+/// One function in a PolyASM executable image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Function {
+    alignment: u32,
+    call_conv: CallingConvention,
+    code: Vec<u8>,
+    code_size: u32,
+    linkage: Linkage,
+    name: String,
+    params: Vec<AbiParam>,
+    relocations: Vec<Relocation>,
+    returns: Vec<AbiParam>,
+    syscall_id: Option<u8>,
+}
+
+impl Function {
+    /// Creates a defined function over independently framed instructions.
+    #[allow(clippy::too_many_arguments)]
+    pub fn defined(
+        name: impl Into<String>,
+        linkage: Linkage,
+        call_conv: CallingConvention,
+        params: Vec<AbiParam>,
+        returns: Vec<AbiParam>,
+        alignment: u32,
+        stream: InstructionStream,
+        relocations: Vec<Relocation>,
+    ) -> Self {
+        Self {
+            alignment,
+            call_conv,
+            code: stream.bytes,
+            code_size: stream.code_size,
+            linkage,
+            name: name.into(),
+            params,
+            relocations,
+            returns,
+            syscall_id: None,
+        }
+    }
+
+    /// Creates one registered host-operation import.
+    pub fn syscall(
+        name: impl Into<String>,
+        call_conv: CallingConvention,
+        params: Vec<AbiParam>,
+        returns: Vec<AbiParam>,
+        syscall_id: u8,
+    ) -> Self {
+        Self {
+            alignment: 1,
+            call_conv,
+            code: Vec::new(),
+            code_size: 0,
+            linkage: Linkage::Import,
+            name: name.into(),
+            params,
+            relocations: Vec::new(),
+            returns,
+            syscall_id: Some(syscall_id),
+        }
+    }
+
+    #[inline]
+    pub const fn alignment(&self) -> u32 {
+        self.alignment
+    }
+    #[inline]
+    pub const fn call_conv(&self) -> CallingConvention {
+        self.call_conv
+    }
+    #[inline]
+    pub fn code(&self) -> &[u8] {
+        &self.code
+    }
+    #[inline]
+    pub const fn code_size(&self) -> u32 {
+        self.code_size
+    }
+    #[inline]
+    pub const fn is_defined(&self) -> bool {
+        self.syscall_id.is_none()
+    }
+    #[inline]
+    pub fn instructions(&self) -> Instructions<'_> {
+        Instructions {
+            bytes: &self.code,
+            position: 0,
+        }
+    }
+    #[inline]
+    pub const fn linkage(&self) -> Linkage {
+        self.linkage
+    }
+    #[inline]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    #[inline]
+    pub fn params(&self) -> &[AbiParam] {
+        &self.params
+    }
+    #[inline]
+    pub fn relocations(&self) -> &[Relocation] {
+        &self.relocations
+    }
+    #[inline]
+    pub fn returns(&self) -> &[AbiParam] {
+        &self.returns
+    }
+    #[inline]
+    pub const fn syscall_id(&self) -> Option<u8> {
+        self.syscall_id
+    }
+}
+
+/// One initialized data object in a PolyASM executable image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Data {
+    alignment: u32,
+    bytes: Vec<u8>,
+    linkage: Linkage,
+    name: String,
+    relocations: Vec<Relocation>,
+    tls: bool,
+    writable: bool,
+}
+
+impl Data {
+    /// Creates one initialized data object.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new(
+        name: impl Into<String>,
+        linkage: Linkage,
+        alignment: u32,
+        writable: bool,
+        tls: bool,
+        bytes: Vec<u8>,
+        relocations: Vec<Relocation>,
+    ) -> Self {
+        Self {
+            alignment,
+            bytes,
+            linkage,
+            name: name.into(),
+            relocations,
+            tls,
+            writable,
+        }
+    }
+
+    #[inline]
+    pub const fn alignment(&self) -> u32 {
+        self.alignment
+    }
+    #[inline]
+    pub fn bytes(&self) -> &[u8] {
+        &self.bytes
+    }
+    #[inline]
+    pub const fn is_tls(&self) -> bool {
+        self.tls
+    }
+    #[inline]
+    pub const fn is_writable(&self) -> bool {
+        self.writable
+    }
+    #[inline]
+    pub const fn linkage(&self) -> Linkage {
+        self.linkage
+    }
+    #[inline]
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+    #[inline]
+    pub fn relocations(&self) -> &[Relocation] {
+        &self.relocations
+    }
+}
+
+/// A verified, fully PolyASM-owned portable executable image.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Image {
+    data: Vec<Data>,
+    entry: u32,
+    functions: Vec<Function>,
+}
+
+impl Image {
+    /// Creates an empty executable image with one entry record index.
+    #[inline]
+    pub const fn new(entry: u32) -> Self {
+        Self {
+            data: Vec::new(),
+            entry,
+            functions: Vec::new(),
+        }
+    }
+
+    #[inline]
+    pub fn push_data(&mut self, data: Data) {
+        self.data.push(data)
+    }
+    #[inline]
+    pub fn push_function(&mut self, function: Function) {
+        self.functions.push(function)
+    }
+    #[inline]
+    pub const fn entry(&self) -> u32 {
+        self.entry
+    }
+    #[inline]
+    pub fn functions(&self) -> &[Function] {
+        &self.functions
+    }
+    #[inline]
+    pub fn data(&self) -> &[Data] {
+        &self.data
+    }
+}
+
+/// Encodes one verified PolyASM executable in its independent namespaces.
+pub fn encode(image: &Image) -> Result<Section> {
+    verify(image)?;
+    let function_count = u32_len(image.functions().len())?;
+    let data_count = u32_len(image.data().len())?;
+    let mut writer = Writer::default();
+    writer.bytes(&MAGIC);
+    writer.u16(ISA_VERSION);
+    writer.u16(ABI_VERSION);
+    writer.u16(RELOCATION_VERSION);
+    writer.u16(0);
+    writer.u32(function_count);
+    writer.u32(data_count);
+    writer.u32(image.entry());
+    debug_assert_eq!(writer.0.len(), HEADER_BYTES);
+    for (record, function) in image.functions().iter().enumerate() {
+        encode_function(&mut writer, function, record)?;
+    }
+    for data in image.data() {
+        encode_data(&mut writer, data)?;
+    }
+    if writer.0.len() > MAX_SECTION_BYTES {
+        return Err(Error::module(ErrorKind::LimitExceeded));
+    }
+    Ok(Section::standardized(
+        SectionKind::PolyasmExecutable,
+        VERSION,
+        writer.0,
+    ))
+}
+
+/// Decodes only a PolyASM-owned section and rejects legacy Pulley authority.
+pub fn decode(section: &Section) -> Result<Image> {
+    if section.standardized_kind() != Some(SectionKind::PolyasmExecutable)
+        || section.version() != VERSION
+    {
+        return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
+    }
+    let mut cursor = Cursor::new(section.contents(), 0);
+    if cursor.take(MAGIC.len())? != MAGIC
+        || cursor.u16()? != ISA_VERSION
+        || cursor.u16()? != ABI_VERSION
+        || cursor.u16()? != RELOCATION_VERSION
+        || cursor.u16()? != 0
+    {
+        return Err(cursor.error(ErrorKind::UnsupportedVersion));
+    }
+    let function_count = cursor.count(MAX_PULLEY_FUNCTIONS)?;
+    let data_count = cursor.count(MAX_PULLEY_DATA)?;
+    let entry = cursor.u32()?;
+    let mut functions = Vec::with_capacity(function_count);
+    for record in 0..function_count {
+        functions.push(decode_function(&mut cursor, record)?);
+    }
+    let mut data = Vec::with_capacity(data_count);
+    for _ in 0..data_count {
+        data.push(decode_data(&mut cursor)?);
+    }
+    if cursor.remaining() != 0 {
+        return Err(cursor.error(ErrorKind::TrailingData));
+    }
+    let image = Image {
+        data,
+        entry,
+        functions,
+    };
+    verify(&image)?;
+    Ok(image)
+}
+
+/// Validates and iterates a relocated PolyASM instruction stream.
+pub fn instructions(bytes: &[u8], code_size: u32) -> Result<Instructions<'_>> {
+    verify_frames(bytes, code_size)?;
+    Ok(Instructions { bytes, position: 0 })
+}
+
+fn encode_function(
+    writer: &mut Writer,
+    function: &Function,
+    _record: usize,
+) -> Result<()> {
+    let name_len = name_len(function.name())?;
+    let param_count = u16_len(function.params().len())?;
+    let return_count = u16_len(function.returns().len())?;
+    let code_len = u32_len(function.code().len())?;
+    let relocation_count = u32_len(function.relocations().len())?;
+    let start = writer.0.len();
+    writer.u16(name_len);
+    writer.byte(function.linkage() as u8);
+    writer.byte(u8::from(function.is_defined()));
+    writer.byte(function.call_conv() as u8);
+    writer.byte(0);
+    writer.u16(param_count);
+    writer.u16(return_count);
+    writer.u32(function.alignment());
+    writer.u32(code_len);
+    writer.u32(function.code_size());
+    writer.u32(relocation_count);
+    writer.u16(function.syscall_id().map_or(u16::MAX, u16::from));
+    debug_assert_eq!(writer.0.len() - start, FUNCTION_HEADER_BYTES);
+    writer.bytes(function.name().as_bytes());
+    for param in function.params().iter().chain(function.returns()) {
+        encode_param(writer, *param);
+    }
+    writer.bytes(function.code());
+    for relocation in function.relocations() {
+        encode_relocation(writer, relocation)?;
+    }
+    Ok(())
+}
+
+fn decode_function(
+    cursor: &mut Cursor<'_>,
+    _record: usize,
+) -> Result<Function> {
+    let name_len = cursor.u16()? as usize;
+    let linkage = Linkage::from_byte(cursor.byte()?)
+        .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
+    let defined = match cursor.byte()? {
+        0 => false,
+        1 => true,
+        _ => return Err(cursor.error(ErrorKind::InvalidSection)),
+    };
+    let call_conv = CallingConvention::from_byte(cursor.byte()?)
+        .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
+    if cursor.byte()? != 0 {
+        return Err(cursor.error(ErrorKind::InvalidSection));
+    }
+    let param_count = cursor.u16()? as usize;
+    let return_count = cursor.u16()? as usize;
+    let alignment = cursor.u32()?;
+    let code_len = cursor.len()?;
+    let code_size = cursor.u32()?;
+    let relocation_count = cursor.count(MAX_PULLEY_RELOCATIONS)?;
+    let syscall_id = cursor.u16()?;
+    let name = cursor.string(name_len)?;
+    let params = decode_params(cursor, param_count)?;
+    let returns = decode_params(cursor, return_count)?;
+    let code = cursor.take(code_len)?.to_vec();
+    let relocations = decode_relocations(cursor, relocation_count)?;
+    let syscall_id = if syscall_id == u16::MAX {
+        None
+    } else {
+        Some(
+            u8::try_from(syscall_id)
+                .map_err(|_| cursor.error(ErrorKind::InvalidSection))?,
+        )
+    };
+    if defined != syscall_id.is_none() {
+        return Err(cursor.error(ErrorKind::InvalidSection));
+    }
+    Ok(match syscall_id {
+        Some(syscall_id) => {
+            if linkage != Linkage::Import
+                || alignment != 1
+                || !code.is_empty()
+                || code_size != 0
+                || !relocations.is_empty()
+            {
+                return Err(cursor.error(ErrorKind::InvalidSection));
+            }
+            Function {
+                alignment: 1,
+                call_conv,
+                code,
+                code_size,
+                linkage,
+                name,
+                params,
+                relocations,
+                returns,
+                syscall_id: Some(syscall_id),
+            }
+        }
+        None => Function {
+            alignment,
+            call_conv,
+            code,
+            code_size,
+            linkage,
+            name,
+            params,
+            relocations,
+            returns,
+            syscall_id: None,
+        },
+    })
+}
+
+fn encode_data(writer: &mut Writer, data: &Data) -> Result<()> {
+    let name_len = name_len(data.name())?;
+    let bytes_len = u32_len(data.bytes().len())?;
+    let relocation_count = u32_len(data.relocations().len())?;
+    let flags = 1
+        | (u8::from(data.is_writable()) << 1)
+        | (u8::from(data.is_tls()) << 2);
+    let start = writer.0.len();
+    writer.u16(name_len);
+    writer.byte(data.linkage() as u8);
+    writer.byte(flags);
+    writer.u32(data.alignment());
+    writer.u32(bytes_len);
+    writer.u32(relocation_count);
+    debug_assert_eq!(writer.0.len() - start, DATA_HEADER_BYTES);
+    writer.bytes(data.name().as_bytes());
+    writer.bytes(data.bytes());
+    for relocation in data.relocations() {
+        encode_relocation(writer, relocation)?;
+    }
+    Ok(())
+}
+
+fn decode_data(cursor: &mut Cursor<'_>) -> Result<Data> {
+    let name_len = cursor.u16()? as usize;
+    let linkage = Linkage::from_byte(cursor.byte()?)
+        .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
+    let flags = cursor.byte()?;
+    if flags & !0b111 != 0 || flags & 1 == 0 {
+        return Err(cursor.error(ErrorKind::InvalidSection));
+    }
+    let alignment = cursor.u32()?;
+    let bytes_len = cursor.len()?;
+    let relocation_count = cursor.count(MAX_PULLEY_RELOCATIONS)?;
+    let name = cursor.string(name_len)?;
+    let bytes = cursor.take(bytes_len)?.to_vec();
+    let relocations = decode_relocations(cursor, relocation_count)?;
+    Ok(Data {
+        alignment,
+        bytes,
+        linkage,
+        name,
+        relocations,
+        tls: flags & 4 != 0,
+        writable: flags & 2 != 0,
+    })
+}
+
+fn encode_param(writer: &mut Writer, param: AbiParam) {
+    let start = writer.0.len();
+    writer.byte(param.ty() as u8);
+    writer.byte(param.extension() as u8);
+    writer.byte(param.purpose() as u8);
+    writer.byte(0);
+    writer.u32(param.struct_size());
+    debug_assert_eq!(writer.0.len() - start, ABI_PARAM_BYTES);
+}
+
+fn decode_params(
+    cursor: &mut Cursor<'_>,
+    count: usize,
+) -> Result<Vec<AbiParam>> {
+    let bytes = count
+        .checked_mul(ABI_PARAM_BYTES)
+        .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
+    if bytes > cursor.remaining() {
+        return Err(cursor.error(ErrorKind::UnexpectedEnd));
+    }
+    let mut params = Vec::with_capacity(count);
+    for _ in 0..count {
+        let ty = ScalarType::from_byte(cursor.byte()?)
+            .ok_or_else(|| cursor.error(ErrorKind::InvalidType))?;
+        let extension = Extension::from_byte(cursor.byte()?)
+            .ok_or_else(|| cursor.error(ErrorKind::InvalidType))?;
+        let purpose = Purpose::from_byte(cursor.byte()?)
+            .ok_or_else(|| cursor.error(ErrorKind::InvalidType))?;
+        if cursor.byte()? != 0 {
+            return Err(cursor.error(ErrorKind::InvalidType));
+        }
+        params.push(AbiParam::new(ty, extension, purpose, cursor.u32()?));
+    }
+    Ok(params)
+}
+
+fn encode_relocation(
+    writer: &mut Writer,
+    relocation: &Relocation,
+) -> Result<()> {
+    let name_len = name_len(relocation.name())?;
+    let start = writer.0.len();
+    writer.u32(relocation.offset());
+    writer.u32(relocation.place_offset());
+    writer.byte(relocation.kind() as u8);
+    writer.byte(relocation.target() as u8);
+    writer.u16(name_len);
+    writer.i64(relocation.addend());
+    writer.u32(relocation.target_offset());
+    writer.u32(relocation.target_index());
+    debug_assert_eq!(writer.0.len() - start, RELOCATION_HEADER_BYTES);
+    writer.bytes(relocation.name().as_bytes());
+    Ok(())
+}
+
+fn decode_relocations(
+    cursor: &mut Cursor<'_>,
+    count: usize,
+) -> Result<Vec<Relocation>> {
+    let headers = count
+        .checked_mul(RELOCATION_HEADER_BYTES)
+        .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
+    if headers > cursor.remaining() {
+        return Err(cursor.error(ErrorKind::UnexpectedEnd));
+    }
+    let mut relocations = Vec::with_capacity(count);
+    for _ in 0..count {
+        let offset = cursor.u32()?;
+        let place_offset = cursor.u32()?;
+        let kind = RelocationKind::from_byte(cursor.byte()?)
+            .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
+        let target = RelocationTarget::from_byte(cursor.byte()?)
+            .ok_or_else(|| cursor.error(ErrorKind::InvalidSection))?;
+        let name_len = cursor.u16()? as usize;
+        let addend = cursor.i64()?;
+        let target_offset = cursor.u32()?;
+        let target_index = cursor.u32()?;
+        let name = cursor.string(name_len)?;
+        relocations.push(Relocation::new(
+            offset,
+            place_offset,
+            kind,
+            target,
+            name,
+            addend,
+            target_index,
+            target_offset,
+        ));
+    }
+    Ok(relocations)
+}
+
+fn operand_len(opcode: Opcode, operands: &[u8]) -> Result<usize> {
+    let fixed = match opcode.operand_layout() {
+        OperandLayout::None => 0,
+        OperandLayout::Target | OperandLayout::U32 => 4,
+        OperandLayout::RegistersTarget(registers) => usize::from(registers) + 4,
+        OperandLayout::Register | OperandLayout::Byte => 1,
+        OperandLayout::RegisterTarget
+        | OperandLayout::RegisterU32
+        | OperandLayout::U32Register => 5,
+        OperandLayout::TwoRegistersTarget
+        | OperandLayout::RegisterImmediate8Target
+        | OperandLayout::AddressOffset
+        | OperandLayout::SixRegisters => 6,
+        OperandLayout::RegisterImmediate32Target
+        | OperandLayout::RegisterI64 => 9,
+        OperandLayout::JumpTable => {
+            let count = operands
+                .get(1..5)
+                .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+                .filter(|count| *count != 0)
+                .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
+            5_usize
+                .checked_add(
+                    usize::try_from(count)
+                        .map_err(|_| Error::module(ErrorKind::LimitExceeded))?
+                        .checked_mul(4)
+                        .ok_or_else(|| {
+                            Error::module(ErrorKind::LimitExceeded)
+                        })?,
+                )
+                .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?
+        }
+        OperandLayout::TwoRegisters
+        | OperandLayout::PackedRegisters
+        | OperandLayout::PackedU6
+        | OperandLayout::RegisterI8 => 2,
+        OperandLayout::RegisterI16
+        | OperandLayout::TwoRegistersU8
+        | OperandLayout::TwoRegistersI8
+        | OperandLayout::ThreeRegisters => 3,
+        OperandLayout::RegisterI32 | OperandLayout::AddressGuarded => 5,
+        OperandLayout::TwoRegistersU32 => 6,
+        OperandLayout::FourRegisters => 4,
+        OperandLayout::Atomic if opcode == Opcode::AtomicFence => 0,
+        OperandLayout::Atomic => {
+            let operation = AtomicOperation::from_opcode(opcode).unwrap();
+            5 + usize::from(operation.names_destination())
+                + usize::from(operation.names_source())
+        }
+        OperandLayout::Unsupported => {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+    };
+    if operands.len() < fixed {
+        return Err(Error::module(ErrorKind::UnexpectedEnd));
+    }
+    Ok(fixed)
+}
+
+const fn atomic_index(opcode: Opcode) -> Option<u16> {
+    let tag = opcode.tag();
+    let first = FIRST_ATOMIC_OPCODE.tag();
+    let last = LAST_ATOMIC_OPCODE.tag();
+    if tag < first || tag > last {
+        None
+    } else {
+        Some(tag - first)
+    }
+}
+
+fn verify(image: &Image) -> Result<()> {
+    if image.functions.len() > MAX_PULLEY_FUNCTIONS
+        || image.data.len() > MAX_PULLEY_DATA
+    {
+        return Err(Error::module(ErrorKind::LimitExceeded));
+    }
+    if image.entry != u32::MAX {
+        let entry = usize::try_from(image.entry)
+            .map_err(|_| Error::module(ErrorKind::InvalidEntry))?;
+        if image
+            .functions
+            .get(entry)
+            .is_none_or(|function| !function.is_defined())
+        {
+            return Err(Error::module(ErrorKind::InvalidEntry));
+        }
+    }
+    verify_names(image.functions.iter().map(Function::name))?;
+    verify_names(image.data.iter().map(Data::name))?;
+    for function in &image.functions {
+        verify_alignment(function.alignment)?;
+        if function.params.len() > u16::MAX as usize
+            || function.returns.len() > u16::MAX as usize
+        {
+            return Err(Error::module(ErrorKind::LimitExceeded));
+        }
+        for param in function.params.iter().chain(&function.returns) {
+            verify_param(*param)?;
+        }
+        match function.syscall_id {
+            None if function.linkage == Linkage::Import => {
+                return Err(Error::module(ErrorKind::InvalidSection));
+            }
+            None => {
+                verify_frames(&function.code, function.code_size)?;
+                verify_relocations(
+                    &function.code,
+                    function.code_size,
+                    &function.relocations,
+                    image,
+                    false,
+                )?;
+            }
+            Some(id) => {
+                if function.linkage != Linkage::Import
+                    || !function.code.is_empty()
+                    || function.code_size != 0
+                    || !function.relocations.is_empty()
+                {
+                    return Err(Error::module(ErrorKind::InvalidSection));
+                }
+                if !crate::syscall::matches_executable(
+                    id,
+                    &function.params,
+                    &function.returns,
+                ) {
+                    return Err(Error::module(ErrorKind::InvalidType));
+                }
+            }
+        }
+    }
+    for data in &image.data {
+        verify_alignment(data.alignment)?;
+        if data.linkage == Linkage::Import {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+        verify_relocations(
+            &data.bytes,
+            u32_len(data.bytes.len())?,
+            &data.relocations,
+            image,
+            true,
+        )?;
+    }
+    Ok(())
+}
+
+fn verify_frames(bytes: &[u8], code_size: u32) -> Result<()> {
+    let mut position = 0;
+    let mut virtual_size = 0_u32;
+    while position < bytes.len() {
+        let header = bytes
+            .get(position..position + FRAME_HEADER_BYTES)
+            .ok_or_else(|| Error::module(ErrorKind::UnexpectedEnd))?;
+        let opcode = Opcode::from_tag(u16::from_le_bytes(
+            header[0..2].try_into().unwrap(),
+        ))
+        .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
+        let operands_len =
+            u16::from_le_bytes(header[2..4].try_into().unwrap()) as usize;
+        let advance = u16::from_le_bytes(header[4..6].try_into().unwrap());
+        let operand_offset =
+            u16::from_le_bytes(header[6..8].try_into().unwrap());
+        if header[8..10] != [0, 0] {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+        let end = position
+            .checked_add(FRAME_HEADER_BYTES)
+            .and_then(|end| end.checked_add(operands_len))
+            .filter(|end| *end <= bytes.len())
+            .ok_or_else(|| Error::module(ErrorKind::UnexpectedEnd))?;
+        let operands = &bytes[position + FRAME_HEADER_BYTES..end];
+        if operand_len(opcode, operands)? != operands_len
+            || advance == 0
+            || usize::from(operand_offset) + operands_len
+                != usize::from(advance)
+        {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+        virtual_size = virtual_size
+            .checked_add(u32::from(advance))
+            .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?;
+        position = end;
+    }
+    if position != bytes.len() || virtual_size != code_size {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
+    Ok(())
+}
+
+fn verify_relocations(
+    bytes: &[u8],
+    virtual_size: u32,
+    relocations: &[Relocation],
+    image: &Image,
+    data: bool,
+) -> Result<()> {
+    if relocations.len() > MAX_PULLEY_RELOCATIONS {
+        return Err(Error::module(ErrorKind::LimitExceeded));
+    }
+    let mut previous_end = 0;
+    for relocation in relocations {
+        if relocation.name.len() > MAX_NAME_BYTES
+            || relocation.name.as_bytes().contains(&0)
+        {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+        let width = match (data, relocation.kind) {
+            (_, RelocationKind::Absolute32 | RelocationKind::PcRelative32) => 4,
+            (false, RelocationKind::Absolute64) => 4,
+            (true, RelocationKind::Absolute64) => 8,
+            (_, RelocationKind::HostCall8) => 1,
+        };
+        let offset = relocation.offset as usize;
+        let end = offset
+            .checked_add(width)
+            .filter(|end| offset >= previous_end && *end <= bytes.len())
+            .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
+        previous_end = end;
+        if relocation.place_offset >= virtual_size && virtual_size != 0 {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+        let valid_target = match relocation.target {
+            RelocationTarget::Function => image
+                .functions
+                .get(relocation.target_index as usize)
+                .is_some_and(|target| {
+                    target.is_defined()
+                        && relocation.target_offset <= target.code_size
+                }),
+            RelocationTarget::Data => image
+                .data
+                .get(relocation.target_index as usize)
+                .is_some_and(|target| {
+                    relocation.target_offset as usize <= target.bytes.len()
+                }),
+            RelocationTarget::Syscall => {
+                relocation.kind == RelocationKind::HostCall8
+                    && relocation.target_offset == 0
+                    && u8::try_from(relocation.target_index)
+                        .ok()
+                        .and_then(crate::syscall::by_id)
+                        .is_some()
+            }
+            RelocationTarget::FunctionOffset => {
+                relocation.target_index == u32::MAX
+                    && relocation.target_offset <= virtual_size
+            }
+        };
+        if !valid_target {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+    }
+    Ok(())
+}
+
+fn verify_alignment(alignment: u32) -> Result<()> {
+    if alignment == 0 || !alignment.is_power_of_two() {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
+    Ok(())
+}
+
+fn verify_param(param: AbiParam) -> Result<()> {
+    let struct_size = match param.purpose {
+        Purpose::StructArgument => param.struct_size != 0,
+        Purpose::Normal | Purpose::StructReturn | Purpose::VmContext => {
+            param.struct_size == 0
+        }
+    };
+    if !struct_size
+        || (!matches!(param.ty, ScalarType::I8 | ScalarType::I16)
+            && param.extension != Extension::None)
+    {
+        return Err(Error::module(ErrorKind::InvalidType));
+    }
+    Ok(())
+}
+
+fn verify_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
+    let mut previous = None;
+    for name in names {
+        if name.is_empty()
+            || name.len() > MAX_NAME_BYTES
+            || name.as_bytes().contains(&0)
+            || previous.is_some_and(|previous| previous >= name)
+        {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+        previous = Some(name);
+    }
+    Ok(())
+}
+
+fn name_len(name: &str) -> Result<u16> {
+    if name.len() > MAX_NAME_BYTES || name.as_bytes().contains(&0) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
+    u16::try_from(name.len())
+        .map_err(|_| Error::module(ErrorKind::LimitExceeded))
+}
+
+fn u16_len(len: usize) -> Result<u16> {
+    u16::try_from(len).map_err(|_| Error::module(ErrorKind::LimitExceeded))
+}
+
+fn u32_len(len: usize) -> Result<u32> {
+    u32::try_from(len).map_err(|_| Error::module(ErrorKind::LimitExceeded))
+}
+
+little_endian_writer! {
+    #[derive(Debug, Default)]
+    struct Writer { byte, i64, u16, u32 }
+}
+
+little_endian_cursor! {
+    #[derive(Copy, Clone, Debug)]
+    struct Cursor { byte, count, i64, len, string, u16, u32 }
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::vec;
+
+    use super::*;
+
+    fn image() -> Image {
+        let stream = InstructionStream::new(&[
+            InstructionRecord::new(Opcode::Xconst8, 3, 1, vec![0, 42]).unwrap(),
+            InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
+        ])
+        .unwrap();
+        let mut image = Image::new(0);
+        image.push_function(Function::defined(
+            "entry",
+            Linkage::Export,
+            CallingConvention::Fast,
+            Vec::new(),
+            vec![AbiParam::normal(ScalarType::I32)],
+            1,
+            stream,
+            Vec::new(),
+        ));
+        image
+    }
+
+    #[test]
+    fn codec_owns_named_instructions_and_section_identity() {
+        let source = image();
+        let section = encode(&source).unwrap();
+        assert_eq!(
+            section.standardized_kind(),
+            Some(SectionKind::PolyasmExecutable)
+        );
+        let decoded = decode(&section).unwrap();
+        assert_eq!(decoded, source);
+        assert_eq!(
+            decoded.functions()[0]
+                .instructions()
+                .map(Instruction::opcode)
+                .collect::<Vec<_>>(),
+            [Opcode::Xconst8, Opcode::Ret],
+        );
+    }
+
+    #[test]
+    fn decoder_rejects_version_and_instruction_tag_damage() {
+        let section = encode(&image()).unwrap();
+        for offset in [
+            4_usize,
+            6,
+            8,
+            HEADER_BYTES + FUNCTION_HEADER_BYTES + "entry".len(),
+        ] {
+            let mut contents = section.contents().to_vec();
+            contents[offset] ^= 0x80;
+            let damaged = Section::standardized(
+                SectionKind::PolyasmExecutable,
+                VERSION,
+                contents,
+            );
+            assert!(decode(&damaged).is_err());
+        }
+    }
+}

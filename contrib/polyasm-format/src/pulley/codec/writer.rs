@@ -48,7 +48,7 @@ pub fn encode(image: &Image) -> Result<Section> {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
     Ok(Section::standardized(
-        SectionKind::Pulley32,
+        SectionKind::ReservedLegacyExecutable1,
         VERSION,
         writer.0,
     ))

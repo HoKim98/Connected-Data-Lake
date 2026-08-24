@@ -185,139 +185,13 @@ fn measured_placement(
     Ok(placement)
 }
 
-/// One bounded epoch of runtime-measured lane intervals.
-///
-/// The runtime's own measurements are a transport like any other, so they
-/// reach the planner through the one `collect_metrics` access a Prometheus
-/// exposition and a kprobe record use, under `RuntimeMetrics`' origin stamp.
-struct MeasuredMetrics {
-    activations: alloc::vec::Vec<
-        polyasm_compiler::environment::ActivationTelemetrySample,
-    >,
-    regions:
-        alloc::vec::Vec<polyasm_compiler::environment::RegionTelemetrySample>,
-}
-
-impl polyasm_compiler::telemetry::MetricStream for MeasuredMetrics {
-    type Error = core::convert::Infallible;
-
-    #[inline]
-    fn next_sample(
-        &mut self,
-    ) -> core::result::Result<
-        Option<polyasm_compiler::environment::TelemetrySample>,
-        Self::Error,
-    > {
-        Ok(None)
-    }
-
-    #[inline]
-    fn next_activation_sample(
-        &mut self,
-    ) -> core::result::Result<
-        Option<polyasm_compiler::environment::ActivationTelemetrySample>,
-        Self::Error,
-    > {
-        Ok(self.activations.pop())
-    }
-
-    #[inline]
-    fn next_region_sample(
-        &mut self,
-    ) -> core::result::Result<
-        Option<polyasm_compiler::environment::RegionTelemetrySample>,
-        Self::Error,
-    > {
-        Ok(self.regions.pop())
-    }
-}
-
 /// Publishes one measured elapsed time per exact telemetry series.
 fn publish_measurements(
     environment: &mut polyasm_compiler::environment::PlacementEnvironment,
     measured: &LaneMeasurements,
 ) -> Result<()> {
-    use polyasm_compiler::{
-        environment::{
-            ActivationTelemetrySample, MetricKind, MetricOrigin,
-            RegionTelemetrySample,
-        },
-        telemetry::{RuntimeMetrics, collect_metrics},
-    };
-
-    let mut epoch = MeasuredMetrics {
-        activations: Vec::new(),
-        regions: Vec::new(),
-    };
-    let mut sequence = environment
-        .telemetry
-        .activation_samples()
-        .iter()
-        .map(|sample| sample.sequence)
-        .chain(
-            environment
-                .telemetry
-                .region_samples()
-                .iter()
-                .map(|sample| sample.sequence),
-        )
-        .max()
-        .unwrap_or(0)
-        .checked_add(1)
-        .ok_or_else(|| Error::message("telemetry sequence overflowed"))?;
-    for activation in &measured.unavailable {
-        epoch.activations.push(ActivationTelemetrySample {
-            activation: activation.clone(),
-            host: None,
-            kind: MetricKind::Available,
-            origin: MetricOrigin::Runtime,
-            sequence,
-            value: 0,
-        });
-        sequence += 1;
-    }
-    let mut activations = Vec::new();
-    for measurement in &measured.measurements {
-        let region = &measurement.region;
-        if !activations.contains(&region.activation) {
-            activations.push(region.activation.clone());
-            epoch.activations.push(ActivationTelemetrySample {
-                activation: region.activation.clone(),
-                host: Some(region.host),
-                kind: MetricKind::ExecutionSetupNs,
-                origin: MetricOrigin::Runtime,
-                sequence,
-                value: measurement.activation_setup_ns,
-            });
-            sequence += 1;
-        }
-        for (kind, value) in [
-            (MetricKind::RegionPreparationNs, measurement.preparation_ns),
-            (
-                MetricKind::RegionExecutionNsPerVisit,
-                measurement.execution_ns,
-            ),
-        ] {
-            epoch.regions.push(RegionTelemetrySample {
-                region: region.clone(),
-                kind,
-                origin: MetricOrigin::Runtime,
-                sequence,
-                value,
-            });
-            sequence += 1;
-        }
-    }
-    // A pull-based stream drains from the end, so publish order is preserved.
-    epoch.activations.reverse();
-    epoch.regions.reverse();
-    match collect_metrics(
-        &mut environment.telemetry,
-        &mut RuntimeMetrics(epoch),
-    ) {
-        Ok(()) => Ok(()),
-        Err(error) => match error {},
-    }
+    polyasm_runtime::publish_lane_measurements(environment, measured)?;
+    Ok(())
 }
 
 /// Runs the automatic engine with the exact environment used by `plan`.
@@ -431,6 +305,7 @@ fn run_with_placement_output(
     if show_placement {
         placement_text::executed_records(
             &mut text,
+            module,
             executor.region_executor().events(),
         )?;
         placement_text::routed_records(
@@ -582,10 +457,10 @@ mod tests {
     use alloc::{string::String, vec};
 
     use polyasm::{
-        Instruction,
-        polyasm_format::pulley::{
-            self, AbiParam, AbiType, CallConv, Function as PulleyFunction,
-            Image, Linkage,
+        AlwaysScope, AlwaysScopeKind, Instruction,
+        executable::{
+            AbiParam, CallingConvention, Function as ExecutableFunction, Image,
+            InstructionRecord, InstructionStream, Linkage, Opcode, ScalarType,
         },
     };
 
@@ -668,13 +543,20 @@ mod tests {
 
     fn linked_mixed_module() -> Module {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        let mut portable = Function::new(
             "portable",
             vec![],
             Some(ValueType::U32),
             vec![],
             vec![Instruction::portable_fallback(0)],
+        );
+        portable.push_always_scope(AlwaysScope::new(
+            AlwaysScopeKind::Function,
+            u32::MAX,
+            u32::MAX,
+            0,
         ));
+        module.push_function(portable);
         module.push_function(Function::new(
             "wasm-region",
             vec![],
@@ -686,28 +568,143 @@ mod tests {
             ],
         ));
         let mut image = Image::new(0);
-        image.push_function(PulleyFunction::defined(
+        image.push_function(ExecutableFunction::defined(
             "portable",
             Linkage::Export,
-            CallConv::Fast,
+            CallingConvention::Fast,
             vec![],
-            vec![AbiParam::normal(AbiType::I32)],
+            vec![AbiParam::normal(ScalarType::I32)],
             1,
-            vec![69, 0, 42, 0, 1],
+            InstructionStream::new(&[
+                InstructionRecord::new(Opcode::Xconst16, 4, 1, vec![0, 42, 0])
+                    .unwrap(),
+                InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
+            ])
+            .unwrap(),
             vec![],
         ));
-        image.push_function(PulleyFunction::defined(
+        image.push_function(ExecutableFunction::defined(
             "wasm-region",
             Linkage::Export,
-            CallConv::Fast,
+            CallingConvention::Fast,
             vec![],
-            vec![AbiParam::normal(AbiType::I32)],
+            vec![AbiParam::normal(ScalarType::I32)],
             1,
-            vec![69, 0, 7, 0, 1],
+            InstructionStream::new(&[
+                InstructionRecord::new(Opcode::Xconst16, 4, 1, vec![0, 7, 0])
+                    .unwrap(),
+                InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
+            ])
+            .unwrap(),
             vec![],
         ));
-        module.push_section(pulley::encode(&image).unwrap());
+        module.push_section(polyasm::executable::encode(&image).unwrap());
         module
+    }
+
+    #[test]
+    fn runtime_measurements_fill_only_missing_exact_series() {
+        use polyasm_compiler::{
+            ActivationIdentity, ExecutionLane, ModuleDigest, Workload,
+            environment::{
+                ActivationTelemetrySample, MetricKind, MetricOrigin,
+                PlacementEnvironment, RegionTelemetryIdentity,
+                RegionTelemetrySample,
+            },
+            target::Target,
+        };
+
+        let activation = ActivationIdentity {
+            device: None,
+            lane: ExecutionLane::Wasm,
+            runtime_fingerprint: None,
+            runtime_generation: 2,
+            target: Target::Wasm,
+            transport: String::from("wasm-region"),
+        };
+        let unavailable = ActivationIdentity {
+            device: None,
+            lane: ExecutionLane::EbpfUser,
+            runtime_fingerprint: None,
+            runtime_generation: 2,
+            target: Target::Ebpf,
+            transport: String::from("user-region"),
+        };
+        let host = ModuleDigest::from_words([1, 2, 3, 4]);
+        let region = RegionTelemetryIdentity {
+            activation: activation.clone(),
+            artifact: ModuleDigest::from_words([5, 6, 7, 8]),
+            block: 2,
+            function: 1,
+            host,
+            workload: Workload::queries(1),
+        };
+        let mut environment = PlacementEnvironment::local();
+        environment
+            .telemetry
+            .push_activation(ActivationTelemetrySample {
+                activation: activation.clone(),
+                host: Some(host),
+                kind: MetricKind::ExecutionSetupNs,
+                origin: MetricOrigin::External,
+                sequence: 1,
+                value: 11,
+            });
+        environment.telemetry.push_region(RegionTelemetrySample {
+            region: region.clone(),
+            kind: MetricKind::RegionPreparationNs,
+            origin: MetricOrigin::External,
+            sequence: 2,
+            value: 12,
+        });
+
+        publish_measurements(
+            &mut environment,
+            &LaneMeasurements {
+                measurements: vec![polyasm_runtime::LaneMeasurement {
+                    activation_setup_ns: 101,
+                    execution_ns: 103,
+                    preparation_ns: 102,
+                    region: region.clone(),
+                }],
+                unavailable: vec![unavailable.clone()],
+            },
+        )
+        .unwrap();
+
+        let activations = environment.telemetry.activation_samples();
+        assert_eq!(activations.len(), 2);
+        assert!(activations.contains(&ActivationTelemetrySample {
+            activation,
+            host: Some(host),
+            kind: MetricKind::ExecutionSetupNs,
+            origin: MetricOrigin::External,
+            sequence: 1,
+            value: 11,
+        }));
+        assert!(activations.iter().any(|sample| {
+            sample.activation == unavailable
+                && sample.host.is_none()
+                && sample.kind == MetricKind::Available
+                && sample.origin == MetricOrigin::Runtime
+                && sample.value == 0
+        }));
+
+        let regions = environment.telemetry.region_samples();
+        assert_eq!(regions.len(), 2);
+        assert!(regions.contains(&RegionTelemetrySample {
+            region: region.clone(),
+            kind: MetricKind::RegionPreparationNs,
+            origin: MetricOrigin::External,
+            sequence: 2,
+            value: 12,
+        }));
+        assert!(regions.iter().any(|sample| {
+            sample.region == region
+                && sample.kind == MetricKind::RegionExecutionNsPerVisit
+                && sample.origin == MetricOrigin::Runtime
+                && sample.value == 103
+        }));
     }
 
     #[test]
@@ -733,7 +730,7 @@ mod tests {
     }
 
     #[test]
-    fn linked_pulley_fallback_runs_on_every_cli_engine() {
+    fn linked_portable_fallback_runs_on_every_cli_engine() {
         let _memory = lock_memory();
         let module = linked_mixed_module();
         for engine in [

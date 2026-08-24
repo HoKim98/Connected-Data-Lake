@@ -1,6 +1,6 @@
 use super::{
-    Error, ErrorKind, FixedMemory, Instruction, Memory, PortableHost, Program,
-    Result,
+    AbiType, Error, ErrorKind, FixedMemory, Instruction, Memory, PortableHost,
+    Program, Result,
 };
 
 pub(super) const LINK_REGISTER_SENTINEL: u32 = u32::MAX;
@@ -9,8 +9,9 @@ pub(super) const STACK_POINTER: usize = 30;
 
 #[derive(Copy, Clone)]
 pub(super) enum ResultRegister {
-    Float,
-    Integer,
+    None,
+    Float(AbiType),
+    Integer(AbiType),
 }
 
 pub(super) struct Machine<'a, M, H> {

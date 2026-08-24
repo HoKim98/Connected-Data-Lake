@@ -417,6 +417,12 @@ impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
         self.0.as_raw().cast::<RawEPipeBufQueue>()
     }
 
+    /// Returns the byte capacity of each buffer in this queue.
+    #[inline]
+    pub fn chunk_size(&self) -> usize {
+        self.0.chunk_size()
+    }
+
     /// Accesses an existing allocated buffer while maintaining the reference
     /// count.
     ///

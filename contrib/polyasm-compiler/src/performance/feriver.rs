@@ -96,38 +96,49 @@ impl FeriverWorkload {
     }
 }
 
-/// DUT mismatch rates evaluated in FERIVer's figure 7.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum FeriverErrorRate {
-    None,
-    TenPercent,
-    TwentyPercent,
-    FiftyPercent,
+macro_rules! feriver_error_rates {
+    ($($variant:ident => ($percent:literal, $interval:expr)),+ $(,)?) => {
+        /// DUT mismatch rates evaluated in FERIVer's figure 7.
+        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        pub enum FeriverErrorRate {
+            $($variant),+
+        }
+
+        impl FeriverErrorRate {
+            /// Returns the percentage used by the evaluation matrix.
+            #[inline]
+            pub const fn percent(self) -> u8 {
+                match self {
+                    $(Self::$variant => $percent),+
+                }
+            }
+
+            /// Returns the deterministic DUT-fault interval, when enabled.
+            #[inline]
+            pub const fn mismatch_interval(self) -> Option<u64> {
+                match self {
+                    $(Self::$variant => $interval),+
+                }
+            }
+        }
+
+        /// The complete FERIVer workload/error-rate matrix.
+        pub const FERIVER_SCENARIOS: [(FeriverWorkload, FeriverErrorRate); 12] = [
+            $((FeriverWorkload::Ssort, FeriverErrorRate::$variant)),+,
+            $((FeriverWorkload::Qsort, FeriverErrorRate::$variant)),+,
+            $((FeriverWorkload::Md5, FeriverErrorRate::$variant)),+
+        ];
+    };
+}
+
+feriver_error_rates! {
+    None => (0, None),
+    TenPercent => (10, Some(10)),
+    TwentyPercent => (20, Some(5)),
+    FiftyPercent => (50, Some(2)),
 }
 
 impl FeriverErrorRate {
-    /// Returns the percentage used by the evaluation matrix.
-    #[inline]
-    pub const fn percent(self) -> u8 {
-        match self {
-            Self::None => 0,
-            Self::TenPercent => 10,
-            Self::TwentyPercent => 20,
-            Self::FiftyPercent => 50,
-        }
-    }
-
-    /// Returns the deterministic DUT-fault interval, when enabled.
-    #[inline]
-    pub const fn mismatch_interval(self) -> Option<u64> {
-        match self {
-            Self::None => None,
-            Self::TenPercent => Some(10),
-            Self::TwentyPercent => Some(5),
-            Self::FiftyPercent => Some(2),
-        }
-    }
-
     #[inline]
     pub(crate) const fn injects(self, retired: u64) -> bool {
         match self.mismatch_interval() {
@@ -136,22 +147,6 @@ impl FeriverErrorRate {
         }
     }
 }
-
-/// The complete FERIVer workload/error-rate matrix.
-pub const FERIVER_SCENARIOS: [(FeriverWorkload, FeriverErrorRate); 12] = [
-    (FeriverWorkload::Ssort, FeriverErrorRate::None),
-    (FeriverWorkload::Ssort, FeriverErrorRate::TenPercent),
-    (FeriverWorkload::Ssort, FeriverErrorRate::TwentyPercent),
-    (FeriverWorkload::Ssort, FeriverErrorRate::FiftyPercent),
-    (FeriverWorkload::Qsort, FeriverErrorRate::None),
-    (FeriverWorkload::Qsort, FeriverErrorRate::TenPercent),
-    (FeriverWorkload::Qsort, FeriverErrorRate::TwentyPercent),
-    (FeriverWorkload::Qsort, FeriverErrorRate::FiftyPercent),
-    (FeriverWorkload::Md5, FeriverErrorRate::None),
-    (FeriverWorkload::Md5, FeriverErrorRate::TenPercent),
-    (FeriverWorkload::Md5, FeriverErrorRate::TwentyPercent),
-    (FeriverWorkload::Md5, FeriverErrorRate::FiftyPercent),
-];
 
 #[cfg(test)]
 mod tests {

@@ -1,7 +1,10 @@
 use alloc::{rc::Rc, string::String, vec, vec::Vec};
 use core::cell::Cell;
 
-use polyasm::{Function, Instruction, Module, ValueType};
+use polyasm::{
+    ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
+    Instruction, Module, Opcode, ValueType,
+};
 use polyasm_compiler::{
     AnalysisHints, CandidateAvailabilityReason, Region,
     cost::{CostModel, ExecutionCost, TargetCost, TransferCost, Workload},
@@ -15,9 +18,75 @@ use crate::{
 };
 
 use super::{
-    ExecutionScope, HybridExecutor, RegionContext, RegionExecutor,
-    RegionFailurePolicy,
+    ExecutionScope, FallbackEngine, HybridExecutor, RegionContext,
+    RegionExecutor, RegionFailurePolicy,
 };
+
+pub(super) fn explicit_function(
+    name: impl Into<String>,
+    params: Vec<ValueType>,
+    result: Option<ValueType>,
+    registers: Vec<ValueType>,
+    code: Vec<Instruction>,
+) -> Function {
+    explicit_function_with_capabilities(
+        name,
+        params,
+        result,
+        registers,
+        code,
+        ALWAYS_CAPABILITY_MASK,
+    )
+}
+
+pub(super) fn explicit_function_with_capabilities(
+    name: impl Into<String>,
+    params: Vec<ValueType>,
+    result: Option<ValueType>,
+    registers: Vec<ValueType>,
+    code: Vec<Instruction>,
+    root_capabilities: u32,
+) -> Function {
+    let mut function = Function::new(name, params, result, registers, code);
+    function.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        root_capabilities,
+    ));
+    let starts = polyasm::always_block_starts(&function)
+        .expect("test fixture must have representable block starts");
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let body_end = end
+            - u32::from(
+                end.checked_sub(1)
+                    .and_then(|pc| function.code().get(pc as usize))
+                    .is_some_and(|instruction| {
+                        matches!(
+                            instruction.opcode,
+                            Opcode::Branch
+                                | Opcode::BranchIf
+                                | Opcode::PortableFallback
+                                | Opcode::Return
+                                | Opcode::Trap
+                        )
+                    }),
+            );
+        for pc in start..body_end {
+            function.push_always_scope(AlwaysScope::new(
+                AlwaysScopeKind::Statement,
+                block as u32,
+                pc - start,
+                ALWAYS_CAPABILITY_MASK,
+            ));
+        }
+    }
+    function
+}
 
 #[derive(Default)]
 pub(super) struct ReceiveHost {
@@ -295,9 +364,11 @@ impl RegionExecutor for RecordingExecutor {
         name: &str,
         block: u32,
         completed: bool,
+        _fallback_engine: FallbackEngine,
         _activation: &polyasm_compiler::ActivationIdentity,
-    ) {
+    ) -> Result<()> {
         self.wasm.push((String::from(name), block, completed));
+        Ok(())
     }
 
     fn failure_policy(
@@ -330,7 +401,7 @@ impl RegionExecutor for RecordingExecutor {
 
 pub(super) fn module() -> Module {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "callee",
         vec![],
         Some(ValueType::I64),
@@ -340,7 +411,7 @@ pub(super) fn module() -> Module {
             Instruction::return_(ValueType::I64, 0),
         ],
     ));
-    let entry = module.push_function(Function::new(
+    let entry = module.push_function(explicit_function(
         "entry",
         vec![],
         Some(ValueType::I64),

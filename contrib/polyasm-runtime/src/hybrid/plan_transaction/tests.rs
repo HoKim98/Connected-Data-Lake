@@ -2,17 +2,19 @@ use alloc::{rc::Rc, vec, vec::Vec};
 use core::cell::Cell;
 
 use polyasm::{
-    Function, Instruction, Module, ValueType,
-    polyasm_format::pulley::{
-        self, AbiParam, AbiType, CallConv, Function as PulleyFunction, Image,
-        Linkage,
+    Instruction, Module, ValueType,
+    polyasm_format::executable::{
+        self, AbiParam, CallingConvention, Function as ExecutableFunction,
+        Image, InstructionRecord, InstructionStream, Linkage, Opcode,
+        ScalarType,
     },
 };
 use polyasm_compiler::{
-    AnalysisHints, CandidateAvailabilityReason, DemandEvidence, ExecutionLane,
-    Region, WorkloadGeometry,
+    AnalysisHints, CandidateAvailability, CandidateAvailabilityReason,
+    DemandEvidence, ExecutionLane, GlobalPlacementProof, LaneTargetCost,
+    ModuleDigest, Region, WorkloadGeometry,
     cost::{CostModel, ExecutionCost, TargetCost, TransferCost, Workload},
-    environment::PlacementEnvironment,
+    environment::{DeviceClass, DeviceResource, PlacementEnvironment},
     target::Target,
 };
 
@@ -26,6 +28,113 @@ struct DemandTrackingExecutor {
     invocations: Rc<Cell<usize>>,
     preparations: Rc<Cell<usize>>,
     retained_kernel_regions: Rc<Cell<usize>>,
+}
+
+struct TelemetryGateExecutor {
+    unavailable: CandidateAvailabilityReason,
+}
+
+impl RegionExecutor for TelemetryGateExecutor {
+    fn begin_plan_update_for(&mut self, _regions: &[Region]) -> Result<()> {
+        Ok(())
+    }
+
+    fn commit_plan_update(&mut self) {}
+
+    fn retain_plan_regions(&mut self, _regions: &[Region]) -> Result<()> {
+        Ok(())
+    }
+
+    fn probe_candidate(
+        &self,
+        _scope: ExecutionScope,
+        region: &Region,
+    ) -> CandidateAvailabilityReason {
+        if region.placement().target == Target::Wasm {
+            CandidateAvailabilityReason::InternalWasm
+        } else {
+            self.unavailable
+        }
+    }
+
+    fn failure_policy(
+        &self,
+        _scope: ExecutionScope,
+        _region: &Region,
+    ) -> RegionFailurePolicy {
+        RegionFailurePolicy::Fallback
+    }
+
+    fn invoke(
+        &mut self,
+        _scope: ExecutionScope,
+        region: &Region,
+        _inputs: &[Value],
+        _context: RegionContext<'_>,
+    ) -> Result<Vec<Value>> {
+        Err(Error::new(
+            ErrorKind::UnsupportedInstruction,
+            u32::MAX,
+            region.block(),
+        ))
+    }
+}
+
+fn telemetry_gate_model() -> CostModel {
+    let mut model = CostModel::new(cost(Target::Wasm, 10)).unwrap();
+    model.insert_lane(
+        LaneTargetCost::new(
+            ExecutionLane::Wasm,
+            cost(Target::Wasm, 100),
+            1,
+            "telemetry-gate-reference",
+        )
+        .with_activation_execution()
+        .as_reference_only(),
+    );
+    model.insert_lane(LaneTargetCost::new(
+        ExecutionLane::Wasm,
+        cost(Target::Wasm, 10),
+        2,
+        "telemetry-gate-wasm",
+    ));
+    model.insert(cost(Target::Ebpf, 0));
+    model.insert_lane(
+        LaneTargetCost::new(
+            ExecutionLane::EbpfUser,
+            cost(Target::Ebpf, 0),
+            2,
+            "telemetry-gate-ebpf",
+        )
+        .requiring_region_telemetry(),
+    );
+    model
+}
+
+fn telemetry_gate_plan(
+    unavailable: CandidateAvailabilityReason,
+) -> HybridExecutor<UnsupportedHost, LinearMemory, TelemetryGateExecutor> {
+    telemetry_gate_result(unavailable).unwrap()
+}
+
+fn telemetry_gate_result(
+    unavailable: CandidateAvailabilityReason,
+) -> Result<HybridExecutor<UnsupportedHost, LinearMemory, TelemetryGateExecutor>>
+{
+    let module = module();
+    let mut environment = PlacementEnvironment::local();
+    environment.host_identity =
+        Some(ModuleDigest::from_bytes(b"telemetry-gate-host"));
+    HybridExecutor::with_parts(
+        &module,
+        LinearMemory::new(1).unwrap(),
+        UnsupportedHost,
+        TelemetryGateExecutor { unavailable },
+        &telemetry_gate_model(),
+        Workload::queries(1),
+        &environment,
+        AnalysisHints::default(),
+    )
 }
 
 impl RegionExecutor for DemandTrackingExecutor {
@@ -107,14 +216,16 @@ impl RegionExecutor for DemandTrackingExecutor {
 #[test]
 fn zero_demand_kernel_selection_is_retained_but_never_prepared_or_run() {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    let portable = explicit_function_with_capabilities(
         "portable",
         vec![],
         Some(ValueType::U32),
         vec![],
         vec![Instruction::portable_fallback(0)],
-    ));
-    module.push_function(Function::new(
+        0,
+    );
+    module.push_function(portable);
+    module.push_function(explicit_function(
         "wasm-region",
         vec![],
         Some(ValueType::U32),
@@ -125,27 +236,37 @@ fn zero_demand_kernel_selection_is_retained_but_never_prepared_or_run() {
         ],
     ));
     let mut image = Image::new(0);
-    image.push_function(PulleyFunction::defined(
+    image.push_function(ExecutableFunction::defined(
         "portable",
         Linkage::Export,
-        CallConv::Fast,
+        CallingConvention::Fast,
         vec![],
-        vec![AbiParam::normal(AbiType::I32)],
+        vec![AbiParam::normal(ScalarType::I32)],
         1,
-        vec![69, 0, 42, 0, 1],
+        InstructionStream::new(&[
+            InstructionRecord::new(Opcode::Xconst16, 4, 1, vec![0, 42, 0])
+                .unwrap(),
+            InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
+        ])
+        .unwrap(),
         vec![],
     ));
-    image.push_function(PulleyFunction::defined(
+    image.push_function(ExecutableFunction::defined(
         "wasm-region",
         Linkage::Export,
-        CallConv::Fast,
+        CallingConvention::Fast,
         vec![],
-        vec![AbiParam::normal(AbiType::I32)],
+        vec![AbiParam::normal(ScalarType::I32)],
         1,
-        vec![69, 0, 7, 0, 1],
+        InstructionStream::new(&[
+            InstructionRecord::new(Opcode::Xconst16, 4, 1, vec![0, 7, 0])
+                .unwrap(),
+            InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
+        ])
+        .unwrap(),
         vec![],
     ));
-    module.push_section(pulley::encode(&image).unwrap());
+    module.push_section(executable::encode(&image).unwrap());
 
     let wasm = TargetCost {
         target: Target::Wasm,
@@ -208,8 +329,16 @@ fn zero_demand_kernel_selection_is_retained_but_never_prepared_or_run() {
     assert_eq!(retained_kernel_regions.get(), 0);
     assert_eq!(executor.invoke_entry(&[]).unwrap(), vec![Value::u32(42)]);
     assert_eq!(
+        executor.region_executions()[0].fallback_engine,
+        Some(FallbackEngine::PolyasmMachine),
+    );
+    assert_eq!(
         executor.invoke_wasm_entry(&[]).unwrap(),
         vec![Value::u32(42)]
+    );
+    assert_eq!(
+        executor.region_executions()[0].fallback_engine,
+        Some(FallbackEngine::PolyasmMachine),
     );
     assert_eq!(executor.preparations()[0].target, Target::Wasm);
     assert!(executor.preparations()[0].ready);
@@ -226,9 +355,107 @@ fn zero_demand_kernel_selection_is_retained_but_never_prepared_or_run() {
 }
 
 #[test]
+fn telemetry_bootstrap_only_blocks_executor_ready_candidates() {
+    for unavailable in [
+        CandidateAvailabilityReason::PrepareRejected,
+        CandidateAvailabilityReason::MissingRuntime,
+        CandidateAvailabilityReason::NonTransactionalRuntime,
+    ] {
+        let executor = telemetry_gate_plan(unavailable);
+        assert!(
+            executor.placement_evidence().optimal,
+            "{unavailable:?} candidate blocked the exact solve",
+        );
+        assert_eq!(
+            executor.placement_evidence().proof,
+            GlobalPlacementProof::ExhaustiveFixedCharge,
+        );
+        assert!(executor.candidate_availability().iter().any(|candidate| {
+            candidate.activation.lane == ExecutionLane::EbpfUser
+                && candidate.reason == unavailable
+        }));
+    }
+
+    let ready = telemetry_gate_plan(CandidateAvailabilityReason::Ready);
+    assert!(!ready.placement_evidence().optimal);
+    assert_eq!(
+        ready.placement_evidence().proof,
+        GlobalPlacementProof::PortableBootstrap,
+    );
+    assert!(ready.candidate_availability().iter().any(|candidate| {
+        candidate.activation.lane == ExecutionLane::EbpfUser
+            && candidate.reason
+                == CandidateAvailabilityReason::BootstrapDeferred
+    }));
+
+    let Err(missing_telemetry) =
+        telemetry_gate_result(CandidateAvailabilityReason::MissingTelemetry)
+    else {
+        panic!("demanded MissingTelemetry forged a placement");
+    };
+    assert_eq!(missing_telemetry.kind(), ErrorKind::InvalidModule);
+}
+
+#[test]
+fn bootstrap_candidate_cursor_preserves_availability_semantics() {
+    let executor = telemetry_gate_plan(CandidateAvailabilityReason::Ready);
+    let graphs = executor
+        .plans
+        .iter()
+        .map(|plan| plan.graph.clone())
+        .collect::<Vec<_>>();
+    let mut availability =
+        super::probe_candidate_records(executor.region_executor(), &graphs)
+            .unwrap();
+
+    assert!(
+        super::enable_incomplete_telemetry_bootstrap(
+            &graphs,
+            &mut availability,
+        )
+        .unwrap()
+    );
+    assert_eq!(availability, executor.candidate_availability());
+}
+
+#[test]
+fn bootstrap_candidate_cursor_rejects_inventory_shape_drift() {
+    let executor = telemetry_gate_plan(CandidateAvailabilityReason::Ready);
+    let graphs = executor
+        .plans
+        .iter()
+        .map(|plan| plan.graph.clone())
+        .collect::<Vec<_>>();
+    let canonical =
+        super::probe_candidate_records(executor.region_executor(), &graphs)
+            .unwrap();
+    assert!(canonical.len() > 1);
+    let rejects_without_mutation = |mut records: Vec<CandidateAvailability>| {
+        let before = records.clone();
+        let result =
+            super::enable_incomplete_telemetry_bootstrap(&graphs, &mut records);
+        assert!(result.is_err());
+        assert_eq!(records, before);
+    };
+
+    let mut missing = canonical.clone();
+    missing.pop();
+    rejects_without_mutation(missing);
+
+    let mut extra = canonical.clone();
+    extra.push(canonical[0].clone());
+    rejects_without_mutation(extra);
+
+    let mut reordered = canonical;
+    let last = reordered.len() - 1;
+    reordered.swap(0, last);
+    rejects_without_mutation(reordered);
+}
+
+#[test]
 fn bootstrap_reachability_is_canonical_bound_and_omissions_fail_closed() {
     let mut module = module();
-    let independent = module.push_function(Function::new(
+    let independent = module.push_function(explicit_function(
         "independent",
         vec![],
         Some(ValueType::I64),
@@ -244,6 +471,12 @@ fn bootstrap_reachability_is_canonical_bound_and_omissions_fail_closed() {
         b"bootstrap-reachability-v1",
     )
     .unwrap();
+    let mut environment = PlacementEnvironment::local();
+    environment.devices.insert(DeviceResource::new(
+        "bootstrap-dpu",
+        DeviceClass::Dpu,
+        vec![Target::Ebpf],
+    ));
     let bootstrap = |functions: &[u32]| {
         HybridExecutor::with_parts_for_measured_bootstrap_reachability(
             &module,
@@ -252,7 +485,7 @@ fn bootstrap_reachability_is_canonical_bound_and_omissions_fail_closed() {
             UnsupportedRegionExecutor,
             &costs(),
             geometry,
-            &PlacementEnvironment::local(),
+            &environment,
             AnalysisHints::default(),
             functions,
         )
@@ -270,24 +503,44 @@ fn bootstrap_reachability_is_canonical_bound_and_omissions_fail_closed() {
     ));
     assert!(omitted.placement_evidence().demand_roots.is_empty());
     assert!(!omitted.placement_evidence().optimal);
+    let deferred_device = omitted
+        .candidate_availability()
+        .iter()
+        .filter(|candidate| {
+            candidate.activation.device.as_deref() == Some("bootstrap-dpu")
+        })
+        .collect::<Vec<_>>();
+    assert!(!deferred_device.is_empty());
+    assert!(deferred_device.iter().all(|candidate| {
+        !candidate.available
+            && candidate.reason
+                == CandidateAvailabilityReason::EnvironmentUnavailable
+    }));
     let error = omitted.invoke(independent, &[]).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidModule);
     assert_eq!(error.function(), independent);
     assert_eq!(error.pc(), 0);
 
+    let omitted_independent = omitted
+        .preparations()
+        .iter()
+        .filter(|prepared| prepared.function == independent)
+        .collect::<Vec<_>>();
+    assert_eq!(omitted_independent.len(), 1);
+    assert_eq!(omitted_independent[0].visits, 0);
+    assert!(!omitted_independent[0].ready);
+    assert!(omitted_independent[0].scope.is_none());
+
     let mut complete = bootstrap(&[entry, independent]).unwrap();
-    assert!(
-        complete
-            .preparations()
-            .iter()
-            .any(|prepared| prepared.function == independent)
-    );
-    assert!(
-        !omitted
-            .preparations()
-            .iter()
-            .any(|prepared| prepared.function == independent)
-    );
+    let complete_independent = complete
+        .preparations()
+        .iter()
+        .filter(|prepared| prepared.function == independent)
+        .collect::<Vec<_>>();
+    assert_eq!(complete_independent.len(), 1);
+    assert_eq!(complete_independent[0].visits, 1);
+    assert!(complete_independent[0].ready);
+    assert!(complete_independent[0].scope.is_some());
     assert_eq!(complete.invoke(independent, &[]), Ok(vec![Value::i64(9)]));
 }
 

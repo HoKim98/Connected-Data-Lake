@@ -5,13 +5,20 @@ use alloc::{string::String, vec::Vec};
 use polyasm_format::{decode_container, decode_sections, little_endian_cursor};
 
 use crate::{
-    AlwaysScope, AlwaysScopeKind, DebugLocation, Function, Hint, HintKind,
-    Instruction, Module, Opcode, Source, SourceLanguage, ValueType,
+    AlwaysScope, AlwaysScopeKind, DebugLocation, DebugProjection, DebugRange,
+    DebugScope, DebugVariable, Function, Hint, HintKind, Instruction, Module,
+    Opcode, Source, SourceLanguage, ValueType,
     error::{Error, ErrorKind},
-    format::{ALWAYS_SCOPE_SIZE, HEADER_SIZE, HINT_SIZE, LOCATION_SIZE},
+    format::{
+        ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
+        DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, HEADER_SIZE, HINT_SIZE,
+        LOCATION_SIZE,
+    },
     limits::{
-        MAX_ALWAYS_SCOPES, MAX_CODE, MAX_FUNCTIONS, MAX_HINTS, MAX_LOCATIONS,
-        MAX_PARAMETERS, MAX_REGISTERS, MAX_SOURCE_BYTES, MAX_SOURCES,
+        MAX_ALWAYS_SCOPES, MAX_CODE, MAX_DEBUG_PROJECTIONS, MAX_DEBUG_RANGES,
+        MAX_DEBUG_SCOPES, MAX_DEBUG_VARIABLES, MAX_FUNCTIONS, MAX_HINTS,
+        MAX_LOCATIONS, MAX_PARAMETERS, MAX_REGISTERS, MAX_SOURCE_BYTES,
+        MAX_SOURCES,
     },
     result::Result,
     verify,
@@ -109,9 +116,15 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         u32::MAX => None,
         value => Some(value),
     };
+    let debug_scope_count = usize::try_from(cursor.u32()?)
+        .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
+    let debug_variable_count = usize::try_from(cursor.u32()?)
+        .map_err(|_| cursor.error(ErrorKind::LimitExceeded))?;
 
     if always_scope_count > MAX_ALWAYS_SCOPES
         || code_count > MAX_CODE
+        || debug_scope_count > MAX_DEBUG_SCOPES
+        || debug_variable_count > MAX_DEBUG_VARIABLES
         || hint_count > MAX_HINTS
         || location_count > MAX_LOCATIONS
         || param_count > MAX_PARAMETERS
@@ -127,6 +140,8 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         always_scope_count,
         hint_count,
         location_count,
+        debug_scope_count,
+        debug_variable_count,
     )
     .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
     if required > cursor.remaining() {
@@ -186,7 +201,94 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
         let column = cursor.u32()?;
         function.push_location(DebugLocation::new(pc, source, line, column));
     }
+    for _ in 0..debug_scope_count {
+        let parent = match cursor.u32()? {
+            u32::MAX => None,
+            value => Some(value),
+        };
+        function.push_debug_scope(DebugScope::new(parent));
+    }
+    for _ in 0..debug_variable_count {
+        let name_len = cursor.u16()? as usize;
+        let projection_count = cursor.u16()? as usize;
+        let range_count = cursor.u16()? as usize;
+        let register = match cursor.u16()? {
+            u16::MAX => None,
+            value => Some(value),
+        };
+        let scope = cursor.u32()?;
+        let local = cursor.u32()?;
+        if cursor.u32()? != 0
+            || projection_count > MAX_DEBUG_PROJECTIONS
+            || range_count > MAX_DEBUG_RANGES
+        {
+            return Err(cursor.error(ErrorKind::InvalidDebugInfo));
+        }
+        let dynamic_size = name_len
+            .checked_add(
+                projection_count
+                    .checked_mul(DEBUG_PROJECTION_SIZE)
+                    .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?,
+            )
+            .and_then(|size| {
+                size.checked_add(range_count.checked_mul(DEBUG_RANGE_SIZE)?)
+            })
+            .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
+        if dynamic_size > cursor.remaining() {
+            return Err(cursor.error(ErrorKind::UnexpectedEnd));
+        }
+        let name = String::from_utf8(cursor.take(name_len)?.to_vec())
+            .map_err(|_| cursor.error(ErrorKind::InvalidDebugInfo))?;
+        let mut projections = Vec::with_capacity(projection_count);
+        for _ in 0..projection_count {
+            projections.push(decode_debug_projection(cursor)?);
+        }
+        let mut ranges = Vec::with_capacity(range_count);
+        for _ in 0..range_count {
+            ranges.push(DebugRange::new(cursor.u32()?, cursor.u32()?));
+        }
+        function.push_debug_variable(DebugVariable::new(
+            name,
+            scope,
+            local,
+            register,
+            projections,
+            ranges,
+        ));
+    }
     Ok(function)
+}
+
+fn decode_debug_projection(cursor: &mut Cursor<'_>) -> Result<DebugProjection> {
+    let tag = cursor.byte()?;
+    let flags = cursor.byte()?;
+    let reserved0 = cursor.u16()?;
+    let value0 = cursor.u32()?;
+    let value1 = cursor.u32()?;
+    let reserved1 = cursor.u32()?;
+    if reserved0 != 0 || reserved1 != 0 {
+        return Err(cursor.error(ErrorKind::InvalidDebugInfo));
+    }
+    let projection = match (tag, flags, value0, value1) {
+        (0, 0, 0, 0) => DebugProjection::Deref,
+        (1, 0, field, 0) => DebugProjection::Field(field),
+        (2, 0, local, 0) => DebugProjection::Index(local),
+        (3, 0 | 1, offset, min_length) => DebugProjection::ConstantIndex {
+            from_end: flags != 0,
+            min_length,
+            offset,
+        },
+        (4, 0 | 1, from, to) => DebugProjection::Subslice {
+            from,
+            from_end: flags != 0,
+            to,
+        },
+        (5, 0, variant, 0) => DebugProjection::Downcast(variant),
+        (6, 0, 0, 0) => DebugProjection::OpaqueCast,
+        (7, 0, 0, 0) => DebugProjection::UnwrapUnsafeBinder,
+        _ => return Err(cursor.error(ErrorKind::InvalidDebugInfo)),
+    };
+    Ok(projection)
 }
 
 fn function_body_size(
@@ -197,17 +299,24 @@ fn function_body_size(
     always_scopes: usize,
     hints: usize,
     locations: usize,
+    debug_scopes: usize,
+    debug_variables: usize,
 ) -> Option<usize> {
     let code = code.checked_mul(crate::INSTRUCTION_SIZE)?;
     let always_scopes = always_scopes.checked_mul(ALWAYS_SCOPE_SIZE)?;
     let hints = hints.checked_mul(HINT_SIZE)?;
     let locations = locations.checked_mul(LOCATION_SIZE)?;
+    let debug_scopes = debug_scopes.checked_mul(DEBUG_SCOPE_SIZE)?;
+    let debug_variables =
+        debug_variables.checked_mul(DEBUG_VARIABLE_HEADER_SIZE)?;
     name.checked_add(params)?
         .checked_add(registers)?
         .checked_add(code)?
         .checked_add(always_scopes)?
         .checked_add(hints)?
-        .checked_add(locations)
+        .checked_add(locations)?
+        .checked_add(debug_scopes)?
+        .checked_add(debug_variables)
 }
 
 fn decode_types(
@@ -242,7 +351,10 @@ mod tests {
     use alloc::vec;
 
     use super::*;
-    use crate::{Function, Instruction, encode};
+    use crate::{
+        DebugProjection, DebugRange, DebugScope, DebugVariable, Function,
+        Instruction, encode,
+    };
 
     #[test]
     fn rejects_limit_and_impossible_body_before_allocation() {
@@ -267,6 +379,58 @@ mod tests {
         assert_eq!(
             decode(&bytes).unwrap_err().kind(),
             ErrorKind::UnexpectedEnd
+        );
+    }
+
+    #[test]
+    fn rejects_noncanonical_debug_projection_records() {
+        let mut module = Module::new(1);
+        let mut function = Function::new(
+            "debug",
+            vec![],
+            None,
+            vec![],
+            vec![Instruction::return_void()],
+        );
+        function.push_debug_scope(DebugScope::new(None));
+        function.push_debug_variable(DebugVariable::new(
+            "x",
+            0,
+            0,
+            None,
+            vec![DebugProjection::Deref],
+            vec![DebugRange::new(0, 1)],
+        ));
+        module.push_function(function);
+        let bytes = encode(&module).unwrap();
+        assert_eq!(
+            &bytes[HEADER_SIZE + 28..HEADER_SIZE + 32],
+            &1_u32.to_le_bytes()
+        );
+        assert_eq!(
+            &bytes[HEADER_SIZE + 32..HEADER_SIZE + 36],
+            &1_u32.to_le_bytes()
+        );
+        let projection = HEADER_SIZE
+            + crate::format::FUNCTION_HEADER_SIZE
+            + "debug".len()
+            + crate::INSTRUCTION_SIZE
+            + DEBUG_SCOPE_SIZE
+            + DEBUG_VARIABLE_HEADER_SIZE
+            + "x".len();
+
+        let mut unknown_tag = bytes.clone();
+        unknown_tag[projection] = 8;
+        assert_eq!(
+            decode(&unknown_tag).unwrap_err().kind(),
+            ErrorKind::InvalidDebugInfo
+        );
+
+        let mut reserved = bytes;
+        reserved[projection + 2] = 1;
+        assert_eq!(
+            decode(&reserved).unwrap_err().kind(),
+            ErrorKind::InvalidDebugInfo
         );
     }
 }

@@ -18,6 +18,7 @@ use crate::{
     graph::{
         AtomicOperator, ByteOrder, Function, Instruction, MemoryAddress,
         MemoryWidth, Terminator, UnaryOperator, ValueType,
+        for_each_atomic_rmw_operator,
     },
 };
 
@@ -416,26 +417,30 @@ fn lower_instruction(
             src,
         } => {
             let src = load(function, *src, slots, cursor);
-            let value = match (operator, ty) {
-                (
-                    UnaryOperator::Not,
-                    ValueType::I32
-                    | ValueType::I64
-                    | ValueType::U32
-                    | ValueType::U64,
-                ) => cursor.ins().bnot(src),
-                (
-                    UnaryOperator::Neg,
-                    ValueType::I32
-                    | ValueType::I64
-                    | ValueType::U32
-                    | ValueType::U64,
-                ) => cursor.ins().ineg(src),
-                (UnaryOperator::Neg, ValueType::F32 | ValueType::F64) => {
-                    cursor.ins().fneg(src)
-                }
-                _ => return Err(Error::new(ErrorKind::UnsupportedOpcode)),
-            };
+            let value =
+                match (operator, ty) {
+                    (
+                        UnaryOperator::Not,
+                        ValueType::I32
+                        | ValueType::I64
+                        | ValueType::U32
+                        | ValueType::U64,
+                    ) => cursor.ins().bnot(src),
+                    (
+                        UnaryOperator::Neg,
+                        ValueType::I32
+                        | ValueType::I64
+                        | ValueType::U32
+                        | ValueType::U64,
+                    ) => cursor.ins().ineg(src),
+                    (UnaryOperator::Neg, ValueType::F32 | ValueType::F64) => {
+                        cursor.ins().fneg(src)
+                    }
+                    (UnaryOperator::Reinterpret(order), _) => cursor
+                        .ins()
+                        .bitcast(clif_type(*ty), memory_flags(*order), src),
+                    _ => return Err(Error::new(ErrorKind::UnsupportedOpcode)),
+                };
             store(*dst, value, slots, cursor);
         }
         Instruction::Binary {
@@ -716,20 +721,26 @@ fn widen_integer(
     }
 }
 
-const fn atomic_operator(operator: AtomicOperator) -> Result<AtomicRmwOp> {
-    match operator {
-        AtomicOperator::Add => Ok(AtomicRmwOp::Add),
-        AtomicOperator::And => Ok(AtomicRmwOp::And),
-        AtomicOperator::Or => Ok(AtomicRmwOp::Or),
-        AtomicOperator::Xor => Ok(AtomicRmwOp::Xor),
-        AtomicOperator::Exchange => Ok(AtomicRmwOp::Xchg),
-        // Cranelift keeps compare-exchange, load and store outside the
-        // read-modify-write opcode, so each is lowered at its own call site.
-        AtomicOperator::CompareExchange
-        | AtomicOperator::Load
-        | AtomicOperator::Store => Err(Error::new(ErrorKind::InvalidSignature)),
-    }
+macro_rules! lower_atomic_rmw_operator {
+    ($($operator:ident => $rmw:ident),+ $(,)?) => {
+        const fn atomic_operator(
+            operator: AtomicOperator,
+        ) -> Result<AtomicRmwOp> {
+            match operator {
+                $(AtomicOperator::$operator => Ok(AtomicRmwOp::$rmw),)+
+                // Cranelift keeps compare-exchange, load and store outside the
+                // read-modify-write opcode, so each is lowered separately.
+                AtomicOperator::CompareExchange
+                | AtomicOperator::Load
+                | AtomicOperator::Store => {
+                    Err(Error::new(ErrorKind::InvalidSignature))
+                }
+            }
+        }
+    };
 }
+
+for_each_atomic_rmw_operator!(lower_atomic_rmw_operator);
 
 fn lower_terminator(
     function: &Function,

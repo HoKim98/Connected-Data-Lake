@@ -72,12 +72,49 @@ pub(super) fn immediate(
     }
 }
 
-pub(super) fn zero(ty: ValueType, cursor: &mut FuncCursor<'_>) -> Value {
-    match ty {
-        ValueType::I32 | ValueType::U32 => cursor.ins().iconst(types::I32, 0),
-        ValueType::I64 | ValueType::U64 => cursor.ins().iconst(types::I64, 0),
-        ValueType::F32 => cursor.ins().f32const(Ieee32::with_bits(0)),
-        ValueType::F64 => cursor.ins().f64const(Ieee64::with_bits(0)),
+macro_rules! clif_scalar_types {
+    (
+        integers { $($integer:ident => $integer_ty:ident),+ $(,)? }
+        floats {
+            $($float:ident => $float_ty:ident, $immediate:ident, $constant:ident),+
+            $(,)?
+        }
+    ) => {
+        pub(super) fn zero(
+            ty: ValueType,
+            cursor: &mut FuncCursor<'_>,
+        ) -> Value {
+            match ty {
+                $(ValueType::$integer => {
+                    cursor.ins().iconst(types::$integer_ty, 0)
+                }),+,
+                $(ValueType::$float => {
+                    cursor.ins().$constant($immediate::with_bits(0))
+                }),+
+            }
+        }
+
+        pub(super) fn clif_type(
+            ty: ValueType,
+        ) -> cranelift_codegen::ir::Type {
+            match ty {
+                $(ValueType::$integer => types::$integer_ty),+,
+                $(ValueType::$float => types::$float_ty),+
+            }
+        }
+    };
+}
+
+clif_scalar_types! {
+    integers {
+        I32 => I32,
+        I64 => I64,
+        U32 => I32,
+        U64 => I64,
+    }
+    floats {
+        F32 => F32, Ieee32, f32const,
+        F64 => F64, Ieee64, f64const,
     }
 }
 
@@ -142,15 +179,6 @@ comparison_conditions! {
     GreaterUnsigned => UnsignedGreaterThan, GreaterThan,
     GreaterOrEqualSigned => SignedGreaterThanOrEqual, GreaterThanOrEqual,
     GreaterOrEqualUnsigned => UnsignedGreaterThanOrEqual, GreaterThanOrEqual,
-}
-
-pub(super) fn clif_type(ty: ValueType) -> cranelift_codegen::ir::Type {
-    match ty {
-        ValueType::I32 | ValueType::U32 => types::I32,
-        ValueType::I64 | ValueType::U64 => types::I64,
-        ValueType::F32 => types::F32,
-        ValueType::F64 => types::F64,
-    }
 }
 
 pub(super) const fn register_stack_alignment(ty: ValueType) -> u8 {

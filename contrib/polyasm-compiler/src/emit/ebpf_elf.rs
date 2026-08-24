@@ -2,11 +2,12 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
-use super::EbpfProgramKind;
+use crate::elf::{
+    ELF_HEADER_SIZE, SECTION_HEADER_SIZE, SYMBOL_SIZE, align, elf64_sections,
+    write_function_symbol, write_header,
+};
 
-const ELF_HEADER_SIZE: usize = 64;
-const SECTION_HEADER_SIZE: usize = 64;
-const SYMBOL_SIZE: usize = 24;
+use super::ebpf::EbpfProgramKind;
 
 /// Wraps a relocation-free eBPF stream in a loader-compatible ELF64 object.
 pub(super) fn object(kind: EbpfProgramKind, code: &[u8]) -> Vec<u8> {
@@ -44,90 +45,18 @@ pub(super) fn object(kind: EbpfProgramKind, code: &[u8]) -> Vec<u8> {
     output[symbol_names..symbol_names + SYMBOL_NAMES.len()]
         .copy_from_slice(SYMBOL_NAMES);
 
-    let mut header = Writer::new(&mut output, 0);
-    header.bytes(b"\x7fELF");
-    header.bytes(&[2, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
-    header.u16(1);
-    header.u16(247);
-    header.u32(1);
-    header.u64(0);
-    header.u64(0);
-    header.u64(sections as u64);
-    header.u32(0);
-    header.u16(ELF_HEADER_SIZE as u16);
-    header.u16(0);
-    header.u16(0);
-    header.u16(SECTION_HEADER_SIZE as u16);
-    header.u16(7);
-    header.u16(4);
-
-    let mut symbol = Writer::new(&mut output, symbols + SYMBOL_SIZE);
-    symbol.u32(1);
-    symbol.bytes(&[0x12, 0]);
-    symbol.u16(1);
-    symbol.u64(0);
-    symbol.u64(code.len() as u64);
-
-    macro_rules! section {
-        ($index:literal, $name:expr, $ty:literal, $flags:literal,
-            $offset:expr, $size:expr, $link:literal, $info:literal,
-            $alignment:literal, $entry_size:expr) => {
-            write_section(
-                &mut output,
-                sections + SECTION_HEADER_SIZE * $index,
-                Section {
-                    name: $name,
-                    ty: $ty,
-                    flags: $flags,
-                    offset: $offset,
-                    size: $size,
-                    link: $link,
-                    info: $info,
-                    alignment: $alignment,
-                    entry_size: $entry_size,
-                },
-            );
-        };
-    }
-
-    section!(1, program_name, 1, 0x6, program, code.len(), 0, 0, 8, 8);
-    section!(2, license_name, 1, 0x3, license, LICENSE.len(), 0, 0, 1, 0);
-    section!(3, btf_name, 1, 0, btf_offset, btf.len(), 0, 0, 4, 0);
-    section!(
-        4,
-        section_names_name,
-        3,
-        0,
-        section_names_offset,
-        section_names.len(),
-        0,
-        0,
-        1,
-        0
-    );
-    section!(
-        5,
-        symbol_names_name,
-        3,
-        0,
-        symbol_names,
-        SYMBOL_NAMES.len(),
-        0,
-        0,
-        1,
-        0
-    );
-    section!(
-        6,
-        symbols_name,
-        2,
-        0,
-        symbols,
-        SYMBOL_SIZE * 2,
-        5,
-        1,
-        8,
-        SYMBOL_SIZE
+    write_header(&mut output, 247, sections, 7, 4);
+    write_function_symbol(&mut output, symbols, 1, 1, code.len());
+    elf64_sections!(&mut output, sections;
+        1 => (program_name, 1, 0x6, program, code.len(), 0, 0, 8, 8),
+        2 => (license_name, 1, 0x3, license, LICENSE.len(), 0, 0, 1, 0),
+        3 => (btf_name, 1, 0, btf_offset, btf.len(), 0, 0, 4, 0),
+        4 => (section_names_name, 3, 0, section_names_offset,
+            section_names.len(), 0, 0, 1, 0),
+        5 => (symbol_names_name, 3, 0, symbol_names,
+            SYMBOL_NAMES.len(), 0, 0, 1, 0),
+        6 => (symbols_name, 2, 0, symbols, SYMBOL_SIZE * 2, 5, 1, 8,
+            SYMBOL_SIZE),
     );
     output
 }
@@ -167,79 +96,22 @@ fn name(names: &mut Vec<u8>, value: &[u8]) -> u32 {
     offset
 }
 
-#[derive(Copy, Clone)]
-struct Section {
-    name: u32,
-    ty: u32,
-    flags: u64,
-    offset: usize,
-    size: usize,
-    link: u32,
-    info: u32,
-    alignment: usize,
-    entry_size: usize,
-}
-
-fn write_section(output: &mut [u8], offset: usize, section: Section) {
-    let mut writer = Writer::new(output, offset);
-    writer.u32(section.name);
-    writer.u32(section.ty);
-    writer.u64(section.flags);
-    writer.u64(0);
-    writer.u64(section.offset as u64);
-    writer.u64(section.size as u64);
-    writer.u32(section.link);
-    writer.u32(section.info);
-    writer.u64(section.alignment as u64);
-    writer.u64(section.entry_size as u64);
-}
-
-#[inline]
-const fn align(value: usize, alignment: usize) -> usize {
-    value.div_ceil(alignment) * alignment
-}
-
-struct Writer<'a> {
-    bytes: &'a mut [u8],
-    offset: usize,
-}
-
 struct PushWriter<'a>(&'a mut Vec<u8>);
-
-macro_rules! integers {
-    ($writer:ident; $($name:ident($integer:ty)),+ $(,)?) => {
-        impl $writer<'_> {
-            $(
-                fn $name(&mut self, value: $integer) {
-                    self.bytes(&value.to_le_bytes());
-                }
-            )+
-        }
-    };
-}
-
-impl<'a> Writer<'a> {
-    #[inline]
-    const fn new(bytes: &'a mut [u8], offset: usize) -> Self {
-        Self { bytes, offset }
-    }
-
-    fn bytes(&mut self, value: &[u8]) {
-        let end = self.offset + value.len();
-        self.bytes[self.offset..end].copy_from_slice(value);
-        self.offset = end;
-    }
-}
 
 impl PushWriter<'_> {
     #[inline]
     fn bytes(&mut self, value: &[u8]) {
         self.0.extend_from_slice(value);
     }
-}
 
-integers!(Writer; u16(u16), u32(u32), u64(u64));
-integers!(PushWriter; u16(u16), u32(u32));
+    fn u16(&mut self, value: u16) {
+        self.bytes(&value.to_le_bytes());
+    }
+
+    fn u32(&mut self, value: u32) {
+        self.bytes(&value.to_le_bytes());
+    }
+}
 
 #[cfg(test)]
 mod tests {

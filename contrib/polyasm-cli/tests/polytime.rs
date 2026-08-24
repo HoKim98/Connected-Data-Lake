@@ -157,7 +157,7 @@ fn generates_and_executes_edma_epipe_hello() {
 }
 
 #[test]
-fn auto_reports_non_optimal_bootstrap_without_exact_regional_telemetry() {
+fn auto_measures_exact_regional_telemetry_before_execution() {
     let directory = temporary_directory();
     let bytecode = directory.join("heterogeneous.poly");
     fs::write(&bytecode, polyasm::encode(&heterogeneous_guest()).unwrap())
@@ -200,6 +200,7 @@ fn auto_reports_non_optimal_bootstrap_without_exact_regional_telemetry() {
         "offload-attempted=false",
         "offload-completed=false",
         "fallback-completed=true",
+        "fallback-engine=internal-wasm",
         "outcome=wasm",
     ] {
         assert!(
@@ -207,11 +208,14 @@ fn auto_reports_non_optimal_bootstrap_without_exact_regional_telemetry() {
             "missing {evidence}:\n{execution}"
         );
     }
-    assert!(execution.lines().any(|line| {
-        line.starts_with("placement:")
-            && line.contains("proof=PortableBootstrap")
-            && line.contains("optimal=false")
-    }));
+    assert!(
+        execution.lines().any(|line| {
+            line.starts_with("placement:")
+                && line.contains("proof=ExhaustiveFixedCharge")
+                && line.contains("optimal=true")
+        }),
+        "{execution}"
+    );
     assert!(execution.lines().all(|line| {
         !line.starts_with("executed:") || line.contains("completed=true")
     }));

@@ -6,16 +6,17 @@ stable_enum! {
     /// A standardized executable or metadata section kind.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
     pub enum SectionKind: u16 {
-        Pulley32 = 1,
+        ReservedLegacyExecutable1 = 1,
         NativeX86_64 = 2,
         NativeAarch64 = 3,
         NativeRiscv64 = 4,
-        WorkLifecycle = 5
+        WorkLifecycle = 5,
+        PolyasmExecutable = 6
     }
     from_number(u16), "Decodes a standardized section number."
 }
 
-/// One kind-, version- and length-tagged v5 container section.
+/// One kind-, version- and length-tagged v6 container section.
 ///
 /// Unknown kinds are preserved so tooling can inspect and round-trip future
 /// sections. Consumers grant execution authority only to explicitly supported

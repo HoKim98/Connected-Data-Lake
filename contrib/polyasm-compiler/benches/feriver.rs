@@ -1,14 +1,11 @@
-mod affinity;
-
 use std::{hint::black_box, time::Instant};
 
 use polyasm_compiler::performance::{
     DualModelVerifier, FERIVER_ARCHITECTURE, FERIVER_SCENARIOS,
     FeriverErrorRate, MismatchPolicy, POLYASM_VERIFICATION_ARCHITECTURE,
     RV32_STATE_WORDS, VerificationCampaign, VerificationThroughput,
+    affinity::{assert_pinned, pin_to_one_cpu},
 };
-
-use self::affinity::{assert_pinned, pin_to_one_cpu};
 
 const MIN_SAMPLE_VERIFIED_INSTRUCTIONS: u64 = 250_000;
 const SAMPLE_COUNT: usize = 21;
@@ -27,6 +24,7 @@ fn main() {
             .removes_published_framework_stages(FERIVER_ARCHITECTURE),
         "the measured path must remove FERIVer's published transport, QEMU, replay, and reconstruction stages",
     );
+    let mut all_samples_exceed_feriver = true;
     let mut cells = 0_usize;
     let mut minimum = u128::MAX;
     for (workload, error_rate) in FERIVER_SCENARIOS {
@@ -77,14 +75,7 @@ fn main() {
                 state_words,
                 verified.checked_mul(RV32_STATE_WORDS as u64).unwrap(),
             );
-            assert!(
-                measurement.exceeds_feriver(),
-                "{} at {}% error sample {} reached {} dual-model verified instructions/s, not above FERIVer's published 5.31 MIPS peak",
-                workload.name(),
-                error_rate.percent(),
-                sample_index,
-                throughput,
-            );
+            all_samples_exceed_feriver &= measurement.exceeds_feriver();
             println!(
                 "feriver-raw: cpu={} workload={} error={} sample={} verified={} compared-state-words={} mismatches={} elapsed-ns={} throughput={}",
                 cpu,
@@ -100,7 +91,7 @@ fn main() {
         }
         assert_pinned(cpu);
         let campaign = VerificationCampaign::new(samples);
-        assert!(campaign.strictly_exceeds_feriver());
+        all_samples_exceed_feriver &= campaign.strictly_exceeds_feriver();
         let cell_minimum = campaign.minimum_instructions_per_second().unwrap();
         let median = campaign.median_instructions_per_second().unwrap();
         minimum = minimum.min(cell_minimum);
@@ -126,6 +117,10 @@ fn main() {
         cells * SAMPLE_COUNT,
         minimum,
         polyasm_compiler::performance::FERIVER_PEAK_INSTRUCTIONS_PER_SECOND,
+    );
+    assert!(
+        all_samples_exceed_feriver,
+        "one or more reported FERIVer cells did not strictly exceed the published 5.31 MIPS peak",
     );
     drop(affinity);
 }

@@ -22,6 +22,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         "static_function_choice",
         "static_proven_function_choice",
         "wasm_only",
+        "wasm_only_bits",
         "fixed_pointer_filter",
         "fixed_chunk_sum",
         "generic_registered",
@@ -77,6 +78,64 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
             is_direct_source_function(function.name(), "verilog_only")
         })
         .expect("mixed module has no verilog_only function");
+    let wasm_bits_index = module
+        .functions()
+        .iter()
+        .position(|function| {
+            is_direct_source_function(function.name(), "wasm_only_bits")
+        })
+        .expect("mixed module has no wasm_only_bits function");
+    let wasm_bits = &module.functions()[wasm_bits_index];
+    let reinterpret = wasm_bits
+        .code()
+        .iter()
+        .filter(|instruction| {
+            instruction.opcode == polyasm::Opcode::ReinterpretLittle
+                && instruction.ty == polyasm::ValueType::U32
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        reinterpret.len(),
+        1,
+        "wasm_only_bits lost its unique explicit little-endian U32 reinterpret: {:?}",
+        wasm_bits.code(),
+    );
+    assert!(
+        wasm_bits.code().iter().all(|instruction| {
+            instruction.opcode != polyasm::Opcode::PortableFallback
+        }),
+        "wasm_only_bits regressed to an opaque PortableFallback",
+    );
+    let lowered = lower_module(&module).unwrap();
+    let wasm_bits_graph = &lowered.functions[wasm_bits_index];
+    assert_eq!(
+        wasm_bits_graph
+            .blocks
+            .iter()
+            .flat_map(|block| &block.instructions)
+            .filter(|instruction| {
+                matches!(
+                    instruction,
+                    GraphInstruction::Unary {
+                        operator: UnaryOperator::Reinterpret(ByteOrder::Little),
+                        ty: GraphValueType::U32,
+                        ..
+                    }
+                )
+            })
+            .count(),
+        1,
+        "wasm_only_bits graph lost its semantic Reinterpret(Little, U32)",
+    );
+    assert!(
+        wasm_bits_graph.blocks.iter().all(|block| {
+            !matches!(
+                block.terminator,
+                GraphTerminator::PortableFallback { .. }
+            )
+        }),
+        "wasm_only_bits graph regressed to PortableFallback",
+    );
     let automatic_scopes = verilog
         .always_scopes()
         .iter()
@@ -233,6 +292,31 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         &module,
         direct_source_function(&module, "wasm_only"),
         polyasm::AlwaysScopeKind::Function,
+    );
+    assert_automatic_scopes_exact(
+        &module,
+        wasm_bits,
+        polyasm::AlwaysScopeKind::Function,
+    );
+    assert_root_scope(
+        wasm_bits,
+        polyasm::AlwaysScopeKind::Function,
+        &[Capability::Wasm],
+    );
+    let wasm_bits_root = wasm_bits
+        .always_scopes()
+        .iter()
+        .find(|scope| {
+            scope.kind() == polyasm::AlwaysScopeKind::Function
+                && scope.block() == u32::MAX
+                && scope.instruction() == u32::MAX
+        })
+        .unwrap();
+    assert_eq!(
+        wasm_bits_root.capabilities()
+            & (Capability::Ebpf.bit() | Capability::Verilog.bit()),
+        0,
+        "wasm_only_bits incorrectly proves a non-Wasm target",
     );
     assert_root_scope(
         raw_pointer,
@@ -456,7 +540,10 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         "fixed_chunk_sum",
         "generic_registered",
     ];
-    for (wrapper_name, leaf_name) in [("ebpf_only_u32", "ebpf_only")] {
+    for (wrapper_name, leaf_name) in [
+        ("ebpf_only_u32", "ebpf_only"),
+        ("wasm_only_bits", "wasm_only"),
+    ] {
         let wrapper = direct_source_function(&module, wrapper_name);
         let leaf_index = module
             .functions()
@@ -472,34 +559,6 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
                         == Some(leaf_index)
             }),
             "{wrapper_name} has no semantic Call to {leaf_name} at closed index {leaf_index}",
-        );
-    }
-    for (wrapper_name, leaf_name) in [
-        ("ebpf_only_u32", "ebpf_only"),
-        ("wasm_only_bits", "wasm_only"),
-    ] {
-        let wrapper = pulley
-            .functions()
-            .iter()
-            .find(|function| {
-                is_direct_source_function(function.name(), wrapper_name)
-            })
-            .expect("mixed Pulley wrapper was not retained");
-        let leaf_index = pulley
-            .functions()
-            .iter()
-            .position(|function| {
-                is_direct_source_function(function.name(), leaf_name)
-            })
-            .expect("mixed Pulley wrapper leaf was not retained");
-        assert!(
-            wrapper.relocations().iter().any(|relocation| {
-                relocation.target()
-                    == polyasm::pulley::RelocationTarget::Function
-                    && usize::try_from(relocation.target_index()).ok()
-                        == Some(leaf_index)
-            }),
-            "{wrapper_name} has no Pulley relocation to {leaf_name} at index {leaf_index}",
         );
     }
     let mut expected_calls = Vec::new();
@@ -785,7 +844,8 @@ fn assert_static_clock_choice(
         .relocations()
         .iter()
         .filter(|relocation| {
-            relocation.target() == polyasm::pulley::RelocationTarget::Function
+            relocation.target()
+                == polyasm::executable::RelocationTarget::Function
         })
         .collect::<Vec<_>>();
     assert_eq!(

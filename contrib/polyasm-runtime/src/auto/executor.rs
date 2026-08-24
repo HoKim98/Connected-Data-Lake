@@ -12,8 +12,9 @@ use polyasm_compiler::{
 use crate::NativeRegionExecutor;
 use crate::{
     DevicePreparation, EbpfUserSpaceExecutor, Error, ErrorKind, ExecutionScope,
-    PreparedDeviceRuntime, RegionContext, RegionExecutor, RegionFailurePolicy,
-    Result, Value, VerilogEmulator, hybrid::ExecutionIdentity,
+    FallbackEngine, PreparedDeviceRuntime, RegionContext, RegionExecutor,
+    RegionFailurePolicy, Result, Value, VerilogEmulator,
+    hybrid::{ExecutionIdentity, validate_outputs},
 };
 
 use super::{
@@ -440,36 +441,39 @@ impl RegionExecutor for Tier1RegionExecutor {
 
     #[inline]
     fn set_execution_identity(&mut self, identity: ExecutionIdentity) {
-        self.identity = Some(identity);
+        if identity.invocation_id == 0
+            || identity.plan_epoch == 0
+            || self.identity.is_some()
+        {
+            self.identity = None;
+        } else {
+            self.identity = Some(identity);
+        }
     }
 
     fn observe_wasm(
         &mut self,
         function: u32,
-        name: &str,
+        _name: &str,
         block: u32,
         completed: bool,
+        fallback_engine: FallbackEngine,
         activation: &polyasm_compiler::ActivationIdentity,
-    ) {
-        let identity = self.identity.take().unwrap_or(ExecutionIdentity {
-            invocation_id: 0,
-            plan_epoch: 0,
-            region_sequence: u64::MAX,
-        });
+    ) -> Result<()> {
+        let identity = self.identity.take().ok_or_else(invalid_module)?;
         self.events.push(BackendExecution {
             activation: activation.clone(),
             block,
             completed,
             cycles: None,
             device: None,
+            fallback_engine: Some(fallback_engine),
             function_index: function,
-            function: String::from(name),
-            invocation_id: identity.invocation_id,
-            plan_epoch: identity.plan_epoch,
-            region_sequence: identity.region_sequence,
+            identity,
             scope: ExecutionScope::UserSpace,
             target: Target::Wasm,
         });
+        Ok(())
     }
 
     fn failure_policy(
@@ -519,11 +523,7 @@ impl RegionExecutor for Tier1RegionExecutor {
         context: RegionContext<'_>,
     ) -> Result<Vec<Value>> {
         let function_index = context.function;
-        let identity = self.identity.take().unwrap_or(ExecutionIdentity {
-            invocation_id: 0,
-            plan_epoch: 0,
-            region_sequence: u64::MAX,
-        });
+        let identity = self.identity.take().ok_or_else(invalid_module)?;
         let target = region.placement().target.clone();
         let device = region.placement().device.clone();
         let (cycles, output) = match &target {
@@ -577,17 +577,16 @@ impl RegionExecutor for Tier1RegionExecutor {
             }
             _ => (None, Err(unsupported(region.block()))),
         };
+        let output = output.and_then(|output| validate_outputs(region, output));
         self.events.push(BackendExecution {
             activation: region.placement().activation.clone(),
             block: region.block(),
             completed: output.is_ok(),
             cycles,
             device,
+            fallback_engine: None,
             function_index,
-            function: region.function().name.clone(),
-            invocation_id: identity.invocation_id,
-            plan_epoch: identity.plan_epoch,
-            region_sequence: identity.region_sequence,
+            identity,
             scope,
             target,
         });

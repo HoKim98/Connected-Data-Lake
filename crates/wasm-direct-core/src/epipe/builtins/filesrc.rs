@@ -1,5 +1,5 @@
 use byte_unit::Byte;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     builtins,
@@ -22,7 +22,7 @@ const fn default_chunk_size() -> Byte {
     Byte::from_u64(page::PAGE_SIZE.to_u64())
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct FileSrcTemplate {
     pub path: PathBuf,
@@ -81,7 +81,7 @@ impl StaticElement for FileSrc {
         let [] = srcs;
 
         // get sinks
-        let [_sink] = sinks;
+        let [sink] = sinks;
 
         // open a file
         let options = fs::FileOptions::default().read_only();
@@ -91,7 +91,8 @@ impl StaticElement for FileSrc {
         let chunk_size = match chunk_size.as_u64() {
             0 => builtins::pipe::get_max_pipe_size().await?.to_usize(),
             size => size.to_usize_or_max(),
-        };
+        }
+        .min(sink.chunk_size());
 
         // clamp a size
         let size = match size.as_u64() {

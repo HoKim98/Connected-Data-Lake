@@ -2,10 +2,13 @@ use alloc::vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use polyasm_compiler::{
-    BuiltinCost, ModuleDigest, cost::Workload, environment::MetricKind,
+    BuiltinCost, ExecutionLane, ModuleDigest, cost::Workload,
+    environment::MetricKind,
 };
 
-use crate::{AutoPlacement, LinearMemory, UnsupportedHost, Value};
+use crate::{
+    AutoPlacement, LinearMemory, Tier1RegionExecutor, UnsupportedHost, Value,
+};
 
 use super::super::test_support::*;
 use super::super::*;
@@ -37,6 +40,10 @@ fn measures_every_demanded_region_without_changing_the_guest() {
 
     let measured = executor.measure_entry(&module, &[], ticks).unwrap();
     assert!(!measured.measurements.is_empty());
+    assert!(
+        measured.unavailable.is_empty(),
+        "a rejecting executor is not an environment availability observation"
+    );
     let demanded = executor
         .preparations()
         .iter()
@@ -52,6 +59,60 @@ fn measures_every_demanded_region_without_changing_the_guest() {
         )));
     }
     assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+}
+
+#[test]
+fn measurement_hands_each_ready_lane_its_preparation_identity() {
+    let module = module();
+    let host = ModuleDigest::from_bytes(b"lane-measurement-identity-host");
+    let mut placement = AutoPlacement::local(Workload::queries(1)).unwrap();
+    placement.environment_mut().host_identity = Some(host);
+    let mut executor = HybridExecutor::with_parts_and_cost(
+        &module,
+        LinearMemory::new(1).unwrap(),
+        UnsupportedHost,
+        Tier1RegionExecutor::new(*placement.board()),
+        placement.model(),
+        placement.workload(),
+        placement.environment(),
+        placement.hints(),
+        &BuiltinCost::default(),
+    )
+    .unwrap();
+
+    let measured = executor.measure_entry(&module, &[], ticks).unwrap();
+    #[cfg(feature = "jit")]
+    let lanes = [
+        ExecutionLane::EbpfUser,
+        ExecutionLane::VerilogEmulator,
+        ExecutionLane::OtherDevice,
+    ];
+    #[cfg(not(feature = "jit"))]
+    let lanes = [ExecutionLane::EbpfUser, ExecutionLane::VerilogEmulator];
+    for lane in lanes {
+        assert!(
+            measured.measurements.iter().any(|measurement| measurement
+                .region
+                .activation
+                .lane
+                == lane
+                && measurement.region.activation.runtime_generation == 2),
+            "ready {lane:?} lane was not measured",
+        );
+        assert!(
+            executor
+                .regions
+                .events()
+                .iter()
+                .filter(|event| event.activation.lane == lane)
+                .all(|event| executor.preparations.iter().any(|preparation| {
+                    preparation.function == event.function_index
+                        && preparation.block == event.block
+                        && preparation.identity == event.identity
+                })),
+            "ready {lane:?} lane received a forged execution identity",
+        );
+    }
 }
 
 #[test]

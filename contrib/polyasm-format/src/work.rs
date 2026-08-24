@@ -249,6 +249,29 @@ pub fn decode(section: &Section) -> Result<Table> {
     Ok(table)
 }
 
+/// Finds the unique work lifecycle in a module and verifies every referenced
+/// function index. This is the authority that lets a surrounding module use
+/// the absent-entry sentinel without inventing an ordinary start function.
+pub fn decode_for_module(
+    sections: &[Section],
+    function_count: u32,
+) -> Result<Option<Table>> {
+    let mut lifecycle = None;
+    for section in sections {
+        if section.standardized_kind() != Some(SectionKind::WorkLifecycle) {
+            continue;
+        }
+        if lifecycle.is_some() {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+        lifecycle = Some(decode(section)?);
+    }
+    if let Some(table) = &lifecycle {
+        verify_functions(table, function_count)?;
+    }
+    Ok(lifecycle)
+}
+
 /// Verifies canonical identities, indexes, and manifest representation.
 pub fn verify(table: &Table) -> Result<()> {
     if table.works.is_empty() || table.works.len() > MAX_WORKS {
@@ -369,6 +392,27 @@ mod tests {
         assert_eq!(table.heap_dealloc(), 8);
         assert_eq!(table.get(WORK_ID).unwrap().function(Role::Poll), 11);
         assert_eq!(verify_functions(&table, 14), Ok(()));
+    }
+
+    #[test]
+    fn module_lifecycle_is_unique_and_closes_function_indexes() {
+        let lifecycle = encode(&table()).unwrap();
+        let unknown = Section::new(0x8000, 1, Vec::new());
+        assert_eq!(decode_for_module(&[], 14).unwrap(), None);
+        assert_eq!(
+            decode_for_module(&[unknown, lifecycle.clone()], 14).unwrap(),
+            Some(table())
+        );
+        assert_eq!(
+            decode_for_module(&[lifecycle.clone(), lifecycle.clone()], 14)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::InvalidSection
+        );
+        assert_eq!(
+            decode_for_module(&[lifecycle], 13).unwrap_err().kind(),
+            ErrorKind::InvalidEntry
+        );
     }
 
     #[test]

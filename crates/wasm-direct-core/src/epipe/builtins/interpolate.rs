@@ -2,7 +2,7 @@ extern crate alloc;
 
 use alloc::string::String;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     buf::{Buf, BufDyn},
@@ -23,7 +23,7 @@ enum Mode {
     AttachSuffix,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct InterpolateTemplate {
     #[serde(default = "default_sep")]

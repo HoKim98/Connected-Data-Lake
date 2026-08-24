@@ -3,7 +3,7 @@ extern crate alloc;
 use alloc::string::String;
 use core::{future::ready, mem};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     buf::{Buf, BufDyn},
@@ -20,7 +20,7 @@ use ring::digest::{Context, SHA256, SHA256_OUTPUT_LEN};
 
 const HEX_CAPACITY: usize = 2 * SHA256_OUTPUT_LEN;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct Sha256SumTemplate {
     #[serde(default)]

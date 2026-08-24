@@ -90,18 +90,7 @@ pub(super) fn rust_compare(
         lhs = format!("({lhs} as {unsigned})");
         rhs = format!("({rhs} as {unsigned})");
     }
-    let operator = match operator {
-        CompareOperator::Equal => "==",
-        CompareOperator::NotEqual => "!=",
-        CompareOperator::LessSigned | CompareOperator::LessUnsigned => "<",
-        CompareOperator::LessOrEqualSigned
-        | CompareOperator::LessOrEqualUnsigned => "<=",
-        CompareOperator::GreaterSigned | CompareOperator::GreaterUnsigned => {
-            ">"
-        }
-        CompareOperator::GreaterOrEqualSigned
-        | CompareOperator::GreaterOrEqualUnsigned => ">=",
-    };
+    let operator = operator.relation_symbol();
     Ok(format!("({lhs} {operator} {rhs})"))
 }
 
@@ -112,16 +101,44 @@ fn rust_operand(operand: Operand) -> String {
     }
 }
 
-pub(super) fn rust_immediate(value: Immediate) -> String {
-    match value {
-        Immediate::I32(value) => format!("{value}_i32"),
-        Immediate::I64(value) => format!("{value}_i64"),
-        Immediate::U32(value) => format!("{value}_u32"),
-        Immediate::U64(value) => format!("{value}_u64"),
-        Immediate::F32(value) => format!("f32::from_bits(0x{value:08x})"),
-        Immediate::F64(value) => format!("f64::from_bits(0x{value:016x})"),
-    }
+macro_rules! rust_scalars {
+    [ $( { $variant:ident($value:ident) => $immediate:expr,
+        $native:literal, $unsigned:expr, $zero:literal } ),+ $(,)? ] => {
+        pub(super) fn rust_immediate(value: Immediate) -> String {
+            match value {
+                $(Immediate::$variant($value) => $immediate),+
+            }
+        }
+
+        pub(super) fn rust_type(ty: ValueType) -> &'static str {
+            match ty {
+                $(ValueType::$variant => $native),+
+            }
+        }
+
+        fn rust_unsigned(ty: ValueType) -> Result<&'static str> {
+            match ty {
+                $(ValueType::$variant => $unsigned),+
+            }
+            .ok_or_else(|| Error::new(ErrorKind::UnsupportedOpcode))
+        }
+
+        pub(super) fn rust_zero(ty: ValueType) -> &'static str {
+            match ty {
+                $(ValueType::$variant => $zero),+
+            }
+        }
+    };
 }
+
+rust_scalars![
+    { I32(value) => format!("{value}_i32"), "i32", Some("u32"), "0_i32" },
+    { I64(value) => format!("{value}_i64"), "i64", Some("u64"), "0_i64" },
+    { U32(value) => format!("{value}_u32"), "u32", Some("u32"), "0_u32" },
+    { U64(value) => format!("{value}_u64"), "u64", Some("u64"), "0_u64" },
+    { F32(value) => format!("f32::from_bits(0x{value:08x})"), "f32", None, "0.0_f32" },
+    { F64(value) => format!("f64::from_bits(0x{value:016x})"), "f64", None, "0.0_f64" },
+];
 
 pub(super) fn rust_address(address: MemoryAddress) -> Result<String> {
     match address {
@@ -160,37 +177,5 @@ pub(super) fn rust_register_bits(register: u16, ty: ValueType) -> String {
             format!("r{register}.to_bits() as u64")
         }
         _ => format!("r{register} as u64"),
-    }
-}
-
-pub(super) fn rust_type(ty: ValueType) -> &'static str {
-    match ty {
-        ValueType::I32 => "i32",
-        ValueType::I64 => "i64",
-        ValueType::U32 => "u32",
-        ValueType::U64 => "u64",
-        ValueType::F32 => "f32",
-        ValueType::F64 => "f64",
-    }
-}
-
-fn rust_unsigned(ty: ValueType) -> Result<&'static str> {
-    match ty {
-        ValueType::I32 | ValueType::U32 => Ok("u32"),
-        ValueType::I64 | ValueType::U64 => Ok("u64"),
-        ValueType::F32 | ValueType::F64 => {
-            Err(Error::new(ErrorKind::UnsupportedOpcode))
-        }
-    }
-}
-
-pub(super) fn rust_zero(ty: ValueType) -> &'static str {
-    match ty {
-        ValueType::I32 => "0_i32",
-        ValueType::I64 => "0_i64",
-        ValueType::U32 => "0_u32",
-        ValueType::U64 => "0_u64",
-        ValueType::F32 => "0.0_f32",
-        ValueType::F64 => "0.0_f64",
     }
 }

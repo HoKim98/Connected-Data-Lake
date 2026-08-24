@@ -6,7 +6,7 @@ use alloc::{collections::VecDeque, format, string::String};
 
 use bytes::{Buf as _, Bytes, BytesMut};
 use regex::bytes::Regex;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::{
     buf::{Buf, BufDyn},
@@ -19,7 +19,7 @@ use super::super::{
     EPipeBuf, EPipeBufQueue, ElementResult, StaticElement, static_element,
 };
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub struct GrepTemplate {
     #[serde(default)]

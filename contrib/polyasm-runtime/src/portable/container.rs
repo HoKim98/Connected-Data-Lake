@@ -9,14 +9,14 @@ use crate::{
     polyasm,
 };
 
-/// One verified v5 envelope with an unambiguous section-table boundary.
+/// One verified v6 envelope with an unambiguous section-table boundary.
 #[derive(Debug)]
 pub(super) struct ExecutableContainer {
     pub(super) header: Header,
     pub(super) sections: Vec<Section>,
 }
 
-/// Decodes both supported v5 payload layouts without scanning for byte magic.
+/// Decodes both supported v6 payload layouts without scanning for byte magic.
 ///
 /// Source-language artifacts encode domain records before their section table.
 /// Transitional Rust-target artifacts may have no domain records and start
@@ -56,36 +56,94 @@ fn invalid() -> Error {
 
 #[cfg(test)]
 mod tests {
-    use alloc::vec;
+    use alloc::{vec, vec::Vec};
 
     use polyasm::{
-        Function, Instruction, Module,
-        polyasm_format::{Header, encode_container, pulley},
+        ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
+        Instruction, Module,
+        polyasm_format::{
+            Header, encode_container,
+            executable::{
+                self, AbiParam, CallingConvention,
+                Function as ExecutableFunction, Image, InstructionRecord,
+                InstructionStream, Linkage, Opcode, ScalarType,
+            },
+        },
     };
 
     use super::*;
 
-    fn pulley_section() -> Section {
-        use pulley::{AbiParam, AbiType, CallConv, Function, Image, Linkage};
+    fn explicit_function(
+        name: &str,
+        params: Vec<polyasm::ValueType>,
+        result: Option<polyasm::ValueType>,
+        registers: Vec<polyasm::ValueType>,
+        code: Vec<Instruction>,
+    ) -> Function {
+        let mut function = Function::new(name, params, result, registers, code);
+        function.push_always_scope(AlwaysScope::new(
+            AlwaysScopeKind::Function,
+            u32::MAX,
+            u32::MAX,
+            ALWAYS_CAPABILITY_MASK,
+        ));
+        let starts = polyasm::always_block_starts(&function)
+            .expect("test fixture must have representable block starts");
+        for (block, &start) in starts.iter().enumerate() {
+            let end = starts
+                .get(block + 1)
+                .copied()
+                .unwrap_or(function.code().len() as u32);
+            let body_end = end
+                - u32::from(
+                    end.checked_sub(1)
+                        .and_then(|pc| function.code().get(pc as usize))
+                        .is_some_and(|instruction| {
+                            matches!(
+                                instruction.opcode,
+                                polyasm::Opcode::Branch
+                                    | polyasm::Opcode::BranchIf
+                                    | polyasm::Opcode::PortableFallback
+                                    | polyasm::Opcode::Return
+                                    | polyasm::Opcode::Trap
+                            )
+                        }),
+                );
+            for pc in start..body_end {
+                function.push_always_scope(AlwaysScope::new(
+                    AlwaysScopeKind::Statement,
+                    block as u32,
+                    pc - start,
+                    ALWAYS_CAPABILITY_MASK,
+                ));
+            }
+        }
+        function
+    }
 
+    fn executable_section() -> Section {
         let mut image = Image::new(0);
-        image.push_function(Function::defined(
+        image.push_function(ExecutableFunction::defined(
             "entry",
             Linkage::Export,
-            CallConv::Fast,
+            CallingConvention::Fast,
             Vec::new(),
-            vec![AbiParam::normal(AbiType::I32)],
+            vec![AbiParam::normal(ScalarType::I32)],
             1,
-            vec![67, 0, 1],
+            InstructionStream::new(&[
+                InstructionRecord::new(Opcode::Xone, 2, 1, vec![0]).unwrap(),
+                InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
+            ])
+            .unwrap(),
             Vec::new(),
         ));
-        pulley::encode(&image).unwrap()
+        executable::encode(&image).unwrap()
     }
 
     #[test]
     fn separates_source_domain_records_from_their_section_table() {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "entry",
             Vec::new(),
             Some(polyasm::ValueType::I32),
@@ -95,7 +153,7 @@ mod tests {
                 Instruction::return_(polyasm::ValueType::I32, 0),
             ],
         ));
-        module.push_section(pulley_section());
+        module.push_section(executable_section());
         let decoded = decode(&polyasm::encode(&module).unwrap()).unwrap();
 
         assert_eq!(decoded.header.function_count(), 1);
@@ -104,7 +162,7 @@ mod tests {
 
     #[test]
     fn accepts_transitional_section_only_payloads_without_guessing() {
-        let section = pulley_section();
+        let section = executable_section();
         let bytes = encode_container(
             Header::new(1, 0, 1, 0),
             &[],
@@ -119,7 +177,7 @@ mod tests {
 
     #[test]
     fn rejects_section_only_payloads_claiming_absent_sources() {
-        let section = pulley_section();
+        let section = executable_section();
         let bytes = encode_container(
             Header::new(1, 0, 1, 1),
             &[],

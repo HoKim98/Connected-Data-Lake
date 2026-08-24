@@ -11,7 +11,7 @@ pub(super) use polyasm_compiler::{
     graph::{
         BinaryOperator, ByteOrder, Immediate, Instruction as GraphInstruction,
         MemoryAddress, MemoryWidth, Operand, Terminator as GraphTerminator,
-        ValueType as GraphValueType,
+        UnaryOperator, ValueType as GraphValueType,
     },
     lower_module, specialize_closed_calls,
 };
