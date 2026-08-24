@@ -1,5 +1,7 @@
 [package]
 name = "indis26-lakehouse-q6-runner"
+workspace = "../../.."
+
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true

@@ -1,12 +1,18 @@
 [workspace]
+# `guest` and `runner` are members of the repository-root workspace: they are
+# built by `hack/polyasm/validate.sh` with `cargo -p ...` from the repository
+# root, and they need neither the pinned toolchain nor the `[patch]` table
+# below.
+exclude = [
+    "guest",
+    "runner",
+]
 members = [
     "analysis",
     "client",
     "evidence",
     "fixture",
-    "guest",
     "materializer",
-    "runner",
     "server",
 ]
 resolver = "3"

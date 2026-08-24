@@ -42,8 +42,8 @@ fn every_board_executes_chained_u32_and_u64_atomics() {
                     VerilogEmitter::new(board).emit(&function).unwrap();
                 // LANG rule 12 separates the boards by their cycle table and
                 // their atomic implementation, so the emitted unit must carry
-                // this board's own atomic latency and, exactly for an
-                // inferred dual-port unit, its block RAM attribute.
+                // this board's own atomic latency and exactly the RAM
+                // directive its own vendor toolchain reads.
                 let primitive = board
                     .clock()
                     .cycles(InstructionClass::Atomic)
@@ -54,11 +54,26 @@ fn every_board_executes_chained_u32_and_u64_atomics() {
                     )),
                     "{target}",
                 );
-                assert_eq!(
-                    verilog.contains("(* ram_style = \"block\" *)"),
-                    board.atomic() == AtomicImplementation::InferredDualPort,
-                    "{target}",
-                );
+                for (implementation, attribute) in [
+                    (AtomicImplementation::Serialized, None),
+                    (
+                        AtomicImplementation::InferredDualPort,
+                        Some("(* ram_style = \"block\" *)"),
+                    ),
+                    (
+                        AtomicImplementation::InferredM20k,
+                        Some("(* ramstyle = \"M20K\" *)"),
+                    ),
+                ] {
+                    let Some(attribute) = attribute else {
+                        continue;
+                    };
+                    assert_eq!(
+                        verilog.contains(attribute),
+                        board.atomic() == implementation,
+                        "{target}",
+                    );
+                }
                 // Both chained operations cross request launch, primitive
                 // acceptance, primitive completion and the outer handshake.
                 let expected_cycles = 2 * (u64::from(primitive) + 3);

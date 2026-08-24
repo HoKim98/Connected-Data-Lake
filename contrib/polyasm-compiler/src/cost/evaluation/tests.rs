@@ -268,7 +268,7 @@ fn regional_execution_requires_exact_execution_and_setup_telemetry() {
     let report = empty_report();
     let mut environment = PlacementEnvironment::local();
     environment.host_identity =
-        Some(crate::ModuleDigest::from_bytes(b"test-host"));
+        Some(crate::ModuleId::new("test-host").unwrap());
     let mut model = CostModel::new(target_cost(Target::Wasm, 100)).unwrap();
     model.insert_lane(LaneTargetCost::new(
         ExecutionLane::Wasm,
@@ -292,7 +292,7 @@ fn regional_execution_requires_exact_execution_and_setup_telemetry() {
             Workload::queries(1),
             &environment,
             &PaperIndis2026,
-            crate::ModuleDigest::from_bytes(b"artifact-a"),
+            crate::ModuleId::new("artifact-a").unwrap(),
             2,
             3,
         )
@@ -319,7 +319,7 @@ fn regional_execution_requires_exact_execution_and_setup_telemetry() {
             Workload::queries(1),
             &environment,
             &PaperIndis2026,
-            crate::ModuleDigest::from_bytes(b"artifact-a"),
+            crate::ModuleId::new("artifact-a").unwrap(),
             2,
             3,
         )
@@ -342,7 +342,7 @@ fn regional_execution_requires_exact_execution_and_setup_telemetry() {
             Workload::queries(1),
             &environment,
             &PaperIndis2026,
-            crate::ModuleDigest::from_bytes(b"artifact-a"),
+            crate::ModuleId::new("artifact-a").unwrap(),
             2,
             3,
         )
@@ -376,7 +376,7 @@ fn regional_execution_requires_exact_execution_and_setup_telemetry() {
             Workload::queries(1),
             &environment,
             &PaperIndis2026,
-            crate::ModuleDigest::from_bytes(b"artifact-a"),
+            crate::ModuleId::new("artifact-a").unwrap(),
             2,
             3,
         )
@@ -394,7 +394,7 @@ fn regional_execution_requires_exact_execution_and_setup_telemetry() {
     }));
 
     let mut zero_host_environment = environment.clone();
-    zero_host_environment.host_identity = Some(crate::ModuleDigest::ZERO);
+    zero_host_environment.host_identity = Some(crate::ModuleId::NONE);
     let (_, zero_host) = PlacementPlanner
         .plan_region_with_candidates_and_cost(
             &report,
@@ -402,7 +402,7 @@ fn regional_execution_requires_exact_execution_and_setup_telemetry() {
             Workload::queries(1),
             &zero_host_environment,
             &PaperIndis2026,
-            crate::ModuleDigest::from_bytes(b"artifact-a"),
+            crate::ModuleId::new("artifact-a").unwrap(),
             2,
             3,
         )
@@ -442,7 +442,7 @@ fn exact_per_visit_rejects_configured_remote_transfer() {
                 Workload::queries(1),
                 &PlacementEnvironment::local(),
                 &PaperIndis2026,
-                crate::ModuleDigest::from_bytes(b"artifact"),
+                crate::ModuleId::new("artifact").unwrap(),
                 0,
                 0,
             )
@@ -473,7 +473,7 @@ fn exact_per_visit_requires_the_versioned_runtime_generation() {
                 Workload::queries(1),
                 &PlacementEnvironment::local(),
                 &PaperIndis2026,
-                crate::ModuleDigest::from_bytes(b"artifact"),
+                crate::ModuleId::new("artifact").unwrap(),
                 0,
                 0,
             )
@@ -486,8 +486,8 @@ fn exact_per_visit_requires_the_versioned_runtime_generation() {
 #[test]
 fn exact_per_visit_ignores_broad_transfer_and_execution_metrics() {
     let report = empty_report();
-    let artifact = crate::ModuleDigest::from_bytes(b"exact-inclusive");
-    let host = crate::ModuleDigest::from_bytes(b"exact-inclusive-host");
+    let artifact = crate::ModuleId::new("exact-inclusive").unwrap();
+    let host = crate::ModuleId::new("exact-inclusive-host").unwrap();
     let workload = Workload {
         queries: 2,
         input_bytes_per_query: 11,
@@ -613,8 +613,8 @@ fn exact_per_visit_ignores_broad_transfer_and_execution_metrics() {
 #[test]
 fn exact_setup_and_per_visit_terms_can_reverse_the_selected_lane() {
     let report = empty_report();
-    let artifact = crate::ModuleDigest::from_bytes(b"setup-reversal");
-    let host = crate::ModuleDigest::from_bytes(b"setup-reversal-host");
+    let artifact = crate::ModuleId::new("setup-reversal").unwrap();
+    let host = crate::ModuleId::new("setup-reversal-host").unwrap();
     let mut model = CostModel::new(target_cost(Target::Wasm, 0)).unwrap();
     for transport in ["slow-start-fast-visit", "fast-start-slow-visit"] {
         model.insert_lane(
@@ -724,8 +724,8 @@ fn regional_execution_rejects_every_mismatched_identity_dimension() {
         input_bytes_per_query: 6,
         output_bytes_per_query: 7,
     };
-    let artifact = crate::ModuleDigest::from_bytes(b"artifact-a");
-    let host = crate::ModuleDigest::from_bytes(b"test-host");
+    let artifact = crate::ModuleId::new("artifact-a").unwrap();
+    let host = crate::ModuleId::new("test-host").unwrap();
     let mut base_environment = PlacementEnvironment::local();
     base_environment.host_identity = Some(host);
     let mut model = CostModel::new(target_cost(Target::Wasm, 100)).unwrap();
@@ -761,12 +761,12 @@ fn regional_execution_rejects_every_mismatched_identity_dimension() {
         let mut wrong = exact.clone();
         match sequence {
             0 => {
-                wrong.artifact = crate::ModuleDigest::from_bytes(b"artifact-b")
+                wrong.artifact = crate::ModuleId::new("artifact-b").unwrap()
             }
             1 => wrong.function += 1,
             2 => wrong.block += 1,
             3 => wrong.workload.queries += 1,
-            _ => wrong.host = crate::ModuleDigest::from_bytes(b"other-host"),
+            _ => wrong.host = crate::ModuleId::new("other-host").unwrap(),
         }
         let mut environment = PlacementEnvironment::local();
         environment.host_identity = Some(host);
@@ -820,7 +820,7 @@ fn regional_static_clock_ignores_broad_execution_and_accepts_exact_region() {
     let report = static_clock_report(target);
     let mut costs = CostModel::new(target_cost(Target::Wasm, 100)).unwrap();
     costs.insert(target_cost(verilog.clone(), 50));
-    let artifact = crate::ModuleDigest::from_bytes(b"verilog-region");
+    let artifact = crate::ModuleId::new("verilog-region").unwrap();
     let mut environment = fpga_environment(target);
     environment.telemetry.push(TelemetrySample {
         sequence: 1,
@@ -877,8 +877,8 @@ fn regional_static_clock_ignores_broad_execution_and_accepts_exact_region() {
 #[test]
 fn reference_only_candidate_remains_immutable_configured_evidence() {
     let report = empty_report();
-    let artifact = crate::ModuleDigest::from_bytes(b"reference-artifact");
-    let host = crate::ModuleDigest::from_bytes(b"reference-host");
+    let artifact = crate::ModuleId::new("reference-artifact").unwrap();
+    let host = crate::ModuleId::new("reference-host").unwrap();
     let workload = Workload::queries(2);
     let configured = TargetCost {
         target: Target::Wasm,

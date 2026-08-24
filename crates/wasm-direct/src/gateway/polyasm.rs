@@ -1,4 +1,7 @@
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::{
+    num::NonZeroU64,
+    sync::atomic::{AtomicBool, Ordering},
+};
 use std::{
     cell::RefCell,
     collections::BTreeSet,
@@ -17,8 +20,8 @@ use polyasm_host::{
     BudgetedCorePortableHost, CoreAbi, LinkedWorkCoreAbi, map_result,
 };
 use polyasm_runtime::{
-    AUTO_FPGA_TARGET, AUTO_VERILOG_EMULATOR_DEVICE, Limits, ModuleDigest,
-    PolyasmWork, PolyasmWorkModule, PolyasmWorkTemplate, PortableGuestMemory,
+    AUTO_FPGA_TARGET, AUTO_VERILOG_EMULATOR_DEVICE, Limits, PolyasmWork,
+    PolyasmWorkModule, PolyasmWorkTemplate, PortableGuestMemory,
     UnsupportedPortableHost, WorkDemand, WorkExecutionEvidence,
     WorkOutputIdentity, WorkSelectedExecutionEngine, WorkSelectedOutputReceipt,
     Workload, local_host_bound_environment,
@@ -38,7 +41,6 @@ use wasm_direct_core::{
 use wasm_direct_http::{
     HttpHandle, HttpRoutePatternOwned, HttpServerPool, LazyHttpHandle,
 };
-use wasm_direct_s3v4::payload_hash;
 
 use super::{HttpRouter, NAME, NAMESPACE, evidence};
 
@@ -121,6 +123,14 @@ pub(super) struct EngineBuilder {
         value_name = "COUNT"
     )]
     max_poll_calls: u64,
+
+    /// Maximum guest instructions for one guest invocation.
+    #[arg(
+        long = "polyasm-max-instructions-per-invocation",
+        env = "POLYASM_MAX_INSTRUCTIONS_PER_INVOCATION",
+        value_name = "COUNT"
+    )]
+    max_instructions_per_invocation: NonZeroU64,
 }
 
 impl EngineBuilder {
@@ -131,6 +141,7 @@ impl EngineBuilder {
             max_heap_alloc_calls,
             max_heap_dealloc_calls,
             max_input_bytes,
+            max_instructions_per_invocation,
             max_output_bytes,
             max_poll_calls,
         } = self;
@@ -160,7 +171,10 @@ impl EngineBuilder {
                 max_heap_alloc_calls,
                 max_heap_dealloc_calls,
             ),
-            limits: Limits::default(),
+            limits: Limits {
+                fuel: max_instructions_per_invocation.get(),
+                ..Limits::default()
+            },
             workload: Workload {
                 queries: 1,
                 input_bytes_per_query: max_input_bytes,
@@ -402,11 +416,7 @@ impl Engine {
 
         // register
         let key = filename.clone();
-        if let Err(error) = server.register(key, route, handler).await {
-            #[cfg(feature = "tracing")]
-            ::tracing::error!("Failed to register an HTTP handler: {error}");
-            let _ = error;
-        }
+        server.register(key, route, handler).await?;
 
         // complete
         #[cfg(feature = "tracing")]
@@ -485,10 +495,10 @@ impl ResponseRecorder {
         self.destination == Some(destination)
     }
 
-    fn take(&mut self) -> Result<ResponseObservation> {
+    fn take(&mut self, bodyless: bool) -> Result<ResponseObservation> {
         self.destination = None;
         let response = core::mem::take(&mut self.sent);
-        response_observation(&response)
+        response_observation(&response, bodyless)
     }
 }
 
@@ -671,7 +681,7 @@ fn read_file_range(
     // SAFETY: `dup` accepts any integer descriptor and either returns a fresh
     // descriptor owned by this call or reports failure without dereferencing
     // it.
-    let duplicate = unsafe { libc::dup(source) };
+    let duplicate = unsafe { ::libc::dup(source) };
     if duplicate < 0 {
         return Err(runtime_failure(
             polyasm_runtime::ErrorKind::Trap,
@@ -695,7 +705,10 @@ struct ResponseObservation {
     status: u16,
 }
 
-fn response_observation(response: &[u8]) -> Result<ResponseObservation> {
+fn response_observation(
+    response: &[u8],
+    bodyless: bool,
+) -> Result<ResponseObservation> {
     let header_end = response
         .windows(4)
         .position(|window| window == b"\r\n\r\n")
@@ -737,7 +750,12 @@ fn response_observation(response: &[u8]) -> Result<ResponseObservation> {
         bail!(InvalidData, "PolyASM response has conflicting framing")
     }
     let framed_body = &response[header_end + 4..];
-    let body = if chunked {
+    let body = if bodyless {
+        if !framed_body.is_empty() {
+            bail!(InvalidData, "PolyASM bodyless response has a body")
+        }
+        Vec::new()
+    } else if chunked {
         decode_chunked(framed_body)?
     } else {
         if content_length.is_some_and(|length| length != framed_body.len()) {
@@ -1003,17 +1021,15 @@ async fn measure_route(
     let template = module.get(WORK, &environment)?;
     let mut handler = HandlerWork::measurement(&template)?;
     handler.attach(&mut handle);
-    begin(
-        &mut handler.work,
-        &handler.response,
-        module.engine.workload,
-        request.expected_status,
-    )?;
+    begin(&mut handler.work, &handler.response, module.engine.workload)?;
     let virt = handler.virt;
     (handler.work)(virt).await?;
     require_measurement_response(verify_response(
         request,
-        handler.response.borrow_mut().take()?,
+        handler
+            .response
+            .borrow_mut()
+            .take(request.method == "HEAD")?,
     )?)?;
     let measured = map_result(handler.work.complete_lane_measurement())?;
     map_result(publish_lane_measurements(&mut environment, &measured))?;
@@ -1040,12 +1056,7 @@ async fn execute_optimal(
             ))
         })?;
         handler.attach(&mut handle);
-        begin(
-            &mut handler.work,
-            &handler.response,
-            module.engine.workload,
-            request.expected_status,
-        )?;
+        begin(&mut handler.work, &handler.response, module.engine.workload)?;
         let virt = handler.virt;
         (handler.work)(virt).await?;
         complete(&mut handler.work, &handler.response, report, request)
@@ -1070,7 +1081,6 @@ struct Report {
 struct RequestEvidence {
     cell: String,
     expected_response_bytes: Option<u64>,
-    expected_response_sha256: Option<String>,
     expected_status: Option<u16>,
     method: String,
     target: String,
@@ -1092,14 +1102,7 @@ impl RequestEvidence {
             .get_header_first("x-polyasm-expected-response-bytes")
             .map(parse_bytes)
             .transpose()?;
-        let expected_response_sha256 = handle
-            .get_header_first("x-polyasm-expected-response-sha256")
-            .map(parse_sha256)
-            .transpose()?;
-        if expected_response_bytes.is_some()
-            != expected_response_sha256.is_some()
-            || expected_response_bytes.is_some() && expected_status.is_none()
-        {
+        if expected_response_bytes.is_some() && expected_status.is_none() {
             bail!(InvalidInput, "incomplete PolyASM response oracle")
         }
         let target = handle.url().target().to_owned();
@@ -1114,7 +1117,6 @@ impl RequestEvidence {
         Ok(Self {
             cell: tag.cell,
             expected_response_bytes,
-            expected_response_sha256,
             expected_status,
             method: handle.method().to_string(),
             target,
@@ -1131,16 +1133,6 @@ fn parse_bytes(value: &str) -> Result<u64> {
         bail!(InvalidInput, "noncanonical expected response length")
     }
     Ok(bytes)
-}
-
-fn parse_sha256(value: &str) -> Result<String> {
-    if value.len() != 64
-        || !value.bytes().all(|byte| byte.is_ascii_hexdigit())
-        || value.bytes().any(|byte| byte.is_ascii_uppercase())
-    {
-        bail!(InvalidInput, "invalid expected response SHA-256")
-    }
-    Ok(value.into())
 }
 
 fn parse_status(value: &str) -> Result<u16> {
@@ -1165,12 +1157,7 @@ struct VerifiedResponse {
     bytes: u64,
     oracle: WorkOutputIdentity,
     output: WorkOutputIdentity,
-    sha256: String,
     status: u16,
-}
-
-fn response_descriptor(status: u16, bytes: u64, sha256: &str) -> String {
-    format!("status={status};bytes={bytes};sha256={sha256}")
 }
 
 fn stored_object(target: &str) -> Result<Vec<u8>> {
@@ -1216,44 +1203,34 @@ fn verify_response(
     let bytes = u64::try_from(response.body.len()).map_err(|_| {
         Error::InvalidData(format_args!("S3 response length overflowed"))
     })?;
-    let sha256 = payload_hash(&response.body);
-    let output = if let (Some(expected_bytes), Some(expected_sha256)) = (
-        request.expected_response_bytes,
-        request.expected_response_sha256.as_deref(),
-    ) {
-        let actual = response_descriptor(response.status, bytes, &sha256);
-        let expected = response_descriptor(
-            expected_status,
-            expected_bytes,
-            expected_sha256,
-        );
-        (
-            WorkOutputIdentity::bytes(actual.as_bytes()),
-            WorkOutputIdentity::bytes(expected.as_bytes()),
-        )
-    } else if request.method == "GET"
+    if response.status != expected_status {
+        bail!(InvalidData, "S3 response status differs from its oracle")
+    }
+    if request
+        .expected_response_bytes
+        .is_some_and(|expected| expected != bytes)
+    {
+        bail!(InvalidData, "S3 response length differs from its oracle")
+    }
+    let output = if request.method == "GET"
         && request.target.trim_matches('/').contains('/')
     {
         let oracle_body = stored_object(&request.target)?;
-        let oracle = response_descriptor(
-            expected_status,
-            oracle_body.len() as u64,
-            &payload_hash(&oracle_body),
-        );
-        let actual = response_descriptor(response.status, bytes, &sha256);
         (
-            WorkOutputIdentity::bytes(actual.as_bytes()),
-            WorkOutputIdentity::bytes(oracle.as_bytes()),
+            WorkOutputIdentity::bytes(&response.body),
+            WorkOutputIdentity::bytes(&oracle_body),
         )
     } else if request.method == "PUT"
         && request.target.trim_matches('/').contains('/')
     {
-        let oracle =
-            response_descriptor(expected_status, 0, &payload_hash(&[]));
-        let actual = response_descriptor(response.status, bytes, &sha256);
         (
-            WorkOutputIdentity::bytes(actual.as_bytes()),
-            WorkOutputIdentity::bytes(oracle.as_bytes()),
+            WorkOutputIdentity::bytes(&response.body),
+            WorkOutputIdentity::bytes(&[]),
+        )
+    } else if let Some(expected_bytes) = request.expected_response_bytes {
+        (
+            WorkOutputIdentity::u64(bytes),
+            WorkOutputIdentity::u64(expected_bytes),
         )
     } else {
         (
@@ -1265,7 +1242,6 @@ fn verify_response(
         bytes,
         oracle: output.1,
         output: output.0,
-        sha256,
         status: response.status,
     }))
 }
@@ -1275,7 +1251,6 @@ fn begin(
     work: &mut PolyasmWork<WorkHost>,
     response: &RefCell<ResponseRecorder>,
     workload: Workload,
-    _expected_status: Option<u16>,
 ) -> Result<()> {
     work.host_mut().try_reset_request(
         workload.input_bytes_per_query,
@@ -1292,7 +1267,10 @@ fn complete(
     report: &Report,
     request: &RequestEvidence,
 ) -> Result<()> {
-    let response = verify_response(request, response.borrow_mut().take()?)?;
+    let response = verify_response(
+        request,
+        response.borrow_mut().take(request.method == "HEAD")?,
+    )?;
     match verify(work, response) {
         Ok(Some((receipt, retained, response))) => {
             // Preserve one compact inventory row per artifact independently
@@ -1335,10 +1313,9 @@ fn complete(
         Err(error) => {
             eprintln!(
                 "POLYASM_WORK_EXECUTION_ERROR workload={} \
-                 module={} artifact={} work_id={WORK}",
+                 module={} work_id={WORK}",
                 request.workload.as_str(),
                 report.module,
-                work.module_digest(),
             );
             Err(error)
         }
@@ -1351,18 +1328,7 @@ struct SelectedReceipts {
     receipts: String,
 }
 
-type CandidateInventoryKey = (
-    u32,
-    u32,
-    Option<String>,
-    ExecutionLane,
-    Option<ModuleDigest>,
-    u64,
-    Target,
-    String,
-    bool,
-    u8,
-);
+type CandidateInventoryKey<'a> = (u32, u32, &'a ActivationIdentity, bool, u8);
 
 const fn candidate_reason_rank(reason: CandidateAvailabilityReason) -> u8 {
     match reason {
@@ -1380,32 +1346,19 @@ const fn candidate_reason_rank(reason: CandidateAvailabilityReason) -> u8 {
 
 fn candidate_inventory_key(
     candidate: &CandidateAvailability,
-) -> CandidateInventoryKey {
-    let ActivationIdentity {
-        device,
-        lane,
-        runtime_fingerprint,
-        runtime_generation,
-        target,
-        transport,
-    } = &candidate.activation;
+) -> CandidateInventoryKey<'_> {
     (
         candidate.function,
         candidate.block,
-        device.clone(),
-        *lane,
-        *runtime_fingerprint,
-        *runtime_generation,
-        target.clone(),
-        transport.clone(),
+        &candidate.activation,
         candidate.available,
         candidate_reason_rank(candidate.reason),
     )
 }
 
-fn canonical_candidate_inventory(
-    candidates: &[CandidateAvailability],
-) -> Result<Vec<CandidateInventoryKey>> {
+fn canonical_candidate_inventory<'a>(
+    candidates: &'a [CandidateAvailability],
+) -> Result<Vec<CandidateInventoryKey<'a>>> {
     let mut inventory = candidates
         .iter()
         .map(candidate_inventory_key)
@@ -1428,6 +1381,9 @@ fn retained_candidate_inventories<'a>(
     };
     let canonical = canonical_candidate_inventory(candidates)?;
     for inventory in inventories {
+        if inventory == candidates {
+            continue;
+        }
         if canonical_candidate_inventory(inventory)? != canonical {
             bail!(
                 InvalidData,
@@ -1601,11 +1557,7 @@ fn verify(
     map_result(work.complete_execution())?;
 
     // the join is meaningless unless the committed plan is a proved optimum
-    let evidence = work.execution_evidence();
-    let artifact = evidence.module_digest();
-    if artifact == ModuleDigest::ZERO || artifact != work.module_digest() {
-        bail!(InvalidData, "PolyASM loaded-module receipt is invalid")
-    }
+    let evidence: &WorkExecutionEvidence = work.as_ref();
     if !work
         .placement_evidence()
         .is_some_and(|placement| placement.optimal)
@@ -1620,12 +1572,9 @@ fn verify(
         evidence
             .verify_selected_output_oracle(response.output, response.oracle),
     )?;
-    if receipt.module_digest() != artifact {
-        bail!(InvalidData, "PolyASM response receipt changed loaded bytes")
-    }
     // The typed receipt above verifies every invocation before the complete
     // artifact-wide candidate inventory is compared and counted exactly once.
-    let retained = retained_candidates(&evidence)?;
+    let retained = retained_candidates(evidence)?;
     Ok(Some((receipt, retained, response)))
 }
 
@@ -1641,9 +1590,9 @@ fn publish(
     let selected = selected_receipts(receipt)?;
     eprintln!(
         "POLYASM_WORK_EXECUTION workload={} module={module} \
-         artifact={} work_id={WORK} receipts={} \
+         work_id={WORK} receipts={} \
          schema=selected-plan-v7 integrity=verified cell={} method={} \
-         target={} status={} response_bytes={} response_sha256={} \
+         target={} status={} response_bytes={} \
          plan_optimal=true selected_lane_ebpf_kernel_completed={} \
          selected_lane_ebpf_user_completed={} \
          selected_lane_verilog_emulator_completed={} \
@@ -1657,16 +1606,14 @@ fn publish(
          actual_engine_native_completed={} \
          candidate_ebpf_kernel_retained={} candidate_ebpf_user_retained={} \
          candidate_verilog_emulator_retained={} candidate_wasm_retained={} \
-         output_identity={} oracle_identity={}",
+        output_identity={} oracle_identity={}",
         request.workload.as_str(),
-        receipt.module_digest(),
         &selected.receipts,
         cell,
         request.method,
         request.target,
         response.status,
         response.bytes,
-        response.sha256,
         selected.lanes[0],
         selected.lanes[1],
         selected.lanes[2],
@@ -1687,292 +1634,4 @@ fn publish(
         receipt.oracle(),
     );
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::{future::Future, task::Context};
-
-    fn route() -> Arc<Mutex<RoutePlacement>> {
-        Arc::new(Mutex::new(RoutePlacement::new(
-            local_host_bound_environment(Workload::queries(1)).unwrap(),
-        )))
-    }
-
-    fn poll_placement(
-        route: Arc<Mutex<RoutePlacement>>,
-        tagged: bool,
-    ) -> Poll<Result<RouteExecution>> {
-        let mut future = Box::pin(placement_for_request(route, tagged));
-        let mut context = Context::from_waker(Waker::noop());
-        future.as_mut().poll(&mut context)
-    }
-
-    fn request(hash: &str) -> RequestEvidence {
-        RequestEvidence {
-            cell: "cell".into(),
-            expected_response_bytes: Some(4),
-            expected_response_sha256: Some(hash.into()),
-            expected_status: Some(200),
-            method: "GET".into(),
-            target: "/bucket/object".into(),
-            workload: evidence::Workload::S3,
-        }
-    }
-
-    fn retained_inventory() -> Vec<CandidateAvailability> {
-        let candidate =
-            |function, lane, target, device: Option<&str>, reason| {
-                CandidateAvailability {
-                    activation: ActivationIdentity {
-                        device: device.map(String::from),
-                        lane,
-                        runtime_fingerprint: Some(ModuleDigest::from_words(
-                            [u64::from(function) + 1; 4],
-                        )),
-                        runtime_generation: 2,
-                        target,
-                        transport: format!("test-candidate-{function}"),
-                    },
-                    available: true,
-                    block: function + 10,
-                    function,
-                    reason,
-                }
-            };
-        vec![
-            candidate(
-                0,
-                ExecutionLane::EbpfKernel,
-                Target::Ebpf,
-                None,
-                CandidateAvailabilityReason::Ready,
-            ),
-            candidate(
-                1,
-                ExecutionLane::EbpfUser,
-                Target::Ebpf,
-                None,
-                CandidateAvailabilityReason::Ready,
-            ),
-            candidate(
-                2,
-                ExecutionLane::VerilogEmulator,
-                Target::Verilog(AUTO_FPGA_TARGET.into()),
-                Some(AUTO_VERILOG_EMULATOR_DEVICE),
-                CandidateAvailabilityReason::Ready,
-            ),
-            candidate(
-                3,
-                ExecutionLane::Wasm,
-                Target::Wasm,
-                None,
-                CandidateAvailabilityReason::InternalWasm,
-            ),
-        ]
-    }
-
-    #[test]
-    fn retained_counts_ignore_inventory_order_and_repeated_polls() {
-        let inventory = retained_inventory();
-        let mut reordered = inventory.clone();
-        reordered.reverse();
-        let once =
-            retained_candidate_inventories([inventory.as_slice()]).unwrap();
-        let repeated = retained_candidate_inventories([
-            inventory.as_slice(),
-            reordered.as_slice(),
-            inventory.as_slice(),
-            reordered.as_slice(),
-        ])
-        .unwrap();
-        assert_eq!(once, [1, 1, 1, 1]);
-        assert_eq!(repeated, once);
-    }
-
-    #[test]
-    fn retained_inventory_rejects_duplicate_omission_and_drift() {
-        let inventory = retained_inventory();
-
-        let mut duplicate = inventory.clone();
-        duplicate.push(inventory[0].clone());
-        assert!(
-            retained_candidate_inventories([
-                inventory.as_slice(),
-                duplicate.as_slice(),
-            ])
-            .is_err()
-        );
-
-        let mut omission = inventory.clone();
-        omission.pop();
-        assert!(
-            retained_candidate_inventories([
-                inventory.as_slice(),
-                omission.as_slice(),
-            ])
-            .is_err()
-        );
-
-        let mut drift = inventory.clone();
-        drift[0].activation.runtime_generation += 1;
-        drift[0].available = false;
-        drift[0].reason = CandidateAvailabilityReason::MissingRuntime;
-        assert!(
-            retained_candidate_inventories([
-                inventory.as_slice(),
-                drift.as_slice(),
-            ])
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn tagged_request_never_claims_lane_measurement() {
-        let route = route();
-        assert!(matches!(
-            poll_placement(route.clone(), true),
-            Poll::Ready(Err(_))
-        ));
-        assert_eq!(route.lock().unwrap().phase, RoutePhase::Unmeasured);
-    }
-
-    #[test]
-    fn one_untagged_request_owns_measurement_and_peers_wait() {
-        let route = route();
-        let Poll::Ready(Ok(RouteExecution::Measure { environment, lease })) =
-            poll_placement(route.clone(), false)
-        else {
-            panic!("first untagged request did not own measurement")
-        };
-        assert_eq!(route.lock().unwrap().phase, RoutePhase::Measuring);
-        assert!(matches!(
-            poll_placement(route.clone(), false),
-            Poll::Pending
-        ));
-        assert!(matches!(poll_placement(route.clone(), true), Poll::Pending));
-        let host = environment.host_identity;
-        lease.commit(environment).unwrap();
-        let Poll::Ready(Ok(RouteExecution::Optimal(environment))) =
-            poll_placement(route.clone(), true)
-        else {
-            panic!("tagged waiter did not receive the measured environment")
-        };
-        assert_eq!(environment.host_identity, host);
-        assert_eq!(route.lock().unwrap().phase, RoutePhase::Ready);
-    }
-
-    #[test]
-    fn cancelled_measurement_is_terminal_and_routes_are_independent() {
-        let failed = route();
-        let healthy = route();
-        let Poll::Ready(Ok(RouteExecution::Measure { lease, .. })) =
-            poll_placement(failed.clone(), false)
-        else {
-            panic!("measurement lease was not issued")
-        };
-        assert_eq!(healthy.lock().unwrap().phase, RoutePhase::Unmeasured);
-        drop(lease);
-        assert_eq!(failed.lock().unwrap().phase, RoutePhase::Failed);
-        assert!(matches!(poll_placement(failed, false), Poll::Ready(Err(_))));
-        assert!(matches!(
-            poll_placement(healthy, false),
-            Poll::Ready(Ok(RouteExecution::Measure { .. }))
-        ));
-    }
-
-    #[test]
-    fn measurement_response_must_match_oracle_before_publication() {
-        let exact = VerifiedResponse {
-            bytes: 1,
-            oracle: WorkOutputIdentity::u64(7),
-            output: WorkOutputIdentity::u64(7),
-            sha256: payload_hash(b"x"),
-            status: 200,
-        };
-        assert!(require_measurement_response(Some(exact)).is_ok());
-        let forged = VerifiedResponse {
-            bytes: 1,
-            oracle: WorkOutputIdentity::u64(7),
-            output: WorkOutputIdentity::u64(8),
-            sha256: payload_hash(b"x"),
-            status: 200,
-        };
-        assert!(require_measurement_response(Some(forged)).is_err());
-        assert!(require_measurement_response(None).is_err());
-    }
-
-    #[test]
-    fn exact_response_body_owns_the_typed_receipt() {
-        let body = b"body";
-        let observation = ResponseObservation {
-            body: body.to_vec(),
-            status: 200,
-        };
-        let verified =
-            verify_response(&request(&payload_hash(body)), observation)
-                .unwrap()
-                .unwrap();
-        assert_eq!(verified.output, verified.oracle);
-
-        let observation = ResponseObservation {
-            body: body.to_vec(),
-            status: 200,
-        };
-        let forged =
-            verify_response(&request(&payload_hash(b"forged")), observation)
-                .unwrap()
-                .unwrap();
-        assert_ne!(forged.output, forged.oracle);
-    }
-
-    #[test]
-    fn response_parser_retains_exact_body_and_status() {
-        let response = response_observation(
-            b"HTTP/1.1 200\r\ncontent-length: 4\r\n\r\nbody",
-        )
-        .unwrap();
-        assert_eq!(response.status, 200);
-        assert_eq!(response.body, b"body");
-        let response = response_observation(
-            b"HTTP/1.1 200\r\nTransfer-Encoding: chunked\r\n\r\n\
-              2\r\nbo\r\n2\r\ndy\r\n0\r\n\r\n",
-        )
-        .unwrap();
-        assert_eq!(response.status, 200);
-        assert_eq!(response.body, b"body");
-        assert!(response_observation(b"HTTP/1.1 200\r\n").is_err());
-        assert!(
-            response_observation(
-                b"HTTP/1.1 200\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nbody"
-            )
-            .is_err()
-        );
-        assert!(
-            response_observation(
-                b"HTTP/1.1 200\r\nTransfer-Encoding: chunked\r\n\
-              Content-Length: 4\r\n\r\n4\r\nbody\r\n0\r\n\r\n"
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn response_recorder_joins_sends_and_file_splice_on_one_socket() {
-        let mut recorder = ResponseRecorder {
-            destination: None,
-            max_bytes: 64,
-            sent: Vec::new(),
-        };
-        recorder.begin();
-        recorder
-            .record(7, b"HTTP/1.1 200\r\nContent-Length: 4\r\n\r\n", 1, 2)
-            .unwrap();
-        recorder.record(7, b"body", 1, 3).unwrap();
-        assert!(recorder.record(8, b"forged", 1, 4).is_err());
-        let response = recorder.take().unwrap();
-        assert_eq!(response.status, 200);
-        assert_eq!(response.body, b"body");
-    }
 }

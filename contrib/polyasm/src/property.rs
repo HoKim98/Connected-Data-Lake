@@ -103,22 +103,28 @@ pub mod arch {
 
     polyasm_format::polyasm_for_each_fpga_board!(fpga_architecture);
 
-    /// The architecture selected by the active Rust compilation adapter.
-    #[cfg(not(target_abi = "polyasm"))]
-    pub type Current = Host;
-
-    /// The architecture selected by `polyasm-unknown-unknown`.
-    #[cfg(target_abi = "polyasm")]
-    pub type Current = Polyasm;
+    cfg_select! {
+        not(target_abi = "polyasm") => {
+            /// The architecture selected by the active Rust compilation adapter.
+            pub type Current = Host;
+        },
+        _ => {
+            /// The architecture selected by `polyasm-unknown-unknown`.
+            pub type Current = Polyasm;
+        }
+    }
 }
 
 pub use self::arch::Current;
 
-#[cfg(not(target_abi = "polyasm"))]
-const _: arch::Current = arch::Host;
-
-#[cfg(target_abi = "polyasm")]
-const _: arch::Current = arch::Polyasm;
+cfg_select! {
+    not(target_abi = "polyasm") => {
+        const _: arch::Current = arch::Host;
+    },
+    _ => {
+        const _: arch::Current = arch::Polyasm;
+    }
+}
 
 /// Unsafe compiler-evidence boundary backing [`Always`].
 ///
@@ -179,57 +185,59 @@ pub unsafe trait CompilerStaticClockEvidence<
 {
 }
 
-/// Compiler-issued evidence that a scope always satisfies `T` on `Arch`.
-///
-/// Ordinary host Rust does not own PolyASM's generic auto-trait lang item.
-/// Host-side analyzers therefore return a typed, method-free verified function
-/// or scope value through this compatibility bound. The built-in
-/// `polyasm-unknown-unknown` target uses the compiler-owned [`Always`] auto
-/// trait below and derives it directly from normalized MIR. The exact property
-/// proof remains the low-level token used when evidence must cross the
-/// compiler/runtime crate boundary.
-///
-/// ```compile_fail
-/// use polyasm::property::{
-///     Always, Proof, StaticClock, StaticMemory, arch,
-/// };
-/// fn require<T: Always<StaticMemory, arch::Polyasm>>() {}
-/// // Evidence for another property cannot be substituted.
-/// require::<Proof<StaticClock, arch::Polyasm>>();
-/// ```
-#[cfg(not(target_abi = "polyasm"))]
-#[diagnostic::on_unimplemented(
-    message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
-    label = "this code does not satisfy the requested PolyASM property",
-    note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation"
-)]
-pub trait Always<T: Property, Arch: Architecture = Current>:
-    CompilerEvidence<T, Arch>
-{
-}
+cfg_select! {
+    not(target_abi = "polyasm") => {
+        /// Compiler-issued evidence that a scope always satisfies `T` on `Arch`.
+        ///
+        /// Ordinary host Rust does not own PolyASM's generic auto-trait lang item.
+        /// Host-side analyzers therefore return a typed, method-free verified function
+        /// or scope value through this compatibility bound. The built-in
+        /// `polyasm-unknown-unknown` target uses the compiler-owned [`Always`] auto
+        /// trait below and derives it directly from normalized MIR. The exact property
+        /// proof remains the low-level token used when evidence must cross the
+        /// compiler/runtime crate boundary.
+        ///
+        /// ```compile_fail
+        /// use polyasm::property::{
+        ///     Always, Proof, StaticClock, StaticMemory, arch,
+        /// };
+        /// fn require<T: Always<StaticMemory, arch::Polyasm>>() {}
+        /// // Evidence for another property cannot be substituted.
+        /// require::<Proof<StaticClock, arch::Polyasm>>();
+        /// ```
+        #[diagnostic::on_unimplemented(
+            message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
+            label = "this code does not satisfy the requested PolyASM property",
+            note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation"
+        )]
+        pub trait Always<T: Property, Arch: Architecture = Current>:
+            CompilerEvidence<T, Arch>
+        {
+        }
 
-#[cfg(not(target_abi = "polyasm"))]
-impl<E, T, Arch> Always<T, Arch> for E
-where
-    E: CompilerEvidence<T, Arch>,
-    T: Property,
-    Arch: Architecture,
-{
+        impl<E, T, Arch> Always<T, Arch> for E
+        where
+            E: CompilerEvidence<T, Arch>,
+            T: Property,
+            Arch: Architecture,
+        {
+        }
+    },
+    _ => {
+        /// Compiler-derived auto trait for a source scope on one architecture.
+        ///
+        /// Unlike structural auto traits, this compiler-owned generic auto trait is
+        /// implemented only when rustc's normalized MIR analysis proves `T` for the
+        /// concrete function item or closure on `Arch`.
+        #[diagnostic::on_unimplemented(
+            message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
+            label = "this code does not satisfy the requested PolyASM property",
+            note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation"
+        )]
+        #[lang = "polyasm_always"]
+        pub auto trait Always<T: Property, Arch: Architecture = Current> {}
+    }
 }
-
-/// Compiler-derived auto trait for a source scope on one architecture.
-///
-/// Unlike structural auto traits, this compiler-owned generic auto trait is
-/// implemented only when rustc's normalized MIR analysis proves `T` for the
-/// concrete function item or closure on `Arch`.
-#[cfg(target_abi = "polyasm")]
-#[diagnostic::on_unimplemented(
-    message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
-    label = "this code does not satisfy the requested PolyASM property",
-    note = "the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation"
-)]
-#[lang = "polyasm_always"]
-pub auto trait Always<T: Property, Arch: Architecture = Current> {}
 
 /// Compiler-issued evidence that a scope does not satisfy `Always<T, Arch>`.
 #[diagnostic::on_unimplemented(

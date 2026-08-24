@@ -1,4 +1,6 @@
 #[cfg(feature = "polyasm-engine")]
+mod evidence;
+#[cfg(feature = "polyasm-engine")]
 mod polyasm;
 
 use std::{mem, pin::Pin};

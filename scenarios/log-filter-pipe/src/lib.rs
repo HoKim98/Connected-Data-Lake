@@ -7,7 +7,7 @@ use core::str;
 use byte_unit::Byte;
 use bytes::Bytes;
 use wasm_direct_core::{
-    epipe::{Node, NodeInstance, builtins},
+    epipe::{AnonymousNodeInstance, Node, builtins},
     fd::RawFd,
     futures::{Stream, TryStreamExt},
     primitive::U64Primitive,
@@ -23,14 +23,14 @@ pub fn build_pipeline<'a>(
     let node = builtins::Grep {
         pattern: pattern.into(),
     };
-    let src = node.call([NodeInstance::anonymous(src)]);
+    let src = node.call([AnonymousNodeInstance::new(src)]);
 
     // interpolate
     let node = builtins::Interpolate {
         sep: "\n".into(),
         tail: Some(true),
     };
-    let src = node.call([NodeInstance::anonymous(src)]);
+    let src = node.call([AnonymousNodeInstance::new(src)]);
 
     // complete
     src
@@ -56,7 +56,7 @@ pub async fn pipe(
 
     // fdsink fd={dst}
     let node = builtins::FdSink { fd: dst };
-    let src = node.call([NodeInstance::anonymous(src)]);
+    let src = node.call([AnonymousNodeInstance::new(src)]);
 
     // wait
     src.map_ok(|_| ()).try_collect().await
@@ -89,14 +89,14 @@ async fn pipe_bench() -> Result<()> {
     let node = builtins::Grep {
         pattern: "wasm-direct".into(),
     };
-    let src = node.call([NodeInstance::anonymous(src)]);
+    let src = node.call([AnonymousNodeInstance::new(src)]);
 
     // interpolate
     let node = builtins::Interpolate {
         sep: "\n".into(),
         tail: Some(true),
     };
-    let src = node.call([NodeInstance::anonymous(src)]);
+    let src = node.call([AnonymousNodeInstance::new(src)]);
 
     // filesink path={path}
     let node = builtins::FileSink {
@@ -104,7 +104,7 @@ async fn pipe_bench() -> Result<()> {
         path: "/dev/null".try_into()?,
         mkdir: false,
     };
-    let src = node.call([NodeInstance::anonymous(src)]);
+    let src = node.call([AnonymousNodeInstance::new(src)]);
 
     // wait
     src.map_ok(|_| ()).try_collect().await

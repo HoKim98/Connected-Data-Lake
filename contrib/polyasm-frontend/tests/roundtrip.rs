@@ -171,6 +171,92 @@ fn cpp_float_and_implicit_void_return_execute() {
     assert_eq!(value.as_f32(1, 0).unwrap(), -2.5);
 }
 
+/// LANG rule 18's literal source must reach a real target, not a fold.
+#[test]
+fn rust_raw_pointer_source_stores_loads_and_executes() {
+    let source = "fn main() -> i32 {\n\
+        \x20   let a = 42;\n\
+        \x20   let b = &a as *const i32;\n\
+        \x20   let c = unsafe { *b };\n\
+        \x20   c\n\
+    }\n";
+    let module =
+        assert_roundtrip(compile_rust(source, CompileOptions::debug()).unwrap());
+    assert_eq!(module.sources()[0].contents(), source.as_bytes());
+
+    // The address is a real fixed guest address, never zero, and the taken
+    // place is reached by an actual typed store and load of the pointee.
+    let code = module.functions()[0].code();
+    let store = code
+        .iter()
+        .find(|instruction| instruction.opcode == Opcode::StoreLittle)
+        .unwrap();
+    let load = code
+        .iter()
+        .find(|instruction| instruction.opcode == Opcode::LoadLittle)
+        .unwrap();
+    assert_eq!(store.ty, ValueType::I32);
+    assert_eq!(load.ty, ValueType::I32);
+    assert_eq!(store.immediate, 0);
+    assert_eq!(load.immediate, 0);
+    let address = code
+        .iter()
+        .find(|instruction| {
+            instruction.opcode == Opcode::Const
+                && instruction.ty == ValueType::U32
+        })
+        .unwrap();
+    assert!(address.immediate > 0);
+    assert_eq!(address.dst, store.src0);
+
+    let mut runtime = interpreter(&module);
+    let value = runtime.invoke_entry(&[]).unwrap().unwrap();
+    assert_eq!(value.as_i32(0, 0).unwrap(), 42);
+
+    // A write to the addressed place is observed through the pointer, so the
+    // slot is authoritative storage rather than a compile-time alias.
+    let module = compile_rust(
+        "fn main() -> i32 {\n\
+            \x20   let mut a = 42;\n\
+            \x20   let b = &mut a as *mut i32;\n\
+            \x20   a = 7;\n\
+            \x20   unsafe { *b }\n\
+        }\n",
+        CompileOptions::release(),
+    )
+    .unwrap();
+    let mut runtime = interpreter(&module);
+    let value = runtime.invoke_entry(&[]).unwrap().unwrap();
+    assert_eq!(value.as_i32(0, 0).unwrap(), 7);
+}
+
+#[test]
+fn invalid_raw_pointer_uses_fail_closed() {
+    for source in [
+        // A dereference outside `unsafe`, exactly as Rust refuses it.
+        "fn main() -> i32 { let a = 42; let b = &a as *const i32; let c = *b; c }",
+        // A shared reference cannot become a mutable raw pointer.
+        "fn main() -> i32 { let a = 42; let b = &a as *mut i32; unsafe { *b } }",
+        // An immutable place has no mutable address.
+        "fn main() -> i32 { let a = 42; let b = &mut a as *mut i32; unsafe { *b } }",
+        // The cast may not retype the pointee.
+        "fn main() -> i32 { let a = 42; let b = &a as *const i64; unsafe { *b } }",
+        // No integer becomes a pointer, and no non-pointer is dereferenced.
+        "fn main() -> i32 { let a = 42; let b = a as *const i32; unsafe { *b } }",
+        "fn main() -> i32 { let a = 42; unsafe { *a } }",
+        // The frame is static storage, so a self-reachable `fn` is refused.
+        "fn main() -> i32 { let a = 42; let b = &a as *const i32;\n\
+         let c = unsafe { *b }; if c > 0 { return main(); } c }",
+    ] {
+        assert!(compile_rust(source, CompileOptions::release()).is_err(), "{source}");
+    }
+    // C and C++ name no `unsafe` block and take no address in this subset.
+    assert!(
+        compile_c("int main(void) { int a = 42; return *&a; }", CompileOptions::release())
+            .is_err()
+    );
+}
+
 #[test]
 fn invalid_float_and_void_uses_fail_closed() {
     for source in [

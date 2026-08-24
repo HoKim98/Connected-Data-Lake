@@ -2,13 +2,13 @@ use alloc::{vec, vec::Vec};
 use core::convert::Infallible;
 
 use polyasm::{
-    ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function, Hint,
-    HintKind, Instruction, Module, Opcode, ValueType,
+    ALWAYS_CAPABILITY_MASK, Function, Hint, HintKind, Instruction, Module,
+    ValueType,
 };
 use polyasm_compiler::{
     AnalysisHints, DemandEvidence, ExecutionLane, LaneTargetCost,
-    MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleDigest,
-    PaperIndis2026, Region, WorkloadGeometry,
+    MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleId, PaperIndis2026,
+    Region, WorkloadGeometry,
     cost::{CostModel, ExecutionCost, TargetCost, TransferCost, Workload},
     environment::{
         ActivationTelemetrySample, MetricKind, MetricOrigin,
@@ -33,43 +33,7 @@ fn explicit_function(
     code: Vec<Instruction>,
 ) -> Function {
     let mut function = Function::new(name, params, result, registers, code);
-    function.push_always_scope(AlwaysScope::new(
-        AlwaysScopeKind::Function,
-        u32::MAX,
-        u32::MAX,
-        ALWAYS_CAPABILITY_MASK,
-    ));
-    let starts = polyasm::always_block_starts(&function)
-        .expect("test fixture must have representable block starts");
-    for (block, &start) in starts.iter().enumerate() {
-        let end = starts
-            .get(block + 1)
-            .copied()
-            .unwrap_or(function.code().len() as u32);
-        let body_end = end
-            - u32::from(
-                end.checked_sub(1)
-                    .and_then(|pc| function.code().get(pc as usize))
-                    .is_some_and(|instruction| {
-                        matches!(
-                            instruction.opcode,
-                            Opcode::Branch
-                                | Opcode::BranchIf
-                                | Opcode::PortableFallback
-                                | Opcode::Return
-                                | Opcode::Trap
-                        )
-                    }),
-            );
-        for pc in start..body_end {
-            function.push_always_scope(AlwaysScope::new(
-                AlwaysScopeKind::Statement,
-                block as u32,
-                pc - start,
-                ALWAYS_CAPABILITY_MASK,
-            ));
-        }
-    }
+    assert!(function.push_always_partition(ALWAYS_CAPABILITY_MASK));
     function
 }
 
@@ -313,7 +277,7 @@ fn target(target: Target, ns_per_query: u64) -> TargetCost {
 #[test]
 fn exact_region_telemetry_reaches_the_solve_and_moves_the_committed_lane() {
     let module = module();
-    let host = ModuleDigest::from_bytes(b"runtime-region-inlet-host");
+    let host = ModuleId::new("runtime-region-inlet-host").unwrap();
     let mut model = CostModel::new(target(Target::Wasm, 100)).unwrap();
     model.insert_lane(
         LaneTargetCost::new(
@@ -369,7 +333,7 @@ fn exact_region_telemetry_reaches_the_solve_and_moves_the_committed_lane() {
         .collect::<Vec<_>>();
     assert!(!regions.is_empty());
     assert!(regions.iter().all(|region| {
-        region.host == host && region.artifact == executor.module_digest()
+        region.host == host && region.artifact == executor.module_id()
     }));
 
     let mut exact = ExactSamples::default();
@@ -589,7 +553,7 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
     assert!(executor.measured_demand_snapshot().is_err());
     executor.invoke_entry(&[]).unwrap();
     let measured = executor.measured_demand_snapshot().unwrap();
-    assert_eq!(measured.module_digest(), executor.module_digest());
+    assert_eq!(measured.module_id(), executor.module_id());
     assert_eq!(measured.plan_epoch(), 1);
     assert_eq!(measured.counters().len(), 1);
     assert_eq!(measured.counters()[0].visits, 1);
@@ -613,10 +577,10 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
     assert!(matches!(
         executor.placement_evidence().demand,
         DemandEvidence::Measured {
-            module_digest,
+            module_id,
             source_plan_epoch: 1,
             ..
-        } if module_digest == executor.module_digest()
+        } if module_id == executor.module_id()
     ));
     let before_measured_refresh = executor.placement_evidence().clone();
     let before_measured_environment = PlacementEnvironment::local();
@@ -650,7 +614,7 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
     assert!(executor.measured_demand_snapshot().is_err());
 
     let zero = MeasuredDemandSnapshot::new(
-        executor.module_digest(),
+        executor.module_id(),
         executor.plan_epoch(),
         executor.workload_geometry(),
         vec![polyasm_compiler::DemandRoot::measured(0, 1)],
@@ -683,23 +647,23 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
         visits: 1,
     };
     let stale = MeasuredDemandSnapshot::new(
-        executor.module_digest(),
+        executor.module_id(),
         executor.plan_epoch() - 1,
         executor.workload_geometry(),
         vec![polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![valid_counter],
     );
     let wrong_module = MeasuredDemandSnapshot::new(
-        ModuleDigest::from_bytes(b"different-module"),
+        ModuleId::new("different-module").unwrap(),
         executor.plan_epoch(),
         executor.workload_geometry(),
         vec![polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![valid_counter],
     );
     let wrong_geometry = MeasuredDemandSnapshot::new(
-        executor.module_digest(),
+        executor.module_id(),
         executor.plan_epoch(),
-        WorkloadGeometry::new(Workload::queries(1), b"different-path-geometry")
+        WorkloadGeometry::new(Workload::queries(1), "different-path-geometry")
             .unwrap(),
         vec![polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![valid_counter],
@@ -719,21 +683,21 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
         ));
     }
     let missing = MeasuredDemandSnapshot::new(
-        executor.module_digest(),
+        executor.module_id(),
         executor.plan_epoch(),
         executor.workload_geometry(),
         vec![polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![],
     );
     let duplicate = MeasuredDemandSnapshot::new(
-        executor.module_digest(),
+        executor.module_id(),
         executor.plan_epoch(),
         executor.workload_geometry(),
         vec![polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![valid_counter, valid_counter],
     );
     let extra = MeasuredDemandSnapshot::new(
-        executor.module_digest(),
+        executor.module_id(),
         executor.plan_epoch(),
         executor.workload_geometry(),
         vec![polyasm_compiler::DemandRoot::measured(0, 1)],

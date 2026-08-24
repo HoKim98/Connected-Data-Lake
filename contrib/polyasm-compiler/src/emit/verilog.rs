@@ -855,8 +855,16 @@ fn emit_atomic_module(
         output,
         "localparam [15:0] POLYASM_ATOMIC_CYCLES = 16'd{atomic_cycles};"
     )?;
-    if implementation == AtomicImplementation::InferredDualPort {
-        emitln!(output, "(* ram_style = \"block\" *)")?;
+    // LANG rule 12 puts the atomic unit in the board target, so the RAM
+    // inference directive is the one this board's own vendor toolchain reads.
+    match implementation {
+        AtomicImplementation::Serialized => {}
+        AtomicImplementation::InferredDualPort => {
+            emitln!(output, "(* ram_style = \"block\" *)")?;
+        }
+        AtomicImplementation::InferredM20k => {
+            emitln!(output, "(* ramstyle = \"M20K\" *)")?;
+        }
     }
     emitln!(output, "reg [63:0] memory [0:8191];")?;
     emitln!(output, "reg busy;")?;
@@ -1057,7 +1065,7 @@ mod tests {
         assert_ne!(alveo.clock().clock_hz(), agilex.clock().clock_hz());
         assert_eq!(zynq.atomic(), AtomicImplementation::Serialized);
         assert_eq!(alveo.atomic(), AtomicImplementation::InferredDualPort);
-        assert_eq!(agilex.atomic(), AtomicImplementation::InferredDualPort);
+        assert_eq!(agilex.atomic(), AtomicImplementation::InferredM20k);
         assert!(FpgaBoard::from_target("unknown-board").is_none());
 
         let mut function = Function::new("empty", Signature::default());

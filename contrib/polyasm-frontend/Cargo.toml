@@ -21,6 +21,8 @@ workspace = true
 
 [features]
 default = []
+# `std` gates nothing: the frontend reads only `error` and `result` from
+# wasm-direct-core, and neither is gated there.
 std = []
 
 [dependencies]

@@ -606,4 +606,5 @@ covers the access — every other access stays checked.
 
 - [Prove a function eBPF-eligible](ebpf-eligible.md) — the rules, the local
   raw-pointer proof, and the kernel/user split.
-- [eBPF eligibility](ebpf-eligibility.md) — the three compile-time outcomes.
+- [Confirm `Always<EBPF>` at compile time](ebpf-eligibility.md) — the proof
+  procedure, the way `Send` is proved, and the three compile-time outcomes.

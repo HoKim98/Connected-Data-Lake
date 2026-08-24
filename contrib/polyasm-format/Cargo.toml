@@ -22,4 +22,6 @@ workspace = true
 [features]
 default = []
 compiler-private = []
+# `std` gates nothing: the crate carries no dependency to forward a
+# feature to, and every module reads `core` and `alloc` only.
 std = []

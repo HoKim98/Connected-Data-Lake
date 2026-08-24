@@ -30,6 +30,9 @@ jit = [
 linux-kernel = ["compiler"]
 pinned-memory = []
 portable = ["compiler"]
+# `std` gates nothing: every host facility arrives through the raw Linux
+# syscalls in `linux.rs` or through `compiler`, `linux-kernel`, `jit`,
+# and `pinned-memory`.
 std = []
 
 [dependencies]

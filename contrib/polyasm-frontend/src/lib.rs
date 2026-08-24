@@ -35,37 +35,82 @@ mod loop_bound;
 mod lowering;
 mod options;
 mod parser;
+mod preprocess;
 
-pub use self::options::CompileOptions;
+pub use self::{
+    options::CompileOptions,
+    preprocess::{Include, IncludeResolver, NoIncludes},
+};
 pub use polyasm::SourceLanguage;
 
 use polyasm::Module;
 use wasm_direct_core::result::Result;
 
-/// Compiles a dependency-free C translation unit into a PolyASM module.
-#[inline]
-pub fn compile_c(source: &str, options: CompileOptions) -> Result<Module> {
-    self::compile(source, SourceLanguage::C, options)
+macro_rules! c_family_entries {
+    ($($plain:ident / $resolving:ident => $language:ident: $tongue:literal;)+) => {$(
+        #[doc = concat!("Compiles one self-contained ", $tongue,
+            " translation unit into a PolyASM module.")]
+        ///
+        /// Every `#include` stays lexical trivia, so the unit may name only
+        /// the six scalar spellings the lexer itself keeps as keywords.
+        #[inline]
+        pub fn $plain(
+            source: &str,
+            options: CompileOptions,
+        ) -> Result<Module> {
+            self::$resolving(source, options, &NoIncludes)
+        }
+
+        #[doc = concat!("Compiles one ", $tongue, " translation unit, opening")]
+        /// every `#include` `resolver` resolves.
+        ///
+        /// Each opened unit is retained byte-exactly as its own
+        /// [`polyasm::Source`] under a debug profile, so `#include` lines and
+        /// the units they name are both recoverable.
+        #[inline]
+        pub fn $resolving(
+            source: &str,
+            options: CompileOptions,
+            resolver: &dyn IncludeResolver,
+        ) -> Result<Module> {
+            self::compile(source, SourceLanguage::$language, options, resolver)
+        }
+    )+};
 }
 
-/// Compiles a dependency-free C++ translation unit into a PolyASM module.
-#[inline]
-pub fn compile_cpp(source: &str, options: CompileOptions) -> Result<Module> {
-    self::compile(source, SourceLanguage::Cpp, options)
+c_family_entries! {
+    compile_c / compile_c_with_includes => C: "C";
+    compile_cpp / compile_cpp_with_includes => Cpp: "C++";
 }
 
 /// Compiles a dependency-free Rust source unit into a PolyASM module.
+///
+/// Rust names no preprocessor, so its `#` attributes stay lexical trivia.
 #[inline]
 pub fn compile_rust(source: &str, options: CompileOptions) -> Result<Module> {
-    self::compile(source, SourceLanguage::Rust, options)
+    self::compile(source, SourceLanguage::Rust, options, &NoIncludes)
 }
 
 fn compile(
     source: &str,
     language: SourceLanguage,
     options: CompileOptions,
+    resolver: &dyn IncludeResolver,
 ) -> Result<Module> {
-    let program = self::parser::parse(source, language)?;
+    let path = match language {
+        SourceLanguage::C => "module.c",
+        SourceLanguage::Cpp => "module.cpp",
+        SourceLanguage::Rust => "module.rs",
+    };
+    let unit = match language {
+        SourceLanguage::C | SourceLanguage::Cpp => {
+            self::preprocess::run(source, path, resolver)?
+        }
+        SourceLanguage::Rust => {
+            self::preprocess::Preprocessed::verbatim(source, path)
+        }
+    };
+    let program = self::parser::parse(unit.text(), language)?;
     let program = self::lowering::lower(program, language)?;
-    self::emitter::emit(program, source, language, options)
+    self::emitter::emit(program, &unit, language, options)
 }

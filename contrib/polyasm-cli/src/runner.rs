@@ -477,8 +477,8 @@ mod tests {
             &self.id
         }
 
-        fn runtime_fingerprint(&self) -> polyasm_compiler::ModuleDigest {
-            polyasm_compiler::ModuleDigest::from_words([7, 8, 9, 10])
+        fn runtime_fingerprint(&self) -> polyasm_compiler::ModuleId {
+            polyasm_compiler::ModuleId::new("cli-device-runtime").unwrap()
         }
 
         fn supports(&self, target: &polyasm_compiler::target::Target) -> bool {
@@ -605,7 +605,7 @@ mod tests {
     #[test]
     fn runtime_measurements_fill_only_missing_exact_series() {
         use polyasm_compiler::{
-            ActivationIdentity, ExecutionLane, ModuleDigest, Workload,
+            ActivationIdentity, ExecutionLane, ModuleId, Workload,
             environment::{
                 ActivationTelemetrySample, MetricKind, MetricOrigin,
                 PlacementEnvironment, RegionTelemetryIdentity,
@@ -630,10 +630,10 @@ mod tests {
             target: Target::Ebpf,
             transport: String::from("user-region"),
         };
-        let host = ModuleDigest::from_words([1, 2, 3, 4]);
+        let host = ModuleId::new("cli-region-host").unwrap();
         let region = RegionTelemetryIdentity {
             activation: activation.clone(),
-            artifact: ModuleDigest::from_words([5, 6, 7, 8]),
+            artifact: ModuleId::new("cli-region-artifact").unwrap(),
             block: 2,
             function: 1,
             host,
@@ -826,17 +826,14 @@ mod tests {
                 vec![target.clone()],
             )
             .with_runtime_fingerprint(
-                polyasm_compiler::ModuleDigest::from_words([7, 8, 9, 10]),
+                polyasm_compiler::ModuleId::new("cli-device-runtime").unwrap(),
             )
             .unwrap(),
         );
-        let host = polyasm_compiler::ModuleDigest::from_bytes(
-            b"cli-linked-device-test-host",
-        );
+        let host = polyasm_compiler::ModuleId::new("cli-linked-device-test-host").unwrap();
         placement.environment_mut().host_identity = Some(host);
-        let artifact = polyasm_compiler::ModuleDigest::from_bytes(
-            &polyasm::encode(&module).unwrap(),
-        );
+        let artifact =
+            polyasm_compiler::module_artifact_id(&module).unwrap();
         let graph = polyasm_compiler::specialize_closed_calls(
             &polyasm_compiler::lower_module(&module).unwrap(),
         )
@@ -955,7 +952,7 @@ mod tests {
     #[test]
     fn transfers_hello_through_edma_and_epipe_on_every_portable_engine() {
         let _memory = lock_memory();
-        let module = example::hello();
+        let module = example::hello().unwrap();
         for engine in [
             Engine::Auto,
             Engine::Ebpf,
@@ -972,7 +969,7 @@ mod tests {
     #[test]
     fn auto_report_never_bypasses_hybrid_for_static_transfer_guest() {
         let _memory = lock_memory();
-        let module = example::hello();
+        let module = example::hello().unwrap();
         assert!(
             polyasm_runtime::StaticTransferArtifact::compile(&module).is_ok()
         );

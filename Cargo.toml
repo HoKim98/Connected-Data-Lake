@@ -23,6 +23,8 @@ members = [
     "contrib/epipe-wasm-guest",
     "contrib/fio-ioengine",
     "contrib/fio-sys",
+    "contrib/indis26-lakehouse-q6/guest",
+    "contrib/indis26-lakehouse-q6/runner",
     "contrib/polyasm",
     "contrib/polyasm-cargo-example",
     "contrib/polyasm-cli",
@@ -93,6 +95,7 @@ unexpected_cfgs = { level = "allow", check-cfg = ['cfg(target_wasm)'] }
 [workspace.dependencies]
 cdl = { path = "crates/cdl" }
 cdl-model-s3 = { path = "models/s3" }
+dynstat = { path = "crates/dynstat" }
 fio-ioengine = { path = "contrib/fio-ioengine" }
 fio-sys = { path = "contrib/fio-sys" }
 polyasm = { path = "contrib/polyasm" }
@@ -241,6 +244,7 @@ cranelift-frontend = { path = "./3rd/contrib/wasmtime/cranelift/frontend" }
 getrandom = { path = "./3rd/contrib/getrandom" }
 httparse = { path = "./3rd/contrib/httparse" }
 # io-uring = { path = "./3rd/io-uring" }
+jiff = { path = "./3rd/contrib/jiff" }
 memchr = { path = "./3rd/contrib/memchr" }
 num-traits = { path = "./3rd/contrib/num-traits" }
 portable-atomic = { path = "./3rd/contrib/portable-atomic" }

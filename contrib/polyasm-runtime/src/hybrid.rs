@@ -13,7 +13,7 @@ use polyasm_compiler::{
     CandidateAvailability, CandidateAvailabilityReason, DemandEvidence,
     DemandRoot, GlobalPlacementEvidence, GraphPlan, PlacementCandidate, Region,
     cost::{CostEquation, Workload},
-    feedback::{MeasuredRegionCounter, ModuleDigest, WorkloadGeometry},
+    feedback::{MeasuredRegionCounter, ModuleId, WorkloadGeometry},
     graph::{
         Function as GraphFunction, Instruction as GraphInstruction,
         Module as GraphModule,
@@ -406,7 +406,7 @@ pub struct HybridExecutor<
     memory_layout: MemoryLayout,
     measured_counters: Option<Vec<MeasuredRegionCounter>>,
     measurement: Option<lane_measurement::LaneMeasurementPass>,
-    module_digest: ModuleDigest,
+    module_id: ModuleId,
     workload_geometry: WorkloadGeometry,
     candidate_availability: Vec<CandidateAvailability>,
     next_invocation_id: u64,
@@ -464,12 +464,6 @@ where
         &mut self.host
     }
 
-    /// Returns the fixed memory and host as one exclusive execution context.
-    #[inline]
-    pub fn execution_parts_mut(&mut self) -> (&mut M, &mut H) {
-        (self.memory.linear_mut(), &mut self.host)
-    }
-
     /// Returns counters from the most recent graph invocation.
     #[inline]
     pub const fn last_stats(&self) -> ExecutionStats {
@@ -496,8 +490,8 @@ where
 
     /// Returns the exact digest of the serialized module held by this guest.
     #[inline]
-    pub const fn module_digest(&self) -> ModuleDigest {
-        self.module_digest
+    pub const fn module_id(&self) -> ModuleId {
+        self.module_id
     }
 
     /// Returns the complete counter multiset committed by measured replanning.

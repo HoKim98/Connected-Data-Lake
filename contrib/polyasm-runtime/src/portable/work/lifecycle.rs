@@ -349,8 +349,8 @@ where
     /// Returns the content identity of the exact loaded `.poly` bytes.
     #[cfg(feature = "compiler")]
     #[inline]
-    pub fn module_digest(&self) -> ModuleDigest {
-        self.instance.module_digest()
+    pub fn module_id(&self) -> ModuleId {
+        self.instance.module_id()
     }
 
     /// Verifies the exact selected preparation, execution, backend, and
@@ -558,7 +558,7 @@ where
             self.instance.candidate_availability().to_vec();
         let demand_roots = self.instance.demand_roots().to_vec();
         let placement = self.instance.placement_evidence().cloned();
-        let module_digest = self.instance.module_digest();
+        let module_id = self.instance.module_id();
         let plan_epoch = self.instance.plan_epoch();
         let preparations = self.instance.region_preparations().to_vec();
         let backend = self.instance.backend_executions();
@@ -573,18 +573,29 @@ where
         let executions = self.instance.region_executions().to_vec();
         self.evidence.backend.extend_from_slice(&backend);
         self.evidence.executions.extend_from_slice(&executions);
-        self.evidence.module_digest = module_digest;
+        self.evidence.module_id = module_id;
         self.evidence.invocations.push(WorkInvocationEvidence {
             backend,
             candidate_availability,
             demand_roots,
             executions,
             function,
-            module_digest,
+            module_id,
             placement,
             plan_epoch,
             preparations,
         });
+    }
+}
+
+#[cfg(feature = "compiler")]
+impl<H> AsRef<WorkExecutionEvidence> for PolyasmWork<H>
+where
+    H: WorkHost,
+{
+    #[inline]
+    fn as_ref(&self) -> &WorkExecutionEvidence {
+        &self.evidence
     }
 }
 

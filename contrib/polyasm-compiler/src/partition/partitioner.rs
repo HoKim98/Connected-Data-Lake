@@ -5,7 +5,7 @@ use crate::{
     cost::{Cost, CostModel, PaperIndis2026, PlacementPlanner, Workload},
     environment::PlacementEnvironment,
     error::{Error, ErrorKind, Result},
-    feedback::ModuleDigest,
+    feedback::ModuleId,
     graph::{BlockId, Function},
 };
 
@@ -94,34 +94,6 @@ impl GraphPartitioner {
         )
     }
 
-    /// Produces a memory-aware plan using a caller-selected cost equation.
-    #[allow(clippy::too_many_arguments)]
-    pub fn plan_with_memory_and_cost<C>(
-        &self,
-        function: &Function,
-        hints: AnalysisHints,
-        model: &CostModel,
-        workload: Workload,
-        environment: &PlacementEnvironment,
-        memory_pages: u32,
-        cost: &C,
-    ) -> Result<GraphPlan>
-    where
-        C: Cost + ?Sized,
-    {
-        self.plan_with_context_and_cost(
-            function,
-            hints,
-            model,
-            workload,
-            workload,
-            environment,
-            Some(memory_pages),
-            None,
-            cost,
-        )
-    }
-
     /// Evaluates candidates for the complete workload while deriving CFG
     /// visits from a separate per-invocation demand workload.
     #[allow(clippy::too_many_arguments)]
@@ -134,7 +106,7 @@ impl GraphPartitioner {
         demand_workload: Workload,
         environment: &PlacementEnvironment,
         memory_pages: u32,
-        artifact: Option<ModuleDigest>,
+        artifact: Option<ModuleId>,
         function_index: u32,
         cost: &C,
     ) -> Result<GraphPlan>
@@ -171,7 +143,7 @@ impl GraphPartitioner {
         demand_workload: Workload,
         environment: &PlacementEnvironment,
         memory_pages: Option<u32>,
-        telemetry_identity: Option<(ModuleDigest, u32)>,
+        telemetry_identity: Option<(ModuleId, u32)>,
         cost: &C,
     ) -> Result<GraphPlan>
     where

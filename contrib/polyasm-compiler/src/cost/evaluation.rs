@@ -11,7 +11,7 @@ use crate::{
         DeviceResource, PlacementEnvironment, RegionTelemetryIdentity,
     },
     error::{Error, ErrorKind, Result},
-    feedback::ModuleDigest,
+    feedback::ModuleId,
     target::Target,
 };
 
@@ -529,7 +529,7 @@ impl PlacementPlanner {
         workload: Workload,
         environment: &PlacementEnvironment,
         cost: &C,
-        artifact: ModuleDigest,
+        artifact: ModuleId,
         function: u32,
         block: u32,
     ) -> Result<(Placement, Vec<PlacementCandidate>)>
@@ -568,7 +568,7 @@ impl PlacementPlanner {
         workload: Workload,
         environment: &PlacementEnvironment,
         cost: &C,
-        artifact: ModuleDigest,
+        artifact: ModuleId,
         function: u32,
         block: u32,
     ) -> Result<(Placement, Vec<PlacementCandidate>)>
@@ -681,7 +681,7 @@ impl PlacementPlanner {
 
 #[derive(Copy, Clone)]
 struct RegionCostContext {
-    artifact: ModuleDigest,
+    artifact: ModuleId,
     block: u32,
     function: u32,
 }
@@ -757,7 +757,7 @@ where
         region.and_then(|region| {
             environment
                 .host_identity
-                .filter(|host| *host != ModuleDigest::ZERO)
+                .filter(|host| *host != ModuleId::NONE)
                 .map(|host| RegionTelemetryIdentity {
                     activation: activation.clone(),
                     artifact: region.artifact,

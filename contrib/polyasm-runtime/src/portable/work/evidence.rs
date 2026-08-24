@@ -12,7 +12,7 @@ pub struct WorkExecutionEvidence {
     pub(super) backend: Vec<BackendExecution>,
     pub(super) executions: Vec<RegionExecution>,
     pub(super) invocations: Vec<WorkInvocationEvidence>,
-    pub(super) module_digest: ModuleDigest,
+    pub(super) module_id: ModuleId,
 }
 
 /// One immutable preparation/execution/backend epoch for a role invocation.
@@ -24,7 +24,7 @@ pub struct WorkInvocationEvidence {
     pub(super) demand_roots: Vec<DemandRoot>,
     pub(super) executions: Vec<RegionExecution>,
     pub(super) function: u32,
-    pub(super) module_digest: ModuleDigest,
+    pub(super) module_id: ModuleId,
     pub(super) placement: Option<GlobalPlacementEvidence>,
     pub(super) plan_epoch: u64,
     pub(super) preparations: Vec<RegionPreparation>,
@@ -44,12 +44,20 @@ pub struct WorkExecutionSummary {
     pub wasm: usize,
 }
 
-/// Typed content identity of one host-visible workload result.
+/// Maximum bytes in one exact host-visible workload result.
+#[cfg(feature = "compiler")]
+pub const MAX_WORK_OUTPUT_BYTES: usize = 32;
+
+/// Typed exact identity of one host-visible workload result.
+///
+/// The result value itself is the identity: nothing is summarized, so two
+/// results join only when their type and every byte are equal.
 #[cfg(feature = "compiler")]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct WorkOutputIdentity {
-    digest: ModuleDigest,
     kind: WorkOutputKind,
+    length: u8,
+    value: [u8; MAX_WORK_OUTPUT_BYTES],
 }
 
 /// Domain tag preventing equal bytes with different result types from joining.
@@ -75,7 +83,7 @@ pub struct WorkLaneReceipt {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkOutputReceipt {
     lanes: Vec<WorkLaneReceipt>,
-    module_digest: ModuleDigest,
+    module_id: ModuleId,
     oracle: WorkOutputIdentity,
     output: WorkOutputIdentity,
     summary: WorkExecutionSummary,
@@ -86,7 +94,7 @@ pub struct WorkOutputReceipt {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkSelectedOutputReceipt {
     executions: Vec<WorkSelectedExecutionReceipt>,
-    module_digest: ModuleDigest,
+    module_id: ModuleId,
     oracle: WorkOutputIdentity,
     output: WorkOutputIdentity,
 }
@@ -119,7 +127,7 @@ impl Default for WorkExecutionEvidence {
             backend: Vec::new(),
             executions: Vec::new(),
             invocations: Vec::new(),
-            module_digest: ModuleDigest::ZERO,
+            module_id: ModuleId::NONE,
         }
     }
 }
@@ -133,7 +141,7 @@ impl Default for WorkInvocationEvidence {
             demand_roots: Vec::new(),
             executions: Vec::new(),
             function: 0,
-            module_digest: ModuleDigest::ZERO,
+            module_id: ModuleId::NONE,
             placement: None,
             plan_epoch: 0,
             preparations: Vec::new(),
@@ -154,49 +162,62 @@ impl fmt::Display for WorkExecutionSummary {
 
 #[cfg(feature = "compiler")]
 impl WorkOutputIdentity {
-    fn tagged(kind: WorkOutputKind, bytes: &[u8]) -> Self {
-        let tag = match kind {
-            WorkOutputKind::Bytes => b"polyasm-output-v1:bytes".as_slice(),
-            WorkOutputKind::I64 => b"polyasm-output-v1:i64".as_slice(),
-            WorkOutputKind::U64 => b"polyasm-output-v1:u64".as_slice(),
-            WorkOutputKind::Unit => b"polyasm-output-v1:unit".as_slice(),
-        };
-        let mut tagged = Vec::with_capacity(tag.len() + bytes.len());
-        tagged.extend_from_slice(tag);
-        tagged.extend_from_slice(bytes);
-        Self {
-            digest: ModuleDigest::from_bytes(&tagged),
+    fn typed(kind: WorkOutputKind, bytes: &[u8]) -> Option<Self> {
+        if bytes.len() > MAX_WORK_OUTPUT_BYTES {
+            return None;
+        }
+        let mut value = [0; MAX_WORK_OUTPUT_BYTES];
+        value[..bytes.len()].copy_from_slice(bytes);
+        Some(Self {
             kind,
+            length: bytes.len() as u8,
+            value,
+        })
+    }
+
+    fn word(kind: WorkOutputKind, bytes: [u8; 8]) -> Self {
+        let mut value = [0; MAX_WORK_OUTPUT_BYTES];
+        value[..8].copy_from_slice(&bytes);
+        Self {
+            kind,
+            length: 8,
+            value,
         }
     }
 
-    /// Identifies an exact byte result.
+    /// Identifies an exact byte result of at most
+    /// [`MAX_WORK_OUTPUT_BYTES`] bytes.
     #[inline]
-    pub fn bytes(bytes: &[u8]) -> Self {
-        Self::tagged(WorkOutputKind::Bytes, bytes)
+    pub fn bytes(bytes: &[u8]) -> Option<Self> {
+        Self::typed(WorkOutputKind::Bytes, bytes)
     }
 
     /// Identifies one signed 64-bit result without textual conversion.
     #[inline]
     pub fn i64(value: i64) -> Self {
-        Self::tagged(WorkOutputKind::I64, &value.to_le_bytes())
+        Self::word(WorkOutputKind::I64, value.to_le_bytes())
     }
 
     /// Identifies one unsigned 64-bit result without textual conversion.
     #[inline]
     pub fn u64(value: u64) -> Self {
-        Self::tagged(WorkOutputKind::U64, &value.to_le_bytes())
+        Self::word(WorkOutputKind::U64, value.to_le_bytes())
     }
 
     /// Identifies a successful result with no returned bytes.
     #[inline]
     pub fn unit() -> Self {
-        Self::tagged(WorkOutputKind::Unit, &[])
+        Self {
+            kind: WorkOutputKind::Unit,
+            length: 0,
+            value: [0; MAX_WORK_OUTPUT_BYTES],
+        }
     }
 
+    /// Returns the exact little-endian result bytes this identity carries.
     #[inline]
-    pub const fn digest(self) -> ModuleDigest {
-        self.digest
+    pub fn value(&self) -> &[u8] {
+        &self.value[..self.length as usize]
     }
 
     #[inline]
@@ -214,7 +235,11 @@ impl fmt::Display for WorkOutputIdentity {
             WorkOutputKind::U64 => "u64",
             WorkOutputKind::Unit => "unit",
         };
-        write!(formatter, "{kind}:{}", self.digest)
+        write!(formatter, "{kind}:")?;
+        for byte in self.value() {
+            write!(formatter, "{byte:02x}")?;
+        }
+        Ok(())
     }
 }
 
@@ -239,8 +264,8 @@ impl WorkOutputReceipt {
     }
 
     #[inline]
-    pub const fn module_digest(&self) -> ModuleDigest {
-        self.module_digest
+    pub const fn module_id(&self) -> ModuleId {
+        self.module_id
     }
 
     #[inline]
@@ -268,8 +293,8 @@ impl WorkSelectedOutputReceipt {
     }
 
     #[inline]
-    pub const fn module_digest(&self) -> ModuleDigest {
-        self.module_digest
+    pub const fn module_id(&self) -> ModuleId {
+        self.module_id
     }
 
     #[inline]
@@ -326,8 +351,8 @@ impl WorkExecutionEvidence {
 
     /// Returns the content identity of the exact loaded `.poly` bytes.
     #[inline]
-    pub const fn module_digest(&self) -> ModuleDigest {
-        self.module_digest
+    pub const fn module_id(&self) -> ModuleId {
+        self.module_id
     }
 
     /// Returns reached graph regions accumulated by completed role calls.
@@ -377,7 +402,7 @@ impl WorkExecutionEvidence {
         }
         Ok(WorkOutputReceipt {
             lanes,
-            module_digest: self.module_digest,
+            module_id: self.module_id,
             oracle,
             output,
             summary,
@@ -399,7 +424,7 @@ impl WorkExecutionEvidence {
         let executions = selected_execution_receipts(&self.backend)?;
         Ok(WorkSelectedOutputReceipt {
             executions,
-            module_digest: self.module_digest,
+            module_id: self.module_id,
             oracle,
             output,
         })
@@ -436,7 +461,7 @@ impl WorkExecutionEvidence {
         if self.backend.is_empty()
             || self.executions.is_empty()
             || self.invocations.is_empty()
-            || self.module_digest == ModuleDigest::ZERO
+            || self.module_id == ModuleId::NONE
         {
             return Err(invalid());
         }
@@ -445,7 +470,7 @@ impl WorkExecutionEvidence {
         let mut expected_invocation_id = 0_u64;
         for (index, invocation) in self.invocations.iter().enumerate() {
             invocation.verify()?;
-            if invocation.module_digest != self.module_digest {
+            if invocation.module_id != self.module_id {
                 return Err(invalid());
             }
             let invocation_id = invocation.executions[0].identity.invocation_id;
@@ -556,8 +581,8 @@ impl WorkInvocationEvidence {
 
     /// Returns the content identity of the exact loaded `.poly` bytes.
     #[inline]
-    pub const fn module_digest(&self) -> ModuleDigest {
-        self.module_digest
+    pub const fn module_id(&self) -> ModuleId {
+        self.module_id
     }
 
     /// Returns exact objective, equation, workload, and selected-plan evidence.
@@ -599,7 +624,7 @@ impl WorkInvocationEvidence {
         );
         if self.candidate_availability.is_empty()
             || self.executions.is_empty()
-            || self.module_digest == ModuleDigest::ZERO
+            || self.module_id == ModuleId::NONE
             || self.plan_epoch == 0
             || !proved_plan
             || BuiltinCost::from_name(placement.equation.name)
@@ -664,59 +689,90 @@ impl WorkInvocationEvidence {
         {
             return Err(invalid());
         }
-        let incomplete_telemetry_bootstrap = !placement.optimal
-            && placement.proof == GlobalPlacementProof::PortableBootstrap
-            && placement.paper.is_none()
-            && self.preparations.iter().any(|prepared| {
-                prepared.visits != 0
-                    && has_selected_portable_reference(
-                        prepared,
-                        &self.candidate_availability,
-                    )
-                    && prepared.candidates.iter().any(|candidate| {
-                        !candidate.reference_only
-                            && candidate.environment_available
-                            && !candidate.region_telemetry_available
-                            && self.candidate_availability.iter().any(
-                                |available| {
-                                    available.function == prepared.function
-                                        && available.block == prepared.block
-                                        && available.activation
-                                            == candidate.activation
-                                        && !available.available
-                                        && available.reason
-                                            == CandidateAvailabilityReason::BootstrapDeferred
-                                },
-                            )
-                    })
-            });
-        let mut consumed_availability =
-            alloc::vec![false; self.candidate_availability.len()];
-        let mut demanded_portable_reference_selected = false;
+        let mut availability = BTreeMap::new();
+        for available in &self.candidate_availability {
+            if availability
+                .insert(
+                    (
+                        available.function,
+                        available.block,
+                        &available.activation,
+                    ),
+                    available,
+                )
+                .is_some()
+            {
+                return Err(invalid());
+            }
+        }
+        let mut selected_portable_references =
+            Vec::with_capacity(self.preparations.len());
+        let mut incomplete_telemetry_bootstrap = false;
         for prepared in &self.preparations {
+            let selected_portable_reference = prepared
+                .candidates
+                .iter()
+                .filter(|candidate| {
+                    candidate.reference_only
+                        && candidate.environment_available
+                        && candidate.target == Target::Wasm
+                        && candidate.activation == prepared.activation
+                        && availability
+                            .get(&(
+                                prepared.function,
+                                prepared.block,
+                                &candidate.activation,
+                            ))
+                            .is_some_and(|available| {
+                                available.available
+                                    && available.reason
+                                        == CandidateAvailabilityReason::PortableBootstrap
+                            })
+                })
+                .count()
+                == 1;
+            incomplete_telemetry_bootstrap |= !placement.optimal
+                && placement.proof
+                    == GlobalPlacementProof::PortableBootstrap
+                && placement.paper.is_none()
+                && prepared.visits != 0
+                && selected_portable_reference
+                && prepared.candidates.iter().any(|candidate| {
+                    !candidate.reference_only
+                        && candidate.environment_available
+                        && !candidate.region_telemetry_available
+                        && availability
+                            .get(&(
+                                prepared.function,
+                                prepared.block,
+                                &candidate.activation,
+                            ))
+                            .is_some_and(|available| {
+                                !available.available
+                                    && available.reason
+                                        == CandidateAvailabilityReason::BootstrapDeferred
+                            })
+                });
+            selected_portable_references.push(selected_portable_reference);
+        }
+        let mut demanded_portable_reference_selected = false;
+        for (prepared, selected_portable_reference) in
+            self.preparations.iter().zip(selected_portable_references)
+        {
+            let mut selected = None;
             for candidate in &prepared.candidates {
-                if prepared
-                    .candidates
-                    .iter()
-                    .filter(|other| other.activation == candidate.activation)
-                    .count()
-                    != 1
+                let Some(available) = availability.remove(&(
+                    prepared.function,
+                    prepared.block,
+                    &candidate.activation,
+                )) else {
+                    return Err(invalid());
+                };
+                if candidate.activation == prepared.activation
+                    && selected.replace(available).is_some()
                 {
                     return Err(invalid());
                 }
-                let Some(index) =
-                    self.candidate_availability.iter().enumerate().position(
-                        |(index, available)| {
-                            !consumed_availability[index]
-                                && available.function == prepared.function
-                                && available.block == prepared.block
-                                && available.activation == candidate.activation
-                        },
-                    )
-                else {
-                    return Err(invalid());
-                };
-                let available = &self.candidate_availability[index];
                 if incomplete_telemetry_bootstrap
                     && !candidate.reference_only
                     && available.available
@@ -741,10 +797,7 @@ impl WorkInvocationEvidence {
                     && available.reason
                         == CandidateAvailabilityReason::BootstrapDeferred
                     && incomplete_telemetry_bootstrap
-                    && has_selected_portable_reference(
-                        prepared,
-                        &self.candidate_availability,
-                    )
+                    && selected_portable_reference
                     && (prepared.visits != 0
                         || candidate.region_telemetry_available);
                 let static_reason_matches = match static_reason {
@@ -785,25 +838,14 @@ impl WorkInvocationEvidence {
                 {
                     return Err(invalid());
                 }
-                consumed_availability[index] = true;
             }
-            let mut matching_selected =
-                self.candidate_availability.iter().filter(|available| {
-                    available.function == prepared.function
-                        && available.block == prepared.block
-                        && available.activation == prepared.activation
-                });
-            let Some(selected) = matching_selected.next() else {
+            let Some(selected) = selected else {
                 return Err(invalid());
             };
-            demanded_portable_reference_selected |= prepared.visits != 0
-                && has_selected_portable_reference(
-                    prepared,
-                    &self.candidate_availability,
-                );
+            demanded_portable_reference_selected |=
+                prepared.visits != 0 && selected_portable_reference;
             let deferred = prepared.visits == 0;
-            if matching_selected.next().is_some()
-                || !selected.available
+            if !selected.available
                 || prepared.activation.target != prepared.target
                 || prepared.activation.device != prepared.device
                 || (deferred && (prepared.ready || prepared.scope.is_some()))
@@ -817,7 +859,7 @@ impl WorkInvocationEvidence {
                 return Err(invalid());
             }
         }
-        if consumed_availability.iter().any(|consumed| !consumed) {
+        if !availability.is_empty() {
             return Err(invalid());
         }
         if demanded_portable_reference_selected
@@ -953,16 +995,13 @@ fn demand_evidence_matches(
     {
         return false;
     }
-    let digest = polyasm_compiler::root_multiset_digest(roots);
     match placement.demand {
         DemandEvidence::Conservative {
             derivation,
-            root_multiset_digest,
             version,
         } => {
             derivation == "rooted-cfg-natural-loop-path-bound"
                 && version == 3
-                && root_multiset_digest == digest
                 && roots.iter().all(|root| match root.provenance {
                     // `EntryOnce` belongs only to the ordinary module entry.
                     // A numeric Work lifecycle has multiple explicit roots;
@@ -988,50 +1027,24 @@ fn demand_evidence_matches(
                 })
         }
         DemandEvidence::Measured {
-            counter_multiset_digest,
-            geometry_digest,
-            module_digest,
-            root_multiset_digest,
+            geometry,
+            measured_regions,
+            measured_visits,
+            module_id,
             source_plan_epoch,
         } => {
             source_plan_epoch != 0
                 && source_plan_epoch < plan_epoch
-                && counter_multiset_digest != ModuleDigest::ZERO
-                && geometry_digest != ModuleDigest::ZERO
-                && module_digest != ModuleDigest::ZERO
-                && root_multiset_digest == digest
+                && measured_regions != 0
+                && measured_visits != 0
+                && geometry != ModuleId::NONE
+                && module_id != ModuleId::NONE
                 && roots.iter().all(|root| {
                     root.provenance == DemandRootProvenance::MeasuredComplete
                 })
         }
         DemandEvidence::Bootstrap { .. } => false,
     }
-}
-
-#[cfg(feature = "compiler")]
-fn has_selected_portable_reference(
-    prepared: &RegionPreparation,
-    availability: &[CandidateAvailability],
-) -> bool {
-    prepared
-        .candidates
-        .iter()
-        .filter(|candidate| {
-            candidate.reference_only
-                && candidate.environment_available
-                && candidate.target == Target::Wasm
-                && candidate.activation == prepared.activation
-                && availability.iter().any(|record| {
-                    record.function == prepared.function
-                        && record.block == prepared.block
-                        && record.activation == candidate.activation
-                        && record.available
-                        && record.reason
-                            == CandidateAvailabilityReason::PortableBootstrap
-                })
-        })
-        .count()
-        == 1
 }
 
 #[cfg(feature = "compiler")]

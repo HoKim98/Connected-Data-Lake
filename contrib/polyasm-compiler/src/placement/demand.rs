@@ -8,7 +8,7 @@ use alloc::{vec, vec::Vec};
 use crate::{
     cost::Workload,
     error::{Error, ErrorKind, Result},
-    feedback::{MeasuredRegionCounter, ModuleDigest},
+    feedback::MeasuredRegionCounter,
     graph::{Instruction, Module},
     partition::GraphPlan,
 };
@@ -91,46 +91,6 @@ fn valid_root_provenance(
         }
         _ => Ok(false),
     }
-}
-
-/// Returns the order-independent identity of one demand-root multiset.
-///
-/// This is the only definition; `polyasm-runtime` binds published
-/// `DemandEvidence` to real roots by calling it, never by copying it.
-pub fn root_multiset_digest(roots: &[DemandRoot]) -> ModuleDigest {
-    let mut roots = roots.to_vec();
-    roots.sort_unstable();
-    let mut bytes = Vec::with_capacity(roots.len().saturating_mul(64));
-    for root in roots {
-        bytes.extend_from_slice(&root.function.to_le_bytes());
-        bytes.extend_from_slice(&root.invocations_per_query.to_le_bytes());
-        match root.provenance {
-            DemandRootProvenance::EntryOnce => bytes.push(0),
-            DemandRootProvenance::EnforcedUpperBound {
-                calls_per_unit,
-                equation_name,
-                equation_version,
-                fixed_calls,
-                input_units,
-                workload_input_bytes_per_query,
-            } => {
-                bytes.push(1);
-                bytes.extend_from_slice(
-                    &(equation_name.len() as u64).to_le_bytes(),
-                );
-                bytes.extend_from_slice(equation_name.as_bytes());
-                bytes.extend_from_slice(&equation_version.to_le_bytes());
-                bytes.extend_from_slice(
-                    &workload_input_bytes_per_query.to_le_bytes(),
-                );
-                bytes.extend_from_slice(&input_units.to_le_bytes());
-                bytes.extend_from_slice(&calls_per_unit.to_le_bytes());
-                bytes.extend_from_slice(&fixed_calls.to_le_bytes());
-            }
-            DemandRootProvenance::MeasuredComplete => bytes.push(2),
-        }
-    }
-    ModuleDigest::from_bytes(&bytes)
 }
 
 /// Validates that measured top-level roots and exact region counters describe

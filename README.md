@@ -81,12 +81,17 @@ when actual activation-scoped telemetry or eligibility changes its modeled
 cost or availability.
 
 The [complete guide](contrib/polyasm/README.md) covers the bytecode and runtime
-in depth. The eBPF guide is split into an [eligible-function
-tutorial](contrib/polyasm/docs/ebpf-eligible.md), which builds a package from
-an empty directory and proves its function `Always<EBPF, arch::Ebpf>`, and an
-[ineligible-function tutorial](contrib/polyasm/docs/ebpf-ineligible.md), which
-reads the resulting rejection apart and repairs it, with a short [placement
-index](contrib/polyasm/docs/ebpf-eligibility.md). Together they show strict
+in depth. The eBPF guide is three tutorials. Start with [confirm
+`Always<EBPF>` at compile
+time](contrib/polyasm/docs/ebpf-eligibility.md), which shows how a reader
+proves that one named `fn foo()` is `Always<EBPF, arch::Ebpf>` exactly as one
+proves `Send` or `Sync` — write the obligation, run `cargo check`, read the
+answer. The [eligible-function
+tutorial](contrib/polyasm/docs/ebpf-eligible.md) then builds a package from an
+empty directory and states every rule a body must satisfy, and the
+[ineligible-function
+tutorial](contrib/polyasm/docs/ebpf-ineligible.md) reads the resulting
+rejection apart and repairs it. Together they show strict
 kernel evidence, user-space eBPF evidence, fixed-memory fallback, and the
 dedicated `Always` diagnostic.
 
@@ -345,6 +350,21 @@ The identical runtime artifact also executes function, zero-capture closure,
 and capturing-closure APIs with tick pairs `(2,5)` and `(5,2)`; each opposite
 selection executes the selected counter once and the other counter zero times.
 
+`cargo test --target polyasm-unknown-unknown` is deliberately not the way to
+test with this target. Its sysroot is `no_std` and carries no target `std`, so
+no libtest harness can be linked and Cargo stops immediately:
+
+```text
+error[E0463]: can't find crate for `test`
+```
+
+Testing with the target has two real entry points instead. The
+`./x test tests/ui/polyasm --target polyasm-unknown-unknown` invocation above
+compiles and checks the compiler's own PolyASM UI suite against the stage1
+sysroot, span by span, including every `Always` and explicit-endian
+diagnostic. The host-side integration test below drives ordinary Cargo builds
+for the target and then validates the artifacts they produce.
+
 The integration test independently rebuilds debug and release modules with
 the linked compiler, runs the debug bytes once, verifies every retained
 function and placement, and checks exact debug-source recovery:
@@ -514,7 +534,9 @@ POLYASM_TIER1_C
 
 The single source function is the module entry, so no `main` is required.
 Compile the default PolyASM target exactly as the Tier 1 test does, validate it,
-and run its portable interpreter route:
+and execute the same bytes on all three in-process engines — the portable
+bytecode interpreter, PolyASM's own user-space eBPF machine, and PolyASM's own
+Wasm engine:
 
 ```bash
 ./target/debug/polytime compile-c \
@@ -524,11 +546,14 @@ and run its portable interpreter route:
 
 ./target/debug/polytime validate target/polyasm-tier1/tier1.poly
 ./target/debug/polytime run target/polyasm-tier1/tier1.poly --interpreter
+./target/debug/polytime run target/polyasm-tier1/tier1.poly --engine ebpf
+./target/debug/polytime run target/polyasm-tier1/tier1.poly --engine wasm
 ```
 
-The run prints `2`. Emit strict eBPF and XDP objects, validate the emitted
-Wasm, compile recovered structural Rust into its rlib and executable harness,
-run that harness, and elaborate and simulate all board-specific Verilog:
+Each of the three runs prints `2`. Emit strict eBPF and XDP objects, validate
+the emitted Wasm, compile recovered structural Rust into its rlib and
+executable harness, run that harness, and elaborate and simulate all
+board-specific Verilog:
 
 ```bash
 ./target/debug/polytime emit target/polyasm-tier1/tier1.poly \

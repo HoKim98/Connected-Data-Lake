@@ -24,7 +24,7 @@ use polyasm_host::{CoreAbi, CorePortableHost, LinkedWorkCoreAbi, map_result};
 use polyasm_runtime::WorkloadGeometry;
 #[cfg(feature = "polyasm")]
 use polyasm_runtime::{
-    MeasuredDemandSnapshot, ModuleDigest, PolyasmWork, PolyasmWorkModule,
+    MeasuredDemandSnapshot, ModuleId, PolyasmWork, PolyasmWorkModule,
     PortableGuestMemory, WorkOutputIdentity, WorkOutputReceipt, Workload,
     polyasm::{polyasm_format::syscall::Id, polyasm_format::work::compiler_id},
     polyasm_compiler::ExecutionLane,
@@ -83,7 +83,7 @@ struct ResultReturnReceipt {
 struct RecordingCoreAbi {
     expected_result: i64,
     inner: LinkedWorkCoreAbi,
-    loaded_digest: ModuleDigest,
+    loaded_id: ModuleId,
     module_name: String,
     record_id: Option<String>,
     sent: Vec<u8>,
@@ -96,7 +96,7 @@ impl RecordingCoreAbi {
     /// provider. The safety contract is exactly `LinkedWorkCoreAbi`'s.
     unsafe fn new_for_work(
         expected_result: i64,
-        loaded_digest: ModuleDigest,
+        loaded_id: ModuleId,
         module_name: String,
         work_id: u32,
     ) -> Self {
@@ -104,7 +104,7 @@ impl RecordingCoreAbi {
             expected_result,
             // SAFETY: inherited by this constructor.
             inner: unsafe { LinkedWorkCoreAbi::new_for_work() },
-            loaded_digest,
+            loaded_id,
             module_name,
             record_id: None,
             sent: Vec::new(),
@@ -177,7 +177,7 @@ impl Clone for RecordingCoreAbi {
         Self {
             expected_result: self.expected_result,
             inner: self.inner.clone(),
-            loaded_digest: self.loaded_digest,
+            loaded_id: self.loaded_id,
             module_name: self.module_name.clone(),
             record_id: None,
             sent: Vec::new(),
@@ -325,12 +325,12 @@ fn require_expected_result(actual: i64, expected: i64) -> Result<()> {
 }
 
 #[cfg(feature = "polyasm")]
-fn require_loaded_digest(
-    receipt: ModuleDigest,
-    loaded: ModuleDigest,
-    work: ModuleDigest,
+fn require_loaded_id(
+    receipt: ModuleId,
+    loaded: ModuleId,
+    work: ModuleId,
 ) -> Result<()> {
-    if receipt == ModuleDigest::ZERO || receipt != loaded || receipt != work {
+    if receipt == ModuleId::NONE || receipt != loaded || receipt != work {
         bail!(InvalidData, "Q6 loaded-module receipt is invalid")
     }
     Ok(())
@@ -387,7 +387,7 @@ fn selected_plan_evidence(
          selected_ebpf_user_completed={} \
          selected_verilog_emulator_completed={} selected_wasm_completed={} \
          output_identity={} oracle_identity={}",
-        receipt.module_digest(),
+        receipt.module_id(),
         summary.ebpf_kernel,
         summary.ebpf_user,
         summary.verilog,
@@ -503,12 +503,12 @@ impl GuestHttpWork for PolyasmWork<CorePortableHost<RecordingCoreAbi>> {
             return Ok(Some(snapshot));
         }
         map_result(self.complete_measured_execution())?;
-        let (actual, expected, loaded_digest, module_name, work_id) = {
+        let (actual, expected, loaded_id, module_name, work_id) = {
             let authority = self.host_mut().abi_mut();
             (
                 authority.take_result()?,
                 authority.expected_result,
-                authority.loaded_digest,
+                authority.loaded_id,
                 authority.module_name.clone(),
                 authority.work_id,
             )
@@ -519,10 +519,10 @@ impl GuestHttpWork for PolyasmWork<CorePortableHost<RecordingCoreAbi>> {
             WorkOutputIdentity::i64(actual),
             WorkOutputIdentity::i64(expected),
         ))?;
-        require_loaded_digest(
-            receipt.module_digest(),
-            loaded_digest,
-            self.module_digest(),
+        require_loaded_id(
+            receipt.module_id(),
+            loaded_id,
+            self.module_id(),
         )?;
         let selected = selected_plan_evidence(&module_name, work_id, &receipt)?;
         eprintln!("POLYASM_WORK_EXECUTION workload=q6-production {selected}");
@@ -745,17 +745,35 @@ struct Q6Request {
     files: Vec<Q6InputFile>,
 }
 
+/// The exact filesystem identity of one Q6 Parquet input.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Q6SourceIdentity {
+    ctime: i64,
+    ctime_nsec: i64,
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime: i64,
+    mtime_nsec: i64,
+}
+
+impl Q6SourceIdentity {
+    const fn modified_ns(self) -> i128 {
+        self.mtime as i128 * 1_000_000_000 + self.mtime_nsec as i128
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct Q6SourceGeometry {
     bytes: u64,
-    digest: [u64; 4],
+    identity: Q6SourceIdentity,
     path: String,
 }
 
 #[cfg(feature = "polyasm")]
 #[derive(Debug)]
 struct Q6RequestGeometry {
-    dimensions: Vec<u8>,
+    dimensions: String,
     sources: Vec<Q6SourceGeometry>,
     workload_input_bytes: u64,
 }
@@ -776,40 +794,7 @@ impl Q6RequestGeometry {
 }
 
 #[cfg(feature = "polyasm")]
-fn update_geometry_digest(
-    lanes: &mut [u64; 4],
-    length: &mut u64,
-    bytes: &[u8],
-) -> Result<()> {
-    for (offset, &byte) in bytes.iter().enumerate() {
-        let offset = u64::try_from(offset).map_err(|_| {
-            Error::InvalidData(format_args!("Q6 geometry exceeds u64"))
-        })?;
-        let index = length.checked_add(offset).ok_or_else(|| {
-            Error::InvalidData(format_args!("Q6 geometry exceeds u64"))
-        })?;
-        for (lane, hash) in lanes.iter_mut().enumerate() {
-            *hash ^= u64::from(byte) | (index.wrapping_add(lane as u64) << 8);
-            *hash = hash.wrapping_mul(
-                0x0000_0100_0000_01b3_u64.wrapping_add((lane as u64) << 1),
-            );
-            *hash ^= hash.rotate_right(17 + lane as u32);
-        }
-    }
-    *length = length
-        .checked_add(u64::try_from(bytes.len()).map_err(|_| {
-            Error::InvalidData(format_args!("Q6 geometry exceeds u64"))
-        })?)
-        .ok_or_else(|| {
-            Error::InvalidData(format_args!("Q6 geometry exceeds u64"))
-        })?;
-    Ok(())
-}
-
-#[cfg(feature = "polyasm")]
 fn source_geometry(path: &str) -> Result<Q6SourceGeometry> {
-    use std::os::unix::fs::MetadataExt;
-
     let path_metadata = std::fs::symlink_metadata(path)?;
     if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
         bail!(
@@ -817,62 +802,32 @@ fn source_geometry(path: &str) -> Result<Q6SourceGeometry> {
             "Q6 input path is not a regular non-symlink file"
         )
     }
-    let mut file = std::fs::File::open(path)?;
+    let file = std::fs::File::open(path)?;
     let metadata = file.metadata()?;
-    let identity = |metadata: &std::fs::Metadata| {
-        (
-            metadata.dev(),
-            metadata.ino(),
-            metadata.len(),
-            metadata.mtime(),
-            metadata.mtime_nsec(),
-            metadata.ctime(),
-            metadata.ctime_nsec(),
-        )
-    };
-    if !metadata.is_file() || identity(&metadata) != identity(&path_metadata) {
-        bail!(InvalidData, "Q6 input identity changed before it was read")
-    }
-
-    let mut digest = [
-        0xcbf2_9ce4_8422_2325,
-        0x8422_2325_cbf2_9ce4,
-        0x9e37_79b9_7f4a_7c15,
-        0x517c_c1b7_2722_0a95,
-    ];
-    let mut bytes = 0_u64;
-    let mut buffer = [0_u8; 65_536];
-    loop {
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        update_geometry_digest(&mut digest, &mut bytes, &buffer[..count])?;
-    }
-    let final_metadata = file.metadata()?;
-    if bytes != metadata.len()
-        || identity(&final_metadata) != identity(&metadata)
-    {
-        bail!(InvalidData, "Q6 input changed while its geometry was read")
-    }
-    for (lane, hash) in digest.iter_mut().enumerate() {
-        *hash ^= bytes.rotate_left(11_u32.wrapping_add(lane as u32));
+    let identity = identity_of(&metadata);
+    if !metadata.is_file() || identity != identity_of(&path_metadata) {
+        bail!(InvalidData, "Q6 input identity changed before it was opened")
     }
     Ok(Q6SourceGeometry {
-        bytes,
-        digest,
+        bytes: identity.len,
+        identity,
         path: path.to_owned(),
     })
 }
 
 #[cfg(feature = "polyasm")]
-fn append_dimension(dimensions: &mut Vec<u8>, bytes: &[u8]) -> Result<()> {
-    let length = u64::try_from(bytes.len()).map_err(|_| {
-        Error::InvalidData(format_args!("Q6 dimension exceeds u64"))
-    })?;
-    dimensions.extend_from_slice(&length.to_le_bytes());
-    dimensions.extend_from_slice(bytes);
-    Ok(())
+fn identity_of(metadata: &std::fs::Metadata) -> Q6SourceIdentity {
+    use std::os::unix::fs::MetadataExt;
+
+    Q6SourceIdentity {
+        ctime: metadata.ctime(),
+        ctime_nsec: metadata.ctime_nsec(),
+        dev: metadata.dev(),
+        ino: metadata.ino(),
+        len: metadata.len(),
+        mtime: metadata.mtime(),
+        mtime_nsec: metadata.mtime_nsec(),
+    }
 }
 
 #[cfg(feature = "polyasm")]
@@ -901,20 +856,9 @@ fn request_geometry(
         bail!(InvalidData, "invalid Q6 Result Return request identity")
     }
 
-    let mut dimensions = b"polyasm-q6-http-geometry-v3\0".to_vec();
-    append_dimension(&mut dimensions, path.as_bytes())?;
-    append_dimension(&mut dimensions, query.as_bytes())?;
-    append_dimension(&mut dimensions, body)?;
-    dimensions.extend_from_slice(
-        &u64::try_from(request.files.len())
-            .map_err(|_| {
-                Error::InvalidData(format_args!("Q6 input count exceeds u64"))
-            })?
-            .to_le_bytes(),
-    );
-
     let mut sources = Vec::with_capacity(request.files.len());
     let mut workload_input_bytes = body_bytes;
+    let mut modified_ns = i128::MIN;
     for input in request.files {
         if input.file.is_empty() || input.path.is_empty() {
             bail!(InvalidData, "Q6 input has an empty identity or path")
@@ -925,14 +869,17 @@ fn request_geometry(
             .ok_or_else(|| {
             Error::InvalidData(format_args!("Q6 workload bytes overflow"))
         })?;
-        append_dimension(&mut dimensions, input.file.as_bytes())?;
-        append_dimension(&mut dimensions, input.path.as_bytes())?;
-        dimensions.extend_from_slice(&source.bytes.to_le_bytes());
-        for word in source.digest {
-            dimensions.extend_from_slice(&word.to_le_bytes());
-        }
+        modified_ns = modified_ns.max(source.identity.modified_ns());
         sources.push(source);
     }
+    let dimensions = format!(
+        "polyasm-q6-http-geometry-v4.{}.p{}.q{}.b{body_bytes}.f{}.\
+         i{workload_input_bytes}.t{modified_ns}",
+        request.record_id,
+        path.len(),
+        query.len(),
+        sources.len(),
+    );
     Ok(Q6RequestGeometry {
         dimensions,
         sources,
@@ -1322,7 +1269,11 @@ async fn serve_polyasm(
     {
         bail!(InvalidData, "Q6 PolyASM module changed while read")
     }
-    let loaded_digest = ModuleDigest::from_bytes(&bytes);
+    let Some(loaded_id) = polyasm_runtime::polyasm_compiler::module_artifact_id(
+        &map_result(polyasm_runtime::polyasm::decode(&bytes))?,
+    ) else {
+        bail!(InvalidData, "Q6 PolyASM module has no identity")
+    };
     let id = compiler_id("rpc", "http");
     let module_bytes = Arc::new(bytes);
     let profiles =
@@ -1341,7 +1292,7 @@ async fn serve_polyasm(
             let abi = unsafe {
                 RecordingCoreAbi::new_for_work(
                     expected_result,
-                    loaded_digest,
+                    loaded_id,
                     Q6_MODULE_NAME.to_owned(),
                     id,
                 )
@@ -1384,7 +1335,7 @@ async fn serve_polyasm(
                         .instantiate_for_measured_bootstrap(workload, geometry),
                 )?,
             };
-            if work.module_digest() != loaded_digest {
+            if work.module_id() != loaded_id {
                 bail!(InvalidData, "Q6 instantiated-module digest changed")
             }
             let evidence = work.placement_evidence().ok_or_else(|| {
@@ -1551,12 +1502,12 @@ mod tests {
         assert!(q6_result_from_response(&response, "record-2").is_err());
         assert!(require_expected_result(42, 41).is_err());
 
-        let digest = ModuleDigest::from_bytes(b"q6-module");
-        assert!(require_loaded_digest(digest, digest, digest).is_ok());
+        let digest = ModuleId::new("q6-module").unwrap();
+        assert!(require_loaded_id(digest, digest, digest).is_ok());
         assert!(
-            require_loaded_digest(
+            require_loaded_id(
                 digest,
-                ModuleDigest::from_bytes(b"forged-module"),
+                ModuleId::new("forged-module").unwrap(),
                 digest,
             )
             .is_err()
@@ -1660,8 +1611,8 @@ mod tests {
         let changed_geometry =
             WorkloadGeometry::new(workload, &changed.dimensions).unwrap();
         assert_ne!(
-            body_geometry.dimension_digest(),
-            changed_geometry.dimension_digest()
+            body_geometry.dimensions(),
+            changed_geometry.dimensions()
         );
         assert!(
             request_geometry(

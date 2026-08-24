@@ -10,7 +10,7 @@ use core::fmt;
 
 use polyasm_compiler::{
     ActivationIdentity, AnalysisHints, CandidateAvailabilityReason, Capability,
-    FunctionAnalyzer, ModuleDigest,
+    FunctionAnalyzer, ModuleId,
     cost::{
         Cost, CostModel, ExecutionCost, PaperIndis2026, TargetCost,
         TransferCost, Workload,
@@ -151,17 +151,11 @@ impl EbpfUserSpaceExecutor {
         kernel::loader_compiled()
     }
 
-    /// Returns whether the raw Linux `bpf(2)` loader can load a probe program.
-    #[inline]
-    pub fn kernel_loader_available(&self) -> bool {
-        kernel::loader_available()
-    }
-
     /// Returns the raw-syscall ABI name and implementation-generation digest
     /// used by kernel program load and test-run operations. The host identity
     /// independently binds the linked executable containing this loader.
     #[inline]
-    pub fn kernel_loader_identity() -> Option<(String, ModuleDigest)> {
+    pub fn kernel_loader_identity() -> Option<(String, ModuleId)> {
         kernel::loader_identity()
     }
 
@@ -170,7 +164,7 @@ impl EbpfUserSpaceExecutor {
     /// authority additionally binds the linked executable through its host
     /// identity.
     #[inline]
-    pub fn kernel_loader_fingerprint() -> Option<ModuleDigest> {
+    pub fn kernel_loader_fingerprint() -> Option<ModuleId> {
         kernel::loader_available()
             .then(Self::kernel_loader_identity)
             .flatten()
@@ -695,43 +689,9 @@ mod tests {
     ) -> BytecodeFunction {
         let mut function =
             BytecodeFunction::new(name, params, result, registers, code);
-        function.push_always_scope(polyasm::AlwaysScope::new(
-            polyasm::AlwaysScopeKind::Function,
-            u32::MAX,
-            u32::MAX,
-            polyasm::ALWAYS_CAPABILITY_MASK,
-        ));
-        let starts = polyasm::always_block_starts(&function)
-            .expect("test fixture must have representable block starts");
-        for (block, &start) in starts.iter().enumerate() {
-            let end = starts
-                .get(block + 1)
-                .copied()
-                .unwrap_or(function.code().len() as u32);
-            let body_end = end
-                - u32::from(
-                    end.checked_sub(1)
-                        .and_then(|pc| function.code().get(pc as usize))
-                        .is_some_and(|instruction| {
-                            matches!(
-                                instruction.opcode,
-                                polyasm::Opcode::Branch
-                                    | polyasm::Opcode::BranchIf
-                                    | polyasm::Opcode::PortableFallback
-                                    | polyasm::Opcode::Return
-                                    | polyasm::Opcode::Trap
-                            )
-                        }),
-                );
-            for pc in start..body_end {
-                function.push_always_scope(polyasm::AlwaysScope::new(
-                    polyasm::AlwaysScopeKind::Statement,
-                    block as u32,
-                    pc - start,
-                    polyasm::ALWAYS_CAPABILITY_MASK,
-                ));
-            }
-        }
+        assert!(
+            function.push_always_partition(polyasm::ALWAYS_CAPABILITY_MASK)
+        );
         function
     }
 

@@ -7,7 +7,10 @@ use polyasm_compiler::performance::affinity::{assert_pinned, pin_to_one_cpu};
 use polyasm_runtime::{
     GuestMemory, Limits, LinearMemory, Value, WasmArtifact,
     WasmMemoryProtection,
-    polyasm::{ByteOrder, Function, Instruction, Module, ValueType},
+    polyasm::{
+        ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, ByteOrder,
+        Function, Instruction, Module, Opcode, ValueType,
+    },
 };
 
 const DYNAMIC_ADDRESS: u32 = 16;
@@ -127,6 +130,56 @@ fn require_release() {
 #[cfg(not(debug_assertions))]
 fn require_release() {}
 
+/// Builds the one function shape lowering accepts: a root scope plus the
+/// complete statement partition `always_block_starts` publishes.
+fn explicit_function(
+    name: &str,
+    params: Vec<ValueType>,
+    result: Option<ValueType>,
+    registers: Vec<ValueType>,
+    code: Vec<Instruction>,
+) -> Function {
+    let mut function = Function::new(name, params, result, registers, code);
+    function.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        ALWAYS_CAPABILITY_MASK,
+    ));
+    let starts = polyasm_runtime::polyasm::always_block_starts(&function)
+        .expect("block starts must be representable");
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let body_end = end
+            - u32::from(
+                end.checked_sub(1)
+                    .and_then(|pc| function.code().get(pc as usize))
+                    .is_some_and(|instruction| {
+                        matches!(
+                            instruction.opcode,
+                            Opcode::Branch
+                                | Opcode::BranchIf
+                                | Opcode::PortableFallback
+                                | Opcode::Return
+                                | Opcode::Trap
+                        )
+                    }),
+            );
+        for pc in start..body_end {
+            function.push_always_scope(AlwaysScope::new(
+                AlwaysScopeKind::Statement,
+                block as u32,
+                pc - start,
+                ALWAYS_CAPABILITY_MASK,
+            ));
+        }
+    }
+    function
+}
+
 fn measure_invocations(artifact: &WasmArtifact, invocations: u32) -> Duration {
     let mut memory = seeded_memory();
     let started = Instant::now();
@@ -194,7 +247,7 @@ fn proven_access_workload() -> Module {
     ));
     code.push(Instruction::return_(ValueType::U32, 2));
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "proven_pairs_and_one_dynamic_load",
         vec![ValueType::U64],
         Some(ValueType::U32),

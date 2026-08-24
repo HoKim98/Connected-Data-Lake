@@ -18,12 +18,18 @@ pub enum InstructionClass {
 }
 
 /// A synthesizable atomic implementation guaranteed by an FPGA board.
+///
+/// LANG rule 12 makes the atomic unit part of the board target, so each
+/// registered board names the exact primitive its own vendor toolchain
+/// infers; no two boards share one.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum AtomicImplementation {
     /// A single-clock, single-port serialized read-modify-write unit.
     Serialized,
-    /// A serialized unit backed by inferred dual-port block RAM.
+    /// A serialized unit under the Vivado `ram_style = "block"` attribute.
     InferredDualPort,
+    /// A serialized unit under the Quartus `ramstyle = "M20K"` attribute.
+    InferredM20k,
 }
 
 /// One immutable FPGA board target ABI.
@@ -124,7 +130,7 @@ macro_rules! polyasm_for_each_fpga_board {
                 diagnostic_item: "polyasm_arch_intel_agilex_300mhz",
                 target: "intel-agilex-300mhz",
                 clock_hz: 300_000_000,
-                atomic: InferredDualPort,
+                atomic: InferredM20k,
                 cycles: [1, 1, 7, 1, 3, 3, 1, 4]
             }
         }
@@ -194,6 +200,7 @@ mod tests {
                 other.target() != board.target()
                     && other.diagnostic_item() != board.diagnostic_item()
                     && other.cycles_table() != board.cycles_table()
+                    && other.atomic() != board.atomic()
             }));
         }
         assert_eq!(FPGA_BOARDS.len(), FPGA_TARGET_NAMES.len());
@@ -214,6 +221,18 @@ mod tests {
         assert_eq!(
             INTEL_AGILEX_AT_300_MHZ.cycles_table(),
             [1, 1, 7, 1, 3, 3, 1, 4]
+        );
+        assert_eq!(
+            XILINX_ZYNQ_7000_AT_100_MHZ.atomic(),
+            AtomicImplementation::Serialized
+        );
+        assert_eq!(
+            XILINX_ALVEO_U250_AT_250_MHZ.atomic(),
+            AtomicImplementation::InferredDualPort
+        );
+        assert_eq!(
+            INTEL_AGILEX_AT_300_MHZ.atomic(),
+            AtomicImplementation::InferredM20k
         );
     }
 }

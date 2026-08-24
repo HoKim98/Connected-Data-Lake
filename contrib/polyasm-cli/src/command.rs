@@ -16,8 +16,8 @@ PolyASM bytecode compiler and runtime
 Usage:
   polytime <module.poly> [--cost <equation>] [--engine <engine>] [placement options] [-- <args>...]
   polytime run <module.poly> [--cost <equation>] [--engine <engine>] [--show-placement] [placement options] [-- <args>...]
-  polytime compile-c <input.c> [-o <output.poly>] [--release]
-  polytime compile-cpp <input.cpp> [-o <output.poly>] [--release]
+  polytime compile-c <input.c> [-o <output.poly>] [-I <dir>]... [--release]
+  polytime compile-cpp <input.cpp> [-o <output.poly>] [-I <dir>]... [--release]
   polytime compile-rust <input.rs> [-o <output.poly>] [--release]
   polytime compile-wasm <input.wasm>  (always rejected: conversion is one-way)
   polytime hello [-o <output.poly>]
@@ -25,6 +25,7 @@ Usage:
   polytime disassemble <module.poly>
   polytime inspect <module.poly>
   polytime recover-source <module.poly> [-o <output>]
+      (-o also restores every `#include`d unit beside it)
   polytime recover-rust <module.poly> [-o <output.rs>]
   polytime plan <module.poly> [--cost <equation>] [placement options]
   polytime emit <module.poly> --target <target> [-o <output>]
@@ -45,7 +46,7 @@ Automatic placement inputs:
   --prometheus <file>                 Prometheus/OpenMetrics snapshot from above
   --kprobe <file>                     kprobe ring-buffer records from below;
                                       both reach one unified telemetry access
-  --dra-device <class>:<id>@<runtime-digest>:<target>
+  --dra-device <class>:<id>@<runtime-name>:<target>
                                       claimed, versioned Kubernetes DRA device;
                                       run fails closed unless its runtime is linked
                                       (wasm/native and the reserved emulator ID
@@ -117,12 +118,17 @@ pub fn execute(command: Command) -> Result<Output> {
         Command::Compile {
             input,
             language,
+            includes,
             output,
             release,
         } => {
             let input_text = polyasm_runtime::linux::read_to_string(&input)
                 .map_err(|error| Error::message(format!("{input}: {error}")))?;
-            write(&output, &source::compile(&input_text, language, release)?)?;
+            let resolver = source::Includes::new(&input, &includes);
+            write(
+                &output,
+                &source::compile(&input_text, language, release, &resolver)?,
+            )?;
             Ok(Output::None)
         }
         Command::Disassemble { input } => with_module!(input, |module| {
@@ -139,7 +145,7 @@ pub fn execute(command: Command) -> Result<Output> {
         }),
         Command::Help => Ok(Output::Text(HELP.into())),
         Command::Hello { output } => {
-            write(&output, &polyasm::encode(&example::hello())?)?;
+            write(&output, &polyasm::encode(&example::hello()?)?)?;
             Ok(Output::None)
         }
         Command::Inspect { input } => with_module!(input, |module| {
@@ -176,13 +182,25 @@ pub fn execute(command: Command) -> Result<Output> {
         }
         Command::RecoverSource { input, output } => {
             with_module!(input, |module| {
-                let source = source::recover_source(&module)?;
+                let units = source::recover_units(&module)?;
                 match output {
                     Some(output) => {
-                        write(&output, source.as_bytes())?;
+                        write(&output, units[0].1.as_bytes())?;
+                        for (path, contents) in &units[1..] {
+                            write(
+                                &sibling(&output, path)?,
+                                contents.as_bytes(),
+                            )?;
+                        }
                         Ok(Output::None)
                     }
-                    None => Ok(Output::Text(source)),
+                    None if units.len() == 1 => {
+                        Ok(Output::Text(units[0].1.clone()))
+                    }
+                    None => Err(Error::message(format!(
+                        "module retains {} source units: -o <path> is required to restore every `#include`d unit beside it",
+                        units.len()
+                    ))),
                 }
             })
         }
@@ -251,6 +269,22 @@ fn read(path: &str) -> Result<alloc::vec::Vec<u8>> {
 #[inline]
 fn read_module(path: &str) -> Result<Module> {
     Ok(polyasm::decode(&read(path)?)?)
+}
+
+/// Places one recovered unit at its recorded path beside the primary output.
+///
+/// The recorded spelling is the `#include` spelling, so it must stay inside
+/// the output's own directory; no directory is created.
+fn sibling(output: &str, path: &str) -> Result<String> {
+    if path.is_empty() || path.starts_with('/') || path.contains("..") {
+        return Err(Error::message(format!(
+            "recovered unit path `{path}` escapes the output directory"
+        )));
+    }
+    Ok(match output.rfind('/') {
+        Some(cut) => format!("{}/{path}", &output[..cut]),
+        None => String::from(path),
+    })
 }
 
 fn write(path: &str, bytes: &[u8]) -> Result<()> {

@@ -1,5 +1,7 @@
 [package]
 name = "indis26-lakehouse-q6-guest"
+workspace = "../../.."
+
 edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
@@ -26,7 +28,6 @@ wasm-direct-core = { path = "../../../crates/wasm-direct-core", default-features
     "alloc",
     "builtins-fs",
     "macros",
-    "std",
 ] }
 wasm-direct-http = { path = "../../../crates/wasm-direct-http", default-features = false, features = [
     "macros",

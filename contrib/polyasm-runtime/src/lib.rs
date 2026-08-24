@@ -147,7 +147,7 @@ pub use self::{
 pub use polyasm_compiler::{
     ActivationIdentity, ActivationTelemetrySample, CandidateAvailability,
     DemandEvidence, GlobalPlacementEvidence, MeasuredDemandSnapshot,
-    MeasuredRegionCounter, MetricStream, ModuleDigest, RegionTelemetryIdentity,
+    MeasuredRegionCounter, MetricStream, ModuleId, RegionTelemetryIdentity,
     RegionTelemetrySample, Workload, WorkloadGeometry,
 };
 

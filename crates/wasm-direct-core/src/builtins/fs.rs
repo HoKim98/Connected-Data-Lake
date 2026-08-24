@@ -167,6 +167,27 @@ pub trait Filesystem {
     ) -> Result<u64>;
 
     #[inline]
+    async fn rmdir(&self, path: &Path) -> Result<()> {
+        // CString
+        let path_ptr = path.as_ptr();
+        let path_len = path.len_with_nul().to_u64();
+
+        // Call
+        unsafe { self.rmdir_raw(path_ptr, path_len).await }
+    }
+
+    /// # Safety
+    ///
+    /// The pointer's position, alignment, and size must be valid. Otherwise, it
+    /// will be trapped in an isolated environment. In a non-isolated
+    /// environment, unexpected behavior will occur.
+    async unsafe fn rmdir_raw(
+        &self,
+        path_ptr: *const i8,
+        path_len: u64,
+    ) -> Result<()>;
+
+    #[inline]
     async fn statx(&self, path: &Path) -> Result<FileMetadata> {
         // CString
         let path_ptr = path.as_ptr();

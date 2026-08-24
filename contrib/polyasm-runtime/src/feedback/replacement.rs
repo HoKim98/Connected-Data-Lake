@@ -56,7 +56,7 @@ where
             environment,
             cost,
             snapshot.roots(),
-            executor.module_digest(),
+            executor.module_id(),
         )?;
     let (entry, mut replacements, _demand, _roots) = candidate.into_parts();
     if entry != replan_entry(&specialized)? {
@@ -133,7 +133,7 @@ where
             environment,
             cost,
             roots,
-            executor.module_digest(),
+            executor.module_id(),
         )?;
     let (entry, replacements, demand, roots) = candidate.into_parts();
     if entry != replan_entry(&specialized)? {

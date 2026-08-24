@@ -37,43 +37,7 @@ fn explicit_bytecode_function(
 ) -> BytecodeFunction {
     let mut function =
         BytecodeFunction::new(name, params, result, registers, code);
-    function.push_always_scope(polyasm::AlwaysScope::new(
-        polyasm::AlwaysScopeKind::Function,
-        u32::MAX,
-        u32::MAX,
-        polyasm::ALWAYS_CAPABILITY_MASK,
-    ));
-    let starts = polyasm::always_block_starts(&function)
-        .expect("test fixture must have representable block starts");
-    for (block, &start) in starts.iter().enumerate() {
-        let end = starts
-            .get(block + 1)
-            .copied()
-            .unwrap_or(function.code().len() as u32);
-        let body_end = end
-            - u32::from(
-                end.checked_sub(1)
-                    .and_then(|pc| function.code().get(pc as usize))
-                    .is_some_and(|instruction| {
-                        matches!(
-                            instruction.opcode,
-                            polyasm::Opcode::Branch
-                                | polyasm::Opcode::BranchIf
-                                | polyasm::Opcode::PortableFallback
-                                | polyasm::Opcode::Return
-                                | polyasm::Opcode::Trap
-                        )
-                    }),
-            );
-        for pc in start..body_end {
-            function.push_always_scope(polyasm::AlwaysScope::new(
-                polyasm::AlwaysScopeKind::Statement,
-                block as u32,
-                pc - start,
-                polyasm::ALWAYS_CAPABILITY_MASK,
-            ));
-        }
-    }
+    assert!(function.push_always_partition(polyasm::ALWAYS_CAPABILITY_MASK));
     function
 }
 #[cfg(target_os = "linux")]
@@ -387,7 +351,6 @@ fn accepted_corpus_covers_every_kernel_emitter_encoding() {
     )
 ))]
 #[test]
-#[ignore = "requires passwordless sudo and a Linux kernel with BPF_PROG_LOAD"]
 fn authoritative_kernel_verifier_rejects_every_representable_negative_case() {
     const TEST_NAME: &str = "ebpf::conformance::authoritative_kernel_verifier_rejects_every_representable_negative_case";
     if !run_as_root(TEST_NAME) {
@@ -448,7 +411,6 @@ fn authoritative_kernel_verifier_rejects_every_representable_negative_case() {
 
 #[cfg(target_os = "linux")]
 #[test]
-#[ignore = "requires passwordless sudo, bpftool, and a writable BPF filesystem"]
 fn emitted_tier1_objects_pass_linux_verifier_and_jit_test_run() {
     const TEST_NAME: &str = "ebpf::conformance::emitted_tier1_objects_pass_linux_verifier_and_jit_test_run";
     if !run_as_root(TEST_NAME) {
@@ -603,7 +565,7 @@ fn run_as_root(test_name: &str) -> bool {
         .arg(std::format!("{CHILD}=1"))
         .arg(executable)
         .arg(test_name)
-        .args(["--exact", "--ignored", "--nocapture"])
+        .args(["--exact", "--nocapture"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);

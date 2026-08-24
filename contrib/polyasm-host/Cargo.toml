@@ -35,6 +35,8 @@ runtime = [
     "wasm-direct-core/builtins-socket",
     "wasm-direct-core/runtime",
 ]
+# `std` gates nothing: `epipe-runtime` and `runtime` already forward to
+# the individual wasm-direct-core builtins this host ABI needs.
 std = []
 
 [dependencies]

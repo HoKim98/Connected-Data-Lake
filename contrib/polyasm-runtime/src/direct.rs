@@ -51,12 +51,6 @@ impl<T> DirectHost<T> {
         &self.0
     }
 
-    /// Returns the mutable direct-transfer provider.
-    #[inline]
-    pub fn provider_mut(&mut self) -> &mut T {
-        &mut self.0
-    }
-
     /// Removes the host wrapper without touching provider-owned resources.
     #[inline]
     pub fn into_inner(self) -> T {
@@ -171,34 +165,27 @@ mod tests {
         assert_eq!(&memory[range], &[0x2a; 8]);
     }
 
-    #[cfg(all(
-        feature = "pinned-memory",
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "x86_64"
-        )
-    ))]
-    #[test]
-    fn descriptor_uses_the_fixed_pinned_guest_address() {
-        use crate::{GuestMemory, LINEAR_MEMORY_BASE, PinnedMemory};
+    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+        #[test]
+        fn descriptor_uses_the_fixed_pinned_guest_address() {
+            use crate::{GuestMemory, LINEAR_MEMORY_BASE, PinnedMemory};
 
-        let _memory_lock = crate::memory::lock_default_memory();
-        let memory = PinnedMemory::new(1).unwrap();
-        let send = request(Syscall::EpipeSend);
-        let range = send.memory();
-        let mut host = DirectHost::new(Probe::default());
-        host.syscall(
-            send,
-            SyscallBuffer::GuestRead(&memory.as_slice()[range]),
-            0,
-            0,
-        )
-        .unwrap();
-        assert_eq!(
-            host.provider().descriptor.unwrap().address,
-            LINEAR_MEMORY_BASE + 4
-        );
+            let _memory_lock = crate::memory::lock_default_memory();
+            let memory = PinnedMemory::new(1).unwrap();
+            let send = request(Syscall::EpipeSend);
+            let range = send.memory();
+            let mut host = DirectHost::new(Probe::default());
+            host.syscall(
+                send,
+                SyscallBuffer::GuestRead(&memory.as_slice()[range]),
+                0,
+                0,
+            )
+            .unwrap();
+            assert_eq!(
+                host.provider().descriptor.unwrap().address,
+                LINEAR_MEMORY_BASE + 4
+            );
+        }
     }
 }

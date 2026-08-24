@@ -37,15 +37,10 @@ bench = [
     "wasmer-full",
 ]
 
-# The signed S3 measurement client. It carries no execution engine at all:
-# the compared gateways are separate one-engine binaries, and one identical
-# client measures both.
-bench-http = [
-    "dep:httparse",
-    "dep:jiff",
-    "dep:wasm-direct-s3v4",
-    "wasm-direct-s3v4/std",
-]
+# The signed S3 measurement path instantiates no execution engine: the
+# compared gateways are separate one-engine binaries, and one identical client
+# measures both.
+bench-http = ["dep:dynstat", "dep:httparse", "dep:jiff", "dep:wasm-direct-s3v4"]
 
 # Builtin extra rings
 builtins-extra = ["wasm-direct-core/builtins-extra"]
@@ -65,12 +60,7 @@ debug-counter = ["wasm-direct-core/debug-counter"]
 
 # Gateway engines
 gateway-wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
-polyasm-engine = [
-    "dep:polyasm-host",
-    "dep:polyasm-runtime",
-    "dep:wasm-direct-s3v4",
-    "wasm-direct-s3v4/std",
-]
+polyasm-engine = ["dep:libc", "dep:polyasm-host", "dep:polyasm-runtime"]
 
 # OpenTelemetry
 opentelemetry-otlp = ["tracing", "wasm-direct-core/opentelemetry-otlp"]
@@ -115,6 +105,7 @@ criterion = { workspace = true, optional = true, features = [
     "async",
     "plotters",
 ] }
+dynstat = { workspace = true, optional = true }
 pprof = { workspace = true, optional = true, features = [
     "cpp",
     "criterion",
@@ -137,6 +128,7 @@ clap = { workspace = true, features = [
 ] }
 httparse = { workspace = true, optional = true, features = ["std"] }
 jiff = { workspace = true, optional = true, features = ["std"] }
+libc = { workspace = true, optional = true }
 regex = { workspace = true, optional = true, features = ["std"] }
 tempfile = { workspace = true, optional = true }
 

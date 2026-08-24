@@ -171,12 +171,6 @@ impl<A> CorePortableHost<A> {
         &mut self.abi
     }
 
-    /// Consumes the gateway and returns its provider.
-    #[inline]
-    pub fn into_abi(self) -> A {
-        self.abi
-    }
-
     #[inline]
     fn is_core_id(id: Id) -> bool {
         CORE_IDS.contains(&id)

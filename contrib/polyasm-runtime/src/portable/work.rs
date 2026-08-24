@@ -9,6 +9,8 @@ mod engine;
 mod evidence;
 mod lifecycle;
 
+#[cfg(feature = "compiler")]
+use alloc::collections::BTreeMap;
 use alloc::{sync::Arc, vec::Vec};
 #[cfg(feature = "compiler")]
 use core::fmt;
@@ -24,7 +26,7 @@ use polyasm_compiler::{
     BuiltinCost, CandidateAvailability, CandidateAvailabilityReason, Cost,
     DemandEvidence, DemandRoot, DemandRootProvenance, ExecutionLane,
     GlobalPlacementEvidence, GlobalPlacementProof, MeasuredDemandSnapshot,
-    MetricStream, ModuleDigest, RegionAssignment, Workload, WorkloadGeometry,
+    MetricStream, ModuleId, RegionAssignment, Workload, WorkloadGeometry,
     environment::PlacementEnvironment, target::Target,
 };
 use polyasm_format::work::{Role, Work};
@@ -308,7 +310,7 @@ where
     pub fn instantiate_for_measured_bootstrap(
         &self,
         workload: Workload,
-        dimensions: &[u8],
+        dimensions: &str,
     ) -> Result<PolyasmWork<H>> {
         let geometry = WorkloadGeometry::new(workload, dimensions)
             .map_err(|_| missing_demand_bounds())?;

@@ -3,7 +3,7 @@ extern crate alloc;
 use alloc::{boxed::Box, string::String, vec::Vec};
 
 use polyasm_compiler::{
-    CandidateAvailabilityReason, ExecutionLane, ModuleDigest, Region,
+    CandidateAvailabilityReason, ExecutionLane, ModuleId, Region,
     emit::{FpgaBoard, VerilogEmitter},
     target::Target,
 };
@@ -59,7 +59,7 @@ impl Tier1RegionExecutor {
         R: PreparedDeviceRuntime + 'static,
     {
         if runtime.device_id().is_empty()
-            || runtime.runtime_fingerprint() == ModuleDigest::ZERO
+            || runtime.runtime_fingerprint() == ModuleId::NONE
             || self
                 .devices
                 .iter()
@@ -77,22 +77,6 @@ impl Tier1RegionExecutor {
         Ok(())
     }
 
-    /// Removes a prepared-device runtime by opaque DRA identity.
-    pub fn unregister_device_runtime(&mut self, device_id: &str) -> bool {
-        if self.committed_devices.iter().any(|id| id == device_id) {
-            return false;
-        }
-        let Some(index) = self
-            .devices
-            .iter()
-            .position(|runtime| runtime.device_id() == device_id)
-        else {
-            return false;
-        };
-        self.devices.remove(index);
-        true
-    }
-
     /// Returns the number of registered prepared-device runtimes.
     #[inline]
     pub fn registered_device_runtimes(&self) -> usize {
@@ -103,10 +87,10 @@ impl Tier1RegionExecutor {
         &self,
         device_id: &str,
         target: &Target,
-        runtime_fingerprint: Option<ModuleDigest>,
+        runtime_fingerprint: Option<ModuleId>,
     ) -> Option<&dyn PreparedDeviceRuntime> {
         let runtime_fingerprint = runtime_fingerprint
-            .filter(|fingerprint| *fingerprint != ModuleDigest::ZERO)?;
+            .filter(|fingerprint| *fingerprint != ModuleId::NONE)?;
         self.devices
             .iter()
             .find(|runtime| {
@@ -121,10 +105,10 @@ impl Tier1RegionExecutor {
         &self,
         device_id: &str,
         target: &Target,
-        runtime_fingerprint: Option<ModuleDigest>,
+        runtime_fingerprint: Option<ModuleId>,
     ) -> Option<usize> {
         let runtime_fingerprint = runtime_fingerprint
-            .filter(|fingerprint| *fingerprint != ModuleDigest::ZERO)?;
+            .filter(|fingerprint| *fingerprint != ModuleId::NONE)?;
         self.devices.iter().position(|runtime| {
             runtime.device_id() == device_id
                 && runtime.runtime_fingerprint() == runtime_fingerprint

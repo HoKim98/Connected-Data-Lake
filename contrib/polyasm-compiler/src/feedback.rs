@@ -12,67 +12,109 @@ use crate::{
     },
     error::{Error, ErrorKind, Result},
     graph::Module,
-    placement::{DemandRoot, DemandRootProvenance, root_multiset_digest},
+    placement::{DemandRoot, DemandRootProvenance},
     target::Target,
     telemetry::MetricStream,
 };
 
-/// Stable content identity of one serialized `.poly` guest module.
+/// Maximum bytes in one declared identity name.
+pub const MODULE_ID_BYTES: usize = 128;
+
+/// Declared identity of one module, host, or runtime generation.
 ///
-/// The four independently seeded lanes cover every byte and its position.
-/// This is an execution-evidence digest, not a cryptographic signature.
-#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub struct ModuleDigest([u64; 4]);
+/// The identity is the name its owner already has - a module leaf name, a
+/// host name, a runtime generation name - kept verbatim in a NUL-padded
+/// ASCII field. Nothing is ever computed from content: two parties agree
+/// because they name the same module, host, or runtime.
+#[derive(Copy, Clone, Eq, Ord, PartialEq, PartialOrd)]
+pub struct ModuleId([u8; MODULE_ID_BYTES]);
 
-impl ModuleDigest {
-    /// The sentinel used only by legacy graph-only reselection APIs that do
-    /// not establish a guest demand-root contract.
-    pub const ZERO: Self = Self([0; 4]);
+impl ModuleId {
+    /// The empty name, which never carries measurement authority.
+    pub const NONE: Self = Self([0; MODULE_ID_BYTES]);
 
-    /// Restores the stable four-word representation used by telemetry labels.
+    /// Accepts one nonempty printable name that fits the identity field.
+    ///
+    /// `"`, `,`, `:`, `=`, `@`, `{`, `}` and backslash separate a name from
+    /// the other fields of the text, wire and command-line records that
+    /// carry it, so a name never contains one.
     #[inline]
-    pub const fn from_words(words: [u64; 4]) -> Self {
-        Self(words)
+    pub fn new(name: &str) -> Option<Self> {
+        Self::from_field(name.as_bytes())
     }
 
-    /// Computes a deterministic digest over the exact serialized bytes.
-    pub fn from_bytes(bytes: &[u8]) -> Self {
-        let mut lanes = [
-            0xcbf2_9ce4_8422_2325,
-            0x8422_2325_cbf2_9ce4,
-            0x9e37_79b9_7f4a_7c15,
-            0x517c_c1b7_2722_0a95,
-        ];
-        for (index, &byte) in bytes.iter().enumerate() {
-            for (lane, hash) in lanes.iter_mut().enumerate() {
-                *hash ^= u64::from(byte)
-                    | ((index as u64).wrapping_add(lane as u64) << 8);
-                *hash = hash.wrapping_mul(
-                    0x0000_0100_0000_01b3_u64.wrapping_add((lane as u64) << 1),
-                );
-                *hash ^= hash.rotate_right(17 + lane as u32);
-            }
+    /// Restores one name from a fixed-width NUL-padded record field.
+    pub fn from_field(field: &[u8]) -> Option<Self> {
+        let name = match field.iter().position(|&byte| byte == 0) {
+            Some(end) => &field[..end],
+            None => field,
+        };
+        if name.is_empty()
+            || name.len() > MODULE_ID_BYTES
+            || field[name.len()..].iter().any(|&byte| byte != 0)
+            || name.iter().any(|&byte| !admits_name_byte(byte))
+        {
+            return None;
         }
-        for (lane, hash) in lanes.iter_mut().enumerate() {
-            *hash ^= (bytes.len() as u64)
-                .rotate_left(11_u32.wrapping_add(lane as u32));
-        }
-        Self(lanes)
+        let mut bytes = [0; MODULE_ID_BYTES];
+        bytes[..name.len()].copy_from_slice(name);
+        Some(Self(bytes))
     }
 
-    /// Returns the four stable digest words in display order.
+    /// Returns the declared name, empty for [`Self::NONE`].
+    pub fn as_str(&self) -> &str {
+        let end = self
+            .0
+            .iter()
+            .position(|&byte| byte == 0)
+            .unwrap_or(MODULE_ID_BYTES);
+        core::str::from_utf8(&self.0[..end]).unwrap_or_default()
+    }
+
+    /// Returns the fixed-width NUL-padded record field.
     #[inline]
-    pub const fn words(self) -> [u64; 4] {
-        self.0
+    pub const fn as_field(&self) -> &[u8; MODULE_ID_BYTES] {
+        &self.0
+    }
+
+    /// Returns whether this identity names nothing.
+    #[inline]
+    pub const fn is_none(&self) -> bool {
+        self.0[0] == 0
     }
 }
 
-impl core::fmt::Display for ModuleDigest {
+const fn admits_name_byte(byte: u8) -> bool {
+    byte.is_ascii_graphic()
+        && !matches!(
+            byte,
+            b'"' | b',' | b':' | b'=' | b'@' | b'\\' | b'{' | b'}'
+        )
+}
+
+/// Returns one guest artifact's declared identity.
+///
+/// A `.poly` module names its own code: the identity is the entry function's
+/// name, or the first function's name when the module declares no entry. Both
+/// a producer and a consumer of the same module read the same name, so no
+/// content is ever summarized to make them agree.
+pub fn module_artifact_id(module: &polyasm::Module) -> Option<ModuleId> {
+    let functions = module.functions();
+    let function = functions
+        .get(module.entry() as usize)
+        .or_else(|| functions.first())?;
+    ModuleId::new(function.name())
+}
+
+impl core::fmt::Debug for ModuleId {
     fn fmt(&self, output: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        for word in self.0 {
-            write!(output, "{word:016x}")?;
-        }
-        Ok(())
+        write!(output, "ModuleId({:?})", self.as_str())
+    }
+}
+
+impl core::fmt::Display for ModuleId {
+    fn fmt(&self, output: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        output.write_str(self.as_str())
     }
 }
 
@@ -84,25 +126,27 @@ pub struct MeasuredRegionCounter {
     pub visits: u64,
 }
 
-/// Exact workload and opaque scenario dimensions bound to measured demand.
+/// Exact workload and named scenario dimensions bound to measured demand.
 ///
-/// Scenario code serializes every path-shaping dimension that is not already
-/// represented by [`Workload`] (for example queue depth and input geometry)
-/// into `dimensions`. A measured profile is reusable only for an equal value.
+/// Scenario code names every path-shaping dimension that is not already
+/// represented by [`Workload`] (for example queue depth and input geometry).
+/// A measured profile is reusable only for an equal name and workload.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub struct WorkloadGeometry {
-    dimension_digest: ModuleDigest,
+    dimensions: ModuleId,
     workload: Workload,
 }
 
 impl WorkloadGeometry {
-    /// Binds one exact workload to a nonempty, caller-defined dimension record.
-    pub fn new(workload: Workload, dimensions: &[u8]) -> Result<Self> {
-        if workload.queries == 0 || dimensions.is_empty() {
+    /// Binds one exact workload to a nonempty, caller-declared dimension name.
+    pub fn new(workload: Workload, dimensions: &str) -> Result<Self> {
+        let dimensions = ModuleId::new(dimensions)
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+        if workload.queries == 0 {
             return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint));
         }
         Ok(Self {
-            dimension_digest: ModuleDigest::from_bytes(dimensions),
+            dimensions,
             workload,
         })
     }
@@ -110,13 +154,13 @@ impl WorkloadGeometry {
     /// Creates the ordinary entry-invocation geometry used outside scenarios.
     #[inline]
     pub fn entry(workload: Workload) -> Result<Self> {
-        Self::new(workload, b"polyasm-entry-workload-v1")
+        Self::new(workload, "polyasm-entry-workload-v1")
     }
 
-    /// Returns the exact opaque dimension digest.
+    /// Returns the exact declared dimension name.
     #[inline]
-    pub const fn dimension_digest(self) -> ModuleDigest {
-        self.dimension_digest
+    pub const fn dimensions(self) -> ModuleId {
+        self.dimensions
     }
 
     /// Returns the exact workload represented by the measured query.
@@ -128,13 +172,14 @@ impl WorkloadGeometry {
 
 /// A complete measured-demand boundary for one committed guest plan.
 ///
-/// Consumers must validate the digest and epoch and must reject any missing,
-/// duplicate, or extra reachable-region counter before using these visits.
+/// Consumers must validate the module name and epoch and must reject any
+/// missing, duplicate, or extra reachable-region counter before using these
+/// visits.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MeasuredDemandSnapshot {
     counters: Vec<MeasuredRegionCounter>,
     geometry: WorkloadGeometry,
-    module_digest: ModuleDigest,
+    module_id: ModuleId,
     plan_epoch: u64,
     roots: Vec<DemandRoot>,
 }
@@ -142,7 +187,7 @@ pub struct MeasuredDemandSnapshot {
 impl MeasuredDemandSnapshot {
     /// Creates an untrusted snapshot that must be validated by a planner.
     pub fn new(
-        module_digest: ModuleDigest,
+        module_id: ModuleId,
         plan_epoch: u64,
         geometry: WorkloadGeometry,
         roots: Vec<DemandRoot>,
@@ -151,7 +196,7 @@ impl MeasuredDemandSnapshot {
         Self {
             counters,
             geometry,
-            module_digest,
+            module_id,
             plan_epoch,
             roots,
         }
@@ -169,23 +214,19 @@ impl MeasuredDemandSnapshot {
         &self.counters
     }
 
-    /// Returns an order-independent digest of the complete counter multiset.
-    pub fn counter_digest(&self) -> ModuleDigest {
-        let mut counters = self.counters.clone();
-        counters.sort_unstable();
-        let mut bytes = Vec::with_capacity(counters.len().saturating_mul(16));
-        for counter in counters {
-            bytes.extend_from_slice(&counter.function.to_le_bytes());
-            bytes.extend_from_slice(&counter.block.to_le_bytes());
-            bytes.extend_from_slice(&counter.visits.to_le_bytes());
-        }
-        ModuleDigest::from_bytes(&bytes)
+    /// Returns the exact total visits measured across every counter.
+    pub fn measured_visits(&self) -> Result<u64> {
+        self.counters.iter().try_fold(0_u64, |total, counter| {
+            total
+                .checked_add(counter.visits)
+                .ok_or(Error::new(ErrorKind::ArithmeticOverflow))
+        })
     }
 
-    /// Returns the exact serialized-module identity claimed by the producer.
+    /// Returns the exact declared-module identity claimed by the producer.
     #[inline]
-    pub const fn module_digest(&self) -> ModuleDigest {
-        self.module_digest
+    pub const fn module_id(&self) -> ModuleId {
+        self.module_id
     }
 
     /// Returns the committed plan epoch claimed by the producer.
@@ -198,12 +239,6 @@ impl MeasuredDemandSnapshot {
     #[inline]
     pub fn roots(&self) -> &[DemandRoot] {
         &self.roots
-    }
-
-    /// Returns an order-independent digest of the measured root multiset.
-    #[inline]
-    pub fn root_digest(&self) -> ModuleDigest {
-        root_multiset_digest(&self.roots)
     }
 
     /// Merges complete invocations from one module and committed plan epoch.
@@ -226,7 +261,7 @@ impl MeasuredDemandSnapshot {
         }
         let mut roots = Vec::<DemandRoot>::new();
         for snapshot in snapshots {
-            if snapshot.module_digest != first.module_digest
+            if snapshot.module_id != first.module_id
                 || snapshot.plan_epoch != first.plan_epoch
                 || snapshot.geometry != first.geometry
                 || snapshot.roots.is_empty()
@@ -276,7 +311,7 @@ impl MeasuredDemandSnapshot {
         }
         roots.sort_unstable();
         Ok(Self::new(
-            first.module_digest,
+            first.module_id,
             first.plan_epoch,
             first.geometry,
             roots,
@@ -572,7 +607,7 @@ fn relevant_region_function(
     if !matches!(
         sample.kind,
         MetricKind::RegionExecutionNsPerVisit | MetricKind::RegionPreparationNs
-    ) || region.artifact == ModuleDigest::ZERO
+    ) || region.artifact == ModuleId::NONE
         || !measuring_host(Some(region.host), environment)
         || !observable_scope(
             model,
@@ -589,14 +624,14 @@ fn relevant_region_function(
 }
 
 fn measuring_host(
-    host: Option<ModuleDigest>,
+    host: Option<ModuleId>,
     environment: &PlacementEnvironment,
 ) -> bool {
     match host {
         // Target-wide availability and compatibility carry no host authority.
         None => true,
         Some(host) => {
-            host != ModuleDigest::ZERO
+            host != ModuleId::NONE
                 && environment.host_identity == Some(host)
         }
     }
@@ -652,18 +687,15 @@ mod tests {
 
     use super::{
         MAX_RUNTIME_PROFILES, MAX_RUNTIME_SAMPLES_PER_EPOCH,
-        MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleDigest,
+        MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleId,
         RuntimeFeedbackError, RuntimeHintFeedback, WorkloadGeometry,
     };
     use crate::{DemandRoot, Workload};
 
     #[test]
-    fn measured_snapshot_preserves_exact_digest_epoch_and_zero_counters() {
-        let digest = ModuleDigest::from_bytes(b"poly-module");
-        let geometry = WorkloadGeometry::new(
-            Workload::queries(1),
-            b"feedback-unit-geometry",
-        )
+    fn measured_snapshot_preserves_exact_identity_epoch_and_zero_counters() {
+        let digest = ModuleId::new("poly-module").unwrap();
+        let geometry = WorkloadGeometry::new(Workload::queries(1), "feedback-unit-geometry")
         .unwrap();
         let snapshot = MeasuredDemandSnapshot::new(
             digest,
@@ -676,12 +708,13 @@ mod tests {
                 visits: 0,
             }],
         );
-        assert_eq!(snapshot.module_digest(), digest);
+        assert_eq!(snapshot.module_id(), digest);
         assert_eq!(snapshot.plan_epoch(), 7);
         assert_eq!(snapshot.roots(), &[DemandRoot::measured(2, 1)]);
         assert_eq!(snapshot.counters()[0].visits, 0);
+        assert_eq!(snapshot.measured_visits().unwrap(), 0);
         assert_eq!(
-            snapshot.counter_digest(),
+            snapshot,
             MeasuredDemandSnapshot::new(
                 digest,
                 7,
@@ -692,20 +725,16 @@ mod tests {
                     function: 2,
                     visits: 0,
                 }],
-            )
-            .counter_digest(),
+            ),
         );
-        assert_eq!(digest, ModuleDigest::from_bytes(b"poly-module"));
-        assert_ne!(digest, ModuleDigest::from_bytes(b"poly-modulf"));
+        assert_eq!(digest, ModuleId::new("poly-module").unwrap());
+        assert_ne!(digest, ModuleId::new("poly-modulf").unwrap());
     }
 
     #[test]
     fn measured_snapshot_merge_preserves_multi_root_complete_multiset() {
-        let digest = ModuleDigest::from_bytes(b"poly-work");
-        let geometry = WorkloadGeometry::new(
-            Workload::queries(1),
-            b"work-lifecycle-geometry",
-        )
+        let digest = ModuleId::new("poly-work").unwrap();
+        let geometry = WorkloadGeometry::new(Workload::queries(1), "work-lifecycle-geometry")
         .unwrap();
         let snapshot = |root, first, second| {
             MeasuredDemandSnapshot::new(
@@ -1036,8 +1065,8 @@ mod tests {
 
     #[test]
     fn exact_activation_and_region_epochs_reach_a_running_solve() {
-        let host = ModuleDigest::from_bytes(b"feedback-ingest-host");
-        let artifact = ModuleDigest::from_bytes(b"feedback-ingest-artifact");
+        let host = ModuleId::new("feedback-ingest-host").unwrap();
+        let artifact = ModuleId::new("feedback-ingest-artifact").unwrap();
         let region = RegionTelemetryIdentity {
             activation: regional_activation(),
             artifact,
@@ -1109,9 +1138,9 @@ mod tests {
 
     #[test]
     fn exact_observations_of_another_host_never_enter_this_solve() {
-        let host = ModuleDigest::from_bytes(b"feedback-ingest-local-host");
-        let foreign = ModuleDigest::from_bytes(b"feedback-ingest-other-host");
-        let artifact = ModuleDigest::from_bytes(b"feedback-ingest-artifact");
+        let host = ModuleId::new("feedback-ingest-local-host").unwrap();
+        let foreign = ModuleId::new("feedback-ingest-other-host").unwrap();
+        let artifact = ModuleId::new("feedback-ingest-artifact").unwrap();
         let mut feedback = RuntimeHintFeedback::new();
         let mut environment = PlacementEnvironment::local();
         environment.host_identity = Some(host);

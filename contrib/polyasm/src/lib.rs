@@ -41,7 +41,7 @@ pub use self::{
         Module, Source, SourceLanguage,
     },
     result::Result,
-    verify::{always_block_starts, verify},
+    verify::{always_block_starts, always_scopes, verify},
 };
 pub use polyasm_format::{
     FORMAT_VERSION, HAS_SECTIONS, MAGIC, Section, SectionKind, executable,

@@ -84,8 +84,8 @@ fn published_evidence_binds_exact_assignment_visits() {
 #[test]
 fn exact_plan_fingerprint_binds_artifact_and_host_measurements() {
     let workload = Workload::queries(1);
-    let artifact = ModuleDigest::from_words([1, 2, 3, 4]);
-    let host = ModuleDigest::from_words([5, 6, 7, 8]);
+    let artifact = ModuleId::new("evidence-artifact-a").unwrap();
+    let host = ModuleId::new("evidence-host-a").unwrap();
     let activation = ActivationIdentity {
         device: None,
         lane: ExecutionLane::Wasm,
@@ -168,7 +168,7 @@ fn exact_plan_fingerprint_binds_artifact_and_host_measurements() {
         .region_telemetry
         .as_mut()
         .unwrap()
-        .artifact = ModuleDigest::from_words([0, 2, 3, 4]);
+        .artifact = ModuleId::new("evidence-artifact-b").unwrap();
     assert!(!plan.evidence().matches_assignments(&wrong_artifact));
 
     let mut wrong_host = plan.assignments().to_vec();
@@ -177,7 +177,7 @@ fn exact_plan_fingerprint_binds_artifact_and_host_measurements() {
         .region_telemetry
         .as_mut()
         .unwrap()
-        .host = ModuleDigest::from_words([4, 6, 7, 8]);
+        .host = ModuleId::new("evidence-host-b").unwrap();
     assert!(!plan.evidence().matches_assignments(&wrong_host));
 }
 
@@ -311,9 +311,7 @@ fn fingerprint_includes_full_target_identity() {
         let activation = ActivationIdentity {
             device: Some(String::from("same-device")),
             lane: ExecutionLane::OtherDevice,
-            runtime_fingerprint: Some(ModuleDigest::from_bytes(
-                b"same-device-runtime",
-            )),
+            runtime_fingerprint: Some(ModuleId::new("same-device-runtime").unwrap()),
             runtime_generation: 7,
             target: target.clone(),
             transport: String::from("same-transport"),
@@ -381,7 +379,7 @@ fn fingerprint_includes_full_target_identity() {
     let abi = fingerprint(abi_assignment);
     let mut runtime_generation = assignment(Target::Cuda);
     runtime_generation.placement.activation.runtime_fingerprint =
-        Some(ModuleDigest::from_bytes(b"different-device-runtime"));
+        Some(ModuleId::new("different-device-runtime").unwrap());
     let runtime_generation = fingerprint(runtime_generation);
     let mut candidate_decomposition = assignment(Target::Cuda);
     candidate_decomposition
@@ -449,11 +447,11 @@ fn fingerprint_commits_the_complete_measured_counter_multiset() {
         },
         visits: 1,
     };
-    let measured = |counter_multiset_digest| DemandEvidence::Measured {
-        counter_multiset_digest,
-        geometry_digest: ModuleDigest::from_bytes(b"same-geometry"),
-        module_digest: ModuleDigest::from_bytes(b"same-module"),
-        root_multiset_digest: ModuleDigest::from_bytes(b"same-roots"),
+    let measured = |measured_visits| DemandEvidence::Measured {
+        geometry: ModuleId::new("same-geometry").unwrap(),
+        measured_regions: 1,
+        measured_visits,
+        module_id: ModuleId::new("same-module").unwrap(),
         source_plan_epoch: 7,
     };
     let fingerprint = |demand| {
@@ -473,8 +471,5 @@ fn fingerprint_commits_the_complete_measured_counter_multiset() {
         )
     };
 
-    assert_ne!(
-        fingerprint(measured(ModuleDigest::from_bytes(b"counter-set-a"))),
-        fingerprint(measured(ModuleDigest::from_bytes(b"counter-set-b"))),
-    );
+    assert_ne!(fingerprint(measured(11)), fingerprint(measured(12)));
 }

@@ -119,8 +119,39 @@ impl Parser<'_> {
     }
 
     fn parse_binary(&mut self, level: usize) -> Result<Expression> {
-        let operand = self.parse_unary()?;
+        let operand = self.parse_cast()?;
         self.parse_binary_from(operand, level)
+    }
+
+    /// Reduces the Rust raw-pointer casts that bind tighter than any operator.
+    ///
+    /// Only a raw-pointer target is accepted: a scalar `as` conversion would
+    /// silently reinterpret bytes, which rule 27 refuses without an order.
+    fn parse_cast(&mut self) -> Result<Expression> {
+        let mut expression = self.parse_unary()?;
+        while self.language == SourceLanguage::Rust
+            && self.peek() == Some(Token::As)
+        {
+            let offset = self.offset();
+            self.cursor += 1;
+            self.expect(Token::Star)?;
+            let mutable = if self.take(Token::Const) {
+                false
+            } else {
+                self.expect(Token::Mut)?;
+                true
+            };
+            let pointee = self.parse_scalar_type()?;
+            expression = Expression {
+                kind: ExpressionKind::PointerCast {
+                    expression: Box::new(expression),
+                    mutable,
+                    pointee,
+                },
+                offset,
+            };
+        }
+        Ok(expression)
     }
 
     /// Climbs the language's precedence table from an already reduced operand.
@@ -163,6 +194,9 @@ impl Parser<'_> {
 
     fn parse_unary(&mut self) -> Result<Expression> {
         let rust = self.language == SourceLanguage::Rust;
+        if rust && matches!(self.peek(), Some(Token::Ampersand | Token::Star)) {
+            return self.parse_rust_pointer();
+        }
         let operator = match self.peek() {
             Some(Token::Bang) if rust => UnaryOperator::BitNot,
             Some(Token::Bang) => UnaryOperator::LogicalNot,
@@ -183,6 +217,31 @@ impl Parser<'_> {
         })
     }
 
+    /// Reduces a prefix `&name`, `&mut name` or `*pointer`.
+    ///
+    /// A reference is taken of a named place alone: the subset has no
+    /// temporary whose address could outlive the expression that made it.
+    fn parse_rust_pointer(&mut self) -> Result<Expression> {
+        let offset = self.offset();
+        if self.take(Token::Star) {
+            if self.unsafe_depth == 0 {
+                return Err(self.invalid());
+            }
+            let expression = self.parse_unary()?;
+            return Ok(Expression {
+                kind: ExpressionKind::Deref(Box::new(expression)),
+                offset,
+            });
+        }
+        self.expect(Token::Ampersand)?;
+        let mutable = self.take(Token::Mut);
+        let name = self.parse_identifier()?;
+        Ok(Expression {
+            kind: ExpressionKind::AddressOf { mutable, name },
+            offset,
+        })
+    }
+
     fn parse_primary(&mut self) -> Result<Expression> {
         let offset = self.offset();
         let kind = match self.peek() {
@@ -191,6 +250,18 @@ impl Parser<'_> {
                 let expression = self.parse_expression()?;
                 self.expect(Token::RightParenthesis)?;
                 return Ok(expression);
+            }
+            Some(Token::Unsafe) if self.language == SourceLanguage::Rust => {
+                self.cursor += 1;
+                self.unsafe_depth += 1;
+                let block = self.parse_rust_block();
+                self.unsafe_depth -= 1;
+                let block = block?;
+                let (true, Some(tail)) = (block.statements.is_empty(), block.tail)
+                else {
+                    return Err(self.invalid());
+                };
+                return Ok(tail);
             }
             Some(Token::If) if self.language == SourceLanguage::Rust => {
                 return match self.parse_rust_conditional()? {

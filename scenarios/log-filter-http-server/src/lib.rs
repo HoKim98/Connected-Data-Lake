@@ -7,12 +7,10 @@ use alloc::{boxed::Box, string::String};
 use core::pin::Pin;
 
 use serde::Deserialize;
-use wasm_direct_core::{export, path::PathBuf, result::Result};
-use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
-use wasm_direct_pipe::{
-    NodeInstance,
-    prelude::{Bytes, Node, Stream},
+use wasm_direct_core::{
+    epipe::AnonymousNodeInstance, export, path::PathBuf, result::Result,
 };
+use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 use wasm_direct_scenario_log_filter_pipe::build_pipeline;
 
 #[derive(Deserialize)]
@@ -79,7 +77,7 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     if sha256 {
         // sha256sum
         let node = ::wasm_direct_pipe_sha256sum::Sha256Sum {};
-        pipeline = Box::pin(node.call([NodeInstance::anonymous(pipeline)]));
+        pipeline = Box::pin(node.call([AnonymousNodeInstance::new(pipeline)]));
     }
 
     // complete

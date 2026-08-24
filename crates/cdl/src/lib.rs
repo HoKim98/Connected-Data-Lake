@@ -316,7 +316,7 @@ impl<'a, 'b> Bucket<'a, 'b> {
 
         // Remove the object root directory
         let path = get_object_root_path(bucket_key)?;
-        fs::unlink(&path).await?;
+        fs::rmdir(&path).await?;
 
         // Unregister the object root
         let access_key = cdl.access_key();

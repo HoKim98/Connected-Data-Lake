@@ -2,7 +2,11 @@ extern crate alloc;
 
 use alloc::vec;
 
-use polyasm::{ByteOrder, Function, Instruction, Module, Syscall, ValueType};
+use polyasm::{
+    ByteOrder, Function, Instruction, Module, Syscall, ValueType,
+};
+
+use crate::{always, error::Result};
 
 /// Bytes transferred by the canonical eDMA/ePipe hello-world module.
 pub const HELLO_MESSAGE: &[u8] = b"Hello, PolyASM!\n";
@@ -11,10 +15,12 @@ pub const HELLO_MESSAGE: &[u8] = b"Hello, PolyASM!\n";
 ///
 /// The bytecode stores the message in fixed guest memory, writes it to eDMA
 /// endpoint `1`, reads it back at a different offset, and sends the result to
-/// ePipe channel `1`.
-pub fn hello() -> Module {
+/// ePipe channel `1`. Its compiler-issued `Always` evidence is derived and
+/// preserved exactly as a compiled source module's is, so every engine can
+/// lower the callable root and its statement scopes.
+pub fn hello() -> Result<Module> {
     let mut module = Module::new(1);
-    module.push_function(Function::new(
+    let mut function = Function::new(
         "hello",
         vec![],
         None,
@@ -61,8 +67,10 @@ pub fn hello() -> Module {
             Instruction::syscall(3, 0, Syscall::EpipeSend),
             Instruction::return_void(),
         ],
-    ));
-    module
+    );
+    module.push_function(function);
+    always::derive_and_preserve(&mut module)?;
+    Ok(module)
 }
 
 #[cfg(test)]
@@ -73,7 +81,7 @@ mod tests {
 
     #[test]
     fn hello_is_deterministic_verified_poly_bytecode() {
-        let module = hello();
+        let module = hello().unwrap();
         verify(&module).unwrap();
         let first = encode(&module).unwrap();
         let second = encode(&module).unwrap();

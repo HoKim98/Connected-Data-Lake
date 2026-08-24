@@ -8,10 +8,10 @@ use polyasm_runtime::{
     polyasm_compiler::{
         ActivationIdentity, BuiltinCost, CandidateAvailabilityReason,
         DemandRoot, ExecutionLane, GlobalPlacementProof, GuestPlacementPlanner,
-        ModuleDigest, PaperIndis2026, RegionAssignment,
+        ModuleId, PaperIndis2026, RegionAssignment,
         RegionTelemetryIdentity, RegionTelemetrySample,
         environment::{ActivationTelemetrySample, MetricKind, MetricOrigin},
-        lower_module, specialize_closed_calls,
+        lower_module, module_artifact_id, specialize_closed_calls,
         target::Target,
     },
 };
@@ -54,7 +54,7 @@ pub(super) fn run_lane_qualifications() -> Result<(), Error> {
 fn qualify_lane(
     lane: ExecutionLane,
     challenge: u32,
-    host: ModuleDigest,
+    host: ModuleId,
 ) -> Result<(), Error> {
     let module = qualification_module(challenge);
     let mut placement = map_result(AutoPlacement::local(
@@ -225,7 +225,7 @@ fn declare_isolated_environment(
     module: &Module,
     placement: &mut AutoPlacement,
     selected: ExecutionLane,
-    host: ModuleDigest,
+    host: ModuleId,
 ) -> Result<(ActivationIdentity, RegionTelemetryIdentity), Error> {
     placement.environment_mut().host_identity = Some(host);
     let mut sequence = 1_u64;
@@ -246,10 +246,7 @@ fn declare_isolated_environment(
         sequence = sequence.saturating_add(1);
     }
 
-    let artifact = ModuleDigest::from_bytes(
-        &polyasm_runtime::polyasm::encode(module)
-            .map_err(|_| invalid_input())?,
-    );
+    let artifact = module_artifact_id(module).ok_or_else(invalid_input)?;
     let graph = specialize_closed_calls(
         &lower_module(module).map_err(|_| invalid_input())?,
     )

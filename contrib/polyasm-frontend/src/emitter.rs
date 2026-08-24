@@ -1,11 +1,11 @@
 extern crate alloc;
 
-use alloc::{format, vec::Vec};
+use alloc::vec::Vec;
 
 use polyasm::{
-    DebugLocation, DebugScope, Function, Hint, Instruction as PolyInstruction,
-    Module, Opcode, Register as PolyRegister, Source, SourceLanguage,
-    UNUSED_REGISTER, ValueType, limits,
+    AlwaysScopeKind, ByteOrder, DebugLocation, DebugScope, Function, Hint,
+    Instruction as PolyInstruction, Module, Opcode, Register as PolyRegister,
+    Source, SourceLanguage, UNUSED_REGISTER, ValueType, limits,
 };
 use wasm_direct_core::{error::bail, result::Result};
 
@@ -13,44 +13,50 @@ use crate::{
     ast::{BinaryOperator, ScalarType},
     ir::{Instruction, LoweredFunction, LoweredProgram, Register},
     options::CompileOptions,
+    preprocess::Preprocessed,
 };
 
 /// Emits a linked source program as a self-contained PolyASM module.
+///
+/// Every unit the preprocessor opened is retained under a debug profile, so a
+/// `#include` line and the unit it named are both recoverable, and each
+/// instruction's location names the unit that actually produced it.
 pub(crate) fn emit(
     program: LoweredProgram,
-    source: &str,
+    unit: &Preprocessed,
     language: SourceLanguage,
     options: CompileOptions,
 ) -> Result<Module> {
-    if source.len() > limits::MAX_SOURCE_BYTES {
-        bail!(InvalidInput, "source debug record exceeds encoding limits")
-    }
     if program.functions.len() > limits::MAX_FUNCTIONS {
         bail!(InvalidInput, "source contains too many functions")
     }
 
     let mut module = Module::new(1);
-    let source_index = if options.includes_debug_info() {
-        let extension = match language {
-            SourceLanguage::C => "c",
-            SourceLanguage::Cpp => "cpp",
-            SourceLanguage::Rust => "rs",
-        };
-        let path = format!("module.{extension}");
-        if path.len() > limits::MAX_PATH_BYTES {
-            bail!(InvalidInput, "debug source path exceeds encoding limits")
+    let mut sources = Vec::new();
+    if options.includes_debug_info() {
+        sources
+            .try_reserve_exact(unit.units().len())
+            .map_err(|_| wasm_direct_core::error::error!(OutOfMemory))?;
+        for retained in unit.units() {
+            if retained.contents.len() > limits::MAX_SOURCE_BYTES {
+                bail!(
+                    InvalidInput,
+                    "source debug record exceeds encoding limits"
+                )
+            }
+            if retained.path.len() > limits::MAX_PATH_BYTES {
+                bail!(InvalidInput, "debug source path exceeds encoding limits")
+            }
+            sources.push(module.push_source(Source::new(
+                language,
+                retained.path.clone(),
+                retained.contents.as_bytes().to_vec(),
+            )));
         }
-        Some(module.push_source(Source::new(
-            language,
-            path,
-            source.as_bytes().to_vec(),
-        )))
-    } else {
-        None
-    };
+    }
 
     for function in program.functions {
-        module.push_function(emit_function(function, source, source_index)?);
+        module.push_function(emit_function(function, unit, &sources)?);
     }
     module.set_entry(program.entry);
     polyasm::verify(&module).map_err(|_| {
@@ -64,8 +70,8 @@ pub(crate) fn emit(
 
 fn emit_function(
     function: LoweredFunction,
-    source: &str,
-    source_index: Option<u32>,
+    unit: &Preprocessed,
+    sources: &[u32],
 ) -> Result<Function> {
     let LoweredFunction {
         hints,
@@ -97,13 +103,32 @@ fn emit_function(
         register_types,
         code,
     );
+
+    // A source `fn` is one callable scope holding one statement scope per
+    // retained instruction. The frontend decides no target, so it reports the
+    // whole partition and excludes no capability; the analyzer downstream
+    // reproves every bit from the decoded graph.
+    let Some(scopes) = polyasm::always_scopes(
+        &output,
+        AlwaysScopeKind::Function,
+        polyasm::ALWAYS_CAPABILITY_MASK,
+    ) else {
+        bail!(
+            InvalidInput,
+            "function has no representable Always scope partition"
+        )
+    };
+    for scope in scopes {
+        output.push_always_scope(scope);
+    }
+
     for hint in hints {
         output
             .push_hint(Hint::new(hint.kind, hint.start, hint.end, hint.value));
     }
 
-    if let Some(source_index) = source_index {
-        output.set_source(Some(source_index));
+    if let Some(&primary) = sources.first() {
+        output.set_source(Some(primary));
         output.push_debug_scope(DebugScope::new(None));
         for (pc, instruction) in instructions.iter().enumerate() {
             let pc = u32::try_from(pc).map_err(|_| {
@@ -112,13 +137,11 @@ fn emit_function(
                     "too many debug locations"
                 )
             })?;
-            let (line, column) = source_position(source, instruction.offset());
-            output.push_location(DebugLocation::new(
-                pc,
-                source_index,
-                line,
-                column,
-            ));
+            let (retained, line, column) = unit.position(instruction.offset());
+            let Some(&source) = sources.get(retained as usize) else {
+                bail!(InvalidData, "debug location names no retained unit")
+            };
+            output.push_location(DebugLocation::new(pc, source, line, column));
         }
     }
     Ok(output)
@@ -176,6 +199,33 @@ fn emit_instructions(
                 value_type(ty),
                 register(destination)?,
                 constant_bits(ty, value),
+            ),
+            // Rule 27 leaves `polyasm-unknown-unknown` without a native byte
+            // order, so a whole-scalar slot access names the container's own
+            // little order; no byte view is reinterpreted here.
+            Instruction::Load {
+                address,
+                destination,
+                ty,
+                ..
+            } => PolyInstruction::load(
+                ByteOrder::Little,
+                value_type(ty),
+                register(destination)?,
+                register(address)?,
+                0,
+            ),
+            Instruction::Store {
+                address,
+                source,
+                ty,
+                ..
+            } => PolyInstruction::store(
+                ByteOrder::Little,
+                value_type(ty),
+                register(address)?,
+                register(source)?,
+                0,
             ),
             Instruction::Move {
                 destination,
@@ -269,20 +319,6 @@ fn emit_call(
     })
 }
 
-fn source_position(source: &str, offset: usize) -> (u32, u32) {
-    let mut column = 1_u32;
-    let mut line = 1_u32;
-    for &byte in &source.as_bytes()[..offset.min(source.len())] {
-        if byte == b'\n' {
-            column = 1;
-            line = line.saturating_add(1);
-        } else {
-            column = column.saturating_add(1);
-        }
-    }
-    (line, column)
-}
-
 #[inline]
 const fn constant_bits(ty: ScalarType, value: u64) -> i64 {
     match ty {
@@ -340,7 +376,7 @@ const fn value_type(ty: ScalarType) -> ValueType {
 
 #[cfg(test)]
 mod tests {
-    use polyasm::{HintKind, Opcode, SourceLanguage};
+    use polyasm::{AlwaysScopeKind, HintKind, Opcode, SourceLanguage};
 
     use crate::{lowering::lower, options::CompileOptions, parser::parse};
 
@@ -368,6 +404,34 @@ mod tests {
         assert_eq!(module.functions()[0].hints()[0].kind, HintKind::Machine);
         for function in module.functions() {
             assert_eq!(function.locations().len(), function.code().len());
+
+            // Every emitted `fn` is one automatic callable scope over one
+            // automatic scope per statement the partition retains, which is
+            // every instruction that does not terminate its own block.
+            let scopes = function.always_scopes();
+            let statements = function
+                .code()
+                .iter()
+                .filter(|instruction| {
+                    !matches!(
+                        instruction.opcode,
+                        Opcode::Branch
+                            | Opcode::BranchIf
+                            | Opcode::PortableFallback
+                            | Opcode::Return
+                            | Opcode::Trap
+                    )
+                })
+                .count();
+            assert_eq!(scopes.len(), statements + 1);
+            assert_eq!(scopes[0].kind(), AlwaysScopeKind::Function);
+            assert_eq!(scopes[0].block(), u32::MAX);
+            assert_eq!(scopes[0].instruction(), u32::MAX);
+            assert!(
+                scopes[1..]
+                    .iter()
+                    .all(|scope| scope.kind() == AlwaysScopeKind::Statement)
+            );
         }
     }
 

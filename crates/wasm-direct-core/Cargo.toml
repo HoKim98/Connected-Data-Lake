@@ -26,7 +26,7 @@ alloc = [
     "dep:slab",
     "futures/alloc",
     "hex?/alloc",
-    "itertools/use_alloc",
+    "itertools?/use_alloc",
     "jiff/alloc",
     "serde?/alloc",
     "serde-json?/alloc",
@@ -50,7 +50,7 @@ std = [
     "getrandom?/std",
     "gimli?/std",
     "hex?/std",
-    "itertools/use_std",
+    "itertools?/use_std",
     "jiff/std",
     "lalrpop-util?/std",
     "libc?/std",
@@ -165,7 +165,11 @@ dylib-native = ["dep:libloading", "object?/read", "std"]
 #     "wasmtime?/component-model-async",
 # ]
 dylib-wasm-wamr = ["runtime", "wamr"]
-dylib-wasm-wasmer = ["runtime", "wasmer", "wasmer?/experimental-async"]
+dylib-wasm-wasmer = [
+    "runtime",
+    "wasmer?/experimental-async",
+    "wasmer-compiler-cranelift",
+]
 dylib-wasm-wasmtime = [
     "dep:byte-unit",
     "runtime",
@@ -228,7 +232,8 @@ epipe-parser = [
 epipe-runtime = ["epipe", "serde?/derive"]
 
 # Lang items
-foreign-lang-items = [] # the linked artifact owns `panic_impl` and the allocator
+# the linked artifact owns `panic_impl` and the allocator
+foreign-lang-items = []
 
 # Macros
 derive = []

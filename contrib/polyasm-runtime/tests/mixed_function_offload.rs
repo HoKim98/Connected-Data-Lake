@@ -1,14 +1,14 @@
 use std::process::Command;
 
 use polyasm::{
-    ByteOrder, Function, Instruction, Module, Opcode, Syscall, ValueType,
+    ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, ByteOrder, Function,
+    Instruction, Module, Opcode, Syscall, ValueType,
 };
 use polyasm_compiler::{
     ActivationIdentity, ActivationTelemetrySample, BuiltinCost,
     CandidateAvailability, Capability, DemandRoot, ExecutionLane,
-    FunctionAnalyzer, GlobalPlacementProof, GuestPlacementPlanner,
-    ModuleDigest, PlacementCandidate, RegionAssignment, RegionTelemetrySample,
-    Workload,
+    FunctionAnalyzer, GlobalPlacementProof, GuestPlacementPlanner, ModuleId,
+    PlacementCandidate, RegionAssignment, RegionTelemetrySample, Workload,
     capability::RejectionReason,
     environment::{MetricKind, MetricOrigin},
     graph::{
@@ -22,7 +22,6 @@ use polyasm_runtime::{
 };
 
 #[test]
-#[ignore = "requires privileged raw Linux BPF_PROG_LOAD and BPF_PROG_TEST_RUN"]
 fn one_run_globally_places_and_executes_every_tier_one_lane() {
     const TEST_NAME: &str =
         "one_run_globally_places_and_executes_every_tier_one_lane";
@@ -183,7 +182,7 @@ fn run_as_root(test_name: &str) -> bool {
         .arg(std::format!("{CHILD}=1"))
         .arg(executable)
         .arg(test_name)
-        .args(["--exact", "--ignored", "--nocapture"])
+        .args(["--exact", "--nocapture"])
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -365,8 +364,8 @@ fn configure_exact_region_measurements(
     placement: &mut AutoPlacement,
 ) {
     placement.environment_mut().host_identity =
-        Some(ModuleDigest::from_bytes(b"mixed-runtime-host"));
-    let artifact = ModuleDigest::from_bytes(&polyasm::encode(module).unwrap());
+        Some(ModuleId::new("mixed-runtime-host").unwrap());
+    let artifact = polyasm_compiler::module_artifact_id(module).unwrap();
     let graph =
         specialize_closed_calls(&lower_module(module).unwrap()).unwrap();
     let entry = graph.entry.unwrap();
@@ -696,7 +695,7 @@ fn mixed_guest() -> Module {
     ));
     module.push_function(verilog_function());
     module.push_function(constant_function("universal", ValueType::I32, 19));
-    module.push_function(Function::new(
+    module.push_function(explicit_function(
         "wasm_only",
         vec![],
         Some(ValueType::F32),
@@ -722,7 +721,7 @@ fn mixed_guest() -> Module {
 }
 
 fn entry() -> Function {
-    Function::new(
+    explicit_function(
         "polyasm_entry",
         vec![],
         Some(ValueType::I32),
@@ -762,7 +761,7 @@ fn memory_function(
     address: i64,
     value: i64,
 ) -> Function {
-    Function::new(
+    explicit_function(
         name,
         vec![],
         Some(ty),
@@ -778,7 +777,7 @@ fn memory_function(
 }
 
 fn constant_function(name: &str, ty: ValueType, value: i64) -> Function {
-    Function::new(
+    explicit_function(
         name,
         vec![],
         Some(ty),
@@ -791,7 +790,7 @@ fn constant_function(name: &str, ty: ValueType, value: i64) -> Function {
 }
 
 fn verilog_function() -> Function {
-    Function::new(
+    explicit_function(
         "verilog_only",
         vec![ValueType::I32, ValueType::I32],
         Some(ValueType::I32),
@@ -808,7 +807,7 @@ fn verilog_function() -> Function {
 }
 
 fn epipe_function() -> Function {
-    Function::new(
+    explicit_function(
         "epipe_user",
         vec![],
         Some(ValueType::U64),
@@ -821,4 +820,52 @@ fn epipe_function() -> Function {
             Instruction::return_(ValueType::U64, 3),
         ],
     )
+}
+
+fn explicit_function(
+    name: &str,
+    params: Vec<ValueType>,
+    result: Option<ValueType>,
+    registers: Vec<ValueType>,
+    code: Vec<Instruction>,
+) -> Function {
+    let mut function = Function::new(name, params, result, registers, code);
+    function.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        ALWAYS_CAPABILITY_MASK,
+    ));
+    let starts = polyasm::always_block_starts(&function)
+        .expect("block starts must be representable");
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let body_end = end
+            - u32::from(
+                end.checked_sub(1)
+                    .and_then(|pc| function.code().get(pc as usize))
+                    .is_some_and(|instruction| {
+                        matches!(
+                            instruction.opcode,
+                            Opcode::Branch
+                                | Opcode::BranchIf
+                                | Opcode::PortableFallback
+                                | Opcode::Return
+                                | Opcode::Trap
+                        )
+                    }),
+            );
+        for pc in start..body_end {
+            function.push_always_scope(AlwaysScope::new(
+                AlwaysScopeKind::Statement,
+                block as u32,
+                pc - start,
+                ALWAYS_CAPABILITY_MASK,
+            ));
+        }
+    }
+    function
 }

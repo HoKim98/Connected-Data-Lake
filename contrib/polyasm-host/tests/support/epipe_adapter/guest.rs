@@ -128,7 +128,10 @@ pub(super) fn run() {
     .unwrap();
 
     let bytes = fs::read(module_path).unwrap();
-    let module_digest = ModuleDigest::from_bytes(&bytes);
+    let module_id = polyasm_runtime::polyasm_compiler::module_artifact_id(
+        &polyasm_runtime::polyasm::decode(&bytes).unwrap(),
+    )
+    .unwrap();
     let mut interpreter = EPipeInterpreter::<EPipeSize>::try_empty().unwrap();
     interpreter.register(RegionsrcBuilder::default());
     interpreter.register(NoopBuilder::default());
@@ -229,7 +232,7 @@ pub(super) fn run() {
                             return Err(invalid_input());
                         };
                         if region.activation != candidate.activation
-                            || region.artifact != module_digest
+                            || region.artifact != module_id
                             || region.block != prepared.block
                             || region.function != prepared.function
                             || region.host != observed_host
@@ -452,13 +455,15 @@ pub(super) fn run() {
                     true,
                 )?
                 .ok_or_else(invalid_input)?;
+                let preparations = preparations.len();
+                let executions = executions.len();
                 Ok((
                     terminal,
                     candidates,
                     counts,
                     evidence,
-                    preparations.len(),
-                    executions.len(),
+                    preparations,
+                    executions,
                 ))
             })
             .unwrap();
@@ -477,9 +482,9 @@ pub(super) fn run() {
             WorkOutputIdentity::u64(expected_fold_value),
         )
         .unwrap();
-    assert_eq!(receipt.module_digest(), module_digest);
+    assert_eq!(receipt.module_id(), module_id);
     println!(
-        "POLYASM_EPIPE_TERMINAL v=5 work_id={EPIPE_CONSUME_WORK_ID} artifact={module_digest} output_identity={} oracle_identity={} role=consumer origin=guest run_tag={} observed_bytes={} fold={} fold_value={} capability={} region_bytes={} chunk_bytes={} ring_capacity={} pool_min_chunks={} timeout_ms={} hybrid=true plan_optimal=true integrity=verified preparations={preparations} executions={executions} candidate_ebpf_kernel_retained={} candidate_ebpf_kernel_ready={} candidate_ebpf_kernel_prepare_rejected={} candidate_ebpf_user_retained={} candidate_ebpf_user_ready={} candidate_verilog_emulator_retained={} candidate_verilog_emulator_ready={} candidate_wasm_retained={} candidate_wasm_internal={} ebpf_prepared={} ebpf_attempted={} ebpf_completed={} ebpf_kernel_completed={} ebpf_user_completed={} verilog_emulator_prepared={} verilog_emulator_attempted={} verilog_emulator_completed={} wasm_prepared={} wasm_attempted={} wasm_completed={} terminal=success",
+        "POLYASM_EPIPE_TERMINAL v=5 work_id={EPIPE_CONSUME_WORK_ID} artifact={module_id} output_identity={} oracle_identity={} role=consumer origin=guest run_tag={} observed_bytes={} fold={} fold_value={} capability={} region_bytes={} chunk_bytes={} ring_capacity={} pool_min_chunks={} timeout_ms={} hybrid=true plan_optimal=true integrity=verified preparations={preparations} executions={executions} candidate_ebpf_kernel_retained={} candidate_ebpf_kernel_ready={} candidate_ebpf_kernel_prepare_rejected={} candidate_ebpf_user_retained={} candidate_ebpf_user_ready={} candidate_verilog_emulator_retained={} candidate_verilog_emulator_ready={} candidate_wasm_retained={} candidate_wasm_internal={} ebpf_prepared={} ebpf_attempted={} ebpf_completed={} ebpf_kernel_completed={} ebpf_user_completed={} verilog_emulator_prepared={} verilog_emulator_attempted={} verilog_emulator_completed={} wasm_prepared={} wasm_attempted={} wasm_completed={} terminal=success",
         receipt.output(),
         receipt.oracle(),
         terminal.run_tag,

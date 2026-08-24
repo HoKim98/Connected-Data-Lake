@@ -29,6 +29,7 @@ HTTP_CLIENT_TIMEOUT_SECONDS = 30.0
 PROCESS_GROUP_TERM_GRACE_SECONDS = 0.25
 PROCESS_GROUP_CLEANUP_SECONDS = 1.0
 PROCESS_GROUP_KILL = Path("/usr/bin/kill")
+POLYASM_MAX_INSTRUCTIONS_PER_INVOCATION = 100_000_000
 BPF_PROGRAM_TYPES = ("socket_filter", "xdp")
 LANE_FIELDS = {
     "ebpf-kernel": "selected_lane_ebpf_kernel_completed",
@@ -602,6 +603,8 @@ def gateway(args: argparse.Namespace, binary: Path, engine: str, modules: Path,
     ]
     if engine == "polyasm":
         command += [
+            "--polyasm-max-instructions-per-invocation",
+            str(POLYASM_MAX_INSTRUCTIONS_PER_INVOCATION),
             "--polyasm-max-poll-calls-per-request", "1000000",
             "--polyasm-max-heap-alloc-calls-per-request", "1000000",
             "--polyasm-max-heap-dealloc-calls-per-request", "1000000",

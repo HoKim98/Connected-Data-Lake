@@ -45,9 +45,9 @@ pub use self::{
     error::{Error, ErrorKind, Result},
     feedback::{
         MAX_RUNTIME_PROFILES, MAX_RUNTIME_SAMPLES_PER_EPOCH,
-        MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleDigest,
-        RuntimeFeedbackError, RuntimeFeedbackUpdate, RuntimeHintFeedback,
-        RuntimeProfile, WorkloadGeometry,
+        MODULE_ID_BYTES, MeasuredDemandSnapshot, MeasuredRegionCounter,
+        ModuleId, RuntimeFeedbackError, RuntimeFeedbackUpdate, RuntimeHintFeedback,
+        RuntimeProfile, WorkloadGeometry, module_artifact_id,
     },
     graph::{Function, Module},
     lower::{lower_function, lower_module, lower_module_with_block_starts},
@@ -60,7 +60,7 @@ pub use self::{
         GlobalPlacementConstraints, GlobalPlacementEvidence,
         GlobalPlacementProof, GlobalSelection, GuestCandidateGraphs,
         GuestPlacement, GuestPlacementPlanner, RegionAssignment,
-        root_multiset_digest, validate_measured_root_counters,
+        validate_measured_root_counters,
     },
     target::Target,
     telemetry::{

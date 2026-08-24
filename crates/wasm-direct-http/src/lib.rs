@@ -697,7 +697,8 @@ where
     }
 
     /// Downloads thread-safe chunks as a stream. If part of the buffer is
-    /// consumed, the remainder is returned.
+    /// consumed, the remainder is returned. A `Content-Length` body is emitted
+    /// verbatim; chunk framing is parsed only for a chunked transfer.
     ///
     /// The command does not handle the connection lifetime. All content is
     /// assumed to be downloaded.
@@ -709,22 +710,72 @@ where
 
         // create a new buffer
         let remaining = self.payload_remaining();
-        let mut buf = BytesMut::with_capacity(remaining.to_usize_or_max());
+        let chunked = self.chunk_mode.chunked;
+        let capacity = if chunked {
+            remaining
+        } else {
+            remaining.min(const { CHUNK_SIZE.to_u64() })
+        };
+        let mut buf = BytesMut::with_capacity(capacity.to_usize_or_max());
 
         // consume the cached buffer ahead
         buf.extend_from_slice(self.take_payload());
 
         // detach
         let fd = self.fd;
-        let content_length = match self.content_length() {
-            0 => u64::MAX, // unsized
-            size => size,  // sized
-        };
+        let content_length = self.content_length();
         let mut payload_used = self.payload_used;
         self.payload_used = self.content_length();
 
         #[stream]
         async move {
+            if !chunked {
+                let mut remaining =
+                    match content_length.checked_sub(payload_used) {
+                        Some(remaining) => remaining,
+                        None => {
+                            yield Err(error!(
+                                InvalidData,
+                                "Invalid HTTP body stream",
+                            ));
+                            return;
+                        }
+                    };
+
+                if !buf.is_empty() {
+                    yield Ok(buf.split().freeze());
+                }
+
+                while remaining != 0 {
+                    let count = remaining.min(const { CHUNK_SIZE.to_u64() });
+                    let recv =
+                        match builtins::socket::recv(fd, &mut buf, count, true)
+                            .await
+                        {
+                            Ok(0) => {
+                                yield Err(error!(
+                                    UnexpectedEof,
+                                    "incomplete Content-Length HTTP body",
+                                ));
+                                return;
+                            }
+                            Ok(recv) => recv,
+                            Err(error) => {
+                                yield Err(error);
+                                return;
+                            }
+                        };
+                    remaining -= recv;
+                    payload_used = payload_used.saturating_add(recv);
+                    yield Ok(buf.split().freeze());
+                }
+                return;
+            }
+
+            let content_length = match content_length {
+                0 => u64::MAX, // unsized
+                size => size,  // sized
+            };
             loop {
                 // parse a chunk
                 match ::httparse::parse_chunk_size(&buf) {

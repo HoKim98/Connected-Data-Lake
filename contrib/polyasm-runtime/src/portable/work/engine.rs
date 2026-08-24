@@ -281,10 +281,10 @@ where
     }
 
     #[cfg(feature = "compiler")]
-    pub(super) fn module_digest(&self) -> ModuleDigest {
+    pub(super) fn module_id(&self) -> ModuleId {
         match self {
-            Self::Hybrid(state) => state.executor.module_digest(),
-            Self::Portable(_) => ModuleDigest::ZERO,
+            Self::Hybrid(state) => state.executor.module_id(),
+            Self::Portable(_) => ModuleId::NONE,
         }
     }
 
@@ -386,7 +386,7 @@ where
             .map_err(|_| missing_demand_bounds())?;
         if observed.plan_epoch() != state.executor.plan_epoch()
             || demand.expected.plan_epoch() >= observed.plan_epoch()
-            || observed.module_digest() != demand.expected.module_digest()
+            || observed.module_id() != demand.expected.module_id()
             || observed.geometry() != demand.expected.geometry()
             || observed.roots() != demand.expected.roots()
             || observed.counters() != demand.expected.counters()

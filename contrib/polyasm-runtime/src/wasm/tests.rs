@@ -37,7 +37,7 @@ fn explicit_function(
         ALWAYS_CAPABILITY_MASK,
     ));
     let starts = polyasm::always_block_starts(&function)
-        .expect("test fixture must have representable block starts");
+        .expect("block starts must be representable");
     for (block, &start) in starts.iter().enumerate() {
         let end = starts
             .get(block + 1)

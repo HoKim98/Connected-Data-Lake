@@ -9,7 +9,7 @@ use polyasm::{
 use polyasm_compiler::environment::TelemetrySample;
 use polyasm_compiler::{
     BuiltinCost, Capability, DemandRoot, ExecutionLane, GlobalPlacementProof,
-    GuestPlacementPlanner, LaneTargetCost, ModuleDigest, PlacementCandidate,
+    GuestPlacementPlanner, LaneTargetCost, ModuleId, PlacementCandidate,
     RegionTelemetrySample,
     environment::{
         ActivationTelemetrySample, DeviceClass, DeviceResource, MetricKind,
@@ -25,8 +25,9 @@ use crate::{
 
 use super::*;
 
-const TEST_DEVICE_RUNTIME_FINGERPRINT: ModuleDigest =
-    ModuleDigest::from_words([0x7465_7374, 1, 2, 3]);
+fn test_device_runtime_fingerprint() -> ModuleId {
+    ModuleId::new("auto-test-device-runtime").expect("valid runtime name")
+}
 const DESELECTED_EXACT_NS: u64 = 1_000_000;
 
 fn scope_explicit_function(function: &mut Function, root_capabilities: u32) {
@@ -38,7 +39,7 @@ fn scope_explicit_function(function: &mut Function, root_capabilities: u32) {
         root_capabilities,
     ));
     let starts = polyasm::always_block_starts(function)
-        .expect("test fixture must have representable block starts");
+        .expect("block starts must be representable");
     for (block, &start) in starts.iter().enumerate() {
         let end = starts
             .get(block + 1)
@@ -146,7 +147,7 @@ fn prepared_fpga_placement() -> AutoPlacement {
     let target = Target::Verilog(String::from(AUTO_FPGA_TARGET));
     placement.environment_mut().devices.insert(
         DeviceResource::new("fpga0", DeviceClass::Fpga, vec![target.clone()])
-            .with_runtime_fingerprint(TEST_DEVICE_RUNTIME_FINGERPRINT)
+            .with_runtime_fingerprint(test_device_runtime_fingerprint())
             .unwrap(),
     );
     push_exact_region_measurements(
@@ -177,7 +178,7 @@ fn push_exact_region_measurements<F>(
     F: Fn(&PlacementCandidate) -> Option<u64>,
 {
     placement.environment_mut().host_identity =
-        Some(ModuleDigest::from_bytes(b"runtime-auto-test-host"));
+        Some(ModuleId::new("runtime-auto-test-host").unwrap());
     let samples = retained_candidates(module, placement)
         .iter()
         .filter_map(|candidate| {
@@ -242,7 +243,7 @@ fn retained_candidates(
     module: &Module,
     placement: &AutoPlacement,
 ) -> Vec<PlacementCandidate> {
-    let artifact = ModuleDigest::from_bytes(&polyasm::encode(module).unwrap());
+    let artifact = polyasm_compiler::module_artifact_id(module).unwrap();
     let graph =
         specialize_closed_calls(&lower_module(module).unwrap()).unwrap();
     let entry = graph.entry.unwrap();
@@ -335,8 +336,8 @@ impl PreparedDeviceRuntime for PreparedVerilogRuntime {
         &self.device_id
     }
 
-    fn runtime_fingerprint(&self) -> ModuleDigest {
-        TEST_DEVICE_RUNTIME_FINGERPRINT
+    fn runtime_fingerprint(&self) -> ModuleId {
+        test_device_runtime_fingerprint()
     }
 
     fn supports(&self, target: &Target) -> bool {
@@ -422,8 +423,8 @@ impl PreparedDeviceRuntime for PreparedEbpfRuntime {
         &self.device_id
     }
 
-    fn runtime_fingerprint(&self) -> ModuleDigest {
-        TEST_DEVICE_RUNTIME_FINGERPRINT
+    fn runtime_fingerprint(&self) -> ModuleId {
+        test_device_runtime_fingerprint()
     }
 
     fn supports(&self, target: &Target) -> bool {
@@ -504,8 +505,8 @@ impl PreparedDeviceRuntime for FailRetainRuntime {
         "fpga0"
     }
 
-    fn runtime_fingerprint(&self) -> ModuleDigest {
-        TEST_DEVICE_RUNTIME_FINGERPRINT
+    fn runtime_fingerprint(&self) -> ModuleId {
+        test_device_runtime_fingerprint()
     }
 
     fn supports(&self, target: &Target) -> bool {
@@ -577,8 +578,8 @@ impl PreparedDeviceRuntime for CountingRuntime {
         "fpga0"
     }
 
-    fn runtime_fingerprint(&self) -> ModuleDigest {
-        TEST_DEVICE_RUNTIME_FINGERPRINT
+    fn runtime_fingerprint(&self) -> ModuleId {
+        test_device_runtime_fingerprint()
     }
 
     fn supports(&self, target: &Target) -> bool {
@@ -637,8 +638,8 @@ impl PreparedDeviceRuntime for BeginFailureRuntime {
         "fpga0"
     }
 
-    fn runtime_fingerprint(&self) -> ModuleDigest {
-        TEST_DEVICE_RUNTIME_FINGERPRINT
+    fn runtime_fingerprint(&self) -> ModuleId {
+        test_device_runtime_fingerprint()
     }
 
     fn supports(&self, target: &Target) -> bool {
@@ -695,8 +696,8 @@ impl PreparedDeviceRuntime for TrackingRuntime {
         &self.device_id
     }
 
-    fn runtime_fingerprint(&self) -> ModuleDigest {
-        TEST_DEVICE_RUNTIME_FINGERPRINT
+    fn runtime_fingerprint(&self) -> ModuleId {
+        test_device_runtime_fingerprint()
     }
 
     fn supports(&self, target: &Target) -> bool {
@@ -1033,17 +1034,17 @@ fn regional_cost_ignores_broad_activation_execution_telemetry() {
     module.push_function(function);
     let mut placement = AutoPlacement::local(Workload::queries(1)).unwrap();
     placement.environment_mut().kernel_runtime_fingerprint =
-        Some(TEST_DEVICE_RUNTIME_FINGERPRINT);
+        Some(test_device_runtime_fingerprint());
     placement.environment_mut().host_identity =
-        Some(ModuleDigest::from_bytes(b"runtime-auto-test-host"));
+        Some(ModuleId::new("runtime-auto-test-host").unwrap());
     let kernel_fingerprint = placement.environment().kernel_runtime_fingerprint;
     let activation =
         |lane, transport: &str| polyasm_compiler::ActivationIdentity {
             device: None,
             lane,
             runtime_fingerprint: (lane == ExecutionLane::EbpfKernel)
-                .then_some(kernel_fingerprint.unwrap_or(ModuleDigest::ZERO))
-                .filter(|fingerprint| *fingerprint != ModuleDigest::ZERO),
+                .then_some(kernel_fingerprint.unwrap_or(ModuleId::NONE))
+                .filter(|fingerprint| *fingerprint != ModuleId::NONE),
             runtime_generation: 2,
             target: Target::Ebpf,
             transport: String::from(transport),
@@ -1211,7 +1212,7 @@ fn public_reserved_cpu_device_never_executes_as_the_internal_emulator() {
             DeviceClass::Cpu,
             vec![target],
         )
-        .with_runtime_fingerprint(TEST_DEVICE_RUNTIME_FINGERPRINT)
+        .with_runtime_fingerprint(test_device_runtime_fingerprint())
         .unwrap(),
     );
     push_exact_region_measurements(&module, &mut placement, |candidate| {
@@ -1267,7 +1268,7 @@ fn missing_dra_candidates_never_enter_the_exhaustive_search_domain() {
                 DeviceClass::Fpga,
                 vec![target.clone()],
             )
-            .with_runtime_fingerprint(TEST_DEVICE_RUNTIME_FINGERPRINT)
+            .with_runtime_fingerprint(test_device_runtime_fingerprint())
             .unwrap(),
         );
     }
@@ -1465,7 +1466,7 @@ fn exact_dra_ebpf_lane_is_selected_prepared_and_executed_without_transfer_duplic
     let mut placement = AutoPlacement::local(Workload::queries(1)).unwrap();
     placement.environment_mut().devices.insert(
         DeviceResource::new("dpu0", DeviceClass::Dpu, vec![Target::Ebpf])
-            .with_runtime_fingerprint(TEST_DEVICE_RUNTIME_FINGERPRINT)
+            .with_runtime_fingerprint(test_device_runtime_fingerprint())
             .unwrap(),
     );
     push_exact_region_measurements(&module, &mut placement, |candidate| {
@@ -1503,7 +1504,7 @@ fn exact_dra_ebpf_lane_is_selected_prepared_and_executed_without_transfer_duplic
     assert_eq!(prepared.activation.lane, ExecutionLane::OtherDevice);
     assert_eq!(
         prepared.activation.runtime_fingerprint,
-        Some(TEST_DEVICE_RUNTIME_FINGERPRINT),
+        Some(test_device_runtime_fingerprint()),
     );
     assert_eq!(prepared.activation.runtime_generation, 2);
     assert_eq!(
@@ -1533,7 +1534,7 @@ fn exact_dra_ebpf_lane_is_selected_prepared_and_executed_without_transfer_duplic
             && event.device.as_deref() == Some("dpu0")
             && event.target == Target::Ebpf
             && event.activation.runtime_fingerprint
-                == Some(TEST_DEVICE_RUNTIME_FINGERPRINT)
+                == Some(test_device_runtime_fingerprint())
     }));
 }
 
@@ -1680,7 +1681,7 @@ fn replan_transactions_cover_old_and_new_but_never_unused_devices() {
                 DeviceClass::Fpga,
                 vec![target.clone()],
             )
-            .with_runtime_fingerprint(TEST_DEVICE_RUNTIME_FINGERPRINT)
+            .with_runtime_fingerprint(test_device_runtime_fingerprint())
             .unwrap(),
         );
     }

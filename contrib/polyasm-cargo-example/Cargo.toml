@@ -23,6 +23,8 @@ workspace = true
 
 [features]
 default = []
+# `std` gates nothing: this guest owns its `#[global_allocator]` and its
+# panic handler, so a `std` build would duplicate both lang items.
 std = []
 
 [dependencies]

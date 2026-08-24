@@ -14,7 +14,7 @@ use polyasm_runtime::{
 use crate::error::{Error, Result};
 
 pub fn host_identity(
-    identity: Option<polyasm_compiler::ModuleDigest>,
+    identity: Option<polyasm_compiler::ModuleId>,
 ) -> String {
     identity
         .map(|identity| format!("{identity}"))
@@ -99,34 +99,33 @@ fn demand_identity(demand: DemandEvidence) -> Result<String> {
     let mut identity = String::new();
     match demand {
         DemandEvidence::Bootstrap {
-            geometry_digest,
-            module_digest,
+            geometry,
+            module_id,
             workload,
         } => write!(
             identity,
-            "bootstrap:{geometry_digest}:{module_digest}:{}:{}:{}",
+            "bootstrap:{geometry}:{module_id}:{}:{}:{}",
             workload.queries,
             workload.input_bytes_per_query,
             workload.output_bytes_per_query,
         ),
         DemandEvidence::Conservative {
             derivation,
-            root_multiset_digest,
             version,
         } => {
             identity.push_str("conservative:");
             write_hex(&mut identity, derivation.as_bytes())?;
-            write!(identity, ":{root_multiset_digest}:{version}")
+            write!(identity, ":{version}")
         }
         DemandEvidence::Measured {
-            counter_multiset_digest,
-            geometry_digest,
-            module_digest,
-            root_multiset_digest,
+            geometry,
+            measured_regions,
+            measured_visits,
+            module_id,
             source_plan_epoch,
         } => write!(
             identity,
-            "measured:{counter_multiset_digest}:{geometry_digest}:{module_digest}:{root_multiset_digest}:{source_plan_epoch}",
+            "measured:{geometry}:{module_id}:{source_plan_epoch}:{measured_regions}:{measured_visits}",
         ),
     }
     .map_err(allocation_failed)?;

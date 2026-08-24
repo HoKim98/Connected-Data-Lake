@@ -149,14 +149,14 @@ Scope: every Rust file under `contrib/polyasm-runtime/src/**`; anything not desc
   and clocked `Ready`, restoring memory. Bootstrap zips availability with
   canonical function/region/candidate order; missing, extra or reordered
   identities fail closed. No candidate or cap changes. Negatives remain exact.
-  Only a ready demanded candidate without
-  telemetry defers beside its enabled Wasm reference; only Wasm bootstraps.
+  Only a ready demanded candidate without telemetry defers beside its enabled Wasm reference; only Wasm bootstraps.
   Portable proof requires a selected demanded reference. Publish, discard and
   rebuild the optimum.
 - `RegionFailurePolicy::for_function` is fixed before invocation, so recovery
   never guesses whether an external effect committed: `Call` and `Syscall` give
   `FailClosed`; `Atomic`, `HeapAlloc`, `MemoryGrow` and `Store` give
   `RollbackGuestMemory`; anything else `Fallback`, into the exact Wasm region.
+- LANG rule 13's heterogeneous DRA classes each reach placement from the same default model: besides Wasm, eBPF, the board's Verilog target and native under `jit`, `AutoPlacement` carries one `OtherDevice` DRA lane for `Cxl`, `Cuda`, `Dpa`, `P4` and `Ptx` at generation 2 with empty configured terms and `requiring_region_telemetry`, so a claimed CXL, GPU or DPU device is enumerated and auditable but priced only by exact region telemetry that arrived through the one unified access, never by a constant transplanted from another lane.
 - `Tier1RegionExecutor` is the concrete lane set: user-space eBPF, the Verilog
   emulator, registered DRA device runtimes, and native Cranelift under `jit`.
   `AutoPlacement` supplies the board, environment, model and workload;
@@ -197,5 +197,4 @@ implements them all**, `AtomicImplementation` is mandatory board metadata and
 
 - No external execution runtime, simulator, kernel loader stub or `libc` call
   on any lane, no shell script and no native byte order anywhere.
-- No temporary, partial or verification-only path. Every path described here is
-  the production path, and an opcode present on one lane is present on all.
+- No temporary, partial or verification-only path. Every path described here is the production path, and an opcode present on one lane is present on all.

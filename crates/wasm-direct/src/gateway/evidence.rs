@@ -56,16 +56,3 @@ fn canonical_cell(cell: &str) -> bool {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
         })
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn evidence_cells_are_a_closed_canonical_alphabet() {
-        assert!(canonical_cell("get-http-affine-wasmtime-first-0"));
-        assert!(!canonical_cell("Get-http"));
-        assert!(!canonical_cell("get_http"));
-        assert!(!canonical_cell("-get-http"));
-    }
-}

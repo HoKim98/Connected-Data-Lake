@@ -2,7 +2,7 @@ extern crate alloc;
 
 use alloc::vec::Vec;
 
-use polyasm_compiler::{ModuleDigest, Region, target::Target};
+use polyasm_compiler::{ModuleId, Region, target::Target};
 
 use crate::{RegionContext, RegionFailurePolicy, Result, Value};
 
@@ -67,7 +67,7 @@ pub trait PreparedDeviceRuntime {
     /// Returns a nonzero digest of the executable, firmware, and driver
     /// generation represented by this runtime. Placement telemetry and the
     /// prepared runtime must carry the same digest.
-    fn runtime_fingerprint(&self) -> ModuleDigest;
+    fn runtime_fingerprint(&self) -> ModuleId;
 
     /// Returns whether this runtime can execute the selected compiler target.
     fn supports(&self, target: &Target) -> bool;

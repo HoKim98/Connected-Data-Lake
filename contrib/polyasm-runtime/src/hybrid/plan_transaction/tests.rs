@@ -12,7 +12,7 @@ use polyasm::{
 use polyasm_compiler::{
     AnalysisHints, CandidateAvailability, CandidateAvailabilityReason,
     DemandEvidence, ExecutionLane, GlobalPlacementProof, LaneTargetCost,
-    ModuleDigest, Region, WorkloadGeometry,
+    ModuleId, Region, WorkloadGeometry,
     cost::{CostModel, ExecutionCost, TargetCost, TransferCost, Workload},
     environment::{DeviceClass, DeviceResource, PlacementEnvironment},
     target::Target,
@@ -124,7 +124,7 @@ fn telemetry_gate_result(
     let module = module();
     let mut environment = PlacementEnvironment::local();
     environment.host_identity =
-        Some(ModuleDigest::from_bytes(b"telemetry-gate-host"));
+        Some(ModuleId::new("telemetry-gate-host").unwrap());
     HybridExecutor::with_parts(
         &module,
         LinearMemory::new(1).unwrap(),
@@ -468,7 +468,7 @@ fn bootstrap_reachability_is_canonical_bound_and_omissions_fail_closed() {
     let entry = module.entry();
     let geometry = WorkloadGeometry::new(
         Workload::queries(1),
-        b"bootstrap-reachability-v1",
+        "bootstrap-reachability-v1",
     )
     .unwrap();
     let mut environment = PlacementEnvironment::local();

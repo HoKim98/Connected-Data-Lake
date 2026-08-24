@@ -4,8 +4,9 @@ use alloc::{vec, vec::Vec};
 use polyasm_format::work;
 
 use crate::{
-    AlwaysScopeKind, Function, HintKind, INSTRUCTION_SIZE, Instruction, Module,
-    Opcode, SectionKind, Syscall, UNUSED_REGISTER, ValueType,
+    AlwaysScope, AlwaysScopeKind, Function, HintKind, INSTRUCTION_SIZE,
+    Instruction, Module, Opcode, SectionKind, Syscall, UNUSED_REGISTER,
+    ValueType,
     error::{Error, ErrorKind},
     format::{
         ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
@@ -378,31 +379,10 @@ fn verify_always_scopes(
         return Err(error(0));
     }
 
-    let starts = always_block_starts(function).ok_or_else(|| error(0))?;
+    let counts = always_statement_counts(function).ok_or_else(|| error(0))?;
     let mut required_ranges = Vec::new();
     let mut scope_index = 1_usize;
-    for (block, &start) in starts.iter().enumerate() {
-        let end = starts
-            .get(block + 1)
-            .copied()
-            .unwrap_or(function.code().len() as u32);
-        let mut statements = end.checked_sub(start).ok_or_else(|| error(0))?;
-        if function
-            .code()
-            .get(end as usize - 1)
-            .is_some_and(|instruction| {
-                matches!(
-                    instruction.opcode,
-                    Opcode::Branch
-                        | Opcode::BranchIf
-                        | Opcode::PortableFallback
-                        | Opcode::Return
-                        | Opcode::Trap
-                )
-            })
-        {
-            statements -= 1;
-        }
+    for (block, &statements) in counts.iter().enumerate() {
         for instruction in 0..statements {
             let scope = scopes
                 .get(scope_index)
@@ -452,15 +432,7 @@ pub fn always_block_starts(function: &Function) -> Option<Vec<u32>> {
         if matches!(instruction.opcode, Opcode::Branch | Opcode::BranchIf) {
             starts.push(u32::try_from(instruction.immediate).ok()?);
         }
-        if next < function.code().len()
-            && matches!(
-                instruction.opcode,
-                Opcode::Branch
-                    | Opcode::BranchIf
-                    | Opcode::PortableFallback
-                    | Opcode::Return
-                    | Opcode::Trap
-            )
+        if next < function.code().len() && terminates_block(instruction.opcode)
         {
             starts.push(u32::try_from(next).ok()?);
         }
@@ -475,6 +447,78 @@ pub fn always_block_starts(function: &Function) -> Option<Vec<u32>> {
     } else {
         Some(starts)
     }
+}
+
+/// Returns the automatic `Always` scope sequence a producer records.
+///
+/// One scope is derived for the callable itself and one for every normalized
+/// statement it retains, so a producer performing no analysis of its own
+/// reports `capabilities` for the whole partition, excluding nothing. Like
+/// every serialized report those bits are audit metadata a consumer
+/// reanalyzes, and a compiler-required statement range is appended after this
+/// sequence by whoever requested it. A root kind that is not a callable,
+/// unreportable bits, and a body this partition cannot describe all return
+/// [`None`].
+pub fn always_scopes(
+    function: &Function,
+    kind: AlwaysScopeKind,
+    capabilities: u32,
+) -> Option<Vec<AlwaysScope>> {
+    if !matches!(kind, AlwaysScopeKind::Closure | AlwaysScopeKind::Function)
+        || capabilities & !crate::ALWAYS_CAPABILITY_MASK != 0
+    {
+        return None;
+    }
+    let counts = always_statement_counts(function)?;
+    let mut scopes =
+        vec![AlwaysScope::new(kind, u32::MAX, u32::MAX, capabilities)];
+    for (block, &statements) in counts.iter().enumerate() {
+        let block = u32::try_from(block).ok()?;
+        for instruction in 0..statements {
+            scopes.push(AlwaysScope::new(
+                AlwaysScopeKind::Statement,
+                block,
+                instruction,
+                capabilities,
+            ));
+        }
+    }
+    (scopes.len() <= MAX_ALWAYS_SCOPES).then_some(scopes)
+}
+
+fn always_statement_counts(function: &Function) -> Option<Vec<u32>> {
+    let starts = always_block_starts(function)?;
+    let mut counts = Vec::with_capacity(starts.len());
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let statements = end.checked_sub(start)?;
+        let last = function.code().get(end.checked_sub(1)? as usize);
+        counts.push(
+            if last
+                .is_some_and(|instruction| terminates_block(instruction.opcode))
+            {
+                statements.checked_sub(1)?
+            } else {
+                statements
+            },
+        );
+    }
+    Some(counts)
+}
+
+#[inline]
+const fn terminates_block(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::Branch
+            | Opcode::BranchIf
+            | Opcode::PortableFallback
+            | Opcode::Return
+            | Opcode::Trap
+    )
 }
 
 fn verify_instruction(

@@ -1,4 +1,9 @@
-use alloc::{string::String, vec::Vec};
+use alloc::{
+    borrow::ToOwned,
+    format,
+    string::String,
+    vec::Vec,
+};
 use core::fmt::Write;
 
 use polyasm::Module;
@@ -6,17 +11,63 @@ use polyasm_compiler::{
     emit::{RustEmitMode, RustEmitter},
     lower_module,
 };
-use polyasm_frontend::CompileOptions;
+use polyasm_frontend::{CompileOptions, Include, IncludeResolver};
 
 use crate::{
     args::Language,
     error::{Error, Result},
 };
 
+/// The frontend's only filesystem `#include` resolver.
+///
+/// A quoted spelling searches the including unit's own directory first, then
+/// every `-I` directory in order; an angled spelling searches only the `-I`
+/// directories, so a freestanding `<stdint.h>` stays trivia. The spelling, not
+/// the opened path, becomes the retained unit's identity, so recovery restores
+/// the source tree the directive named.
+pub struct Includes {
+    directories: Vec<String>,
+}
+
+impl Includes {
+    /// Builds the search path from one input file and every `-I` directory.
+    pub fn new(input: &str, directories: &[String]) -> Self {
+        let mut all = Vec::new();
+        all.push(match input.rfind('/') {
+            Some(cut) => input[..cut].to_owned(),
+            None => String::from("."),
+        });
+        all.extend(directories.iter().cloned());
+        Self { directories: all }
+    }
+}
+
+impl IncludeResolver for Includes {
+    fn resolve(&self, path: &str, angled: bool) -> Option<Include> {
+        if path.is_empty() || path.starts_with('/') || path.contains("..") {
+            return None;
+        }
+        let skip = usize::from(angled);
+        for directory in self.directories.iter().skip(skip) {
+            let opened = format!("{directory}/{path}");
+            if let Ok(contents) =
+                polyasm_runtime::linux::read_to_string(&opened)
+            {
+                return Some(Include {
+                    contents,
+                    path: path.to_owned(),
+                });
+            }
+        }
+        None
+    }
+}
+
 pub fn compile(
     source: &str,
     language: Language,
     release: bool,
+    resolver: &dyn IncludeResolver,
 ) -> Result<Vec<u8>> {
     let options = if release {
         CompileOptions::release()
@@ -25,17 +76,20 @@ pub fn compile(
     };
 
     macro_rules! compile_language {
-        ($language:expr; $($variant:ident => $compiler:path),+ $(,)?) => {
-            match $language {
-                $(Language::$variant => $compiler(source, options),)+
+        ($($variant:ident => $compiler:path),+ $(,)?) => {
+            match language {
+                $(Language::$variant => $compiler(source, options, resolver),)+
+                // Rust names no preprocessor, so it opens no second unit.
+                Language::Rust => {
+                    polyasm_frontend::compile_rust(source, options)
+                }
             }
         };
     }
 
-    let mut module = compile_language!(language;
-        C => polyasm_frontend::compile_c,
-        Cpp => polyasm_frontend::compile_cpp,
-        Rust => polyasm_frontend::compile_rust,
+    let mut module = compile_language!(
+        C => polyasm_frontend::compile_c_with_includes,
+        Cpp => polyasm_frontend::compile_cpp_with_includes,
     )?;
     crate::always::derive_and_preserve(&mut module)?;
     Ok(polyasm::encode(&module)?)
@@ -306,19 +360,38 @@ fn append_byte_values(bytes: &[u8], output: &mut String) -> Result<()> {
 
 /// Recovers the exact debug-profile source for Rust, C, or C++.
 pub fn recover_source(module: &Module) -> Result<String> {
+    self::recover_units(module).map(|mut units| units.swap_remove(0).1)
+}
+
+/// Recovers every retained unit as `(recorded path, exact bytes)`.
+///
+/// The primary translation unit comes first, then every unit a `#include`
+/// opened, in the order the preprocessor opened them, so a C or C++ artifact
+/// restores the `#include` lines and the files they named alike.
+pub fn recover_units(module: &Module) -> Result<Vec<(String, String)>> {
     polyasm::verify(module)?;
-    let source = module
+    let primary = module
         .functions()
         .get(module.entry() as usize)
         .and_then(polyasm::Function::source)
         .or_else(|| (!module.sources().is_empty()).then_some(0))
-        .and_then(|index| module.sources().get(index as usize))
         .ok_or_else(|| {
             Error::message("module contains no recoverable source")
         })?;
-    core::str::from_utf8(source.contents())
-        .map(String::from)
-        .map_err(|_| Error::message("recoverable source is not valid UTF-8"))
+    let mut units = Vec::new();
+    for index in core::iter::once(primary).chain(
+        (0..module.sources().len() as u32).filter(|index| *index != primary),
+    ) {
+        let source = module.sources().get(index as usize).ok_or_else(|| {
+            Error::message("module contains no recoverable source")
+        })?;
+        let contents =
+            core::str::from_utf8(source.contents()).map_err(|_| {
+                Error::message("recoverable source is not valid UTF-8")
+            })?;
+        units.push((String::from(source.path()), String::from(contents)));
+    }
+    Ok(units)
 }
 
 #[cfg(test)]

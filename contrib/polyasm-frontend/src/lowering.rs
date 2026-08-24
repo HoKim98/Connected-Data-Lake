@@ -28,6 +28,12 @@ struct Signature {
     result: Option<ScalarType>,
 }
 
+/// The bytes one address-taken name reserves in the module-wide static frame.
+///
+/// Eight bytes keep every scalar naturally aligned, so a slot access is a
+/// single fixed-address load or store on every lane.
+const SLOT_BYTES: u32 = 8;
+
 /// Type-checks and lowers all parsed functions into linked register graphs.
 pub(crate) fn lower(
     program: Program,
@@ -62,13 +68,173 @@ pub(crate) fn lower(
         .iter()
         .find(|signature| signature.name == "main")
         .map_or(0, |signature| signature.index);
+    let mut addressed = Vec::new();
+    let mut callees = Vec::new();
+    for function in &program.functions {
+        let mut names = Vec::new();
+        let mut calls = Vec::new();
+        scan_block(&function.body, &mut names, &mut calls);
+        addressed.push(names);
+        callees.push(calls);
+    }
+
+    // The frame is static storage, not a stack, so a second activation of the
+    // same function would alias the first one's slots. A function that takes
+    // an address therefore may not reach itself through any call path.
+    for (index, names) in addressed.iter().enumerate() {
+        if !names.is_empty() && reaches_itself(index, &callees, &signatures) {
+            bail!(
+                InvalidInput,
+                "function {:?} takes an address and can reach itself",
+                signatures[index].name
+            )
+        }
+    }
+
+    let mut frame = SLOT_BYTES;
     let mut functions = Vec::new();
-    for function in program.functions {
+    for (function, names) in program.functions.into_iter().zip(addressed) {
         functions.push(
-            FunctionLowerer::new(function, language, &signatures)?.lower()?,
+            FunctionLowerer::new(
+                function,
+                language,
+                &signatures,
+                names,
+                &mut frame,
+            )?
+            .lower()?,
         );
     }
     Ok(LoweredProgram { entry, functions })
+}
+
+/// Reserves the next slot in the module-wide static frame.
+///
+/// Address zero is never handed out, so a taken address is never null.
+fn take_slot(frame: &mut u32) -> Result<u32> {
+    let address = *frame;
+    let next = address
+        .checked_add(SLOT_BYTES)
+        .filter(|next| *next <= polyasm::PAGE_SIZE as u32)
+        .ok_or_else(|| {
+            wasm_direct_core::error::error!(
+                InvalidInput,
+                "addressed locals exceed the fixed guest memory"
+            )
+        })?;
+    *frame = next;
+    Ok(address)
+}
+
+fn reaches_itself(
+    index: usize,
+    callees: &[Vec<String>],
+    signatures: &[Signature],
+) -> bool {
+    let mut seen = alloc::vec![false; callees.len()];
+    let mut pending = alloc::vec![index];
+    while let Some(current) = pending.pop() {
+        for name in &callees[current] {
+            let Some(next) = signatures
+                .iter()
+                .find(|signature| signature.name == *name)
+                .map(|signature| signature.index as usize)
+            else {
+                continue;
+            };
+            if next == index {
+                return true;
+            }
+            if !seen[next] {
+                seen[next] = true;
+                pending.push(next);
+            }
+        }
+    }
+    false
+}
+
+fn scan_block(
+    block: &Block,
+    names: &mut Vec<String>,
+    calls: &mut Vec<String>,
+) {
+    for statement in &block.statements {
+        match &statement.kind {
+            StatementKind::Assign { value, .. }
+            | StatementKind::Expression(value)
+            | StatementKind::Let { value, .. } => {
+                scan_expression(value, names, calls)
+            }
+            StatementKind::If {
+                condition,
+                else_block,
+                then_block,
+            } => {
+                scan_expression(condition, names, calls);
+                scan_block(then_block, names, calls);
+                if let Some(block) = else_block {
+                    scan_block(block, names, calls);
+                }
+            }
+            StatementKind::Return(value) => {
+                if let Some(value) = value {
+                    scan_expression(value, names, calls);
+                }
+            }
+            StatementKind::While { body, condition } => {
+                scan_expression(condition, names, calls);
+                scan_block(body, names, calls);
+            }
+        }
+    }
+    if let Some(tail) = &block.tail {
+        scan_expression(tail, names, calls);
+    }
+}
+
+fn scan_expression(
+    expression: &Expression,
+    names: &mut Vec<String>,
+    calls: &mut Vec<String>,
+) {
+    match &expression.kind {
+        ExpressionKind::AddressOf { name, .. } => names.push(name.clone()),
+        ExpressionKind::Binary { lhs, rhs, .. } => {
+            scan_expression(lhs, names, calls);
+            scan_expression(rhs, names, calls);
+        }
+        ExpressionKind::Call {
+            arguments,
+            function,
+        } => {
+            calls.push(function.clone());
+            for argument in arguments {
+                scan_expression(argument, names, calls);
+            }
+        }
+        ExpressionKind::Deref(operand)
+        | ExpressionKind::PointerCast {
+            expression: operand,
+            ..
+        }
+        | ExpressionKind::Unary {
+            expression: operand,
+            ..
+        } => scan_expression(operand, names, calls),
+        ExpressionKind::Select {
+            condition,
+            when_false,
+            when_true,
+        } => {
+            scan_expression(condition, names, calls);
+            scan_expression(when_false, names, calls);
+            scan_expression(when_true, names, calls);
+        }
+        ExpressionKind::Float(_)
+        | ExpressionKind::Integer(_)
+        | ExpressionKind::Variable(_) => {}
+    }
 }
 
 #[derive(Clone)]
@@ -76,13 +242,16 @@ struct Binding {
     constant: Option<u64>,
     mutable: bool,
     name: String,
+    pointee: Option<ScalarType>,
     register: Register,
     scope: u32,
+    slot: Option<u32>,
     ty: ScalarType,
 }
 
 #[derive(Copy, Clone)]
 struct Value {
+    pointee: Option<ScalarType>,
     register: Register,
     ty: ScalarType,
 }
@@ -94,8 +263,10 @@ struct Patch {
 }
 
 struct FunctionLowerer<'a> {
+    addressed: Vec<String>,
     bindings: Vec<Binding>,
     body: Block,
+    frame: &'a mut u32,
     function_offset: usize,
     hints: Vec<LoweredHint>,
     instructions: Vec<Instruction>,
@@ -116,6 +287,8 @@ impl<'a> FunctionLowerer<'a> {
         function: Function,
         language: SourceLanguage,
         signatures: &'a [Signature],
+        addressed: Vec<String>,
+        frame: &'a mut u32,
     ) -> Result<Self> {
         let Function {
             body,
@@ -140,19 +313,28 @@ impl<'a> FunctionLowerer<'a> {
                 register,
                 ty: parameter.ty,
             });
+            let slot = if addressed.contains(&parameter.name) {
+                Some(take_slot(frame)?)
+            } else {
+                None
+            };
             bindings.push(Binding {
                 constant: None,
                 mutable: parameter.mutable,
                 name: parameter.name,
+                pointee: None,
                 register,
                 scope: 0,
+                slot,
                 ty: parameter.ty,
             });
             registers.push(parameter.ty);
         }
         Ok(Self {
+            addressed,
             bindings,
             body,
+            frame,
             function_offset: offset,
             hints: Vec::new(),
             instructions: Vec::new(),
@@ -170,6 +352,13 @@ impl<'a> FunctionLowerer<'a> {
     }
 
     fn lower(mut self) -> Result<LoweredFunction> {
+        for index in 0..self.bindings.len() {
+            let binding = self.bindings[index].clone();
+            if let Some(slot) = binding.slot {
+                let offset = self.function_offset;
+                self.store_slot(slot, binding.register, binding.ty, offset)?;
+            }
+        }
         let body = self.body.clone();
         if !self.lower_block(&body, true)? {
             bail!(
@@ -354,12 +543,48 @@ impl<'a> FunctionLowerer<'a> {
             ty,
         });
         let constant = self.constant_expression(expression);
+        let slot = if self.addressed.iter().any(|taken| taken == name) {
+            let slot = take_slot(self.frame)?;
+            self.store_slot(slot, destination, ty, offset)?;
+            Some(slot)
+        } else {
+            None
+        };
         self.bindings.push(Binding {
             constant,
             mutable,
             name: name.into(),
+            pointee: value.pointee,
             register: destination,
             scope: self.scope,
+            slot,
+            ty,
+        });
+        Ok(())
+    }
+
+    /// Writes one binding's register through to its static frame slot.
+    ///
+    /// A read still uses the register, and the subset has no store through a
+    /// pointer, so the two copies can never disagree.
+    fn store_slot(
+        &mut self,
+        slot: u32,
+        source: Register,
+        ty: ScalarType,
+        offset: usize,
+    ) -> Result<()> {
+        let address = self.allocate_register(ScalarType::U32)?;
+        self.instructions.push(Instruction::Constant {
+            destination: address,
+            offset,
+            ty: ScalarType::U32,
+            value: u64::from(slot),
+        });
+        self.instructions.push(Instruction::Store {
+            address,
+            offset,
+            source,
             ty,
         });
         Ok(())
@@ -387,6 +612,9 @@ impl<'a> FunctionLowerer<'a> {
             source: value.register,
             ty: binding.ty,
         });
+        if let Some(slot) = binding.slot {
+            self.store_slot(slot, binding.register, binding.ty, offset)?;
+        }
         self.bindings[index].constant = constant;
         Ok(())
     }

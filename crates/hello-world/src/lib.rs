@@ -61,7 +61,7 @@ pub async fn foo() -> Result<u32> {
             println!("version: {}", handle.version());
             println!("");
 
-            handle.ok().body(body).await
+            handle.ok().await?.body(body).await
         })
     };
     server.register(key, route, handler);

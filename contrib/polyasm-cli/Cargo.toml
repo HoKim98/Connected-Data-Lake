@@ -24,6 +24,11 @@ default = []
 hosted = ["polyasm-runtime/linux-kernel"]
 jit = ["polyasm-runtime/jit"]
 pinned-memory = ["polyasm-runtime/pinned-memory"]
+# `std` gates nothing: the binary owns its lang items and reaches the
+# host through `hosted`, `jit`, and `pinned-memory`. Forwarding to
+# `wasm-direct-core/std` is impossible besides: it replaces
+# `alloc::GlobalAlloc` with `std::alloc::System`, which `main.rs`
+# cannot construct.
 std = []
 
 [dependencies]

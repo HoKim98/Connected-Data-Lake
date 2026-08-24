@@ -10,7 +10,7 @@ use crate::{
     },
     error::ErrorKind,
     graph::{
-        BasicBlock, Function as GraphFunction, Immediate,
+        BasicBlock, CallableKind, Function as GraphFunction, Immediate,
         Instruction as GraphInstruction, MemoryAddress, MemoryUpperBound,
         MemoryWidth, Signature, Terminator, ValueType,
     },
@@ -407,7 +407,7 @@ fn lowers_portable_fallback_as_an_opaque_terminal() {
 }
 
 #[test]
-fn callable_kind_requires_one_explicit_root() {
+fn callable_kind_defaults_absent_and_rejects_ambiguous_roots() {
     use polyasm::{AlwaysScope, AlwaysScopeKind};
 
     let absent = polyasm::Function::new(
@@ -418,8 +418,8 @@ fn callable_kind_requires_one_explicit_root() {
         vec![polyasm::Instruction::return_void()],
     );
     assert_eq!(
-        source_callable_kind(&absent).unwrap_err().kind(),
-        ErrorKind::InvalidProperty,
+        source_callable_kind(&absent).unwrap(),
+        CallableKind::Function,
     );
 
     let fallback = || {
@@ -432,8 +432,8 @@ fn callable_kind_requires_one_explicit_root() {
         )
     };
     assert_eq!(
-        lower_function(&fallback()).unwrap_err().kind(),
-        ErrorKind::InvalidProperty,
+        source_callable_kind(&fallback()).unwrap(),
+        CallableKind::Function,
     );
 
     let mut forged = fallback();

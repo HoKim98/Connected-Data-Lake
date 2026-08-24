@@ -68,6 +68,7 @@ impl PlacementSources {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     Compile {
+        includes: Vec<String>,
         input: String,
         language: Language,
         output: String,
@@ -209,6 +210,7 @@ fn parse_compile(
     language: Language,
 ) -> Result<Command, String> {
     let mut args = Arguments::new(args);
+    let mut includes = Vec::new();
     let mut input = None;
     let mut output = None;
     let mut release = false;
@@ -222,6 +224,14 @@ fn parse_compile(
             "-o" | "--output" => {
                 output = Some(args.value("--output")?);
             }
+            "-I" | "--include-directory" => {
+                let directory = args.value("--include-directory")?;
+                includes.push(reject_rust_include(language, directory)?);
+            }
+            value if value.starts_with("-I") => {
+                let directory = value["-I".len()..].to_owned();
+                includes.push(reject_rust_include(language, directory)?);
+            }
             value if value.starts_with('-') => {
                 return Err(format!("unknown compile option: {value}"));
             }
@@ -234,11 +244,25 @@ fn parse_compile(
     let output = output
         .unwrap_or_else(|| with_extension(&input, crate::BYTECODE_EXTENSION));
     Ok(Command::Compile {
+        includes,
         input,
         language,
         output,
         release,
     })
+}
+
+/// Refuses an `#include` search path for Rust, which names no preprocessor.
+fn reject_rust_include(
+    language: Language,
+    directory: String,
+) -> Result<String, String> {
+    match language {
+        Language::Rust => {
+            Err("Rust has no `#include`, so -I names nothing".into())
+        }
+        Language::C | Language::Cpp => Ok(directory),
+    }
 }
 
 fn parse_emit(args: Vec<String>) -> Result<Command, String> {
@@ -721,6 +745,7 @@ mod tests {
         assert_eq!(
             parse(args(&["polytime", "compile-rust", "input.rs"])).unwrap(),
             Command::Compile {
+                includes: Vec::new(),
                 input: String::from("input.rs"),
                 language: Language::Rust,
                 output: String::from("input.poly"),

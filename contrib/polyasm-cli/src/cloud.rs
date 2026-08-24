@@ -2,7 +2,7 @@ use alloc::{format, string::String, vec, vec::Vec};
 use core::convert::Infallible;
 
 use polyasm_compiler::{
-    ModuleDigest, Workload,
+    ModuleId, Workload,
     environment::{DeviceClass, DraClaim},
     target::{NativeArchitecture, Target},
     telemetry::{
@@ -172,11 +172,11 @@ fn apply_dra_device(
 
 fn parse_dra_device(
     source: &str,
-) -> Result<(DeviceClass, &str, ModuleDigest, Target)> {
+) -> Result<(DeviceClass, &str, ModuleId, Target)> {
     let mut fields = source.splitn(3, ':');
     let class = fields.next().and_then(device_class).ok_or_else(|| {
         Error::message(
-            "DRA device must be <class>:<id>@<lowercase-runtime-digest>:<target>",
+            "DRA device must be <class>:<id>@<runtime-name>:<target>",
         )
     })?;
     let identity = fields
@@ -187,14 +187,14 @@ fn parse_dra_device(
         .filter(|(id, _)| !id.is_empty())
         .ok_or_else(|| {
             Error::message(
-                "DRA device identity requires @<lowercase-runtime-digest>",
+                "DRA device identity requires @<runtime-name>",
             )
         })?;
-    let runtime_fingerprint = parse_canonical_digest(runtime_fingerprint)
-        .filter(|fingerprint| *fingerprint != ModuleDigest::ZERO)
+    let runtime_fingerprint = parse_module_id(runtime_fingerprint)
+        .filter(|fingerprint| *fingerprint != ModuleId::NONE)
         .ok_or_else(|| {
             Error::message(
-                "DRA runtime digest must be a nonzero lowercase 64-hex value",
+                "DRA runtime name must be a nonempty printable identity",
             )
         })?;
     let target = fields
@@ -204,20 +204,8 @@ fn parse_dra_device(
     Ok((class, id, runtime_fingerprint, target))
 }
 
-fn parse_canonical_digest(value: &str) -> Option<ModuleDigest> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return None;
-    }
-    let mut words = [0_u64; 4];
-    for (index, word) in words.iter_mut().enumerate() {
-        *word = u64::from_str_radix(&value[index * 16..(index + 1) * 16], 16)
-            .ok()?;
-    }
-    Some(ModuleDigest::from_words(words))
+fn parse_module_id(value: &str) -> Option<ModuleId> {
+    ModuleId::new(value)
 }
 
 fn device_class(source: &str) -> Option<DeviceClass> {
@@ -257,7 +245,7 @@ fn target(source: &str) -> Option<Target> {
 mod tests {
     use polyasm::{Function, Instruction, Module, ValueType};
     use polyasm_compiler::{
-        DemandRoot, ExecutionLane, GuestPlacementPlanner, ModuleDigest,
+        DemandRoot, ExecutionLane, GuestPlacementPlanner, ModuleId,
         lower_module,
     };
 
@@ -377,7 +365,7 @@ mod tests {
                 placement.environment(),
                 &polyasm_compiler::BuiltinCost::default(),
                 &[DemandRoot::entry(entry)],
-                ModuleDigest::from_bytes(b"dra-fpga-test"),
+                ModuleId::new("dra-fpga-test").unwrap(),
             )
             .unwrap();
         assert!(
@@ -407,7 +395,7 @@ mod tests {
                 .resource("fpga0")
                 .unwrap()
                 .runtime_fingerprint(),
-            Some(ModuleDigest::from_words([0, 0, 0, 1])),
+            Some(ModuleId::new("dra-runtime-generation-1").unwrap()),
         );
     }
 
@@ -509,7 +497,7 @@ mod tests {
                 placement.environment(),
                 &polyasm_compiler::BuiltinCost::default(),
                 &[DemandRoot::entry(graph.entry.unwrap())],
-                ModuleDigest::from_bytes(b"claimed-fpga-verilog"),
+                ModuleId::new("claimed-fpga-verilog").unwrap(),
             )
             .unwrap();
         let candidates = plan
@@ -528,5 +516,146 @@ mod tests {
         assert!(candidates.iter().all(|candidate| {
             candidate.lane != ExecutionLane::VerilogEmulator
         }));
+    }
+
+    /// LANG rule 13 names FPGA, DPU, GPU and CXL as one heterogeneous set, so
+    /// every class a DRA claim can advertise reaches placement through the one
+    /// default model, priced only by telemetry that arrived from above or
+    /// below through the single unified access.
+    #[test]
+    fn every_heterogeneous_dra_class_is_placed_only_by_unified_telemetry() {
+        use polyasm_compiler::{
+            environment::{
+                ActivationTelemetrySample, MetricKind, MetricOrigin,
+                RegionTelemetrySample,
+            },
+            target::Target,
+            telemetry::kernel::KprobeRingBuffer,
+        };
+
+        const FINGERPRINT: &str = "dra-heterogeneous-runtime-generation";
+
+        for (class, device, suffix, target) in [
+            ("cxl", "cxl0", "cxl", Target::Cxl),
+            ("dpu", "dpu0", "dpa", Target::Dpa),
+            ("dpu", "dpu1", "p4", Target::P4),
+            ("gpu", "gpu0", "cuda", Target::Cuda),
+            ("gpu", "gpu1", "ptx", Target::Ptx),
+        ] {
+            let mut placement =
+                AutoPlacement::local(Workload::queries(1)).unwrap();
+            placement.environment_mut().host_identity =
+                Some(ModuleId::new("dra-heterogeneous-host").unwrap());
+            apply_dra_device(
+                &mut placement,
+                &mut KubernetesDra::default(),
+                &format!("{class}:{device}@{FINGERPRINT}:{suffix}"),
+                0,
+            )
+            .unwrap();
+
+            let mut module = Module::new(1);
+            module.push_function(Function::new(
+                "heterogeneous",
+                alloc::vec![],
+                Some(ValueType::U64),
+                alloc::vec![ValueType::U64],
+                alloc::vec![
+                    Instruction::constant(ValueType::U64, 0, 42),
+                    Instruction::return_(ValueType::U64, 0),
+                ],
+            ));
+            let graph = lower_module(&module).unwrap();
+            let artifact = ModuleId::new("dra-heterogeneous-artifact").unwrap();
+            let plan = |placement: &AutoPlacement| {
+                GuestPlacementPlanner
+                    .candidate_graphs_with_cost_and_roots_for_artifact(
+                        &graph,
+                        placement.hints(),
+                        placement.model(),
+                        placement.workload(),
+                        placement.environment(),
+                        &polyasm_compiler::BuiltinCost::default(),
+                        &[DemandRoot::entry(graph.entry.unwrap())],
+                        artifact,
+                    )
+                    .unwrap()
+            };
+
+            let deferred = plan(&placement);
+            let candidate = deferred
+                .graphs()
+                .iter()
+                .flat_map(|graph| graph.regions())
+                .flat_map(|region| region.candidates())
+                .find(|candidate| {
+                    candidate.device.as_deref() == Some(device)
+                        && candidate.target == target
+                })
+                .unwrap_or_else(|| {
+                    panic!("no DRA candidate for {class}:{device}:{suffix}")
+                });
+            assert_eq!(candidate.lane, ExecutionLane::OtherDevice);
+            assert!(candidate.environment_available);
+            assert!(!candidate.reference_only);
+            // No constant measured on another lane is transplanted here: the
+            // candidate stays unpriced until exact telemetry binds it.
+            assert!(!candidate.region_telemetry_available);
+            assert_eq!(candidate.activation.runtime_generation, 2);
+            let region = candidate.region_telemetry.clone().unwrap();
+            let activation = region.activation.clone();
+            let host = region.host;
+
+            let mut records = KprobeRingBuffer::encode_activation(
+                &ActivationTelemetrySample {
+                    activation: activation.clone(),
+                    host: Some(host),
+                    kind: MetricKind::ExecutionSetupNs,
+                    origin: MetricOrigin::Runtime,
+                    sequence: 1,
+                    value: 3,
+                },
+            )
+            .unwrap();
+            for (sequence, kind) in [
+                (2, MetricKind::RegionPreparationNs),
+                (3, MetricKind::RegionExecutionNsPerVisit),
+            ] {
+                records.extend(
+                    KprobeRingBuffer::encode_region(&RegionTelemetrySample {
+                        region: region.clone(),
+                        kind,
+                        origin: MetricOrigin::Runtime,
+                        sequence,
+                        value: 5,
+                    })
+                    .unwrap(),
+                );
+            }
+            apply_kprobe(&mut placement, &records).unwrap();
+
+            let measured = plan(&placement);
+            let candidate = measured
+                .graphs()
+                .iter()
+                .flat_map(|graph| graph.regions())
+                .flat_map(|region| region.candidates())
+                .find(|candidate| {
+                    candidate.device.as_deref() == Some(device)
+                        && candidate.target == target
+                })
+                .unwrap();
+            assert!(candidate.region_telemetry_available);
+            assert_eq!(
+                placement
+                    .environment()
+                    .telemetry
+                    .region_samples()
+                    .last()
+                    .unwrap()
+                    .origin,
+                MetricOrigin::KernelProbe,
+            );
+        }
     }
 }

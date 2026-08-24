@@ -52,10 +52,5 @@ ring = { workspace = true, features = ["alloc"] }
 # Tracing
 tracing = { workspace = true, optional = true }
 
-[dev-dependencies]
-aws-sign-v4 = { workspace = true }
-url = { workspace = true }
-wasm-direct-core = { path = "../wasm-direct-core", features = ["std"] }
-
 [target.wasm32-unknown-unknown.dependencies]
 ring = { workspace = true, features = ["less-safe-getrandom-custom-or-rdrand"] }

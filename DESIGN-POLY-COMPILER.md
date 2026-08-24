@@ -66,13 +66,13 @@ evidence traits stay refused.
   label, rejected operation and reason distinguish scopes, `NotAlways` and clocks.
 - **Tick choice.** `runtime_tick_cmp`/`invoke_runtime_faster` consume observed
   schedules; const comparators and static markers require `Always<StaticClock, Arch>` and emit only the faster call, while crossed `Current` profiles fail compilation.
-- **FPGA target ABI.** One registry defines Zynq-7000/100 MHz with
-  `[1,1,5,1,2,4,1,3]`/serialized atomic, Alveo U250/250 MHz with
-  `[1,1,6,1,2,3,1,3]`/dual-port atomic, and Agilex/300 MHz with
-  `[1,1,7,1,3,3,1,4]`/dual-port atomic. Every board has a distinct target and
-  timing table, all eight timings are nonzero, and atomic is non-optional.
-  `Always<StaticClock, Board>`, target lookup, scheduling and Verilog emission
-  derive from that registry; every emitted FPGA unit includes its atomic RTL.
+- **FPGA target ABI.** One registry gives Zynq-7000/100 MHz
+  `[1,1,5,1,2,4,1,3]`/serialized, Alveo U250/250 MHz
+  `[1,1,6,1,2,3,1,3]`/`ram_style="block"` and Agilex/300 MHz
+  `[1,1,7,1,3,3,1,4]`/`ramstyle="M20K"`: a distinct target, timing table and
+  vendor atomic unit each, all eight timings nonzero, atomic mandatory.
+  `Always<StaticClock, Board>`, lookup, scheduling and emission derive from it;
+  every unit carries atomic RTL whose attribute binds it back to one board.
 
 ## 4. Cranelift backend
 
@@ -82,14 +82,13 @@ generator; a `cranelift -> LLVM` bridge serves second-tier targets.
 relocation vocabulary onto the wire's, an unrepresentable one fatal, and build
 the graph and provenance from it, admitting a function to eBPF/Verilog.
 `pulley/compile.rs` keeps Cranelift Pulley compiler-private and decides every type a finished body names — signature,
-`SigRef`s, values — before selection, so no `.poly` names a `VReg`; `pulley/module/instruction.rs` exactly pair-lowers `i128` popcount into two `i64` counts before selection. A contract
-admits a scalar signature, MIR decides it, an unlowerable body recording one.
+`SigRef`s, values — before selection, so no `.poly` names a `VReg`; `pulley/module/instruction.rs` exactly pair-lowers `i128` popcount into two `i64` counts before selection.
 
 - **`pulley/`, `merge.rs`** — POBJ v9's Cranelift-private image lives only behind hidden `compiler_private`; final link alone frames named opcode/operand records, maps ordinary operand anchors and Cranelift's instruction-start host-call anchor to its one-byte ID, then closes syscall ABI. Public/runtime code cannot consume that image. A declaration
   reserves a name without storage, taking no mutability or thread-locality but
   the definition's; only two real definitions can disagree, and collapse only as
   CGU-private copies of one compiler instance, or with identical contents and a
-  `Preemptible` or private side. Two exports never collapse.
+  `Preemptible` or private side.
 - **`proof.rs`** — builds the numeric work-lifecycle table, using no hash at all
   beyond `polyasm-format`'s `work::compiler_id`, rejecting a collision. Export
   names are compiler input, never reaching the runtime. A guest's
@@ -104,11 +103,11 @@ admits a scalar signature, MIR decides it, an unlowerable body recording one.
   copies are never remapped or mixed. Pruned valid calls make the whole sidecar
   opaque; malformed references fail. After fallback materialization, exact
   semantic-callee ABI mismatches transitively demote callers. Missing graphs
-  derive roots only from contracts; public lowering rejects ambiguous roots.
-  Exact profiles require authored roots and restore only live typed bindings.
+  derive roots from contracts; lowering rejects ambiguous, defaults absent roots.
+
   `object/link.rs` prunes reachability and assigns dense indexes; `link.rs`
   submits local, allocator and dependency `POBJ`s, rejecting an incomplete sysroot.
-  Programs require crate-root `polyasm_entry` or Rust entry; only a Work library records the absent-entry sentinel, bound to its verified lifecycle section. An entryless, Work-less `cdylib` requested beside an `rlib` publishes only that rlib companion; a standalone `cdylib` stays invalid. `debug.rs` retains source and variable names.
+  Programs require crate-root `polyasm_entry` or Rust entry; only a Work library records the absent-entry sentinel, bound to its verified lifecycle section. An entryless, Work-less `cdylib` requested beside an `rlib` publishes only that rlib companion; a standalone `cdylib` stays invalid.
 ## 5. Pulley atomics and the closed symbol set
 
 LANG rule 12 makes atomics unconditional: the `.poly` encoding always names them
@@ -189,7 +188,7 @@ default. It re-dialects `.poly`; source parsing is self-authored Rust, no genera
   exhausts six-lane activation subsets, bounded at 16 ready activations, 65,536
   regions, 16 ready candidates/region and 4,194,304 state-candidate evaluations.
   One validated exact `(function, block, activation)` ordered index serves selection and evidence; rule 13's `collect_metrics` is the Prometheus/kprobe inlet; `OpenTelemetryRelay` only preserves normalized origins and defines no protocol;
-  one macro rejects duplicate latest sequences; typed DRA class/slice/claim lifecycles prepare FPGA/DPU/GPU/CXL before cost placement; exact `ModuleDigest` series persist when supplied and measurement fills only gaps.
+  one macro rejects duplicate latest sequences; typed DRA class/slice/claim lifecycles prepare FPGA/DPU/GPU/CXL before cost placement; `ModuleId` names a module, host or runtime generation as a declared 128-byte NUL-padded ASCII value every wire carries verbatim, so two processes agree by naming one thing; nothing is derived from content, `NONE` authorizes nothing, and demand evidence publishes exact roots and region/visit totals, never a multiset digest.
 - **Emission.** `bridge` verifies Cranelift IR into `ValidatedClif`; macros own targets/preferences, canonical tags/truth/group values, stack/immediate sources, CLIF type/zero maps, debug-policy modules, and shared native/eBPF ELF64 headers, symbols and sections; `native`
   and `elf` emit relocation-free aarch64, riscv64 or x86_64 objects; `emit` owns the eBPF ABI sibling and every non-`.poly` dialect — `wasm`, `ebpf` in
   kernel and user lanes, `verilog` rejecting subword atomics before sharing graph width bytes and one terminator registry, `rust` restoring scoped debug bindings through one structural path and using

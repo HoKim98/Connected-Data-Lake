@@ -69,6 +69,10 @@ pub(crate) struct Expression {
 /// The syntactic form of an expression.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ExpressionKind {
+    AddressOf {
+        mutable: bool,
+        name: String,
+    },
     Binary {
         lhs: Box<Expression>,
         operator: BinaryOperator,
@@ -78,8 +82,14 @@ pub(crate) enum ExpressionKind {
         arguments: Vec<Expression>,
         function: String,
     },
+    Deref(Box<Expression>),
     Float(FloatLiteral),
     Integer(IntegerLiteral),
+    PointerCast {
+        expression: Box<Expression>,
+        mutable: bool,
+        pointee: ScalarType,
+    },
     Select {
         condition: Box<Expression>,
         when_false: Box<Expression>,

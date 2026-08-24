@@ -355,11 +355,12 @@ pub(super) fn validate_module(module: &Module) -> Result<AtomicImplementation> {
 
 /// Reads the board atomic implementation the emitted array itself declares.
 ///
-/// A serialized unit is one plain single-port array; an inferred dual-port
-/// unit is the same array under `ram_style = "block"`. LANG rule 12 makes the
-/// implementation part of the board target, so the attribute is parsed here
-/// and matched against the board by `super::verify_board` rather than
-/// accepted on either board.
+/// A serialized unit is one plain single-port array; the inferred units are
+/// the same array under the RAM directive their own vendor toolchain reads,
+/// Vivado's `ram_style = "block"` or Quartus's `ramstyle = "M20K"`. LANG rule
+/// 12 makes the implementation part of the board target, so the attribute is
+/// parsed here and matched against the board by `super::verify_board` rather
+/// than accepted on any other board.
 fn validate_memory_declaration(
     module: &Module,
 ) -> Result<AtomicImplementation> {
@@ -381,6 +382,11 @@ fn validate_memory_declaration(
             if attribute.name == "ram_style" && attribute.value == "block" =>
         {
             Ok(AtomicImplementation::InferredDualPort)
+        }
+        Some(attribute)
+            if attribute.name == "ramstyle" && attribute.value == "M20K" =>
+        {
+            Ok(AtomicImplementation::InferredM20k)
         }
         Some(_) => Err(invalid()),
     }

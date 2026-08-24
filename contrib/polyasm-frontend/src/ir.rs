@@ -41,6 +41,12 @@ pub(crate) enum Instruction {
         ty: ScalarType,
         value: u64,
     },
+    Load {
+        address: Register,
+        destination: Register,
+        offset: usize,
+        ty: ScalarType,
+    },
     Move {
         destination: Register,
         offset: usize,
@@ -71,6 +77,12 @@ pub(crate) enum Instruction {
         when_false: Register,
         when_true: Register,
     },
+    Store {
+        address: Register,
+        offset: usize,
+        source: Register,
+        ty: ScalarType,
+    },
 }
 
 impl Instruction {
@@ -83,11 +95,13 @@ impl Instruction {
             | Self::BranchIf { offset, .. }
             | Self::Call { offset, .. }
             | Self::Constant { offset, .. }
+            | Self::Load { offset, .. }
             | Self::Move { offset, .. }
             | Self::Negate { offset, .. }
             | Self::Not { offset, .. }
             | Self::Return { offset, .. }
-            | Self::Select { offset, .. } => offset,
+            | Self::Select { offset, .. }
+            | Self::Store { offset, .. } => offset,
         }
     }
 }

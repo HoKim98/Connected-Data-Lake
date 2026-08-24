@@ -50,7 +50,7 @@ impl LaneEvidence {
 pub(super) fn assert_joined_lane(
     stdout: &str,
     module: &polyasm::Module,
-    artifact_digest: &str,
+    artifact_id: &str,
     entry_index: u32,
     block: u32,
     lane: LaneEvidence,
@@ -103,7 +103,7 @@ pub(super) fn assert_joined_lane(
     );
     assert_eq!(
         report_field(retained[0], "region-artifact"),
-        Some(artifact_digest),
+        Some(artifact_id),
         "{} block {block} candidate names another artifact",
         lane.function,
     );

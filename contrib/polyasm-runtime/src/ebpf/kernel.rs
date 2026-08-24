@@ -2,7 +2,7 @@
 //! This child is owned by `ebpf.rs` through normal module resolution.
 
 use polyasm_compiler::{
-    ModuleDigest,
+    ModuleId,
     emit::EbpfProgramKind,
     graph::{Function, ValueType},
 };
@@ -72,8 +72,7 @@ pub(super) fn loader_available() -> bool {
         target_arch = "x86_64"
     )
 ))]
-pub(super) fn loader_identity() -> Option<(alloc::string::String, ModuleDigest)>
-{
+pub(super) fn loader_identity() -> Option<(alloc::string::String, ModuleId)> {
     platform::loader_identity()
 }
 
@@ -100,8 +99,7 @@ pub(super) const fn loader_available() -> bool {
         target_arch = "x86_64"
     )
 )))]
-pub(super) fn loader_identity() -> Option<(alloc::string::String, ModuleDigest)>
-{
+pub(super) fn loader_identity() -> Option<(alloc::string::String, ModuleId)> {
     None
 }
 
@@ -232,7 +230,7 @@ mod platform {
     };
 
     use polyasm_compiler::{
-        ModuleDigest,
+        ModuleId,
         emit::{EbpfEmitter, EbpfProgramKind},
         graph::Function,
     };
@@ -248,7 +246,7 @@ mod platform {
     const BPF_PROG_TYPE_XDP: u32 = 6;
     const BPF_ATTRIBUTE_BYTES: usize = 160;
     const VERIFIER_LOG_BYTES: usize = 64 * 1024;
-    const LOADER_ID: &[u8] = b"polyasm-raw-bpf-syscall-v1";
+    const LOADER_ID: &str = "polyasm-raw-bpf-syscall-v1";
     const LICENSE: &[u8] = b"GPL\0";
     const PROBE_UNKNOWN: u8 = 0;
     const PROBE_RUNNING: u8 = 1;
@@ -298,11 +296,8 @@ mod platform {
         }
     }
 
-    pub(super) fn loader_identity() -> Option<(String, ModuleDigest)> {
-        Some((
-            String::from("linux:bpf-syscall"),
-            ModuleDigest::from_bytes(LOADER_ID),
-        ))
+    pub(super) fn loader_identity() -> Option<(String, ModuleId)> {
+        Some((String::from("linux:bpf-syscall"), ModuleId::new(LOADER_ID)?))
     }
 
     pub(in crate::ebpf) struct PreparedKernelProgram {
@@ -463,7 +458,7 @@ mod platform {
 
         #[test]
         fn raw_loader_generation_is_explicit() {
-            assert_eq!(LOADER_ID, b"polyasm-raw-bpf-syscall-v1");
+            assert_eq!(LOADER_ID, "polyasm-raw-bpf-syscall-v1");
         }
 
         #[test]

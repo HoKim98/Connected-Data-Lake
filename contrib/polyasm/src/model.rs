@@ -448,6 +448,28 @@ impl Function {
         self.always_scopes.push(scope)
     }
 
+    /// Preserves the whole [`crate::always_scopes`] partition at once, with
+    /// `root` reported for the callable and every stable bit per statement.
+    ///
+    /// Returns `false` and preserves nothing when this body has no partition.
+    pub fn push_always_partition(&mut self, root: u32) -> bool {
+        let Some(scopes) = crate::always_scopes(
+            self,
+            AlwaysScopeKind::Function,
+            crate::ALWAYS_CAPABILITY_MASK,
+        ) else {
+            return false;
+        };
+        self.always_scopes.push(AlwaysScope::new(
+            AlwaysScopeKind::Function,
+            u32::MAX,
+            u32::MAX,
+            root,
+        ));
+        self.always_scopes.extend(scopes.into_iter().skip(1));
+        true
+    }
+
     /// Appends a compiler-authored lexical source scope.
     #[inline]
     pub fn push_debug_scope(&mut self, scope: DebugScope) {

@@ -1,8 +1,8 @@
 #![cfg(feature = "compiler")]
 
 use polyasm::{
-    ByteOrder, Function, Instruction as PolyasmInstruction, Module, Opcode,
-    ValueType,
+    ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, ByteOrder, Function,
+    Instruction as PolyasmInstruction, Module, Opcode, ValueType,
 };
 use polyasm_compiler::emit::ebpf::{
     USER_EBPF_LOAD_BIG_HELPER, USER_EBPF_LOAD_HELPER,
@@ -317,7 +317,7 @@ fn valid_nested_calls_keep_three_stack_frames_independent() {
 #[test]
 fn closed_user_abi_executes_i64_and_all_eight_parameter_slots() {
     let mut signed = Module::new(1);
-    signed.push_function(Function::new(
+    signed.push_function(explicit_function(
         "signed_i64",
         vec![ValueType::I64],
         Some(ValueType::I64),
@@ -353,7 +353,7 @@ fn closed_user_abi_executes_i64_and_all_eight_parameter_slots() {
     let mut maximum = Module::new(1);
     let mut registers = parameters.clone();
     registers.push(ValueType::U64);
-    maximum.push_function(Function::new(
+    maximum.push_function(explicit_function(
         "eight_parameters",
         parameters.clone(),
         Some(ValueType::U64),
@@ -404,7 +404,7 @@ fn fixed_guest_helpers_preserve_both_orders_and_scalar_widths() {
         ),
     ] {
         let mut module = Module::new(1);
-        module.push_function(Function::new(
+        module.push_function(explicit_function(
             "fixed_memory",
             vec![],
             Some(ty),
@@ -464,4 +464,52 @@ fn execute(
     }
     let mut memory = LinearMemory::new(1).unwrap();
     EbpfFixedMemoryExecutor.execute(&code, &mut memory, input_len)
+}
+
+fn explicit_function(
+    name: &str,
+    params: Vec<ValueType>,
+    result: Option<ValueType>,
+    registers: Vec<ValueType>,
+    code: Vec<PolyasmInstruction>,
+) -> Function {
+    let mut function = Function::new(name, params, result, registers, code);
+    function.push_always_scope(AlwaysScope::new(
+        AlwaysScopeKind::Function,
+        u32::MAX,
+        u32::MAX,
+        ALWAYS_CAPABILITY_MASK,
+    ));
+    let starts = polyasm::always_block_starts(&function)
+        .expect("block starts must be representable");
+    for (block, &start) in starts.iter().enumerate() {
+        let end = starts
+            .get(block + 1)
+            .copied()
+            .unwrap_or(function.code().len() as u32);
+        let body_end = end
+            - u32::from(
+                end.checked_sub(1)
+                    .and_then(|pc| function.code().get(pc as usize))
+                    .is_some_and(|instruction| {
+                        matches!(
+                            instruction.opcode,
+                            Opcode::Branch
+                                | Opcode::BranchIf
+                                | Opcode::PortableFallback
+                                | Opcode::Return
+                                | Opcode::Trap
+                        )
+                    }),
+            );
+        for pc in start..body_end {
+            function.push_always_scope(AlwaysScope::new(
+                AlwaysScopeKind::Statement,
+                block as u32,
+                pc - start,
+                ALWAYS_CAPABILITY_MASK,
+            ));
+        }
+    }
+    function
 }

@@ -54,7 +54,19 @@ fn region_parts(
         bail!(InvalidInput, "shared region too small for the pool header")
     }
 
-    let raw = region.cast::<UnsafeCell<RawSlabAlloc>>();
+    let raw = cfg_select! {
+        target_abi = "polyasm" => unsafe {
+            // SAFETY: `region` is aligned for the header, checked above,
+            // and PolyASM stores wide values in its little-endian container
+            // order.
+            ::core::polyasm::little_endian_pointer_mut::<
+                mem::MaybeUninit<u8>,
+                UnsafeCell<RawSlabAlloc>,
+            >(region)
+        },
+        _ => region.cast::<UnsafeCell<RawSlabAlloc>>(),
+    };
+
     // SAFETY: `raw_size < region_len`, checked above.
     let pool = unsafe {
         let ptr = region.byte_add(raw_size);

@@ -2,7 +2,7 @@ use alloc::vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use polyasm_compiler::{
-    BuiltinCost, ExecutionLane, ModuleDigest, cost::Workload,
+    BuiltinCost, ExecutionLane, ModuleId, cost::Workload,
     environment::MetricKind,
 };
 
@@ -22,7 +22,7 @@ fn ticks() -> crate::Result<u64> {
 #[test]
 fn measures_every_demanded_region_without_changing_the_guest() {
     let module = module();
-    let host = ModuleDigest::from_bytes(b"lane-measurement-test-host");
+    let host = ModuleId::new("lane-measurement-test-host").unwrap();
     let mut placement = AutoPlacement::local(Workload::queries(1)).unwrap();
     placement.environment_mut().host_identity = Some(host);
     let mut executor = HybridExecutor::with_parts_and_cost(
@@ -64,7 +64,7 @@ fn measures_every_demanded_region_without_changing_the_guest() {
 #[test]
 fn measurement_hands_each_ready_lane_its_preparation_identity() {
     let module = module();
-    let host = ModuleDigest::from_bytes(b"lane-measurement-identity-host");
+    let host = ModuleId::new("lane-measurement-identity-host").unwrap();
     let mut placement = AutoPlacement::local(Workload::queries(1)).unwrap();
     placement.environment_mut().host_identity = Some(host);
     let mut executor = HybridExecutor::with_parts_and_cost(

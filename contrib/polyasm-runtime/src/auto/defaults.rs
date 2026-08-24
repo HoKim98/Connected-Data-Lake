@@ -1,22 +1,10 @@
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-use alloc::vec::Vec;
+polyasm_format::polyasm_supported_host! { all()
+    use alloc::string::String;
+}
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-use polyasm_compiler::target::NativeArchitecture;
+polyasm_format::polyasm_supported_host! { all()
+    use polyasm_compiler::target::NativeArchitecture;
+}
 use polyasm_compiler::{
     AnalysisHints, Cost, CostModel, ExecutionLane, GuestPlacement,
     GuestPlacementPlanner, LaneTargetCost,
@@ -25,7 +13,7 @@ use polyasm_compiler::{
         DeviceInventory, DeviceResource, PlacementEnvironment,
         TelemetrySnapshot,
     },
-    feedback::ModuleDigest,
+    feedback::ModuleId,
     lower_module, specialize_closed_calls,
     target::Target,
 };
@@ -187,6 +175,29 @@ impl AutoPlacement {
             )
             .requiring_region_telemetry(),
         );
+        // LANG rule 13: FPGA, DPU, GPU and CXL devices all arrive through the
+        // same Kubernetes DRA claim, so each of their compiler targets is
+        // modelled here or `polytime` could never place a claimed one. Their
+        // terms are empty and telemetry-bound: no constant measured on
+        // another lane is ever transplanted onto an accelerator.
+        for accelerator in [
+            Target::Cxl,
+            Target::Cuda,
+            Target::Dpa,
+            Target::P4,
+            Target::Ptx,
+        ] {
+            model.insert(exact_remote_region_target_cost(accelerator.clone()));
+            model.insert_lane(
+                LaneTargetCost::new(
+                    ExecutionLane::OtherDevice,
+                    exact_remote_region_target_cost(accelerator),
+                    2,
+                    "dra-accelerator-region-inclusive-v1",
+                )
+                .requiring_region_telemetry(),
+            );
+        }
         #[cfg(feature = "jit")]
         if let Some(architecture) =
             polyasm_compiler::target::NativeArchitecture::current()
@@ -265,13 +276,11 @@ impl AutoPlacement {
     where
         C: Cost + ?Sized,
     {
-        let artifact = polyasm_compiler::ModuleDigest::from_bytes(
-            &polyasm::encode(module).map_err(|_| {
-                polyasm_compiler::Error::new(
-                    polyasm_compiler::ErrorKind::InvalidControlFlow,
-                )
-            })?,
-        );
+        let artifact = polyasm_compiler::module_artifact_id(module).ok_or(
+            polyasm_compiler::Error::new(
+                polyasm_compiler::ErrorKind::InvalidControlFlow,
+            ),
+        )?;
         let graph = specialize_closed_calls(&lower_module(module)?)?;
         GuestPlacementPlanner.plan_with_cost_for_artifact(
             &graph,
@@ -300,66 +309,43 @@ impl AutoPlacement {
     }
 }
 
-/// Returns the exact identity of this runtime host and executable.
+/// Returns the declared identity of this runtime host.
 ///
-/// Absence is authoritative: a caller must not publish measurements or claim
-/// a generation-2 optimum when any stable host component cannot be read.
-pub fn local_host_identity() -> Option<ModuleDigest> {
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "x86_64"
-        )
-    ))]
-    {
-        let machine = crate::linux::read("/etc/machine-id").ok()?;
-        let kernel = crate::linux::read("/proc/sys/kernel/osrelease").ok()?;
-        let cpu = stable_cpu_identity()?;
-        let executable = crate::linux::read("/proc/self/exe").ok()?;
-        let executable = ModuleDigest::from_bytes(&executable);
-        let kernel_loader =
-            crate::EbpfUserSpaceExecutor::kernel_loader_identity();
-        let mut identity = Vec::new();
-        identity.extend_from_slice(b"polyasm-host-v3\0");
-        identity.extend_from_slice(
-            NativeArchitecture::current()?.cranelift_name().as_bytes(),
-        );
-        identity.push(0);
-        identity.extend_from_slice(&machine);
-        identity.push(0);
-        identity.extend_from_slice(&kernel);
-        identity.push(0);
-        identity.extend_from_slice(&cpu);
-        identity.push(0);
-        for word in executable.words() {
-            identity.extend_from_slice(&word.to_le_bytes());
-        }
-        identity.push(0);
-        match kernel_loader {
-            Some((path, fingerprint)) => {
-                identity.extend_from_slice(b"kernel-loader-present\0");
-                identity.extend_from_slice(path.as_bytes());
-                identity.push(0);
-                for word in fingerprint.words() {
-                    identity.extend_from_slice(&word.to_le_bytes());
+/// The name is the host's own stable machine identity, kernel release,
+/// architecture and raw-loader availability, joined verbatim. Absence is
+/// authoritative: a caller must not publish measurements or claim a
+/// generation-2 optimum when any stable component cannot be read or does not
+/// fit one identity field.
+pub fn local_host_identity() -> Option<ModuleId> {
+    polyasm_format::polyasm_supported_host! { all()
+        {
+            let machine = crate::linux::read("/etc/machine-id").ok()?;
+            let kernel = crate::linux::read("/proc/sys/kernel/osrelease").ok()?;
+            let mut identity = String::from("polyasm-host-v4.");
+            identity.push_str(NativeArchitecture::current()?.cranelift_name());
+            for field in [machine.as_slice(), kernel.as_slice()] {
+                let field = core::str::from_utf8(field).ok()?.trim();
+                if field.is_empty() {
+                    return None;
                 }
+                identity.push('.');
+                identity.push_str(field);
             }
-            None => identity.extend_from_slice(b"kernel-loader-absent\0"),
+            identity.push_str(
+                if crate::EbpfUserSpaceExecutor::kernel_loader_identity().is_some()
+                {
+                    ".bpf"
+                } else {
+                    ".nobpf"
+                },
+            );
+            ModuleId::new(&identity)
         }
-        Some(ModuleDigest::from_bytes(&identity))
     }
-    #[cfg(not(all(
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "x86_64"
-        )
-    )))]
-    {
-        None
+    polyasm_format::polyasm_supported_host! { not()
+        {
+            None
+        }
     }
 }
 
@@ -371,59 +357,6 @@ pub fn local_host_bound_environment(
     placement.environment_mut().host_identity =
         Some(local_host_identity().ok_or_else(invalid_module)?);
     Ok(placement.environment().clone())
-}
-
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-fn stable_cpu_identity() -> Option<Vec<u8>> {
-    let cpuinfo = crate::linux::read_to_string("/proc/cpuinfo").ok()?;
-    let mut identity = Vec::new();
-    let mut started = false;
-    for line in cpuinfo.lines() {
-        if line.trim().is_empty() {
-            if started {
-                break;
-            }
-            continue;
-        }
-        let Some((key, value)) = line.split_once(':') else {
-            continue;
-        };
-        let canonical = key.trim().to_ascii_lowercase();
-        if !matches!(
-            canonical.as_str(),
-            "vendor_id"
-                | "cpu family"
-                | "model"
-                | "model name"
-                | "stepping"
-                | "microcode"
-                | "flags"
-                | "features"
-                | "cpu implementer"
-                | "cpu architecture"
-                | "cpu variant"
-                | "cpu part"
-                | "cpu revision"
-                | "isa"
-                | "uarch"
-                | "mmu"
-        ) {
-            continue;
-        }
-        started = true;
-        identity.extend_from_slice(canonical.as_bytes());
-        identity.push(b'=');
-        identity.extend_from_slice(value.trim().as_bytes());
-        identity.push(0);
-    }
-    (!identity.is_empty()).then_some(identity)
 }
 
 fn offload_target_cost(target: Target, ns_per_query: u64) -> TargetCost {

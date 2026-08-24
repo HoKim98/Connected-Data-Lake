@@ -1,5 +1,5 @@
 use crate::{
-    ActivationIdentity, ExecutionLane, ModuleDigest,
+    ActivationIdentity, ExecutionLane, ModuleId,
     environment::{
         INTERNAL_VERILOG_EMULATOR_DEVICE, MetricKind, RegionTelemetryIdentity,
     },
@@ -190,7 +190,7 @@ pub(super) fn admit_activation(
     {
         return Err(ScopeRejection::Identity);
     }
-    if activation.runtime_fingerprint == Some(ModuleDigest::ZERO) {
+    if activation.runtime_fingerprint == Some(ModuleId::NONE) {
         return Err(ScopeRejection::Identity);
     }
     if requires_runtime_fingerprint(activation)
@@ -207,7 +207,7 @@ pub(super) fn admit_activation(
 /// Admits one observation scoped to an activation and to no closed region.
 pub(super) fn admit_activation_scope(
     kind: MetricKind,
-    host: Option<ModuleDigest>,
+    host: Option<ModuleId>,
     value: u64,
 ) -> Result<(), ScopeRejection> {
     if matches!(
@@ -216,7 +216,7 @@ pub(super) fn admit_activation_scope(
     ) {
         return Err(ScopeRejection::Missing);
     }
-    if host == Some(ModuleDigest::ZERO) {
+    if host == Some(ModuleId::NONE) {
         return Err(ScopeRejection::Identity);
     }
     match (kind, host) {
@@ -253,8 +253,8 @@ pub(super) fn admit_region_scope(
 pub(super) fn admit_region_identity(
     region: &RegionTelemetryIdentity,
 ) -> Result<(), ScopeRejection> {
-    if region.artifact == ModuleDigest::ZERO
-        || region.host == ModuleDigest::ZERO
+    if region.artifact == ModuleId::NONE
+        || region.host == ModuleId::NONE
         || region.workload.queries == 0
     {
         return Err(ScopeRejection::Identity);

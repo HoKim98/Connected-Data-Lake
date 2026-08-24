@@ -6,7 +6,7 @@ use alloc::vec::Vec;
 use core::{convert::Infallible, mem::size_of, ops::Range, str};
 
 use crate::{
-    ActivationIdentity, ModuleDigest, Workload,
+    ActivationIdentity, ModuleId, Workload,
     environment::{
         ActivationTelemetrySample, MetricKind, MetricOrigin,
         RegionTelemetryIdentity, RegionTelemetrySample, TelemetrySample,
@@ -23,12 +23,12 @@ pub const KPROBE_RECORD_MAGIC: [u8; 4] = *b"PLYM";
 pub const KPROBE_RECORD_VERSION: u8 = 2;
 
 const DEVICE_PRESENT: u8 = 1;
-const DIGEST_LENGTH: usize = 32;
+const ID_LENGTH: usize = crate::feedback::MODULE_ID_BYTES;
 const FINGERPRINT_PRESENT: u8 = 2;
 const GENERATION_LENGTH: usize = 8;
 const HEADER_LENGTH: usize = 40;
 const HOST_PRESENT: u8 = 4;
-const REGION_LENGTH: usize = 2 * DIGEST_LENGTH + 2 * 4 + 3 * 8;
+const REGION_LENGTH: usize = 2 * ID_LENGTH + 2 * 4 + 3 * 8;
 const SCOPE_ACTIVATION: u8 = 1;
 const SCOPE_REGION: u8 = 2;
 const SCOPE_TARGET: u8 = 0;
@@ -91,10 +91,10 @@ pub enum KernelRecordErrorKind {
 ///
 /// - `0`, target-scoped: no trailer, no lane and no transport.
 /// - `1`, activation-scoped: `runtime_generation:u64`, then the runtime
-///   fingerprint and the measuring host identity, each 32 bytes and each
+///   fingerprint and the measuring host identity, each 128 bytes and each
 ///   present exactly when its `flags` bit is set.
 /// - `2`, region-scoped: `runtime_generation:u64`, the optional runtime
-///   fingerprint, then `host[32], artifact[32], function:u32, block:u32,
+///   fingerprint, then `host[128], artifact[128], function:u32, block:u32,
 ///   queries:u64, input_bytes_per_query:u64, output_bytes_per_query:u64`. The
 ///   host is the region's own authority, so `HOST_PRESENT` is never set here.
 ///
@@ -166,8 +166,8 @@ impl KprobeRingBuffer {
         let mut extension = Vec::new();
         extension
             .extend_from_slice(&activation.runtime_generation.to_le_bytes());
-        encode_digest(&mut extension, activation.runtime_fingerprint);
-        encode_digest(&mut extension, sample.host);
+        encode_id(&mut extension, activation.runtime_fingerprint);
+        encode_id(&mut extension, sample.host);
         encode_record(&Record {
             device: activation.device.as_deref(),
             extension: &extension,
@@ -196,9 +196,9 @@ impl KprobeRingBuffer {
         let mut extension = Vec::new();
         extension
             .extend_from_slice(&activation.runtime_generation.to_le_bytes());
-        encode_digest(&mut extension, activation.runtime_fingerprint);
-        encode_digest(&mut extension, Some(region.host));
-        encode_digest(&mut extension, Some(region.artifact));
+        encode_id(&mut extension, activation.runtime_fingerprint);
+        encode_id(&mut extension, Some(region.host));
+        encode_id(&mut extension, Some(region.artifact));
         extension.extend_from_slice(&region.function.to_le_bytes());
         extension.extend_from_slice(&region.block.to_le_bytes());
         extension.extend_from_slice(&workload.queries.to_le_bytes());
@@ -293,8 +293,8 @@ enum KprobeSample {
 macro_rules! take {
     (digest, $input:expr, $cursor:expr) => {{
         let start = $cursor;
-        $cursor += DIGEST_LENGTH;
-        decode_digest(&$input[start..$cursor])
+        $cursor += ID_LENGTH;
+        decode_id(&$input[start..$cursor])
     }};
     ($width:ident, $input:expr, $cursor:expr) => {{
         let start = $cursor;
@@ -444,22 +444,15 @@ fn decode_record(
     Ok((KprobeSample::Region(sample), length))
 }
 
-fn decode_digest(input: &[u8]) -> ModuleDigest {
-    let mut words = [0_u64; 4];
-    let mut cursor = 0;
-    for word in &mut words {
-        *word = take!(u64, input, cursor);
-    }
-    ModuleDigest::from_words(words)
+fn decode_id(input: &[u8]) -> ModuleId {
+    ModuleId::from_field(input).unwrap_or(ModuleId::NONE)
 }
 
-fn encode_digest(output: &mut Vec<u8>, digest: Option<ModuleDigest>) {
-    let Some(digest) = digest else {
+fn encode_id(output: &mut Vec<u8>, id: Option<ModuleId>) {
+    let Some(id) = id else {
         return;
     };
-    for word in digest.words() {
-        output.extend_from_slice(&word.to_le_bytes());
-    }
+    output.extend_from_slice(id.as_field());
 }
 
 fn encode_record(record: &Record<'_>) -> Result<Vec<u8>, KernelRecordError> {
@@ -518,8 +511,8 @@ fn encode_record(record: &Record<'_>) -> Result<Vec<u8>, KernelRecordError> {
 
 fn extension_length(scope: u8, flags: u8) -> Option<usize> {
     let fingerprint =
-        usize::from(flags & FINGERPRINT_PRESENT != 0) * DIGEST_LENGTH;
-    let host = usize::from(flags & HOST_PRESENT != 0) * DIGEST_LENGTH;
+        usize::from(flags & FINGERPRINT_PRESENT != 0) * ID_LENGTH;
+    let host = usize::from(flags & HOST_PRESENT != 0) * ID_LENGTH;
     match scope {
         SCOPE_TARGET => (fingerprint == 0 && host == 0).then_some(0),
         SCOPE_ACTIVATION => Some(GENERATION_LENGTH + fingerprint + host),
@@ -533,8 +526,8 @@ fn extension_length(scope: u8, flags: u8) -> Option<usize> {
 
 fn record_flags(
     device: Option<&str>,
-    fingerprint: Option<ModuleDigest>,
-    host: Option<ModuleDigest>,
+    fingerprint: Option<ModuleId>,
+    host: Option<ModuleId>,
 ) -> u8 {
     let mut flags = 0;
     if device.is_some() {
@@ -557,7 +550,7 @@ mod tests {
         KPROBE_RECORD_VERSION, KernelRecordErrorKind, KprobeRingBuffer,
     };
     use crate::{
-        ActivationIdentity, ExecutionLane, ModuleDigest, Workload,
+        ActivationIdentity, ExecutionLane, ModuleId, Workload,
         environment::{
             ActivationTelemetrySample, MetricKind, MetricOrigin,
             RegionTelemetryIdentity, RegionTelemetrySample, TelemetrySample,
@@ -592,7 +585,7 @@ mod tests {
         ActivationIdentity {
             device: Some(String::from("fpga0")),
             lane: ExecutionLane::VerilogDevice,
-            runtime_fingerprint: Some(ModuleDigest::from_words([3, 4, 5, 6])),
+            runtime_fingerprint: Some(ModuleId::new("kernel-runtime-generation").unwrap()),
             runtime_generation: 2,
             target: Target::Verilog(String::from("board-a")),
             transport: String::from("dra"),
@@ -602,7 +595,7 @@ mod tests {
     fn activation_sample(sequence: u64) -> ActivationTelemetrySample {
         ActivationTelemetrySample {
             activation: user_activation(),
-            host: Some(ModuleDigest::from_words([1, 2, 3, 4])),
+            host: Some(ModuleId::new("kernel-record-host").unwrap()),
             kind: MetricKind::ExecutionSetupNs,
             origin: MetricOrigin::Runtime,
             sequence,
@@ -614,10 +607,10 @@ mod tests {
         RegionTelemetrySample {
             region: RegionTelemetryIdentity {
                 activation: board_activation(),
-                artifact: ModuleDigest::from_words([9, 10, 11, 12]),
+                artifact: ModuleId::new("kernel-record-artifact").unwrap(),
                 block: 3,
                 function: 2,
-                host: ModuleDigest::from_words([1, 2, 3, 4]),
+                host: ModuleId::new("kernel-record-host").unwrap(),
                 workload: Workload {
                     queries: 4,
                     input_bytes_per_query: 64,

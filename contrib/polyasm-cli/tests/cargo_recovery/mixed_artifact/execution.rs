@@ -18,9 +18,10 @@ use super::{
 
 pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
     let artifact_bytes = fs::read(artifact).unwrap();
-    let artifact_digest =
-        polyasm_compiler::ModuleDigest::from_bytes(&artifact_bytes).to_string();
     let module = polyasm::decode(&artifact_bytes).unwrap();
+    let artifact_id = polyasm_compiler::module_artifact_id(&module)
+        .unwrap()
+        .to_string();
     let lowered = lower_module(&module).unwrap();
     let specialized = specialize_closed_calls(&lowered).unwrap();
     let entry = specialized.entry.unwrap();
@@ -175,7 +176,7 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
     let plan = run_required(&mut plan, "reachable mixed telemetry preflight");
     let plan = String::from_utf8(plan.stdout).unwrap();
     let telemetry =
-        algorithmic_exact_metric_fixture(&plan, &desired, &artifact_digest);
+        algorithmic_exact_metric_fixture(&plan, &desired, &artifact_id);
     let metrics_directory = TemporaryDirectory::new();
     let metrics = metrics_directory.path().join("reachable-mixed-exact.prom");
     fs::write(&metrics, telemetry).unwrap();
@@ -202,7 +203,7 @@ pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
         assert_joined_lane(
             &stdout,
             &module,
-            &artifact_digest,
+            &artifact_id,
             function,
             block,
             lane,
@@ -414,7 +415,7 @@ impl ExactCandidate {
 fn algorithmic_exact_metric_fixture(
     plan: &str,
     desired: &BTreeMap<(u32, u32), &'static str>,
-    artifact_digest: &str,
+    artifact_id: &str,
 ) -> String {
     // These deterministic values are an algorithmic contract fixture, not a
     // physical-device benchmark or a production performance claim. The test
@@ -457,7 +458,7 @@ fn algorithmic_exact_metric_fixture(
     assert!(
         candidates
             .iter()
-            .all(|candidate| candidate.artifact.as_str() == artifact_digest),
+            .all(|candidate| candidate.artifact.as_str() == artifact_id),
         "preflight exact telemetry is not bound to the loaded artifact",
     );
     for (&region, &lane) in desired {

@@ -1,6 +1,6 @@
 # PolyASM support-crate design
 
-Scope: `contrib/polyasm`, `contrib/polyasm-format`, `contrib/polyasm-frontend`, `contrib/wasm-direct-pipe*`,
+Scope: `contrib/polyasm`, `contrib/polyasm-format`, `contrib/polyasm-frontend`,
 `contrib/polyasm-host`, `contrib/polyasm-cargo-example`, `contrib/demo-cxl-guest-runner` and every `crates/` file PolyASM
 edits, each named in BLAME.md — the PolyASM Rust that is neither compiler, runtime nor
 `polytime` CLI. Anything not described here is removed.
@@ -22,16 +22,16 @@ fail-closed codec cursor and buffer once, each site naming only the accessors it
   and spelling — the one stable table the backend emits from and every lane decodes.
 - **`board.rs`, `syscall.rs`, `work.rs`** — the immutable board ABI and the two closed
   numeric namespaces replacing imports and exports. A board carries its clock, eight-class
-  cycle table, atomic implementation, target and diagnostic item;
-  `polyasm_for_each_fpga_board!` is the single source of both these constants and the public
-  architecture types. A syscall `Descriptor` carries the audit name and typed signature,
-  `by_id` the only execution-authoritative lookup. A work `Table` holds the heap allocator
-  pair and works sorted by identity, each five role indexes and a manifest; a loader
-  dispatches numbers, never names.
+  cycle table, atomic implementation, target and diagnostic item; `polyasm_for_each_fpga_board!`
+  is the single source of these constants and the public architecture types. A syscall
+  `Descriptor` carries the audit name and typed signature, `by_id` the only
+  execution-authoritative lookup. A work `Table` holds the heap allocator pair and works
+  sorted by identity, each five role indexes and a manifest; a loader dispatches numbers,
+  never names.
 - **`native.rs`** — prelinked PIC sections for x86-64, AArch64 and RISC-V 64: an `unsafe
 extern "C" fn(*mut u8) -> u64` entry over a fixed 64-byte context (memory, data and stack
-  spans, the syscall thunk, host state) and a static admission list, and no runtime symbol
-  or relocation table.
+  spans, the syscall thunk, host state) plus a static admission list; no runtime symbol or
+  relocation table.
 
 ## 2. `polyasm` — the bytecode
 
@@ -45,9 +45,10 @@ and its `stable_enum!`. `std = []` gates no item, no dependency and no test.
   spelling, so `Opcode::byte_order` is derived and no opcode means the machine's order.
 - **`model.rs`** — `Module` (pages, entry, functions, sources, sections) and `Function`
   (name, params, registers, result, code, hints, locations, `Always` scopes, source);
-  `Source` keeps exact bytes; debug adds a root scope, and Rust records select typed recovery plus every source/location archive, never downgrade. `AlwaysScope` records what the
-  producer reported for a function, closure, statement or range; serialized, those bits are
-  audit metadata, reanalyzed rather than trusted.
+  `Source` keeps exact bytes; debug adds a root scope, Rust records selecting typed recovery
+  plus every source/location archive, never downgrade. `AlwaysScope` records what a producer
+  reported for a function, closure, statement or range; serialized, those bits are audit metadata, reanalyzed, never trusted.
+  `push_always_partition` is the one producer of that whole sequence: `root` over the callable, the stable mask per statement.
 - **`encode.rs`, `decode.rs`, `format.rs`, `error.rs`** — deterministic codecs over fixed
   record sizes; `encode` verifies first and `decode` last, so an invalid module has neither
   an encoded nor a decoded form.
@@ -55,7 +56,8 @@ and its `stable_enum!`. `std = []` gates no item, no dependency and no test.
   exactly the parameters; canonical operand form, so an unused field holds its sentinel;
   typed calls and syscalls against the callee's signature; in-range branch targets and a
   terminator-terminated body; and an `AlwaysScope` sequence over the one partition
-  `always_block_starts` publishes, which a consumer refining it restates its proofs into.
+  `always_block_starts` publishes and `always_scopes` derives, which a consumer refining
+  it restates its proofs into.
   Memory is fixed, so `MemoryGrow` is rejected. `PortableFallback` is cross-checked against
   exactly one `PolyasmExecutable` section — same entry and count, name for name, and an
   ABI-compatible or opaque-internal signature — and is that function's only instruction; Work-only modules may omit the ordinary entry, all others may not.
@@ -69,11 +71,10 @@ The vocabulary the compiler attaches evidence to: types, not analysis. 16 `Prope
 markers, 12 virtual `Architecture` types and the boards from the shared board macro;
 `Current` is `Polyasm` on the target and `Host` elsewhere.
 
-- **Two spellings of one trait.** On the target, `Always<T, Arch>` is the compiler-owned
-  `polyasm_always` generic auto trait; off target it is a bound over the unsafe
-  `CompilerEvidence` boundary, with `NotAlways` and `CompilerStaticClockEvidence<Arch,
-CYCLES>` its counterparts. Each carries `#[diagnostic::on_unimplemented]`, so a failure
-  reads like a `Send` error.
+- **Two spellings.** On the target `Always<T, Arch>` is the compiler-owned `polyasm_always`
+  generic auto trait; off target a bound over the unsafe `CompilerEvidence` boundary, with
+  `NotAlways` and `CompilerStaticClockEvidence<Arch, CYCLES>` its counterparts. Each carries
+  `#[diagnostic::on_unimplemented]`, so a failure reads like a `Send` error.
 - **No fabrication.** `Proof` and `StaticClockProof` have no safe constructor and no
   `Default`, and `StaticClockArchitecture` is sealed over the format crate's boards, so
   application code cannot mint one.
@@ -90,24 +91,39 @@ CYCLES>` its counterparts. Each carries `#[diagnostic::on_unimplemented]`, so a 
 
 ## 4. `polyasm-frontend` — Rust, C and C++ subsets
 
-`compile_rust`, `compile_c` and `compile_cpp` produce a verified `polyasm::Module` over
-`polyasm` and `wasm-direct-core` alone — no parser generator, no generated runtime, no build
-hook: target, device and telemetry decisions are downstream, and `Current` stands.
+`compile_rust`/`compile_c`/`compile_cpp` produce a verified `polyasm::Module` over `polyasm`
+and `wasm-direct-core` alone — no parser generator, generated runtime or build hook: target,
+device and telemetry decisions are downstream, and `Current` stands.
 
-- **Pipeline.** `lexer.rs` is an allocation-free token source in which `#` lines and both
-  comment forms are lexical trivia, so `#include` never opens a file; `parser.rs` with
-  `parser/expression.rs` reduces that one token stream by self-authored recursive descent
-  from a Rust or a C entry, one precedence table per language, Rust comparison
-  non-associative; `lowering/` type checks; `emitter.rs` emits and re-runs `polyasm::verify`.
+- **Preprocessor.** `preprocess.rs` runs on the C and C++ entries alone, before
+  tokenization: `#include` opens a unit through the caller's `IncludeResolver`, default
+  `NoIncludes`, so an unresolved header stays trivia and a freestanding `<stdint.h>` still
+  names lexer keywords alone; object- and function-like `#define`/`#undef` expand under a
+  re-entry guard, `#if`/`#ifdef`/`#ifndef`/`#elif`/`#else`/`#endif` fold `defined` and
+  integer constants, `#pragma once` and a nesting bound stop cycles, and `#error`, an
+  unknown directive, and `#`/`##` in a body all fail; a trailing `\` splices a directive and
+  comment state carries across lines, so a commented directive is not one. It yields one
+  expanded text plus ordered segments, so every opened unit is retained byte-exactly as its
+  own `Source` and each token keeps its own unit, line and column, expanded bytes keeping
+  the invocation's. Rust stays one verbatim unit, its `#` attributes lexical.
+- **Pipeline.** `lexer.rs` is an allocation-free token source over that text where `#` lines
+  and both comment forms are trivia; `parser.rs` with
+  `parser/expression.rs` reduces it by self-authored recursive descent, one precedence table
+  per language, Rust comparison non-associative; `lowering/` type checks; `emitter.rs` emits
+  each `fn`'s automatic scopes, excluding nothing, and re-runs `polyasm::verify`.
 - **Subset.** Functions over the six scalars; `let`, assignment, `if`, `while`, `return`,
-  calls, the operators and both select forms, every path returning. A debug profile keeps
-  the exact source bytes and one location per instruction.
-- **Hints.** A `while` loop must carry a statically proven finite bound — one monotonic
-  counter against one literal, a known initial value, a mutable counter, no overflowing
-  update — and that bound becomes the `Machine` hint, so an unbounded loop is an error, not
-  a hint-free loop. `wrap fn` adds a `Compiler` prediction on each lowered conditional
-  branch and one function-wide `Runtime` key from the function name: a stable namespaced
-  number, never a telemetry protocol.
+  calls, the operators and both select forms, every path returning; a debug profile keeps
+  every retained unit's exact bytes and one location per instruction.
+- **Raw pointers (rule 18).** Rust adds `&name`, `as *const T`/`as *mut T` and a valued
+  `unsafe { .. }`: a pointer is a `U32` address in one module-wide static frame skipping 0, an
+  address-taken name owning an 8-byte slot `StoreLittle`d at its `let`, each assignment and
+  parameter entry; `*b` is a real pointee-width `LoadLittle` (rule 27 order), never a fold.
+  Lost shared-ness, non-pointer deref and a self-reachable `fn` are refused.
+- **Hints.** A `while` must carry a proven finite bound — one monotonic counter against one
+  literal, a known initial value, a mutable counter, no overflowing update — which becomes
+  the `Machine` hint, so an unbounded loop is an error, not a hint-free loop. `wrap fn` adds
+  a `Compiler` prediction on each lowered conditional branch and one function-wide `Runtime`
+  key from the function name: a stable namespaced number, never a telemetry protocol.
 
 ## 5. `polyasm-host` — the numeric core host ABI
 
@@ -121,16 +137,18 @@ owning no engine, placement or format knowledge beyond the syscall descriptors a
   `CorePortableHost` validates `CORE_IDS` against the descriptor table at construction,
   checks arity and range before and after dispatch, and refuses `Host::syscall`.
 - **`budgeted_core_host.rs`** — request-local byte admission: the full requested length is
-  charged before the operation, short and failed transfers are not refunded, and unbounded
-  ePipe run and spawn calls are unsupported. `finalize_work` moves no bytes and passes
-  through unbudgeted; swallowing it would deallocate fixed memory a child lease still owns.
-- **`linked_core_abi.rs`** — the bridge to linked builtins (clock, filesystem, pipe, socket/stream,
-  and ePipe under `epipe-runtime`). Normal `runtime` selects only core `runtime` and named
-  builtins; concrete `edma-blocking` belongs to dev/test. Only entries completing before NIL
+  charged before the operation, short and failed transfers are not refunded, unbounded ePipe
+  run and spawn calls unsupported. `finalize_work` moves no bytes and passes through
+  unbudgeted; swallowing it would deallocate fixed memory a child lease still owns.
+- **`linked_core_abi.rs`** — the bridge to linked builtins (clock, filesystem, pipe,
+  socket/stream, ePipe under `epipe-runtime`). Normal `runtime` selects only core `runtime`
+  and named builtins; concrete `edma-blocking` is dev/test. Only entries completing before NIL
   are exposed in one guest-memory scope over fixed allocation; the return slot is bounds-,
   alignment- and overlap-checked against every guest range, and an escaping child is leased,
   dropped there and reported unsupported. `LinkedWorkCoreAbi` may return real child IDs: it
-  leases before exposing one (including multishot accept), and `finalize_work` closes the subtree while the parent lives.
+  leases before exposing one (multishot accept included), `finalize_work` closing the subtree
+  while the parent lives. Filesystem entries reach the OS only through core builtins, `rmdir`
+  included, so the crate declares no `libc`.
 
 ## 6. Host gateways, comparison runners and the core beneath
 
@@ -138,10 +156,10 @@ owning no engine, placement or format knowledge beyond the syscall descriptors a
 `gateway/evidence.rs` accepts only `s3`, `get-http` or `log-filter-http` tags and, without
 basename authority, joins loaded bytes/request cell/actual completion/response oracle.
 Only `watcher.rs` chooses `.poly`/`.so`/`.wasm`; unchanged S3/HTTP guests share one gateway.
-scenarios/log-filter-local runs the unchanged pipe guest per Wasmtime/PolyASM engine. Fresh fds capture calls; exact bytes pass native-regex then host SHA-256. PolyASM v5 receipts bind equal typed/loaded bytes, invocation and four real lanes; timed reports keep body/chunks/raw boundary.
 wasm-direct-core has no suite feature; no-std gates cover abort/allocator, path/page and ePipe/runtime TLS. Node/NodeInstance closes zero-source Consumed; three no-std facades import protected pipe/FileSrc/Sha256Sum. CXL headers: host-only; PolyASM: no medium endian. foreign-lang-items keeps allocator/exports artifact-owned. fd Drop/close/transfer consumes once; borrow never closes. Futures pin pre-poll. Connect owns address, awaits POLLOUT, checks SO_ERROR. Const work::compiler_id("rpc","http") dispatches numerically.
-Poll/heap alloc-dealloc/I/O bytes form one nonzero WorkDemand::service_budget with `Workload { queries: 1, .. }` and request-reset BudgetedCorePortableHost; factory retains the module. First untagged alone measures a disposable lifecycle; tagged never. Cancellation terminally drops future/lease. Handlers cache optimum/reset host/finish Dealloc/reinitialize; errors evict. Hello v2/S3 v7 bind digest/optimum/typed output and ordered nonempty lane:target:engine:invocation:epoch:region:completion receipts with repeated bases; lane/engine counts differ from S3's four retained candidates/cells.
+Nonzero poll/heap/I/O budgets form service_budget over one-query Workload and reset BudgetedCorePortableHost; required nonzero instructions-per-invocation sets Limits.fuel. The factory retains the module. First untagged alone measures a disposable lifecycle; tagged never. Cancellation drops future/lease. Handlers cache optimum, reset host, finish Dealloc/reinitialize, and evict errors. Hello v2/S3 v7 bind digest/optimum/typed output and ordered nonempty lane:target:engine:invocation:epoch:region:completion receipts; lane/engine counts differ from S3's four retained candidates/cells.
 
+Core `Filesystem` owns `rmdir_raw` on every eDMA: blocking `rmdir`, io_uring `UnlinkAt`+`AT_REMOVEDIR`, tokio delegating.
 Blocking dev/test eDMA: no EAGAIN self-wake; EBADF Err. I/O/accept leases one OFD; splice two. Syscalls use leases; poll(-1) dups. Cancel clears waker→eventfd→join. RAII permits=64; overflow EBUSY; exits return it. Connect owns OFD, waits. Runtime parks only for valid-target raw wakers; inbox lock+unpark closes pre/post-park/last-drop; else block_on fails. io_uring retries -EAGAIN; other negative CQEs Err.
 
 Pre-Cargo: CARGO_INCREMENTAL=0. Python hashes sorted path+bytes for regular nonsymlink rustc/Cargo, sole driver/backend SO, paired host/PolyASM rlib/rmeta and sole host libstd SO; hardlinks valid. GUEST_TARGET: equal bytes reuse; change switches retained dir; post-PolyASM digest matches. Roles reuse crates. Exact sudo -n binds engine UID/capability/kernel+BPF fingerprints, probes routes/responses, pairs raw intervals; runners bind numeric foo/bench-empty, 42 and bytes.
@@ -176,9 +194,9 @@ or macro invocation, a null allocator and a looping panic handler — one artifa
 - Dependencies run one way: `polyasm-format` → `polyasm` → `polyasm-frontend`,
   `polyasm-runtime` → `polyasm-host` → the gateway. Only the gateway runs a program: no crate
   selects a target or plans placement — the compiler, `polyasm-runtime` and `polyasm-cli` do.
-- No native byte order: opcode identity in the 16-byte instruction and the Pulley atomics
-  alike, so an unnamed access has none. No digest or checksum: explicit magic, version,
-  length and record checks reject every malformed container; only `work::compiler_id` folds.
+- No native byte order anywhere: opcode identity alone names one. No digest or checksum:
+  explicit magic, version, length and record checks reject every malformed container; only
+  `work::compiler_id` folds.
 - One crate/API owns each campaign schema/scalar ePipe provider/getrandom/rust build-helper/Cranelift wrapper flag/portable-atomic version/detect/outline/table/lock/macro/intrinsics/interrupt source; inclusions never reverse. No `libc`, external runtime, shell script, or verification-only crate/code path:
   `wasm-direct-core` is the only operating-system boundary, reached through an explicit
   `polyasm-host` provider whose features are named one by one, never a suite such as `std`.

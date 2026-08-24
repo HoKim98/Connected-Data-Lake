@@ -17,7 +17,7 @@ fn measured_bootstrap_is_portable_nonoptimal_and_geometry_bound() {
     let workload = Workload::queries(1);
     let geometry = WorkloadGeometry::new(
         workload,
-        b"unit-input=none;queue-depth=1;path=entry",
+        "unit-input-none;queue-depth-1;path-entry",
     )
     .unwrap();
     let mut executor = HybridExecutor::with_parts_for_measured_bootstrap(
@@ -77,6 +77,6 @@ fn measured_bootstrap_is_portable_nonoptimal_and_geometry_bound() {
     assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
     let snapshot = executor.measured_demand_snapshot().unwrap();
     assert_eq!(snapshot.geometry(), geometry);
-    assert_eq!(snapshot.module_digest(), executor.module_digest());
+    assert_eq!(snapshot.module_id(), executor.module_id());
     assert_eq!(snapshot.plan_epoch(), executor.plan_epoch());
 }

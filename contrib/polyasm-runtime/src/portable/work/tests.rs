@@ -1,6 +1,4 @@
 #[cfg(feature = "compiler")]
-use alloc::format;
-#[cfg(feature = "compiler")]
 use alloc::string::ToString;
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
@@ -1105,7 +1103,7 @@ fn a_supplied_placement_environment_publishes_exact_region_identities() {
             .all(|candidate| candidate.region_telemetry.is_none())
     }));
 
-    let host = ModuleDigest::from_bytes(b"polyasm-work-environment-test-host");
+    let host = ModuleId::new("polyasm-work-environment-test-host").unwrap();
     let mut placement = AutoPlacement::local(workload).unwrap();
     placement.environment_mut().host_identity = Some(host);
     let mut work = PolyasmWorkModule::decode(&bytes)
@@ -1142,7 +1140,7 @@ fn a_supplied_placement_environment_publishes_exact_region_identities() {
 fn disposable_lane_measurement_includes_real_dealloc_and_replans_fresh() {
     let bytes = hybrid_artifact();
     let workload = Workload::queries(1);
-    let host = ModuleDigest::from_bytes(b"work-lane-measurement-host");
+    let host = ModuleId::new("work-lane-measurement-host").unwrap();
     let mut placement = AutoPlacement::local(workload).unwrap();
     placement.environment_mut().host_identity = Some(host);
     let module = PolyasmWorkModule::decode(&bytes)
@@ -1194,7 +1192,7 @@ fn disposable_lane_measurement_includes_real_dealloc_and_replans_fresh() {
             execution.completion_sequence() == index as u64
         }
     ));
-    assert_eq!(selected.module_digest(), optimized.module_digest());
+    assert_eq!(selected.module_id(), optimized.module_id());
     assert_eq!(selected.output(), unit);
     assert_eq!(selected.oracle(), unit);
     assert!(
@@ -1554,7 +1552,7 @@ fn disposable_lane_measurement_includes_real_dealloc_and_replans_fresh() {
 fn actual_non_wasm_work_lifecycle_joins_coordinator_and_backend_receipts() {
     let bytes = hybrid_artifact();
     let workload = Workload::queries(1);
-    let host = ModuleDigest::from_bytes(b"actual-non-wasm-lifecycle-host");
+    let host = ModuleId::new("actual-non-wasm-lifecycle-host").unwrap();
     let mut placement = AutoPlacement::local(workload).unwrap();
     placement.environment_mut().host_identity = Some(host);
     let discovered = PolyasmWorkModule::decode(&bytes)
@@ -1990,7 +1988,7 @@ fn measured_bootstrap_covers_real_lifecycle_and_reuses_only_exact_profile() {
     let mut work = template
         .instantiate_for_measured_bootstrap(
             workload,
-            b"work-bootstrap-test-v1;input=4096",
+            "work-bootstrap-test-v1;input-4096",
         )
         .unwrap();
     assert!(work.is_measured_bootstrap());
@@ -2109,7 +2107,7 @@ fn measured_bootstrap_covers_real_lifecycle_and_reuses_only_exact_profile() {
     assert!(reused.require_tier_one_execution().is_err());
 
     let wrong = MeasuredDemandSnapshot::new(
-        polyasm_compiler::ModuleDigest::from_bytes(b"different-module"),
+        polyasm_compiler::ModuleId::new("different-module").unwrap(),
         snapshot.plan_epoch(),
         snapshot.geometry(),
         snapshot.roots().to_vec(),
@@ -2360,7 +2358,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     let candidate_availability = planned.candidate_availability().to_vec();
     let placement = planned.placement_evidence().unwrap().clone();
     let demand_roots = placement.demand_roots.clone();
-    let module_digest = planned.module_digest();
+    let module_id = planned.module_id();
 
     let mut preparations = planned.region_preparations().to_vec();
     for prepared in &mut preparations {
@@ -2390,14 +2388,14 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
                 function: executions
                     .first()
                     .map_or(0, |execution| execution.function),
-                module_digest,
+                module_id,
                 placement: Some(placement.clone()),
                 plan_epoch: 3,
                 preparations: preparations.to_vec(),
             }],
             backend,
             executions,
-            module_digest,
+            module_id,
         }
     };
     let executions = selected
@@ -2457,11 +2455,11 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     );
 
     let mut missing_artifact = evidence.clone();
-    missing_artifact.module_digest = ModuleDigest::ZERO;
+    missing_artifact.module_id = ModuleId::NONE;
     assert!(missing_artifact.verify_integrity().is_err());
     let mut mismatched_artifact = evidence.clone();
-    mismatched_artifact.invocations[0].module_digest =
-        ModuleDigest::from_bytes(b"different loaded artifact");
+    mismatched_artifact.invocations[0].module_id =
+        ModuleId::new("different-loaded-artifact").unwrap();
     assert!(mismatched_artifact.verify_integrity().is_err());
 
     let invocation = &evidence.invocations[0];
@@ -2794,7 +2792,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         demand_roots: demand_roots.clone(),
         executions: vec![control_execution],
         function: executions[0].function,
-        module_digest,
+        module_id,
         placement: Some(placement.clone()),
         plan_epoch: 3,
         preparations: preparations.clone(),
@@ -3006,18 +3004,12 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     entry_once_root.demand_roots[0].invocations_per_query = 1;
     entry_once_root.demand_roots[0].provenance =
         DemandRootProvenance::EntryOnce;
-    let digest =
-        polyasm_compiler::root_multiset_digest(&entry_once_root.demand_roots);
     let placement = entry_once_root.placement.as_mut().unwrap();
     placement.demand_roots = entry_once_root.demand_roots.clone();
-    let DemandEvidence::Conservative {
-        root_multiset_digest,
-        ..
-    } = &mut placement.demand
-    else {
-        panic!("test placement must use conservative demand")
-    };
-    *root_multiset_digest = digest;
+    assert!(matches!(
+        placement.demand,
+        DemandEvidence::Conservative { .. }
+    ));
     assert!(entry_once_root.verify().is_err());
 
     let mut wrong_derivation = evidence.invocations[0].clone();
@@ -3300,10 +3292,14 @@ fn workload_output_identity_is_typed_and_exact() {
     assert_ne!(
         first,
         WorkOutputIdentity::bytes(&0x0102_0304_0506_0708_u64.to_le_bytes())
+            .unwrap()
     );
     assert_eq!(WorkOutputIdentity::unit(), WorkOutputIdentity::unit());
-    assert_ne!(WorkOutputIdentity::unit(), WorkOutputIdentity::bytes(&[]));
-    assert_eq!(first.to_string(), format!("u64:{}", first.digest()));
+    assert_ne!(
+        WorkOutputIdentity::unit(),
+        WorkOutputIdentity::bytes(&[]).unwrap()
+    );
+    assert_eq!(first.to_string(), "u64:0807060504030201");
 }
 
 #[test]

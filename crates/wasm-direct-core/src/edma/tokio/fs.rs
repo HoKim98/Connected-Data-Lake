@@ -78,6 +78,18 @@ impl crate::builtins::fs::Filesystem for super::LocalTokio {
     }
 
     #[inline]
+    async unsafe fn rmdir_raw(
+        &self,
+        path_ptr: *const i8,
+        path_len: u64,
+    ) -> Result<()> {
+        super::spawn_local(unsafe {
+            crate::edma::blocking::fs::rmdir_raw(path_ptr, path_len)
+        })
+        .await
+    }
+
+    #[inline]
     async unsafe fn statx_raw(
         &self,
         path_ptr: *const i8,

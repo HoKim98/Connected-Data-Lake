@@ -162,6 +162,30 @@ impl crate::builtins::fs::Filesystem for super::LocalIoUring {
         skip(),
     ))]
     #[inline]
+    async unsafe fn rmdir_raw(
+        &self,
+        path_ptr: *const i8,
+        path_len: u64,
+    ) -> Result<()> {
+        // Validate path
+        let path = validate_path(path_ptr, path_len)?;
+
+        // Call
+        let dirfd = types::Fd(dirfd());
+        let pathname = path.as_ptr();
+        let entry = opcode::UnlinkAt::new(dirfd, pathname)
+            .flags(::libc::AT_REMOVEDIR)
+            .build();
+        let ret = super::try_block_on(entry).await?;
+        debug_assert_eq!(ret, 0); // SUCCESS
+        Ok(())
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
+    #[inline]
     async unsafe fn statx_raw(
         &self,
         path_ptr: *const i8,

@@ -82,7 +82,7 @@ pub(super) fn user_ebpf_report() -> CapabilityReport {
 pub(super) fn fpga_environment(target: &str) -> PlacementEnvironment {
     let mut environment = PlacementEnvironment::local();
     environment.host_identity =
-        Some(crate::ModuleDigest::from_bytes(b"test-host"));
+        Some(crate::ModuleId::new("test-host").unwrap());
     environment.devices.insert(DeviceResource::new(
         "fpga0",
         DeviceClass::Fpga,

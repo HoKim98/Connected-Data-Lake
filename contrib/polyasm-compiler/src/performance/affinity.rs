@@ -1,28 +1,16 @@
 //! Linux benchmark-thread affinity without an external runtime dependency.
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-const AFFINITY_BYTES: usize = 128;
+polyasm_format::polyasm_supported_host! { all()
+    const AFFINITY_BYTES: usize = 128;
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-type AffinityMask = [u8; AFFINITY_BYTES];
+    type AffinityMask = [u8; AFFINITY_BYTES];
+}
 
 /// Restores the benchmark thread's original Linux affinity when dropped.
 #[must_use = "the affinity guard must live for the complete benchmark"]
 pub struct AffinityGuard {
+    // A macro cannot expand to a struct field, so this one gate restates
+    // `polyasm_supported_host!`'s predicate by hand.
     #[cfg(all(
         target_os = "linux",
         any(
@@ -34,168 +22,107 @@ pub struct AffinityGuard {
     original: AffinityMask,
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-impl Drop for AffinityGuard {
-    fn drop(&mut self) {
-        set_current_affinity(&self.original);
+polyasm_format::polyasm_supported_host! { all()
+    impl Drop for AffinityGuard {
+        fn drop(&mut self) {
+            set_current_affinity(&self.original);
+        }
+    }
+
+    /// Pins the current benchmark thread to its first allowed CPU.
+    pub fn pin_to_one_cpu() -> (AffinityGuard, usize) {
+        let original = current_affinity();
+        let cpu = first_cpu(&original).unwrap_or_else(|| {
+            panic!("the benchmark thread has no allowed CPU")
+        });
+        let mut pinned = [0_u8; AFFINITY_BYTES];
+        pinned[cpu / 8] = 1 << (cpu % 8);
+        set_current_affinity(&pinned);
+        assert_pinned(cpu);
+        (AffinityGuard { original }, cpu)
     }
 }
 
-/// Pins the current benchmark thread to its first allowed CPU.
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-pub fn pin_to_one_cpu() -> (AffinityGuard, usize) {
-    let original = current_affinity();
-    let cpu = first_cpu(&original)
-        .unwrap_or_else(|| panic!("the benchmark thread has no allowed CPU"));
-    let mut pinned = [0_u8; AFFINITY_BYTES];
-    pinned[cpu / 8] = 1 << (cpu % 8);
-    set_current_affinity(&pinned);
-    assert_pinned(cpu);
-    (AffinityGuard { original }, cpu)
+polyasm_format::polyasm_supported_host! { not()
+    /// Refuses to benchmark without the supported Linux affinity ABI.
+    pub fn pin_to_one_cpu() -> (AffinityGuard, usize) {
+        panic!("a PolyASM benchmark requires Linux x86_64, AArch64, or RISC-V")
+    }
 }
 
-/// Refuses to benchmark without the supported Linux affinity ABI.
-#[cfg(not(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-)))]
-pub fn pin_to_one_cpu() -> (AffinityGuard, usize) {
-    panic!("a PolyASM benchmark requires Linux x86_64, AArch64, or RISC-V")
+polyasm_format::polyasm_supported_host! { all()
+    /// Proves that the benchmark thread remains pinned to the selected CPU.
+    pub fn assert_pinned(cpu: usize) {
+        let current = current_affinity();
+        assert_eq!(
+            current.iter().map(|byte| byte.count_ones()).sum::<u32>(),
+            1,
+        );
+        assert!(mask_contains(&current, cpu));
+    }
 }
 
-/// Proves that the benchmark thread remains pinned to the selected CPU.
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-pub fn assert_pinned(cpu: usize) {
-    let current = current_affinity();
-    assert_eq!(current.iter().map(|byte| byte.count_ones()).sum::<u32>(), 1,);
-    assert!(mask_contains(&current, cpu));
+polyasm_format::polyasm_supported_host! { not()
+    /// This path is unreachable because unsupported hosts fail while pinning.
+    pub fn assert_pinned(_: usize) {
+        unreachable!("unsupported benchmark affinity host")
+    }
 }
 
-/// This path is unreachable because unsupported hosts fail while pinning.
-#[cfg(not(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-)))]
-pub fn assert_pinned(_: usize) {
-    unreachable!("unsupported benchmark affinity host")
-}
+polyasm_format::polyasm_supported_host! { all()
+    fn current_affinity() -> AffinityMask {
+        let mut mask = [0_u8; AFFINITY_BYTES];
+        // SAFETY: `mask` is writable for the complete byte length passed to
+        // the Linux syscall, and PID zero selects the calling thread.
+        let result = unsafe {
+            syscall3(
+                sched_getaffinity_number(),
+                0,
+                mask.len(),
+                mask.as_mut_ptr().addr(),
+            )
+        };
+        assert_success(result, "sched_getaffinity");
+        assert!(first_cpu(&mask).is_some(), "the affinity mask is empty");
+        mask
+    }
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-fn current_affinity() -> AffinityMask {
-    let mut mask = [0_u8; AFFINITY_BYTES];
-    // SAFETY: `mask` is writable for the complete byte length passed to the
-    // Linux syscall, and PID zero selects the calling thread.
-    let result = unsafe {
-        syscall3(
-            sched_getaffinity_number(),
+    fn first_cpu(mask: &AffinityMask) -> Option<usize> {
+        mask.iter().enumerate().find_map(|(index, byte)| {
+            (*byte != 0).then_some(index * 8 + byte.trailing_zeros() as usize)
+        })
+    }
+
+    fn mask_contains(mask: &AffinityMask, cpu: usize) -> bool {
+        cpu < AFFINITY_BYTES * 8 && mask[cpu / 8] & (1 << (cpu % 8)) != 0
+    }
+
+    fn set_current_affinity(mask: &AffinityMask) {
+        // SAFETY: `mask` is readable for the complete byte length passed to
+        // the Linux syscall, and PID zero selects the calling thread.
+        let result = unsafe {
+            syscall3(
+                sched_setaffinity_number(),
+                0,
+                mask.len(),
+                mask.as_ptr().addr(),
+            )
+        };
+        assert_eq!(
+            result,
             0,
-            mask.len(),
-            mask.as_mut_ptr().addr(),
-        )
-    };
-    assert_success(result, "sched_getaffinity");
-    assert!(first_cpu(&mask).is_some(), "the affinity mask is empty");
-    mask
-}
+            "sched_setaffinity failed with errno {}",
+            -result,
+        );
+    }
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-fn first_cpu(mask: &AffinityMask) -> Option<usize> {
-    mask.iter().enumerate().find_map(|(index, byte)| {
-        (*byte != 0).then_some(index * 8 + byte.trailing_zeros() as usize)
-    })
-}
-
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-fn mask_contains(mask: &AffinityMask, cpu: usize) -> bool {
-    cpu < AFFINITY_BYTES * 8 && mask[cpu / 8] & (1 << (cpu % 8)) != 0
-}
-
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-fn set_current_affinity(mask: &AffinityMask) {
-    // SAFETY: `mask` is readable for the complete byte length passed to the
-    // Linux syscall, and PID zero selects the calling thread.
-    let result = unsafe {
-        syscall3(
-            sched_setaffinity_number(),
-            0,
-            mask.len(),
-            mask.as_ptr().addr(),
-        )
-    };
-    assert_eq!(result, 0, "sched_setaffinity failed with errno {}", -result);
-}
-
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-fn assert_success(result: isize, operation: &str) {
-    assert!(
-        !(-4095..0).contains(&result),
-        "{operation} failed with errno {}",
-        -result,
-    );
+    fn assert_success(result: isize, operation: &str) {
+        assert!(
+            !(-4095..0).contains(&result),
+            "{operation} failed with errno {}",
+            -result,
+        );
+    }
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]

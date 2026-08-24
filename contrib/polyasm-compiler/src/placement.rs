@@ -17,7 +17,7 @@ use crate::{
     },
     environment::PlacementEnvironment,
     error::{Error, ErrorKind, Result},
-    feedback::ModuleDigest,
+    feedback::ModuleId,
     graph::Module,
     partition::{
         GraphPartitioner, GraphPlan, apply_function_invocation_demand,
@@ -40,7 +40,7 @@ use self::{
     },
 };
 
-pub use self::demand::{root_multiset_digest, validate_measured_root_counters};
+pub use self::demand::validate_measured_root_counters;
 
 /// Defines the rooted candidate-graph entry points. They differ only in root
 /// provenance and in whether the partition binds one exact serialized guest
@@ -61,7 +61,7 @@ macro_rules! define_candidate_graph_roots {
             environment: &PlacementEnvironment,
             cost: &C,
             roots: &[DemandRoot],
-            $($artifact: ModuleDigest,)?
+            $($artifact: ModuleId,)?
         ) -> Result<GuestCandidateGraphs>
         where
             C: Cost + ?Sized,
@@ -138,7 +138,7 @@ struct SemanticCandidateKey {
     target: Target,
     lane: ExecutionLane,
     device: Option<String>,
-    runtime_fingerprint: Option<ModuleDigest>,
+    runtime_fingerprint: Option<ModuleId>,
     runtime_generation: u64,
     transport: String,
 }
@@ -532,22 +532,27 @@ impl GlobalPlacementEvidence {
 pub enum DemandEvidence {
     /// A portable-only representative query used to acquire complete demand.
     Bootstrap {
-        geometry_digest: ModuleDigest,
-        module_digest: ModuleDigest,
+        geometry: ModuleId,
+        module_id: ModuleId,
         workload: Workload,
     },
     /// Static CFG upper bounds derived without execution profiles.
+    ///
+    /// The exact roots this bound charges are published beside it by
+    /// [`GlobalPlacementEvidence::demand_roots`], so nothing summarizes them.
     Conservative {
         derivation: &'static str,
-        root_multiset_digest: ModuleDigest,
         version: u32,
     },
     /// One complete execution-bound reachable-region counter snapshot.
+    ///
+    /// `measured_regions` and `measured_visits` are the exact counted totals
+    /// of that snapshot, not a summary of it.
     Measured {
-        counter_multiset_digest: ModuleDigest,
-        geometry_digest: ModuleDigest,
-        module_digest: ModuleDigest,
-        root_multiset_digest: ModuleDigest,
+        geometry: ModuleId,
+        measured_regions: u32,
+        measured_visits: u64,
+        module_id: ModuleId,
         source_plan_epoch: u64,
     },
 }
@@ -555,17 +560,8 @@ pub enum DemandEvidence {
 impl DemandEvidence {
     pub const CONSERVATIVE: Self = Self::Conservative {
         derivation: "rooted-cfg-natural-loop-path-bound",
-        root_multiset_digest: ModuleDigest::ZERO,
         version: 3,
     };
-
-    fn conservative(roots: &[DemandRoot]) -> Self {
-        Self::Conservative {
-            derivation: "rooted-cfg-natural-loop-path-bound",
-            root_multiset_digest: root_multiset_digest(roots),
-            version: 3,
-        }
-    }
 }
 
 /// One candidate availability observation made by the actual executor.
@@ -900,7 +896,7 @@ impl GuestPlacementPlanner {
         workload: Workload,
         environment: &PlacementEnvironment,
         cost: &C,
-        artifact: ModuleDigest,
+        artifact: ModuleId,
     ) -> Result<GuestPlacement>
     where
         C: Cost + ?Sized,
@@ -935,7 +931,7 @@ impl GuestPlacementPlanner {
         constraints: GlobalPlacementConstraints,
         roots: &[DemandRoot],
         root_mode: RootMode,
-        artifact: Option<ModuleDigest>,
+        artifact: Option<ModuleId>,
     ) -> Result<GuestPlacement>
     where
         C: Cost + ?Sized,
@@ -1053,7 +1049,7 @@ impl GuestPlacementPlanner {
         constraints: GlobalPlacementConstraints,
         roots: &[DemandRoot],
         root_mode: RootMode,
-        artifact: Option<ModuleDigest>,
+        artifact: Option<ModuleId>,
     ) -> Result<GuestCandidateGraphs>
     where
         C: Cost + ?Sized,
@@ -1120,7 +1116,7 @@ impl GuestPlacementPlanner {
             &invocation_demand,
         )?;
         Ok(GuestCandidateGraphs {
-            demand: DemandEvidence::conservative(&roots),
+            demand: DemandEvidence::CONSERVATIVE,
             demand_roots: roots,
             entry,
             graphs: functions

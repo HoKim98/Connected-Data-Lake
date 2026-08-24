@@ -8,7 +8,7 @@ mod test_support;
 
 use alloc::{string::String, vec::Vec};
 
-use crate::{error::Result, feedback::ModuleDigest, target::Target};
+use crate::{error::Result, feedback::ModuleId, target::Target};
 
 /// Whether bytes remain in the canonical local allocation or cross a link.
 ///
@@ -85,7 +85,7 @@ pub struct ActivationIdentity {
     /// activation. Generation-2 exact regional Linux-kernel eBPF and external
     /// devices carry a nonzero digest; host-only in-process and legacy
     /// reference candidates use `None`.
-    pub runtime_fingerprint: Option<ModuleDigest>,
+    pub runtime_fingerprint: Option<ModuleId>,
     pub runtime_generation: u64,
     pub target: Target,
     pub transport: String,

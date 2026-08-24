@@ -14,7 +14,7 @@ use clap::Parser;
 use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(feature = "polyasm")]
 use polyasm_runtime::{
-    ExecutionIdentity, MeasuredDemandSnapshot, ModuleDigest, PolyasmWorkModule,
+    ExecutionIdentity, MeasuredDemandSnapshot, ModuleId, PolyasmWorkModule,
     PolyasmWorkTemplate, WorkExecutionSummary, WorkOutputIdentity,
     WorkOutputReceipt, Workload, WorkloadGeometry,
     polyasm_compiler::ExecutionLane,
@@ -48,7 +48,7 @@ const Q6_MODULE_NAME: &str = "indis26_lakehouse_q6_guest.poly";
 #[cfg(feature = "polyasm")]
 struct SelectedPlanRecord {
     lanes: Vec<(ExecutionLane, ExecutionIdentity)>,
-    module_digest: ModuleDigest,
+    module_id: ModuleId,
     oracle: WorkOutputIdentity,
     output: WorkOutputIdentity,
     summary: WorkExecutionSummary,
@@ -63,7 +63,7 @@ impl From<&WorkOutputReceipt> for SelectedPlanRecord {
                 .iter()
                 .map(|receipt| (receipt.lane(), receipt.identity()))
                 .collect(),
-            module_digest: receipt.module_digest(),
+            module_id: receipt.module_id(),
             oracle: receipt.oracle(),
             output: receipt.output(),
             summary: receipt.summary(),
@@ -74,7 +74,7 @@ impl From<&WorkOutputReceipt> for SelectedPlanRecord {
 #[cfg(feature = "polyasm")]
 fn selected_plan_evidence(
     work_id: u32,
-    loaded_module: ModuleDigest,
+    loaded_module: ModuleId,
     result: i64,
     expected: i64,
     record: &SelectedPlanRecord,
@@ -82,7 +82,7 @@ fn selected_plan_evidence(
     let output = WorkOutputIdentity::i64(result);
     let oracle = WorkOutputIdentity::i64(expected);
     if result != expected
-        || record.module_digest != loaded_module
+        || record.module_id != loaded_module
         || record.output != output
         || record.oracle != oracle
     {
@@ -216,7 +216,7 @@ struct Args {
 
 #[cfg(feature = "polyasm")]
 struct WorkTemplate {
-    module_digest: ModuleDigest,
+    module_id: ModuleId,
     snapshot: RefCell<Option<MeasuredDemandSnapshot>>,
     template: PolyasmWorkTemplate<CorePortableHost<LinkedWorkCoreAbi>>,
     work_id: u32,
@@ -239,7 +239,13 @@ impl WorkTemplate {
         if bytes.is_empty() {
             bail!(InvalidData, "Q6 PolyASM module is empty")
         }
-        let module_digest = ModuleDigest::from_bytes(&bytes);
+        let Some(module_id) =
+            polyasm_runtime::polyasm_compiler::module_artifact_id(
+                &map_result(polyasm_runtime::polyasm::decode(&bytes))?,
+            )
+        else {
+            bail!(InvalidData, "Q6 PolyASM module has no identity")
+        };
         let module = map_result(PolyasmWorkModule::decode(&bytes))?;
         // SAFETY: every instance owns this provider and its fixed guest
         // memory through finalization inside one active runtime parent.
@@ -251,7 +257,7 @@ impl WorkTemplate {
             "q6",
         );
         Ok(Self {
-            module_digest,
+            module_id,
             snapshot: RefCell::new(None),
             template: map_result(module.get(id))?,
             work_id: id,
@@ -353,7 +359,7 @@ impl WorkTemplate {
         ))?;
         let selected = selected_plan_evidence(
             self.work_id,
-            self.module_digest,
+            self.module_id,
             result,
             oracle,
             &SelectedPlanRecord::from(&receipt),
@@ -429,7 +435,7 @@ const fn q6_workload(input_bytes: u64) -> Workload {
 #[cfg(feature = "polyasm")]
 #[derive(Debug, Eq, PartialEq)]
 struct Q6Geometry {
-    dimensions: Vec<u8>,
+    dimensions: String,
     workload_input_bytes: u64,
 }
 
@@ -437,26 +443,13 @@ struct Q6Geometry {
 fn q6_geometry(paths: &str, depth: u32) -> Result<Q6Geometry> {
     use std::os::unix::fs::MetadataExt;
 
-    let mut lanes = [
-        0xcbf2_9ce4_8422_2325,
-        0x8422_2325_cbf2_9ce4,
-        0x9e37_79b9_7f4a_7c15,
-        0x517c_c1b7_2722_0a95,
-    ];
-    let mut length = 0_usize;
+    let mut files = 0_u64;
+    let mut modified_ns = i128::MIN;
     let mut workload_input_bytes =
         u64::try_from(paths.len()).map_err(|_| {
             Error::InvalidInput(format_args!("path list exceeds u64"))
         })?;
-    update_geometry_digest(
-        &mut lanes,
-        &mut length,
-        b"polyasm-q6-runner-geometry-v1\0",
-    )?;
-    update_geometry_digest(&mut lanes, &mut length, &depth.to_le_bytes())?;
-    update_geometry_digest(&mut lanes, &mut length, paths.as_bytes())?;
     let mut lines = paths.as_bytes().split(|byte| *byte == b'\n').peekable();
-    let mut buffer = [0_u8; 65_536];
     while let Some(path) = lines.next() {
         let path = path.strip_suffix(b"\r").unwrap_or(path);
         if path.is_empty() {
@@ -475,7 +468,7 @@ fn q6_geometry(paths: &str, depth: u32) -> Result<Q6Geometry> {
                 "Parquet path is not a regular non-symlink file"
             )
         }
-        let mut file = fs::File::open(path)?;
+        let file = fs::File::open(path)?;
         let metadata = file.metadata()?;
         let identity = |metadata: &fs::Metadata| {
             (
@@ -493,60 +486,24 @@ fn q6_geometry(paths: &str, depth: u32) -> Result<Q6Geometry> {
         {
             bail!(InvalidInput, "Parquet identity changed before it was read")
         }
-        loop {
-            let count = file.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            update_geometry_digest(&mut lanes, &mut length, &buffer[..count])?;
-        }
-        if identity(&file.metadata()?) != identity(&metadata) {
-            bail!(InvalidInput, "Parquet input changed while it was read")
-        }
+        modified_ns = modified_ns.max(
+            metadata.mtime() as i128 * 1_000_000_000
+                + metadata.mtime_nsec() as i128,
+        );
+        files += 1;
         workload_input_bytes = workload_input_bytes
             .checked_add(metadata.len())
             .ok_or_else(|| {
                 Error::InvalidInput(format_args!("Q6 workload bytes overflow"))
             })?;
     }
-    for (lane, hash) in lanes.iter_mut().enumerate() {
-        *hash ^= (length as u64).rotate_left(11_u32.wrapping_add(lane as u32));
-    }
-    let mut dimensions = b"polyasm-q6-runner-geometry-v1\0".to_vec();
-    dimensions.extend_from_slice(&depth.to_le_bytes());
-    dimensions.extend_from_slice(&(length as u64).to_le_bytes());
-    for hash in lanes {
-        dimensions.extend_from_slice(&hash.to_le_bytes());
-    }
     Ok(Q6Geometry {
-        dimensions,
+        dimensions: format!(
+            "polyasm-q6-runner-geometry-v2.d{depth}.f{files}.\
+             i{workload_input_bytes}.t{modified_ns}",
+        ),
         workload_input_bytes,
     })
-}
-
-#[cfg(feature = "polyasm")]
-fn update_geometry_digest(
-    lanes: &mut [u64; 4],
-    length: &mut usize,
-    bytes: &[u8],
-) -> Result<()> {
-    for (offset, &byte) in bytes.iter().enumerate() {
-        let index = length.checked_add(offset).ok_or_else(|| {
-            Error::InvalidInput(format_args!("Q6 geometry exceeds usize"))
-        })?;
-        for (lane, hash) in lanes.iter_mut().enumerate() {
-            *hash ^= u64::from(byte)
-                | ((index as u64).wrapping_add(lane as u64) << 8);
-            *hash = hash.wrapping_mul(
-                0x0000_0100_0000_01b3_u64.wrapping_add((lane as u64) << 1),
-            );
-            *hash ^= hash.rotate_right(17 + lane as u32);
-        }
-    }
-    *length = length.checked_add(bytes.len()).ok_or_else(|| {
-        Error::InvalidInput(format_args!("Q6 geometry exceeds usize"))
-    })?;
-    Ok(())
 }
 
 async fn invoke(
@@ -690,11 +647,11 @@ mod tests {
     #[test]
     fn selected_plan_schema_binds_digest_oracle_and_actual_lanes() {
         use polyasm_runtime::{
-            ExecutionIdentity, ModuleDigest, WorkExecutionSummary,
+            ExecutionIdentity, ModuleId, WorkExecutionSummary,
             WorkOutputIdentity, polyasm_compiler::ExecutionLane,
         };
 
-        let module_digest = ModuleDigest::from_bytes(b"q6-module");
+        let module_id = ModuleId::new("q6-module").unwrap();
         let identity = |invocation_id, region_sequence| ExecutionIdentity {
             invocation_id,
             plan_epoch: 7,
@@ -707,7 +664,7 @@ mod tests {
                 (ExecutionLane::VerilogEmulator, identity(3, 2)),
                 (ExecutionLane::Wasm, identity(4, 3)),
             ],
-            module_digest,
+            module_id,
             oracle: WorkOutputIdentity::i64(42),
             output: WorkOutputIdentity::i64(42),
             summary: WorkExecutionSummary {
@@ -718,16 +675,16 @@ mod tests {
             },
         };
         let schema =
-            super::selected_plan_evidence(17, module_digest, 42, 42, &record)
+            super::selected_plan_evidence(17, module_id, 42, 42, &record)
                 .unwrap();
         assert!(schema.starts_with("module=indis26_lakehouse_q6_guest.poly"));
-        assert!(schema.contains(&format!("artifact={module_digest}")));
+        assert!(schema.contains(&format!("artifact={module_id}")));
         assert!(schema.contains("receipts=0:1:7:0,1:2:7:1,2:3:7:2,3:4:7:3"));
 
         assert!(
             super::selected_plan_evidence(
                 17,
-                ModuleDigest::from_bytes(b"forged-module"),
+                ModuleId::new("forged-module").unwrap(),
                 42,
                 42,
                 &record,
@@ -736,7 +693,7 @@ mod tests {
         );
         let mut forged_oracle = super::SelectedPlanRecord {
             lanes: record.lanes.clone(),
-            module_digest: record.module_digest,
+            module_id: record.module_id,
             oracle: WorkOutputIdentity::i64(41),
             output: record.output,
             summary: record.summary,
@@ -744,7 +701,7 @@ mod tests {
         assert!(
             super::selected_plan_evidence(
                 17,
-                module_digest,
+                module_id,
                 42,
                 42,
                 &forged_oracle,
@@ -756,7 +713,7 @@ mod tests {
         assert!(
             super::selected_plan_evidence(
                 17,
-                module_digest,
+                module_id,
                 42,
                 42,
                 &forged_oracle,

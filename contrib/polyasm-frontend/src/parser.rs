@@ -62,6 +62,11 @@ struct Parser<'source> {
     language: SourceLanguage,
     source: &'source str,
     tokens: Vec<SpannedToken>,
+    /// How many enclosing `unsafe` blocks the reduction is inside.
+    ///
+    /// Rust admits a raw-pointer dereference only under one, so the subset
+    /// refuses a bare `*p` exactly where the language does.
+    unsafe_depth: u32,
 }
 
 impl<'source> Parser<'source> {
@@ -72,6 +77,7 @@ impl<'source> Parser<'source> {
             language,
             source,
             tokens,
+            unsafe_depth: 0,
         })
     }
 

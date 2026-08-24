@@ -781,21 +781,21 @@ Use `emit` after compiling once:
 Target emission is proof-gated. A valid `.poly` module can therefore still be
 rejected for a particular target while remaining executable through Wasm.
 
-| Target argument | Artifact | Admission rule |
-| --- | --- | --- |
-| `wasm` | Import- and export-free core Wasm | Fixed min=max memory and internal typed-entry metadata |
-| `rust` | Structural `no_std` Rust | Valid typed graph |
-| `ebpf`, `xdp` | eBPF ELF object with BTF | Kernel-compatible ABI, bounded control flow, safe integer/memory operations |
-| `verilog:<board>` | Synthesizable Verilog | Static memory and clock proof for the exact board |
-| `native:x86_64` | Native object | Cranelift-compatible native graph |
-| `native:aarch64` | Native object | Cranelift-compatible native graph |
-| `native:riscv64` | Native object | Cranelift-compatible native graph |
-| `cxl` | Fixed-memory Wasm artifact | Static upper memory bound |
-| `cuda` | CUDA-oriented LLVM bridge IR | Accelerator-compatible graph |
-| `dpa` | DPA C source | DPU-compatible graph |
-| `ptx` | PTX source | Accelerator-compatible graph |
-| `p4` | P4 source | Straight-line packet-compatible graph |
-| `llvm-bridge` | LLVM IR | Explicit Cranelift-to-LLVM bridge path |
+| Target argument   | Artifact                          | Admission rule                                                              |
+| ----------------- | --------------------------------- | --------------------------------------------------------------------------- |
+| `wasm`            | Import- and export-free core Wasm | Fixed min=max memory and internal typed-entry metadata                      |
+| `rust`            | Structural `no_std` Rust          | Valid typed graph                                                           |
+| `ebpf`, `xdp`     | eBPF ELF object with BTF          | Kernel-compatible ABI, bounded control flow, safe integer/memory operations |
+| `verilog:<board>` | Synthesizable Verilog             | Static memory and clock proof for the exact board                           |
+| `native:x86_64`   | Native object                     | Cranelift-compatible native graph                                           |
+| `native:aarch64`  | Native object                     | Cranelift-compatible native graph                                           |
+| `native:riscv64`  | Native object                     | Cranelift-compatible native graph                                           |
+| `cxl`             | Fixed-memory Wasm artifact        | Static upper memory bound                                                   |
+| `cuda`            | CUDA-oriented LLVM bridge IR      | Accelerator-compatible graph                                                |
+| `dpa`             | DPA C source                      | DPU-compatible graph                                                        |
+| `ptx`             | PTX source                        | Accelerator-compatible graph                                                |
+| `p4`              | P4 source                         | Straight-line packet-compatible graph                                       |
+| `llvm-bridge`     | LLVM IR                           | Explicit Cranelift-to-LLVM bridge path                                      |
 
 Available FPGA board targets are:
 
@@ -837,13 +837,13 @@ and run its portable interpreter route:
 The result is `2`. Every command below consumes those same verified bytecode
 bytes; no target gets a hand-written substitute.
 
-| Tier 1 route | What is reproduced |
-| --- | --- |
-| eBPF | Cost-planned user/kernel execution, plus a strict ELF64 `EM_BPF` object with `socket`, GPL, BTF, symbol, and terminating `EXIT` records; `bpftool prog run` on the loaded object observes JIT return `2` |
-| XDP | A separate strict ELF64 `EM_BPF` object with an `xdp` section; the Linux verifier/JIT gate observes `2` (`XDP_PASS`) |
-| Wasm | Import- and export-free core Wasm with a typed `polyasm.entry` custom entry record; the internal runtime executes the exact emitted bytes and returns `2` |
-| Rust | `polyasm-unknown-unknown` bytecode, exact debug-source recovery, and structural `#![no_std]` Rust that compiles and executes |
-| Verilog | Board-specific clock metadata, a wired request/ready atomic data path, and a result of `2` on all three checked-in board targets |
+| Tier 1 route | What is reproduced                                                                                                                                                                                       |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| eBPF         | Cost-planned user/kernel execution, plus a strict ELF64 `EM_BPF` object with `socket`, GPL, BTF, symbol, and terminating `EXIT` records; `bpftool prog run` on the loaded object observes JIT return `2` |
+| XDP          | A separate strict ELF64 `EM_BPF` object with an `xdp` section; the Linux verifier/JIT gate observes `2` (`XDP_PASS`)                                                                                     |
+| Wasm         | Import- and export-free core Wasm with a typed `polyasm.entry` custom entry record; the internal runtime executes the exact emitted bytes and returns `2`                                                |
+| Rust         | `polyasm-unknown-unknown` bytecode, exact debug-source recovery, and structural `#![no_std]` Rust that compiles and executes                                                                             |
+| Verilog      | Board-specific clock metadata, a wired request/ready atomic data path, and a result of `2` on all three checked-in board targets                                                                         |
 
 ### eBPF and XDP
 
@@ -1134,10 +1134,10 @@ load from a runtime address. Both modes return the same value and execute the
 same number of Wasm instructions, while their plans and profiles differ as
 follows:
 
-| Execution plan | Removed guards | Retained/executed guards |
-| --- | ---: | ---: |
-| automatic `Always<StaticMemory>` | 128 | 1 |
-| forced guarded baseline | 0 | 129 |
+| Execution plan                   | Removed guards | Retained/executed guards |
+| -------------------------------- | -------------: | -----------------------: |
+| automatic `Always<StaticMemory>` |            128 |                        1 |
+| forced guarded baseline          |              0 |                      129 |
 
 Each retained range check contributes three deterministic runtime work ticks,
 so the automatic profile records 384 fewer ticks for this test. Wall-clock
@@ -1224,16 +1224,16 @@ The [ePipe paper](../../related-works/epipe-v1.pdf) separates three
 host conditions from five VM/lifetime conditions. They are operational
 requirements, not optimization hints:
 
-| Condition | Required invariant | Repository mechanism |
-| --- | --- | --- |
-| H1 | Pool/ring location, size, and lifetime stay fixed; in-flight pages remain pinned. | mmap/lock/prefault `DMABuf`, descriptor rings, and a handle that borrows their owners. |
-| H2 | Validate every `(pool_id, offset, len)` before DMA or SQE submission, in constant time. | PolyASM `memory_range` and io_uring pointer-to-slice checks reject invalid ranges. `get_raw` resolves an index but clamps its requested length, so a provider must reject the original oversize request before using it. |
-| H3 | From SQE submission until CQE consumption, a page's identity cannot change. | Keep payloads in the external fixed pool, or use PolyASM `PinnedMemory`; movable `Vec`/growable memory is insufficient. |
-| VM1 | A per-operation pin, when used, lasts until that operation's completion is consumed. | Alternative to a permanently pinned external pool; not the baseline command above. |
-| VM2 | The linear-memory base cannot relocate while direct host pointers exist. | Fixed-address `PinnedMemory`, or avoid guest linear memory by using the external pool. |
-| VM3 | Memory growth cannot change the identity of already exposed bytes. | Fixed-size mapping for the PolyASM path; do not combine direct pointers with relocating growth. |
-| VM4 | Every host handle continues to identify the same storage after guest activity. | Stable pool registration plus slab index; never retain a pointer into movable memory. |
-| VM5 | Teardown happens only after every in-flight operation has completed. | Await/drain the ePipe handle first, then drop rings, pools, and mappings in reverse ownership order. |
+| Condition | Required invariant                                                                      | Repository mechanism                                                                                                                                                                                                     |
+| --------- | --------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| H1        | Pool/ring location, size, and lifetime stay fixed; in-flight pages remain pinned.       | mmap/lock/prefault `DMABuf`, descriptor rings, and a handle that borrows their owners.                                                                                                                                   |
+| H2        | Validate every `(pool_id, offset, len)` before DMA or SQE submission, in constant time. | PolyASM `memory_range` and io_uring pointer-to-slice checks reject invalid ranges. `get_raw` resolves an index but clamps its requested length, so a provider must reject the original oversize request before using it. |
+| H3        | From SQE submission until CQE consumption, a page's identity cannot change.             | Keep payloads in the external fixed pool, or use PolyASM `PinnedMemory`; movable `Vec`/growable memory is insufficient.                                                                                                  |
+| VM1       | A per-operation pin, when used, lasts until that operation's completion is consumed.    | Alternative to a permanently pinned external pool; not the baseline command above.                                                                                                                                       |
+| VM2       | The linear-memory base cannot relocate while direct host pointers exist.                | Fixed-address `PinnedMemory`, or avoid guest linear memory by using the external pool.                                                                                                                                   |
+| VM3       | Memory growth cannot change the identity of already exposed bytes.                      | Fixed-size mapping for the PolyASM path; do not combine direct pointers with relocating growth.                                                                                                                          |
+| VM4       | Every host handle continues to identify the same storage after guest activity.          | Stable pool registration plus slab index; never retain a pointer into movable memory.                                                                                                                                    |
+| VM5       | Teardown happens only after every in-flight operation has completed.                    | Await/drain the ePipe handle first, then drop rings, pools, and mappings in reverse ownership order.                                                                                                                     |
 
 PolyASM's [`PinnedMemory`](../polyasm-runtime/src/memory.rs) wraps its local
 [`VirtualMemory::pinned_at`](../polyasm-runtime/src/virtual_memory.rs), which
@@ -1336,6 +1336,12 @@ Placement consumes normalized data, not a telemetry wire protocol:
 - Typed `DeviceClass`, `ResourceSlice`, `Device`, and `ResourceClaim` values
   drive `KubernetesDra::apply/prepare/unprepare/delete` for CPU, FPGA, GPU, DPU,
   and CXL resources without losing opaque DRA identities.
+- The default `polytime auto` model carries every heterogeneous DRA target, not
+  only the FPGA board: `Cxl`, `Cuda`, `Dpa`, `P4` and `Ptx` each get one
+  generation-2 `OtherDevice` lane with empty configured terms and
+  `requiring_region_telemetry`, so a claimed CXL, GPU or DPU device is
+  enumerated and auditable but priced only by exact observations that arrived
+  through the one unified access, never by a constant measured on another lane.
 - Target/device and broad transfer measurements can report inventory and
   availability, but they cannot stand in for the exact production timing tuple.
   Production selection requires positive `polyasm_execution_setup_ns`,
@@ -1393,20 +1399,20 @@ bootstrap with `optimal=false`. Controllers can also provide the same
 
 ## Command reference
 
-| Command | Purpose |
-| --- | --- |
-| `polytime <module.poly> [args...]` | Execute a module directly |
-| `polytime run <module.poly>` | Execute with the hybrid runtime |
-| `polytime compile-c <input.c>` | Compile the supported C subset |
-| `polytime compile-cpp <input.cpp>` | Compile the supported C++ subset |
-| `polytime hello [-o <output.poly>]` | Generate the eDMA-to-ePipe Hello module |
-| `polytime validate <module.poly>` | Decode and verify bytecode |
-| `polytime inspect <module.poly>` | Show module metadata and signatures |
-| `polytime disassemble <module.poly>` | Show instructions and source locations |
-| `polytime recover-rust <module.poly>` | Recover exact or structural Rust |
-| `polytime recover-source <module.poly>` | Recover exact debug Rust, C, or C++ source |
+| Command                                                                                                                   | Purpose                                                      |
+| ------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| `polytime <module.poly> [args...]`                                                                                        | Execute a module directly                                    |
+| `polytime run <module.poly>`                                                                                              | Execute with the hybrid runtime                              |
+| `polytime compile-c <input.c>`                                                                                            | Compile the supported C subset                               |
+| `polytime compile-cpp <input.cpp>`                                                                                        | Compile the supported C++ subset                             |
+| `polytime hello [-o <output.poly>]`                                                                                       | Generate the eDMA-to-ePipe Hello module                      |
+| `polytime validate <module.poly>`                                                                                         | Decode and verify bytecode                                   |
+| `polytime inspect <module.poly>`                                                                                          | Show module metadata and signatures                          |
+| `polytime disassemble <module.poly>`                                                                                      | Show instructions and source locations                       |
+| `polytime recover-rust <module.poly>`                                                                                     | Recover exact or structural Rust                             |
+| `polytime recover-source <module.poly>`                                                                                   | Recover exact debug Rust, C, or C++ source                   |
 | `polytime plan <module.poly> [--queries <positive-u64>] [--input-bytes-per-query <u64>] [--output-bytes-per-query <u64>]` | Explain proofs, complete workload cost, and region placement |
-| `polytime emit <module.poly> --target <target>` | Emit a target artifact |
+| `polytime emit <module.poly> --target <target>`                                                                           | Emit a target artifact                                       |
 
 Run `polytime --help` for the authoritative target and option list.
 
@@ -1427,16 +1433,16 @@ elaborated and simulated.
 
 ## Crates
 
-| Crate | Responsibility |
-| --- | --- |
-| `polyasm-format` | The `.poly` v6 container, checksums, public PolyASM executable, compiler-private Pulley translation model, board ABI, and closed syscall/work namespaces |
-| `polyasm` | Bytecode model, fixed encoding, verifier, disassembler, and `Always` proof types |
-| `polyasm-cargo-example` | Workspace-only Cargo build, run, and harness-free target test with no third-party runtime dependency |
-| `polyasm-frontend` | Rust, C, and C++ subset parsers and bytecode lowering |
-| `polyasm-compiler` | CFG lowering, capability proofs, Cost planning, telemetry/DRA, and target emitters |
-| `polyasm-runtime` | Interpreter, Cranelift JIT/AOT regions, internal Wasm fallback, memory, and syscall ABI |
-| `polyasm-host` | The numeric core host ABI bridging the runtime onto the linked `wasm-direct-core` builtins |
-| `polyasm-cli` | The `polytime` compiler, inspector, planner, emitter, and runner |
+| Crate                   | Responsibility                                                                                                                                           |
+| ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `polyasm-format`        | The `.poly` v6 container, checksums, public PolyASM executable, compiler-private Pulley translation model, board ABI, and closed syscall/work namespaces |
+| `polyasm`               | Bytecode model, fixed encoding, verifier, disassembler, and `Always` proof types                                                                         |
+| `polyasm-cargo-example` | Workspace-only Cargo build, run, and harness-free target test with no third-party runtime dependency                                                     |
+| `polyasm-frontend`      | Rust, C, and C++ subset parsers and bytecode lowering                                                                                                    |
+| `polyasm-compiler`      | CFG lowering, capability proofs, Cost planning, telemetry/DRA, and target emitters                                                                       |
+| `polyasm-runtime`       | Interpreter, Cranelift JIT/AOT regions, internal Wasm fallback, memory, and syscall ABI                                                                  |
+| `polyasm-host`          | The numeric core host ABI bridging the runtime onto the linked `wasm-direct-core` builtins                                                               |
+| `polyasm-cli`           | The `polytime` compiler, inspector, planner, emitter, and runner                                                                                         |
 
 Those eight are every crate under `contrib/polyasm*`, and every one of them
 declares `default = []`. Exactly one third-party crate is declared by any of
@@ -1542,7 +1548,7 @@ with fixtures, semantic reimplementations, or generated success records:
   established.
 - **ePipe.** The immutable scenario source first reaches an incorrect
   `serde_core` endian rejection under the PolyASM target. Beyond that point it
-  refers to `NodeInstance`, `Grep`, `Interpolate`, `FdSrc`, `FdSink`, and
+  refers to `AnonymousNodeInstance`, `Grep`, `Interpolate`, `FdSrc`, `FdSink`, and
   `FileSrc` APIs that the current core does not expose in that form. Its current
   Wasm build also fails the same source/API feature boundary. No unchanged
   PolyASM/Wasm pair has therefore executed, and no PolyASM-versus-Wasmtime
@@ -1739,11 +1745,11 @@ cells, and no cell passes on another cell's margin. The validator
 independently recomputes every raw throughput, the per-cell minimum and
 median, and the exact 252-sample campaign cardinality:
 
-| RV32I workload | 0% error | 10% error | 20% error | 50% error |
-| --- | ---: | ---: | ---: | ---: |
+| RV32I workload                             |    0% error |   10% error |   20% error |   50% error |
+| ------------------------------------------ | ----------: | ----------: | ----------: | ----------: |
 | repository suffix-ordering proxy (`ssort`) | > 5.31 MIPS | > 5.31 MIPS | > 5.31 MIPS | > 5.31 MIPS |
-| quicksort (`qsort`) | > 5.31 MIPS | > 5.31 MIPS | > 5.31 MIPS | > 5.31 MIPS |
-| MD5 (`md5`) | > 5.31 MIPS | > 5.31 MIPS | > 5.31 MIPS | > 5.31 MIPS |
+| quicksort (`qsort`)                        | > 5.31 MIPS | > 5.31 MIPS | > 5.31 MIPS | > 5.31 MIPS |
+| MD5 (`md5`)                                | > 5.31 MIPS | > 5.31 MIPS | > 5.31 MIPS | > 5.31 MIPS |
 
 Before timing, two narrow architecture predicates establish that the measured
 path covers FERIVer's published dual-model observation surface and that direct
@@ -1769,15 +1775,15 @@ at most 64 complete ISS/RTL checkpoints; further mismatches increment a bounded
 counter without allocating. A counting-allocator integration test proves zero
 heap allocations in a 50%-error pass.
 
-| verification-path property | FERIVer paper | PolyASM RV32I path |
-| --- | ---: | ---: |
-| compared architectural state | 31 sampled GPRs + checkpoint PC (32 words) | all 32 GPRs + PC (33 words) |
-| execution models | QEMU ISS + PicoRV32I RTL DUT | direct Rust ISS + independent RTL state machine |
-| FPGA instrumentation | 475 LUT / 9 BRAM36K / 124 FF | unknown and not compared; the software DUT was not synthesized |
-| matching-state transport | PCAP path required | direct fixed trace; zero transport bytes |
-| mismatch records | checkpoint then reconstruction | 64 fixed records; fail-fast or fail-through |
-| QEMU footprint | about 650 MB storage / 250 MB DDR | no QEMU and no production dependency |
-| waveform reconstruction | required after mismatch | not on the measured path |
+| verification-path property   |                              FERIVer paper |                                             PolyASM RV32I path |
+| ---------------------------- | -----------------------------------------: | -------------------------------------------------------------: |
+| compared architectural state | 31 sampled GPRs + checkpoint PC (32 words) |                                    all 32 GPRs + PC (33 words) |
+| execution models             |               QEMU ISS + PicoRV32I RTL DUT |                direct Rust ISS + independent RTL state machine |
+| FPGA instrumentation         |               475 LUT / 9 BRAM36K / 124 FF | unknown and not compared; the software DUT was not synthesized |
+| matching-state transport     |                         PCAP path required |                       direct fixed trace; zero transport bytes |
+| mismatch records             |             checkpoint then reconstruction |                    64 fixed records; fail-fast or fail-through |
+| QEMU footprint               |          about 650 MB storage / 250 MB DDR |                           no QEMU and no production dependency |
+| waveform reconstruction      |                    required after mismatch |                                       not on the measured path |
 
 The paper's approximately 140 MB/s PCAP value remains a channel ceiling; it is
 not converted into invented bytes per instruction. The architecture test

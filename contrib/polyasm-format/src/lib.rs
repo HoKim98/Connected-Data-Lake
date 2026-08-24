@@ -161,6 +161,56 @@ macro_rules! little_endian_writer {
     };
 }
 
+/// Applies the one supported-host predicate to every gated construct.
+///
+/// Compiler rule 7 admits Linux on x86_64, aarch64 and riscv64 alone, so
+/// every compiler, runtime and `polytime` gate reads that architecture set
+/// from this one definition: `all(..)` gates on it, `not(..)` on its
+/// complement, an `all(..) not(..)` pair keeps the outer metas outside that
+/// complement, and `cfg(..)` reads it as a `bool`.
+#[macro_export]
+macro_rules! polyasm_supported_host {
+    (@gate $predicate:tt $block:block) => { #[cfg $predicate] $block };
+    (@gate $predicate:tt $($item:item)*) => {
+        $(#[cfg $predicate] $item)*
+    };
+    (
+        [$($host:tt)*]
+        all($($outer:meta),*) not($($inner:meta),*) $($rest:tt)*
+    ) => {
+        $crate::polyasm_supported_host! {
+            @gate (all($($outer,)* not(all($($inner,)* $($host)*))))
+            $($rest)*
+        }
+    };
+    ([$($host:tt)*] not($($meta:meta),*) $($rest:tt)*) => {
+        $crate::polyasm_supported_host! {
+            @gate (not(all($($meta,)* $($host)*))) $($rest)*
+        }
+    };
+    ([$($host:tt)*] all($($meta:meta),*) $($rest:tt)*) => {
+        $crate::polyasm_supported_host! {
+            @gate (all($($meta,)* $($host)*)) $($rest)*
+        }
+    };
+    ([$($host:tt)*] cfg($($meta:meta),*)) => {
+        cfg!(all($($meta,)* $($host)*))
+    };
+    ($($rest:tt)*) => {
+        $crate::polyasm_supported_host! {
+            [
+                target_os = "linux",
+                any(
+                    target_arch = "aarch64",
+                    target_arch = "riscv64",
+                    target_arch = "x86_64"
+                )
+            ]
+            $($rest)*
+        }
+    };
+}
+
 /// Declares a stable bytecode enum beside its byte-tag decoder.
 ///
 /// Every PolyASM crate consumes this one definition, so a tag stays
@@ -199,7 +249,6 @@ pub mod container;
 pub mod error;
 pub mod executable;
 pub mod limits;
-pub mod native;
 #[cfg(any(feature = "compiler-private", test))]
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod pulley;

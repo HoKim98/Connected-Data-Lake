@@ -1,7 +1,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use core::{mem, ops::Range};
+use core::ops::Range;
 
 use polyasm::Syscall;
 
@@ -46,18 +46,6 @@ impl LoopbackHost {
     #[inline]
     pub fn output(&self) -> &[u8] {
         &self.output
-    }
-
-    /// Clears sent bytes while retaining the ePipe buffer allocation.
-    #[inline]
-    pub fn clear_output(&mut self) {
-        self.output.clear();
-    }
-
-    /// Removes and returns all bytes sent through the ePipe channel.
-    #[inline]
-    pub fn take_output(&mut self) -> Vec<u8> {
-        mem::take(&mut self.output)
     }
 
     /// Replaces bytes available to ePipe receive operations.

@@ -26,10 +26,19 @@ Scope: `contrib/polyasm-cli/src/**` and `build.rs`. What is not here is removed.
   each proof in bytecode coordinates, and `polyasm::encode`; a whole crate
   arrives from `cargo build --target polyasm-unknown-unknown`. `compile-wasm`
   is rejected: Wasm carries no fixed-memory, source or `Always` contract.
-- `hello` writes `example::hello()`: fixed memory, eDMA endpoint 1, ePipe 1.
+  `compile-c`/`compile-cpp` also take repeatable `-I <dir>`: `source::Includes`
+  is the frontend's only filesystem `IncludeResolver`, searching the input's own
+  directory first for a quoted spelling, then each `-I` in order for either
+  spelling, recording the spelling as the retained unit's path and reading it
+  through `polyasm_runtime::linux`. An unresolved header stays trivia.
+- `hello` writes `example::hello()` — fixed memory, eDMA endpoint 1, ePipe 1
+  — through `always::derive_and_preserve`, so its root and statement proofs exist.
 - `validate`, `disassemble`, `inspect` decode and print `valid`, the
   disassembly, or version, pages, entry, signatures, counts, source records.
-- `recover-source` returns the stored source bytes exactly; `recover-rust`
+- `recover-source` returns the stored source bytes exactly; with more than one
+  retained unit it needs `-o`, writing the primary there and every other unit at
+  its recorded path under that file's directory, refusing an absolute or
+  `..`-bearing spelling and creating no directory. `recover-rust`
   emits exact debug Rust given debug data and one Rust source, structural
   Rust otherwise, plus canonical `.poly` bytes and a typed re-executing entry.
 - `emit` lowers the module once: `wasm` and `cxl` through `WasmEmitter` and

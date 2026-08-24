@@ -258,14 +258,17 @@ fn elaboration_binds_each_board_to_its_own_clock_table_and_atomic_unit() {
         .iter()
         .map(|&target| FpgaBoard::from_target(target).unwrap())
         .collect::<Vec<_>>();
-    let attribute = "(* ram_style = \"block\" *)\n";
+    let attributes = [
+        "(* ram_style = \"block\" *)\n",
+        "(* ramstyle = \"M20K\" *)\n",
+    ];
     let mut rejected = 0;
     for (index, board) in boards.iter().enumerate() {
         let emitted = VerilogEmitter::new(*board).emit(&function).unwrap();
         let cycles = board.clock().cycles(InstructionClass::Atomic).unwrap();
         // The design an emitter produces carries that board's own atomic
-        // cycle entry and, exactly for an inferred dual-port unit, its block
-        // RAM attribute; elaboration reads both back.
+        // cycle entry and exactly the RAM directive its own vendor toolchain
+        // reads; elaboration reads both back.
         assert_eq!(
             elaborate::parse(&emitted, board, &function)
                 .unwrap()
@@ -274,12 +277,19 @@ fn elaboration_binds_each_board_to_its_own_clock_table_and_atomic_unit() {
             "{}",
             board.target(),
         );
-        assert_eq!(
-            emitted.contains(attribute),
-            board.atomic() == AtomicImplementation::InferredDualPort,
-            "{}",
-            board.target(),
-        );
+        let own = match board.atomic() {
+            AtomicImplementation::Serialized => None,
+            AtomicImplementation::InferredDualPort => Some(attributes[0]),
+            AtomicImplementation::InferredM20k => Some(attributes[1]),
+        };
+        for attribute in attributes {
+            assert_eq!(
+                emitted.contains(attribute),
+                own == Some(attribute),
+                "{}",
+                board.target(),
+            );
+        }
         // No other board accepts it, and neither discriminator is redundant:
         // re-timing the atomic unit or swapping its implementation alone is
         // already a different board.
@@ -287,13 +297,16 @@ fn elaboration_binds_each_board_to_its_own_clock_table_and_atomic_unit() {
             &alloc::format!("POLYASM_ATOMIC_CYCLES = 16'd{cycles};"),
             &alloc::format!("POLYASM_ATOMIC_CYCLES = 16'd{};", cycles + 1),
         );
-        let reimplemented = if emitted.contains(attribute) {
-            emitted.replace(attribute, "")
-        } else {
-            emitted.replace(
+        let foreign = attributes
+            .into_iter()
+            .find(|&attribute| own != Some(attribute))
+            .unwrap();
+        let reimplemented = match own {
+            Some(own) => emitted.replace(own, foreign),
+            None => emitted.replace(
                 "reg [63:0] memory [0:8191];",
-                &alloc::format!("{attribute}reg [63:0] memory [0:8191];"),
-            )
+                &alloc::format!("{foreign}reg [63:0] memory [0:8191];"),
+            ),
         };
         for modified in [retimed, reimplemented] {
             assert_ne!(emitted, modified, "{}", board.target());

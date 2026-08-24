@@ -5,6 +5,7 @@ use wasm_direct_core::error::{Error, error};
 pub(crate) enum Token {
     Ampersand,
     Arrow,
+    As,
     Assign,
     Bang,
     BangEqual,
@@ -58,6 +59,7 @@ pub(crate) enum Token {
     True,
     U32,
     U64,
+    Unsafe,
     Unsigned,
     Void,
     While,
@@ -286,6 +288,7 @@ const fn is_identifier_start(byte: u8) -> bool {
 
 fn keyword(bytes: &[u8]) -> Option<Token> {
     Some(match bytes {
+        b"as" => Token::As,
         b"const" => Token::Const,
         b"constexpr" => Token::Constexpr,
         b"else" => Token::Else,
@@ -310,6 +313,7 @@ fn keyword(bytes: &[u8]) -> Option<Token> {
         b"true" => Token::True,
         b"u32" | b"uint32_t" => Token::U32,
         b"u64" | b"uint64_t" => Token::U64,
+        b"unsafe" => Token::Unsafe,
         b"unsigned" => Token::Unsigned,
         b"void" => Token::Void,
         b"while" => Token::While,

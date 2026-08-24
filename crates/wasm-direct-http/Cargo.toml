@@ -41,7 +41,7 @@ std = [
 macros = ["dep:wasm-direct-http-bindgen"]
 
 # Serde
-serde = ["dep:serde"]
+serde = ["dep:serde", "wasm-direct-core/serde"]
 serde-full = [
     "serde-json",
     "serde-urlencoded",

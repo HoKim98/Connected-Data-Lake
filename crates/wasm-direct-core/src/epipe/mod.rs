@@ -2,6 +2,10 @@
 mod abi;
 pub use self::abi::{EPipeEntry, EPipeSize};
 
+// Anonymous Nodes
+pub mod anonymous;
+pub use self::anonymous::AnonymousNodeInstance;
+
 // Builtins
 #[cfg(feature = "epipe-runtime")]
 pub mod builtins;

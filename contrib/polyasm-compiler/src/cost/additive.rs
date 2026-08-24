@@ -86,7 +86,6 @@ impl Cost for SharedActivationCost {
 }
 
 impl BuiltinCost {
-    pub const DEFAULT_NAME: &str = PaperIndis2026::NAME;
     pub const NAMES: &[&str] = &[PaperIndis2026::NAME, SteadyState::NAME];
 
     /// Parses a stable CLI equation name.

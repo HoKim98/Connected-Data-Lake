@@ -68,6 +68,17 @@ impl FunctionLowerer<'_> {
         expected: Option<ScalarType>,
     ) -> Result<Value> {
         match &expression.kind {
+            ExpressionKind::AddressOf { mutable, name } => {
+                self.lower_address_of(*mutable, name, expression.offset)
+            }
+            ExpressionKind::Deref(operand) => {
+                self.lower_deref(operand, expression.offset)
+            }
+            ExpressionKind::PointerCast {
+                expression: operand,
+                mutable,
+                pointee,
+            } => self.lower_pointer_cast(operand, *mutable, *pointee),
             ExpressionKind::Binary { lhs, operator, rhs } => self.lower_binary(
                 lhs,
                 expression.offset,
@@ -111,11 +122,98 @@ impl FunctionLowerer<'_> {
                 };
                 let binding = &self.bindings[index];
                 Ok(Value {
+                    pointee: binding.pointee,
                     register: binding.register,
                     ty: binding.ty,
                 })
             }
         }
+    }
+
+    /// Materializes the static frame address one named place occupies.
+    fn lower_address_of(
+        &mut self,
+        mutable: bool,
+        name: &str,
+        offset: usize,
+    ) -> Result<Value> {
+        let Some(index) = self.binding_index(name) else {
+            bail!(InvalidInput, "unknown addressed variable {name:?}")
+        };
+        let binding = self.bindings[index].clone();
+        if mutable && !binding.mutable {
+            bail!(
+                InvalidInput,
+                "immutable variable {name:?} has no mutable address"
+            )
+        }
+        let Some(slot) = binding.slot else {
+            bail!(InvalidInput, "variable {name:?} reserved no address")
+        };
+        let destination = self.allocate_register(ScalarType::U32)?;
+        self.instructions.push(Instruction::Constant {
+            destination,
+            offset,
+            ty: ScalarType::U32,
+            value: u64::from(slot),
+        });
+        Ok(Value {
+            pointee: Some(binding.ty),
+            register: destination,
+            ty: ScalarType::U32,
+        })
+    }
+
+    /// Reads the pointee out of guest memory: a real, typed, fixed-width load.
+    fn lower_deref(
+        &mut self,
+        operand: &Expression,
+        offset: usize,
+    ) -> Result<Value> {
+        let address = self.lower_expression(operand, None)?;
+        let Some(ty) = address.pointee else {
+            bail!(InvalidInput, "dereferenced value is not a raw pointer")
+        };
+        let destination = self.allocate_register(ty)?;
+        self.instructions.push(Instruction::Load {
+            address: address.register,
+            destination,
+            offset,
+            ty,
+        });
+        Ok(Value {
+            pointee: None,
+            register: destination,
+            ty,
+        })
+    }
+
+    /// Retypes a reference as a raw pointer without changing its address.
+    ///
+    /// A shared reference cannot become a `*mut`, and no integer can become a
+    /// pointer at all, so every pointer names a slot this function reserved.
+    fn lower_pointer_cast(
+        &mut self,
+        operand: &Expression,
+        mutable: bool,
+        pointee: ScalarType,
+    ) -> Result<Value> {
+        if mutable
+            && !matches!(
+                operand.kind,
+                ExpressionKind::AddressOf { mutable: true, .. }
+            )
+        {
+            bail!(
+                InvalidInput,
+                "a shared reference cannot become a mutable raw pointer"
+            )
+        }
+        let value = self.lower_expression(operand, None)?;
+        if value.pointee != Some(pointee) {
+            bail!(InvalidInput, "raw pointer cast changes the pointee type")
+        }
+        Ok(value)
     }
 
     fn lower_binary(
@@ -167,6 +265,7 @@ impl FunctionLowerer<'_> {
             ty: lhs.ty,
         });
         Ok(Value {
+            pointee: None,
             register: destination,
             ty,
         })
@@ -197,6 +296,7 @@ impl FunctionLowerer<'_> {
             ty: Some(result),
         });
         Ok(Value {
+            pointee: None,
             register: destination,
             ty: result,
         })
@@ -295,6 +395,7 @@ impl FunctionLowerer<'_> {
             when_true: when_true.register,
         });
         Ok(Value {
+            pointee: None,
             register: destination,
             ty,
         })
@@ -344,6 +445,7 @@ impl FunctionLowerer<'_> {
             value: literal.value,
         });
         Ok(Value {
+            pointee: None,
             register: destination,
             ty,
         })
@@ -381,6 +483,7 @@ impl FunctionLowerer<'_> {
             value,
         });
         Ok(Value {
+            pointee: None,
             register: destination,
             ty,
         })
@@ -426,6 +529,7 @@ impl FunctionLowerer<'_> {
                     ty: source.ty,
                 });
                 Ok(Value {
+                    pointee: None,
                     register: destination,
                     ty: source.ty,
                 })
@@ -442,6 +546,7 @@ impl FunctionLowerer<'_> {
                     ty: source.ty,
                 });
                 Ok(Value {
+                    pointee: None,
                     register: destination,
                     ty: source.ty,
                 })
@@ -464,10 +569,25 @@ impl FunctionLowerer<'_> {
                     ty: source.ty,
                 });
                 Ok(Value {
+                    pointee: None,
                     register: destination,
                     ty: ScalarType::I32,
                 })
             }
+        }
+    }
+
+    /// Returns the pointee one raw-pointer expression names, if it is one.
+    fn pointee_type(&self, expression: &Expression) -> Option<ScalarType> {
+        match &expression.kind {
+            ExpressionKind::AddressOf { name, .. } => self
+                .binding_index(name)
+                .map(|index| self.bindings[index].ty),
+            ExpressionKind::PointerCast { pointee, .. } => Some(*pointee),
+            ExpressionKind::Variable(name) => self
+                .binding_index(name)
+                .and_then(|index| self.bindings[index].pointee),
+            _ => None,
         }
     }
 
@@ -476,6 +596,9 @@ impl FunctionLowerer<'_> {
         expression: &Expression,
     ) -> Option<ScalarType> {
         match &expression.kind {
+            ExpressionKind::AddressOf { .. }
+            | ExpressionKind::PointerCast { .. } => Some(ScalarType::U32),
+            ExpressionKind::Deref(operand) => self.pointee_type(operand),
             ExpressionKind::Binary { lhs, operator, rhs } => {
                 if operator.is_comparison() {
                     Some(ScalarType::I32)
@@ -517,6 +640,11 @@ impl FunctionLowerer<'_> {
 
 fn is_speculatable(expression: &Expression) -> bool {
     match &expression.kind {
+        ExpressionKind::AddressOf { .. } => true,
+        ExpressionKind::Deref(_) => false,
+        ExpressionKind::PointerCast { expression, .. } => {
+            is_speculatable(expression)
+        }
         ExpressionKind::Binary { lhs, operator, rhs } => {
             !matches!(
                 operator,
@@ -558,6 +686,9 @@ pub(super) fn inferred_type(expression: &Expression) -> ScalarType {
 
 fn has_float_syntax(expression: &Expression) -> bool {
     match &expression.kind {
+        ExpressionKind::AddressOf { .. }
+        | ExpressionKind::Deref(_)
+        | ExpressionKind::PointerCast { .. } => false,
         ExpressionKind::Binary { lhs, rhs, .. } => {
             has_float_syntax(lhs) || has_float_syntax(rhs)
         }

@@ -11,7 +11,7 @@ use crate::{
         PaperIndis2026, PlacementCandidate, Workload,
     },
     error::{Error, ErrorKind, Result},
-    feedback::ModuleDigest,
+    feedback::ModuleId,
     partition::{GraphPlan, Region},
     target::{NativeArchitecture, Target},
 };
@@ -405,13 +405,13 @@ pub(super) fn plan_fingerprint(
     fingerprint_absorb(&mut hash, &region_cost_ns.to_le_bytes());
     match demand {
         DemandEvidence::Bootstrap {
-            geometry_digest,
-            module_digest,
+            geometry,
+            module_id,
             workload,
         } => {
             fingerprint_absorb(&mut hash, &[0]);
-            fingerprint_digest(&mut hash, module_digest);
-            fingerprint_digest(&mut hash, geometry_digest);
+            fingerprint_id(&mut hash, module_id);
+            fingerprint_id(&mut hash, geometry);
             fingerprint_absorb(&mut hash, &workload.queries.to_le_bytes());
             fingerprint_absorb(
                 &mut hash,
@@ -424,27 +424,25 @@ pub(super) fn plan_fingerprint(
         }
         DemandEvidence::Conservative {
             derivation,
-            root_multiset_digest,
             version,
         } => {
             fingerprint_absorb(&mut hash, &[1]);
             fingerprint_str(&mut hash, derivation);
-            fingerprint_digest(&mut hash, root_multiset_digest);
             fingerprint_absorb(&mut hash, &version.to_le_bytes());
         }
         DemandEvidence::Measured {
-            counter_multiset_digest,
-            geometry_digest,
-            module_digest,
-            root_multiset_digest,
+            geometry,
+            measured_regions,
+            measured_visits,
+            module_id,
             source_plan_epoch,
         } => {
             fingerprint_absorb(&mut hash, &[2]);
-            fingerprint_digest(&mut hash, module_digest);
+            fingerprint_id(&mut hash, module_id);
             fingerprint_absorb(&mut hash, &source_plan_epoch.to_le_bytes());
-            fingerprint_digest(&mut hash, root_multiset_digest);
-            fingerprint_digest(&mut hash, geometry_digest);
-            fingerprint_digest(&mut hash, counter_multiset_digest);
+            fingerprint_id(&mut hash, geometry);
+            fingerprint_absorb(&mut hash, &measured_regions.to_le_bytes());
+            fingerprint_absorb(&mut hash, &measured_visits.to_le_bytes());
         }
     }
     for assignment in assignments {
@@ -506,7 +504,7 @@ pub(super) fn plan_fingerprint(
                 .runtime_generation
                 .to_le_bytes(),
         );
-        fingerprint_optional_digest(
+        fingerprint_optional_id(
             &mut hash,
             assignment.placement.activation.runtime_fingerprint,
         );
@@ -534,7 +532,7 @@ pub(super) fn plan_fingerprint(
                 &mut hash,
                 &region.activation.runtime_generation.to_le_bytes(),
             );
-            fingerprint_optional_digest(
+            fingerprint_optional_id(
                 &mut hash,
                 region.activation.runtime_fingerprint,
             );
@@ -545,10 +543,10 @@ pub(super) fn plan_fingerprint(
             } else {
                 fingerprint_absorb(&mut hash, &[0]);
             }
-            fingerprint_digest(&mut hash, region.artifact);
+            fingerprint_id(&mut hash, region.artifact);
             fingerprint_absorb(&mut hash, &region.function.to_le_bytes());
             fingerprint_absorb(&mut hash, &region.block.to_le_bytes());
-            fingerprint_digest(&mut hash, region.host);
+            fingerprint_id(&mut hash, region.host);
             fingerprint_absorb(
                 &mut hash,
                 &region.workload.queries.to_le_bytes(),
@@ -575,17 +573,15 @@ fn fingerprint_absorb(hash: &mut u64, bytes: &[u8]) {
     }
 }
 
-fn fingerprint_digest(hash: &mut u64, digest: ModuleDigest) {
-    for word in digest.words() {
-        fingerprint_absorb(hash, &word.to_le_bytes());
-    }
+fn fingerprint_id(hash: &mut u64, id: ModuleId) {
+    fingerprint_absorb(hash, id.as_field());
 }
 
-fn fingerprint_optional_digest(hash: &mut u64, digest: Option<ModuleDigest>) {
-    match digest {
-        Some(digest) => {
+fn fingerprint_optional_id(hash: &mut u64, id: Option<ModuleId>) {
+    match id {
+        Some(id) => {
             fingerprint_absorb(hash, &[1]);
-            fingerprint_digest(hash, digest);
+            fingerprint_id(hash, id);
         }
         None => fingerprint_absorb(hash, &[0]),
     }

@@ -105,42 +105,16 @@ pub(crate) fn explicit_function(
 ) -> polyasm::Function {
     let mut function =
         polyasm::Function::new(name, params, result, registers, code);
-    function.push_always_scope(polyasm::AlwaysScope::new(
-        polyasm::AlwaysScopeKind::Function,
-        u32::MAX,
-        u32::MAX,
-        polyasm::ALWAYS_CAPABILITY_MASK,
-    ));
     // Test bytecode is a serialized-domain fixture: its statement proofs must
     // obey the same complete, normalized scope contract as production output.
-    let starts = polyasm::always_block_starts(&function)
-        .expect("test fixture must have representable block starts");
-    for (block, &start) in starts.iter().enumerate() {
-        let end = starts
-            .get(block + 1)
-            .copied()
-            .unwrap_or(function.code().len() as u32);
-        let statements = end
-            - u32::from(function.code().get(end as usize - 1).is_some_and(
-                |instruction| {
-                    matches!(
-                        instruction.opcode,
-                        polyasm::Opcode::Branch
-                            | polyasm::Opcode::BranchIf
-                            | polyasm::Opcode::PortableFallback
-                            | polyasm::Opcode::Return
-                            | polyasm::Opcode::Trap
-                    )
-                },
-            ));
-        for instruction in start..statements {
-            function.push_always_scope(polyasm::AlwaysScope::new(
-                polyasm::AlwaysScopeKind::Statement,
-                block as u32,
-                instruction - start,
-                polyasm::ALWAYS_CAPABILITY_MASK,
-            ));
-        }
+    for scope in polyasm::always_scopes(
+        &function,
+        polyasm::AlwaysScopeKind::Function,
+        polyasm::ALWAYS_CAPABILITY_MASK,
+    )
+    .expect("test fixture must have a representable scope partition")
+    {
+        function.push_always_scope(scope);
     }
     function
 }
@@ -458,6 +432,10 @@ fn remap_debug_ranges(
     Ok((!remapped.is_empty()).then_some(remapped))
 }
 
+/// Reads the callable kind one authored root scope reports.
+///
+/// A function authoring no root claims no capability, so it lowers as a plain
+/// function under the same absent-evidence ceiling `capability_ceiling` uses.
 fn source_callable_kind(function: &polyasm::Function) -> Result<CallableKind> {
     let mut roots = function.always_scopes().iter().filter(|scope| {
         scope.block() == u32::MAX && scope.instruction() == u32::MAX
@@ -473,7 +451,7 @@ fn source_callable_kind(function: &polyasm::Function) -> Result<CallableKind> {
             polyasm::AlwaysScopeKind::Statement
             | polyasm::AlwaysScopeKind::StatementRange,
         ) => Err(Error::new(ErrorKind::InvalidSignature)),
-        None => Err(Error::new(ErrorKind::InvalidProperty)),
+        None => Ok(CallableKind::Function),
     }
 }
 

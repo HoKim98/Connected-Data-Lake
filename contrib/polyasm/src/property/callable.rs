@@ -396,12 +396,16 @@ where
     Rhs: FnOnce() -> Output + Always<StaticClock, Arch>,
     Arch: Architecture,
 {
-    #[cfg(target_abi = "polyasm")]
-    loop {}
-    #[cfg(not(target_abi = "polyasm"))]
-    panic!(
-        "invoke_static_faster_on requires compiler-owned PolyASM timing selection"
-    )
+    cfg_select! {
+        target_abi = "polyasm" => {
+            loop {}
+        },
+        _ => {
+            panic!(
+                "invoke_static_faster_on requires compiler-owned PolyASM timing selection"
+            )
+        }
+    }
 }
 
 /// Compares two runtime tick observations without rounding.

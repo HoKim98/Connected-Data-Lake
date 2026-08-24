@@ -132,17 +132,17 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     {
         return Err(cursor.error(ErrorKind::LimitExceeded));
     }
-    let required = function_body_size(
-        name_len,
-        param_count,
-        register_count,
-        code_count,
-        always_scope_count,
-        hint_count,
-        location_count,
-        debug_scope_count,
-        debug_variable_count,
-    )
+    let required = function_body_size(&[
+        (name_len, 1),
+        (param_count, 1),
+        (register_count, 1),
+        (code_count, crate::INSTRUCTION_SIZE),
+        (always_scope_count, ALWAYS_SCOPE_SIZE),
+        (hint_count, HINT_SIZE),
+        (location_count, LOCATION_SIZE),
+        (debug_scope_count, DEBUG_SCOPE_SIZE),
+        (debug_variable_count, DEBUG_VARIABLE_HEADER_SIZE),
+    ])
     .ok_or_else(|| cursor.error(ErrorKind::LimitExceeded))?;
     if required > cursor.remaining() {
         return Err(cursor.error(ErrorKind::UnexpectedEnd));
@@ -291,32 +291,14 @@ fn decode_debug_projection(cursor: &mut Cursor<'_>) -> Result<DebugProjection> {
     Ok(projection)
 }
 
-fn function_body_size(
-    name: usize,
-    params: usize,
-    registers: usize,
-    code: usize,
-    always_scopes: usize,
-    hints: usize,
-    locations: usize,
-    debug_scopes: usize,
-    debug_variables: usize,
-) -> Option<usize> {
-    let code = code.checked_mul(crate::INSTRUCTION_SIZE)?;
-    let always_scopes = always_scopes.checked_mul(ALWAYS_SCOPE_SIZE)?;
-    let hints = hints.checked_mul(HINT_SIZE)?;
-    let locations = locations.checked_mul(LOCATION_SIZE)?;
-    let debug_scopes = debug_scopes.checked_mul(DEBUG_SCOPE_SIZE)?;
-    let debug_variables =
-        debug_variables.checked_mul(DEBUG_VARIABLE_HEADER_SIZE)?;
-    name.checked_add(params)?
-        .checked_add(registers)?
-        .checked_add(code)?
-        .checked_add(always_scopes)?
-        .checked_add(hints)?
-        .checked_add(locations)?
-        .checked_add(debug_scopes)?
-        .checked_add(debug_variables)
+/// Sums `count * stride` over every `(count, stride)` section, returning
+/// [`None`] when any product or the running total overflows.
+fn function_body_size(sections: &[(usize, usize)]) -> Option<usize> {
+    let mut size = 0_usize;
+    for &(count, stride) in sections {
+        size = size.checked_add(count.checked_mul(stride)?)?;
+    }
+    Some(size)
 }
 
 fn decode_types(

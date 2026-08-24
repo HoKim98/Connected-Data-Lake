@@ -816,8 +816,8 @@ mod tests {
     use super::*;
     use crate::memory::LinearMemory;
     use polyasm::{
-        ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, ByteOrder,
-        Function, Instruction, Syscall, ValueType,
+        ALWAYS_CAPABILITY_MASK, ByteOrder, Function, Instruction, Syscall,
+        ValueType,
         executable::{
             self, AbiParam, CallingConvention, Function as ExecutableFunction,
             Image, InstructionRecord, InstructionStream, Linkage,
@@ -841,43 +841,7 @@ mod tests {
         } else {
             ALWAYS_CAPABILITY_MASK
         };
-        function.push_always_scope(AlwaysScope::new(
-            AlwaysScopeKind::Function,
-            u32::MAX,
-            u32::MAX,
-            root_capabilities,
-        ));
-        let starts = polyasm::always_block_starts(&function)
-            .expect("test fixture must have representable block starts");
-        for (block, &start) in starts.iter().enumerate() {
-            let end = starts
-                .get(block + 1)
-                .copied()
-                .unwrap_or(function.code().len() as u32);
-            let body_end = end
-                - u32::from(
-                    end.checked_sub(1)
-                        .and_then(|pc| function.code().get(pc as usize))
-                        .is_some_and(|instruction| {
-                            matches!(
-                                instruction.opcode,
-                                Opcode::Branch
-                                    | Opcode::BranchIf
-                                    | Opcode::PortableFallback
-                                    | Opcode::Return
-                                    | Opcode::Trap
-                            )
-                        }),
-                );
-            for pc in start..body_end {
-                function.push_always_scope(AlwaysScope::new(
-                    AlwaysScopeKind::Statement,
-                    block as u32,
-                    pc - start,
-                    ALWAYS_CAPABILITY_MASK,
-                ));
-            }
-        }
+        assert!(function.push_always_partition(root_capabilities));
         function
     }
 
@@ -1249,21 +1213,14 @@ mod tests {
         ));
 
         let mut interpreter = Interpreter::new(&module).unwrap();
-        #[cfg(all(
-            feature = "pinned-memory",
-            target_os = "linux",
-            any(
-                target_arch = "aarch64",
-                target_arch = "riscv64",
-                target_arch = "x86_64"
-            )
-        ))]
-        {
-            assert!(interpreter.memory_layout().is_pinned());
-            assert_eq!(
-                interpreter.memory().as_slice().as_ptr() as usize,
-                crate::LINEAR_MEMORY_BASE
-            );
+        polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+            {
+                assert!(interpreter.memory_layout().is_pinned());
+                assert_eq!(
+                    interpreter.memory().as_slice().as_ptr() as usize,
+                    crate::LINEAR_MEMORY_BASE
+                );
+            }
         }
         let result = interpreter
             .invoke_entry(&[Value::i64(20), Value::i64(22)])

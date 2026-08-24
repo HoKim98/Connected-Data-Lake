@@ -61,7 +61,7 @@ where
                 counter.visits.checked_add(1).ok_or_else(invalid_module)?;
         }
         Ok(MeasuredDemandSnapshot::new(
-            self.module_digest,
+            self.module_id,
             self.plan_epoch,
             self.workload_geometry,
             vec![DemandRoot::measured(

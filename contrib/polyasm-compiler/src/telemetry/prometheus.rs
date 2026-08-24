@@ -6,7 +6,7 @@ use alloc::{string::String, vec::Vec};
 use core::convert::Infallible;
 
 use crate::{
-    ActivationIdentity, ModuleDigest, Workload,
+    ActivationIdentity, ModuleId, Workload,
     environment::{
         ActivationTelemetrySample, MetricKind, MetricOrigin,
         RegionTelemetryIdentity, RegionTelemetrySample, TelemetrySample,
@@ -462,20 +462,8 @@ fn parse_sample(
     }))
 }
 
-fn parse_artifact(value: &str) -> Option<ModuleDigest> {
-    if value.len() != 64
-        || !value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
-    {
-        return None;
-    }
-    let mut words = [0_u64; 4];
-    for (index, word) in words.iter_mut().enumerate() {
-        *word = u64::from_str_radix(&value[index * 16..(index + 1) * 16], 16)
-            .ok()?;
-    }
-    Some(ModuleDigest::from_words(words))
+fn parse_artifact(value: &str) -> Option<ModuleId> {
+    ModuleId::new(value)
 }
 
 fn reject(rejection: wire::ScopeRejection, line: u32) -> PrometheusError {
@@ -585,7 +573,7 @@ mod tests {
 
     use super::{PrometheusErrorKind, PrometheusMetrics};
     use crate::{
-        ExecutionLane, ModuleDigest, Workload,
+        ExecutionLane, ModuleId, Workload,
         environment::{MetricKind, MetricOrigin, TelemetrySample},
         target::Target,
         telemetry::{MetricStream, collect_metrics},
@@ -646,12 +634,7 @@ mod tests {
 
     #[test]
     fn decodes_exact_activation_and_region_identities() {
-        let artifact = concat!(
-            "0000000000000001",
-            "0000000000000002",
-            "0000000000000003",
-            "0000000000000004",
-        );
+        let artifact = "prometheus-record-artifact";
         let text = alloc::format!(
             concat!(
                 "polyasm_available{{target=\"ebpf\",lane=\"ebpf-user\",",
@@ -660,8 +643,7 @@ mod tests {
                 "polyasm_region_execution_ns_per_visit{{target=\"wasm\",",
                 "lane=\"wasm\",runtime_generation=\"2\",",
                 "transport=\"wasm-region\",artifact=\"{}\",",
-                "host=\"00000000000000050000000000000006",
-                "00000000000000070000000000000008\",",
+                "host=\"prometheus-record-host\",",
                 "function=\"3\",block=\"4\",queries=\"5\",",
                 "input_bytes_per_query=\"6\",",
                 "output_bytes_per_query=\"7\",sequence=\"8\"}} 9\n",
@@ -677,11 +659,14 @@ mod tests {
         assert_eq!(region.kind, MetricKind::RegionExecutionNsPerVisit);
         assert_eq!(
             region.region.artifact,
-            ModuleDigest::from_words([1, 2, 3, 4])
+            ModuleId::new("prometheus-record-artifact").unwrap()
         );
         assert_eq!(region.region.function, 3);
         assert_eq!(region.region.block, 4);
-        assert_eq!(region.region.host, ModuleDigest::from_words([5, 6, 7, 8]));
+        assert_eq!(
+            region.region.host,
+            ModuleId::new("prometheus-record-host").unwrap()
+        );
         assert_eq!(
             region.region.workload,
             Workload {
@@ -700,15 +685,12 @@ mod tests {
             "sequence=\"1\"} 11\n",
             "polyasm_execution_setup_ns{target=\"ebpf\",lane=\"ebpf-user\",",
             "runtime_generation=\"2\",transport=\"user-region\",",
-            "host=\"00000000000000050000000000000006",
-            "00000000000000070000000000000008\",sequence=\"2\"} 12\n",
+            "host=\"prometheus-record-host\",sequence=\"2\"} 12\n",
             "polyasm_region_execution_ns_per_visit{target=\"ebpf\",",
             "lane=\"ebpf-user\",runtime_generation=\"2\",",
             "transport=\"user-region\",",
-            "artifact=\"00000000000000010000000000000002",
-            "00000000000000030000000000000004\",",
-            "host=\"00000000000000050000000000000006",
-            "00000000000000070000000000000008\",",
+            "artifact=\"prometheus-record-artifact\",",
+            "host=\"prometheus-record-host\",",
             "function=\"3\",block=\"4\",queries=\"5\",",
             "input_bytes_per_query=\"6\",",
             "output_bytes_per_query=\"7\",sequence=\"3\"} 13\n",
@@ -729,7 +711,7 @@ mod tests {
         assert_eq!(snapshot.region_samples()[0].value, 13);
         assert_eq!(
             snapshot.region_samples()[0].region.host,
-            ModuleDigest::from_words([5, 6, 7, 8])
+            ModuleId::new("prometheus-record-host").unwrap()
         );
 
         let mut metrics = PrometheusMetrics::decode(text).unwrap();
@@ -747,13 +729,15 @@ mod tests {
             "polyasm_execution_setup_ns{target=\"ebpf\",",
             "lane=\"ebpf-user\",runtime_generation=\"2\",",
             "transport=\"user-region\",",
-            "host=\"00000000000000050000000000000006",
-            "00000000000000070000000000000008\",sequence=\"8\"} 9",
+            "host=\"prometheus-record-host\",sequence=\"8\"} 9",
         );
         let metrics = PrometheusMetrics::decode(line).unwrap();
         let sample = metrics.activation_samples().next().unwrap();
         assert_eq!(sample.kind, MetricKind::ExecutionSetupNs);
-        assert_eq!(sample.host, Some(ModuleDigest::from_words([5, 6, 7, 8])));
+        assert_eq!(
+            sample.host,
+            Some(ModuleId::new("prometheus-record-host").unwrap())
+        );
         assert_eq!(sample.value, 9);
 
         let duplicate = alloc::format!("{line}\n{line}");
@@ -775,13 +759,7 @@ mod tests {
             PrometheusErrorKind::InvalidMetric,
         );
 
-        let missing_host = line.replace(
-            concat!(
-                "host=\"00000000000000050000000000000006",
-                "00000000000000070000000000000008\","
-            ),
-            "",
-        );
+        let missing_host = line.replace("host=\"prometheus-record-host\",", "");
         assert_eq!(
             PrometheusMetrics::decode(&missing_host).unwrap_err().kind(),
             PrometheusErrorKind::MissingLabel,
@@ -794,38 +772,18 @@ mod tests {
                 .kind(),
             PrometheusErrorKind::InvalidMetric,
         );
-        let zero_host = line.replace(
-            concat!(
-                "00000000000000050000000000000006",
-                "00000000000000070000000000000008",
-            ),
-            concat!(
-                "00000000000000000000000000000000",
-                "00000000000000000000000000000000",
-            ),
-        );
+        let zero_host = line.replace("prometheus-record-host", "");
         assert_eq!(
             PrometheusMetrics::decode(&zero_host).unwrap_err().kind(),
             PrometheusErrorKind::InvalidLabel,
         );
-        let canonical_host = concat!(
-            "abcdef0123456789",
-            "abcdef0123456789",
-            "abcdef0123456789",
-            "abcdef0123456789",
-        );
-        let lowercase_host = line.replace(
-            concat!(
-                "00000000000000050000000000000006",
-                "00000000000000070000000000000008",
-            ),
-            canonical_host,
-        );
-        PrometheusMetrics::decode(&lowercase_host).unwrap();
-        let uppercase_host = lowercase_host
-            .replace(canonical_host, &canonical_host.to_ascii_uppercase());
+        let other_host = "PrometheusRecordHost2";
+        let renamed_host = line.replace("prometheus-record-host", other_host);
+        PrometheusMetrics::decode(&renamed_host).unwrap();
+        let separated_host =
+            renamed_host.replace(other_host, "prometheus@record-host");
         assert_eq!(
-            PrometheusMetrics::decode(&uppercase_host)
+            PrometheusMetrics::decode(&separated_host)
                 .unwrap_err()
                 .kind(),
             PrometheusErrorKind::InvalidLabel,
@@ -837,13 +795,10 @@ mod tests {
         let text = concat!(
             "polyasm_region_execution_ns_per_visit{target=\"ebpf\",",
             "device=\"dra-ebpf0\",lane=\"other-device\",",
-            "runtime_fingerprint=\"0000000000000009000000000000000a",
-            "000000000000000b000000000000000c\",",
+            "runtime_fingerprint=\"prometheus-runtime-generation\",",
             "runtime_generation=\"2\",transport=\"dra-ebpf\",",
-            "artifact=\"00000000000000010000000000000002",
-            "00000000000000030000000000000004\",",
-            "host=\"00000000000000050000000000000006",
-            "00000000000000070000000000000008\",",
+            "artifact=\"prometheus-record-artifact\",",
+            "host=\"prometheus-record-host\",",
             "function=\"3\",block=\"4\",queries=\"1\",",
             "input_bytes_per_query=\"0\",",
             "output_bytes_per_query=\"0\",sequence=\"8\"} 9",
@@ -853,7 +808,7 @@ mod tests {
         assert_eq!(region.region.activation.lane, ExecutionLane::OtherDevice);
         assert_eq!(
             region.region.activation.runtime_fingerprint,
-            Some(ModuleDigest::from_words([9, 10, 11, 12])),
+            Some(ModuleId::new("prometheus-runtime-generation").unwrap()),
         );
         assert_eq!(
             region.region.activation.device.as_deref(),
@@ -891,10 +846,7 @@ mod tests {
         );
 
         let missing_runtime = text.replace(
-            concat!(
-                "runtime_fingerprint=\"0000000000000009000000000000000a",
-                "000000000000000b000000000000000c\",",
-            ),
+            "runtime_fingerprint=\"prometheus-runtime-generation\",",
             "",
         );
         assert_eq!(
@@ -903,32 +855,15 @@ mod tests {
                 .kind(),
             PrometheusErrorKind::MissingLabel,
         );
-        let uppercase_runtime = text.replace(
-            concat!(
-                "0000000000000009000000000000000a",
-                "000000000000000b000000000000000c",
-            ),
-            concat!(
-                "0000000000000009000000000000000A",
-                "000000000000000B000000000000000C",
-            ),
-        );
+        let separated_runtime = text
+            .replace("prometheus-runtime-generation", "prometheus@generation");
         assert_eq!(
-            PrometheusMetrics::decode(&uppercase_runtime)
+            PrometheusMetrics::decode(&separated_runtime)
                 .unwrap_err()
                 .kind(),
             PrometheusErrorKind::InvalidLabel,
         );
-        let zero_runtime = text.replace(
-            concat!(
-                "0000000000000009000000000000000a",
-                "000000000000000b000000000000000c",
-            ),
-            concat!(
-                "00000000000000000000000000000000",
-                "00000000000000000000000000000000",
-            ),
-        );
+        let zero_runtime = text.replace("prometheus-runtime-generation", "");
         assert_eq!(
             PrometheusMetrics::decode(&zero_runtime).unwrap_err().kind(),
             PrometheusErrorKind::InvalidLabel,
@@ -1039,10 +974,8 @@ mod tests {
             "polyasm_region_execution_ns_per_visit{target=\"wasm\",",
             "lane=\"wasm\",runtime_generation=\"2\",",
             "transport=\"wasm-region\",",
-            "artifact=\"00000000000000010000000000000002",
-            "00000000000000030000000000000004\",",
-            "host=\"00000000000000050000000000000006",
-            "00000000000000070000000000000008\",",
+            "artifact=\"prometheus-record-artifact\",",
+            "host=\"prometheus-record-host\",",
             "function=\"3\",block=\"4\",",
         );
         let partial = alloc::format!(
@@ -1097,51 +1030,21 @@ mod tests {
             ),
             prefix,
         );
-        let canonical_artifact = concat!(
-            "abcdef0123456789",
-            "abcdef0123456789",
-            "abcdef0123456789",
-            "abcdef0123456789",
-        );
-        let lowercase_artifact = valid.replace(
-            concat!(
-                "00000000000000010000000000000002",
-                "00000000000000030000000000000004",
-            ),
-            canonical_artifact,
-        );
-        PrometheusMetrics::decode(&lowercase_artifact).unwrap();
-        let uppercase_artifact = lowercase_artifact.replace(
-            canonical_artifact,
-            &canonical_artifact.to_ascii_uppercase(),
-        );
+        let other_artifact = "PrometheusRecordArtifact2";
+        let renamed_artifact =
+            valid.replace("prometheus-record-artifact", other_artifact);
+        PrometheusMetrics::decode(&renamed_artifact).unwrap();
+        let separated_artifact = renamed_artifact
+            .replace(other_artifact, "prometheus@record-artifact");
         assert_eq!(
-            PrometheusMetrics::decode(&uppercase_artifact)
+            PrometheusMetrics::decode(&separated_artifact)
                 .unwrap_err()
                 .kind(),
             PrometheusErrorKind::InvalidLabel,
         );
         for zeroed in [
-            valid.replace(
-                concat!(
-                    "00000000000000010000000000000002",
-                    "00000000000000030000000000000004",
-                ),
-                concat!(
-                    "00000000000000000000000000000000",
-                    "00000000000000000000000000000000",
-                ),
-            ),
-            valid.replace(
-                concat!(
-                    "00000000000000050000000000000006",
-                    "00000000000000070000000000000008",
-                ),
-                concat!(
-                    "00000000000000000000000000000000",
-                    "00000000000000000000000000000000",
-                ),
-            ),
+            valid.replace("prometheus-record-artifact", ""),
+            valid.replace("prometheus-record-host", ""),
         ] {
             assert_eq!(
                 PrometheusMetrics::decode(&zeroed).unwrap_err().kind(),

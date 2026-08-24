@@ -115,10 +115,4 @@ impl RationalThreshold {
     pub const fn numerator(&self) -> u64 {
         self.numerator
     }
-
-    /// Returns whether a query count is strictly below the threshold.
-    #[inline]
-    pub const fn contains_offload_win(&self, queries: u64) -> bool {
-        (queries as u128) * (self.denominator as u128) < self.numerator as u128
-    }
 }

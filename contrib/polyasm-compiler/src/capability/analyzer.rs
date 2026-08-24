@@ -483,41 +483,4 @@ impl FunctionAnalyzer {
         }
         Ok(Verified::new(function, report))
     }
-
-    /// Produces memory-contextual typed compiler evidence.
-    pub fn verify_with_memory<'a, C>(
-        &self,
-        function: &'a Function,
-        hints: AnalysisHints,
-        memory_pages: u32,
-    ) -> Result<Verified<'a, C>>
-    where
-        C: CapabilityMarker,
-    {
-        self.verify_with_memory_for::<C, arch::Current>(
-            function,
-            hints,
-            memory_pages,
-        )
-    }
-
-    /// Produces architecture-scoped evidence for a fixed guest memory.
-    pub fn verify_with_memory_for<'a, C, A>(
-        &self,
-        function: &'a Function,
-        hints: AnalysisHints,
-        memory_pages: u32,
-    ) -> Result<Verified<'a, C, A>>
-    where
-        C: CapabilityMarker,
-        A: ArchitectureEligibility,
-    {
-        let report = self.analyze_with_memory(function, hints, memory_pages)?;
-        if !report.proves(C::CAPABILITY)
-            || !A::accepts_machine_clock(C::CAPABILITY, report.machine_clock())
-        {
-            return Err(report.proof_error(C::CAPABILITY));
-        }
-        Ok(Verified::new(function, report))
-    }
 }

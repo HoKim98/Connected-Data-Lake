@@ -18,7 +18,7 @@ use std::{
 
 use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 use polyasm_runtime::{
-    AutoPlacement, ExecutionScope, ModuleDigest, PolyasmWorkModule, WorkDemand,
+    AutoPlacement, ExecutionScope, ModuleId, PolyasmWorkModule, WorkDemand,
     WorkOutputIdentity, Workload,
     polyasm::polyasm_format::work,
     polyasm_compiler::{
@@ -226,11 +226,14 @@ const fn invalid_input() -> Error {
 /// A `RegionTelemetryIdentity` exists only for a named host, so without this
 /// the ePipe guest's own regions cannot be observed by any collector and each
 /// one keeps the reference-only internal-Wasm candidate.
-fn host_identity() -> Result<ModuleDigest, Error> {
+fn host_identity() -> Result<ModuleId, Error> {
     let executable = env::current_exe().map_err(|_| invalid_input())?;
-    let bytes = fs::read(executable).map_err(|_| invalid_input())?;
-    let host = ModuleDigest::from_bytes(&bytes);
-    (host != ModuleDigest::ZERO)
+    let name = executable
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(invalid_input)?;
+    let host = ModuleId::new(name).ok_or_else(invalid_input)?;
+    (host != ModuleId::NONE)
         .then_some(host)
         .ok_or_else(invalid_input)
 }

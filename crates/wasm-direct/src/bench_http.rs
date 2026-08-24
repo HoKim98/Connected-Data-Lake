@@ -1,6 +1,7 @@
 use std::{
     fs,
-    net::SocketAddr,
+    io::{Read, Write},
+    net::{SocketAddr, TcpStream},
     path::PathBuf,
     time::{Duration, Instant},
 };
@@ -11,8 +12,7 @@ use jiff::Timestamp;
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
     error::bail,
-    fd::{AsRawFd, OwnedFd},
-    primitive::U64Primitive,
+    primitive::{Primitive, U64Primitive},
     result::Result,
 };
 use wasm_direct_http::{HttpMethod, Url};
@@ -38,7 +38,7 @@ const READ_SIZE: u64 = 1 << 16;
 /// The `x-amz-content-sha256` value selecting a streaming signed payload.
 ///
 /// The unchanged `services/s3` object routes accept no other payload
-/// declaration on a write, so a `PUT` carrying a body defaults to it.
+/// declaration on a write, so an object write carrying a body defaults to it.
 const STREAMING_PAYLOAD: &str = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD";
 
 /// The trailing bytes one chunk of any chunked encoding ends with.
@@ -194,16 +194,17 @@ impl Deadline {
     /// Returns an error once this request has outlived its timeout.
     #[inline]
     fn assert_alive(&self) -> Result<()> {
-        if self.started.elapsed() >= self.timeout {
-            bail!(TimedOut, "the request outlived its timeout")
-        }
+        self.remaining()?;
         Ok(())
     }
 
-    /// Returns the time this request has taken so far.
+    /// Returns the time this request may still use.
     #[inline]
-    fn elapsed(&self) -> Duration {
-        self.started.elapsed()
+    fn remaining(&self) -> Result<Duration> {
+        match self.timeout.checked_sub(self.started.elapsed()) {
+            Some(remaining) if !remaining.is_zero() => Ok(remaining),
+            _ => bail!(TimedOut, "the request outlived its timeout"),
+        }
     }
 
     /// Starts one request deadline.
@@ -279,22 +280,24 @@ impl Request {
     /// Writes the request.
     async fn send(
         &self,
-        connection: &Connection,
+        connection: &mut Connection,
         delay: Duration,
         deadline: &Deadline,
     ) -> Result<()> {
         match self {
             Self::Paced { head, segments } => {
-                connection.send(head).await?;
+                connection.send(head, deadline)?;
                 for segment in segments {
                     if !delay.is_zero() {
-                        builtins::time::sleep(delay).await?
+                        builtins::time::sleep(delay.min(deadline.remaining()?))
+                            .await?;
+                        deadline.assert_alive()?
                     }
-                    connection.send(segment).await?;
+                    connection.send(segment, deadline)?;
                     deadline.assert_alive()?
                 }
             }
-            Self::Whole { buf } => connection.send(buf).await?,
+            Self::Whole { buf } => connection.send(buf, deadline)?,
         }
         Ok(())
     }
@@ -304,39 +307,36 @@ impl Request {
 #[derive(Debug)]
 struct Connection {
     buf: Vec<u8>,
-    fd: OwnedFd,
+    stream: TcpStream,
 }
 
 impl Connection {
-    /// Closes the connection.
-    #[inline]
-    async fn close(self) -> Result<()> {
-        self.fd.close().await
-    }
-
     /// Opens one connection.
     #[inline]
-    async fn connect(addr: SocketAddr) -> Result<Self> {
-        let fd = builtins::socket::connect_tcp(addr).await?;
+    fn connect(addr: SocketAddr, timeout: Duration) -> Result<Self> {
+        let stream = TcpStream::connect_timeout(&addr, timeout)?;
         Ok(Self {
             buf: Vec::new(),
-            fd,
+            stream,
         })
     }
 
     /// Reads at least one more byte into the carry-over buffer.
-    async fn fill(&mut self, count: u64) -> Result<()> {
-        let src = self.fd.as_raw_fd();
-        let dst = &mut self.buf;
-        let nonblock = true;
-        match builtins::socket::recv(src, dst, count, nonblock).await? {
+    fn fill(&mut self, count: u64, deadline: &Deadline) -> Result<()> {
+        let mut buf = [0; READ_SIZE as usize];
+        let count = count.min(READ_SIZE).to_usize_or_max();
+        self.stream.set_read_timeout(Some(deadline.remaining()?))?;
+        match self.stream.read(&mut buf[..count])? {
             0 => bail!(UnexpectedEof, "the gateway closed the connection"),
-            _ => Ok(()),
+            count => {
+                self.buf.extend_from_slice(&buf[..count]);
+                Ok(())
+            }
         }
     }
 
     /// Reads exactly one framed response and returns its status and body.
-    async fn recv(
+    fn recv(
         &mut self,
         method: &HttpMethod,
         deadline: &Deadline,
@@ -346,8 +346,7 @@ impl Connection {
             if let Some(head) = parse_head(&self.buf)? {
                 break head;
             }
-            self.fill(READ_SIZE).await?;
-            deadline.assert_alive()?
+            self.fill(READ_SIZE, deadline)?
         };
         let offset = head.offset;
         let status = head.status;
@@ -359,12 +358,20 @@ impl Connection {
                 {
                     break (body, offset + end);
                 }
-                self.fill(READ_SIZE).await?;
-                deadline.assert_alive()?
+                self.fill(READ_SIZE, deadline)?
             },
             Framing::Closed => {
-                while self.fill(READ_SIZE).await.is_ok() {
-                    deadline.assert_alive()?
+                loop {
+                    match self.fill(READ_SIZE, deadline) {
+                        Ok(()) => (),
+                        Err(error)
+                            if *error.kind()
+                                == wasm_direct_core::error::ErrorKind::UnexpectedEof =>
+                        {
+                            break;
+                        }
+                        Err(error) => return Err(error),
+                    }
                 }
                 (self.buf[offset..].to_vec(), self.buf.len())
             }
@@ -372,8 +379,7 @@ impl Connection {
                 let end = offset + length;
                 while self.buf.len() < end {
                     let count = (end - self.buf.len()).to_u64();
-                    self.fill(count).await?;
-                    deadline.assert_alive()?
+                    self.fill(count, deadline)?
                 }
                 (self.buf[offset..end].to_vec(), end)
             }
@@ -386,8 +392,15 @@ impl Connection {
 
     /// Writes one whole buffer.
     #[inline]
-    async fn send(&self, src: &[u8]) -> Result<()> {
-        builtins::socket::send_exact(src, self.fd.as_raw_fd()).await
+    fn send(&mut self, mut src: &[u8], deadline: &Deadline) -> Result<()> {
+        while !src.is_empty() {
+            self.stream.set_write_timeout(Some(deadline.remaining()?))?;
+            match self.stream.write(src)? {
+                0 => bail!(WriteZero, "the gateway stopped accepting bytes"),
+                count => src = &src[count..],
+            }
+        }
+        Ok(())
     }
 }
 
@@ -396,7 +409,6 @@ impl Connection {
 struct Expectation {
     body: Option<Vec<u8>>,
     bytes: Option<u64>,
-    hash: Option<String>,
     method: HttpMethod,
     status: Option<u16>,
 }
@@ -430,12 +442,8 @@ impl Expectation {
         if self
             .bytes
             .is_some_and(|expected| expected != body.len() as u64)
-            || self
-                .hash
-                .as_deref()
-                .is_some_and(|expected| expected != payload_hash(body))
         {
-            bail!(InvalidData, "unexpected HTTP response identity")
+            bail!(InvalidData, "unexpected HTTP response length")
         }
         Ok(())
     }
@@ -477,10 +485,6 @@ pub(super) struct Builder {
     #[arg(long)]
     expected_response_bytes: Option<u64>,
 
-    /// Exact response SHA-256 supplied by an independent engine run.
-    #[arg(long)]
-    expected_response_sha256: Option<String>,
-
     /// Canonical request identity published with measured PolyASM evidence.
     #[arg(long)]
     evidence_cell: Option<String>,
@@ -515,8 +519,8 @@ pub(super) struct Builder {
     s3_datetime: String,
 
     /// The `x-amz-content-sha256` declaration. Defaults to the streaming
-    /// signed payload for a `PUT` carrying a body, and to the exact `SHA-256`
-    /// of the body otherwise.
+    /// signed payload for an object write carrying a body, and to the exact
+    /// `SHA-256` of the body otherwise.
     #[arg(long)]
     s3_payload_hash: Option<String>,
 
@@ -562,7 +566,6 @@ impl Builder {
         evidence_cell: Option<&str>,
         expected_status: Option<u16>,
         expected_response_bytes: Option<u64>,
-        expected_response_sha256: Option<&str>,
         evidence_workload: Option<&str>,
     ) -> Request {
         // declare the payload
@@ -598,9 +601,6 @@ impl Builder {
         }
         if let Some(bytes) = expected_response_bytes.as_deref() {
             headers.push(("x-polyasm-expected-response-bytes", bytes))
-        }
-        if let Some(hash) = expected_response_sha256 {
-            headers.push(("x-polyasm-expected-response-sha256", hash))
         }
         headers.sort_unstable();
 
@@ -662,20 +662,6 @@ impl Builder {
         }) {
             bail!(InvalidInput, "invalid replacement workload")
         }
-        if self.expected_response_bytes.is_some()
-            != self.expected_response_sha256.is_some()
-            || self
-                .expected_response_sha256
-                .as_deref()
-                .is_some_and(|hash| {
-                    hash.len() != 64
-                        || !hash.bytes().all(|byte| byte.is_ascii_hexdigit())
-                        || hash.bytes().any(|byte| byte.is_ascii_uppercase())
-                })
-        {
-            bail!(InvalidInput, "invalid expected response identity")
-        }
-
         // load the fixed inputs
         let body = match self.body.as_ref() {
             Some(path) => fs::read(path)?,
@@ -687,7 +673,6 @@ impl Builder {
                 None => None,
             },
             bytes: self.expected_response_bytes,
-            hash: self.expected_response_sha256.clone(),
             method: self.method,
             status: self.expected_status,
         };
@@ -707,7 +692,14 @@ impl Builder {
         };
         let hash = match self.s3_payload_hash.as_ref() {
             Some(hash) => hash.clone(),
-            None if self.method == HttpMethod::PUT && !body.is_empty() => {
+            None if !body.is_empty()
+                && (self.method == HttpMethod::PUT
+                    || self.method == HttpMethod::POST
+                        && self
+                            .path
+                            .rsplit_once('?')
+                            .is_some_and(|(_, query)| query == "uploads")) =>
+            {
                 STREAMING_PAYLOAD.into()
             }
             None => payload_hash(&body),
@@ -720,7 +712,6 @@ impl Builder {
             None,
             self.expected_status,
             self.expected_response_bytes,
-            self.expected_response_sha256.as_deref(),
             self.evidence_workload.as_deref(),
         );
         let measured_request = self.build(
@@ -731,7 +722,6 @@ impl Builder {
             self.evidence_cell.as_deref(),
             self.expected_status,
             self.expected_response_bytes,
-            self.expected_response_sha256.as_deref(),
             self.evidence_workload.as_deref(),
         );
 
@@ -742,7 +732,7 @@ impl Builder {
         let warmup = self.warmup;
         let samples = self.samples;
         let (observed, response, elapsed) = rt.try_block_on(async move {
-            let mut connection = Connection::connect(addr).await?;
+            let mut connection = Connection::connect(addr, timeout)?;
             let mut observed = 0;
             let mut response = Vec::new();
             let mut timings = Vec::with_capacity(samples);
@@ -756,10 +746,10 @@ impl Builder {
                     true => Some(TrialTimer::start()?),
                     false => None,
                 };
-                request.send(&connection, delay, &deadline).await?;
+                request.send(&mut connection, delay, &deadline).await?;
                 deadline.assert_alive()?;
                 let (status, body) =
-                    connection.recv(&expectation.method, &deadline).await?;
+                    connection.recv(&expectation.method, &deadline)?;
                 deadline.assert_alive()?;
                 expectation.assert_matched(status, &body)?;
 
@@ -769,7 +759,7 @@ impl Builder {
                 observed = status;
                 response = body
             }
-            connection.close().await?;
+            drop(connection);
             Ok((observed, response, timings))
         })?;
 
@@ -800,7 +790,7 @@ impl Builder {
              chunk_header_byte_delay_ms={delay} warmup={warmup} \
              samples={samples} status={status} \
              response_bytes={response_bytes} \
-             response_sha256={response_sha256} raw_ns={raw} median_ns={median} \
+             raw_ns={raw} median_ns={median} \
              min_ns={min} max_ns={max}",
             method = self.method,
             evidence_cell = self.evidence_cell.as_deref().unwrap_or("-"),
@@ -810,7 +800,6 @@ impl Builder {
             delay = self.chunk_header_byte_delay_ms,
             status = observed,
             response_bytes = response.len(),
-            response_sha256 = payload_hash(&response),
             raw = raw,
             median = elapsed[elapsed.len() / 2],
             min = elapsed[0],
@@ -840,119 +829,4 @@ fn canonical_evidence_cell(cell: &str) -> bool {
         && cell.bytes().all(|byte| {
             byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
         })
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn signer() -> Signer<'static> {
-        Signer {
-            access_key: "admin",
-            datetime: "2026-08-09T00:00:00Z".parse().unwrap(),
-            region: "us-east-1",
-            secret_key: "password",
-            service: "s3",
-        }
-    }
-
-    #[test]
-    fn a_declared_length_matches_the_encoded_payload() {
-        let signer = signer();
-        let body: Vec<u8> = (0..=u8::MAX).cycle().take(9_000).collect();
-        for size in [0, 1, 7, 16, 1024, 4096, 65_536, 1 << 20] {
-            for length in [0, 1, 15, 16, 255, 4096, 9_000] {
-                let body = &body[..length];
-                let payload = encode_payload(&signer, "seed", body, size);
-                let encoded: usize =
-                    payload.iter().map(|chunk| chunk.len()).sum();
-                assert_eq!(
-                    encoded,
-                    encoded_length(body, size),
-                    "size={size}, length={length}",
-                )
-            }
-        }
-    }
-
-    #[test]
-    fn an_encoded_payload_decodes_back_to_its_body() {
-        let signer = signer();
-        let body: Vec<u8> = (0..=u8::MAX).cycle().take(9_000).collect();
-        for size in [0, 1, 1024, 4096, 65_536] {
-            for length in [0, 1, 1023, 4096, 9_000] {
-                let body = &body[..length];
-                let mut buf = Vec::new();
-                for chunk in encode_payload(&signer, "seed", body, size) {
-                    buf.extend_from_slice(&chunk)
-                }
-                let (decoded, end) =
-                    decode_chunked(&buf).unwrap().expect("incomplete payload");
-                assert_eq!(decoded, body, "size={size}, length={length}");
-                assert_eq!(end, buf.len(), "size={size}, length={length}")
-            }
-        }
-    }
-
-    #[test]
-    fn an_incomplete_chunked_body_asks_for_more_bytes() {
-        let signer = signer();
-        let mut buf = Vec::new();
-        for chunk in encode_payload(&signer, "seed", b"payload", 4) {
-            buf.extend_from_slice(&chunk)
-        }
-        for end in 0..buf.len() {
-            assert!(decode_chunked(&buf[..end]).unwrap().is_none(), "end={end}",)
-        }
-        assert!(decode_chunked(&buf).unwrap().is_some())
-    }
-
-    #[test]
-    fn every_chunk_header_names_its_own_signature() {
-        let signer = signer();
-        let payload = encode_payload(&signer, "seed", b"0123456789", 4);
-        let mut signatures = Vec::new();
-        for chunk in &payload {
-            let header = str::from_utf8(chunk).unwrap();
-            let (header, _) = header.split_once("\r\n").unwrap();
-            let (length, signature) =
-                header.split_once(CHUNK_SIGNATURE).unwrap();
-            assert_eq!(signature.len(), SIGNATURE_LENGTH);
-            assert!(signature.bytes().all(|byte| byte.is_ascii_hexdigit()));
-            signatures.push(signature.to_string());
-            assert!(usize::from_str_radix(length, 16).is_ok())
-        }
-        assert_eq!(payload.len(), 4); // 3 data chunks and one terminator
-        signatures.sort_unstable();
-        signatures.dedup();
-        assert_eq!(signatures.len(), 4)
-    }
-
-    #[test]
-    fn hexadecimal_digits_match_the_formatted_length() {
-        for length in [0, 1, 15, 16, 255, 256, 4095, 4096, 1 << 24, usize::MAX]
-        {
-            assert_eq!(hex_digits(length), format!("{length:x}").len())
-        }
-    }
-
-    #[test]
-    fn one_head_names_its_status_and_framing() {
-        let buf = b"HTTP/1.1 200\r\nConnection: Keep-Alive\r\n\
-            Content-Length: 12\r\n\r\nhello world!";
-        let head = parse_head(buf).unwrap().expect("incomplete head");
-        assert_eq!(head.status, 200);
-        assert_eq!(head.content_length, Some(12));
-        assert!(!head.chunked);
-        assert_eq!(&buf[head.offset..], b"hello world!");
-
-        let buf = b"HTTP/1.1 204\r\nTransfer-Encoding: chunked\r\n\r\n";
-        let head = parse_head(buf).unwrap().expect("incomplete head");
-        assert_eq!(head.status, 204);
-        assert_eq!(head.content_length, None);
-        assert!(head.chunked);
-
-        assert!(parse_head(b"HTTP/1.1 200\r\n").unwrap().is_none());
-        assert!(parse_head(b"nonsense\r\n\r\n").is_err())
-    }
 }

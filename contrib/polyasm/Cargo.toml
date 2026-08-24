@@ -21,6 +21,8 @@ workspace = true
 
 [features]
 default = []
+# `std` gates nothing: the sole dependency is `polyasm-format`, whose own
+# `std` is equally empty, and every module reads `core` and `alloc` only.
 std = []
 
 [dependencies]

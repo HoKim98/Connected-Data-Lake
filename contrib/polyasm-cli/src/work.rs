@@ -269,7 +269,8 @@ mod tests {
     #[test]
     fn a_module_without_a_work_table_keeps_the_module_path() {
         let placement = AutoPlacement::local(Workload::queries(1)).unwrap();
-        let module = polyasm::encode(&crate::example::hello()).unwrap();
+        let module =
+            polyasm::encode(&crate::example::hello().unwrap()).unwrap();
         assert!(
             plan(
                 &module,

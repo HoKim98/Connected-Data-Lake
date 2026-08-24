@@ -963,6 +963,7 @@ fn unary_oracle(operator: UnaryOperator, ty: ValueType, value: u64) -> u64 {
         match operator {
             UnaryOperator::Not => !value,
             UnaryOperator::Neg => 0_u64.wrapping_sub(value),
+            UnaryOperator::Reinterpret(_) => value,
         },
     )
 }

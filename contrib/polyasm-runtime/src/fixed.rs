@@ -182,8 +182,8 @@ mod tests {
     use alloc::{vec, vec::Vec};
 
     use polyasm::{
-        ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
-        Instruction, Module, Opcode, UNUSED_REGISTER, ValueType,
+        ALWAYS_CAPABILITY_MASK, Function, Instruction, Module, Opcode,
+        UNUSED_REGISTER, ValueType,
     };
     use polyasm_compiler::{
         AnalysisHints,
@@ -238,43 +238,7 @@ mod tests {
         code: Vec<Instruction>,
     ) -> Function {
         let mut function = Function::new(name, params, result, registers, code);
-        function.push_always_scope(AlwaysScope::new(
-            AlwaysScopeKind::Function,
-            u32::MAX,
-            u32::MAX,
-            ALWAYS_CAPABILITY_MASK,
-        ));
-        let starts = polyasm::always_block_starts(&function)
-            .expect("test fixture must have representable block starts");
-        for (block, &start) in starts.iter().enumerate() {
-            let end = starts
-                .get(block + 1)
-                .copied()
-                .unwrap_or(function.code().len() as u32);
-            let body_end = end
-                - u32::from(
-                    end.checked_sub(1)
-                        .and_then(|pc| function.code().get(pc as usize))
-                        .is_some_and(|instruction| {
-                            matches!(
-                                instruction.opcode,
-                                Opcode::Branch
-                                    | Opcode::BranchIf
-                                    | Opcode::PortableFallback
-                                    | Opcode::Return
-                                    | Opcode::Trap
-                            )
-                        }),
-                );
-            for pc in start..body_end {
-                function.push_always_scope(AlwaysScope::new(
-                    AlwaysScopeKind::Statement,
-                    block as u32,
-                    pc - start,
-                    ALWAYS_CAPABILITY_MASK,
-                ));
-            }
-        }
+        assert!(function.push_always_partition(ALWAYS_CAPABILITY_MASK));
         function
     }
 
@@ -503,126 +467,114 @@ mod tests {
         assert_eq!(executor.last_stats().offloaded_regions, 1);
     }
 
-    #[cfg(all(
-        feature = "pinned-memory",
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "x86_64"
-        )
-    ))]
-    #[test]
-    fn pinned_memory_has_the_canonical_locked_mapping() {
-        use crate::{LINEAR_MEMORY_BASE, PinnedMemory};
+    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+        #[test]
+        fn pinned_memory_has_the_canonical_locked_mapping() {
+            use crate::{LINEAR_MEMORY_BASE, PinnedMemory};
 
-        let _memory_lock = crate::memory::lock_default_memory();
-        let mut memory = PinnedMemory::new(1).unwrap();
-        let layout = MemoryLayout::capture(&mut memory, 1).unwrap();
-        assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
-        assert_eq!(layout.virtual_address(), LINEAR_MEMORY_BASE);
-        assert!(layout.is_pinned());
-        assert!(layout.matches(&mut memory));
-        assert!(
-            PinnedMemory::new(1).is_err(),
-            "a fixed-address collision must fail instead of falling back"
-        );
-    }
-
-    #[cfg(all(
-        feature = "pinned-memory",
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "x86_64"
-        )
-    ))]
-    #[test]
-    fn every_hosted_execution_engine_uses_locked_fixed_memory() {
-        use crate::{LINEAR_MEMORY_BASE, PinnedMemory};
-
-        let _memory_lock = crate::memory::lock_default_memory();
-        let module = module();
-
-        {
-            let mut executor = Interpreter::new(&module).unwrap();
-            let layout = executor.memory_layout();
-            assert!(layout.is_pinned());
-            assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
-            assert_eq!(executor.invoke_entry(&[]), Ok(Some(Value::i64(42))));
-            assert_eq!(executor.memory_layout(), layout);
-        }
-
-        {
-            let artifact = WasmArtifact::compile(&module).unwrap();
+            let _memory_lock = crate::memory::lock_default_memory();
             let mut memory = PinnedMemory::new(1).unwrap();
             let layout = MemoryLayout::capture(&mut memory, 1).unwrap();
-            assert!(layout.is_pinned());
             assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
-            assert_eq!(
-                artifact.invoke_entry(&[], &mut memory, Limits::default()),
-                Ok(vec![Value::i64(42)])
-            );
+            assert_eq!(layout.virtual_address(), LINEAR_MEMORY_BASE);
+            assert!(layout.is_pinned());
             assert!(layout.matches(&mut memory));
-        }
-
-        {
-            let mut executor = HybridExecutor::new_user_ebpf_with_cost(
-                &module,
-                PinnedMemory::new(1).unwrap(),
-                UnsupportedHost,
-                &SteadyState,
-            )
-            .unwrap();
-            let layout = executor.memory_layout();
-            assert!(layout.is_pinned());
-            assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
-            assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
-            assert_eq!(executor.memory_layout(), layout);
-        }
-
-        {
-            let mut executor = HybridExecutor::new(&module).unwrap();
-            let layout = executor.memory_layout();
-            assert!(layout.is_pinned());
-            assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
-            assert_eq!(
-                executor.invoke_wasm_entry(&[]),
-                Ok(vec![Value::i64(42)])
+            assert!(
+                PinnedMemory::new(1).is_err(),
+                "a fixed-address collision must fail instead of falling back"
             );
-            assert_eq!(executor.memory_layout(), layout);
         }
     }
 
-    #[cfg(all(
-        feature = "jit",
-        feature = "pinned-memory",
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "x86_64"
-        )
-    ))]
-    #[test]
-    fn native_cranelift_regions_share_the_pinned_layout() {
-        use crate::{LINEAR_MEMORY_BASE, NativeRegionExecutor};
+    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+        #[test]
+        fn every_hosted_execution_engine_uses_locked_fixed_memory() {
+            use crate::{LINEAR_MEMORY_BASE, PinnedMemory};
 
-        let _memory_lock = crate::memory::lock_default_memory();
-        let module = module();
-        let mut executor =
-            HybridExecutor::new_native_with_cost(&module, &SteadyState)
+            let _memory_lock = crate::memory::lock_default_memory();
+            let module = module();
+
+            {
+                let mut executor = Interpreter::new(&module).unwrap();
+                let layout = executor.memory_layout();
+                assert!(layout.is_pinned());
+                assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
+                assert_eq!(
+                    executor.invoke_entry(&[]),
+                    Ok(Some(Value::i64(42)))
+                );
+                assert_eq!(executor.memory_layout(), layout);
+            }
+
+            {
+                let artifact = WasmArtifact::compile(&module).unwrap();
+                let mut memory = PinnedMemory::new(1).unwrap();
+                let layout = MemoryLayout::capture(&mut memory, 1).unwrap();
+                assert!(layout.is_pinned());
+                assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
+                assert_eq!(
+                    artifact.invoke_entry(&[], &mut memory, Limits::default()),
+                    Ok(vec![Value::i64(42)])
+                );
+                assert!(layout.matches(&mut memory));
+            }
+
+            {
+                let mut executor = HybridExecutor::new_user_ebpf_with_cost(
+                    &module,
+                    PinnedMemory::new(1).unwrap(),
+                    UnsupportedHost,
+                    &SteadyState,
+                )
                 .unwrap();
-        let layout = executor.memory_layout();
-        let _: &NativeRegionExecutor = executor.region_executor();
-        assert!(layout.is_pinned());
+                let layout = executor.memory_layout();
+                assert!(layout.is_pinned());
+                assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
+                assert_eq!(
+                    executor.invoke_entry(&[]),
+                    Ok(vec![Value::i64(42)])
+                );
+                assert_eq!(executor.memory_layout(), layout);
+            }
 
-        for _ in 0..2 {
-            assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
-            assert_eq!(executor.memory_layout(), layout);
-            assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
+            {
+                let mut executor = HybridExecutor::new(&module).unwrap();
+                let layout = executor.memory_layout();
+                assert!(layout.is_pinned());
+                assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
+                assert_eq!(
+                    executor.invoke_wasm_entry(&[]),
+                    Ok(vec![Value::i64(42)])
+                );
+                assert_eq!(executor.memory_layout(), layout);
+            }
         }
-        assert_eq!(executor.last_stats().offloaded_regions, 1);
+    }
+
+    polyasm_format::polyasm_supported_host! {
+        all(feature = "jit", feature = "pinned-memory")
+        #[test]
+        fn native_cranelift_regions_share_the_pinned_layout() {
+            use crate::{LINEAR_MEMORY_BASE, NativeRegionExecutor};
+
+            let _memory_lock = crate::memory::lock_default_memory();
+            let module = module();
+            let mut executor =
+                HybridExecutor::new_native_with_cost(&module, &SteadyState)
+                    .unwrap();
+            let layout = executor.memory_layout();
+            let _: &NativeRegionExecutor = executor.region_executor();
+            assert!(layout.is_pinned());
+
+            for _ in 0..2 {
+                assert_eq!(
+                    executor.invoke_entry(&[]),
+                    Ok(vec![Value::i64(42)])
+                );
+                assert_eq!(executor.memory_layout(), layout);
+                assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
+            }
+            assert_eq!(executor.last_stats().offloaded_regions, 1);
+        }
     }
 }

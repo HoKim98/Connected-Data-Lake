@@ -188,8 +188,7 @@ mod tests {
 
     use alloc::{vec, vec::Vec};
     use polyasm::{
-        ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
-        Instruction, Module, Opcode,
+        ALWAYS_CAPABILITY_MASK, Function, Instruction, Module, Opcode,
     };
 
     use super::*;
@@ -202,43 +201,7 @@ mod tests {
         code: Vec<Instruction>,
     ) -> Function {
         let mut function = Function::new(name, params, result, registers, code);
-        function.push_always_scope(AlwaysScope::new(
-            AlwaysScopeKind::Function,
-            u32::MAX,
-            u32::MAX,
-            ALWAYS_CAPABILITY_MASK,
-        ));
-        let starts = polyasm::always_block_starts(&function)
-            .expect("test fixture must have representable block starts");
-        for (block, &start) in starts.iter().enumerate() {
-            let end = starts
-                .get(block + 1)
-                .copied()
-                .unwrap_or(function.code().len() as u32);
-            let body_end = end
-                - u32::from(
-                    end.checked_sub(1)
-                        .and_then(|pc| function.code().get(pc as usize))
-                        .is_some_and(|instruction| {
-                            matches!(
-                                instruction.opcode,
-                                Opcode::Branch
-                                    | Opcode::BranchIf
-                                    | Opcode::PortableFallback
-                                    | Opcode::Return
-                                    | Opcode::Trap
-                            )
-                        }),
-                );
-            for pc in start..body_end {
-                function.push_always_scope(AlwaysScope::new(
-                    AlwaysScopeKind::Statement,
-                    block as u32,
-                    pc - start,
-                    ALWAYS_CAPABILITY_MASK,
-                ));
-            }
-        }
+        assert!(function.push_always_partition(ALWAYS_CAPABILITY_MASK));
         function
     }
 

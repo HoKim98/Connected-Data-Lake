@@ -41,7 +41,7 @@ impl RuntimeOptimizer {
         M: GuestMemory,
         R: RegionExecutor,
     {
-        if snapshot.module_digest() != executor.module_digest()
+        if snapshot.module_id() != executor.module_id()
             || snapshot.plan_epoch() != executor.plan_epoch()
             || snapshot.geometry() != executor.workload_geometry()
             || snapshot.geometry().workload() != workload
@@ -65,10 +65,15 @@ impl RuntimeOptimizer {
         let invalidated_regions = executor
             .replace_runtime_plans(RuntimePlanReplacement {
                 demand: DemandEvidence::Measured {
-                    counter_multiset_digest: snapshot.counter_digest(),
-                    geometry_digest: snapshot.geometry().dimension_digest(),
-                    module_digest: snapshot.module_digest(),
-                    root_multiset_digest: snapshot.root_digest(),
+                    geometry: snapshot.geometry().dimensions(),
+                    measured_regions: u32::try_from(snapshot.counters().len())
+                        .map_err(|_| {
+                            AdaptiveError::Runtime(invalid_feedback())
+                        })?,
+                    measured_visits: snapshot
+                        .measured_visits()
+                        .map_err(AdaptiveError::Planner)?,
+                    module_id: snapshot.module_id(),
                     source_plan_epoch: snapshot.plan_epoch(),
                 },
                 demand_roots: snapshot.roots().to_vec(),

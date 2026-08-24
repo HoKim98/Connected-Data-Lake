@@ -1307,6 +1307,43 @@ impl LinkedWorkCoreAbi {
     }
 
     #[inline]
+    fn rmdir(
+        &mut self,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> polyasm_runtime::Result<u64> {
+        let [ret_offset, path_offset, path_len] = args else {
+            return Err(failure(
+                polyasm_runtime::ErrorKind::InvalidArgument,
+                function,
+                pc,
+            ));
+        };
+        let path_offset = offset(*path_offset, function, pc)?;
+        self.call_escaping::<(), _>(
+            *ret_offset,
+            &[(path_offset, *path_len)],
+            memory,
+            function,
+            pc,
+            // SAFETY: `call_escaping` validated the return slot and every
+            // guest range against this one fixed allocation. The
+            // resulting child is leased and owned until
+            // finalization, so no mapped pointer outlives the
+            // memory it addresses.
+            |ret, base| unsafe {
+                fs::__rmdir_raw(
+                    ret,
+                    base.wrapping_add(path_offset).cast(),
+                    *path_len,
+                )
+            },
+        )
+    }
+
+    #[inline]
     fn recv(
         &mut self,
         args: &[u64],
@@ -1480,6 +1517,7 @@ impl LinkedWorkCoreAbi {
                     | Id::FilesystemStatxRaw
                     | Id::FilesystemMkdirRaw
                     | Id::FilesystemUnlinkRaw
+                    | Id::FilesystemRmdirRaw
                     | Id::FilesystemFsync
                     | Id::FilesystemStreamListdirRaw
             )
@@ -1533,6 +1571,7 @@ impl LinkedWorkCoreAbi {
             Id::FilesystemStatxRaw => self.statx(args, memory, function, pc),
             Id::FilesystemMkdirRaw => self.mkdir(args, memory, function, pc),
             Id::FilesystemUnlinkRaw => self.unlink(args, memory, function, pc),
+            Id::FilesystemRmdirRaw => self.rmdir(args, memory, function, pc),
             Id::FilesystemFsync => self.fsync(args, memory, function, pc),
             Id::FilesystemStreamListdirRaw => {
                 self.listdir(args, memory, function, pc)

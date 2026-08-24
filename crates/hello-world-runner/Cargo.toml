@@ -19,16 +19,37 @@ workspace = true
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
-[dependencies]
-wasm-direct-core = { path = "../wasm-direct-core", features = [
-    "opentelemetry-all",
-    "standalone",
-] }
-# wasm-direct-http = { path = "../wasm-direct-http", features = ["runtime"] }
+[features]
+default = []
+polyasm = ["dep:polyasm-host", "dep:polyasm-runtime"]
+wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
-# override the features
-wasmtime = { workspace = true, features = [
-    "coredump",
-    "debug-builtins",
-    "profiling",
+[dependencies]
+dynstat = { path = "../dynstat" }
+polyasm-host = { workspace = true, optional = true, features = ["runtime"] }
+polyasm-runtime = { workspace = true, optional = true, features = [
+    "linux-kernel",
+    "portable",
+] }
+wasm-direct-core = { workspace = true, features = [
+    "builtins-clock",
+    "builtins-fs",
+    "builtins-pipe",
+    "builtins-socket",
+    "edma-blocking",
+    "macros",
+    "mmap",
+    "runtime",
+    "std",
+] }
+# Core
+clap = { workspace = true, features = [
+    "color",
+    "derive",
+    "error-context",
+    "help",
+    "std",
+    "suggestions",
+    "unicode",
+    "usage",
 ] }

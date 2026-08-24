@@ -26,7 +26,6 @@ pub enum ErrorKind {
     UnsupportedEbpfAbiType,
     UnsupportedEbpfArity,
     UnsupportedOpcode,
-    Utf8,
 }
 
 /// A location-aware compiler error.

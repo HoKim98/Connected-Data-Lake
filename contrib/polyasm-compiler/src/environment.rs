@@ -4,7 +4,7 @@ use alloc::{string::String, vec::Vec};
 
 use crate::{
     cost::{ActivationIdentity, TargetCost},
-    feedback::ModuleDigest,
+    feedback::ModuleId,
     target::Target,
 };
 
@@ -38,7 +38,7 @@ pub struct DeviceResource {
     pub claim: Option<DraClaim>,
     pub targets: Vec<Target>,
     pub available: bool,
-    runtime_fingerprint: Option<ModuleDigest>,
+    runtime_fingerprint: Option<ModuleId>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -93,9 +93,9 @@ impl DeviceResource {
     /// accepted as measurement authority.
     pub fn with_runtime_fingerprint(
         mut self,
-        fingerprint: ModuleDigest,
+        fingerprint: ModuleId,
     ) -> Option<Self> {
-        if fingerprint == ModuleDigest::ZERO
+        if fingerprint == ModuleId::NONE
             || self.authority != DeviceAuthority::External
         {
             return None;
@@ -106,7 +106,7 @@ impl DeviceResource {
 
     /// Returns the immutable runtime generation bound to this resource.
     #[inline]
-    pub const fn runtime_fingerprint(&self) -> Option<ModuleDigest> {
+    pub const fn runtime_fingerprint(&self) -> Option<ModuleId> {
         self.runtime_fingerprint
     }
 
@@ -166,12 +166,12 @@ impl DeviceInventory {
     pub fn bind_runtime_fingerprint(
         &mut self,
         id: &str,
-        fingerprint: ModuleDigest,
+        fingerprint: ModuleId,
     ) -> bool {
         let Some(resource) = self.resource_mut(id) else {
             return false;
         };
-        if fingerprint == ModuleDigest::ZERO
+        if fingerprint == ModuleId::NONE
             || resource.authority != DeviceAuthority::External
         {
             return false;
@@ -249,7 +249,7 @@ pub struct ActivationTelemetrySample {
     /// target-wide availability and compatibility metrics; regional
     /// optimization accepts setup measurements only when this is the same
     /// nonzero host identity carried by its region identity.
-    pub host: Option<ModuleDigest>,
+    pub host: Option<ModuleId>,
     pub kind: MetricKind,
     pub origin: MetricOrigin,
     pub sequence: u64,
@@ -260,10 +260,10 @@ pub struct ActivationTelemetrySample {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RegionTelemetryIdentity {
     pub activation: ActivationIdentity,
-    pub artifact: ModuleDigest,
+    pub artifact: ModuleId,
     pub block: u32,
     pub function: u32,
-    pub host: ModuleDigest,
+    pub host: ModuleId,
     pub workload: crate::cost::Workload,
 }
 
@@ -436,7 +436,7 @@ impl TelemetrySnapshot {
     pub fn has_exact_activation_setup_observation(
         &self,
         activation: &ActivationIdentity,
-        host: ModuleDigest,
+        host: ModuleId,
     ) -> bool {
         self.latest_activation(
             activation,
@@ -469,7 +469,7 @@ impl TelemetrySnapshot {
         &self,
         cost: &mut TargetCost,
         activation: &ActivationIdentity,
-        host: ModuleDigest,
+        host: ModuleId,
     ) {
         if let Some(value) = self.latest_activation(
             activation,
@@ -580,11 +580,11 @@ impl TelemetrySnapshot {
     fn latest_activation(
         &self,
         activation: &ActivationIdentity,
-        host: Option<ModuleDigest>,
+        host: Option<ModuleId>,
         kind: MetricKind,
     ) -> Option<u64> {
         if kind == MetricKind::ExecutionSetupNs
-            && host.is_some_and(|host| host == ModuleDigest::ZERO)
+            && host.is_some_and(|host| host == ModuleId::NONE)
         {
             return None;
         }
@@ -601,8 +601,8 @@ impl TelemetrySnapshot {
         region: &RegionTelemetryIdentity,
         kind: MetricKind,
     ) -> Option<u64> {
-        if region.artifact == ModuleDigest::ZERO
-            || region.host == ModuleDigest::ZERO
+        if region.artifact == ModuleId::NONE
+            || region.host == ModuleId::NONE
             || region.workload.queries == 0
         {
             return None;
@@ -692,12 +692,12 @@ impl TelemetrySnapshot {
 pub struct PlacementEnvironment {
     pub devices: DeviceInventory,
     pub telemetry: TelemetrySnapshot,
-    pub host_identity: Option<ModuleDigest>,
+    pub host_identity: Option<ModuleId>,
     pub host_available: bool,
     /// Exact raw-loader implementation generation used by the Linux-kernel
     /// lane. `None` makes that lane statically unavailable without
     /// affecting other host-executed lanes.
-    pub kernel_runtime_fingerprint: Option<ModuleDigest>,
+    pub kernel_runtime_fingerprint: Option<ModuleId>,
 }
 
 impl PlacementEnvironment {
@@ -832,7 +832,7 @@ mod tests {
         TelemetrySample, TelemetrySnapshot,
     };
     use crate::{
-        ActivationIdentity, ExecutionLane, ModuleDigest, Workload,
+        ActivationIdentity, ExecutionLane, ModuleId, Workload,
         target::Target,
     };
 
@@ -1034,7 +1034,7 @@ mod tests {
 
     #[test]
     fn activation_availability_separates_kernel_and_user_lanes() {
-        let kernel_fingerprint = ModuleDigest::from_bytes(b"kernel-runtime");
+        let kernel_fingerprint = ModuleId::new("kernel-runtime").unwrap();
         let activation = |lane, transport: &str| ActivationIdentity {
             device: None,
             lane,
@@ -1105,8 +1105,8 @@ mod tests {
     #[test]
     fn exact_runtime_authority_requires_the_bound_nonzero_fingerprint() {
         let target = Target::Verilog(String::from("board"));
-        let fingerprint = ModuleDigest::from_bytes(b"device-runtime");
-        let other = ModuleDigest::from_bytes(b"other-runtime");
+        let fingerprint = ModuleId::new("device-runtime").unwrap();
+        let other = ModuleId::new("other-runtime").unwrap();
         let mut environment = PlacementEnvironment::local();
         environment.devices.insert(
             DeviceResource::new(
@@ -1139,7 +1139,7 @@ mod tests {
         );
         assert!(
             DeviceResource::new("zero", DeviceClass::Fpga, vec![target])
-                .with_runtime_fingerprint(ModuleDigest::ZERO)
+                .with_runtime_fingerprint(ModuleId::NONE)
                 .is_none()
         );
     }
@@ -1155,10 +1155,10 @@ mod tests {
                 target: Target::Wasm,
                 transport: String::from("wasm-region"),
             },
-            artifact: ModuleDigest::from_bytes(b"region-series"),
+            artifact: ModuleId::new("region-series").unwrap(),
             block: 4,
             function: 3,
-            host: ModuleDigest::from_bytes(b"host-a"),
+            host: ModuleId::new("host-a").unwrap(),
             workload: Workload::queries(1),
         };
         let sample = |sequence, value| RegionTelemetrySample {
@@ -1203,7 +1203,7 @@ mod tests {
             None
         );
         let mut zero_artifact = region.clone();
-        zero_artifact.artifact = ModuleDigest::ZERO;
+        zero_artifact.artifact = ModuleId::NONE;
         telemetry.push_region(RegionTelemetrySample {
             region: zero_artifact.clone(),
             kind: MetricKind::RegionExecutionNsPerVisit,
@@ -1219,7 +1219,7 @@ mod tests {
             None,
         );
         let mut zero_host = region.clone();
-        zero_host.host = ModuleDigest::ZERO;
+        zero_host.host = ModuleId::NONE;
         telemetry.push_region(RegionTelemetrySample {
             region: zero_host.clone(),
             kind: MetricKind::RegionExecutionNsPerVisit,
@@ -1246,7 +1246,7 @@ mod tests {
             target: Target::Wasm,
             transport: String::from("wasm-region"),
         };
-        let host = ModuleDigest::from_bytes(b"setup-host");
+        let host = ModuleId::new("setup-host").unwrap();
         let sample = |sequence, value| ActivationTelemetrySample {
             activation: activation.clone(),
             host: Some(host),
@@ -1290,11 +1290,11 @@ mod tests {
         );
         assert!(!telemetry.has_exact_activation_setup_observation(
             &activation,
-            ModuleDigest::from_bytes(b"other-host"),
+            ModuleId::new("other-host").unwrap(),
         ));
         telemetry.push_activation(ActivationTelemetrySample {
             activation: activation.clone(),
-            host: Some(ModuleDigest::ZERO),
+            host: Some(ModuleId::NONE),
             kind: MetricKind::ExecutionSetupNs,
             origin: MetricOrigin::Runtime,
             sequence: 4,
@@ -1302,7 +1302,7 @@ mod tests {
         });
         assert!(!telemetry.has_exact_activation_setup_observation(
             &activation,
-            ModuleDigest::ZERO,
+            ModuleId::NONE,
         ));
     }
 }

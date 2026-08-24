@@ -604,7 +604,7 @@ fn public_reselection_rejects_inexact_or_inconsistent_availability() {
             &unavailable_environment,
             &PaperIndis2026,
             &[DemandRoot::entry(0)],
-            crate::ModuleDigest::from_bytes(b"unavailable-reselection"),
+            crate::ModuleId::new("unavailable-reselection").unwrap(),
         )
         .unwrap();
     let (_, mut unavailable_graphs, _, _) = candidate.into_parts();
@@ -666,7 +666,7 @@ fn portable_reference_selection_never_claims_an_exhaustive_optimum() {
             &PlacementEnvironment::local(),
             &PaperIndis2026,
             &[DemandRoot::entry(0)],
-            crate::ModuleDigest::from_bytes(b"portable-reference"),
+            crate::ModuleId::new("portable-reference").unwrap(),
         )
         .unwrap();
     let (entry, mut graphs, _, _) = candidate.into_parts();
@@ -744,7 +744,7 @@ fn partial_regional_telemetry_requires_a_fully_deferred_bootstrap() {
     );
     let mut environment = PlacementEnvironment::local();
     environment.host_identity =
-        Some(crate::ModuleDigest::from_bytes(b"partial-host"));
+        Some(crate::ModuleId::new("partial-host").unwrap());
     assert_eq!(
         GuestPlacementPlanner
             .plan(
@@ -768,7 +768,7 @@ fn partial_regional_telemetry_requires_a_fully_deferred_bootstrap() {
             &environment,
             &PaperIndis2026,
             &[DemandRoot::entry(0)],
-            crate::ModuleDigest::from_bytes(b"partial-artifact"),
+            crate::ModuleId::new("partial-artifact").unwrap(),
         )
         .unwrap();
     let (entry, graphs, _, _) = candidate.into_parts();
@@ -964,7 +964,7 @@ fn partial_regional_telemetry_requires_a_fully_deferred_bootstrap() {
             &environment,
             &PaperIndis2026,
             &[DemandRoot::entry(2)],
-            crate::ModuleDigest::from_bytes(b"zero-visit-telemetry"),
+            crate::ModuleId::new("zero-visit-telemetry").unwrap(),
         )
         .unwrap();
     let (zero_entry, zero_graphs, _, _) = candidate.into_parts();

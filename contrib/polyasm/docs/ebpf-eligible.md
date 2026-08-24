@@ -530,5 +530,6 @@ commands and automation.
 
 - [Read an eBPF rejection and fix it](ebpf-ineligible.md) — the three compiler
   diagnostics, what each rejection reason means, and four worked repairs.
-- [eBPF eligibility](ebpf-eligibility.md) — the three compile-time outcomes and
-  what each one lets `polytime` do.
+- [Confirm `Always<EBPF>` at compile time](ebpf-eligibility.md) — the same
+  proof stated as a procedure, the way `Send` is proved: the marker, the
+  command, the two answers, and what each one lets `polytime` do.

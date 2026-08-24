@@ -15,7 +15,7 @@ use polyasm_compiler::{
         TransferCost, Workload,
     },
     environment::PlacementEnvironment,
-    feedback::{MeasuredDemandSnapshot, ModuleDigest, WorkloadGeometry},
+    feedback::{MeasuredDemandSnapshot, WorkloadGeometry},
     graph::{
         Instruction as GraphInstruction, Module as GraphModule, Terminator,
     },
@@ -113,33 +113,6 @@ where
         )
     }
 
-    /// Compiles with the paper equation and explicit lifecycle demand roots.
-    #[allow(clippy::too_many_arguments)]
-    pub fn with_parts_and_roots(
-        module: &polyasm::Module,
-        memory: M,
-        host: H,
-        regions: R,
-        model: &CostModel,
-        workload: Workload,
-        environment: &PlacementEnvironment,
-        hints: AnalysisHints,
-        roots: &[DemandRoot],
-    ) -> Result<Self> {
-        Self::with_parts_and_cost_and_roots(
-            module,
-            memory,
-            host,
-            regions,
-            model,
-            workload,
-            environment,
-            hints,
-            &PaperIndis2026,
-            roots,
-        )
-    }
-
     /// Compiles and plans with a caller-selected placement-cost equation.
     #[allow(clippy::too_many_arguments)]
     pub fn with_parts_and_cost<C>(
@@ -229,36 +202,6 @@ where
         )
     }
 
-    /// Creates a portable bootstrap with a caller-selected cost equation.
-    #[allow(clippy::too_many_arguments)]
-    pub fn with_parts_and_cost_for_measured_bootstrap<C>(
-        module: &polyasm::Module,
-        memory: M,
-        host: H,
-        regions: R,
-        model: &CostModel,
-        geometry: WorkloadGeometry,
-        environment: &PlacementEnvironment,
-        hints: AnalysisHints,
-        cost: &C,
-    ) -> Result<Self>
-    where
-        C: Cost + ?Sized,
-    {
-        Self::with_parts_and_cost_for_measured_bootstrap_reachability(
-            module,
-            memory,
-            host,
-            regions,
-            model,
-            geometry,
-            environment,
-            hints,
-            cost,
-            &[module.entry()],
-        )
-    }
-
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_parts_and_cost_for_measured_bootstrap_reachability<C>(
         module: &polyasm::Module,
@@ -311,8 +254,8 @@ where
             }
         }
         executor.placement_evidence.demand = DemandEvidence::Bootstrap {
-            geometry_digest: geometry.dimension_digest(),
-            module_digest: executor.module_digest,
+            geometry: geometry.dimensions(),
+            module_id: executor.module_id,
             workload,
         };
         executor.placement_evidence.demand_roots.clear();
@@ -342,9 +285,8 @@ where
         C: Cost + ?Sized,
     {
         polyasm::verify(module).map_err(|_| invalid_module())?;
-        let module_digest = ModuleDigest::from_bytes(
-            &polyasm::encode(module).map_err(|_| invalid_module())?,
-        );
+        let module_id = polyasm_compiler::module_artifact_id(module)
+            .ok_or_else(invalid_module)?;
         let portable = PortableArtifact::for_domain(module)?;
         let memory = match &portable {
             Some(portable) => portable.attach_preserving(memory)?,
@@ -379,7 +321,7 @@ where
                 environment,
                 cost,
                 roots,
-                module_digest,
+                module_id,
             )
             .map_err(|_| invalid_module())?;
         let equation = cost.equation().ok_or_else(invalid_module)?;
@@ -567,7 +509,7 @@ where
             memory_layout,
             measured_counters: None,
             measurement: None,
-            module_digest,
+            module_id,
             workload_geometry,
             candidate_availability,
             next_invocation_id: 1,
@@ -597,27 +539,30 @@ where
         match (demand, measured_counters.as_deref()) {
             (
                 DemandEvidence::Measured {
-                    counter_multiset_digest,
-                    geometry_digest,
-                    module_digest,
-                    root_multiset_digest,
+                    geometry,
+                    measured_regions,
+                    measured_visits,
+                    module_id,
                     source_plan_epoch,
                 },
                 Some(counters),
             ) => {
                 let snapshot = MeasuredDemandSnapshot::new(
-                    self.module_digest,
+                    self.module_id,
                     source_plan_epoch,
                     workload_geometry,
                     demand_roots.clone(),
                     counters.to_vec(),
                 );
-                if module_digest != self.module_digest
+                if module_id != self.module_id
                     || source_plan_epoch != self.plan_epoch
-                    || geometry_digest != workload_geometry.dimension_digest()
+                    || geometry != workload_geometry.dimensions()
                     || workload_geometry.workload() != workload
-                    || snapshot.root_digest() != root_multiset_digest
-                    || snapshot.counter_digest() != counter_multiset_digest
+                    || u32::try_from(counters.len()) != Ok(measured_regions)
+                    || snapshot
+                        .measured_visits()
+                        .map_err(|_| invalid_module())?
+                        != measured_visits
                 {
                     return Err(invalid_module());
                 }
@@ -629,14 +574,14 @@ where
             }
             (
                 DemandEvidence::Bootstrap {
-                    geometry_digest,
-                    module_digest,
+                    geometry,
+                    module_id,
                     workload: bootstrap_workload,
                 },
                 None,
             ) => {
-                if module_digest != self.module_digest
-                    || geometry_digest != workload_geometry.dimension_digest()
+                if module_id != self.module_id
+                    || geometry != workload_geometry.dimensions()
                     || bootstrap_workload != workload
                     || workload_geometry.workload() != workload
                     || !demand_roots.is_empty()
@@ -644,23 +589,8 @@ where
                     return Err(invalid_module());
                 }
             }
-            (
-                DemandEvidence::Conservative {
-                    root_multiset_digest,
-                    ..
-                },
-                None,
-            ) => {
-                let claimed = MeasuredDemandSnapshot::new(
-                    self.module_digest,
-                    self.plan_epoch,
-                    workload_geometry,
-                    demand_roots.clone(),
-                    Vec::new(),
-                );
-                if workload_geometry.workload() != workload
-                    || claimed.root_digest() != root_multiset_digest
-                {
+            (DemandEvidence::Conservative { .. }, None) => {
+                if workload_geometry.workload() != workload {
                     return Err(invalid_module());
                 }
             }

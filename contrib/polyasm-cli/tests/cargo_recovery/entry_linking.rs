@@ -129,10 +129,9 @@ pub(super) fn polyasm_target_keeps_allocator_shim_out_of_mixed_rlib_dependencies
     fs::write(
         package.join("Cargo.toml"),
         format!(
-            "[package]\nname = \"polyasm-allocator-consumer\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nallocator-provider = {{ path = \"allocator-provider\" }}\n\n[patch.crates-io]\nportable-atomic = {{ path = {:?} }}\nzerocopy = {{ path = {:?} }}\nzerocopy-derive = {{ path = {:?} }}\n",
+            "[package]\nname = \"polyasm-allocator-consumer\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\ncrate-type = [\"cdylib\"]\n\n[dependencies]\nallocator-provider = {{ path = \"allocator-provider\" }}\n\n[patch.crates-io]\nportable-atomic = {{ path = {:?} }}\nzerocopy = {{ path = {:?} }}\n",
             repository.join("3rd/contrib/portable-atomic"),
             repository.join("3rd/contrib/zerocopy"),
-            repository.join("3rd/contrib/zerocopy-derive"),
         ),
     )
     .unwrap();

@@ -227,6 +227,31 @@ impl crate::builtins::fs::Filesystem for super::Blocking {
         skip(),
         err(Display),
     ))]
+    async unsafe fn rmdir_raw(
+        &self,
+        path_ptr: *const i8,
+        path_len: u64,
+    ) -> Result<()> {
+        // Validate path
+        let path = validate_path(path_ptr, path_len)?;
+
+        // Call
+        let path = path.as_ptr();
+        let handle = move || unsafe {
+            // SAFETY: Valid parameters
+            ::libc::rmdir(path)
+        };
+        super::asyncify::AsyncifyBuilder::default()
+            .repeat(handle)
+            .return_ok()
+            .await
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        level = tracing::Level::INFO,
+        skip(),
+        err(Display),
+    ))]
     async unsafe fn statx_raw(
         &self,
         path_ptr: *const i8,
