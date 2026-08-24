@@ -8,8 +8,8 @@ edits, each named in BLAME.md — the PolyASM Rust that is neither compiler, run
 ## 1. `polyasm-format` — the wire
 
 The leaf crate: `#![no_std]` with `alloc` and **no dependency at all**, so every consumer
-reads one definition; `little_endian_cursor!` and `little_endian_writer!` declare every
-fail-closed codec cursor and buffer once, each site naming only the accessors it reads.
+reads one definition; `little_endian_cursor!`/`little_endian_writer!` declare each codec
+cursor and buffer, `polyasm_supported_host!` rule 7's Linux x86_64/aarch64/riscv64 gate.
 
 - **`container.rs`, `section.rs`, `error.rs`, `limits.rs`** — the v6 envelope: a
   28-byte header (`POLY`, version `5`, `HAS_SECTIONS`, payload length, pages, entry,
@@ -112,8 +112,9 @@ device and telemetry decisions are downstream, and `Current` stands.
   per language, Rust comparison non-associative; `lowering/` type checks; `emitter.rs` emits
   each `fn`'s automatic scopes, excluding nothing, and re-runs `polyasm::verify`.
 - **Subset.** Functions over the six scalars; `let`, assignment, `if`, `while`, `return`,
-  calls, the operators and both select forms, every path returning; a debug profile keeps
-  every retained unit's exact bytes and one location per instruction.
+  calls, the operators and both select forms, every path returning; one token table folds
+  every `op=` into `place = place op value`, so no second statement shape reaches lowering;
+  a debug profile keeps every retained unit's exact bytes and one location per instruction.
 - **Raw pointers (rule 18).** Rust adds `&name`, `as *const T`/`as *mut T` and a valued
   `unsafe { .. }`: a pointer is a `U32` address in one module-wide static frame skipping 0, an
   address-taken name owning an 8-byte slot `StoreLittle`d at its `let`, each assignment and

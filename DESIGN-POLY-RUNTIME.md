@@ -8,7 +8,7 @@ Scope: every Rust file under `contrib/polyasm-runtime/src/**`; anything not desc
   `wasm-direct-core/alloc,foreign-lang-items`; final binaries own language items.
 - Features `compiler`, `jit` (implies `compiler`, `pinned-memory`, Cranelift),
   `linux-kernel`, `pinned-memory`, `portable`, `std`. `jit`, `pinned-memory`
-  and `linux.rs` need Linux on x86_64, aarch64 or riscv64: `compile_error!`.
+  and `linux.rs` need `polyasm_supported_host!`, else `compile_error!`.
 - `Error` is `{ kind, function, pc }` over a closed `ErrorKind`; `Limits` is
   `{ call_depth: 64, fuel: 10_000_000 }` and bounds every engine.
 

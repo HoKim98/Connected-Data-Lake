@@ -154,11 +154,7 @@ fn reaches_itself(
     false
 }
 
-fn scan_block(
-    block: &Block,
-    names: &mut Vec<String>,
-    calls: &mut Vec<String>,
-) {
+fn scan_block(block: &Block, names: &mut Vec<String>, calls: &mut Vec<String>) {
     for statement in &block.statements {
         match &statement.kind {
             StatementKind::Assign { value, .. }

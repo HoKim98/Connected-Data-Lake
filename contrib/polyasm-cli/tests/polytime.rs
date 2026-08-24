@@ -366,6 +366,110 @@ fn recovers_c_and_cpp_includes_from_debug_bytecode() {
     fs::remove_dir_all(directory).unwrap();
 }
 
+/// `-I` opens a real header, and `-o` restores the whole tree byte-exactly.
+#[test]
+fn include_directories_compile_and_the_whole_tree_recovers() {
+    const LANE: &str =
+        "#ifndef LANE_H\n#define LANE_H\n\n#define LANES 3\n#define SCALE(v) ((v) * LANES)\n\n#endif\n";
+    const BLEND: &str = "#include <stdint.h>\n#include \"lane.h\"\n#include \"lane.h\"\n\n/* Both directives above survive the round trip. */\nuint64_t blend(uint64_t a, uint64_t b) {\n#if LANES > 2\n    return (SCALE(a) + (b << 2)) ^ 23130;\n#else\n    return 0;\n#endif\n}\n";
+
+    let directory = temporary_directory();
+    let headers = directory.join("include");
+    let restored = directory.join("restored");
+    fs::create_dir_all(&headers).unwrap();
+    fs::create_dir_all(&restored).unwrap();
+    let source = directory.join("blend.c");
+    let header = headers.join("lane.h");
+    let bytecode = directory.join("blend.poly");
+    fs::write(&source, BLEND).unwrap();
+    fs::write(&header, LANE).unwrap();
+
+    // Without the search path the quoted header stays trivia, so `LANES` is
+    // the undefined zero C requires and the `#else` arm is the one compiled.
+    success(polytime(&[
+        "compile-c",
+        source.to_str().unwrap(),
+        "-o",
+        bytecode.to_str().unwrap(),
+    ]));
+    assert!(
+        success(polytime(&["inspect", bytecode.to_str().unwrap()]))
+            .contains("sources: 1")
+    );
+    assert_eq!(
+        success(polytime(&[
+            "run",
+            bytecode.to_str().unwrap(),
+            "--interpreter",
+            "--",
+            "7",
+            "5",
+        ])),
+        "0\n"
+    );
+
+    success(polytime(&[
+        "compile-c",
+        source.to_str().unwrap(),
+        "-I",
+        headers.to_str().unwrap(),
+        "-o",
+        bytecode.to_str().unwrap(),
+    ]));
+    let inspected = success(polytime(&["inspect", bytecode.to_str().unwrap()]));
+    assert!(inspected.contains("sources: 2"), "{inspected}");
+    assert!(inspected.contains("path=\"lane.h\""), "{inspected}");
+
+    // The header's macros really drove the compile: (7*3 + (5<<2)) ^ 23130.
+    assert_eq!(
+        success(polytime(&[
+            "run",
+            bytecode.to_str().unwrap(),
+            "--interpreter",
+            "--",
+            "7",
+            "5",
+        ])),
+        "23155\n"
+    );
+
+    // Every retained unit lands beside the primary, byte for byte.
+    let output = restored.join("blend.c");
+    success(polytime(&[
+        "recover-source",
+        bytecode.to_str().unwrap(),
+        "-o",
+        output.to_str().unwrap(),
+    ]));
+    assert_eq!(fs::read(&output).unwrap(), BLEND.as_bytes());
+    assert_eq!(fs::read(restored.join("lane.h")).unwrap(), LANE.as_bytes());
+
+    // A restored tree recompiles to the identical artifact.
+    let again = restored.join("blend.poly");
+    success(polytime(&[
+        "compile-c",
+        output.to_str().unwrap(),
+        "-I",
+        restored.to_str().unwrap(),
+        "-o",
+        again.to_str().unwrap(),
+    ]));
+    assert_eq!(fs::read(&again).unwrap(), fs::read(&bytecode).unwrap());
+
+    // Standard output cannot carry two files, so it is refused, not truncated.
+    assert!(
+        !polytime(&["recover-source", bytecode.to_str().unwrap()])
+            .status
+            .success()
+    );
+    // Rust names no preprocessor, so it takes no search path.
+    assert!(
+        !polytime(&["compile-rust", "x.rs", "-I", "."]).status.success()
+    );
+
+    fs::remove_dir_all(directory).unwrap();
+}
+
 fn placement_field<'report>(report: &'report str, field: &str) -> &'report str {
     let line = report
         .lines()

@@ -358,11 +358,6 @@ fn append_byte_values(bytes: &[u8], output: &mut String) -> Result<()> {
     Ok(())
 }
 
-/// Recovers the exact debug-profile source for Rust, C, or C++.
-pub fn recover_source(module: &Module) -> Result<String> {
-    self::recover_units(module).map(|mut units| units.swap_remove(0).1)
-}
-
 /// Recovers every retained unit as `(recorded path, exact bytes)`.
 ///
 /// The primary translation unit comes first, then every unit a `#include`
@@ -399,11 +394,12 @@ mod tests {
     use alloc::vec;
 
     use polyasm_compiler::capability::ScopeKind;
+    use polyasm_frontend::NoIncludes;
 
     use super::*;
 
     fn assert_always_scope_roundtrip(language: Language, source: &str) {
-        let bytes = compile(source, language, true).unwrap();
+        let bytes = compile(source, language, true, &NoIncludes).unwrap();
         let module = polyasm::decode(&bytes).unwrap();
         let reports = crate::always::derive(&module).unwrap();
 
@@ -445,7 +441,7 @@ mod tests {
             (Language::C, "long add(long a, long b) { return a + b; }"),
             (Language::Cpp, "long add(long a, long b) { return a + b; }"),
         ] {
-            let bytes = compile(source, language, true).unwrap();
+            let bytes = compile(source, language, true, &NoIncludes).unwrap();
             assert!(polyasm::decode(&bytes).is_ok());
         }
     }
@@ -479,10 +475,68 @@ mod tests {
             ),
         ] {
             let module =
-                polyasm::decode(&compile(source, language, false).unwrap())
-                    .unwrap();
-            assert_eq!(recover_source(&module).unwrap(), source);
+                polyasm::decode(
+                    &compile(source, language, false, &NoIncludes).unwrap(),
+                )
+                .unwrap();
+            let units = recover_units(&module).unwrap();
+            assert_eq!(units.len(), 1);
+            assert_eq!(units[0].1, source);
         }
+    }
+
+    /// One retained header restores byte-exactly beside its own unit.
+    #[test]
+    fn recovers_every_included_unit_byte_exactly() {
+        struct OneHeader;
+
+        const HEADER: &str =
+            "#ifndef LANE_H\n#define LANE_H\n#define LANES 3\n#endif\n";
+        const PRIMARY: &str = "#include <stdint.h>\n#include \"lane.h\"\n#include \"lane.h\"\nuint32_t blend(uint32_t a) { return a * LANES; }\n";
+
+        impl IncludeResolver for OneHeader {
+            fn resolve(
+                &self,
+                path: &str,
+                angled: bool,
+            ) -> Option<polyasm_frontend::Include> {
+                (!angled && path == "lane.h").then(|| {
+                    polyasm_frontend::Include {
+                        contents: String::from(HEADER),
+                        path: String::from(path),
+                    }
+                })
+            }
+        }
+
+        let bytes = compile(PRIMARY, Language::C, false, &OneHeader).unwrap();
+        let module = polyasm::decode(&bytes).unwrap();
+        let units = recover_units(&module).unwrap();
+
+        assert_eq!(units.len(), 2);
+        assert_eq!(units[0].0, "module.c");
+        assert_eq!(units[0].1, PRIMARY);
+        assert_eq!(units[1].0, "lane.h");
+        assert_eq!(units[1].1, HEADER);
+
+        // `lane_t` came from the header, and `LANES` folded to its literal.
+        let function = &module.functions()[0];
+        assert_eq!(function.params(), [polyasm::ValueType::U32]);
+        assert!(function.code().iter().any(|instruction| {
+            instruction.opcode == polyasm::Opcode::Const
+                && instruction.immediate == 3
+        }));
+
+        // The include guard kept the second `#include "lane.h"` from
+        // redefining anything, and every location names a retained unit.
+        assert_eq!(module.functions().len(), 1);
+        assert!(
+            function
+                .locations()
+                .iter()
+                .all(|location| (location.source as usize)
+                    < module.sources().len())
+        );
     }
 
     #[test]

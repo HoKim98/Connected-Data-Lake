@@ -266,7 +266,6 @@ impl Preprocessor<'_> {
                 continue;
             }
             if bytes[cursor] == b'/' && bytes.get(cursor + 1) == Some(&b'/') {
-                cursor = bytes.len();
                 break;
             }
             if bytes[cursor] == b'/' && bytes.get(cursor + 1) == Some(&b'*') {
@@ -406,12 +405,9 @@ impl Preprocessor<'_> {
             while read < source.len() && is_name_byte(source[read]) {
                 read += 1;
             }
+            // C substitutes an argument's own tokens, adding no grouping.
             match parameters.iter().position(|p| p == &definition[word..read]) {
-                Some(slot) => {
-                    body.push('(');
-                    body.push_str(arguments[slot].trim());
-                    body.push(')');
-                }
+                Some(slot) => body.push_str(arguments[slot].trim()),
                 None => body.push_str(&definition[word..read]),
             }
         }
@@ -597,6 +593,19 @@ impl Preprocessor<'_> {
         };
         if self.once.iter().any(|path| path == &include.path) {
             return Ok(());
+        }
+        // One unit is retained once: a header opened twice is guarded by its
+        // own `#ifndef`, so re-walking it adds nothing but a second record.
+        if let Some(index) = self.units.iter().position(|unit| {
+            unit.path == include.path && unit.contents == include.contents
+        }) {
+            let unit = u32::try_from(index).map_err(|_| {
+                wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "translation unit opens too many `#include`s"
+                )
+            })?;
+            return self.unit(unit, depth + 1);
         }
         if self.units.len() >= limits::MAX_SOURCES {
             bail!(InvalidInput, "translation unit opens too many `#include`s")
@@ -877,4 +886,165 @@ const fn is_name_start(byte: u8) -> bool {
 #[inline]
 const fn is_name_byte(byte: u8) -> bool {
     byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{format, string::ToString, vec::Vec};
+
+    use super::{Include, IncludeResolver, NoIncludes, run};
+
+    /// Serves one fixed header, so a test needs no filesystem at all.
+    struct OneHeader(&'static str, &'static str);
+
+    impl IncludeResolver for OneHeader {
+        fn resolve(&self, path: &str, angled: bool) -> Option<Include> {
+            (!angled && path == self.0).then(|| Include {
+                contents: self.1.to_string(),
+                path: path.to_string(),
+            })
+        }
+    }
+
+    fn expand(source: &str) -> alloc::string::String {
+        run(source, "module.c", &NoIncludes).unwrap().text
+    }
+
+    #[test]
+    fn unresolved_includes_stay_trivia_and_open_no_unit() {
+        let unit =
+            run("#include <stdint.h>\nint f(void);", "module.c", &NoIncludes)
+                .unwrap();
+        assert_eq!(unit.units().len(), 1);
+        assert_eq!(unit.units()[0].contents, "#include <stdint.h>\nint f(void);");
+        assert_eq!(unit.text().trim(), "int f(void);");
+    }
+
+    #[test]
+    fn a_resolved_unit_is_retained_verbatim_and_walked_once() {
+        let header = "#ifndef G\n#define G\n#define K 7\n#endif\n";
+        let unit = run(
+            "#include \"g.h\"\n#include \"g.h\"\nint f(void) { return K; }\n",
+            "module.c",
+            &OneHeader("g.h", header),
+        )
+        .unwrap();
+        assert_eq!(unit.units().len(), 2);
+        assert_eq!(unit.units()[1].path, "g.h");
+        assert_eq!(unit.units()[1].contents, header);
+        assert!(unit.text().contains("return 7;"));
+    }
+
+    #[test]
+    fn object_and_function_macros_expand_under_a_reentry_guard() {
+        assert!(expand("#define A B\n#define B A\nint f(void){return A;}")
+            .contains("return A;"));
+        assert!(
+            expand("#define TWICE(v) ((v) + (v))\nint f(int x){return TWICE(x*2);}")
+                .contains("((x*2) + (x*2))")
+        );
+        assert!(
+            expand("#define K 2\n#define S(v) ((v) << K)\nint f(int x){return S(x);}")
+                .contains("((x) << 2)")
+        );
+    }
+
+    #[test]
+    fn conditionals_fold_defined_and_integer_constants() {
+        for (source, kept) in [
+            ("#if 1 + 1 == 2\nA\n#else\nB\n#endif", "A"),
+            ("#if 0\nA\n#elif 3 > 2\nB\n#else\nC\n#endif", "B"),
+            ("#ifdef NOPE\nA\n#else\nB\n#endif", "B"),
+            ("#define K\n#ifndef K\nA\n#else\nB\n#endif", "B"),
+            ("#if defined(K)\nA\n#else\nB\n#endif", "B"),
+            ("#if (1 ? 0 : 1) || !0\nA\n#else\nB\n#endif", "A"),
+            ("#if 0\n#if 1\nA\n#endif\nB\n#endif\nC", "C"),
+        ] {
+            assert_eq!(expand(source).trim(), kept, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_commented_or_spliced_directive_is_read_exactly_once() {
+        assert!(expand("/*\n#define K 1\n*/\nint f(void){return 0;}")
+            .contains("return 0;"));
+        assert_eq!(
+            expand("#define K \\\n  9\nint f(void){return K;}")
+                .contains("return 9;"),
+            true
+        );
+    }
+
+    #[test]
+    fn every_token_keeps_the_unit_line_and_column_it_came_from() {
+        let unit = run(
+            "#include \"g.h\"\nint f(void) { return K; }\n",
+            "module.c",
+            &OneHeader("g.h", "#define K 5\n"),
+        )
+        .unwrap();
+        let call = unit.text().find("return").unwrap();
+        assert_eq!(unit.position(call), (0, 2, 15));
+        let expanded = unit.text().find('5').unwrap();
+        // Produced bytes name the invocation, which the unit really stores.
+        assert_eq!(unit.position(expanded), (0, 2, 22));
+    }
+
+    #[test]
+    fn malformed_directives_fail_closed() {
+        for source in [
+            "#endif\n",
+            "#if 1\n",
+            "#else\n",
+            "#if 1\n#else\n#else\n#endif\n",
+            "#error refused\n",
+            "#nonsense\n",
+            "#define BAD(x) #x\n",
+            "#include stdint.h\n",
+            "#if 1 /\n#endif\n",
+            "#if 3 % 0\n#endif\n",
+            "#define F(a) a\nint f(void){return F(1,2);}",
+        ] {
+            assert!(
+                run(source, "module.c", &NoIncludes).is_err(),
+                "accepted `{source}`"
+            );
+        }
+    }
+
+    #[test]
+    fn include_recursion_is_bounded_rather_than_unbounded() {
+        struct SelfInclude;
+
+        impl IncludeResolver for SelfInclude {
+            fn resolve(&self, path: &str, _angled: bool) -> Option<Include> {
+                Some(Include {
+                    contents: format!("#include \"{path}\"\n"),
+                    path: format!("{path}."),
+                })
+            }
+        }
+
+        assert!(
+            run("#include \"a\"\n", "module.c", &SelfInclude).is_err(),
+            "unbounded `#include` recursion was accepted"
+        );
+    }
+
+    #[test]
+    fn pragma_once_retains_and_walks_one_unit_only() {
+        let unit = run(
+            "#include \"o.h\"\n#include \"o.h\"\nint f(void){return N;}\n",
+            "module.c",
+            &OneHeader("o.h", "#pragma once\n#define N 4\n"),
+        )
+        .unwrap();
+        assert_eq!(unit.units().len(), 2);
+        assert_eq!(
+            unit.text().matches("4").collect::<Vec<_>>().len(),
+            1,
+            "{}",
+            unit.text()
+        );
+    }
 }

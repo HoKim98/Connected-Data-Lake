@@ -5,26 +5,12 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use polyasm::{Function, Module, ValueType};
 use polyasm_compiler::BuiltinCost;
-#[cfg(not(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-)))]
-use polyasm_runtime::LinearMemory;
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-use polyasm_runtime::PinnedMemory;
+polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+    use polyasm_runtime::LinearMemory;
+}
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    use polyasm_runtime::PinnedMemory;
+}
 use polyasm_runtime::{
     AutoPlacement, HybridExecutor, Interpreter, LaneMeasurements, LoopbackHost,
     PAGE_SIZE, Tier1RegionExecutor, Value,
@@ -36,28 +22,14 @@ use crate::{
     placement_text,
 };
 
-#[cfg(not(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-)))]
-pub(crate) type AutoExecutor =
-    HybridExecutor<LoopbackHost, LinearMemory, Tier1RegionExecutor>;
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-pub(crate) type AutoExecutor =
-    HybridExecutor<LoopbackHost, PinnedMemory, Tier1RegionExecutor>;
+polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+    pub(crate) type AutoExecutor =
+        HybridExecutor<LoopbackHost, LinearMemory, Tier1RegionExecutor>;
+}
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    pub(crate) type AutoExecutor =
+        HybridExecutor<LoopbackHost, PinnedMemory, Tier1RegionExecutor>;
+}
 
 #[cfg(test)]
 static MEMORY_TEST_LOCK: AtomicBool = AtomicBool::new(false);
@@ -350,32 +322,18 @@ pub(crate) fn host() -> Result<LoopbackHost> {
         .ok_or_else(|| Error::message("eDMA endpoint allocation failed"))
 }
 
-#[cfg(not(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-)))]
-fn memory(module: &Module) -> Result<LinearMemory> {
-    LinearMemory::new(module.memory_pages())
-        .ok_or_else(|| Error::message("guest memory allocation failed"))
+polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+    fn memory(module: &Module) -> Result<LinearMemory> {
+        LinearMemory::new(module.memory_pages())
+            .ok_or_else(|| Error::message("guest memory allocation failed"))
+    }
 }
 
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-fn memory(module: &Module) -> Result<PinnedMemory> {
-    PinnedMemory::new(module.memory_pages())
-        .map_err(|error| Error::message(error.to_string()))
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    fn memory(module: &Module) -> Result<PinnedMemory> {
+        PinnedMemory::new(module.memory_pages())
+            .map_err(|error| Error::message(error.to_string()))
+    }
 }
 
 fn values_text(values: &[Value]) -> Result<String> {
@@ -1011,31 +969,25 @@ mod tests {
         );
     }
 
-    #[cfg(all(
-        feature = "pinned-memory",
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "x86_64"
-        )
-    ))]
-    #[test]
-    fn hosted_cli_default_is_fixed_and_pinned() {
-        use polyasm_runtime::{
-            FixedMemory, LINEAR_MEMORY_BASE, MemoryLayout, PinnedMemory,
-        };
+    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+        #[test]
+        fn hosted_cli_default_is_fixed_and_pinned() {
+            use polyasm_runtime::{
+                FixedMemory, LINEAR_MEMORY_BASE, MemoryLayout, PinnedMemory,
+            };
 
-        let _memory = lock_memory();
-        let module = module("pub fn answer() -> i64 { 42 }");
-        let mut memory = memory(&module).unwrap();
-        let _: &PinnedMemory = &memory;
-        let layout =
-            MemoryLayout::capture(&mut memory, module.memory_pages()).unwrap();
+            let _memory = lock_memory();
+            let module = module("pub fn answer() -> i64 { 42 }");
+            let mut memory = memory(&module).unwrap();
+            let _: &PinnedMemory = &memory;
+            let layout =
+                MemoryLayout::capture(&mut memory, module.memory_pages())
+                    .unwrap();
 
-        assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
-        assert_eq!(layout.bytes(), memory.as_slice().len());
-        assert!(layout.is_pinned());
-        assert!(layout.matches(&mut memory));
+            assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
+            assert_eq!(layout.bytes(), memory.as_slice().len());
+            assert!(layout.is_pinned());
+            assert!(layout.matches(&mut memory));
+        }
     }
 }

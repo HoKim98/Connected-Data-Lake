@@ -1,10 +1,9 @@
 polyasm_format::polyasm_supported_host! { all()
     use alloc::string::String;
-}
 
-polyasm_format::polyasm_supported_host! { all()
     use polyasm_compiler::target::NativeArchitecture;
 }
+
 use polyasm_compiler::{
     AnalysisHints, Cost, CostModel, ExecutionLane, GuestPlacement,
     GuestPlacementPlanner, LaneTargetCost,
@@ -332,7 +331,8 @@ pub fn local_host_identity() -> Option<ModuleId> {
                 identity.push_str(field);
             }
             identity.push_str(
-                if crate::EbpfUserSpaceExecutor::kernel_loader_identity().is_some()
+                if crate::EbpfUserSpaceExecutor::kernel_loader_identity()
+                    .is_some()
                 {
                     ".bpf"
                 } else {
@@ -342,11 +342,7 @@ pub fn local_host_identity() -> Option<ModuleId> {
             ModuleId::new(&identity)
         }
     }
-    polyasm_format::polyasm_supported_host! { not()
-        {
-            None
-        }
-    }
+    polyasm_format::polyasm_supported_host! { not() { None } }
 }
 
 /// Creates the local production inventory bound to this exact executable.

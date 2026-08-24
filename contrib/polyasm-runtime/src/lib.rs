@@ -1,21 +1,13 @@
 #![feature(core_float_math)]
 #![no_std]
 
-#[cfg(all(
-    any(feature = "jit", feature = "pinned-memory"),
-    not(all(
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "x86_64"
-        )
-    ))
-))]
-compile_error!(
-    "PolyASM runtime features `jit` or `pinned-memory` require Linux on \
-     x86_64, aarch64, or riscv64"
-);
+polyasm_format::polyasm_supported_host! {
+    all(any(feature = "jit", feature = "pinned-memory")) not()
+    compile_error!(
+        "PolyASM runtime features `jit` or `pinned-memory` require Linux on \
+         x86_64, aarch64, or riscv64"
+    );
+}
 
 extern crate alloc;
 
@@ -38,38 +30,18 @@ mod fixed;
 #[cfg(feature = "compiler")]
 mod hybrid;
 mod interpreter;
-#[cfg(all(
-    feature = "jit",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-mod jit;
+polyasm_format::polyasm_supported_host! { all(feature = "jit")
+    mod jit;
+}
 mod limits;
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-pub mod linux;
+polyasm_format::polyasm_supported_host! { all()
+    pub mod linux;
+}
 mod loopback;
 mod memory;
-#[cfg(all(
-    feature = "jit",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-mod native_region;
+polyasm_format::polyasm_supported_host! { all(feature = "jit")
+    mod native_region;
+}
 mod portable;
 #[cfg(feature = "compiler")]
 mod static_transfer;
@@ -77,16 +49,10 @@ mod syscall;
 mod value;
 #[cfg(feature = "compiler")]
 mod verilog;
-#[cfg(all(
-    any(feature = "jit", feature = "pinned-memory"),
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-mod virtual_memory;
+polyasm_format::polyasm_supported_host! {
+    all(any(feature = "jit", feature = "pinned-memory"))
+    mod virtual_memory;
+}
 #[cfg(feature = "compiler")]
 mod wasm;
 
@@ -151,34 +117,12 @@ pub use polyasm_compiler::{
     RegionTelemetrySample, Workload, WorkloadGeometry,
 };
 
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-pub use self::memory::PinnedMemory;
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    pub use self::memory::PinnedMemory;
+}
 
-#[cfg(all(
-    feature = "jit",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-pub use self::jit::JitFunction;
-#[cfg(all(
-    feature = "jit",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-pub use self::native_region::NativeRegionExecutor;
+polyasm_format::polyasm_supported_host! { all(feature = "jit")
+    pub use self::jit::JitFunction;
+
+    pub use self::native_region::NativeRegionExecutor;
+}

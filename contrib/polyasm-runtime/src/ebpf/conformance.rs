@@ -342,71 +342,67 @@ fn accepted_corpus_covers_every_kernel_emitter_encoding() {
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-#[test]
-fn authoritative_kernel_verifier_rejects_every_representable_negative_case() {
-    const TEST_NAME: &str = "ebpf::conformance::authoritative_kernel_verifier_rejects_every_representable_negative_case";
-    if !run_as_root(TEST_NAME) {
-        return;
-    }
-
-    let valid = bytes("b70000002a0000009500000000000000");
-    kernel_load(&valid).unwrap_or_else(|log| {
-        panic!("the Linux verifier rejected the control program: {log}")
-    });
-
-    let raw = negative_cases();
-    assert_eq!(raw.len(), 45);
-    for (id, code) in raw {
-        assert!(
-            kernel_load(&code).is_err(),
-            "the Linux verifier accepted upstream negative case {id}",
-        );
-    }
-
-    let mut represented = 45;
-    for case in negative_source::cases() {
-        match case.expected {
-            negative_source::ExpectedOutcome::EmptyProgram => {
-                let code = negative_source::assemble(&case.assembly).unwrap();
-                assert!(
-                    kernel_load(&code).is_err(),
-                    "the Linux verifier accepted empty case {}",
-                    case.id,
-                );
-                represented += 1;
-            }
-            negative_source::ExpectedOutcome::VerifierReject(expected) => {
-                assert_eq!(expected, "Invalid", "{}", case.id);
-                let code = negative_source::assemble(&case.assembly).unwrap();
-                assert!(
-                    kernel_load(&code).is_err(),
-                    "the Linux verifier accepted {}",
-                    case.id,
-                );
-                represented += 1;
-            }
-            // The remaining 12 cases carry no program the kernel could
-            // take. Upstream `lib/src/bpf_assembler.cc` throws before it
-            // appends one `ebpf_inst` for all 10 assembler rejects, and
-            // `lib/src/bpf_test_parser.cc` prints `Skipping: Unknown
-            // directive` and returns `{}` for the data reject. The result
-            // mismatch is a program the verifier accepts by design: its
-            // upstream `-- result` differs from the true value only above
-            // bit 31, and `BPF_PROG_TEST_RUN` reports a `__u32 retval`.
-            negative_source::ExpectedOutcome::AssemblerReject(_)
-            | negative_source::ExpectedOutcome::DataReject(_)
-            | negative_source::ExpectedOutcome::ResultMismatch(_) => {}
+polyasm_format::polyasm_supported_host! { all()
+    #[test]
+    fn authoritative_kernel_verifier_rejects_every_representable_negative_case() {
+        const TEST_NAME: &str = "ebpf::conformance::authoritative_kernel_verifier_rejects_every_representable_negative_case";
+        if !run_as_root(TEST_NAME) {
+            return;
         }
+
+        let valid = bytes("b70000002a0000009500000000000000");
+        kernel_load(&valid).unwrap_or_else(|log| {
+            panic!("the Linux verifier rejected the control program: {log}")
+        });
+
+        let raw = negative_cases();
+        assert_eq!(raw.len(), 45);
+        for (id, code) in raw {
+            assert!(
+                kernel_load(&code).is_err(),
+                "the Linux verifier accepted upstream negative case {id}",
+            );
+        }
+
+        let mut represented = 45;
+        for case in negative_source::cases() {
+            match case.expected {
+                negative_source::ExpectedOutcome::EmptyProgram => {
+                    let code =
+                        negative_source::assemble(&case.assembly).unwrap();
+                    assert!(
+                        kernel_load(&code).is_err(),
+                        "the Linux verifier accepted empty case {}",
+                        case.id,
+                    );
+                    represented += 1;
+                }
+                negative_source::ExpectedOutcome::VerifierReject(expected) => {
+                    assert_eq!(expected, "Invalid", "{}", case.id);
+                    let code =
+                        negative_source::assemble(&case.assembly).unwrap();
+                    assert!(
+                        kernel_load(&code).is_err(),
+                        "the Linux verifier accepted {}",
+                        case.id,
+                    );
+                    represented += 1;
+                }
+                // The remaining 12 cases carry no program the kernel could
+                // take. Upstream `lib/src/bpf_assembler.cc` throws before it
+                // appends one `ebpf_inst` for all 10 assembler rejects, and
+                // `lib/src/bpf_test_parser.cc` prints `Skipping: Unknown
+                // directive` and returns `{}` for the data reject. The result
+                // mismatch is a program the verifier accepts by design: its
+                // upstream `-- result` differs from the true value only above
+                // bit 31, and `BPF_PROG_TEST_RUN` reports a `__u32 retval`.
+                negative_source::ExpectedOutcome::AssemblerReject(_)
+                | negative_source::ExpectedOutcome::DataReject(_)
+                | negative_source::ExpectedOutcome::ResultMismatch(_) => {}
+            }
+        }
+        assert_eq!(represented, 48);
     }
-    assert_eq!(represented, 48);
 }
 
 #[cfg(target_os = "linux")]
@@ -492,89 +488,78 @@ fn command(args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-fn kernel_load(code: &[u8]) -> core::result::Result<(), String> {
-    const BPF_PROG_LOAD: usize = 5;
-    const BPF_PROG_TYPE_SOCKET_FILTER: u32 = 1;
-    const ATTRIBUTE_BYTES: usize = 160;
-    const LOG_BYTES: usize = 64 * 1024;
+polyasm_format::polyasm_supported_host! { all()
+    fn kernel_load(code: &[u8]) -> core::result::Result<(), String> {
+        const BPF_PROG_LOAD: usize = 5;
+        const BPF_PROG_TYPE_SOCKET_FILTER: u32 = 1;
+        const ATTRIBUTE_BYTES: usize = 160;
+        const LOG_BYTES: usize = 64 * 1024;
 
-    let mut attribute = [0_u8; ATTRIBUTE_BYTES];
-    let mut log = [0_u8; LOG_BYTES];
-    write_u32(&mut attribute, 0, BPF_PROG_TYPE_SOCKET_FILTER);
-    write_u32(&mut attribute, 4, (code.len() / 8) as u32);
-    write_u64(&mut attribute, 8, code.as_ptr() as usize as u64);
-    write_u64(&mut attribute, 16, c"GPL".as_ptr() as usize as u64);
-    write_u32(&mut attribute, 24, 1);
-    write_u32(&mut attribute, 28, LOG_BYTES as u32);
-    write_u64(&mut attribute, 32, log.as_mut_ptr() as usize as u64);
-    let descriptor = unsafe {
-        crate::linux::syscall::call(
-            SYS_BPF,
-            [
-                BPF_PROG_LOAD,
-                attribute.as_ptr() as usize,
-                attribute.len(),
-                0,
-                0,
-                0,
-            ],
-        )
-    };
-    if descriptor >= 0 {
-        unsafe {
-            let _ = crate::linux::syscall::call(
-                crate::linux::syscall::CLOSE,
-                [descriptor as usize, 0, 0, 0, 0, 0],
-            );
+        let mut attribute = [0_u8; ATTRIBUTE_BYTES];
+        let mut log = [0_u8; LOG_BYTES];
+        write_u32(&mut attribute, 0, BPF_PROG_TYPE_SOCKET_FILTER);
+        write_u32(&mut attribute, 4, (code.len() / 8) as u32);
+        write_u64(&mut attribute, 8, code.as_ptr() as usize as u64);
+        write_u64(&mut attribute, 16, c"GPL".as_ptr() as usize as u64);
+        write_u32(&mut attribute, 24, 1);
+        write_u32(&mut attribute, 28, LOG_BYTES as u32);
+        write_u64(&mut attribute, 32, log.as_mut_ptr() as usize as u64);
+        let descriptor = unsafe {
+            crate::linux::syscall::call(
+                SYS_BPF,
+                [
+                    BPF_PROG_LOAD,
+                    attribute.as_ptr() as usize,
+                    attribute.len(),
+                    0,
+                    0,
+                    0,
+                ],
+            )
+        };
+        if descriptor >= 0 {
+            unsafe {
+                let _ = crate::linux::syscall::call(
+                    crate::linux::syscall::CLOSE,
+                    [descriptor as usize, 0, 0, 0, 0, 0],
+                );
+            }
+            Ok(())
+        } else {
+            let end =
+                log.iter().position(|byte| *byte == 0).unwrap_or(log.len());
+            Err(String::from_utf8_lossy(&log[..end]).into_owned())
         }
-        Ok(())
-    } else {
-        let end = log.iter().position(|byte| *byte == 0).unwrap_or(log.len());
-        Err(String::from_utf8_lossy(&log[..end]).into_owned())
     }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-fn run_as_root(test_name: &str) -> bool {
-    const CHILD: &str = "POLYASM_EBPF_NEGATIVE_KERNEL_CHILD";
-    // A filter matching nothing still leaves the harness at exit 0 with
-    // `test result: ok. 0 passed`, so the child's own count is the proof
-    // that the privileged case ran instead of being filtered away.
-    const EXECUTED: &str = "test result: ok. 1 passed; 0 failed;";
-    if std::env::var_os(CHILD).is_some() {
-        return true;
+polyasm_format::polyasm_supported_host! { all()
+    fn run_as_root(test_name: &str) -> bool {
+        const CHILD: &str = "POLYASM_EBPF_NEGATIVE_KERNEL_CHILD";
+        // A filter matching nothing still leaves the harness at exit 0 with
+        // `test result: ok. 0 passed`, so the child's own count is the proof
+        // that the privileged case ran instead of being filtered away.
+        const EXECUTED: &str = "test result: ok. 1 passed; 0 failed;";
+        if std::env::var_os(CHILD).is_some() {
+            return true;
+        }
+        let executable = std::env::current_exe().unwrap();
+        let output = Command::new("sudo")
+            .args(["-n", "env"])
+            .arg(std::format!("{CHILD}=1"))
+            .arg(executable)
+            .arg(test_name)
+            .args(["--exact", "--nocapture"])
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains(EXECUTED),
+            "privileged kernel verifier child failed:\n{stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr),
+        );
+        false
     }
-    let executable = std::env::current_exe().unwrap();
-    let output = Command::new("sudo")
-        .args(["-n", "env"])
-        .arg(std::format!("{CHILD}=1"))
-        .arg(executable)
-        .arg(test_name)
-        .args(["--exact", "--nocapture"])
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    assert!(
-        output.status.success() && stdout.contains(EXECUTED),
-        "privileged kernel verifier child failed:\n{stdout}\n{}",
-        String::from_utf8_lossy(&output.stderr),
-    );
-    false
 }
 
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -585,28 +570,16 @@ const SYS_BPF: usize = 321;
 ))]
 const SYS_BPF: usize = 280;
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-fn write_u32(buffer: &mut [u8], offset: usize, value: u32) {
-    buffer[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+polyasm_format::polyasm_supported_host! { all()
+    fn write_u32(buffer: &mut [u8], offset: usize, value: u32) {
+        buffer[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
+    }
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-fn write_u64(buffer: &mut [u8], offset: usize, value: u64) {
-    buffer[offset..offset + 8].copy_from_slice(&value.to_ne_bytes());
+polyasm_format::polyasm_supported_host! { all()
+    fn write_u64(buffer: &mut [u8], offset: usize, value: u64) {
+        buffer[offset..offset + 8].copy_from_slice(&value.to_ne_bytes());
+    }
 }
 
 fn cases() -> Vec<Case> {

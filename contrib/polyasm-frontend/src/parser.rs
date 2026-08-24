@@ -11,19 +11,47 @@ use alloc::{
 
 use polyasm::SourceLanguage;
 use wasm_direct_core::{
-    error::{Error, error},
+    error::{Error, bail, error},
     result::Result,
 };
 
 use crate::{
     ast::{
-        Block, Expression, ExpressionKind, Function, Parameter, Program,
-        ScalarType, Statement, StatementKind,
+        BinaryOperator, Block, Expression, ExpressionKind, Function, Parameter,
+        Program, ScalarType, Statement, StatementKind,
     },
     lexer::{Lexer, Token},
 };
 
 type SpannedToken = (usize, Token, usize);
+
+/// Maps one assignment token onto the operator it folds in, if any.
+///
+/// `Some(None)` is the plain `=`; `Some(Some(op))` is `op=`; `None` is not an
+/// assignment at all. One table keeps every compound form from drifting.
+const fn compound_operator(token: Token) -> Option<Option<BinaryOperator>> {
+    macro_rules! compound_operators {
+        ($($token:ident => $operator:ident;)+) => {
+            match token {
+                Token::Assign => Some(None),
+                $(Token::$token => Some(Some(BinaryOperator::$operator)),)+
+                _ => None,
+            }
+        };
+    }
+    compound_operators! {
+        AmpersandAssign => BitAnd;
+        CaretAssign => BitXor;
+        MinusAssign => Subtract;
+        PercentAssign => Remainder;
+        PipeAssign => BitOr;
+        PlusAssign => Add;
+        ShiftLeftAssign => ShiftLeft;
+        ShiftRightAssign => ShiftRight;
+        SlashAssign => Divide;
+        StarAssign => Multiply;
+    }
+}
 
 /// Parses a source translation unit with the internal source parser.
 #[inline]
@@ -230,13 +258,11 @@ impl<'source> Parser<'source> {
                 }
             },
             Some(Token::Identifier)
-                if self.peek_at(1) == Some(Token::Assign) =>
+                if self
+                    .peek_at(1)
+                    .is_some_and(|token| compound_operator(token).is_some()) =>
             {
-                let name = self.parse_identifier()?;
-                self.cursor += 1;
-                let value = self.parse_expression()?;
-                self.expect(Token::Semicolon)?;
-                StatementKind::Assign { name, value }
+                self.parse_assignment()?
             }
             _ => {
                 let expression = self.parse_expression()?;
@@ -460,13 +486,11 @@ impl<'source> Parser<'source> {
                 }
             }
             Some(Token::Identifier)
-                if self.peek_at(1) == Some(Token::Assign) =>
+                if self
+                    .peek_at(1)
+                    .is_some_and(|token| compound_operator(token).is_some()) =>
             {
-                let name = self.parse_identifier()?;
-                self.cursor += 1;
-                let value = self.parse_expression()?;
-                self.expect(Token::Semicolon)?;
-                StatementKind::Assign { name, value }
+                self.parse_assignment()?
             }
             _ => {
                 let expression = self.parse_expression()?;
@@ -535,6 +559,40 @@ impl<'source> Parser<'source> {
     fn parse_identifier(&mut self) -> Result<String> {
         let (start, _, end) = self.expect(Token::Identifier)?;
         Ok(self.source[start..end].to_string())
+    }
+
+    /// Reduces one plain or compound assignment statement.
+    ///
+    /// Rust and C spell `place op= value` identically, and both mean
+    /// `place = place op value`, so the compound form is reduced here rather
+    /// than reaching lowering as a second statement shape.
+    fn parse_assignment(&mut self) -> Result<StatementKind> {
+        let offset = self.offset();
+        let name = self.parse_identifier()?;
+        let token = self
+            .peek()
+            .ok_or_else(|| error!(InvalidInput, "assignment is truncated"))?;
+        let Some(operator) = compound_operator(token) else {
+            bail!(InvalidInput, "statement is not an assignment")
+        };
+        self.cursor += 1;
+        let value = self.parse_expression()?;
+        self.expect(Token::Semicolon)?;
+        let value = match operator {
+            None => value,
+            Some(operator) => Expression {
+                kind: ExpressionKind::Binary {
+                    lhs: Box::new(Expression {
+                        kind: ExpressionKind::Variable(name.clone()),
+                        offset,
+                    }),
+                    operator,
+                    rhs: Box::new(value),
+                },
+                offset,
+            },
+        };
+        Ok(StatementKind::Assign { name, value })
     }
 
     #[inline]

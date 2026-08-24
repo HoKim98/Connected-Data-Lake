@@ -36,6 +36,7 @@ polyasm = { path = "../polyasm", default-features = false }
 polyasm-compiler = { path = "../polyasm-compiler", default-features = false, features = [
     "cranelift",
 ] }
+polyasm-format = { path = "../polyasm-format", default-features = false }
 polyasm-frontend = { path = "../polyasm-frontend", default-features = false }
 polyasm-runtime = { path = "../polyasm-runtime", default-features = false }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [

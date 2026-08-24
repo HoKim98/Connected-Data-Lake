@@ -1,16 +1,9 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-use core::slice;
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    use core::slice;
+}
 #[cfg(test)]
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::{mem, ops::Range};
@@ -18,29 +11,15 @@ use core::{mem, ops::Range};
 use polyasm::{ByteOrder, Opcode};
 pub use polyasm::{LINEAR_MEMORY_BASE, PAGE_SIZE};
 use wasm_direct_core::atomic::AccessMode;
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-use wasm_direct_core::buf::Buf;
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    use wasm_direct_core::buf::Buf;
+}
 
 use crate::error::{Error, ErrorKind, Result};
 pub use crate::fixed::{FixedMemory, GuestMemory, MemoryLayout};
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-use crate::virtual_memory::VirtualMemory;
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    use crate::virtual_memory::VirtualMemory;
+}
 
 #[cfg(test)]
 static DEFAULT_MEMORY_TEST_LOCK: AtomicBool = AtomicBool::new(false);
@@ -96,143 +75,97 @@ unsafe impl FixedMemory for LinearMemory {
     }
 }
 
-/// Fixed-virtual-address, page-backed guest memory for hosted execution.
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-#[derive(Debug)]
-pub struct PinnedMemory(VirtualMemory);
-
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-impl PinnedMemory {
-    /// Maps exactly `pages` virtual pages at [`LINEAR_MEMORY_BASE`].
-    pub fn new(pages: u32) -> wasm_direct_core::result::Result<Self> {
-        let capacity = memory_len(pages).ok_or_else(|| {
-            wasm_direct_core::error::Error::from_kind(
-                wasm_direct_core::error::ErrorKind::InvalidInput,
-            )
-        })?;
-        let addr = core::ptr::without_provenance_mut::<u8>(LINEAR_MEMORY_BASE);
-        let memory = VirtualMemory::pinned_at(addr, capacity)?;
-        Ok(Self(memory))
-    }
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    /// Fixed-virtual-address, page-backed guest memory for hosted execution.
+    #[derive(Debug)]
+    pub struct PinnedMemory(VirtualMemory);
 }
 
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-// SAFETY: `VirtualMemory` owns one immutable-length mapping until drop and
-// `pinned_at` additionally fixes and locks its virtual pages.
-unsafe impl FixedMemory for PinnedMemory {
-    fn as_slice(&self) -> &[u8] {
-        // SAFETY: `PinnedMemory::new` initializes the complete mapping.
-        unsafe { slice::from_raw_parts(self.0.as_ptr().cast(), self.0.len()) }
-    }
-
-    fn as_mut_slice(&mut self) -> &mut [u8] {
-        // SAFETY: This exclusive borrow owns the initialized mapping.
-        unsafe {
-            slice::from_raw_parts_mut(
-                self.0.as_ptr().cast_mut().cast(),
-                self.0.len(),
-            )
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    impl PinnedMemory {
+        /// Maps exactly `pages` virtual pages at [`LINEAR_MEMORY_BASE`].
+        pub fn new(pages: u32) -> wasm_direct_core::result::Result<Self> {
+            let capacity = memory_len(pages).ok_or_else(|| {
+                wasm_direct_core::error::Error::from_kind(
+                    wasm_direct_core::error::ErrorKind::InvalidInput,
+                )
+            })?;
+            let addr =
+                core::ptr::without_provenance_mut::<u8>(LINEAR_MEMORY_BASE);
+            let memory = VirtualMemory::pinned_at(addr, capacity)?;
+            Ok(Self(memory))
         }
     }
+}
 
-    #[inline]
-    fn is_pinned(&self) -> bool {
-        self.0.is_locked()
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    // SAFETY: `VirtualMemory` owns one immutable-length mapping until drop and
+    // `pinned_at` additionally fixes and locks its virtual pages.
+    unsafe impl FixedMemory for PinnedMemory {
+        fn as_slice(&self) -> &[u8] {
+            // SAFETY: `PinnedMemory::new` initializes the complete mapping.
+            unsafe {
+                slice::from_raw_parts(self.0.as_ptr().cast(), self.0.len())
+            }
+        }
+
+        fn as_mut_slice(&mut self) -> &mut [u8] {
+            // SAFETY: This exclusive borrow owns the initialized mapping.
+            unsafe {
+                slice::from_raw_parts_mut(
+                    self.0.as_ptr().cast_mut().cast(),
+                    self.0.len(),
+                )
+            }
+        }
+
+        #[inline]
+        fn is_pinned(&self) -> bool {
+            self.0.is_locked()
+        }
     }
 }
 
-/// The memory implementation used by [`crate::Interpreter::new`].
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-pub type DefaultMemory = PinnedMemory;
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    /// The memory implementation used by [`crate::Interpreter::new`].
+    pub type DefaultMemory = PinnedMemory;
+}
 
-/// The memory implementation used by [`crate::Interpreter::new`].
-#[cfg(not(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-)))]
-pub type DefaultMemory = LinearMemory;
+polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+    /// The memory implementation used by [`crate::Interpreter::new`].
+    pub type DefaultMemory = LinearMemory;
+}
 
 pub(crate) fn default_memory(pages: u32) -> Result<DefaultMemory> {
-    #[cfg(all(
-        feature = "pinned-memory",
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "x86_64"
-        )
-    ))]
-    {
-        let mut memory = PinnedMemory::new(pages).map_err(|_| {
-            Error::new(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
-        })?;
-        let layout =
+    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+        {
+            let mut memory = PinnedMemory::new(pages).map_err(|_| {
+                Error::new(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
+            })?;
+            let layout =
+                MemoryLayout::capture(&mut memory, pages).ok_or_else(|| {
+                    Error::new(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
+                })?;
+            if !layout.is_pinned() || layout.address() != LINEAR_MEMORY_BASE {
+                return Err(Error::new(
+                    ErrorKind::MemoryUnavailable,
+                    u32::MAX,
+                    u32::MAX,
+                ));
+            }
+            Ok(memory)
+        }
+    }
+    polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+        {
+            let mut memory = LinearMemory::new(pages).ok_or_else(|| {
+                Error::new(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
+            })?;
             MemoryLayout::capture(&mut memory, pages).ok_or_else(|| {
                 Error::new(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
             })?;
-        if !layout.is_pinned() || layout.address() != LINEAR_MEMORY_BASE {
-            return Err(Error::new(
-                ErrorKind::MemoryUnavailable,
-                u32::MAX,
-                u32::MAX,
-            ));
+            Ok(memory)
         }
-        Ok(memory)
-    }
-    #[cfg(not(all(
-        feature = "pinned-memory",
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "x86_64"
-        )
-    )))]
-    {
-        let mut memory = LinearMemory::new(pages).ok_or_else(|| {
-            Error::new(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
-        })?;
-        MemoryLayout::capture(&mut memory, pages).ok_or_else(|| {
-            Error::new(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
-        })?;
-        Ok(memory)
     }
 }
 
@@ -544,26 +477,19 @@ mod tests {
         }
     }
 
-    #[cfg(all(
-        feature = "pinned-memory",
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "riscv64",
-            target_arch = "x86_64"
-        )
-    ))]
-    #[test]
-    fn pinned_memory_owns_the_exact_locked_zeroed_mapping() {
-        let _memory_lock = lock_default_memory();
-        let mut memory = PinnedMemory::new(1).unwrap();
-        let layout = MemoryLayout::capture(&mut memory, 1).unwrap();
+    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+        #[test]
+        fn pinned_memory_owns_the_exact_locked_zeroed_mapping() {
+            let _memory_lock = lock_default_memory();
+            let mut memory = PinnedMemory::new(1).unwrap();
+            let layout = MemoryLayout::capture(&mut memory, 1).unwrap();
 
-        assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
-        assert!(layout.is_pinned());
-        assert!(memory.as_slice().iter().all(|byte| *byte == 0));
-        memory.as_mut_slice()[PAGE_SIZE - 1] = 0xa5;
-        assert_eq!(memory.as_slice()[PAGE_SIZE - 1], 0xa5);
+            assert_eq!(layout.address(), LINEAR_MEMORY_BASE);
+            assert!(layout.is_pinned());
+            assert!(memory.as_slice().iter().all(|byte| *byte == 0));
+            memory.as_mut_slice()[PAGE_SIZE - 1] = 0xa5;
+            assert_eq!(memory.as_slice()[PAGE_SIZE - 1], 0xa5);
+        }
     }
 
     #[test]

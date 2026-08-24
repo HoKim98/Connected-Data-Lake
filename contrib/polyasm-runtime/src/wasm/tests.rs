@@ -3,8 +3,8 @@ extern crate std;
 use alloc::{vec, vec::Vec};
 
 use polyasm::{
-    ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
-    Instruction, Module, Opcode, UNUSED_REGISTER, ValueType,
+    ALWAYS_CAPABILITY_MASK, AlwaysScopeKind, Function, Instruction, Module,
+    Opcode, UNUSED_REGISTER, ValueType,
 };
 use polyasm_compiler::graph::{
     AtomicOperator, BasicBlock as GraphBlock, Function as GraphFunction,
@@ -30,42 +30,14 @@ fn explicit_function(
     code: Vec<Instruction>,
 ) -> Function {
     let mut function = Function::new(name, params, result, registers, code);
-    function.push_always_scope(AlwaysScope::new(
+    let scopes = polyasm::always_scopes(
+        &function,
         AlwaysScopeKind::Function,
-        u32::MAX,
-        u32::MAX,
         ALWAYS_CAPABILITY_MASK,
-    ));
-    let starts = polyasm::always_block_starts(&function)
-        .expect("block starts must be representable");
-    for (block, &start) in starts.iter().enumerate() {
-        let end = starts
-            .get(block + 1)
-            .copied()
-            .unwrap_or(function.code().len() as u32);
-        let body_end = end
-            - u32::from(
-                end.checked_sub(1)
-                    .and_then(|pc| function.code().get(pc as usize))
-                    .is_some_and(|instruction| {
-                        matches!(
-                            instruction.opcode,
-                            Opcode::Branch
-                                | Opcode::BranchIf
-                                | Opcode::PortableFallback
-                                | Opcode::Return
-                                | Opcode::Trap
-                        )
-                    }),
-            );
-        for pc in start..body_end {
-            function.push_always_scope(AlwaysScope::new(
-                AlwaysScopeKind::Statement,
-                block as u32,
-                pc - start,
-                ALWAYS_CAPABILITY_MASK,
-            ));
-        }
+    )
+    .expect("always scopes must be representable");
+    for scope in scopes {
+        function.push_always_scope(scope);
     }
     function
 }

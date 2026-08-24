@@ -56,9 +56,8 @@ fn region_parts(
 
     let raw = cfg_select! {
         target_abi = "polyasm" => unsafe {
-            // SAFETY: `region` is aligned for the header, checked above,
-            // and PolyASM stores wide values in its little-endian container
-            // order.
+            // SAFETY: `region` is aligned for the header, checked above, and
+            // PolyASM stores wide values in its little-endian container order.
             ::core::polyasm::little_endian_pointer_mut::<
                 mem::MaybeUninit<u8>,
                 UnsafeCell<RawSlabAlloc>,

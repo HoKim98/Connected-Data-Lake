@@ -56,13 +56,13 @@ M14 polytime 실행·오프로딩 전 구간 (3엔진 hello 실행 확인)
 
 ## 구현중 - 상시준수
 
-C13 Cloud-native 통합 텔레메트리 (DRA 후보 산출 실패)
+C13 Cloud-native 통합 텔레메트리 (polytime 픽스처 1건 실패)
 
 ## 미구현 - 벤치마크
 
 L2 WASM-compatible 게이트웨이 E2E (게이트웨이 빌드 불가)
 W3 고성능·이식성 동시 달성 증거
-C24 CDL/epipe 시나리오 다기기 실행 (시나리오 빌드 불가)
+C24 CDL/epipe 시나리오 다기기 실행 (epipe 게스트 실행 trap)
 
 ## 미구현 - 상시준수
 

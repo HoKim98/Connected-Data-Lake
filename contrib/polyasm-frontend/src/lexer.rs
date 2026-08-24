@@ -4,12 +4,14 @@ use wasm_direct_core::error::{Error, error};
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Token {
     Ampersand,
+    AmpersandAssign,
     Arrow,
     As,
     Assign,
     Bang,
     BangEqual,
     Caret,
+    CaretAssign,
     Colon,
     Comma,
     Const,
@@ -38,11 +40,15 @@ pub(crate) enum Token {
     Let,
     Long,
     Minus,
+    MinusAssign,
     Mut,
     Noexcept,
     Percent,
+    PercentAssign,
     Pipe,
+    PipeAssign,
     Plus,
+    PlusAssign,
     Pub,
     Question,
     Return,
@@ -50,10 +56,14 @@ pub(crate) enum Token {
     RightParenthesis,
     Semicolon,
     ShiftLeft,
+    ShiftLeftAssign,
     ShiftRight,
+    ShiftRightAssign,
     Signed,
     Slash,
+    SlashAssign,
     Star,
+    StarAssign,
     Static,
     Tilde,
     True,
@@ -221,34 +231,68 @@ impl Iterator for Lexer<'_> {
 
         let start = self.cursor;
         let byte = self.bytes.get(start).copied()?;
+        // Every single-byte operator that also spells one compound assignment
+        // is declared once here, so `op` and `op=` cannot drift apart. A
+        // repeated lead byte still lexes as two operators, exactly as before.
+        macro_rules! compound_operator {
+            ($($lead:literal => $plain:ident, $assign:ident;)+) => {
+                match byte {
+                    $($lead => Some(if self.peek(1) == Some(b'=') {
+                        (Token::$assign, 2)
+                    } else {
+                        (Token::$plain, 1)
+                    }),)+
+                    _ => None,
+                }
+            };
+        }
+        if let Some((token, len)) = compound_operator! {
+            b'&' => Ampersand, AmpersandAssign;
+            b'|' => Pipe, PipeAssign;
+            b'^' => Caret, CaretAssign;
+            b'+' => Plus, PlusAssign;
+            b'*' => Star, StarAssign;
+            b'/' => Slash, SlashAssign;
+            b'%' => Percent, PercentAssign;
+        } {
+            self.cursor += len;
+            return Some(Ok((start, token, self.cursor)));
+        }
+
         let (token, len) = match byte {
-            b'&' => (Token::Ampersand, 1),
             b':' => (Token::Colon, 1),
             b',' => (Token::Comma, 1),
             b'{' => (Token::LeftBrace, 1),
             b'(' => (Token::LeftParenthesis, 1),
-            b'%' => (Token::Percent, 1),
-            b'|' => (Token::Pipe, 1),
-            b'+' => (Token::Plus, 1),
             b'?' => (Token::Question, 1),
             b'}' => (Token::RightBrace, 1),
             b')' => (Token::RightParenthesis, 1),
             b';' => (Token::Semicolon, 1),
-            b'/' => (Token::Slash, 1),
-            b'*' => (Token::Star, 1),
             b'~' => (Token::Tilde, 1),
-            b'^' => (Token::Caret, 1),
             b'-' if self.peek(1) == Some(b'>') => (Token::Arrow, 2),
+            b'-' if self.peek(1) == Some(b'=') => (Token::MinusAssign, 2),
             b'-' => (Token::Minus, 1),
             b'!' if self.peek(1) == Some(b'=') => (Token::BangEqual, 2),
             b'!' => (Token::Bang, 1),
             b'=' if self.peek(1) == Some(b'=') => (Token::EqualEqual, 2),
             b'=' => (Token::Assign, 1),
             b'>' if self.peek(1) == Some(b'=') => (Token::GreaterEqual, 2),
-            b'>' if self.peek(1) == Some(b'>') => (Token::ShiftRight, 2),
+            b'>' if self.peek(1) == Some(b'>') => {
+                if self.peek(2) == Some(b'=') {
+                    (Token::ShiftRightAssign, 3)
+                } else {
+                    (Token::ShiftRight, 2)
+                }
+            }
             b'>' => (Token::Greater, 1),
             b'<' if self.peek(1) == Some(b'=') => (Token::LessEqual, 2),
-            b'<' if self.peek(1) == Some(b'<') => (Token::ShiftLeft, 2),
+            b'<' if self.peek(1) == Some(b'<') => {
+                if self.peek(2) == Some(b'=') {
+                    (Token::ShiftLeftAssign, 3)
+                } else {
+                    (Token::ShiftLeft, 2)
+                }
+            }
             b'<' => (Token::Less, 1),
             b'.' if self.peek(1).is_some_and(|byte| byte.is_ascii_digit()) => {
                 let token = self.scan_number();
@@ -356,6 +400,52 @@ mod tests {
                 Token::Identifier,
                 Token::Semicolon,
                 Token::RightBrace,
+            ]
+        );
+    }
+
+    #[test]
+    fn compound_assignments_never_swallow_a_repeated_operator() {
+        assert_eq!(
+            tokens("a &= b |= c ^= d += e -= f *= g /= h %= i <<= j >>= k")
+                .unwrap()
+                .into_iter()
+                .filter(|token| !matches!(token, Token::Identifier))
+                .collect::<Vec<_>>(),
+            [
+                Token::AmpersandAssign,
+                Token::PipeAssign,
+                Token::CaretAssign,
+                Token::PlusAssign,
+                Token::MinusAssign,
+                Token::StarAssign,
+                Token::SlashAssign,
+                Token::PercentAssign,
+                Token::ShiftLeftAssign,
+                Token::ShiftRightAssign,
+            ]
+        );
+        // A doubled lead byte stays two operators, never one wide token.
+        assert_eq!(
+            tokens("a && b || c").unwrap(),
+            [
+                Token::Identifier,
+                Token::Ampersand,
+                Token::Ampersand,
+                Token::Identifier,
+                Token::Pipe,
+                Token::Pipe,
+                Token::Identifier,
+            ]
+        );
+        assert_eq!(
+            tokens("a << b >> c").unwrap(),
+            [
+                Token::Identifier,
+                Token::ShiftLeft,
+                Token::Identifier,
+                Token::ShiftRight,
+                Token::Identifier,
             ]
         );
     }

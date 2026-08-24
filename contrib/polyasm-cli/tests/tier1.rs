@@ -13,26 +13,12 @@ use polyasm_compiler::{
     },
     lower_module,
 };
-#[cfg(not(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-)))]
-use polyasm_runtime::LinearMemory as Tier1Memory;
-#[cfg(all(
-    feature = "pinned-memory",
-    target_os = "linux",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-use polyasm_runtime::PinnedMemory as Tier1Memory;
+polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+    use polyasm_runtime::LinearMemory as Tier1Memory;
+}
+polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    use polyasm_runtime::PinnedMemory as Tier1Memory;
+}
 use polyasm_runtime::{Limits, Value, WasmArtifact};
 
 const EXPECTED_RESULT: u64 = 2;

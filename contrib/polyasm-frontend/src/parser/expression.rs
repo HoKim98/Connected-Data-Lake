@@ -257,7 +257,8 @@ impl Parser<'_> {
                 let block = self.parse_rust_block();
                 self.unsafe_depth -= 1;
                 let block = block?;
-                let (true, Some(tail)) = (block.statements.is_empty(), block.tail)
+                let (true, Some(tail)) =
+                    (block.statements.is_empty(), block.tail)
                 else {
                     return Err(self.invalid());
                 };

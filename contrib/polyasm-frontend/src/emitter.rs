@@ -387,11 +387,19 @@ mod tests {
         let source = "#include <stdint.h>\n\
             int run(void) { int x = 0; while (x < 2) { x = x + 1; }\
             return twice(x); } int twice(int x) { return x * 2; }";
-        let program =
-            lower(parse(source, SourceLanguage::C).unwrap(), SourceLanguage::C)
-                .unwrap();
+        let unit = crate::preprocess::run(
+            source,
+            "module.c",
+            &crate::preprocess::NoIncludes,
+        )
+        .unwrap();
+        let program = lower(
+            parse(unit.text(), SourceLanguage::C).unwrap(),
+            SourceLanguage::C,
+        )
+        .unwrap();
         let module =
-            emit(program, source, SourceLanguage::C, CompileOptions::debug())
+            emit(program, &unit, SourceLanguage::C, CompileOptions::debug())
                 .unwrap();
         assert_eq!(module.functions().len(), 2);
         assert_eq!(module.sources()[0].contents(), source.as_bytes());
@@ -446,7 +454,7 @@ mod tests {
         .unwrap();
         let module = emit(
             program,
-            source,
+            &crate::preprocess::Preprocessed::verbatim(source, "module.rs"),
             SourceLanguage::Rust,
             CompileOptions::release(),
         )
