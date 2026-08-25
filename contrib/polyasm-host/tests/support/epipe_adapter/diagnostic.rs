@@ -1,4 +1,26 @@
-use super::*;
+use std::{
+    fs::File,
+    mem::size_of,
+    os::fd::AsRawFd,
+    sync::{Arc, Condvar, Mutex, mpsc},
+    thread,
+    time::Duration,
+};
+
+use wasm_direct_core::epipe::{
+    EPipeEntry, EPipeInterpreter, EPipeResourcePolicy, EPipeSize, SeqParser,
+    builtins::NoopBuilder, clear_epipe_rejection, take_epipe_rejection,
+};
+
+use demo_cxl_guest_runner::epipe_cxl::{
+    RegionsrcBuilder, clear_region_capabilities, register_region_capability,
+};
+
+use super::{
+    DEFAULT_CAPABILITY, DEFAULT_REGION_BYTES, DEFAULT_TIMEOUT_MS,
+    environment_u64, optional_environment_u64, required_environment,
+    required_path,
+};
 
 pub(super) fn run_diagnostic() {
     let case = required_environment("POLYASM_EPIPE_DIAGNOSTIC_CASE");
@@ -66,7 +88,7 @@ pub(super) fn run_diagnostic() {
         rejection.stage(),
     );
     eprintln!("Error: Error {{ kind: {observed_kind} }}");
-    std::process::exit(2);
+    ::std::process::exit(2);
 }
 
 fn diagnostic_policy(command: &str) -> EPipeResourcePolicy {
@@ -132,4 +154,11 @@ pub(super) fn run_futex_control() {
     println!(
         "POLYASM_EPIPE_FUTEX_CONTROL v=1 wait_required=true terminal=success"
     );
+}
+
+fn optional_environment_usize(name: &str) -> Option<usize> {
+    optional_environment_u64(name).map(|value| {
+        usize::try_from(value)
+            .unwrap_or_else(|_| panic!("{name} exceeds host usize"))
+    })
 }

@@ -246,19 +246,19 @@ fn emit_syscall(
         "                    let __range = __polyasm_range(__memory, __address, __length);\n",
     );
     let call = match syscall {
-        polyasm::Syscall::EdmaRead => format!(
+        ::polyasm::Syscall::EdmaRead => format!(
             "__host.edma_read(r{}, r{}, &mut __memory[__range])",
             args[0], args[1]
         ),
-        polyasm::Syscall::EdmaWrite => format!(
+        ::polyasm::Syscall::EdmaWrite => format!(
             "__host.edma_write(r{}, r{}, &__memory[__range])",
             args[0], args[1]
         ),
-        polyasm::Syscall::EpipeReceive => format!(
+        ::polyasm::Syscall::EpipeReceive => format!(
             "__host.epipe_receive(r{}, &mut __memory[__range])",
             args[0]
         ),
-        polyasm::Syscall::EpipeSend => {
+        ::polyasm::Syscall::EpipeSend => {
             format!("__host.epipe_send(r{}, &__memory[__range])", args[0])
         }
     };

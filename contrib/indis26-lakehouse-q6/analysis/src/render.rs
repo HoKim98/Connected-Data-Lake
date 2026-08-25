@@ -11,7 +11,7 @@ pub fn bandwidth_csv(trace: &Trace) -> Result<Vec<u8>> {
     let a = &trace.paths["A-compute-pulls-data"];
     if let Some(c) = trace.paths.get("C-wasm-edma") {
         ensure!(a.len() == c.len(), "r10 trace lengths");
-        let mut writer = csv::Writer::from_writer(Vec::new());
+        let mut writer = ::csv::Writer::from_writer(Vec::new());
         writer.write_record([
             "bin_index",
             "bin_start_seconds",
@@ -36,7 +36,7 @@ pub fn bandwidth_csv(trace: &Trace) -> Result<Vec<u8>> {
     let b = &trace.paths["B-wasm-serial"];
     let c = &trace.paths["C-wasm-batch"];
     ensure!(a.len() == b.len() && b.len() == c.len(), "trace lengths");
-    let mut writer = csv::Writer::from_writer(Vec::new());
+    let mut writer = ::csv::Writer::from_writer(Vec::new());
     writer.write_record([
         "bin_index",
         "bin_start_seconds",
@@ -641,7 +641,7 @@ mod tests {
             command_body(&output, "CoreContrastRow")
                 .contains("elapsed-time one-sided probability")
         );
-        let json = serde_json::to_value(&analysis).unwrap();
+        let json = ::serde_json::to_value(&analysis).unwrap();
         assert_eq!(json["gates"]["bc_operation_identity"], true);
         assert_eq!(json["gates"]["core_traffic_ratio_c_over_b"], 1.0);
         assert!(json["gates"].get("offload_operation_identity").is_none());

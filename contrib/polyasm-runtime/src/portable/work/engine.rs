@@ -15,7 +15,7 @@ where
     #[cfg(feature = "compiler")]
     pub(super) demand: Option<WorkDemandState>,
     #[cfg(feature = "compiler")]
-    pub(super) domain: Option<Arc<polyasm::Module>>,
+    pub(super) domain: Option<Arc<::polyasm::Module>>,
     #[cfg(feature = "compiler")]
     pub(super) environment: Option<PlacementEnvironment>,
     #[cfg(feature = "compiler")]
@@ -55,11 +55,6 @@ impl<H> WorkEngine<H>
 where
     H: WorkHost,
 {
-    #[inline]
-    pub(super) fn finalize_host_work(&mut self, cancelled: bool) -> Result<()> {
-        self.host_mut().finalize_work(cancelled)
-    }
-
     pub(super) fn new(input: WorkEngineInput<H>) -> Result<Self> {
         let WorkEngineInput {
             artifact,
@@ -158,6 +153,11 @@ where
             })));
         }
         artifact.instantiate(memory, host).map(Self::Portable)
+    }
+
+    #[inline]
+    pub(super) fn finalize_host_work(&mut self, cancelled: bool) -> Result<()> {
+        self.host_mut().finalize_work(cancelled)
     }
 
     pub(super) fn invoke_record(
@@ -402,7 +402,7 @@ where
     pub(super) fn refresh_placement<S>(
         &mut self,
         source: &mut S,
-    ) -> core::result::Result<Option<AdaptiveUpdate>, AdaptiveError<S::Error>>
+    ) -> ::core::result::Result<Option<AdaptiveUpdate>, AdaptiveError<S::Error>>
     where
         S: MetricStream,
     {

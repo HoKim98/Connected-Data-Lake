@@ -15,9 +15,9 @@ use std::{
 };
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use wasm_direct_async_runtime::{
+use wasm_direct_core::{
     buf::{Buf, BufHeap, BufMut, PagedBytesMut},
-    fs::PAGE_USIZE,
+    page::PAGE_SIZE,
 };
 
 type Neighborhood = u64;
@@ -65,8 +65,8 @@ impl<T> Partition<T> {
     #[inline]
     fn with_capacity(capacity: usize, offset: usize) -> Self {
         {
-            debug_assert_eq!(PAGE_USIZE % Self::UNIT, 0);
-            debug_assert_eq!(Self::UNIT % PAGE_USIZE, Self::UNIT);
+            debug_assert_eq!(PAGE_SIZE % Self::UNIT, 0);
+            debug_assert_eq!(Self::UNIT % PAGE_SIZE, Self::UNIT);
         }
 
         Self {
@@ -87,7 +87,7 @@ where
 
 impl<A> MemoryBlockDevice<A>
 where
-    A: Allocator,
+    A: Allocator + Copy,
 {
     #[inline]
     fn allocator(&self) -> &A {
@@ -95,11 +95,16 @@ where
         let data = unsafe { self.data.as_ref_unchecked() };
         data.allocator()
     }
+}
 
+impl<A> MemoryBlockDevice<A>
+where
+    A: Allocator,
+{
     #[inline]
     fn with_capacity_in(capacity: usize, alloc: A) -> Self {
-        debug_assert_eq!(capacity % PAGE_USIZE, 0);
-        debug_assert_eq!(PAGE_USIZE % capacity, PAGE_USIZE);
+        debug_assert_eq!(capacity % PAGE_SIZE, 0);
+        debug_assert_eq!(PAGE_SIZE % capacity, PAGE_SIZE);
         Self {
             data: UnsafeCell::new(PagedBytesMut::new_in(capacity, alloc)),
         }
@@ -301,7 +306,7 @@ where
         let unit_total = unit_hash + unit_data;
         let num_partitions = 2;
         let bdev_capacity = capacity * unit_total;
-        let bdev_capacity_paged = bdev_capacity.next_multiple_of(num_partitions * PAGE_USIZE);
+        let bdev_capacity_paged = bdev_capacity.next_multiple_of(num_partitions * PAGE_SIZE);
 
         // Create a new linear memory
         let bdev = MemoryBlockDevice::with_capacity_in(bdev_capacity_paged, alloc);
@@ -605,7 +610,7 @@ where
 
 impl<K, V, S, A> HopscotchHashMap<K, V, S, A>
 where
-    A: Allocator + Clone,
+    A: Allocator + Copy,
     K: Eq + Hash,
     S: BuildHasher + Clone,
 {

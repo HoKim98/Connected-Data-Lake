@@ -10,6 +10,13 @@ version.workspace = true
 crate-type = ["cdylib", "rlib"]
 test = false
 
+[features]
+default = []
+# `std` gates no item: `src/lib.rs` is `#![no_std]` and draws on
+# `wasm-direct-core` and `wasm-direct-http` through the per-functionality
+# features listed below.  The `std` suite is never forwarded.
+std = []
+
 [dependencies]
 arrow-array = { version = "=58.1.0", default-features = false }
 arrow-schema = { version = "=58.1.0", default-features = false }
@@ -27,6 +34,7 @@ serde_json = { version = "=1.0.151", default-features = false, features = [
 wasm-direct-core = { path = "../../../crates/wasm-direct-core", default-features = false, features = [
     "alloc",
     "builtins-fs",
+    "builtins-pipe",
     "macros",
 ] }
 wasm-direct-http = { path = "../../../crates/wasm-direct-http", default-features = false, features = [
@@ -34,5 +42,3 @@ wasm-direct-http = { path = "../../../crates/wasm-direct-http", default-features
     "serde-urlencoded",
 ] }
 
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-getrandom = { version = "=0.2.17", features = ["js"] }

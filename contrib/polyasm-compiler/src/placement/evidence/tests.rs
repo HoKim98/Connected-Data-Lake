@@ -1,7 +1,7 @@
 use alloc::string::String;
 
 use crate::{
-    cost::{CostBreakdown, LaneTargetCost, SharedActivationCost},
+    cost::{CostBreakdown, LaneTargetCost, PaperIndis2026},
     environment::{
         ActivationTelemetrySample, DeviceInventory, MetricKind, MetricOrigin,
         RegionTelemetryIdentity, RegionTelemetrySample, TelemetrySample,
@@ -241,8 +241,8 @@ fn zero_demand_candidate_variable_terms_remain_in_plan_identity() {
             0,
             &[assignment],
             CostEquation {
-                name: SharedActivationCost::NAME,
-                version: SharedActivationCost::VERSION,
+                name: PaperIndis2026::NAME,
+                version: PaperIndis2026::VERSION,
             },
             Workload::queries(1),
             20,
@@ -348,8 +348,8 @@ fn fingerprint_includes_full_target_identity() {
         }
     };
     let equation = CostEquation {
-        name: SharedActivationCost::NAME,
-        version: SharedActivationCost::VERSION,
+        name: PaperIndis2026::NAME,
+        version: PaperIndis2026::VERSION,
     };
     let fingerprint = |assignment| {
         plan_fingerprint(
@@ -457,10 +457,10 @@ fn fingerprint_commits_the_complete_measured_counter_multiset() {
     let fingerprint = |demand| {
         plan_fingerprint(
             0,
-            core::slice::from_ref(&assignment),
+            ::core::slice::from_ref(&assignment),
             CostEquation {
-                name: SharedActivationCost::NAME,
-                version: SharedActivationCost::VERSION,
+                name: PaperIndis2026::NAME,
+                version: PaperIndis2026::VERSION,
             },
             Workload::queries(1),
             1,

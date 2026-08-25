@@ -37,7 +37,7 @@ pub fn plan(
     let Some(module) = bind(bytes, placement, cost)? else {
         return Ok(None);
     };
-    let domain = polyasm::decode(bytes)?;
+    let domain = ::polyasm::decode(bytes)?;
     let bounds = demand(sources)?;
     let mut output = String::new();
     environment_records(&mut output, placement, module.ids().len())?;
@@ -78,7 +78,7 @@ pub fn run(
             "run executes one work: name its identity with --work <id>",
         ));
     };
-    let domain = polyasm::decode(bytes)?;
+    let domain = ::polyasm::decode(bytes)?;
     let mut work = instantiate(&module, *id, placement, demand(sources)?)?;
     let mut output = String::new();
     if show_placement {
@@ -256,7 +256,7 @@ fn selection(
             "artifact publishes no work identity {selected}"
         )));
     }
-    Ok(alloc::vec![selected])
+    Ok(::alloc::vec![selected])
 }
 
 #[cfg(test)]
@@ -270,7 +270,7 @@ mod tests {
     fn a_module_without_a_work_table_keeps_the_module_path() {
         let placement = AutoPlacement::local(Workload::queries(1)).unwrap();
         let module =
-            polyasm::encode(&crate::example::hello().unwrap()).unwrap();
+            ::polyasm::encode(&crate::example::hello().unwrap()).unwrap();
         assert!(
             plan(
                 &module,

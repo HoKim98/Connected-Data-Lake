@@ -611,7 +611,7 @@ impl<'source> Parser<'source> {
         }
     }
 
-    fn parse_identifier(&mut self) -> Result<alloc::string::String> {
+    fn parse_identifier(&mut self) -> Result<::alloc::string::String> {
         let (start, _, end) = self.expect(Token::Identifier)?;
         Ok(self.source[start..end].to_string())
     }
@@ -731,8 +731,9 @@ fn multiplicative_operator(token: Token) -> Option<BinaryOperator> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_design, parse_expression};
     use crate::verilog::syntax::{BinaryOperator, Expression, Item};
+
+    use super::{parse_design, parse_expression};
 
     #[test]
     fn internal_parser_owns_module_statement_and_expression_reductions() {
@@ -750,11 +751,11 @@ mod tests {
         assert_eq!(
             parse_expression("(r0 + 32'h00000001)").unwrap(),
             Expression::Binary {
-                lhs: alloc::boxed::Box::new(Expression::Identifier(
-                    alloc::string::String::from("r0"),
+                lhs: ::alloc::boxed::Box::new(Expression::Identifier(
+                    ::alloc::string::String::from("r0"),
                 )),
                 operator: BinaryOperator::Add,
-                rhs: alloc::boxed::Box::new(Expression::Number(
+                rhs: ::alloc::boxed::Box::new(Expression::Number(
                     crate::verilog::syntax::Number::parse("32'h00000001", 0,)
                         .unwrap(),
                 )),

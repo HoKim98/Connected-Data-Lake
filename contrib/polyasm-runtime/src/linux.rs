@@ -11,7 +11,7 @@ use wasm_direct_core::{
 };
 
 /// A Linux host operation result.
-pub type Result<T> = core::result::Result<T, Error>;
+pub type Result<T> = ::core::result::Result<T, Error>;
 
 const AT_FDCWD: usize = (-100_isize) as usize;
 const CLOCK_MONOTONIC: usize = 1;
@@ -48,7 +48,7 @@ impl Iterator for Arguments<'_> {
         }
         // SAFETY: `arguments` requires every pointer to address a live,
         // NUL-terminated byte string for the lifetime of this iterator.
-        let argument = unsafe { core::ffi::CStr::from_ptr(pointer) };
+        let argument = unsafe { ::core::ffi::CStr::from_ptr(pointer) };
         Some(
             String::from_utf8(argument.to_bytes().to_vec()).map_err(Into::into),
         )
@@ -111,7 +111,7 @@ pub fn monotonic_ns() -> Result<u64> {
             syscall::CLOCK_GET_TIME,
             [
                 CLOCK_MONOTONIC,
-                core::ptr::from_mut(&mut time) as usize,
+                ::core::ptr::from_mut(&mut time) as usize,
                 0,
                 0,
                 0,
@@ -205,7 +205,7 @@ pub fn exit(status: i32) -> ! {
             syscall::EXIT_GROUP,
             [status as usize, 0, 0, 0, 0, 0],
         );
-        core::hint::unreachable_unchecked()
+        ::core::hint::unreachable_unchecked()
     }
 }
 
@@ -291,7 +291,9 @@ mod tests {
         // SAFETY: A null pointer is deliberately supplied to exercise the
         // precondition check without dereferencing it.
         assert_eq!(
-            unsafe { arguments(core::ptr::null()) }.unwrap_err().kind(),
+            unsafe { arguments(::core::ptr::null()) }
+                .unwrap_err()
+                .kind(),
             &ErrorKind::InvalidInput
         );
 
@@ -310,7 +312,7 @@ mod tests {
     #[test]
     fn reads_replaces_and_truncates_a_host_file() {
         let path =
-            alloc::format!("/tmp/polyasm-runtime-linux-io-{}", process::id());
+            ::alloc::format!("/tmp/polyasm-runtime-linux-io-{}", process::id());
         write(&path, b"long contents").unwrap();
         assert_eq!(read(&path).unwrap(), b"long contents");
         write(&path, b"short").unwrap();

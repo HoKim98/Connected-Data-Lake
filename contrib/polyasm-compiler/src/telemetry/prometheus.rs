@@ -635,7 +635,7 @@ mod tests {
     #[test]
     fn decodes_exact_activation_and_region_identities() {
         let artifact = "prometheus-record-artifact";
-        let text = alloc::format!(
+        let text = ::alloc::format!(
             concat!(
                 "polyasm_available{{target=\"ebpf\",lane=\"ebpf-user\",",
                 "runtime_generation=\"2\",transport=\"user-region\",",
@@ -740,7 +740,7 @@ mod tests {
         );
         assert_eq!(sample.value, 9);
 
-        let duplicate = alloc::format!("{line}\n{line}");
+        let duplicate = ::alloc::format!("{line}\n{line}");
         assert_eq!(
             PrometheusMetrics::decode(&duplicate).unwrap_err().kind(),
             PrometheusErrorKind::DuplicateSample,
@@ -876,7 +876,7 @@ mod tests {
             "00000000000000010000000000000002",
             "00000000000000030000000000000004",
         );
-        let kernel = alloc::format!(
+        let kernel = ::alloc::format!(
             concat!(
                 "polyasm_available{{target=\"ebpf\",lane=\"ebpf-kernel\",",
                 "runtime_fingerprint=\"{}\",runtime_generation=\"2\",",
@@ -886,7 +886,7 @@ mod tests {
         );
         PrometheusMetrics::decode(&kernel).unwrap();
         let fingerprint_label =
-            alloc::format!("runtime_fingerprint=\"{fingerprint}\",");
+            ::alloc::format!("runtime_fingerprint=\"{fingerprint}\",");
         let missing = kernel.replace(fingerprint_label.as_str(), "");
         assert_eq!(
             PrometheusMetrics::decode(&missing).unwrap_err().kind(),
@@ -978,14 +978,14 @@ mod tests {
             "host=\"prometheus-record-host\",",
             "function=\"3\",block=\"4\",",
         );
-        let partial = alloc::format!(
+        let partial = ::alloc::format!(
             "{prefix}queries=\"5\",input_bytes_per_query=\"6\",sequence=\"8\"}} 9"
         );
         assert_eq!(
             PrometheusMetrics::decode(&partial).unwrap_err().kind(),
             PrometheusErrorKind::MissingLabel,
         );
-        let zero_queries = alloc::format!(
+        let zero_queries = ::alloc::format!(
             concat!(
                 "{}queries=\"0\",input_bytes_per_query=\"0\",",
                 "output_bytes_per_query=\"0\",sequence=\"8\"}} 9",
@@ -996,7 +996,7 @@ mod tests {
             PrometheusMetrics::decode(&zero_queries).unwrap_err().kind(),
             PrometheusErrorKind::InvalidLabel,
         );
-        let zero_value = alloc::format!(
+        let zero_value = ::alloc::format!(
             concat!(
                 "{}queries=\"1\",input_bytes_per_query=\"0\",",
                 "output_bytes_per_query=\"0\",sequence=\"8\"}} 0",
@@ -1007,7 +1007,7 @@ mod tests {
             PrometheusMetrics::decode(&zero_value).unwrap_err().kind(),
             PrometheusErrorKind::InvalidValue,
         );
-        let legacy_generation = alloc::format!(
+        let legacy_generation = ::alloc::format!(
             concat!(
                 "{}queries=\"1\",input_bytes_per_query=\"0\",",
                 "output_bytes_per_query=\"0\",sequence=\"8\"}} 9",
@@ -1023,7 +1023,7 @@ mod tests {
                 .kind(),
             PrometheusErrorKind::InvalidLabel,
         );
-        let valid = alloc::format!(
+        let valid = ::alloc::format!(
             concat!(
                 "{}queries=\"1\",input_bytes_per_query=\"0\",",
                 "output_bytes_per_query=\"0\",sequence=\"8\"}} 9",
@@ -1067,7 +1067,7 @@ mod tests {
             "input_bytes_per_query=\"0\",",
             "output_bytes_per_query=\"0\",sequence=\"8\"} 9\n",
         );
-        let text = alloc::format!("{sample}{sample}");
+        let text = ::alloc::format!("{sample}{sample}");
         assert_eq!(
             PrometheusMetrics::decode(&text).unwrap_err().kind(),
             PrometheusErrorKind::DuplicateSample,

@@ -655,7 +655,7 @@ fn target_extension(target: &str) -> &str {
 }
 
 struct Arguments {
-    args: alloc::vec::IntoIter<String>,
+    args: ::alloc::vec::IntoIter<String>,
 }
 
 impl Arguments {

@@ -26,20 +26,6 @@ use polyasm_compiler::{
 };
 
 use crate::{EbpfFixedMemoryExecutor, ErrorKind, GuestMemory, LinearMemory};
-
-#[cfg(target_os = "linux")]
-fn explicit_bytecode_function(
-    name: &str,
-    params: Vec<BytecodeValueType>,
-    result: Option<BytecodeValueType>,
-    registers: Vec<BytecodeValueType>,
-    code: Vec<BytecodeInstruction>,
-) -> BytecodeFunction {
-    let mut function =
-        BytecodeFunction::new(name, params, result, registers, code);
-    assert!(function.push_always_partition(polyasm::ALWAYS_CAPABILITY_MASK));
-    function
-}
 #[cfg(target_os = "linux")]
 use crate::{HybridExecutor, UnsupportedHost, Value};
 
@@ -342,7 +328,7 @@ fn accepted_corpus_covers_every_kernel_emitter_encoding() {
     }
 }
 
-polyasm_format::polyasm_supported_host! { all()
+::polyasm_format::polyasm_supported_host! { all()
     #[test]
     fn authoritative_kernel_verifier_rejects_every_representable_negative_case() {
         const TEST_NAME: &str = "ebpf::conformance::authoritative_kernel_verifier_rejects_every_representable_negative_case";
@@ -438,10 +424,10 @@ fn emitted_tier1_objects_pass_linux_verifier_and_jit_test_run() {
     let mut module = BytecodeModule::new(1);
     module.push_function(explicit_bytecode_function(
         "kernel_hybrid_conformance",
-        alloc::vec![],
+        ::alloc::vec![],
         Some(BytecodeValueType::U32),
-        alloc::vec![BytecodeValueType::U32],
-        alloc::vec![
+        ::alloc::vec![BytecodeValueType::U32],
+        ::alloc::vec![
             BytecodeInstruction::constant(BytecodeValueType::U32, 0, 42),
             BytecodeInstruction::return_(BytecodeValueType::U32, 0),
         ],
@@ -452,29 +438,15 @@ fn emitted_tier1_objects_pass_linux_verifier_and_jit_test_run() {
         UnsupportedHost,
     )
     .unwrap();
-    assert_eq!(executor.invoke_entry(&[]), Ok(alloc::vec![Value::u32(42)]));
+    assert_eq!(
+        executor.invoke_entry(&[]),
+        Ok(::alloc::vec![Value::u32(42)])
+    );
     assert_eq!(executor.last_stats().offloaded_regions, 1);
     assert_eq!(executor.last_stats().fallback_regions, 0);
     assert_eq!(executor.region_executor().cached_programs(), 0);
     assert_eq!(executor.region_executor().emission_count(), 0);
     assert_eq!(executor.region_executor().kernel_execution_count(), 1);
-}
-
-#[cfg(target_os = "linux")]
-fn returning_function(name: &str, ty: ValueType, value: Immediate) -> Function {
-    let mut function = Function::new(
-        name,
-        Signature {
-            params: Vec::new(),
-            returns: alloc::vec![ty],
-        },
-    );
-    function.registers.push(ty);
-    function.blocks.push(BasicBlock::new(
-        alloc::vec![Instruction::Const { dst: 0, value },],
-        Terminator::Return(alloc::vec![0]),
-    ));
-    function
 }
 
 #[cfg(target_os = "linux")]
@@ -488,8 +460,39 @@ fn command(args: &[&str]) -> String {
     String::from_utf8(output.stdout).unwrap()
 }
 
-polyasm_format::polyasm_supported_host! { all()
-    fn kernel_load(code: &[u8]) -> core::result::Result<(), String> {
+#[cfg(target_os = "linux")]
+fn explicit_bytecode_function(
+    name: &str,
+    params: Vec<BytecodeValueType>,
+    result: Option<BytecodeValueType>,
+    registers: Vec<BytecodeValueType>,
+    code: Vec<BytecodeInstruction>,
+) -> BytecodeFunction {
+    let mut function =
+        BytecodeFunction::new(name, params, result, registers, code);
+    assert!(function.push_always_partition(::polyasm::ALWAYS_CAPABILITY_MASK));
+    function
+}
+
+#[cfg(target_os = "linux")]
+fn returning_function(name: &str, ty: ValueType, value: Immediate) -> Function {
+    let mut function = Function::new(
+        name,
+        Signature {
+            params: Vec::new(),
+            returns: ::alloc::vec![ty],
+        },
+    );
+    function.registers.push(ty);
+    function.blocks.push(BasicBlock::new(
+        ::alloc::vec![Instruction::Const { dst: 0, value },],
+        Terminator::Return(::alloc::vec![0]),
+    ));
+    function
+}
+
+::polyasm_format::polyasm_supported_host! { all()
+    fn kernel_load(code: &[u8]) -> ::core::result::Result<(), String> {
         const BPF_PROG_LOAD: usize = 5;
         const BPF_PROG_TYPE_SOCKET_FILTER: u32 = 1;
         const ATTRIBUTE_BYTES: usize = 160;
@@ -533,7 +536,7 @@ polyasm_format::polyasm_supported_host! { all()
     }
 }
 
-polyasm_format::polyasm_supported_host! { all()
+::polyasm_format::polyasm_supported_host! { all()
     fn run_as_root(test_name: &str) -> bool {
         const CHILD: &str = "POLYASM_EBPF_NEGATIVE_KERNEL_CHILD";
         // A filter matching nothing still leaves the harness at exit 0 with
@@ -570,13 +573,13 @@ const SYS_BPF: usize = 321;
 ))]
 const SYS_BPF: usize = 280;
 
-polyasm_format::polyasm_supported_host! { all()
+::polyasm_format::polyasm_supported_host! { all()
     fn write_u32(buffer: &mut [u8], offset: usize, value: u32) {
         buffer[offset..offset + 4].copy_from_slice(&value.to_ne_bytes());
     }
 }
 
-polyasm_format::polyasm_supported_host! { all()
+::polyasm_format::polyasm_supported_host! { all()
     fn write_u64(buffer: &mut [u8], offset: usize, value: u64) {
         buffer[offset..offset + 8].copy_from_slice(&value.to_ne_bytes());
     }
@@ -628,7 +631,7 @@ fn bytes(value: &str) -> Vec<u8> {
         .0
         .iter()
         .map(|pair| {
-            let pair = core::str::from_utf8(pair).unwrap();
+            let pair = ::core::str::from_utf8(pair).unwrap();
             u8::from_str_radix(pair, 16).unwrap()
         })
         .collect()

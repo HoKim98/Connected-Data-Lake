@@ -16,14 +16,14 @@
 #          degrade more as bandwidth pressure rises. Measures resilience.
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-BIN="$REPO/target/production"
+BIN="$REPO/target/release"
 OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$OUT" "$TMP"
 now(){ date +%s.%N; }
 KCPU="${KCPU:-30}"; KBW="${KBW:-30}"
 MMAP="$BIN/exp-mmapfold"; FNV="$BIN/exp-fnvfold"; HOG="$BIN/exp-membw"
-echo "== building helpers (production profile = release + fat LTO) =="
-cargo build -p cxl-experiments --profile production --bin exp-mmapfold --bin exp-fnvfold --bin exp-membw 2>&1 | tail -1
+echo "== building helpers (bench profile = release + fat LTO, opt-level 3, unstripped) =="
+cargo build -p cxl-experiments --profile bench --bin exp-mmapfold --bin exp-fnvfold --bin exp-membw 2>&1 | tail -1
 [ -x "$MMAP" ] && [ -x "$FNV" ] && [ -x "$HOG" ] || { echo "FATAL build"; exit 1; }
 # fairness gate: identical checksum
 D="$TMP/eq.bin"; head -c 33554432 /dev/urandom > "$D"

@@ -324,7 +324,7 @@ impl FunctionLowerer<'_> {
             Register(u32::from(u16::MAX))
         } else {
             Register(u32::try_from(self.registers.len()).map_err(|_| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "too many call argument registers"
                 )
@@ -340,7 +340,7 @@ impl FunctionLowerer<'_> {
             });
         }
         let count = u16::try_from(arguments.len()).map_err(|_| {
-            wasm_direct_core::error::error!(
+            ::wasm_direct_core::error::error!(
                 InvalidInput,
                 "too many call arguments"
             )
@@ -354,7 +354,7 @@ impl FunctionLowerer<'_> {
             .find(|signature| signature.name == function)
             .cloned()
             .ok_or_else(|| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "unknown source function {function:?}"
                 )

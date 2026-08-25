@@ -160,7 +160,7 @@ impl From<&PlacementCandidate> for SemanticCandidateKey {
 fn compare_activations(
     lhs: &ActivationIdentity,
     rhs: &ActivationIdentity,
-) -> core::cmp::Ordering {
+) -> ::core::cmp::Ordering {
     (
         lhs.target.preference(),
         &lhs.target,

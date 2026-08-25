@@ -190,7 +190,7 @@ fn name_mapping(schema: &Schema) -> NameMapping {
 }
 
 fn row_group_offset(
-    row_group: &parquet::file::metadata::RowGroupMetaData,
+    row_group: &::parquet::file::metadata::RowGroupMetaData,
 ) -> Result<i64> {
     if let Some(offset) = row_group.file_offset() {
         return Ok(offset);
@@ -211,14 +211,16 @@ fn inspect_file(
     root: &Path,
     path: &Path,
     prefix: &str,
-    expected_schema: Option<&parquet::arrow::arrow_reader::ArrowReaderMetadata>,
+    expected_schema: Option<
+        &::parquet::arrow::arrow_reader::ArrowReaderMetadata,
+    >,
 ) -> Result<(
     LocalDataFile,
-    parquet::arrow::arrow_reader::ArrowReaderMetadata,
+    ::parquet::arrow::arrow_reader::ArrowReaderMetadata,
 )> {
     let file = File::open(path)
         .with_context(|| format!("open Parquet {}", path.display()))?;
-    let metadata = parquet::arrow::arrow_reader::ArrowReaderMetadata::load(
+    let metadata = ::parquet::arrow::arrow_reader::ArrowReaderMetadata::load(
         &file,
         Default::default(),
     )
@@ -296,7 +298,7 @@ async fn execute(args: Args) -> Result<Output> {
         format!("open first Parquet {}", first_file.display())
     })?;
     let first_metadata =
-        parquet::arrow::arrow_reader::ArrowReaderMetadata::load(
+        ::parquet::arrow::arrow_reader::ArrowReaderMetadata::load(
             &first,
             Default::default(),
         )
@@ -320,7 +322,7 @@ async fn execute(args: Args) -> Result<Output> {
     local_files
         .sort_by(|left, right| left.relative_path.cmp(&right.relative_path));
 
-    let mapping = serde_json::to_string(&name_mapping(&schema))
+    let mapping = ::serde_json::to_string(&name_mapping(&schema))
         .context("serialize Iceberg default name mapping")?;
     let mut catalog_properties = s3_properties(&args);
     catalog_properties
@@ -403,12 +405,12 @@ async fn execute(args: Args) -> Result<Output> {
     })
 }
 
-#[tokio::main]
+#[::tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
     let output_path = args.output.clone();
     let output = execute(args).await?;
-    let mut json = serde_json::to_string_pretty(&output)
+    let mut json = ::serde_json::to_string_pretty(&output)
         .context("serialize output JSON")?;
     json.push('\n');
     fs::write(&output_path, json)

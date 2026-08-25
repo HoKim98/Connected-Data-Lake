@@ -19,6 +19,13 @@ workspace = true
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = []
+# `std` gates no item: this host CLI cannot run without a process environment,
+# so `clap` and `rand` below are pinned to their own `std` features outright.
+# The feature is named per functionality and never forwards a suite.
+std = []
+
 [dependencies]
 clap = { workspace = true, features = [
     "color",

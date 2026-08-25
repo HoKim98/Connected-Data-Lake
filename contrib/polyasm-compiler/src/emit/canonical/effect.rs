@@ -113,7 +113,8 @@ fn decode_call(
         results.push(register);
     }
     let external = &clif.dfg.ext_funcs[*func_ref];
-    let cranelift_codegen::ir::ExternalName::User(name) = external.name else {
+    let ::cranelift_codegen::ir::ExternalName::User(name) = external.name
+    else {
         return Err(Error::new(ErrorKind::InvalidSignature));
     };
     let name = &clif.params.user_named_funcs()[name];
@@ -297,7 +298,7 @@ fn decode_atomic(
         };
     let src = match source {
         Some(value) => decode_register_value(clif, value, group, &mut used)?,
-        None => polyasm::UNUSED_REGISTER,
+        None => ::polyasm::UNUSED_REGISTER,
     };
     let expected = expected
         .map(|value| decode_register_value(clif, value, group, &mut used))
@@ -324,7 +325,7 @@ fn decode_atomic(
     } else {
         let stored = source.ok_or(Error::new(ErrorKind::InvalidSignature))?;
         (
-            polyasm::UNUSED_REGISTER,
+            ::polyasm::UNUSED_REGISTER,
             memory_width(clif.dfg.value_type(stored))?,
         )
     };
@@ -683,7 +684,9 @@ macro_rules! decode_atomic_rmw_operator {
 
 for_each_atomic_rmw_operator!(decode_atomic_rmw_operator);
 
-const fn memory_width(ty: cranelift_codegen::ir::Type) -> Result<MemoryWidth> {
+const fn memory_width(
+    ty: ::cranelift_codegen::ir::Type,
+) -> Result<MemoryWidth> {
     match ty {
         types::I8 => Ok(MemoryWidth::U8),
         types::I16 => Ok(MemoryWidth::U16),

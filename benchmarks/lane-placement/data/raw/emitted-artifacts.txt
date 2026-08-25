@@ -1,0 +1,10 @@
+emit.ebpf 728
+emit.native-aarch64 520
+emit.native-riscv64 536
+emit.native-x86_64 520
+emit.rust 3539
+emit.verilog-intel-agilex-300mhz 4296
+emit.verilog-xilinx-alveo-u250-250mhz 4308
+emit.verilog-xilinx-zynq-7000-100mhz 4280
+emit.wasm 81
+emit.xdp 728

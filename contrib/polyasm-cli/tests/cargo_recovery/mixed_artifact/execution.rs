@@ -18,8 +18,8 @@ use super::{
 
 pub(crate) fn assert_one_reachable_mixed_run(artifact: &Path) {
     let artifact_bytes = fs::read(artifact).unwrap();
-    let module = polyasm::decode(&artifact_bytes).unwrap();
-    let artifact_id = polyasm_compiler::module_artifact_id(&module)
+    let module = ::polyasm::decode(&artifact_bytes).unwrap();
+    let artifact_id = ::polyasm_compiler::module_artifact_id(&module)
         .unwrap()
         .to_string();
     let lowered = lower_module(&module).unwrap();
@@ -623,13 +623,16 @@ fn assert_complete_exact_telemetry(stdout: &str) {
         assert!(
             parse_report_field::<u128>(candidate, "variable-ns-per-visit") > 0
         );
+        // An artifact, a host and a runtime generation are named, never
+        // summarized, so exact telemetry is authoritative when each field
+        // carries a declared identity a reader can recover verbatim.
         for field in ["region-artifact", "region-host"] {
-            let digest = required_report_field(candidate, field);
-            assert_eq!(digest.len(), 64);
-            assert!(digest.bytes().all(|byte| {
-                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-            }));
-            assert!(digest.bytes().any(|byte| byte != b'0'));
+            let name = required_report_field(candidate, field);
+            assert_ne!(name, "None", "exact telemetry has no {field}");
+            assert!(
+                ::polyasm_compiler::ModuleId::new(name).is_some(),
+                "{field} is not a declared identity: {name}",
+            );
         }
         let runtime_fingerprint =
             required_report_field(candidate, "runtime-fingerprint");
@@ -637,11 +640,12 @@ fn assert_complete_exact_telemetry(stdout: &str) {
             assert_ne!(runtime_fingerprint, "None");
         }
         if runtime_fingerprint != "None" {
-            assert_eq!(runtime_fingerprint.len(), 64);
-            assert!(runtime_fingerprint.bytes().all(|byte| {
-                byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte)
-            }));
-            assert!(runtime_fingerprint.bytes().any(|byte| byte != b'0'));
+            assert!(
+                ::polyasm_compiler::ModuleId::new(runtime_fingerprint)
+                    .is_some(),
+                "runtime generation is not a declared identity: \
+                 {runtime_fingerprint}",
+            );
         }
     }
 }

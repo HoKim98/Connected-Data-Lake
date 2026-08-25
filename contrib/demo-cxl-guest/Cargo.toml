@@ -27,7 +27,11 @@ crate-type = ["cdylib", "rlib", "staticlib"]
 
 [features]
 default = ["unwind"]
-std = ["wasm-direct-core/std"]
+# `std` gates nothing: `lib.rs` is `#![no_std]` and reaches every host
+# facility through the runner, so the only wasm-direct-core features it
+# needs are the per-functionality ones listed under `[dependencies]`.
+# Forwarding to `wasm-direct-core/std` would pull the whole suite.
+std = []
 unwind = ["wasm-direct-core/unwind"]
 
 [dependencies]

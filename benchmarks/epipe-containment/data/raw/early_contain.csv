@@ -1,0 +1,7 @@
+metric,events,trials
+poison_emitted_before_detection_bare,200,200
+poison_emitted_before_detection_epoch,0,200
+eof_fnv_eventually_detects_bare,200,200
+bytes_actually_differ,200,200
+epoch_false_positive_clean,0,200
+oob_index_rejected,200,200

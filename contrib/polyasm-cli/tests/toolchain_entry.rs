@@ -189,7 +189,7 @@ pub fn library_value() -> u32 {
         .join(RUST_TARGET)
         .join("release/toolchain_entry_root.poly");
     let module =
-        polyasm::decode(&fs::read(&artifact).unwrap_or_else(|error| {
+        ::polyasm::decode(&fs::read(&artifact).unwrap_or_else(|error| {
             panic!(
                 "missing final PolyASM image {}: {error}",
                 artifact.display()
@@ -201,10 +201,10 @@ pub fn library_value() -> u32 {
         .iter()
         .find(|section| {
             section.standardized_kind()
-                == Some(polyasm::SectionKind::PolyasmExecutable)
+                == Some(::polyasm::SectionKind::PolyasmExecutable)
         })
         .expect("final image has no PolyASM executable section");
-    let executable = polyasm::executable::decode(section).unwrap();
+    let executable = ::polyasm::executable::decode(section).unwrap();
     let private_objects = files_below(&target)
         .into_iter()
         .filter_map(|path| {
@@ -293,9 +293,9 @@ pub fn library_value() -> u32 {
         PrivateCallableKind::Closure,
     );
     for (name, kind) in [
-        (ordinary_name, polyasm::AlwaysScopeKind::Function),
-        (zero_name, polyasm::AlwaysScopeKind::Closure),
-        (capturing_name, polyasm::AlwaysScopeKind::Closure),
+        (ordinary_name, ::polyasm::AlwaysScopeKind::Function),
+        (zero_name, ::polyasm::AlwaysScopeKind::Closure),
+        (capturing_name, ::polyasm::AlwaysScopeKind::Closure),
     ] {
         let matches = module
             .functions()
@@ -311,7 +311,7 @@ pub fn library_value() -> u32 {
         let (index, function) = matches[0];
         assert_eq!(
             function.code(),
-            &[polyasm::Instruction::portable_fallback(index as u32)],
+            &[::polyasm::Instruction::portable_fallback(index as u32)],
             "linked no-fragment callable {name} is not its self fallback",
         );
         let roots = function
@@ -338,7 +338,7 @@ pub fn library_value() -> u32 {
     );
     assert_eq!(
         entry.linkage(),
-        polyasm::executable::Linkage::Hidden,
+        ::polyasm::executable::Linkage::Hidden,
         "the compiler-selected source entry was internalized or exported",
     );
 
@@ -365,7 +365,7 @@ pub fn library_value() -> u32 {
     );
     assert_eq!(
         dependency_entry.linkage(),
-        polyasm::executable::Linkage::Hidden,
+        ::polyasm::executable::Linkage::Hidden,
         "the dependency entry escaped hidden Rust linkage",
     );
 
@@ -373,7 +373,7 @@ pub fn library_value() -> u32 {
         &executable,
         ALLOCATOR_SENTINEL,
         1,
-        Some(polyasm::executable::Linkage::Export),
+        Some(::polyasm::executable::Linkage::Export),
     );
     assert_internal_function_count(
         &executable,
@@ -382,7 +382,7 @@ pub fn library_value() -> u32 {
         // The compiler-generated allocator wrapper is an exported symbolic
         // closure root. Linkage in the closed image is audit metadata and is
         // never runtime lookup authority.
-        Some(polyasm::executable::Linkage::Export),
+        Some(::polyasm::executable::Linkage::Export),
     );
     for pruned in [
         "__rust_alloc_zeroed",
@@ -408,18 +408,18 @@ pub fn library_value() -> u32 {
     );
     assert_eq!(
         memcpy[0].linkage(),
-        polyasm::executable::Linkage::Local,
+        ::polyasm::executable::Linkage::Local,
         "the compiler-reserved memcpy helper escaped local linkage",
     );
     let memcpy_instructions = memcpy[0].instructions().collect::<Vec<_>>();
     for (opcode, expected) in [
-        (polyasm::executable::Opcode::Zext32, 6),
-        (polyasm::executable::Opcode::XLoad64LeZ, 9),
-        (polyasm::executable::Opcode::XStore64LeZ, 9),
-        (polyasm::executable::Opcode::XLoad8U32Z, 1),
-        (polyasm::executable::Opcode::XStore8Z, 1),
-        (polyasm::executable::Opcode::BrIfXugteq32U8, 2),
-        (polyasm::executable::Opcode::BrIf, 5),
+        (::polyasm::executable::Opcode::Zext32, 6),
+        (::polyasm::executable::Opcode::XLoad64LeZ, 9),
+        (::polyasm::executable::Opcode::XStore64LeZ, 9),
+        (::polyasm::executable::Opcode::XLoad8U32Z, 1),
+        (::polyasm::executable::Opcode::XStore8Z, 1),
+        (::polyasm::executable::Opcode::BrIfXugteq32U8, 2),
+        (::polyasm::executable::Opcode::BrIf, 5),
     ] {
         assert_eq!(
             memcpy_instructions
@@ -447,18 +447,18 @@ pub fn library_value() -> u32 {
     );
     assert_eq!(
         memset[0].linkage(),
-        polyasm::executable::Linkage::Local,
+        ::polyasm::executable::Linkage::Local,
         "the compiler-reserved memset helper escaped local linkage",
     );
     let memset_instructions = memset[0].instructions().collect::<Vec<_>>();
     for (opcode, expected) in [
-        (polyasm::executable::Opcode::Zext32, 3),
-        (polyasm::executable::Opcode::XLoad64LeZ, 0),
-        (polyasm::executable::Opcode::XStore64LeZ, 9),
-        (polyasm::executable::Opcode::XLoad8U32Z, 0),
-        (polyasm::executable::Opcode::XStore8Z, 1),
-        (polyasm::executable::Opcode::BrIfXugteq32U8, 2),
-        (polyasm::executable::Opcode::BrIf, 4),
+        (::polyasm::executable::Opcode::Zext32, 3),
+        (::polyasm::executable::Opcode::XLoad64LeZ, 0),
+        (::polyasm::executable::Opcode::XStore64LeZ, 9),
+        (::polyasm::executable::Opcode::XLoad8U32Z, 0),
+        (::polyasm::executable::Opcode::XStore8Z, 1),
+        (::polyasm::executable::Opcode::BrIfXugteq32U8, 2),
+        (::polyasm::executable::Opcode::BrIf, 4),
     ] {
         assert_eq!(
             memset_instructions
@@ -500,7 +500,7 @@ pub fn library_value() -> u32 {
     assert!(
         helper_relocations.iter().all(|relocation| {
             relocation.target()
-                == polyasm::executable::RelocationTarget::Function
+                == ::polyasm::executable::RelocationTarget::Function
                 && relocation.target_index() == helper_index
         }),
         "a memcpy call was not closed to the one coalesced helper: {helper_relocations:?}",
@@ -524,7 +524,7 @@ pub fn library_value() -> u32 {
     assert!(
         memset_relocations.iter().all(|relocation| {
             relocation.target()
-                == polyasm::executable::RelocationTarget::Function
+                == ::polyasm::executable::RelocationTarget::Function
                 && relocation.target_index() == memset_index
         }),
         "a memset call was not closed to the one coalesced helper: {memset_relocations:?}",
@@ -733,10 +733,10 @@ impl<'a> PrivateReader<'a> {
 }
 
 fn assert_internal_function_count(
-    executable: &polyasm::executable::Image,
+    executable: &::polyasm::executable::Image,
     item: &str,
     expected: usize,
-    linkage: Option<polyasm::executable::Linkage>,
+    linkage: Option<::polyasm::executable::Linkage>,
 ) {
     let functions = executable
         .functions()
@@ -805,15 +805,15 @@ impl TemporaryDirectory {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
-            let path = std::env::temp_dir().join(format!(
+            let path = ::std::env::temp_dir().join(format!(
                 "polyasm-toolchain-entry-{}-{}",
-                std::process::id(),
+                ::std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed),
             ));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error)
-                    if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    if error.kind() == ::std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
                     panic!("failed to create temporary directory: {error}")
                 }

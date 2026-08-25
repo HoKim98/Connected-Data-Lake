@@ -6,7 +6,7 @@ use super::report::{
 
 pub(super) fn assert_complete_reachable_evidence(
     stdout: &str,
-    specialized: &polyasm_compiler::graph::Module,
+    specialized: &::polyasm_compiler::graph::Module,
     reachable: &[bool],
 ) {
     assert_eq!(reachable.len(), specialized.functions.len());
@@ -192,7 +192,7 @@ pub(super) fn assert_complete_reachable_evidence(
 
 fn assert_preparation_plan_order(
     preparations: &[&str],
-    module: &polyasm_compiler::graph::Module,
+    module: &::polyasm_compiler::graph::Module,
 ) {
     assert!(
         !preparations.is_empty(),
@@ -243,7 +243,7 @@ fn assert_preparation_plan_order(
 }
 
 fn reachable_graph_blocks(
-    function: &polyasm_compiler::graph::Function,
+    function: &::polyasm_compiler::graph::Function,
 ) -> Vec<u32> {
     let mut reachable = Vec::new();
     let mut pending = vec![function.entry];

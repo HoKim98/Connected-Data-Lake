@@ -53,25 +53,25 @@ static mut SLOW_CLOSURE_VALUE: u64 = 14;
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub fn polyasm_static_fast_function() -> u64 {
-    unsafe { core::ptr::read_volatile(&raw const FAST_FUNCTION_VALUE) }
+    unsafe { ::core::ptr::read_volatile(&raw const FAST_FUNCTION_VALUE) }
 }
 
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub fn polyasm_static_slow_function() -> u64 {
-    unsafe { core::ptr::read_volatile(&raw const SLOW_FUNCTION_VALUE) }
+    unsafe { ::core::ptr::read_volatile(&raw const SLOW_FUNCTION_VALUE) }
 }
 
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub fn polyasm_static_fast_closure_body() -> u64 {
-    unsafe { core::ptr::read_volatile(&raw const FAST_CLOSURE_VALUE) }
+    unsafe { ::core::ptr::read_volatile(&raw const FAST_CLOSURE_VALUE) }
 }
 
 #[inline(never)]
 #[unsafe(no_mangle)]
 pub fn polyasm_static_slow_closure_body() -> u64 {
-    unsafe { core::ptr::read_volatile(&raw const SLOW_CLOSURE_VALUE) }
+    unsafe { ::core::ptr::read_volatile(&raw const SLOW_CLOSURE_VALUE) }
 }
 
 const fn proof<Arch: Architecture>(cycles: u64, clock_hz: u64) -> StaticClockProof<Arch> {
@@ -192,14 +192,14 @@ fn rejected() {
 
 fn artifact(extension: &str) -> PathBuf {
     let id = ARTIFACT_ID.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!(
+    ::std::env::temp_dir().join(format!(
         "polyasm-static-clock-{}-{id}.{extension}",
-        std::process::id(),
+        ::std::process::id(),
     ))
 }
 
 fn dependencies() -> PathBuf {
-    std::env::current_exe()
+    ::std::env::current_exe()
         .unwrap()
         .parent()
         .unwrap()
@@ -265,7 +265,7 @@ fn rustc(dependencies: &Path, library: &Path) -> Command {
 }
 
 fn assert_selected_edge(object: &[u8], caller: &str, fast: &str, slow: &str) {
-    let file = object::File::parse(object).unwrap();
+    let file = ::object::File::parse(object).unwrap();
     let targets = reachable_functions(&file, caller);
     assert!(
         !targets
@@ -284,7 +284,7 @@ fn assert_selected_edge(object: &[u8], caller: &str, fast: &str, slow: &str) {
 }
 
 fn reachable_functions<'data>(
-    file: &object::File<'data>,
+    file: &::object::File<'data>,
     caller: &str,
 ) -> BTreeSet<String> {
     let mut pending = vec![caller.to_owned()];
@@ -299,7 +299,7 @@ fn reachable_functions<'data>(
 }
 
 fn relocation_targets<'data>(
-    file: &object::File<'data>,
+    file: &::object::File<'data>,
     caller: &str,
 ) -> Vec<String> {
     let Some(symbol) = file.symbols().find(|symbol| {

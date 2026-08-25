@@ -337,13 +337,13 @@ fn accepts_only_initialized_aligned_stack_memory() {
                 value: Immediate::U32(7),
             },
             Instruction::Store {
-                order: polyasm::ByteOrder::Little,
+                order: ::polyasm::ByteOrder::Little,
                 width: MemoryWidth::U32,
                 address: MemoryAddress::Stack(-4),
                 src: 0,
             },
             Instruction::Load {
-                order: polyasm::ByteOrder::Little,
+                order: ::polyasm::ByteOrder::Little,
                 ty: ValueType::U32,
                 width: MemoryWidth::U32,
                 dst: 1,
@@ -394,7 +394,7 @@ fn user_helpers_never_enter_kernel_artifacts() {
         .copied()
         .find(|instruction| {
             i32::from_le_bytes(instruction[4..8].try_into().unwrap())
-                == i32::from(polyasm::Syscall::EpipeSend as u16)
+                == i32::from(::polyasm::Syscall::EpipeSend as u16)
         })
         .unwrap();
     assert_eq!(syscall[1] & 0x0f, 4);
@@ -428,13 +428,13 @@ fn user_helper_function() -> Function {
                 value: Immediate::U64(8),
             },
             Instruction::Store {
-                order: polyasm::ByteOrder::Little,
+                order: ::polyasm::ByteOrder::Little,
                 width: MemoryWidth::U64,
                 address: MemoryAddress::Fixed(0),
                 src: 1,
             },
             Instruction::Syscall {
-                number: polyasm::Syscall::EpipeSend as u16,
+                number: ::polyasm::Syscall::EpipeSend as u16,
                 args: vec![0, 1, 2],
                 results: vec![3],
             },

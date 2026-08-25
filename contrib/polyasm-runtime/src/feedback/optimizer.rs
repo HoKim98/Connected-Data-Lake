@@ -47,7 +47,7 @@ impl RuntimeOptimizer {
         environment: &PlacementEnvironment,
         hints: AnalysisHints,
         cost: &C,
-    ) -> core::result::Result<AdaptiveUpdate, AdaptiveError<Infallible>>
+    ) -> ::core::result::Result<AdaptiveUpdate, AdaptiveError<Infallible>>
     where
         C: Cost + ?Sized,
         H: Host,
@@ -77,8 +77,8 @@ impl RuntimeOptimizer {
         environment: &PlacementEnvironment,
         hints: AnalysisHints,
         cost: &C,
-        roots: &[polyasm_compiler::DemandRoot],
-    ) -> core::result::Result<AdaptiveUpdate, AdaptiveError<Infallible>>
+        roots: &[::polyasm_compiler::DemandRoot],
+    ) -> ::core::result::Result<AdaptiveUpdate, AdaptiveError<Infallible>>
     where
         C: Cost + ?Sized,
         H: Host,
@@ -109,8 +109,8 @@ impl RuntimeOptimizer {
         environment: &PlacementEnvironment,
         hints: AnalysisHints,
         cost: &C,
-        roots: &[polyasm_compiler::DemandRoot],
-    ) -> core::result::Result<AdaptiveUpdate, AdaptiveError<Infallible>>
+        roots: &[::polyasm_compiler::DemandRoot],
+    ) -> ::core::result::Result<AdaptiveUpdate, AdaptiveError<Infallible>>
     where
         C: Cost + ?Sized,
         H: Host,

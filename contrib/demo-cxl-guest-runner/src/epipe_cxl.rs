@@ -404,7 +404,7 @@ unsafe fn header<'a>(base: *mut u8) -> &'a Header {
 unsafe fn ring<'a>(base: *mut u8, layout: &RegionLayout) -> &'a [Desc] {
     unsafe {
         let ptr = base.add(layout.ring_offset).cast::<Desc>();
-        core::slice::from_raw_parts(ptr, layout.ring_capacity)
+        ::core::slice::from_raw_parts(ptr, layout.ring_capacity)
     }
 }
 
@@ -420,7 +420,7 @@ unsafe fn epoch_table<'a>(
 ) -> &'a [AtomicU64] {
     unsafe {
         let ptr = base.add(layout.epoch_offset).cast::<AtomicU64>();
-        core::slice::from_raw_parts(ptr, layout.epoch_slots)
+        ::core::slice::from_raw_parts(ptr, layout.epoch_slots)
     }
 }
 
@@ -446,7 +446,7 @@ fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
 #[inline]
 fn crc32c(h: u64, bytes: &[u8]) -> u64 {
     #[cfg(target_arch = "x86_64")]
-    if std::is_x86_feature_detected!("sse4.2") {
+    if ::std::is_x86_feature_detected!("sse4.2") {
         // SAFETY: guarded by the runtime SSE4.2 feature check just above.
         return unsafe { crc32c_hw(h, bytes) };
     }
@@ -842,7 +842,7 @@ pub fn register_region_capability(
 fn fresh_run_nonce_excluding(excluded: u64) -> Result<u64> {
     use std::io::Read;
 
-    let mut random = std::fs::File::open("/dev/urandom")?;
+    let mut random = ::std::fs::File::open("/dev/urandom")?;
     loop {
         let mut bytes = [0u8; size_of::<u64>()];
         random.read_exact(&mut bytes)?;
@@ -1646,12 +1646,12 @@ fn attach_consumer(
             )
         }
         if spin_count < 64 {
-            core::hint::spin_loop();
+            ::core::hint::spin_loop();
             spin_count += 1;
         } else {
             // `link_sinks` is synchronous, but it must not monopolize a host
             // core for a guest-selected duration while the producer is absent.
-            std::thread::yield_now();
+            ::std::thread::yield_now();
             spin_count = 0;
         }
     }
@@ -2454,7 +2454,7 @@ mod early_contain_tests {
 
         const ID: u64 = 0xc0ffee;
         clear_region_capabilities();
-        let file = std::fs::File::open("/dev/zero").unwrap();
+        let file = ::std::fs::File::open("/dev/zero").unwrap();
         register_region_capability(ID, file.as_raw_fd(), 0, 4096, 100).unwrap();
 
         let grant = take_region_capability(ID).unwrap();
@@ -2477,7 +2477,7 @@ mod early_contain_tests {
 
         const ID: u64 = 0xc0ffef;
         clear_region_capabilities();
-        let file = std::fs::File::open("/dev/zero").unwrap();
+        let file = ::std::fs::File::open("/dev/zero").unwrap();
         register_region_capability(ID, file.as_raw_fd(), 0, 4096, 100).unwrap();
 
         let first = match map_registered_capability(
@@ -2643,7 +2643,7 @@ mod early_contain_tests {
         use std::{cell::RefCell as StdRefCell, rc::Rc};
         use wasm_direct_core::error::ErrorKind;
 
-        let base_addr = wasm_direct_core::block_on(async {
+        let base_addr = ::wasm_direct_core::block_on(async {
             const RUN_NONCE: u64 = 0x7072_6570_6172_6564;
             const OLD_EPOCH: u64 = 1;
             const NEW_EPOCH: u64 = 2;
@@ -2783,7 +2783,7 @@ mod early_contain_tests {
         use core::ffi::c_void;
         use wasm_direct_core::error::ErrorKind;
 
-        let base_addr = wasm_direct_core::block_on(async {
+        let base_addr = ::wasm_direct_core::block_on(async {
             let mut arena =
                 Mmap::anonymous().capacity(REGION).private().build()?;
             let base_addr = arena.as_mut_ptr() as usize;
@@ -2852,41 +2852,41 @@ mod early_contain_tests {
             env!("CARGO_MANIFEST_DIR"),
             "/../../target/experiments/raw"
         );
-        let _ = std::fs::create_dir_all(out_dir);
+        let _ = ::std::fs::create_dir_all(out_dir);
         if let Ok(mut f) =
-            std::fs::File::create(format!("{out_dir}/early_contain.csv"))
+            ::std::fs::File::create(format!("{out_dir}/early_contain.csv"))
         {
-            let _ = std::io::Write::write_fmt(
+            let _ = ::std::io::Write::write_fmt(
                 &mut f,
                 format_args!("metric,events,trials\n"),
             );
-            let _ = std::io::Write::write_fmt(
+            let _ = ::std::io::Write::write_fmt(
                 &mut f,
                 format_args!(
                     "poison_emitted_before_detection_bare,{emit_bare},{TRIALS}\n"
                 ),
             );
-            let _ = std::io::Write::write_fmt(
+            let _ = ::std::io::Write::write_fmt(
                 &mut f,
                 format_args!(
                     "poison_emitted_before_detection_epoch,{emit_epoch},{TRIALS}\n"
                 ),
             );
-            let _ = std::io::Write::write_fmt(
+            let _ = ::std::io::Write::write_fmt(
                 &mut f,
                 format_args!(
                     "eof_fnv_eventually_detects_bare,{eof},{TRIALS}\n"
                 ),
             );
-            let _ = std::io::Write::write_fmt(
+            let _ = ::std::io::Write::write_fmt(
                 &mut f,
                 format_args!("bytes_actually_differ,{differ},{TRIALS}\n"),
             );
-            let _ = std::io::Write::write_fmt(
+            let _ = ::std::io::Write::write_fmt(
                 &mut f,
                 format_args!("epoch_false_positive_clean,{fp},{TRIALS}\n"),
             );
-            let _ = std::io::Write::write_fmt(
+            let _ = ::std::io::Write::write_fmt(
                 &mut f,
                 format_args!("oob_index_rejected,{oob_ok},{TRIALS}\n"),
             );

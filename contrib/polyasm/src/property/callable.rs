@@ -478,8 +478,9 @@ pub const fn static_tick_eq<
 mod tests {
     use core::{cell::Cell, cmp::Ordering};
 
-    use super::*;
     use crate::property::{Architecture, Proof, StaticClock, arch};
+
+    use super::*;
 
     const fn proof<Arch: Architecture>(
         cycles: u64,

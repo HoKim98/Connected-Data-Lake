@@ -41,14 +41,14 @@ const COMPILER_MARKER_PATHS: &[&[&str]] = &[
 ];
 
 pub(super) fn direct_source_function<'module>(
-    module: &'module polyasm::Module,
+    module: &'module ::polyasm::Module,
     item: &str,
-) -> &'module polyasm::Function {
+) -> &'module ::polyasm::Function {
     &module.functions()[direct_source_function_index(module, item)]
 }
 
 pub(super) fn direct_source_function_index(
-    module: &polyasm::Module,
+    module: &::polyasm::Module,
     item: &str,
 ) -> usize {
     let matches = module
@@ -77,14 +77,14 @@ pub(super) fn immediate_bits(value: Immediate) -> u64 {
 }
 
 pub(crate) fn decode_pulley(
-    module: &polyasm::Module,
-) -> polyasm::executable::Image {
+    module: &::polyasm::Module,
+) -> ::polyasm::executable::Image {
     let sections = module
         .sections()
         .iter()
         .filter(|section| {
             section.standardized_kind()
-                == Some(polyasm::SectionKind::PolyasmExecutable)
+                == Some(::polyasm::SectionKind::PolyasmExecutable)
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -92,18 +92,18 @@ pub(crate) fn decode_pulley(
         1,
         "module has no unique PolyASM executable section: {sections:?}",
     );
-    polyasm::executable::decode(sections[0]).unwrap()
+    ::polyasm::executable::decode(sections[0]).unwrap()
 }
 
 pub(crate) fn assert_compiler_markers_erased(
-    module: &polyasm::Module,
-    pulley: &polyasm::executable::Image,
+    module: &::polyasm::Module,
+    pulley: &::polyasm::executable::Image,
 ) {
     let domain_functions = module
         .functions()
         .iter()
         .filter(|function| is_compiler_only_item(function.name()))
-        .map(polyasm::Function::name)
+        .map(::polyasm::Function::name)
         .collect::<Vec<_>>();
     assert!(
         domain_functions.is_empty(),
@@ -113,7 +113,7 @@ pub(crate) fn assert_compiler_markers_erased(
         for instruction in function
             .code()
             .iter()
-            .filter(|instruction| instruction.opcode == polyasm::Opcode::Call)
+            .filter(|instruction| instruction.opcode == ::polyasm::Opcode::Call)
         {
             let target = usize::try_from(instruction.immediate)
                 .ok()
@@ -136,7 +136,7 @@ pub(crate) fn assert_compiler_markers_erased(
         .functions()
         .iter()
         .filter(|function| is_compiler_only_item(function.name()))
-        .map(polyasm::executable::Function::name)
+        .map(::polyasm::executable::Function::name)
         .collect::<Vec<_>>();
     assert!(
         pulley_markers.is_empty(),
@@ -154,7 +154,7 @@ pub(crate) fn assert_compiler_markers_erased(
             relocation.name(),
         );
         if relocation.target()
-            == polyasm::executable::RelocationTarget::Function
+            == ::polyasm::executable::RelocationTarget::Function
         {
             let target = pulley
                 .functions()
@@ -175,8 +175,8 @@ pub(crate) fn assert_compiler_markers_erased(
 }
 
 pub(super) fn assert_root_scope(
-    function: &polyasm::Function,
-    kind: polyasm::AlwaysScopeKind,
+    function: &::polyasm::Function,
+    kind: ::polyasm::AlwaysScopeKind,
     capabilities: &[Capability],
 ) {
     let roots = function
@@ -206,14 +206,14 @@ pub(super) fn assert_root_scope(
 }
 
 pub(crate) fn assert_automatic_scopes_exact(
-    module: &polyasm::Module,
-    function: &polyasm::Function,
-    root_kind: polyasm::AlwaysScopeKind,
+    module: &::polyasm::Module,
+    function: &::polyasm::Function,
+    root_kind: ::polyasm::AlwaysScopeKind,
 ) {
     module
         .functions()
         .iter()
-        .position(|candidate| core::ptr::eq(candidate, function))
+        .position(|candidate| ::core::ptr::eq(candidate, function))
         .expect("automatic-scope function does not belong to its module");
     let expected_statements =
         independent_automatic_statements(module, function);
@@ -221,7 +221,7 @@ pub(crate) fn assert_automatic_scopes_exact(
         .always_scopes()
         .iter()
         .filter(|scope| {
-            scope.kind() != polyasm::AlwaysScopeKind::StatementRange
+            scope.kind() != ::polyasm::AlwaysScopeKind::StatementRange
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -267,7 +267,7 @@ pub(crate) fn assert_automatic_scopes_exact(
     );
     let mut observed_statements = observed
         .into_iter()
-        .filter(|scope| scope.kind() == polyasm::AlwaysScopeKind::Statement)
+        .filter(|scope| scope.kind() == ::polyasm::AlwaysScopeKind::Statement)
         .collect::<Vec<_>>();
     assert_eq!(
         observed_statements.len(),
@@ -288,7 +288,7 @@ pub(crate) fn assert_automatic_scopes_exact(
                 scope.capabilities(),
             ),
             (
-                polyasm::AlwaysScopeKind::Statement,
+                ::polyasm::AlwaysScopeKind::Statement,
                 block,
                 instruction,
                 capabilities,
@@ -300,15 +300,15 @@ pub(crate) fn assert_automatic_scopes_exact(
 }
 
 fn independent_automatic_statements(
-    module: &polyasm::Module,
-    function: &polyasm::Function,
+    module: &::polyasm::Module,
+    function: &::polyasm::Function,
 ) -> Vec<(u32, u32, u32)> {
     let mut starts = vec![0_u32];
     for (pc, instruction) in function.code().iter().enumerate() {
         let next = pc + 1;
         if matches!(
             instruction.opcode,
-            polyasm::Opcode::Branch | polyasm::Opcode::BranchIf
+            ::polyasm::Opcode::Branch | ::polyasm::Opcode::BranchIf
         ) {
             let target = u32::try_from(instruction.immediate).unwrap_or_else(
                 |_| {
@@ -360,20 +360,20 @@ fn independent_automatic_statements(
     statements
 }
 
-fn independent_scope_terminal(opcode: polyasm::Opcode) -> bool {
+fn independent_scope_terminal(opcode: ::polyasm::Opcode) -> bool {
     matches!(
         opcode,
-        polyasm::Opcode::Branch
-            | polyasm::Opcode::BranchIf
-            | polyasm::Opcode::PortableFallback
-            | polyasm::Opcode::Return
-            | polyasm::Opcode::Trap
+        ::polyasm::Opcode::Branch
+            | ::polyasm::Opcode::BranchIf
+            | ::polyasm::Opcode::PortableFallback
+            | ::polyasm::Opcode::Return
+            | ::polyasm::Opcode::Trap
     )
 }
 
 fn independent_bytecode_capabilities(
-    module: &polyasm::Module,
-    instruction: polyasm::Instruction,
+    module: &::polyasm::Module,
+    instruction: ::polyasm::Instruction,
 ) -> u32 {
     let memory = capability_mask(&[
         Capability::StaticMemory,
@@ -406,7 +406,7 @@ fn independent_bytecode_capabilities(
         Capability::P4,
     ]);
     match instruction.opcode {
-        polyasm::Opcode::Call => {
+        ::polyasm::Opcode::Call => {
             let callee = usize::try_from(instruction.immediate)
                 .ok()
                 .and_then(|index| module.functions().get(index))
@@ -424,8 +424,8 @@ fn independent_bytecode_capabilities(
                         && scope.instruction() == u32::MAX
                         && matches!(
                             scope.kind(),
-                            polyasm::AlwaysScopeKind::Closure
-                                | polyasm::AlwaysScopeKind::Function
+                            ::polyasm::AlwaysScopeKind::Closure
+                                | ::polyasm::AlwaysScopeKind::Function
                         )
                 })
                 .collect::<Vec<_>>();
@@ -436,12 +436,12 @@ fn independent_bytecode_capabilities(
             );
             roots[0].capabilities()
         }
-        polyasm::Opcode::Const
-        | polyasm::Opcode::Move
-        | polyasm::Opcode::Neg
-        | polyasm::Opcode::Add
-        | polyasm::Opcode::Mul
-        | polyasm::Opcode::Sub => {
+        ::polyasm::Opcode::Const
+        | ::polyasm::Opcode::Move
+        | ::polyasm::Opcode::Neg
+        | ::polyasm::Opcode::Add
+        | ::polyasm::Opcode::Mul
+        | ::polyasm::Opcode::Sub => {
             if instruction.ty.is_float() {
                 portable | (accelerator & !Capability::Verilog.bit())
             } else {
@@ -450,36 +450,36 @@ fn independent_bytecode_capabilities(
         }
         // Compiler-private `DataAddress` is linked into this public Const
         // form before the independent oracle sees the artifact.
-        polyasm::Opcode::Div | polyasm::Opcode::Rem => {
+        ::polyasm::Opcode::Div | ::polyasm::Opcode::Rem => {
             if instruction.ty.is_float() {
                 portable | (accelerator & !Capability::Verilog.bit())
             } else {
                 portable | accelerator
             }
         }
-        polyasm::Opcode::ReinterpretLittle
-        | polyasm::Opcode::ReinterpretBig => match instruction.ty {
-            polyasm::ValueType::F32
-            | polyasm::ValueType::F64
-            | polyasm::ValueType::U32
-            | polyasm::ValueType::U64 => reinterpret,
+        ::polyasm::Opcode::ReinterpretLittle
+        | ::polyasm::Opcode::ReinterpretBig => match instruction.ty {
+            ::polyasm::ValueType::F32
+            | ::polyasm::ValueType::F64
+            | ::polyasm::ValueType::U32
+            | ::polyasm::ValueType::U64 => reinterpret,
             invalid => panic!(
                 "automatic Reinterpret Statement has invalid typed anchor {invalid:?}",
             ),
         },
-        polyasm::Opcode::Not
-        | polyasm::Opcode::And
-        | polyasm::Opcode::Or
-        | polyasm::Opcode::ShiftLeft
-        | polyasm::Opcode::ShiftRight
-        | polyasm::Opcode::Xor
-        | polyasm::Opcode::CompareEq
-        | polyasm::Opcode::CompareGe
-        | polyasm::Opcode::CompareGt
-        | polyasm::Opcode::CompareLe
-        | polyasm::Opcode::CompareLt
-        | polyasm::Opcode::CompareNe => portable | accelerator | integer,
-        polyasm::Opcode::LoadLittle => portable | Capability::Ebpf.bit(),
+        ::polyasm::Opcode::Not
+        | ::polyasm::Opcode::And
+        | ::polyasm::Opcode::Or
+        | ::polyasm::Opcode::ShiftLeft
+        | ::polyasm::Opcode::ShiftRight
+        | ::polyasm::Opcode::Xor
+        | ::polyasm::Opcode::CompareEq
+        | ::polyasm::Opcode::CompareGe
+        | ::polyasm::Opcode::CompareGt
+        | ::polyasm::Opcode::CompareLe
+        | ::polyasm::Opcode::CompareLt
+        | ::polyasm::Opcode::CompareNe => portable | accelerator | integer,
+        ::polyasm::Opcode::LoadLittle => portable | Capability::Ebpf.bit(),
         unsupported => panic!(
             "representative automatic Statement oracle does not silently accept unsupported decoded opcode {unsupported:?}",
         ),
@@ -700,8 +700,8 @@ fn generic_v0_symbol(path: &[&str]) -> String {
 fn generic_compiler_marker_functions_are_detected() {
     for &path in COMPILER_MARKER_PATHS {
         let symbol = generic_v0_symbol(path);
-        let mut module = polyasm::Module::new(1);
-        module.push_function(polyasm::Function::new(
+        let mut module = ::polyasm::Module::new(1);
+        module.push_function(::polyasm::Function::new(
             symbol.clone(),
             vec![],
             None,
@@ -712,7 +712,7 @@ fn generic_compiler_marker_functions_are_detected() {
             .functions()
             .iter()
             .filter(|function| is_compiler_only_item(function.name()))
-            .map(polyasm::Function::name)
+            .map(::polyasm::Function::name)
             .collect::<Vec<_>>();
         assert_eq!(
             survivors,
@@ -726,9 +726,9 @@ fn generic_compiler_marker_functions_are_detected() {
 fn generic_compiler_marker_relocations_are_detected() {
     for &path in COMPILER_MARKER_PATHS {
         let symbol = generic_v0_symbol(path);
-        let stream = polyasm::executable::InstructionStream::new(&[
-            polyasm::executable::InstructionRecord::new(
-                polyasm::executable::Opcode::Nop,
+        let stream = ::polyasm::executable::InstructionStream::new(&[
+            ::polyasm::executable::InstructionRecord::new(
+                ::polyasm::executable::Opcode::Nop,
                 1,
                 1,
                 vec![],
@@ -736,20 +736,20 @@ fn generic_compiler_marker_relocations_are_detected() {
             .unwrap(),
         ])
         .unwrap();
-        let mut executable = polyasm::executable::Image::new(0);
-        executable.push_function(polyasm::executable::Function::defined(
+        let mut executable = ::polyasm::executable::Image::new(0);
+        executable.push_function(::polyasm::executable::Function::defined(
             "safe",
-            polyasm::executable::Linkage::Local,
-            polyasm::executable::CallingConvention::Fast,
+            ::polyasm::executable::Linkage::Local,
+            ::polyasm::executable::CallingConvention::Fast,
             vec![],
             vec![],
             1,
             stream,
-            vec![polyasm::executable::Relocation::new(
+            vec![::polyasm::executable::Relocation::new(
                 0,
                 0,
-                polyasm::executable::RelocationKind::Absolute32,
-                polyasm::executable::RelocationTarget::Function,
+                ::polyasm::executable::RelocationKind::Absolute32,
+                ::polyasm::executable::RelocationTarget::Function,
                 symbol.clone(),
                 0,
                 0,
@@ -761,7 +761,7 @@ fn generic_compiler_marker_relocations_are_detected() {
             .iter()
             .flat_map(|function| function.relocations())
             .filter(|relocation| is_compiler_only_item(relocation.name()))
-            .map(polyasm::executable::Relocation::name)
+            .map(::polyasm::executable::Relocation::name)
             .collect::<Vec<_>>();
         assert_eq!(
             survivors,

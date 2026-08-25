@@ -81,7 +81,7 @@ impl<'code, 'context> Machine<'code, 'context> {
     ) -> Result<()> {
         let number = u16::try_from(number)
             .ok()
-            .and_then(polyasm::Syscall::from_number)
+            .and_then(::polyasm::Syscall::from_number)
             .ok_or_else(|| self.error(ErrorKind::UnsupportedSyscall, pc))?;
         let count = usize::try_from(instruction.offset)
             .ok()
@@ -106,10 +106,10 @@ impl<'code, 'context> Machine<'code, 'context> {
         let range = request.memory();
         let memory = &mut self.context.memory.as_mut_slice()[range];
         let memory = match number {
-            polyasm::Syscall::EdmaRead | polyasm::Syscall::EpipeReceive => {
+            ::polyasm::Syscall::EdmaRead | ::polyasm::Syscall::EpipeReceive => {
                 SyscallBuffer::GuestWrite(memory)
             }
-            polyasm::Syscall::EdmaWrite | polyasm::Syscall::EpipeSend => {
+            ::polyasm::Syscall::EdmaWrite | ::polyasm::Syscall::EpipeSend => {
                 SyscallBuffer::GuestRead(memory)
             }
         };

@@ -13,16 +13,16 @@
 # attributable to the zero-copy design.
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"   # production = release + fat LTO
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"   # bench = release + fat LTO, opt-level 3, debug symbols kept, unstripped
 OUT="$REPO/target/experiments/raw"                       # result data only
-BIN="$REPO/target/production"                            # cargo-built exp-* bins
+BIN="$REPO/target/release"                            # cargo-built exp-* bins
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$TMP" "$OUT"
 . "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"
 K="${K_V5:-30}"; STREAM="${STREAM:-268435456}"   # 256 MiB
 now(){ date +%s.%N; }; elapsed(){ awk -v a="$1" -v b="$2" 'BEGIN{printf "%.6f",b-a}'; }
 
-echo "== building fnvfold (production profile = release + fat LTO, matches methodology) =="
-cargo build -p cxl-experiments --profile production --bin exp-fnvfold 2>&1 | tail -1
+echo "== building fnvfold (bench profile = release + fat LTO, opt-level 3, unstripped; matches methodology) =="
+cargo build -p cxl-experiments --profile bench --bin exp-fnvfold 2>&1 | tail -1
 [ -x "$BIN/exp-fnvfold" ] || { echo "FATAL: exp-fnvfold build failed"; exit 1; }
 
 BIG="$TMP/big.bin"; head -c "$STREAM" /dev/urandom > "$BIG"; cat "$BIG" >/dev/null

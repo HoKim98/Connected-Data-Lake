@@ -321,8 +321,9 @@ fn failure(kind: ErrorKind, function: u32, pc: u32) -> Error {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
     use crate::{PAGE_SIZE, portable::memory::Memory};
+
+    use super::*;
 
     #[derive(Default)]
     struct RecordingHost {

@@ -332,11 +332,12 @@ mod tests {
 
     use alloc::vec;
 
-    use super::*;
     use crate::{
         DebugProjection, DebugRange, DebugScope, DebugVariable, Function,
         Instruction, encode,
     };
+
+    use super::*;
 
     #[test]
     fn rejects_limit_and_impossible_body_before_allocation() {

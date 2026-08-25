@@ -26,13 +26,13 @@ pub struct RunRow {
 
 fn empty_u32<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
 where
-    D: serde::Deserializer<'de>,
+    D: ::serde::Deserializer<'de>,
 {
     let value = String::deserialize(deserializer)?;
     if value.is_empty() {
         Ok(None)
     } else {
-        value.parse().map(Some).map_err(serde::de::Error::custom)
+        value.parse().map(Some).map_err(::serde::de::Error::custom)
     }
 }
 

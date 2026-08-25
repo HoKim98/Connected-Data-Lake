@@ -2,6 +2,7 @@
 rustdocflags = []
 rustflags = [
     "--cfg=tokio_unstable",
+    "--check-cfg=cfg(target_abi, values(\"polyasm\"))",
     "-Zexport-executable-symbols",
     "-Zhigher-ranked-assumptions",
 ]

@@ -49,22 +49,6 @@ pub(super) struct Program {
 }
 
 impl Program {
-    #[inline]
-    pub(super) fn instruction(
-        &self,
-        pc: u32,
-    ) -> Option<(&Function, &Instruction)> {
-        let function = self.functions.get(
-            self.functions
-                .partition_point(|function| function.start <= pc)
-                .checked_sub(1)?,
-        )?;
-        if pc >= function.end {
-            return None;
-        }
-        Some((function, function.instruction(pc)?))
-    }
-
     pub(super) fn function_by_pc(&self, pc: u32) -> Option<&Function> {
         self.functions
             .binary_search_by_key(&pc, |function| function.start)
@@ -87,6 +71,22 @@ impl Program {
                     .then(|| Id::from_byte(instruction.aux as u8))
                     .flatten()
             })
+    }
+
+    #[inline]
+    pub(super) fn instruction(
+        &self,
+        pc: u32,
+    ) -> Option<(&Function, &Instruction)> {
+        let function = self.functions.get(
+            self.functions
+                .partition_point(|function| function.start <= pc)
+                .checked_sub(1)?,
+        )?;
+        if pc >= function.end {
+            return None;
+        }
+        Some((function, function.instruction(pc)?))
     }
 }
 

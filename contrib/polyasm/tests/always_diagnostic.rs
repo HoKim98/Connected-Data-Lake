@@ -10,7 +10,7 @@ static RUSTC_INVOCATION: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn reports_a_dedicated_always_proof_failure() {
-    let dependencies = std::env::current_exe()
+    let dependencies = ::std::env::current_exe()
         .unwrap()
         .parent()
         .unwrap()
@@ -51,7 +51,7 @@ fn rejected() { require::<Proof<StaticClock, arch::Polyasm>>(); }
 
 #[test]
 fn proof_has_no_safe_default_construction() {
-    let dependencies = std::env::current_exe()
+    let dependencies = ::std::env::current_exe()
         .unwrap()
         .parent()
         .unwrap()
@@ -85,7 +85,7 @@ fn rejected() {
 
 #[test]
 fn proof_can_only_be_assumed_at_the_explicit_unsafe_boundary() {
-    let dependencies = std::env::current_exe()
+    let dependencies = ::std::env::current_exe()
         .unwrap()
         .parent()
         .unwrap()
@@ -118,10 +118,10 @@ fn compile_source(
     dependencies: &Path,
     library: &Path,
     source: &[u8],
-) -> std::process::Output {
-    let output_directory = std::env::temp_dir().join(format!(
+) -> ::std::process::Output {
+    let output_directory = ::std::env::temp_dir().join(format!(
         "polyasm-always-diagnostic-{}-{}",
-        std::process::id(),
+        ::std::process::id(),
         RUSTC_INVOCATION.fetch_add(1, Ordering::Relaxed),
     ));
     fs::create_dir(&output_directory).unwrap();

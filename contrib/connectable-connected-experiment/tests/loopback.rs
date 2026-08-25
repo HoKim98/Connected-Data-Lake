@@ -10,9 +10,9 @@ fn complete_loopback_matrix_is_diagnostic_and_separates_boundaries() {
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
-    let root = std::env::temp_dir().join(format!(
+    let root = ::std::env::temp_dir().join(format!(
         "connectable-connected-integration-{}-{unique}",
-        std::process::id()
+        ::std::process::id()
     ));
     let fixture = root.join("fixture.log");
     let results = root.join("results");

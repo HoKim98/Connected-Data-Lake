@@ -24,7 +24,7 @@ crate-type = ["cdylib", "rlib"]
 
 [features]
 default = []
-std = ["byte-unit/std", "bytes/std", "wasm-direct-core/std"]
+std = ["byte-unit/std", "wasm-direct-core/std"]
 tracing = ["wasm-direct-core/tracing"]
 
 # Debugging
@@ -40,8 +40,8 @@ wasm-direct-core = { workspace = true, features = [
     "epipe-filesrc",
     "epipe-grep",
     "epipe-interpolate",
+    "epipe-runtime",
     "macros",
 ] }
 
 byte-unit = { workspace = true }
-bytes = { workspace = true }

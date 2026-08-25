@@ -34,12 +34,12 @@ fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
 }
 
 fn main() {
-    let path = std::env::args().nth(1).expect("usage: mmapfold <file>");
+    let path = ::std::env::args().nth(1).expect("usage: mmapfold <file>");
     let f = File::open(&path).expect("open");
     let len = f.metadata().expect("stat").len() as usize;
     let p = unsafe {
         mmap(
-            std::ptr::null_mut(),
+            ::std::ptr::null_mut(),
             len,
             PROT_READ,
             MAP_PRIVATE,
@@ -48,7 +48,7 @@ fn main() {
         )
     };
     assert!(p as isize != MAP_FAILED, "mmap failed");
-    let slice = unsafe { std::slice::from_raw_parts(p as *const u8, len) };
+    let slice = unsafe { ::std::slice::from_raw_parts(p as *const u8, len) };
     let h = fnv1a(0xcbf2_9ce4_8422_2325, slice); // read in place: 0 boundary copies
     unsafe { munmap(p, len) };
     println!("{h:016x}");

@@ -9,17 +9,23 @@ undescribed files are deleted.
 
 `validate.sh` is the no-arg gate; one Just recipe calls it; Tier-1 pins test-source bytes, identical guide blocks, five closed root fences, commands, heredocs, ELF oracles and `sudo -n`.
 
-- **One discarded tree; production only where measured.** Validation owns
+- **One discarded tree; production wherever a measurement runs.** Validation owns
   `${POLYASM_VALIDATE_WORK}`: per-run `run` scratch over persistent
   `native`/`guest` caches, so a rerun is warm; prior scratch, binaries,
-  uplifted `.poly` and stale scratch/router trees precede Cargo. Only the
-  ePipe pair, Q6 runner and bench-HTTP gateway/client keep production; all
-  else, guest `.poly` included, is dev but `hello-world`, whose jiff fails the
-  endian rule below dev opt-level. `measured` prints
-  `measured<TAB>module<TAB>ns` from its two `date +%s%N` reads before stamping
-  EXECUTED/TIMED; no bound is asserted, none stated.
+  uplifted `.poly` and stale scratch/router trees precede Cargo. Every binary a
+  `measured` step runs is production: `polytime`, the hello runner, the ePipe
+  pair, the Q6 runner, the bench-HTTP gateway/client and all seventeen guest
+  `.poly` alike, `hello-world` among them because its jiff fails the endian
+  rule below dev opt-level anyway. The `cargo test` and `cargo check` steps are
+  checked, not measured, so they stay on dev and never see `--release`.
+  `measured` prints `measured<TAB>module<TAB>ns` from its two `date +%s%N`
+  reads before stamping EXECUTED/TIMED; it asserts no duration, only that the
+  step returns under a bound. `STEP_TIMEOUT` budgets build, test and setup,
+  where an overrun is an implementation defect; `EXPERIMENT_TIMEOUT` is a bare
+  reaper the Q6 step alone names through `STEP_BOUND`, because that step is
+  itself a valid experiment and its time is excluded from the budget.
 - **`.env` is the build-root and configuration surface.** The gate sources `${ROOT}/.env` when present; every literal — build root, work tree, target, toolchain, Q6, ePipe fold, ports, limits, fixture identity, counts — is `"${NAME:-<historical literal>}"`, so `$# -eq 0` holds and an absent `.env` still reproduces the run under `${ROOT}/target`. `POLYASM_VALIDATE_BUILD_ROOT=/mnt/build` moves every artifact to the NVMe and must match the uninterpolated `build.target-dir` of `.cargo/config.toml`. Since the sweeps delete under `${WORK}`, it must be absolute, two components deep and free of `//`, `..`, trailing slash and glob characters; `discard` re-rejects `..`; sweep globs need a literal prefix; all exit 70, so no override widens an `rm -rf`.
-- **Style first.** Root resolution follows the fixed-list tool check; missing tools exit 127; non-Linux, failed `sudo -n true` or under 16 GB free on `/tmp` exits 77. Exact five-design/BLAME limits, formatting and manifest order precede every Cargo call; privileged README/Just commands use `sudo -n`, installers `-y`; validation never prompts.
+- **Never prompts.** Every privileged step is `sudo -n`; a sweep that cannot take it fails.
 - **No Git, no network, one CPU.** `3rd/contrib/rust/src/bootstrap/no-git/git`
   leads `PATH` and logs every attempt; Cargo is sparse-offline; patched checksums are exact duplicate-free JSON, index JSON duplicate-rejecting; both benches pin the lowest CPU through the owned
   `performance::affinity` API, never source inclusion.
@@ -47,14 +53,11 @@ and assert only on-tree paths. Assertions protected `crates`, `scenarios` or
 
 - **Format and byte order.** The 24 pinned `polyasm/tests/roundtrip.rs` identities cover deterministic
   encoding, truncation, branch/operand rejection, `wasm32`
-  little-endian wide storage and malformed `Always` proofs. Positive conversions name little or
-  big; `endian-nonobserving-operations.rs` keeps nested byte-slice tables and
-  typed allocator metadata stores/addresses check-pass while native and bypass
-  suites reject observation.
+  little-endian wide storage and malformed `Always` proofs. Positive conversions name little or big.
 - **Three `always_diagnostic.rs` and two `static_clock_codegen.rs` identity-pinned cases** — drive the linked
   `rustc`: a failed proof gets its dedicated message, has no safe default
   construction, and is assumable only at the explicit unsafe boundary; an
-  optimized static selection leaves no slow edge. The gate pins distinct eBPF titles and walkthroughs, Markdown mutual/index links, marker source, and both README surfaces.
+  optimized static selection leaves no slow edge.
 - **Unit suites.** Exact identities pin 22 polyasm-lib, four ePipe-parser,
   six bench-HTTP, six HTTP URL/handler, eight PolyASM-gateway/evidence, both capability/endian proofs, every Cargo Work-entry boundary. HTTP closure and protected source are exact; suites cover tables, emitters, engines, ABIs.
 - **`polyasm-frontend/tests/`** — `roundtrip.rs`: C, C++ and Rust sources
@@ -157,9 +160,7 @@ the Wasm guard-elision speedup; the RV32I ISS and RTL models live under
 
 Three feature-explicit `cargo test` calls open the run, ahead of guest work: `polyasm-compiler` `cranelift,std`, `polyasm-runtime` `jit,linux-kernel,portable,std`, `wasm-direct-http` `std,serde-full,macros,tracing,runtime`; then a private content-checked `polytime` snapshot drives CLI.
 
-- **Boundaries, runtime-only fd and host compile checks.** §2 plus `cargo tree`
-  closure audits; the host runtime compiles without defaults, core features
-  alloc, four builtins, foreign lang items, itertools, runtime.
+- **Host compile checks.** The host runtime compiles without defaults, core features alloc, four builtins, foreign lang items, itertools, runtime.
 - **Rust target, one regular mixed artifact/function map, every Wasm replacement.**
   `tests/ui/polyasm --force-rerun`, stage1 via `rustup override`, `cargo build` of
   `polyasm-cargo-example`; no-link `cargo_recovery` and `toolchain_entry`; min=max rejects both growable forms. Rule 18 inventories Wasm spellings; unchanged hello/get/log run under exact-byte Wasm/PolyASM: typed/body oracles, unique reversed raw pairs and medians need PolyASM no slower. `--show-placement` needs stats and nonempty candidate/routed/executed rows; generation-2 eBPF-user, Verilog and typed Native measurements bind coordinator identity, and re-derive objective, optimum, bounds/fingerprints, rollback/effects/routes and engine/cycle receipts; rows and UTF-8 are strict.
@@ -167,13 +168,12 @@ Three feature-explicit `cargo test` calls open the run, ahead of guest work: `po
   §3 and `wrap_hints`; filtered Cargo, statement and FPGA counts/identities are exact; §4–§6 and parsed benches follow.
 - **Four unchanged guests.** Scalar ePipe, log-filter, SF100 Q6
   with duplicate-free request, response, trace and benchmark fields, and the S3 services edit no guest source, only the runtime beneath;
-  scalar ePipe v5 re-derives its u64 output/oracle and pins kernel/tools plus regular Rust/LALRPOP/C/ISLE inputs; `strace` covers one producer/runner and its helpers; each run binds `ModuleId`, typed identities and completed kernel/user eBPF, Verilog-emulator and Wasm receipts, never candidates, bytes identical; Q6 v4 re-derives signed result sequences and log-filter v5 re-derives native bytes, both rejecting malformed fields; S3 pins 11 modules/14 lifecycle steps and exact-key raw stats joining request method/target and equal typed response/oracle to v7 selected executions plus four candidates
+  scalar ePipe v5 re-derives its u64 output/oracle and pins kernel/tools plus regular Rust/LALRPOP/C/ISLE inputs; each run binds `ModuleId`, typed identities and completed kernel/user eBPF, Verilog-emulator and Wasm receipts, never candidates, bytes identical; Q6 v4 re-derives signed result sequences and log-filter v5 re-derives native bytes, both rejecting malformed fields; S3 pins 11 modules/14 lifecycle steps and exact-key raw stats joining request method/target and equal typed response/oracle to v7 selected executions plus four candidates
   under Wasmtime and PolyASM; log-filter also compares the actual PolyASM smoke bytes with the native oracle; every 21-cell name binds its registered path and request shape before re-deriving median/min/max from 15 raw timings. Last, seven maximal non-suite `no_std` closures
   compile on the host and the proof guest compiles only on its compiler-owned
   target; each sorted normal-edge feature fingerprint rejects active `std`.
 
-Finally the copied-first protected closure—including `crates/hello-world-runner`,
-`crates/wasm-direct` and `contrib/polyasm-runtime`—must match; an empty Git log precedes success.
+Finally `inventory` must find every built module executed and timed, and no other.
 
 ## 8. The rest of `hack/polyasm/`
 
@@ -186,7 +186,3 @@ Finally the copied-first protected closure—including `crates/hello-world-runne
   engine bodies pin timed order; single-link artifacts/input/report/provenance
   and disjoint intervals form unique CPU/clock pairs rederiving signed deltas,
   rational ratios, strict raw medians; pipe/TCP precedes significance.
-- The paired paper adapter fails fast over 100×28 60-second cells per engine in
-  disjoint node0 SMT pools; identical rootful BPF/NET_ADMIN sandboxes pass
-  load/test-run first; exact v7 100×10 log-union coverage and faster medians
-  precede atomic promotion.

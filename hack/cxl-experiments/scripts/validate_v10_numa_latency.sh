@@ -8,7 +8,7 @@
 # (E10 real CXL fabric ordering stays out of scope; this is a latency proxy only).
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"; BIN="$REPO/target/production"
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"; BIN="$REPO/target/release"
 OUT="$REPO/target/experiments/raw"; TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$TMP" "$OUT"
 . "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"
 K="${K_V10:-30}"; STREAM="${STREAM:-268435456}"; REGION="${REGION:-16M}"; CPUNODE="${CPUNODE:-0}"

@@ -1,0 +1,96 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: lakehouse-runtime-mn01
+  namespace: indis26-lakehouse-q6-20260825-mn01
+  labels:
+    app.kubernetes.io/name: indis26-lakehouse-runtime
+spec:
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  nodeName: 05e576df-7d12-1000-a4cc-d8c497a2b87d
+  restartPolicy: Never
+  securityContext:
+    fsGroup: 10001
+    fsGroupChangePolicy: OnRootMismatch
+    runAsGroup: 10001
+    runAsNonRoot: true
+    runAsUser: 10001
+    seccompProfile: {type: RuntimeDefault}
+  terminationGracePeriodSeconds: 20
+  containers:
+    - name: versitygw-readonly
+      image: harbor.mobilex.kr/ghcr.io/versity/versitygw:v1.4.1
+      imagePullPolicy: Never
+      args: ["--port", ":7070", "--health", "/health", "--readonly", "posix", "--nometa", "/data"]
+      env:
+        - name: ROOT_ACCESS_KEY
+          valueFrom: {secretKeyRef: {name: lakehouse-s3-credentials, key: access-key-id}}
+        - name: ROOT_SECRET_KEY
+          valueFrom: {secretKeyRef: {name: lakehouse-s3-credentials, key: secret-access-key}}
+      ports: [{name: s3, containerPort: 7070, protocol: TCP}]
+      startupProbe:
+        httpGet: {path: /health, port: s3}
+        failureThreshold: 30
+        periodSeconds: 2
+      readinessProbe:
+        exec:
+          command: ["/bin/sh","-ec","awk '$2 ~ /:1B9E$/ && $4 == \"0A\" { ready=1 } END { exit !ready }' /proc/net/tcp /proc/net/tcp6"]
+        periodSeconds: 5
+      resources:
+        requests: {cpu: "4", memory: 4Gi}
+        limits: {cpu: "16", memory: 16Gi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+      volumeMounts: [{name: lake, mountPath: /data, readOnly: true}]
+    - name: wasm-result-return
+      image: harbor.mobilex.kr/docker.io/indis26/lakehouse-q6-storage:r06
+      imagePullPolicy: Never
+      command: ["/usr/bin/tini", "--", "/opt/indis26/result-return-server"]
+      args:
+        - --module
+        - /opt/indis26/q6.wasm
+        - --peer-probe-addr
+        - 0.0.0.0:7071
+        - --addr
+        - 0.0.0.0:9000
+        - --backlog
+        - "256"
+        - --max-local-threads
+        - "8"
+        - --edma-kind
+        - io-uring
+        - --io-uring-capacity
+        - "1024"
+      workingDir: /data/indis26
+      env:
+        - name: INDIS26_TRACE_ROOT
+          value: /trace
+      ports:
+        - {name: result-return, containerPort: 9000, protocol: TCP}
+        - {name: peer-probe, containerPort: 7071, protocol: TCP}
+      startupProbe:
+        exec:
+          command: ["/bin/sh","-ec","awk '$2 ~ /:2328$/ && $4 == \"0A\" { ready=1 } END { exit !ready }' /proc/net/tcp /proc/net/tcp6"]
+        failureThreshold: 30
+        periodSeconds: 2
+      readinessProbe:
+        exec:
+          command: ["/bin/sh","-ec","awk '$2 ~ /:2328$/ && $4 == \"0A\" { ready=1 } END { exit !ready }' /proc/net/tcp /proc/net/tcp6"]
+        periodSeconds: 5
+      resources:
+        requests: {cpu: "8", memory: 12Gi}
+        limits: {cpu: "24", memory: 48Gi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        capabilities: {drop: ["ALL"]}
+        seccompProfile: {type: Unconfined}
+      volumeMounts:
+        - {name: lake, mountPath: /data, readOnly: true}
+        - {name: trace, mountPath: /trace}
+  volumes:
+    - name: lake
+      persistentVolumeClaim: {claimName: iceberg-q6-mn01, readOnly: true}
+    - name: trace
+      emptyDir: {sizeLimit: 2Gi}

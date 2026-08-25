@@ -1,30 +1,36 @@
 use hyperlight_host::{MultiUseSandbox, UninitializedSandbox};
 
-fn main() -> hyperlight_host::Result<()> {
-    // Create an uninitialized sandbox with a guest binary
-    let path = "./target/x86_64-hyperlight-none/debug/demo-hyperlight-guest";
+/// Guest binary used when the caller names none.
+const DEFAULT_GUEST_PATH: &str =
+    "./target/x86_64-hyperlight-none/debug/demo-hyperlight-guest";
+
+fn main() -> ::hyperlight_host::Result<()> {
+    // create an uninitialized sandbox with a guest binary; the first
+    // argument names it, so no one build layout is baked in
+    let path = ::std::env::args()
+        .nth(1)
+        .unwrap_or_else(|| DEFAULT_GUEST_PATH.to_owned());
     let mut uninitialized_sandbox = UninitializedSandbox::new(
-        hyperlight_host::GuestBinary::FilePath(path.to_string()),
+        ::hyperlight_host::GuestBinary::FilePath(path),
         None, // default configuration
     )?;
 
-    // Registering a host function makes it available to be called by the guest
+    // register a host function to make it available to be called by the guest
+    // note: this function is unused by the guest code below, it is just here
+    // for demonstration purposes
     uninitialized_sandbox.register("wasm-direct::add", |a: i32, b: i32| {
         let c = a.wrapping_add(b);
         Ok(c)
     })?;
-    // Note: This function is unused by the guest code below, it's just here for
-    // demonstration purposes
 
-    // Initialize sandbox to be able to call host functions
+    // initialize the sandbox to be able to call host functions
     let mut multi_use_sandbox: MultiUseSandbox =
         uninitialized_sandbox.evolve()?;
 
-    // Call a function in the guest
+    // call a function in the guest; in order to call a function it first must
+    // be defined in the guest and exposed so that the host can call it
     let a: i32 = 2;
     let b: i32 = 3;
-    // in order to call a function it first must be defined in the guest and
-    // exposed so that the host can call it
     let expected = a.wrapping_add(b);
 
     let args = (a, b);

@@ -55,7 +55,7 @@ fn ordered_reinterpret_lowers_to_one_typed_clif_bitcast() {
     function.registers.push(ValueType::U32);
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Unary {
-            operator: UnaryOperator::Reinterpret(polyasm::ByteOrder::Big),
+            operator: UnaryOperator::Reinterpret(::polyasm::ByteOrder::Big),
             ty: ValueType::U32,
             dst: 1,
             src: 0,

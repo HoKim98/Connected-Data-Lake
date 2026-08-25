@@ -1,3 +1,6 @@
+#![feature(generic_const_exprs)]
+#![allow(incomplete_features)]
+#![feature(more_qualified_paths)]
 #![feature(str_from_raw_parts)]
 #![feature(type_alias_impl_trait)]
 #![no_std]
@@ -5,9 +8,8 @@
 use core::str;
 
 use byte_unit::Byte;
-use bytes::Bytes;
 use wasm_direct_core::{
-    epipe::{AnonymousNodeInstance, Node, builtins},
+    epipe::{AnonymousNodeInstance, EPipeBuf, StaticElement, builtins},
     fd::RawFd,
     futures::{Stream, TryStreamExt},
     primitive::U64Primitive,
@@ -16,21 +18,25 @@ use wasm_direct_core::{
 
 /// Creates a log filtering pipeline.
 pub fn build_pipeline<'a>(
-    src: impl Stream<Item = Result<Bytes>> + 'static,
+    src: impl Stream<Item = Result<EPipeBuf>> + 'static,
     pattern: &str,
-) -> impl Stream<Item = Result<Bytes>> + 'a {
+) -> impl Stream<Item = Result<EPipeBuf>> + 'a {
     // grep pattern={pattern}
-    let node = builtins::Grep {
-        pattern: pattern.into(),
-    };
-    let src = node.call([AnonymousNodeInstance::new(src)]);
+    let src = AnonymousNodeInstance::call::<builtins::Grep>(
+        <builtins::Grep as StaticElement>::Template {
+            pattern: pattern.into(),
+        },
+        [AnonymousNodeInstance::new(src)],
+    );
 
     // interpolate
-    let node = builtins::Interpolate {
-        sep: "\n".into(),
-        tail: Some(true),
-    };
-    let src = node.call([AnonymousNodeInstance::new(src)]);
+    let src = AnonymousNodeInstance::call::<builtins::Interpolate>(
+        <builtins::Interpolate as StaticElement>::Template {
+            sep: "\n".into(),
+            tail: Some(true),
+        },
+        [src],
+    );
 
     // complete
     src
@@ -44,19 +50,23 @@ pub async fn pipe(
     pattern: &str,
 ) -> Result<()> {
     // fdsrc fd={src} chunk-size={chunk_size}
-    let node = builtins::FdSrc {
-        fd: src,
-        chunk_size: Byte::from_u64(chunk_size.to_u64()),
-        nonblock: None,
-    };
-    let src = node.call([]);
+    let src = AnonymousNodeInstance::call::<builtins::FdSrc>(
+        <builtins::FdSrc as StaticElement>::Template {
+            fd: src,
+            chunk_size: Byte::from_u64(chunk_size.to_u64()),
+            nonblock: None,
+        },
+        [],
+    );
 
     // create a pipeline
     let src = build_pipeline(src, pattern);
 
     // fdsink fd={dst}
-    let node = builtins::FdSink { fd: dst };
-    let src = node.call([AnonymousNodeInstance::new(src)]);
+    let src = AnonymousNodeInstance::call::<builtins::FdSink>(
+        <builtins::FdSink as StaticElement>::Template { fd: dst },
+        [AnonymousNodeInstance::new(src)],
+    );
 
     // wait
     src.map_ok(|_| ()).try_collect().await
@@ -78,33 +88,27 @@ async fn pipe_export(
 #[::wasm_direct_core::export(namespace = "scenario", name = "log-filter-bench")]
 async fn pipe_bench() -> Result<()> {
     // filesrc path={path}
-    let node = builtins::FileSrc {
-        path: "Cargo.toml".try_into()?,
-        chunk_size: Byte::from_u64(0), // inherit
-        size: Byte::from_u64(0),       // inherit
-    };
-    let src = node.call([]);
+    let src = AnonymousNodeInstance::call::<builtins::FileSrc>(
+        <builtins::FileSrc as StaticElement>::Template {
+            path: "Cargo.toml".try_into()?,
+            chunk_size: Byte::from_u64(0), // inherit
+            size: Byte::from_u64(0),       // inherit
+        },
+        [],
+    );
 
-    // grep pattern={pattern}
-    let node = builtins::Grep {
-        pattern: "wasm-direct".into(),
-    };
-    let src = node.call([AnonymousNodeInstance::new(src)]);
-
-    // interpolate
-    let node = builtins::Interpolate {
-        sep: "\n".into(),
-        tail: Some(true),
-    };
-    let src = node.call([AnonymousNodeInstance::new(src)]);
+    // create a pipeline
+    let src = build_pipeline(src, "wasm-direct");
 
     // filesink path={path}
-    let node = builtins::FileSink {
-        create: false,
-        path: "/dev/null".try_into()?,
-        mkdir: false,
-    };
-    let src = node.call([AnonymousNodeInstance::new(src)]);
+    let src = AnonymousNodeInstance::call::<builtins::FileSink>(
+        <builtins::FileSink as StaticElement>::Template {
+            create: false,
+            path: "/dev/null".try_into()?,
+            mkdir: false,
+        },
+        [AnonymousNodeInstance::new(src)],
+    );
 
     // wait
     src.map_ok(|_| ()).try_collect().await

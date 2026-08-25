@@ -26,7 +26,7 @@ macro_rules! invoke {
                 $count => {
                     let function: unsafe extern "C" fn(
                         $(invoke!(@type $index)),*
-                    ) -> $result = core::mem::transmute($pointer);
+                    ) -> $result = ::core::mem::transmute($pointer);
                     function($(($values)[$index]),*)
                 }
             )*
@@ -76,7 +76,7 @@ pub struct JitFunction {
 
 impl JitFunction {
     /// Compiles one pure 64-bit-integer function for the current host.
-    pub fn compile(module: &polyasm::Module, function: u32) -> Result<Self> {
+    pub fn compile(module: &::polyasm::Module, function: u32) -> Result<Self> {
         let source = module
             .functions()
             .get(function as usize)
@@ -187,6 +187,7 @@ mod tests {
     extern crate alloc;
 
     use alloc::{vec, vec::Vec};
+
     use polyasm::{
         ALWAYS_CAPABILITY_MASK, Function, Instruction, Module, Opcode,
     };

@@ -17,6 +17,8 @@ where
     manifest: Vec<u8>,
     state_phy: *mut c_void,
     state_virt: u32,
+    /// The exact failure that produced the current `Trapped` lifecycle.
+    trap: Option<Error>,
     work: Work,
     #[cfg(feature = "compiler")]
     evidence: WorkExecutionEvidence,
@@ -117,6 +119,7 @@ where
             manifest: work.manifest().to_vec(),
             state_phy,
             state_virt,
+            trap: None,
             work,
             #[cfg(feature = "compiler")]
             evidence: WorkExecutionEvidence::default(),
@@ -215,7 +218,7 @@ where
     pub fn refresh_placement<S>(
         &mut self,
         source: &mut S,
-    ) -> core::result::Result<Option<AdaptiveUpdate>, AdaptiveError<S::Error>>
+    ) -> ::core::result::Result<Option<AdaptiveUpdate>, AdaptiveError<S::Error>>
     where
         S: MetricStream,
     {
@@ -337,6 +340,16 @@ where
     #[inline]
     pub const fn is_hybrid(&self) -> bool {
         self.instance.is_hybrid()
+    }
+
+    /// Returns the exact failure that trapped this work, with its location.
+    ///
+    /// The `GuestWorkHandle` bridge can only report a category, so a caller
+    /// that knows it is driving PolyASM reads the failing function and
+    /// instruction here.
+    #[inline]
+    pub const fn trap(&self) -> Option<Error> {
+        self.trap
     }
 
     /// Returns lifecycle-accumulated execution evidence detached from the work.
@@ -554,13 +567,26 @@ where
 
     #[cfg(feature = "compiler")]
     fn record_execution(&mut self, function: u32, backend_before: usize) {
-        let candidate_availability =
-            self.instance.candidate_availability().to_vec();
+        // Availability and preparations are the same values for every
+        // invocation of one committed plan, and a poll loop records one
+        // invocation per `Poll`, so cloning them per invocation grew the host
+        // heap without bound. Each is instead shared with the preceding
+        // invocation whenever that one still holds exactly the current
+        // contents, so what every invocation reports is unchanged and a new
+        // allocation is made only when the recorded value actually differs.
+        let previous = self.evidence.invocations.last();
+        let candidate_availability = share_slice(
+            previous.map(|invocation| &invocation.candidate_availability),
+            self.instance.candidate_availability(),
+        );
         let demand_roots = self.instance.demand_roots().to_vec();
         let placement = self.instance.placement_evidence().cloned();
         let module_id = self.instance.module_id();
         let plan_epoch = self.instance.plan_epoch();
-        let preparations = self.instance.region_preparations().to_vec();
+        let preparations = share_slice(
+            previous.map(|invocation| &invocation.preparations),
+            self.instance.region_preparations(),
+        );
         let backend = self.instance.backend_executions();
         let backend = if backend_before <= backend.len() {
             backend[backend_before..].to_vec()
@@ -639,7 +665,10 @@ where
                         self.lifecycle = Lifecycle::Ready;
                         GuestPoll::Ready
                     }
-                    Err(_) => GuestPoll::Trap,
+                    Err(error) => {
+                        self.trap = Some(error);
+                        GuestPoll::Trap
+                    }
                 }
             }
         }
@@ -664,10 +693,18 @@ where
                         self.lifecycle = Lifecycle::Ready;
                         GuestPoll::Ready
                     }
-                    Err(_) => GuestPoll::Trap,
+                    Err(error) => {
+                        self.trap = Some(error);
+                        GuestPoll::Trap
+                    }
                 }
             }
         }
+    }
+
+    #[inline]
+    fn trap_reason(&mut self) -> Option<::wasm_direct_core::error::Error> {
+        self.trap.map(Into::into)
     }
 
     #[inline]
@@ -709,6 +746,21 @@ where
             self.deallocated = true;
             let _ = self.invoke(Role::Dealloc);
         }
+    }
+}
+
+/// Returns the current contents, reusing `previous` when it already holds them.
+///
+/// Equality is the whole test, so the returned value is always exactly
+/// `current`; sharing changes only how many allocations one lifecycle keeps.
+#[cfg(feature = "compiler")]
+fn share_slice<T>(previous: Option<&Arc<[T]>>, current: &[T]) -> Arc<[T]>
+where
+    T: Clone + PartialEq,
+{
+    match previous {
+        Some(previous) if previous.as_ref() == current => Arc::clone(previous),
+        _ => Arc::from(current),
     }
 }
 

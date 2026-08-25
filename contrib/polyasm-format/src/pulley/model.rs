@@ -102,10 +102,10 @@ stable_enum! {
 /// One typed parameter or result in a Pulley function signature.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AbiParam {
-    pub(super) extension: AbiExtension,
-    pub(super) purpose: AbiPurpose,
-    pub(super) struct_size: u32,
-    pub(super) ty: AbiType,
+    extension: AbiExtension,
+    purpose: AbiPurpose,
+    struct_size: u32,
+    ty: AbiType,
 }
 
 impl AbiParam {
@@ -159,13 +159,13 @@ impl AbiParam {
 /// One relocation in function code or initialized data.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Relocation {
-    pub(super) addend: i64,
-    pub(super) kind: RelocationKind,
-    pub(super) name: String,
-    pub(super) offset: u32,
-    pub(super) target: RelocationTarget,
-    pub(super) target_index: u32,
-    pub(super) target_offset: u32,
+    addend: i64,
+    kind: RelocationKind,
+    name: String,
+    offset: u32,
+    target: RelocationTarget,
+    target_index: u32,
+    target_offset: u32,
 }
 
 impl Relocation {
@@ -234,18 +234,38 @@ impl Relocation {
     }
 }
 
+/// Test-only mutators that malform one relocation field at a time.
+///
+/// A fail-closed test must break exactly one invariant, so the owning type
+/// declares each permitted mutation instead of publishing its fields. No
+/// production build compiles this block.
+#[cfg(test)]
+impl Relocation {
+    pub(super) fn set_name(&mut self, name: &str) {
+        self.name = String::from(name);
+    }
+
+    pub(super) const fn set_offset(&mut self, offset: u32) {
+        self.offset = offset;
+    }
+
+    pub(super) const fn set_target(&mut self, target: RelocationTarget) {
+        self.target = target;
+    }
+}
+
 /// One function record in a Pulley32 image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
-    pub(super) alignment: u32,
-    pub(super) call_conv: CallConv,
-    pub(super) code: Vec<u8>,
-    pub(super) linkage: Linkage,
-    pub(super) name: String,
-    pub(super) params: Vec<AbiParam>,
-    pub(super) relocations: Vec<Relocation>,
-    pub(super) returns: Vec<AbiParam>,
-    pub(super) syscall_id: Option<u8>,
+    alignment: u32,
+    call_conv: CallConv,
+    code: Vec<u8>,
+    linkage: Linkage,
+    name: String,
+    params: Vec<AbiParam>,
+    relocations: Vec<Relocation>,
+    returns: Vec<AbiParam>,
+    syscall_id: Option<u8>,
 }
 
 impl Function {
@@ -271,6 +291,37 @@ impl Function {
             relocations,
             returns,
             syscall_id: None,
+        }
+    }
+
+    /// Rebuilds one function record exactly as a decoder read it.
+    ///
+    /// A decoder restores every field from the wire rather than re-deriving
+    /// any of them, so it cannot borrow the defaulting of [`Self::syscall`]
+    /// without losing an encoded alignment. `verify` still rejects a record
+    /// whose fields disagree.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn decoded(
+        name: String,
+        linkage: Linkage,
+        call_conv: CallConv,
+        params: Vec<AbiParam>,
+        returns: Vec<AbiParam>,
+        alignment: u32,
+        code: Vec<u8>,
+        relocations: Vec<Relocation>,
+        syscall_id: Option<u8>,
+    ) -> Self {
+        Self {
+            alignment,
+            call_conv,
+            code,
+            linkage,
+            name,
+            params,
+            relocations,
+            returns,
+            syscall_id,
         }
     }
 
@@ -356,16 +407,40 @@ impl Function {
     }
 }
 
+/// Test-only mutators that malform one function record at a time.
+#[cfg(test)]
+impl Function {
+    pub(super) fn push_param(&mut self, param: AbiParam) {
+        self.params.push(param);
+    }
+
+    pub(super) fn relocation_mut(&mut self, index: usize) -> &mut Relocation {
+        &mut self.relocations[index]
+    }
+
+    pub(super) fn set_code(&mut self, code: Vec<u8>) {
+        self.code = code;
+    }
+
+    pub(super) fn set_param(&mut self, index: usize, param: AbiParam) {
+        self.params[index] = param;
+    }
+
+    pub(super) fn set_relocations(&mut self, relocations: Vec<Relocation>) {
+        self.relocations = relocations;
+    }
+}
+
 /// One initialized data record in a Pulley32 image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Data {
-    pub(super) alignment: u32,
-    pub(super) bytes: Vec<u8>,
-    pub(super) linkage: Linkage,
-    pub(super) name: String,
-    pub(super) relocations: Vec<Relocation>,
-    pub(super) tls: bool,
-    pub(super) writable: bool,
+    alignment: u32,
+    bytes: Vec<u8>,
+    linkage: Linkage,
+    name: String,
+    relocations: Vec<Relocation>,
+    tls: bool,
+    writable: bool,
 }
 
 impl Data {
@@ -403,18 +478,6 @@ impl Data {
         &self.bytes
     }
 
-    /// Returns whether this object is thread-local.
-    #[inline]
-    pub const fn is_tls(&self) -> bool {
-        self.tls
-    }
-
-    /// Returns whether guest code may mutate this object.
-    #[inline]
-    pub const fn is_writable(&self) -> bool {
-        self.writable
-    }
-
     /// Returns retained linkage metadata.
     #[inline]
     pub const fn linkage(&self) -> Linkage {
@@ -432,14 +495,42 @@ impl Data {
     pub fn relocations(&self) -> &[Relocation] {
         &self.relocations
     }
+
+    /// Returns whether this object is thread-local.
+    #[inline]
+    pub const fn is_tls(&self) -> bool {
+        self.tls
+    }
+
+    /// Returns whether guest code may mutate this object.
+    #[inline]
+    pub const fn is_writable(&self) -> bool {
+        self.writable
+    }
+}
+
+/// Test-only mutators that malform one data record at a time.
+#[cfg(test)]
+impl Data {
+    pub(super) fn relocation_mut(&mut self, index: usize) -> &mut Relocation {
+        &mut self.relocations[index]
+    }
+
+    pub(super) fn set_bytes(&mut self, bytes: Vec<u8>) {
+        self.bytes = bytes;
+    }
+
+    pub(super) fn set_relocations(&mut self, relocations: Vec<Relocation>) {
+        self.relocations = relocations;
+    }
 }
 
 /// A closed Pulley32 executable image.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
-    pub(super) data: Vec<Data>,
-    pub(super) entry: u32,
-    pub(super) functions: Vec<Function>,
+    data: Vec<Data>,
+    entry: u32,
+    functions: Vec<Function>,
 }
 
 impl Image {
@@ -481,6 +572,18 @@ impl Image {
     #[inline]
     pub fn push_function(&mut self, function: Function) {
         self.functions.push(function)
+    }
+}
+
+/// Test-only borrows that reach one record of a malformed image.
+#[cfg(test)]
+impl Image {
+    pub(super) fn data_mut(&mut self, index: usize) -> &mut Data {
+        &mut self.data[index]
+    }
+
+    pub(super) fn function_mut(&mut self, index: usize) -> &mut Function {
+        &mut self.functions[index]
     }
 }
 
@@ -647,12 +750,12 @@ impl AtomicSpelling {
 /// register, and leaves the loaded value in the destination.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct AtomicAccess {
-    pub(super) base: u8,
-    pub(super) destination: u8,
-    pub(super) offset: i32,
-    pub(super) operation: AtomicOperation,
-    pub(super) source: u8,
-    pub(super) spelling: AtomicSpelling,
+    base: u8,
+    destination: u8,
+    offset: i32,
+    operation: AtomicOperation,
+    source: u8,
+    spelling: AtomicSpelling,
 }
 
 impl AtomicAccess {

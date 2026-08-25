@@ -61,7 +61,7 @@ pub trait CoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64>;
+    ) -> ::polyasm_runtime::Result<u64>;
 
     /// Executes a call whose availability was just verified by
     /// [`CoreAbi::supports`].
@@ -83,7 +83,7 @@ pub trait CoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         self.call(id, args, memory, function, pc)
     }
 
@@ -96,7 +96,7 @@ pub trait CoreAbi {
     fn finalize_work(
         &mut self,
         _cancelled: bool,
-    ) -> polyasm_runtime::Result<()> {
+    ) -> ::polyasm_runtime::Result<()> {
         Ok(())
     }
 
@@ -120,9 +120,9 @@ impl CoreAbi for UnavailableCoreAbi {
         _memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         Err(failure(
-            polyasm_runtime::ErrorKind::UnsupportedSyscall,
+            ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
             function,
             pc,
         ))
@@ -193,17 +193,17 @@ where
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         if !self.supports(id) {
             return Err(failure(
-                polyasm_runtime::ErrorKind::UnsupportedSyscall,
+                ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
                 function,
                 pc,
             ));
         }
         let descriptor = syscall::by_id(id as u8).ok_or_else(|| {
             failure(
-                polyasm_runtime::ErrorKind::UnsupportedSyscall,
+                ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
                 function,
                 pc,
             )
@@ -216,7 +216,7 @@ where
                 .any(|(param, value)| !value_matches(*param, *value))
         {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -230,7 +230,7 @@ where
             [] if value == 0 => Ok(0),
             [param] if value_matches(*param, value) => Ok(value),
             _ => Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             )),
@@ -246,7 +246,7 @@ where
     fn finalize_work(
         &mut self,
         cancelled: bool,
-    ) -> polyasm_runtime::Result<()> {
+    ) -> ::polyasm_runtime::Result<()> {
         self.abi.finalize_work(cancelled)
     }
 
@@ -256,9 +256,9 @@ where
         _memory: SyscallBuffer<'_>,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         Err(failure(
-            polyasm_runtime::ErrorKind::UnsupportedSyscall,
+            ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
             function,
             pc,
         ))
@@ -313,11 +313,11 @@ fn value_matches(param: AbiParam, value: u64) -> bool {
 
 #[inline]
 fn failure(
-    kind: polyasm_runtime::ErrorKind,
+    kind: ::polyasm_runtime::ErrorKind,
     function: u32,
     pc: u32,
-) -> polyasm_runtime::Error {
-    polyasm_runtime::Error::new(kind, function, pc)
+) -> ::polyasm_runtime::Error {
+    ::polyasm_runtime::Error::new(kind, function, pc)
 }
 
 #[cfg(test)]
@@ -342,7 +342,7 @@ mod tests {
             _memory: &mut dyn PortableGuestMemory,
             _function: u32,
             _pc: u32,
-        ) -> polyasm_runtime::Result<u64> {
+        ) -> ::polyasm_runtime::Result<u64> {
             self.calls.push(id);
             if let Some(result) = self.result {
                 return Ok(result);
@@ -371,7 +371,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.kind(),
-            polyasm_runtime::ErrorKind::UnsupportedSyscall
+            ::polyasm_runtime::ErrorKind::UnsupportedSyscall
         );
     }
 
@@ -395,7 +395,7 @@ mod tests {
             .unwrap_err();
         assert_eq!(
             error.kind(),
-            polyasm_runtime::ErrorKind::UnsupportedSyscall
+            ::polyasm_runtime::ErrorKind::UnsupportedSyscall
         );
     }
 
@@ -408,7 +408,7 @@ mod tests {
         let error = host
             .call(Id::RuntimeCurrentId, &[0], &mut memory, 5, 6)
             .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
         let error = host
             .call(
                 Id::RuntimeAbort,
@@ -418,11 +418,11 @@ mod tests {
                 7,
             )
             .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
         let error = host
             .call(Id::PipeReadRaw, &[0, 0, 0, 0, 2], &mut memory, 5, 8)
             .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
         assert!(host.abi().calls.is_empty());
     }
 
@@ -438,13 +438,13 @@ mod tests {
         let error = host
             .call(Id::RuntimeCurrentId, &[], &mut memory, 5, 9)
             .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
 
         host.abi_mut().result = Some(1);
         let error = host
             .call(Id::RuntimeCurrentWake, &[], &mut memory, 5, 10)
             .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
     }
 
     #[test]

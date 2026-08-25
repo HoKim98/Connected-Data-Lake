@@ -3,6 +3,11 @@ use crate::error::{Error, ErrorKind, Result};
 use super::model::{Machine, NUM_REGISTERS};
 
 impl<'code, 'context> Machine<'code, 'context> {
+    #[inline]
+    pub(super) fn error(&self, kind: ErrorKind, pc: usize) -> Error {
+        Error::new(kind, u32::MAX, pc as u32)
+    }
+
     pub(super) fn read(&self, register: u8, pc: usize) -> Result<u64> {
         let register = usize::from(register);
         if register >= NUM_REGISTERS || !self.initialized[register] {
@@ -24,10 +29,5 @@ impl<'code, 'context> Machine<'code, 'context> {
         self.registers[register] = value;
         self.initialized[register] = true;
         Ok(())
-    }
-
-    #[inline]
-    pub(super) fn error(&self, kind: ErrorKind, pc: usize) -> Error {
-        Error::new(kind, u32::MAX, pc as u32)
     }
 }

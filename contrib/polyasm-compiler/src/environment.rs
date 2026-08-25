@@ -82,7 +82,7 @@ impl DeviceResource {
             id: String::from(INTERNAL_VERILOG_EMULATOR_DEVICE),
             class: DeviceClass::Cpu,
             claim: None,
-            targets: alloc::vec![target],
+            targets: ::alloc::vec![target],
             available: true,
             runtime_fingerprint: None,
         })
@@ -118,7 +118,7 @@ impl DeviceResource {
             && self.authority == DeviceAuthority::InternalVerilogEmulator
             && self.class == DeviceClass::Cpu
             && self.claim.is_none()
-            && self.targets.as_slice() == core::slice::from_ref(target)
+            && self.targets.as_slice() == ::core::slice::from_ref(target)
     }
 }
 

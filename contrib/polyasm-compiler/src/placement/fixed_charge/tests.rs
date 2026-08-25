@@ -3,7 +3,7 @@ use alloc::{string::String, vec, vec::Vec};
 use polyasm::{Instruction, Module as BytecodeModule, ValueType};
 
 use crate::{
-    cost::{LaneTargetCost, SharedActivationCost, TransferCost},
+    cost::{LaneTargetCost, PaperIndis2026, TransferCost},
     environment::{
         DeviceClass, DeviceInventory, DeviceResource,
         INTERNAL_VERILOG_EMULATOR_DEVICE, TelemetrySnapshot,
@@ -25,7 +25,7 @@ fn single_wasm_region_plan() -> GraphPlan {
             &CostModel::new(target_cost(Target::Wasm, 1)).unwrap(),
             Workload::queries(1),
             &PlacementEnvironment::local(),
-            &SharedActivationCost,
+            &PaperIndis2026,
         )
         .unwrap()
 }
@@ -88,7 +88,7 @@ fn unavailable_candidates_do_not_consume_the_exact_search_limit() {
     ));
     for index in 0..17 {
         let mut device = DeviceResource::new(
-            alloc::format!("unavailable-{index:02}"),
+            ::alloc::format!("unavailable-{index:02}"),
             DeviceClass::Fpga,
             vec![target.clone()],
         );
@@ -166,7 +166,7 @@ fn zero_demand_regions_defer_readiness_setup_but_keep_plan_identity() {
                 &model,
                 Workload::queries(1),
                 &PlacementEnvironment::local(),
-                &SharedActivationCost,
+                &PaperIndis2026,
                 &[DemandRoot::entry(2)],
             )
             .unwrap()
@@ -241,7 +241,7 @@ fn zero_demand_activation_defers_setup_and_query_variable() {
             &model,
             Workload::queries(3),
             &PlacementEnvironment::local(),
-            &SharedActivationCost,
+            &PaperIndis2026,
             &[DemandRoot::entry(entry)],
         )
         .unwrap();
@@ -394,7 +394,7 @@ fn exact_solver_shares_one_activation_across_two_regions() {
             &model,
             Workload::queries(1),
             &PlacementEnvironment::local(),
-            &SharedActivationCost,
+            &PaperIndis2026,
         )
         .unwrap();
 
@@ -437,7 +437,7 @@ fn activation_setup_shares_across_functions_but_not_generations() {
                 &model,
                 Workload::queries(1),
                 &PlacementEnvironment::local(),
-                &SharedActivationCost,
+                &PaperIndis2026,
             )
             .unwrap()
     };
@@ -473,7 +473,7 @@ fn exact_solver_matches_independent_assignment_oracle() {
             &model,
             Workload::queries(1),
             &PlacementEnvironment::local(),
-            &SharedActivationCost,
+            &PaperIndis2026,
         )
         .unwrap();
     let regions = plan.functions()[0].graph().regions();
@@ -1078,7 +1078,7 @@ fn global_mode_rejects_opaque_cost_and_unmodeled_constraints() {
             &model,
             Workload::queries(1),
             &PlacementEnvironment::local(),
-            &SharedActivationCost,
+            &PaperIndis2026,
             GlobalPlacementConstraints {
                 capacity_constraints: 1,
                 pairwise_transfers: 0,
@@ -1119,7 +1119,7 @@ fn exact_solver_is_permutation_invariant() {
                     &model,
                     Workload::queries(1),
                     &PlacementEnvironment::local(),
-                    &SharedActivationCost,
+                    &PaperIndis2026,
                 )
                 .unwrap(),
         );
@@ -1198,7 +1198,7 @@ fn equal_cost_internal_lane_beats_opaque_device_name() {
                 host_available: true,
                 kernel_runtime_fingerprint: None,
             },
-            &SharedActivationCost,
+            &PaperIndis2026,
         )
         .unwrap();
     assert!(plan.assignments().iter().all(|assignment| {
@@ -1216,7 +1216,7 @@ fn exact_solver_never_falls_back_when_search_limit_is_exceeded() {
             ExecutionLane::EbpfUser,
             target_cost(Target::Ebpf, 1),
             generation,
-            alloc::format!("kernel-{generation}"),
+            ::alloc::format!("kernel-{generation}"),
         ));
     }
     let error = GuestPlacementPlanner
@@ -1226,7 +1226,7 @@ fn exact_solver_never_falls_back_when_search_limit_is_exceeded() {
             &model,
             Workload::queries(1),
             &PlacementEnvironment::local(),
-            &SharedActivationCost,
+            &PaperIndis2026,
         )
         .unwrap_err();
     assert_eq!(error.kind(), ErrorKind::GlobalPlacementLimit);

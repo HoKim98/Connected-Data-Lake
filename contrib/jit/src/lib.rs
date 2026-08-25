@@ -67,8 +67,8 @@ pub fn translate() {
         .unwrap();
 
     // 2. 컨텍스트 및 빌더 생성
-    let mut ctx = cranelift_codegen::Context::new();
-    let mut func_ctx = cranelift_frontend::FunctionBuilderContext::new();
+    let mut ctx = ::cranelift_codegen::Context::new();
+    let mut func_ctx = ::cranelift_frontend::FunctionBuilderContext::new();
 
     // 함수 시그니처 정의: (i32, i32) -> i32
     ctx.clear();
@@ -78,7 +78,7 @@ pub fn translate() {
 
     // 3. IR (Intermediate Representation) 작성
     {
-        let mut builder = cranelift_frontend::FunctionBuilder::new(
+        let mut builder = ::cranelift_frontend::FunctionBuilder::new(
             &mut ctx.func,
             &mut func_ctx,
         );
@@ -94,7 +94,7 @@ pub fn translate() {
         let sig_ref = builder.import_signature(sig);
 
         let call_identity =
-            |builder: &mut cranelift_frontend::FunctionBuilder, arg1| {
+            |builder: &mut ::cranelift_frontend::FunctionBuilder, arg1| {
                 unsafe extern "C-unwind" fn identity(value: i32) -> i32 {
                     panic!();
                     value

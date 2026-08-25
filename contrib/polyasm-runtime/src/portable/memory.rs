@@ -37,11 +37,11 @@ const _: () = {
     // The three spellings agree on alignment only while both virtual bases are
     // multiples of the widest width, which is what lets the guest address
     // alone decide an atomic's alignment.
-    assert!(polyasm::LINEAR_MEMORY_BASE.is_multiple_of(ATOMIC_ALIGNMENT));
+    assert!(::polyasm::LINEAR_MEMORY_BASE.is_multiple_of(ATOMIC_ALIGNMENT));
     assert!(PORTABLE_STACK_BASE.is_multiple_of(ATOMIC_ALIGNMENT as u64));
     assert!(
         PORTABLE_STACK_BASE
-            == PORTABLE_MAX_MEMORY_PAGES as u64 * polyasm::PAGE_SIZE as u64
+            == PORTABLE_MAX_MEMORY_PAGES as u64 * ::polyasm::PAGE_SIZE as u64
     );
     assert!(
         PORTABLE_STACK_BASE + PORTABLE_STACK_BYTES as u64 == PORTABLE_STACK_TOP
@@ -410,7 +410,7 @@ where
 
     #[inline]
     pub(super) const fn linear_base(&self) -> u64 {
-        polyasm::LINEAR_MEMORY_BASE as u64
+        ::polyasm::LINEAR_MEMORY_BASE as u64
     }
 
     #[inline]
@@ -536,10 +536,16 @@ where
         Ok(slot)
     }
 
+    // `link` records one range per non-writable data record, so a module the
+    // size of a lakehouse guest carries hundreds of thousands of them and a
+    // scan here would cost that whole vector on every guest write. Only
+    // `valid_read_only` builds it, and it admits ascending, disjoint ranges
+    // alone, so the one item that can overlap is the last starting before
+    // `range` ends: any earlier overlap implies that one overlaps too.
     fn is_read_only(&self, range: &Range<usize>) -> bool {
-        self.read_only
-            .iter()
-            .any(|item| item.start < range.end && range.start < item.end)
+        let index =
+            self.read_only.partition_point(|item| item.start < range.end);
+        index > 0 && self.read_only[index - 1].end > range.start
     }
 
     fn observe(&self) -> bool {
@@ -698,8 +704,9 @@ mod tests {
 
     use alloc::{vec, vec::Vec};
 
-    use super::*;
     use crate::PAGE_SIZE;
+
+    use super::*;
 
     struct Relocating {
         active: usize,
@@ -771,7 +778,7 @@ mod tests {
         assert!(!private_stack_pages(0));
         assert!(!private_stack_pages(PORTABLE_MAX_MEMORY_PAGES + 1));
         assert_eq!(
-            u64::from(PORTABLE_MAX_MEMORY_PAGES) * polyasm::PAGE_SIZE as u64,
+            u64::from(PORTABLE_MAX_MEMORY_PAGES) * ::polyasm::PAGE_SIZE as u64,
             PORTABLE_STACK_BASE,
         );
         assert_eq!(
@@ -802,7 +809,7 @@ mod tests {
             [0_u8; PAGE_SIZE],
             1,
             &[0; 8],
-            core::slice::from_ref(&read_only),
+            ::core::slice::from_ref(&read_only),
         )
         .unwrap();
 
@@ -948,7 +955,7 @@ mod tests {
             provider,
             1,
             &[1, 2, 3, 4],
-            core::slice::from_ref(&read_only),
+            ::core::slice::from_ref(&read_only),
         )
         .unwrap();
 

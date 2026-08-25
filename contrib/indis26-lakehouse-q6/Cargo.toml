@@ -6,6 +6,10 @@
 exclude = [
     "guest",
     "runner",
+    # A vendored, cargo-normalized copy of the published
+    # `iceberg-storage-opendal` crate.  It enters the graph through the
+    # `[patch.crates-io]` table below, not through membership.
+    "vendor-iceberg-storage-opendal",
 ]
 members = [
     "analysis",

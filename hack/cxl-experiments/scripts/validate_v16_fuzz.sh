@@ -17,7 +17,7 @@
 # NOT a host failure: the design's obligation is memory safety, not detection.
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"
 OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$TMP" "$OUT"
 . "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"

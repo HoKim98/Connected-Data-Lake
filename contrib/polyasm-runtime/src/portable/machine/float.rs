@@ -374,15 +374,15 @@ macro_rules! impl_float {
 
 impl_float![
     f32,
-    core::f32::math::ceil,
-    core::f32::math::floor,
-    core::f32::math::round_ties_even,
-    core::f32::math::sqrt,
-    core::f32::math::trunc;
+    ::core::f32::math::ceil,
+    ::core::f32::math::floor,
+    ::core::f32::math::round_ties_even,
+    ::core::f32::math::sqrt,
+    ::core::f32::math::trunc;
     f64,
-    core::f64::math::ceil,
-    core::f64::math::floor,
-    core::f64::math::round_ties_even,
-    core::f64::math::sqrt,
-    core::f64::math::trunc;
+    ::core::f64::math::ceil,
+    ::core::f64::math::floor,
+    ::core::f64::math::round_ties_even,
+    ::core::f64::math::sqrt,
+    ::core::f64::math::trunc;
 ];

@@ -1,0 +1,31 @@
+Environment of the recorded run in this directory.
+
+date (run)          2026-08-25 11:00 KST
+os                  Ubuntu 24.04.4 LTS     # . /etc/os-release
+kernel              Linux 7.0.0-28-generic x86_64   # uname -srm
+cpu                 Intel(R) Xeon(R) Silver 4310 CPU @ 2.10GHz   # /proc/cpuinfo
+cpu-count           48                     # nproc
+rustc               1.99.0-nightly (09ee43b2d 2026-07-27)
+cargo-profile       production             # --profile production; inherits
+                    release, plus lto = "fat", strip = true, debug = false
+runner              polytime, built with
+                    `cargo build --locked --profile production -p polyasm-cli
+                    --bin polytime --features hosted,jit,pinned-memory`
+                    (8 520 032 B)
+build-time          31.25 s                # `Finished` line of that build,
+                    with a warm dependency cache
+cpu-affinity        none; the process was not pinned
+kept lanes          4: EbpfUser, Wasm, EbpfKernel, VerilogEmulator. The
+                    generation-2 EbpfKernel candidate reported
+                    reason=Ready with
+                    runtime-fingerprint=polyasm-raw-bpf-syscall-v1 on this
+                    host, so the kernel BPF path was reachable.
+load-average        4.91 10.22 9.63        # cut -d' ' -f1-3 /proc/loadavg,
+                    read immediately after the 15 runs
+concurrent-load     an unrelated build-and-test workload occupied part of
+                    the same 48-core host throughout, and no attempt was made
+                    to quiesce it. At the load above, roughly five of the 48
+                    cores were busy with unrelated work while these 30
+                    single-threaded processes ran. The two whole-process wall
+                    clocks are affected by it; the per-lane costs, measured
+                    inside the process by the runtime, much less so.

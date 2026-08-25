@@ -19,8 +19,8 @@
 # copy-elimination benefit is MEASURED end-to-end, not projected.
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"
-BIN="$REPO/target/production"; OUT="$REPO/target/experiments/raw"
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"
+BIN="$REPO/target/release"; OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$TMP" "$OUT"
 . "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"
 K="${K_V12:-30}"; STREAM="${STREAM:-268435456}"   # 256 MiB

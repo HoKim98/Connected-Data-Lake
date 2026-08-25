@@ -1,0 +1,21 @@
+# ePipe consumer, PolyASM arm: placement candidates by lane and target.
+# Counted from the runner's own EPIPE_PERF_CANDIDATE lines over all
+# eleven runs of the scenario (three warm-up, eight timed).
+
+count  lane/target  (candidate lines only)
+  39666 lane=EbpfKernel target=Ebpf
+  56496 lane=EbpfUser target=Ebpf
+  29436 lane=OtherDevice target=Native(X86_64)
+  58542 lane=VerilogEmulator target=Verilog(
+ 266838 lane=Wasm target=Wasm
+
+total candidate lines
+450978
+
+count  reference_only / environment_available / region_telemetry_available
+ 240207 reference_only=false environment_available=true region_telemetry_available=false
+ 210771 reference_only=true environment_available=true region_telemetry_available=true
+
+count  region route actually taken  (EPIPE_PERF_REGION lines)
+     33 route=Backend lane=Wasm target=Wasm
+     33 fallback_engine=Some(PolyasmMachine)

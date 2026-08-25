@@ -2,7 +2,7 @@ use std::{collections::HashMap, rc::Rc};
 
 use criterion::{BatchSize, Criterion, criterion_group, criterion_main};
 use poolmap::SimplePoolMap;
-use rand::{Rng, distr::Uniform, rng};
+use rand::{RngExt, distr::Uniform, rng};
 
 const BATCH_SIZE: usize = 1000;
 const CAPACITY: usize = 10000 * BATCH_SIZE;

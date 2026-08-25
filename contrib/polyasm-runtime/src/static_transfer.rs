@@ -43,8 +43,8 @@ enum Step {
 
 impl StaticTransferArtifact {
     /// Resolves one statically safe eDMA/ePipe entry into a direct AOT plan.
-    pub fn compile(module: &polyasm::Module) -> Result<Self> {
-        polyasm::verify(module).map_err(|_| invalid())?;
+    pub fn compile(module: &::polyasm::Module) -> Result<Self> {
+        ::polyasm::verify(module).map_err(|_| invalid())?;
         let graph = lower_module(module).map_err(|_| invalid())?;
         let function_index = graph.entry.ok_or_else(invalid)?;
         let function = graph
@@ -77,7 +77,7 @@ impl StaticTransferArtifact {
         }
         let memory_bytes = usize::try_from(module.memory_pages())
             .ok()
-            .and_then(|pages| pages.checked_mul(polyasm::PAGE_SIZE))
+            .and_then(|pages| pages.checked_mul(::polyasm::PAGE_SIZE))
             .ok_or_else(invalid)?;
         let mut registers = vec![None; function.registers.len()];
         let mut steps = Vec::new();
@@ -257,74 +257,111 @@ const fn unsupported(function: u32, pc: u32) -> Error {
 mod tests {
     use alloc::vec::Vec;
 
-    use super::*;
     use crate::{LinearMemory, LoopbackHost};
+
+    use super::*;
 
     const MESSAGE: &[u8; 8] = b"transfer";
 
     fn explicit_function(
         name: &str,
-        params: Vec<polyasm::ValueType>,
-        result: Option<polyasm::ValueType>,
-        registers: Vec<polyasm::ValueType>,
-        code: Vec<polyasm::Instruction>,
-    ) -> polyasm::Function {
+        params: Vec<::polyasm::ValueType>,
+        result: Option<::polyasm::ValueType>,
+        registers: Vec<::polyasm::ValueType>,
+        code: Vec<::polyasm::Instruction>,
+    ) -> ::polyasm::Function {
         let mut function =
-            polyasm::Function::new(name, params, result, registers, code);
+            ::polyasm::Function::new(name, params, result, registers, code);
         assert!(
-            function.push_always_partition(polyasm::ALWAYS_CAPABILITY_MASK)
+            function.push_always_partition(::polyasm::ALWAYS_CAPABILITY_MASK)
         );
         function
     }
 
-    fn transfer_module() -> polyasm::Module {
-        let mut module = polyasm::Module::new(1);
+    fn transfer_module() -> ::polyasm::Module {
+        let mut module = ::polyasm::Module::new(1);
         module.push_function(explicit_function(
             "transfer",
             vec![],
             None,
-            vec![polyasm::ValueType::U64; 5],
+            vec![::polyasm::ValueType::U64; 5],
             vec![
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 0, 0),
-                polyasm::Instruction::constant(
-                    polyasm::ValueType::U64,
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    0,
+                    0,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
                     1,
                     u64::from_le_bytes(*MESSAGE) as i64,
                 ),
-                polyasm::Instruction::store(
+                ::polyasm::Instruction::store(
                     ByteOrder::Little,
-                    polyasm::ValueType::U64,
+                    ::polyasm::ValueType::U64,
                     0,
                     1,
                     0,
                 ),
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 0, 1),
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 1, 0),
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 2, 0),
-                polyasm::Instruction::constant(
-                    polyasm::ValueType::U64,
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    0,
+                    1,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    1,
+                    0,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    2,
+                    0,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
                     3,
                     MESSAGE.len() as i64,
                 ),
-                polyasm::Instruction::syscall(4, 0, Syscall::EdmaWrite),
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 0, 1),
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 1, 0),
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 2, 32),
-                polyasm::Instruction::constant(
-                    polyasm::ValueType::U64,
+                ::polyasm::Instruction::syscall(4, 0, Syscall::EdmaWrite),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    0,
+                    1,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    1,
+                    0,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    2,
+                    32,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
                     3,
                     MESSAGE.len() as i64,
                 ),
-                polyasm::Instruction::syscall(4, 0, Syscall::EdmaRead),
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 0, 1),
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 1, 32),
-                polyasm::Instruction::constant(
-                    polyasm::ValueType::U64,
+                ::polyasm::Instruction::syscall(4, 0, Syscall::EdmaRead),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    0,
+                    1,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    1,
+                    32,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
                     2,
                     MESSAGE.len() as i64,
                 ),
-                polyasm::Instruction::syscall(3, 0, Syscall::EpipeSend),
-                polyasm::Instruction::return_void(),
+                ::polyasm::Instruction::syscall(3, 0, Syscall::EpipeSend),
+                ::polyasm::Instruction::return_void(),
             ],
         ));
         module
@@ -345,41 +382,57 @@ mod tests {
 
     #[test]
     fn preserves_both_explicit_store_orders_in_the_aot_plan() {
-        let mut module = polyasm::Module::new(1);
+        let mut module = ::polyasm::Module::new(1);
         module.push_function(explicit_function(
             "orders",
             vec![],
             None,
-            vec![polyasm::ValueType::U64; 4],
+            vec![::polyasm::ValueType::U64; 4],
             vec![
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 0, 0),
-                polyasm::Instruction::constant(
-                    polyasm::ValueType::U64,
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    0,
+                    0,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
                     1,
                     0x0102_0304_0506_0708,
                 ),
-                polyasm::Instruction::store(
+                ::polyasm::Instruction::store(
                     ByteOrder::Little,
-                    polyasm::ValueType::U64,
+                    ::polyasm::ValueType::U64,
                     0,
                     1,
                     0,
                 ),
-                polyasm::Instruction::store(
+                ::polyasm::Instruction::store(
                     ByteOrder::Big,
-                    polyasm::ValueType::U64,
+                    ::polyasm::ValueType::U64,
                     0,
                     1,
                     8,
                 ),
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 0, 1),
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 1, 0),
-                polyasm::Instruction::constant(polyasm::ValueType::U64, 2, 16),
-                polyasm::Instruction::syscall(3, 0, Syscall::EpipeSend),
-                polyasm::Instruction::return_void(),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    0,
+                    1,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    1,
+                    0,
+                ),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
+                    2,
+                    16,
+                ),
+                ::polyasm::Instruction::syscall(3, 0, Syscall::EpipeSend),
+                ::polyasm::Instruction::return_void(),
             ],
         ));
-        polyasm::verify(&module).unwrap();
+        ::polyasm::verify(&module).unwrap();
         let graph = lower_module(&module).unwrap();
         let function = &graph.functions[graph.entry.unwrap() as usize];
         CraneliftBridge

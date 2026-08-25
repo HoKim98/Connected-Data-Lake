@@ -193,7 +193,7 @@ mod tests {
         function.registers.push(ValueType::U64);
         function.blocks.push(BasicBlock::new(
             vec![Instruction::Load {
-                order: polyasm::ByteOrder::Big,
+                order: ::polyasm::ByteOrder::Big,
                 ty: ValueType::U64,
                 width: MemoryWidth::U64,
                 dst: 0,
@@ -218,7 +218,7 @@ mod tests {
             assert!(
                 !artifact
                     .clif
-                    .contains(&polyasm::LINEAR_MEMORY_BASE.to_string())
+                    .contains(&::polyasm::LINEAR_MEMORY_BASE.to_string())
             );
         }
     }
@@ -235,11 +235,11 @@ mod tests {
         function.registers.push(ValueType::U64);
         function.blocks.push(BasicBlock::new(
             vec![Instruction::Load {
-                order: polyasm::ByteOrder::Little,
+                order: ::polyasm::ByteOrder::Little,
                 ty: ValueType::U64,
                 width: MemoryWidth::U64,
                 dst: 0,
-                address: MemoryAddress::Fixed(polyasm::PAGE_SIZE as u32 - 4),
+                address: MemoryAddress::Fixed(::polyasm::PAGE_SIZE as u32 - 4),
             }],
             Terminator::Return(vec![0]),
         ));

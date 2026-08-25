@@ -96,7 +96,7 @@ macro_rules! clif_scalar_types {
 
         pub(super) fn clif_type(
             ty: ValueType,
-        ) -> cranelift_codegen::ir::Type {
+        ) -> ::cranelift_codegen::ir::Type {
             match ty {
                 $(ValueType::$integer => types::$integer_ty),+,
                 $(ValueType::$float => types::$float_ty),+

@@ -1,5 +1,5 @@
 #[cfg(not(test))]
-core::arch::global_asm!(
+::core::arch::global_asm!(
     ".global _start",
     ".type _start,@function",
     ".hidden __polyasm_cli_start",
@@ -12,7 +12,7 @@ core::arch::global_asm!(
 );
 
 #[cfg(test)]
-core::arch::global_asm!(
+::core::arch::global_asm!(
     ".global _start",
     ".type _start,@function",
     "_start:",

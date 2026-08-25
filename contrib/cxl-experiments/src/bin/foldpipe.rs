@@ -51,15 +51,15 @@ struct TransportEvidence {
 fn requested_buffer_bytes(
     chunk: usize,
     buffer_chunks: usize,
-) -> Result<libc::c_int, BufferRequestError> {
+) -> Result<::libc::c_int, BufferRequestError> {
     let bytes = chunk
         .checked_mul(buffer_chunks)
         .ok_or(BufferRequestError::ArithmeticOverflow)?;
-    libc::c_int::try_from(bytes)
+    ::libc::c_int::try_from(bytes)
         .map_err(|_| BufferRequestError::OsArgumentOverflow)
 }
 
-fn buffer_request_or_die(chunk: usize, buffer_chunks: usize) -> libc::c_int {
+fn buffer_request_or_die(chunk: usize, buffer_chunks: usize) -> ::libc::c_int {
     requested_buffer_bytes(chunk, buffer_chunks).unwrap_or_else(|error| {
         die(&format!(
             "transport buffer request does not fit the OS interface: \
@@ -68,23 +68,25 @@ fn buffer_request_or_die(chunk: usize, buffer_chunks: usize) -> libc::c_int {
     })
 }
 
-fn capture_syscall(result: libc::c_int) -> Result<libc::c_int, std::io::Error> {
+fn capture_syscall(
+    result: ::libc::c_int,
+) -> Result<::libc::c_int, ::std::io::Error> {
     if result == -1 {
-        Err(std::io::Error::last_os_error())
+        Err(::std::io::Error::last_os_error())
     } else {
         Ok(result)
     }
 }
 
-fn syscall_status(result: &Result<libc::c_int, std::io::Error>) -> String {
+fn syscall_status(result: &Result<::libc::c_int, ::std::io::Error>) -> String {
     match result {
         Ok(value) => format!("ok({value})"),
         Err(error) => format!("error({error})"),
     }
 }
 
-fn pipe_capacity(fd: i32) -> Result<libc::c_int, std::io::Error> {
-    capture_syscall(unsafe { libc::fcntl(fd, libc::F_GETPIPE_SZ) })
+fn pipe_capacity(fd: i32) -> Result<::libc::c_int, ::std::io::Error> {
+    capture_syscall(unsafe { ::libc::fcntl(fd, ::libc::F_GETPIPE_SZ) })
 }
 
 fn deepen_pipe(
@@ -96,7 +98,7 @@ fn deepen_pipe(
 ) -> TransportEvidence {
     let requested = buffer_request_or_die(chunk, buffer_chunks);
     let set_result = capture_syscall(unsafe {
-        libc::fcntl(fd, libc::F_SETPIPE_SZ, requested)
+        ::libc::fcntl(fd, ::libc::F_SETPIPE_SZ, requested)
     });
     let effective = pipe_capacity(fd).unwrap_or_else(|error| {
         die(&format!("cannot read effective pipe capacity: {error}"))
@@ -119,16 +121,17 @@ fn deepen_pipe(
 
 fn socket_buffer(
     fd: i32,
-    option: libc::c_int,
-) -> Result<libc::c_int, std::io::Error> {
-    let mut value: libc::c_int = 0;
-    let mut length = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+    option: ::libc::c_int,
+) -> Result<::libc::c_int, ::std::io::Error> {
+    let mut value: ::libc::c_int = 0;
+    let mut length =
+        ::std::mem::size_of::<::libc::c_int>() as ::libc::socklen_t;
     capture_syscall(unsafe {
-        libc::getsockopt(
+        ::libc::getsockopt(
             fd,
-            libc::SOL_SOCKET,
+            ::libc::SOL_SOCKET,
             option,
-            &mut value as *mut _ as *mut libc::c_void,
+            &mut value as *mut _ as *mut ::libc::c_void,
             &mut length,
         )
     })
@@ -145,15 +148,15 @@ fn deepen_socket(
     let requested = buffer_request_or_die(chunk, buffer_chunks);
     let mut evidence = Vec::with_capacity(2);
     for (direction, option) in
-        [("send", libc::SO_SNDBUF), ("receive", libc::SO_RCVBUF)]
+        [("send", ::libc::SO_SNDBUF), ("receive", ::libc::SO_RCVBUF)]
     {
         let set_result = capture_syscall(unsafe {
-            libc::setsockopt(
+            ::libc::setsockopt(
                 fd,
-                libc::SOL_SOCKET,
+                ::libc::SOL_SOCKET,
                 option,
-                &requested as *const _ as *const libc::c_void,
-                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+                &requested as *const _ as *const ::libc::c_void,
+                ::std::mem::size_of::<::libc::c_int>() as ::libc::socklen_t,
             )
         });
         let effective = socket_buffer(fd, option).unwrap_or_else(|error| {
@@ -181,7 +184,7 @@ fn deepen_socket(
 }
 
 fn configure_tcp(
-    socket: &std::net::TcpStream,
+    socket: &::std::net::TcpStream,
     chunk: usize,
     buffer_chunks: usize,
     endpoint: &'static str,
@@ -226,7 +229,7 @@ fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
 
 #[cfg(target_arch = "x86_64")]
 fn crc32c_hw_available() -> bool {
-    std::arch::is_x86_feature_detected!("sse4.2")
+    ::std::arch::is_x86_feature_detected!("sse4.2")
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -324,21 +327,21 @@ fn parse_inherited_listener_fd(value: &str) -> Option<RawFd> {
     value
         .parse::<RawFd>()
         .ok()
-        .filter(|fd| *fd > libc::STDERR_FILENO)
+        .filter(|fd| *fd > ::libc::STDERR_FILENO)
 }
 
 fn listener_from_inherited_fd(
     fd: RawFd,
-) -> std::io::Result<std::net::TcpListener> {
+) -> ::std::io::Result<::std::net::TcpListener> {
     // SAFETY: the caller transfers ownership of the descriptor.  Adopting it
     // before validation also guarantees that every error path closes it.
-    let listener = unsafe { std::net::TcpListener::from_raw_fd(fd) };
+    let listener = unsafe { ::std::net::TcpListener::from_raw_fd(fd) };
     let status_flags = capture_syscall(unsafe {
-        libc::fcntl(listener.as_raw_fd(), libc::F_GETFL)
+        ::libc::fcntl(listener.as_raw_fd(), ::libc::F_GETFL)
     })?;
-    if status_flags & libc::O_ACCMODE == libc::O_WRONLY {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
+    if status_flags & ::libc::O_ACCMODE == ::libc::O_WRONLY {
+        return Err(::std::io::Error::new(
+            ::std::io::ErrorKind::InvalidInput,
             "inherited listener descriptor is write-only",
         ));
     }
@@ -376,7 +379,7 @@ fn emit_terminal(
 
 fn die(msg: &str) -> ! {
     eprintln!("exp-foldpipe: {msg}");
-    std::process::exit(2)
+    ::std::process::exit(2)
 }
 
 fn zeroed_bytes(len: usize, what: &str) -> Vec<u8> {
@@ -487,7 +490,7 @@ fn verify(
             input.read_exact(&mut tail).expect("read stream fold");
             if u64::from_le_bytes(tail) != stream {
                 eprintln!("exp-foldpipe: stream fold mismatch");
-                std::process::exit(1);
+                ::std::process::exit(1);
             }
             return StreamResult {
                 bytes,
@@ -516,7 +519,7 @@ fn verify(
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = ::std::env::args().collect();
     let mode = args.get(1).map(String::as_str);
     let mut fold = Fold::Fnv;
     let mut chunk = 65536usize;
@@ -644,10 +647,10 @@ fn main() {
     let run_tag = run_tag.unwrap_or_else(|| die("--run-tag is required"));
     match mode {
         Some("stamp") => {
-            let stdin = std::io::stdin().lock();
+            let stdin = ::std::io::stdin().lock();
             if let Some(addr) = connect {
                 let sock =
-                    std::net::TcpStream::connect(&addr).expect("connect");
+                    ::std::net::TcpStream::connect(&addr).expect("connect");
                 if let Some(credits) = credit_chunks {
                     let evidence =
                         configure_tcp(&sock, chunk, credits, "connect");
@@ -656,7 +659,7 @@ fn main() {
                         .expect("clone TCP acknowledgement stream");
                     let result = stamp(
                         stdin,
-                        std::io::BufWriter::new(sock),
+                        ::std::io::BufWriter::new(sock),
                         fold,
                         chunk,
                         Some(&mut ack),
@@ -672,7 +675,7 @@ fn main() {
                         configure_tcp(&sock, chunk, buffer_chunks, "connect");
                     let result = stamp(
                         stdin,
-                        std::io::BufWriter::new(sock),
+                        ::std::io::BufWriter::new(sock),
                         fold,
                         chunk,
                         None,
@@ -685,7 +688,7 @@ fn main() {
                     }
                 }
             } else {
-                let stdout = std::io::stdout().lock();
+                let stdout = ::std::io::stdout().lock();
                 if let Some(credits) = credit_chunks {
                     let path = ack_read.as_deref().unwrap_or_else(|| {
                         die("credited pipe stamp requires --ack-read")
@@ -700,13 +703,13 @@ fn main() {
                         "stamp",
                         "send",
                     );
-                    let mut ack = std::fs::OpenOptions::new()
+                    let mut ack = ::std::fs::OpenOptions::new()
                         .read(true)
                         .open(path)
                         .expect("open acknowledgement FIFO for reading");
                     let result = stamp(
                         stdin,
-                        std::io::BufWriter::new(stdout),
+                        ::std::io::BufWriter::new(stdout),
                         fold,
                         chunk,
                         Some(&mut ack),
@@ -725,7 +728,7 @@ fn main() {
                     );
                     let result = stamp(
                         stdin,
-                        std::io::BufWriter::new(stdout),
+                        ::std::io::BufWriter::new(stdout),
                         fold,
                         chunk,
                         None,
@@ -741,7 +744,7 @@ fn main() {
             if listen.is_some() || listen_fd.is_some() {
                 let l = match (listen, listen_fd) {
                     (Some(addr), None) => {
-                        std::net::TcpListener::bind(&addr).expect("bind")
+                        ::std::net::TcpListener::bind(&addr).expect("bind")
                     }
                     (None, Some(fd)) => listener_from_inherited_fd(fd)
                         .expect("adopt inherited TCP listener"),
@@ -755,7 +758,7 @@ fn main() {
                         .try_clone()
                         .expect("clone TCP acknowledgement stream");
                     let result = verify(
-                        std::io::BufReader::new(sock),
+                        ::std::io::BufReader::new(sock),
                         fold,
                         chunk,
                         Some(&mut ack),
@@ -769,7 +772,7 @@ fn main() {
                     let evidence =
                         configure_tcp(&sock, chunk, buffer_chunks, "accept");
                     let result = verify(
-                        std::io::BufReader::new(sock),
+                        ::std::io::BufReader::new(sock),
                         fold,
                         chunk,
                         None,
@@ -781,7 +784,7 @@ fn main() {
                     }
                 }
             } else {
-                let stdin = std::io::stdin().lock();
+                let stdin = ::std::io::stdin().lock();
                 if let Some(credits) = credit_chunks {
                     let path = ack_write.as_deref().unwrap_or_else(|| {
                         die("credited pipe verify requires --ack-write")
@@ -796,12 +799,12 @@ fn main() {
                         "verify",
                         "receive",
                     );
-                    let mut ack = std::fs::OpenOptions::new()
+                    let mut ack = ::std::fs::OpenOptions::new()
                         .write(true)
                         .open(path)
                         .expect("open acknowledgement FIFO for writing");
                     let result = verify(
-                        std::io::BufReader::new(stdin),
+                        ::std::io::BufReader::new(stdin),
                         fold,
                         chunk,
                         Some(&mut ack),
@@ -818,7 +821,7 @@ fn main() {
                         "receive",
                     );
                     let result = verify(
-                        std::io::BufReader::new(stdin),
+                        ::std::io::BufReader::new(stdin),
                         fold,
                         chunk,
                         None,
@@ -860,21 +863,21 @@ mod tests {
             assert_eq!(parse_inherited_listener_fd(rejected), None);
         }
 
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = ::std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let address = listener.local_addr().unwrap();
-        let duplicate = unsafe { libc::dup(listener.as_raw_fd()) };
-        assert!(duplicate > libc::STDERR_FILENO);
+        let duplicate = unsafe { ::libc::dup(listener.as_raw_fd()) };
+        assert!(duplicate > ::libc::STDERR_FILENO);
         let inherited = listener_from_inherited_fd(duplicate).unwrap();
         assert_eq!(inherited.local_addr().unwrap(), address);
-        let connector = std::thread::spawn(move || {
-            std::net::TcpStream::connect(address).unwrap()
+        let connector = ::std::thread::spawn(move || {
+            ::std::net::TcpStream::connect(address).unwrap()
         });
         let (_stream, peer) = inherited.accept().unwrap();
         assert_eq!(peer.ip(), address.ip());
         drop(connector.join().unwrap());
 
-        let file = std::fs::File::open("/dev/null").unwrap();
-        let non_socket = unsafe { libc::dup(file.as_raw_fd()) };
+        let file = ::std::fs::File::open("/dev/null").unwrap();
+        let non_socket = unsafe { ::libc::dup(file.as_raw_fd()) };
         assert!(listener_from_inherited_fd(non_socket).is_err());
         assert!(file.metadata().is_ok());
     }
@@ -895,7 +898,7 @@ mod tests {
 
     #[test]
     fn buffer_request_rejects_values_outside_os_argument_range() {
-        let largest = usize::try_from(libc::c_int::MAX).unwrap();
+        let largest = usize::try_from(::libc::c_int::MAX).unwrap();
         let too_large = largest.checked_add(1).unwrap();
         assert_eq!(
             requested_buffer_bytes(too_large, 1),

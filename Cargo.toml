@@ -25,6 +25,7 @@ members = [
     "contrib/fio-sys",
     "contrib/indis26-lakehouse-q6/guest",
     "contrib/indis26-lakehouse-q6/runner",
+    "contrib/jit",
     "contrib/polyasm",
     "contrib/polyasm-cargo-example",
     "contrib/polyasm-cli",
@@ -32,6 +33,8 @@ members = [
     "contrib/polyasm-frontend",
     "contrib/polyasm-host",
     "contrib/polyasm-runtime",
+    "contrib/poolmap",
+    "contrib/transcriber-rt",
     "crates/*",
     "ebpf/*",
     "hack/polyasm/epipe-perf-runner",
@@ -90,7 +93,9 @@ version = "0.0.0" # A placeholder
 blocks_in_conditions = "allow" # opentelemetry tracing macro would be noisy
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "allow", check-cfg = ['cfg(target_wasm)'] }
+unexpected_cfgs = { level = "allow", check-cfg = [
+    'cfg(target_abi, values("polyasm"))',
+] }
 
 [workspace.dependencies]
 cdl = { path = "crates/cdl" }

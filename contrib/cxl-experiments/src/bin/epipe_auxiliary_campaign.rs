@@ -1272,7 +1272,7 @@ struct ProfileInputResidencyEvidence {
 struct PinnedProfilePayload {
     file: File,
     path: PathBuf,
-    address: *mut libc::c_void,
+    address: *mut ::libc::c_void,
     mapped_length: usize,
     identity: RegularFileIdentity,
     page_size: u64,
@@ -1504,7 +1504,7 @@ fn source_mutation_stamps(
 fn inotify_resource_exhausted(error: &io::Error) -> bool {
     matches!(
         error.raw_os_error(),
-        Some(libc::ENOSPC | libc::EMFILE | libc::ENFILE)
+        Some(::libc::ENOSPC | ::libc::EMFILE | ::libc::ENFILE)
     )
 }
 
@@ -1570,7 +1570,7 @@ impl SourceMutationWatch {
         plan: &SourceWatchPlan,
     ) -> AppResult<Self> {
         let fd = unsafe {
-            libc::inotify_init1(libc::IN_CLOEXEC | libc::IN_NONBLOCK)
+            ::libc::inotify_init1(::libc::IN_CLOEXEC | ::libc::IN_NONBLOCK)
         };
         if fd < 0 {
             let error = io::Error::last_os_error();
@@ -1579,15 +1579,15 @@ impl SourceMutationWatch {
             }
             return Err(format!("create source mutation watcher: {error}"));
         }
-        let mask = libc::IN_MODIFY
-            | libc::IN_ATTRIB
-            | libc::IN_CLOSE_WRITE
-            | libc::IN_MOVED_FROM
-            | libc::IN_MOVED_TO
-            | libc::IN_CREATE
-            | libc::IN_DELETE
-            | libc::IN_DELETE_SELF
-            | libc::IN_MOVE_SELF;
+        let mask = ::libc::IN_MODIFY
+            | ::libc::IN_ATTRIB
+            | ::libc::IN_CLOSE_WRITE
+            | ::libc::IN_MOVED_FROM
+            | ::libc::IN_MOVED_TO
+            | ::libc::IN_CREATE
+            | ::libc::IN_DELETE
+            | ::libc::IN_DELETE_SELF
+            | ::libc::IN_MOVE_SELF;
         for directory in &plan.directories {
             let path = CString::new(directory.as_os_str().as_bytes()).map_err(
                 |_| {
@@ -1597,10 +1597,11 @@ impl SourceMutationWatch {
                     )
                 },
             )?;
-            if unsafe { libc::inotify_add_watch(fd, path.as_ptr(), mask) } < 0 {
+            if unsafe { ::libc::inotify_add_watch(fd, path.as_ptr(), mask) } < 0
+            {
                 let error = io::Error::last_os_error();
                 unsafe {
-                    libc::close(fd);
+                    ::libc::close(fd);
                 }
                 if inotify_resource_exhausted(&error) {
                     return Self::metadata_fallback(repo, manifest);
@@ -1619,9 +1620,9 @@ impl SourceMutationWatch {
             let mut buffer = [0u8; 64 * 1024];
             loop {
                 let count = unsafe {
-                    libc::read(
+                    ::libc::read(
                         fd,
-                        buffer.as_mut_ptr().cast::<libc::c_void>(),
+                        buffer.as_mut_ptr().cast::<::libc::c_void>(),
                         buffer.len(),
                     )
                 };
@@ -1644,7 +1645,7 @@ impl SourceMutationWatch {
                 thread::sleep(Duration::from_millis(2));
             }
             unsafe {
-                libc::close(fd);
+                ::libc::close(fd);
             }
         });
         Ok(Self {
@@ -2295,7 +2296,7 @@ impl<'a> JsonParser<'a> {
             match byte {
                 b'"' => {
                     output.push_str(
-                        std::str::from_utf8(
+                        ::std::str::from_utf8(
                             &self.bytes[plain_start..self.offset],
                         )
                         .map_err(|_| {
@@ -2307,7 +2308,7 @@ impl<'a> JsonParser<'a> {
                 }
                 b'\\' => {
                     output.push_str(
-                        std::str::from_utf8(
+                        ::std::str::from_utf8(
                             &self.bytes[plain_start..self.offset],
                         )
                         .map_err(|_| {
@@ -2458,7 +2459,7 @@ impl<'a> JsonParser<'a> {
         }) {
             self.offset += 1;
         }
-        let token = std::str::from_utf8(&self.bytes[start..self.offset])
+        let token = ::std::str::from_utf8(&self.bytes[start..self.offset])
             .map_err(|_| "JSON number is not ASCII")?;
         token
             .parse::<f64>()
@@ -2479,7 +2480,7 @@ fn canonical_command_stdout(
     arguments: &[&str],
     label: &str,
 ) -> AppResult<String> {
-    let nonce = format!("{}-{}", std::process::id(), utc_unix_ns());
+    let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
     let stdout = env::temp_dir().join(format!("epipe-{label}-{nonce}.stdout"));
     let stderr = env::temp_dir().join(format!("epipe-{label}-{nonce}.stderr"));
     let mut command = Command::new(program);
@@ -2599,7 +2600,7 @@ impl PinnedExecutable {
         }
         let executable_path = PathBuf::from(format!(
             "/proc/{}/fd/{}",
-            std::process::id(),
+            ::std::process::id(),
             file.as_raw_fd()
         ));
         let pinned_sha256 = sha256_file(&executable_path)?;
@@ -2952,7 +2953,7 @@ fn locked_cargo_metadata(
         );
     }
     toolchain.validate()?;
-    let nonce = format!("{}-{}", std::process::id(), utc_unix_ns());
+    let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
     let stdout = env::temp_dir().join(format!("epipe-metadata-{nonce}.json"));
     let stderr = env::temp_dir().join(format!("epipe-metadata-{nonce}.stderr"));
     let mut command = Command::new(&toolchain.cargo_pinned.executable_path);
@@ -3726,10 +3727,11 @@ fn validate_cgroup_v2_memory_environment() -> AppResult<()> {
     let root = Path::new("/sys/fs/cgroup");
     let root_c = CString::new(root.as_os_str().as_bytes())
         .map_err(|_| "cgroup-v2 root path contains NUL".to_string())?;
-    let mut statistics = std::mem::MaybeUninit::<libc::statfs>::uninit();
+    let mut statistics = ::std::mem::MaybeUninit::<::libc::statfs>::uninit();
     // SAFETY: root_c is NUL-terminated and statistics points to writable
     // storage for one libc::statfs result.
-    let rc = unsafe { libc::statfs(root_c.as_ptr(), statistics.as_mut_ptr()) };
+    let rc =
+        unsafe { ::libc::statfs(root_c.as_ptr(), statistics.as_mut_ptr()) };
     if rc != 0 {
         return Err(format!(
             "inspect cgroup filesystem type: {}",
@@ -3756,7 +3758,7 @@ fn validate_cgroup_v2_memory_environment() -> AppResult<()> {
             ));
         }
     }
-    let uid = unsafe { libc::geteuid() };
+    let uid = unsafe { ::libc::geteuid() };
     let user_slice = root.join(format!(
         "user.slice/user-{uid}.slice/user@{uid}.service/app.slice"
     ));
@@ -3788,9 +3790,9 @@ fn landlock_abi() -> AppResult<i32> {
     // SAFETY: the VERSION query requires a null attribute pointer and a zero
     // attribute size; no userspace memory is dereferenced by the kernel.
     let result = unsafe {
-        libc::syscall(
-            libc::SYS_landlock_create_ruleset,
-            std::ptr::null::<LandlockRulesetAttr>(),
+        ::libc::syscall(
+            ::libc::SYS_landlock_create_ruleset,
+            ::std::ptr::null::<LandlockRulesetAttr>(),
             0usize,
             LANDLOCK_CREATE_RULESET_VERSION,
         )
@@ -3811,8 +3813,9 @@ fn open_landlock_path(path: &Path) -> AppResult<File> {
     })?;
     // SAFETY: path_c is NUL-terminated. O_PATH obtains an identity-only file
     // descriptor and O_CLOEXEC prevents it from surviving exec.
-    let fd =
-        unsafe { libc::open(path_c.as_ptr(), libc::O_PATH | libc::O_CLOEXEC) };
+    let fd = unsafe {
+        ::libc::open(path_c.as_ptr(), ::libc::O_PATH | ::libc::O_CLOEXEC)
+    };
     if fd < 0 {
         return Err(format!(
             "open Landlock rule path {}: {}",
@@ -3833,8 +3836,8 @@ fn add_landlock_write_rule(ruleset: RawFd, path: &Path) -> AppResult<()> {
     // SAFETY: ruleset and parent are live descriptors, rule points to the
     // packed Linux UAPI structure for the duration of the syscall.
     let result = unsafe {
-        libc::syscall(
-            libc::SYS_landlock_add_rule,
+        ::libc::syscall(
+            ::libc::SYS_landlock_add_rule,
             ruleset,
             LANDLOCK_RULE_PATH_BENEATH,
             &rule,
@@ -3877,10 +3880,10 @@ fn prepare_landlock_write_ruleset(write_root: &Path) -> AppResult<File> {
     // SAFETY: ruleset_attributes is the ABI-v1 prefix of the extensible Linux
     // UAPI structure and remains live for the syscall.
     let fd = unsafe {
-        libc::syscall(
-            libc::SYS_landlock_create_ruleset,
+        ::libc::syscall(
+            ::libc::SYS_landlock_create_ruleset,
             &ruleset_attributes,
-            std::mem::size_of::<LandlockRulesetAttr>(),
+            ::std::mem::size_of::<LandlockRulesetAttr>(),
             0u32,
         )
     };
@@ -3895,7 +3898,7 @@ fn prepare_landlock_write_ruleset(write_root: &Path) -> AppResult<File> {
     // SAFETY: fd is newly returned and uniquely owned.
     let ruleset = unsafe { File::from_raw_fd(fd) };
     if unsafe {
-        libc::fcntl(ruleset.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC)
+        ::libc::fcntl(ruleset.as_raw_fd(), ::libc::F_SETFD, ::libc::FD_CLOEXEC)
     } != 0
     {
         return Err(format!(
@@ -3911,11 +3914,11 @@ fn prepare_landlock_write_ruleset(write_root: &Path) -> AppResult<File> {
 fn configure_landlock_write_restriction(command: &mut Command, ruleset: File) {
     unsafe {
         command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
+            if ::libc::prctl(::libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            if libc::syscall(
-                libc::SYS_landlock_restrict_self,
+            if ::libc::syscall(
+                ::libc::SYS_landlock_restrict_self,
                 ruleset.as_raw_fd(),
                 0u32,
             ) != 0
@@ -3934,16 +3937,16 @@ fn inherited_writable_cgroup_fd_is_forbidden(
     target: &Path,
 ) -> bool {
     let root = Path::new("/sys/fs/cgroup");
-    let inherited =
-        fd <= libc::STDERR_FILENO || descriptor_flags & libc::FD_CLOEXEC == 0;
-    let access = status_flags & libc::O_ACCMODE;
+    let inherited = fd <= ::libc::STDERR_FILENO
+        || descriptor_flags & ::libc::FD_CLOEXEC == 0;
+    let access = status_flags & ::libc::O_ACCMODE;
     inherited
-        && matches!(access, libc::O_WRONLY | libc::O_RDWR)
+        && matches!(access, ::libc::O_WRONLY | ::libc::O_RDWR)
         && (target == root || target.starts_with(root))
 }
 
 fn descriptor_vanished_during_scan(error: &io::Error) -> bool {
-    error.raw_os_error() == Some(libc::EBADF)
+    error.raw_os_error() == Some(::libc::EBADF)
         || error.kind() == io::ErrorKind::NotFound
 }
 
@@ -3966,7 +3969,7 @@ fn validate_no_inherited_writable_cgroup_fd() -> AppResult<()> {
         // SAFETY: F_GETFD and F_GETFL inspect but do not mutate a live file
         // descriptor. A descriptor that closes after read_dir reports it
         // cannot be inherited; every other inspection failure remains fatal.
-        let descriptor_flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        let descriptor_flags = unsafe { ::libc::fcntl(fd, ::libc::F_GETFD) };
         if descriptor_flags < 0 {
             let error = io::Error::last_os_error();
             if descriptor_vanished_during_scan(&error) {
@@ -3977,7 +3980,7 @@ fn validate_no_inherited_writable_cgroup_fd() -> AppResult<()> {
                 error
             ));
         }
-        let status_flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+        let status_flags = unsafe { ::libc::fcntl(fd, ::libc::F_GETFL) };
         if status_flags < 0 {
             let error = io::Error::last_os_error();
             if descriptor_vanished_during_scan(&error) {
@@ -4434,11 +4437,11 @@ fn require_command(path: &Path, option: &str) -> AppResult<()> {
 }
 
 fn allowed_cpus() -> AppResult<BTreeSet<usize>> {
-    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
+    let mut set: ::libc::cpu_set_t = unsafe { ::std::mem::zeroed() };
     let rc = unsafe {
-        libc::sched_getaffinity(
+        ::libc::sched_getaffinity(
             0,
-            std::mem::size_of::<libc::cpu_set_t>(),
+            ::std::mem::size_of::<::libc::cpu_set_t>(),
             &mut set,
         )
     };
@@ -4449,8 +4452,8 @@ fn allowed_cpus() -> AppResult<BTreeSet<usize>> {
         ));
     }
     let mut output = BTreeSet::new();
-    for cpu in 0..libc::CPU_SETSIZE as usize {
-        if unsafe { libc::CPU_ISSET(cpu, &set) } {
+    for cpu in 0..::libc::CPU_SETSIZE as usize {
+        if unsafe { ::libc::CPU_ISSET(cpu, &set) } {
             output.insert(cpu);
         }
     }
@@ -4485,16 +4488,20 @@ fn derive_two_physical_cpus() -> AppResult<Vec<usize>> {
 }
 
 fn set_affinity(cpus: &[usize]) -> AppResult<()> {
-    let mut set: libc::cpu_set_t = unsafe { std::mem::zeroed() };
-    unsafe { libc::CPU_ZERO(&mut set) };
+    let mut set: ::libc::cpu_set_t = unsafe { ::std::mem::zeroed() };
+    unsafe { ::libc::CPU_ZERO(&mut set) };
     for &cpu in cpus {
-        if cpu >= libc::CPU_SETSIZE as usize {
+        if cpu >= ::libc::CPU_SETSIZE as usize {
             return Err(format!("CPU index {cpu} exceeds CPU_SETSIZE"));
         }
-        unsafe { libc::CPU_SET(cpu, &mut set) };
+        unsafe { ::libc::CPU_SET(cpu, &mut set) };
     }
     let rc = unsafe {
-        libc::sched_setaffinity(0, std::mem::size_of::<libc::cpu_set_t>(), &set)
+        ::libc::sched_setaffinity(
+            0,
+            ::std::mem::size_of::<::libc::cpu_set_t>(),
+            &set,
+        )
     };
     if rc == 0 {
         Ok(())
@@ -4503,13 +4510,13 @@ fn set_affinity(cpus: &[usize]) -> AppResult<()> {
     }
 }
 
-extern "C" fn terminate_active_group(_: libc::c_int) {
+extern "C" fn terminate_active_group(_: ::libc::c_int) {
     INTERRUPTED.store(true, Ordering::Relaxed);
     for active in &ACTIVE_PROCESS_GROUPS {
         let pgid = active.load(Ordering::Relaxed);
         if pgid > 0 {
             unsafe {
-                libc::kill(-pgid, libc::SIGTERM);
+                ::libc::kill(-pgid, ::libc::SIGTERM);
             }
         }
     }
@@ -4517,17 +4524,17 @@ extern "C" fn terminate_active_group(_: libc::c_int) {
 
 fn install_signal_handlers() {
     unsafe {
-        libc::signal(
-            libc::SIGINT,
-            terminate_active_group as *const () as libc::sighandler_t,
+        ::libc::signal(
+            ::libc::SIGINT,
+            terminate_active_group as *const () as ::libc::sighandler_t,
         );
-        libc::signal(
-            libc::SIGTERM,
-            terminate_active_group as *const () as libc::sighandler_t,
+        ::libc::signal(
+            ::libc::SIGTERM,
+            terminate_active_group as *const () as ::libc::sighandler_t,
         );
-        libc::signal(
-            libc::SIGHUP,
-            terminate_active_group as *const () as libc::sighandler_t,
+        ::libc::signal(
+            ::libc::SIGHUP,
+            terminate_active_group as *const () as ::libc::sighandler_t,
         );
     }
 }
@@ -4540,19 +4547,19 @@ fn status_code(status: ExitStatus) -> i32 {
 }
 
 fn configure_process_group(command: &mut Command) {
-    let expected_parent = unsafe { libc::getpid() };
+    let expected_parent = unsafe { ::libc::getpid() };
     unsafe {
         command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+            if ::libc::prctl(::libc::PR_SET_PDEATHSIG, ::libc::SIGKILL) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            if libc::getppid() != expected_parent {
+            if ::libc::getppid() != expected_parent {
                 return Err(io::Error::new(
                     io::ErrorKind::BrokenPipe,
                     "campaign parent exited before child supervision was armed",
                 ));
             }
-            if libc::setsid() < 0 {
+            if ::libc::setsid() < 0 {
                 return Err(io::Error::last_os_error());
             }
             Ok(())
@@ -4561,14 +4568,16 @@ fn configure_process_group(command: &mut Command) {
 }
 
 fn enable_child_subreaper() -> AppResult<()> {
-    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) } != 0 {
+    if unsafe { ::libc::prctl(::libc::PR_SET_CHILD_SUBREAPER, 1) } != 0 {
         return Err(format!(
             "enable child-subreaper mode: {}",
             io::Error::last_os_error()
         ));
     }
     let mut enabled = 0_i32;
-    if unsafe { libc::prctl(libc::PR_GET_CHILD_SUBREAPER, &mut enabled) } != 0 {
+    if unsafe { ::libc::prctl(::libc::PR_GET_CHILD_SUBREAPER, &mut enabled) }
+        != 0
+    {
         return Err(format!(
             "query child-subreaper mode: {}",
             io::Error::last_os_error()
@@ -4580,15 +4589,15 @@ fn enable_child_subreaper() -> AppResult<()> {
     Ok(())
 }
 
-fn signal_process_group(pgid: i32, signal: libc::c_int) -> AppResult<()> {
+fn signal_process_group(pgid: i32, signal: ::libc::c_int) -> AppResult<()> {
     if pgid <= 0 {
         return Err(format!("invalid process-group id {pgid}"));
     }
-    if unsafe { libc::kill(-pgid, signal) } == 0 {
+    if unsafe { ::libc::kill(-pgid, signal) } == 0 {
         return Ok(());
     }
     let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
+    if error.raw_os_error() == Some(::libc::ESRCH) {
         Ok(())
     } else {
         Err(format!(
@@ -4601,13 +4610,13 @@ fn process_group_exists(pgid: i32) -> AppResult<bool> {
     if pgid <= 0 {
         return Err(format!("invalid process-group id {pgid}"));
     }
-    if unsafe { libc::kill(-pgid, 0) } == 0 {
+    if unsafe { ::libc::kill(-pgid, 0) } == 0 {
         return Ok(true);
     }
     let error = io::Error::last_os_error();
     match error.raw_os_error() {
-        Some(libc::ESRCH) => Ok(false),
-        Some(libc::EPERM) => Ok(true),
+        Some(::libc::ESRCH) => Ok(false),
+        Some(::libc::EPERM) => Ok(true),
         _ => Err(format!("query process group {pgid}: {error}")),
     }
 }
@@ -4692,7 +4701,7 @@ fn parse_proc_process_identity(
 
 fn process_entry_vanished_during_scan(error: &io::Error) -> bool {
     error.kind() == io::ErrorKind::NotFound
-        || matches!(error.raw_os_error(), Some(libc::ENOENT | libc::ESRCH))
+        || matches!(error.raw_os_error(), Some(::libc::ENOENT | ::libc::ESRCH))
 }
 
 fn proc_process_table() -> AppResult<BTreeMap<i32, ProcProcessIdentity>> {
@@ -4806,7 +4815,7 @@ fn parse_unified_cgroup_path(text: &str) -> AppResult<PathBuf> {
     let relative = Path::new(line.trim_start_matches("0::/"));
     if relative.as_os_str().is_empty()
         || relative.components().any(|component| {
-            !matches!(component, std::path::Component::Normal(_))
+            !matches!(component, ::std::path::Component::Normal(_))
         })
     {
         return Err(format!("non-canonical unified-cgroup path: {line:?}"));
@@ -5230,7 +5239,7 @@ fn atomic_publish_text(path: &Path, text: &str) -> AppResult<()> {
     })?;
     let temporary = parent.join(format!(
         ".{name}.tmp.{}.{}",
-        std::process::id(),
+        ::std::process::id(),
         fresh_nonzero_run_tag()?
     ));
     let publication = (|| -> AppResult<()> {
@@ -5281,7 +5290,7 @@ fn adopted_descendant_processes(
         .lock()
         .map_err(|_| "process registration lock poisoned".to_string())?;
     let table = proc_process_table()?;
-    let supervisor = i32::try_from(std::process::id())
+    let supervisor = i32::try_from(::std::process::id())
         .map_err(|_| "supervisor PID exceeds i32".to_string())?;
     let active = active_process_groups();
     let mut owned = BTreeSet::new();
@@ -5327,7 +5336,7 @@ fn current_process_identity(
 
 fn signal_process_identity(
     identity: ProcProcessIdentity,
-    signal: libc::c_int,
+    signal: ::libc::c_int,
 ) -> AppResult<()> {
     let Some(current) = current_process_identity(identity.pid)? else {
         return Ok(());
@@ -5338,11 +5347,11 @@ fn signal_process_identity(
             identity.pid
         ));
     }
-    if unsafe { libc::kill(identity.pid, signal) } == 0 {
+    if unsafe { ::libc::kill(identity.pid, signal) } == 0 {
         return Ok(());
     }
     let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
+    if error.raw_os_error() == Some(::libc::ESRCH) {
         Ok(())
     } else {
         Err(format!(
@@ -5353,7 +5362,7 @@ fn signal_process_identity(
 }
 
 fn reap_adopted_identity(identity: ProcProcessIdentity) -> AppResult<()> {
-    let supervisor = i32::try_from(std::process::id())
+    let supervisor = i32::try_from(::std::process::id())
         .map_err(|_| "supervisor PID exceeds i32".to_string())?;
     let Some(current) = current_process_identity(identity.pid)? else {
         return Ok(());
@@ -5366,15 +5375,15 @@ fn reap_adopted_identity(identity: ProcProcessIdentity) -> AppResult<()> {
     loop {
         let mut raw_status = 0_i32;
         let result = unsafe {
-            libc::waitpid(identity.pid, &mut raw_status, libc::WNOHANG)
+            ::libc::waitpid(identity.pid, &mut raw_status, ::libc::WNOHANG)
         };
         if result >= 0 {
             return Ok(());
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
-            Some(libc::EINTR) => continue,
-            Some(libc::ECHILD) => return Ok(()),
+            Some(::libc::EINTR) => continue,
+            Some(::libc::ECHILD) => return Ok(()),
             _ => {
                 return Err(format!(
                     "reap adopted descendant {}: {error}",
@@ -5391,8 +5400,8 @@ fn cleanup_adopted_descendants(
 ) -> AppResult<usize> {
     let mut discovered = BTreeSet::new();
     for (signal, grace, label) in [
-        (libc::SIGTERM, term_grace, "TERM"),
-        (libc::SIGKILL, kill_grace, "KILL"),
+        (::libc::SIGTERM, term_grace, "TERM"),
+        (::libc::SIGKILL, kill_grace, "KILL"),
     ] {
         let deadline = Instant::now()
             .checked_add(grace)
@@ -5495,7 +5504,7 @@ fn reap_process_group(pgid: i32) -> AppResult<usize> {
     loop {
         let mut raw_status = 0_i32;
         let pid =
-            unsafe { libc::waitpid(-pgid, &mut raw_status, libc::WNOHANG) };
+            unsafe { ::libc::waitpid(-pgid, &mut raw_status, ::libc::WNOHANG) };
         if pid > 0 {
             reaped = reaped
                 .checked_add(1)
@@ -5507,8 +5516,8 @@ fn reap_process_group(pgid: i32) -> AppResult<usize> {
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
-            Some(libc::EINTR) => continue,
-            Some(libc::ECHILD) => return Ok(reaped),
+            Some(::libc::EINTR) => continue,
+            Some(::libc::ECHILD) => return Ok(reaped),
             _ => return Err(format!("reap process group {pgid}: {error}")),
         }
     }
@@ -5522,7 +5531,7 @@ fn verify_process_group_absent(pgid: i32, deadline: Instant) -> AppResult<()> {
         if population.total() == 0 && !exists {
             return Ok(());
         }
-        signal_process_group(pgid, libc::SIGKILL)?;
+        signal_process_group(pgid, ::libc::SIGKILL)?;
         if Instant::now() >= deadline {
             return Err(format!(
                 "process-group {pgid} residue after SIGKILL: non_zombie={} zombie={} kernel_group_exists={}",
@@ -5543,7 +5552,7 @@ fn terminate_and_verify_process_group(
     term_grace: Duration,
     kill_grace: Duration,
 ) -> AppResult<()> {
-    signal_process_group(pgid, libc::SIGTERM)?;
+    signal_process_group(pgid, ::libc::SIGTERM)?;
     let term_deadline = Instant::now()
         .checked_add(term_grace)
         .ok_or("process TERM deadline overflow")?;
@@ -5561,7 +5570,7 @@ fn terminate_and_verify_process_group(
                 .min(term_deadline.saturating_duration_since(Instant::now())),
         );
     }
-    signal_process_group(pgid, libc::SIGKILL)?;
+    signal_process_group(pgid, ::libc::SIGKILL)?;
     let kill_deadline = Instant::now()
         .checked_add(kill_grace)
         .ok_or("process KILL deadline overflow")?;
@@ -5670,7 +5679,7 @@ fn run_command_group_inner(
     let mut group_guard = match ProcessGroupGuard::acquire(pid) {
         Ok(guard) => guard,
         Err(error) => {
-            let _ = signal_process_group(pid, libc::SIGKILL);
+            let _ = signal_process_group(pid, ::libc::SIGKILL);
             let _ = child.wait();
             return Err(error);
         }
@@ -5770,14 +5779,14 @@ fn run_command_group_inner(
 }
 
 fn terminate_process_tree(
-    child: &mut std::process::Child,
+    child: &mut ::std::process::Child,
     pgid: i32,
     reason: &str,
 ) -> AppResult<ExitStatus> {
     let mut status = child.try_wait().map_err(|e| {
         format!("poll child {pgid} before {reason} cleanup: {e}")
     })?;
-    signal_process_group(pgid, libc::SIGTERM)?;
+    signal_process_group(pgid, ::libc::SIGTERM)?;
     let term_deadline = Instant::now()
         .checked_add(PROCESS_TERM_GRACE)
         .ok_or("process TERM deadline overflow")?;
@@ -5797,7 +5806,7 @@ fn terminate_process_tree(
         }
         thread::sleep(Duration::from_millis(10));
     }
-    signal_process_group(pgid, libc::SIGKILL)?;
+    signal_process_group(pgid, ::libc::SIGKILL)?;
     let kill_deadline = Instant::now()
         .checked_add(PROCESS_KILL_GRACE)
         .ok_or("process KILL deadline overflow")?;
@@ -6389,7 +6398,7 @@ fn write_provenance_start(config: &Config, path: &Path) -> AppResult<()> {
     }
     writeln!(out, "invoked_unix_ns={}", utc_unix_ns())
         .map_err(|e| e.to_string())?;
-    writeln!(out, "pid={}", std::process::id()).map_err(|e| e.to_string())?;
+    writeln!(out, "pid={}", ::std::process::id()).map_err(|e| e.to_string())?;
     writeln!(
         out,
         "os_release={}",
@@ -6555,10 +6564,10 @@ fn main() {
     if let Err(error) = result {
         if error == help() {
             print!("{error}");
-            std::process::exit(0);
+            ::std::process::exit(0);
         }
         eprintln!("epipe auxiliary: {error}");
-        std::process::exit(2);
+        ::std::process::exit(2);
     }
 }
 
@@ -6581,10 +6590,11 @@ fn hidden_memory_control(args: &[String]) -> AppResult<()> {
         format!("reserve memory control allocation: {error}")
     })?;
     allocation.resize(bytes, 0);
-    let page = usize::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
-        .ok()
-        .filter(|value| *value != 0)
-        .ok_or("read memory control page size")?;
+    let page =
+        usize::try_from(unsafe { ::libc::sysconf(::libc::_SC_PAGESIZE) })
+            .ok()
+            .filter(|value| *value != 0)
+            .ok_or("read memory control page size")?;
     for offset in (0..bytes).step_by(page) {
         allocation[offset] = (offset as u8).wrapping_add(1);
     }
@@ -6598,15 +6608,15 @@ fn hidden_memory_control(args: &[String]) -> AppResult<()> {
     println!(
         "MEMORY_CONTROL v=1 bytes={bytes} checksum={checksum} status=ready"
     );
-    std::hint::black_box(&allocation);
+    ::std::hint::black_box(&allocation);
     thread::sleep(hold);
-    std::hint::black_box(&allocation);
+    ::std::hint::black_box(&allocation);
     hidden_cgroup_completion_barrier(&options, "memory-control")
 }
 
 fn expect_landlock_write_open_denied(path: &Path) -> AppResult<()> {
     match OpenOptions::new().write(true).open(path) {
-        Err(error) if error.raw_os_error() == Some(libc::EACCES) => Ok(()),
+        Err(error) if error.raw_os_error() == Some(::libc::EACCES) => Ok(()),
         Err(error) => Err(format!(
             "Landlock write-open denial for {} returned {error}, expected EACCES",
             path.display()
@@ -6624,7 +6634,7 @@ fn hidden_landlock_live_control(args: &[String]) -> AppResult<()> {
     if expected_relative.is_absolute()
         || expected_relative.as_os_str().is_empty()
         || expected_relative.components().any(|component| {
-            !matches!(component, std::path::Component::Normal(_))
+            !matches!(component, ::std::path::Component::Normal(_))
         })
     {
         return Err("Landlock control expected scope is non-canonical".into());
@@ -6658,7 +6668,7 @@ fn hidden_landlock_live_control(args: &[String]) -> AppResult<()> {
         .and_then(|_| allowed.flush())
         .map_err(|error| format!("write Landlock allowed probe: {error}"))?;
     let cgroup_root = Path::new("/sys/fs/cgroup");
-    let uid = unsafe { libc::geteuid() };
+    let uid = unsafe { ::libc::geteuid() };
     let app_slice = cgroup_root.join(format!(
         "user.slice/user-{uid}.slice/user@{uid}.service/app.slice/cgroup.procs"
     ));
@@ -6797,14 +6807,14 @@ fn hidden_supervisor_probe(args: &[String]) -> AppResult<()> {
     match args.first().map(String::as_str) {
         Some("term-ignore") => {
             unsafe {
-                libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                ::libc::signal(::libc::SIGTERM, ::libc::SIG_IGN);
             }
             loop {
                 thread::park_timeout(Duration::from_secs(60));
             }
         }
         Some("leader-exit-grandchild") => {
-            let pid = unsafe { libc::fork() };
+            let pid = unsafe { ::libc::fork() };
             if pid < 0 {
                 return Err(format!(
                     "fork supervisor probe: {}",
@@ -6813,7 +6823,7 @@ fn hidden_supervisor_probe(args: &[String]) -> AppResult<()> {
             }
             if pid == 0 {
                 unsafe {
-                    libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                    ::libc::signal(::libc::SIGTERM, ::libc::SIG_IGN);
                 }
                 loop {
                     thread::park_timeout(Duration::from_secs(60));
@@ -6823,19 +6833,20 @@ fn hidden_supervisor_probe(args: &[String]) -> AppResult<()> {
         }
         Some("leader-exit-escaped-session") => {
             let mut pipe_fds = [-1_i32; 2];
-            if unsafe { libc::pipe2(pipe_fds.as_mut_ptr(), libc::O_CLOEXEC) }
-                != 0
+            if unsafe {
+                ::libc::pipe2(pipe_fds.as_mut_ptr(), ::libc::O_CLOEXEC)
+            } != 0
             {
                 return Err(format!(
                     "create escaped-session readiness pipe: {}",
                     io::Error::last_os_error()
                 ));
             }
-            let pid = unsafe { libc::fork() };
+            let pid = unsafe { ::libc::fork() };
             if pid < 0 {
                 unsafe {
-                    libc::close(pipe_fds[0]);
-                    libc::close(pipe_fds[1]);
+                    ::libc::close(pipe_fds[0]);
+                    ::libc::close(pipe_fds[1]);
                 }
                 return Err(format!(
                     "fork escaped-session supervisor probe: {}",
@@ -6844,35 +6855,39 @@ fn hidden_supervisor_probe(args: &[String]) -> AppResult<()> {
             }
             if pid == 0 {
                 unsafe {
-                    libc::close(pipe_fds[0]);
-                    if libc::setsid() < 0 {
-                        libc::_exit(91);
+                    ::libc::close(pipe_fds[0]);
+                    if ::libc::setsid() < 0 {
+                        ::libc::_exit(91);
                     }
-                    libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                    ::libc::signal(::libc::SIGTERM, ::libc::SIG_IGN);
                     let ready = [1_u8; 1];
-                    if libc::write(
+                    if ::libc::write(
                         pipe_fds[1],
                         ready.as_ptr().cast(),
                         ready.len(),
                     ) != 1
                     {
-                        libc::_exit(92);
+                        ::libc::_exit(92);
                     }
-                    libc::close(pipe_fds[1]);
+                    ::libc::close(pipe_fds[1]);
                 }
                 loop {
                     thread::park_timeout(Duration::from_secs(60));
                 }
             }
             unsafe {
-                libc::close(pipe_fds[1]);
+                ::libc::close(pipe_fds[1]);
             }
             let mut ready = [0_u8; 1];
             let read = unsafe {
-                libc::read(pipe_fds[0], ready.as_mut_ptr().cast(), ready.len())
+                ::libc::read(
+                    pipe_fds[0],
+                    ready.as_mut_ptr().cast(),
+                    ready.len(),
+                )
             };
             unsafe {
-                libc::close(pipe_fds[0]);
+                ::libc::close(pipe_fds[0]);
             }
             if read != 1 || ready != [1] {
                 return Err("escaped-session child did not become ready".into());
@@ -6890,7 +6905,7 @@ fn hidden_supervisor_self_test() -> AppResult<()> {
         .map_err(|e| format!("locate supervisor test executable: {e}"))?;
     let directory = env::temp_dir().join(format!(
         "epipe-supervisor-self-test-{}-{}",
-        std::process::id(),
+        ::std::process::id(),
         utc_unix_ns()
     ));
     fs::create_dir(&directory)
@@ -6956,10 +6971,10 @@ fn hidden_supervisor_self_test() -> AppResult<()> {
     }
     let mut escaped_status = 0_i32;
     let escaped_wait = unsafe {
-        libc::waitpid(escaped_pid, &mut escaped_status, libc::WNOHANG)
+        ::libc::waitpid(escaped_pid, &mut escaped_status, ::libc::WNOHANG)
     };
     if escaped_wait != -1
-        || io::Error::last_os_error().raw_os_error() != Some(libc::ECHILD)
+        || io::Error::last_os_error().raw_os_error() != Some(::libc::ECHILD)
     {
         return Err(format!(
             "setsid-escaped child was not fully reaped: waitpid={escaped_wait} error={}",
@@ -8030,7 +8045,7 @@ fn replay_sweep_semantics(config: &Config) -> AppResult<(usize, usize)> {
     if runs.len() != cells.len() {
         return Err("sweep run replay cardinality differs".into());
     }
-    let nonce = format!("{}-{}", std::process::id(), utc_unix_ns());
+    let nonce = format!("{}-{}", ::std::process::id(), utc_unix_ns());
     let summary_replay =
         env::temp_dir().join(format!("epipe-aux-summary-replay-{nonce}.csv"));
     let host_replay =
@@ -9516,7 +9531,7 @@ fn evidence_tree_manifest(out: &Path) -> AppResult<BTreeMap<String, String>> {
             })?;
             if relative.as_os_str().is_empty()
                 || relative.components().any(|component| {
-                    !matches!(component, std::path::Component::Normal(_))
+                    !matches!(component, ::std::path::Component::Normal(_))
                 })
             {
                 return Err(format!(
@@ -9558,7 +9573,7 @@ fn verify_evidence_manifest(
         if path.is_empty()
             || relative.is_absolute()
             || relative.components().any(|component| {
-                !matches!(component, std::path::Component::Normal(_))
+                !matches!(component, ::std::path::Component::Normal(_))
             })
             || matches!(
                 path,
@@ -9723,7 +9738,7 @@ fn publish_auxiliary_eligibility(
         .ok_or("eligibility output has no parent directory")?;
     let temporary = parent.join(format!(
         ".epipe-auxiliary-eligible-{}-{:016x}.tmp",
-        std::process::id(),
+        ::std::process::id(),
         fresh_nonzero_run_tag()?,
     ));
     let mut file = OpenOptions::new()
@@ -11390,7 +11405,7 @@ fn make_directories_read_only(path: &Path) -> AppResult<()> {
     }
     visit(path, &mut directories)?;
     directories.sort_by_key(|directory| {
-        std::cmp::Reverse(directory.components().count())
+        ::std::cmp::Reverse(directory.components().count())
     });
     for directory in directories {
         fs::set_permissions(&directory, fs::Permissions::from_mode(0o555))
@@ -11751,7 +11766,7 @@ fn regular_file_identity(metadata: &fs::Metadata) -> RegularFileIdentity {
 }
 
 fn system_page_size() -> AppResult<u64> {
-    let value = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let value = unsafe { ::libc::sysconf(::libc::_SC_PAGESIZE) };
     u64::try_from(value)
         .ok()
         .filter(|page_size| *page_size != 0)
@@ -11784,15 +11799,16 @@ fn current_vm_lck_bytes() -> AppResult<u64> {
 }
 
 fn resident_page_count(
-    address: *mut libc::c_void,
+    address: *mut ::libc::c_void,
     mapped_length: usize,
     page_count: u64,
 ) -> AppResult<u64> {
     let vector_length = usize::try_from(page_count)
         .map_err(|_| "profile residency page count exceeds usize")?;
     let mut residency = vec![0_u8; vector_length];
-    if unsafe { libc::mincore(address, mapped_length, residency.as_mut_ptr()) }
-        != 0
+    if unsafe {
+        ::libc::mincore(address, mapped_length, residency.as_mut_ptr())
+    } != 0
     {
         return Err(format!(
             "mincore profile payload mapping: {}",
@@ -11843,7 +11859,7 @@ impl PinnedProfilePayload {
         }
         let file = OpenOptions::new()
             .read(true)
-            .custom_flags(libc::O_CLOEXEC | libc::O_NOFOLLOW)
+            .custom_flags(::libc::O_CLOEXEC | ::libc::O_NOFOLLOW)
             .open(path)
             .map_err(|error| {
                 format!(
@@ -11875,16 +11891,16 @@ impl PinnedProfilePayload {
             .ok_or("profile residency locked byte count overflows")?;
         let vmlck_baseline_bytes = current_vm_lck_bytes()?;
         let address = unsafe {
-            libc::mmap(
-                std::ptr::null_mut(),
+            ::libc::mmap(
+                ::std::ptr::null_mut(),
                 mapped_length,
-                libc::PROT_READ,
-                libc::MAP_SHARED,
+                ::libc::PROT_READ,
+                ::libc::MAP_SHARED,
                 file.as_raw_fd(),
                 0,
             )
         };
-        if address == libc::MAP_FAILED {
+        if address == ::libc::MAP_FAILED {
             return Err(format!(
                 "mmap profile payload {} MAP_SHARED/PROT_READ: {}",
                 path.display(),
@@ -11908,7 +11924,7 @@ impl PinnedProfilePayload {
             fold,
             active: true,
         };
-        if unsafe { libc::mlock(guard.address, guard.mapped_length) } != 0 {
+        if unsafe { ::libc::mlock(guard.address, guard.mapped_length) } != 0 {
             return Err(format!(
                 "mlock profile payload {}: {}",
                 guard.path.display(),
@@ -11987,11 +12003,11 @@ impl PinnedProfilePayload {
             "pinned profile payload",
         )?;
         let munlock_result =
-            unsafe { libc::munlock(self.address, self.mapped_length) };
+            unsafe { ::libc::munlock(self.address, self.mapped_length) };
         let munlock_error = (munlock_result != 0)
             .then(|| io::Error::last_os_error().to_string());
         let munmap_result =
-            unsafe { libc::munmap(self.address, self.mapped_length) };
+            unsafe { ::libc::munmap(self.address, self.mapped_length) };
         let munmap_error = (munmap_result != 0)
             .then(|| io::Error::last_os_error().to_string());
         if munmap_result == 0 {
@@ -12053,8 +12069,8 @@ impl Drop for PinnedProfilePayload {
             return;
         }
         unsafe {
-            libc::munlock(self.address, self.mapped_length);
-            libc::munmap(self.address, self.mapped_length);
+            ::libc::munlock(self.address, self.mapped_length);
+            ::libc::munmap(self.address, self.mapped_length);
         }
         self.active = false;
     }
@@ -12252,7 +12268,7 @@ fn cgroup_scope_unit(kind: &str, token: u64) -> AppResult<String> {
 }
 
 fn expected_user_scope_path(unit: &str) -> PathBuf {
-    let uid = unsafe { libc::geteuid() };
+    let uid = unsafe { ::libc::geteuid() };
     PathBuf::from(format!(
         "user.slice/user-{uid}.slice/user@{uid}.service/app.slice/{unit}.scope"
     ))
@@ -13625,7 +13641,7 @@ fn parse_time_file(path: &Path) -> AppResult<TimeRecord> {
             path.display()
         ));
     }
-    let text = std::str::from_utf8(&bytes).map_err(|e| {
+    let text = ::std::str::from_utf8(&bytes).map_err(|e| {
         format!("GNU time output {} is not UTF-8: {e}", path.display())
     })?;
     let lines = text.lines().collect::<Vec<_>>();
@@ -13933,14 +13949,14 @@ fn profile_resource_outcome(
         }
     }
     if max_pair_slope.partial_cmp(&max_allowed_pair_slope)
-        != Some(std::cmp::Ordering::Less)
+        != Some(::std::cmp::Ordering::Less)
     {
         reasons.push(format!(
             "max_pair_slope_{max_pair_slope:.9}_not_below_{max_allowed_pair_slope:.9}"
         ));
     }
     if largest_ratio.partial_cmp(&max_allowed_largest_ratio)
-        != Some(std::cmp::Ordering::Less)
+        != Some(::std::cmp::Ordering::Less)
     {
         reasons.push(format!(
             "largest_ratio_{largest_ratio:.9}_not_below_{max_allowed_largest_ratio:.9}"
@@ -14549,9 +14565,9 @@ fn run_window(
     }
 }
 
-fn make_pipe(flags: libc::c_int) -> AppResult<[RawFd; 2]> {
+fn make_pipe(flags: ::libc::c_int) -> AppResult<[RawFd; 2]> {
     let mut fds = [-1; 2];
-    if unsafe { libc::pipe2(fds.as_mut_ptr(), flags) } == 0 {
+    if unsafe { ::libc::pipe2(fds.as_mut_ptr(), flags) } == 0 {
         Ok(fds)
     } else {
         Err(format!("pipe2: {}", io::Error::last_os_error()))
@@ -14561,7 +14577,7 @@ fn make_pipe(flags: libc::c_int) -> AppResult<[RawFd; 2]> {
 fn close_fd(fd: RawFd) {
     if fd >= 0 {
         unsafe {
-            libc::close(fd);
+            ::libc::close(fd);
         }
     }
 }
@@ -14574,7 +14590,7 @@ fn run_pipe(
     capacity: u64,
     run_tag: u64,
 ) -> AppResult<()> {
-    let data = make_pipe(libc::O_CLOEXEC)?;
+    let data = make_pipe(::libc::O_CLOEXEC)?;
     let ack = make_pipe(0)?;
     let ack_read = format!("/proc/self/fd/{}", ack[0]);
     let ack_write = format!("/proc/self/fd/{}", ack[1]);
@@ -14599,7 +14615,7 @@ fn run_pipe(
     let verifier_close = ack[0];
     unsafe {
         verifier_command.pre_exec(move || {
-            libc::close(verifier_close);
+            ::libc::close(verifier_close);
             Ok(())
         });
     }
@@ -14632,7 +14648,7 @@ fn run_pipe(
     let stamp_close = ack[1];
     unsafe {
         stamp_command.pre_exec(move || {
-            libc::close(stamp_close);
+            ::libc::close(stamp_close);
             Ok(())
         });
     }
@@ -16947,7 +16963,7 @@ fn read_provenance_with_sha256(
 ) -> AppResult<(BTreeMap<String, String>, String)> {
     let bytes = fs::read(path)
         .map_err(|e| format!("read provenance {}: {e}", path.display()))?;
-    let text = std::str::from_utf8(&bytes)
+    let text = ::std::str::from_utf8(&bytes)
         .map_err(|_| format!("provenance {} is not UTF-8", path.display()))?;
     if text.is_empty() || !text.ends_with('\n') || text.contains('\r') {
         return Err(format!(
@@ -18363,7 +18379,7 @@ mod tests {
     fn temp_path(label: &str) -> PathBuf {
         env::temp_dir().join(format!(
             "epipe-auxiliary-test-{}-{}-{label}",
-            std::process::id(),
+            ::std::process::id(),
             NEXT_TEMP.fetch_add(1, AtomicOrdering::Relaxed)
         ))
     }
@@ -18671,7 +18687,7 @@ mod tests {
             };
             fs::remove_file(config.out.join(principal)).unwrap();
             assert!(snapshot_sweep_proposition_artifacts(&config).is_err());
-            std::os::unix::fs::symlink(
+            ::std::os::unix::fs::symlink(
                 config.out.join(SIZE_CROSSOVER_COMMON_ARTIFACT),
                 config.out.join(principal),
             )
@@ -19014,7 +19030,7 @@ mod tests {
             .collect::<BTreeMap<_, _>>();
         assert!(validate_profile_input_residency_rows(
             &config,
-            std::slice::from_ref(&row),
+            ::std::slice::from_ref(&row),
             &schedule,
         )
         .is_ok());
@@ -19025,7 +19041,7 @@ mod tests {
             assert!(
                 validate_profile_input_residency_rows(
                     &config,
-                    std::slice::from_ref(&mutated),
+                    ::std::slice::from_ref(&mutated),
                     &schedule,
                 )
                 .is_err(),
@@ -19329,51 +19345,51 @@ mod tests {
     fn inherited_writable_cgroup_fd_gate_is_fail_closed() {
         let cgroup = Path::new("/sys/fs/cgroup/example/cgroup.procs");
         assert!(descriptor_vanished_during_scan(
-            &io::Error::from_raw_os_error(libc::EBADF)
+            &io::Error::from_raw_os_error(::libc::EBADF)
         ));
         assert!(descriptor_vanished_during_scan(
-            &io::Error::from_raw_os_error(libc::ENOENT)
+            &io::Error::from_raw_os_error(::libc::ENOENT)
         ));
         assert!(!descriptor_vanished_during_scan(
-            &io::Error::from_raw_os_error(libc::EACCES)
+            &io::Error::from_raw_os_error(::libc::EACCES)
         ));
         assert!(process_entry_vanished_during_scan(
-            &io::Error::from_raw_os_error(libc::ENOENT)
+            &io::Error::from_raw_os_error(::libc::ENOENT)
         ));
         assert!(process_entry_vanished_during_scan(
-            &io::Error::from_raw_os_error(libc::ESRCH)
+            &io::Error::from_raw_os_error(::libc::ESRCH)
         ));
         assert!(!process_entry_vanished_during_scan(
-            &io::Error::from_raw_os_error(libc::EACCES)
+            &io::Error::from_raw_os_error(::libc::EACCES)
         ));
         assert!(inherited_writable_cgroup_fd_is_forbidden(
             8,
             0,
-            libc::O_WRONLY,
+            ::libc::O_WRONLY,
             cgroup,
         ));
         assert!(inherited_writable_cgroup_fd_is_forbidden(
-            libc::STDOUT_FILENO,
-            libc::FD_CLOEXEC,
-            libc::O_RDWR,
+            ::libc::STDOUT_FILENO,
+            ::libc::FD_CLOEXEC,
+            ::libc::O_RDWR,
             cgroup,
         ));
         assert!(!inherited_writable_cgroup_fd_is_forbidden(
             8,
-            libc::FD_CLOEXEC,
-            libc::O_WRONLY,
-            cgroup,
-        ));
-        assert!(!inherited_writable_cgroup_fd_is_forbidden(
-            8,
-            0,
-            libc::O_RDONLY,
+            ::libc::FD_CLOEXEC,
+            ::libc::O_WRONLY,
             cgroup,
         ));
         assert!(!inherited_writable_cgroup_fd_is_forbidden(
             8,
             0,
-            libc::O_WRONLY,
+            ::libc::O_RDONLY,
+            cgroup,
+        ));
+        assert!(!inherited_writable_cgroup_fd_is_forbidden(
+            8,
+            0,
+            ::libc::O_WRONLY,
             Path::new("/tmp/cgroup.procs"),
         ));
     }
@@ -19387,7 +19403,7 @@ mod tests {
         let ruleset = prepare_landlock_write_ruleset(&directory).unwrap();
         let allowed =
             CString::new(allowed_path.as_os_str().as_bytes()).unwrap();
-        let uid = unsafe { libc::geteuid() };
+        let uid = unsafe { ::libc::geteuid() };
         let forbidden_path = format!(
             "/sys/fs/cgroup/user.slice/user-{uid}.slice/user@{uid}.service/app.slice/cgroup.procs"
         );
@@ -19395,42 +19411,49 @@ mod tests {
         // SAFETY: the child performs only async-signal-safe syscalls before
         // _exit; all C strings and the ruleset descriptor are prepared before
         // fork.
-        let pid = unsafe { libc::fork() };
+        let pid = unsafe { ::libc::fork() };
         assert!(pid >= 0, "fork: {}", io::Error::last_os_error());
         if pid == 0 {
-            let no_new_privileges =
-                unsafe { libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) };
+            let no_new_privileges = unsafe {
+                ::libc::prctl(::libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0)
+            };
             let restricted = unsafe {
-                libc::syscall(
-                    libc::SYS_landlock_restrict_self,
+                ::libc::syscall(
+                    ::libc::SYS_landlock_restrict_self,
                     ruleset.as_raw_fd(),
                     0u32,
                 )
             };
             let allowed_fd = unsafe {
-                libc::open(allowed.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC)
+                ::libc::open(
+                    allowed.as_ptr(),
+                    ::libc::O_WRONLY | ::libc::O_CLOEXEC,
+                )
             };
             if allowed_fd >= 0 {
-                unsafe { libc::close(allowed_fd) };
+                unsafe { ::libc::close(allowed_fd) };
             }
             let denied_fd = unsafe {
-                libc::open(forbidden.as_ptr(), libc::O_WRONLY | libc::O_CLOEXEC)
+                ::libc::open(
+                    forbidden.as_ptr(),
+                    ::libc::O_WRONLY | ::libc::O_CLOEXEC,
+                )
             };
-            let denied_errno = unsafe { *libc::__errno_location() };
+            let denied_errno = unsafe { *::libc::__errno_location() };
             if denied_fd >= 0 {
-                unsafe { libc::close(denied_fd) };
+                unsafe { ::libc::close(denied_fd) };
             }
             let success = no_new_privileges == 0
                 && restricted == 0
                 && allowed_fd >= 0
                 && denied_fd < 0
-                && denied_errno == libc::EACCES;
-            unsafe { libc::_exit(if success { 0 } else { 91 }) };
+                && denied_errno == ::libc::EACCES;
+            unsafe { ::libc::_exit(if success { 0 } else { 91 }) };
         }
         let mut status = 0;
-        assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
-        assert!(libc::WIFEXITED(status));
-        assert_eq!(libc::WEXITSTATUS(status), 0);
+        assert_eq!(unsafe { ::libc::waitpid(pid, &mut status, 0) }, pid);
+        assert!(::libc::WIFEXITED(status));
+        assert_eq!(::libc::WEXITSTATUS(status), 0);
         fs::remove_dir_all(&directory).unwrap();
     }
 
@@ -19448,7 +19471,7 @@ mod tests {
             let probe =
                 PathBuf::from(env::var("EPIPE_TEST_ALLOWED_PROBE").unwrap());
             fs::write(&probe, b"allowed\n").unwrap();
-            let uid = unsafe { libc::geteuid() };
+            let uid = unsafe { ::libc::geteuid() };
             let root = Path::new("/sys/fs/cgroup");
             expect_landlock_write_open_denied(&root.join(format!(
                 "user.slice/user-{uid}.slice/user@{uid}.service/app.slice/cgroup.procs"
@@ -20124,7 +20147,7 @@ mod tests {
         assert!(collect_source_files(&source, &mut files).is_err());
         fs::remove_file(source.join("alias.rs")).unwrap();
         let manifest =
-            source_manifest(&root, std::slice::from_ref(&source)).unwrap();
+            source_manifest(&root, ::std::slice::from_ref(&source)).unwrap();
         assert!(manifest.contains_key("src/untracked.rs"));
         let snapshot = temp_path("source-snapshot");
         let frozen =
@@ -20160,7 +20183,7 @@ mod tests {
         fs::create_dir_all(&nested).unwrap();
         fs::write(&file, b"fn original() {}\n").unwrap();
         let manifest =
-            source_manifest(&root, std::slice::from_ref(&source)).unwrap();
+            source_manifest(&root, ::std::slice::from_ref(&source)).unwrap();
         let fallback =
             SourceMutationWatch::metadata_fallback(&root, &manifest).unwrap();
         let transient = source.join("transient.rs");
@@ -20177,7 +20200,7 @@ mod tests {
         fs::create_dir(source.join("transient-directory")).unwrap();
         fs::remove_dir(source.join("transient-directory")).unwrap();
         assert_eq!(
-            source_manifest(&root, std::slice::from_ref(&source)).unwrap(),
+            source_manifest(&root, ::std::slice::from_ref(&source)).unwrap(),
             manifest
         );
         assert!(watcher.finish().unwrap());
@@ -21202,7 +21225,7 @@ mod tests {
         fs::write(nested.join("a.rs"), b"a\n").unwrap();
         let files = regular_dependency_files("test", &base).unwrap();
         assert_eq!(files, vec![base.join("b.rs"), nested.join("a.rs")]);
-        std::os::unix::fs::symlink(base.join("b.rs"), base.join("link.rs"))
+        ::std::os::unix::fs::symlink(base.join("b.rs"), base.join("link.rs"))
             .unwrap();
         assert!(regular_dependency_files("test", &base).is_err());
         fs::remove_file(base.join("link.rs")).unwrap();
@@ -21239,7 +21262,7 @@ mod tests {
 
     #[test]
     fn only_profiled_commands_require_a_live_captured_leader() {
-        let lookups = std::cell::Cell::new(0_u32);
+        let lookups = ::std::cell::Cell::new(0_u32);
         let unprofiled = capture_profile_leader_identity(
             41,
             false,
@@ -21412,7 +21435,8 @@ mod tests {
         let symlink_root = temp_path("auxiliary-seal-symlink");
         fs::create_dir_all(&symlink_root).unwrap();
         fs::write(symlink_root.join("data"), b"data\n").unwrap();
-        std::os::unix::fs::symlink("data", symlink_root.join("alias")).unwrap();
+        ::std::os::unix::fs::symlink("data", symlink_root.join("alias"))
+            .unwrap();
         assert!(seal_evidence_manifest(&symlink_root).is_err());
         fs::remove_dir_all(&symlink_root).unwrap();
 
@@ -21420,7 +21444,7 @@ mod tests {
         fs::create_dir_all(&fifo_root).unwrap();
         let fifo = CString::new(fifo_root.join("pipe").as_os_str().as_bytes())
             .unwrap();
-        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert_eq!(unsafe { ::libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
         assert!(seal_evidence_manifest(&fifo_root).is_err());
         fs::remove_dir_all(fifo_root).unwrap();
     }

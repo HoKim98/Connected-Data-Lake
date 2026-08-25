@@ -11,7 +11,10 @@ extern "C" fn start(
     _argv: *const *const u8,
     _envp: *const *const u8,
 ) -> i32 {
-    ::wasm_direct_core::entrypoint(translate)
+    ::wasm_direct_core::entrypoint(|| {
+        translate();
+        0
+    })
 }
 
 #[cfg(miri)]

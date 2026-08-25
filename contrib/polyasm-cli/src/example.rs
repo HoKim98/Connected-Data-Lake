@@ -20,7 +20,7 @@ pub const HELLO_MESSAGE: &[u8] = b"Hello, PolyASM!\n";
 /// lower the callable root and its statement scopes.
 pub fn hello() -> Result<Module> {
     let mut module = Module::new(1);
-    let mut function = Function::new(
+    let function = Function::new(
         "hello",
         vec![],
         None,

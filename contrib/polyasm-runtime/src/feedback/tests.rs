@@ -44,7 +44,7 @@ impl MetricStream for Samples {
 
     fn next_sample(
         &mut self,
-    ) -> core::result::Result<Option<TelemetrySample>, Self::Error> {
+    ) -> ::core::result::Result<Option<TelemetrySample>, Self::Error> {
         Ok(self.0.pop())
     }
 }
@@ -61,20 +61,21 @@ impl MetricStream for ExactSamples {
 
     fn next_sample(
         &mut self,
-    ) -> core::result::Result<Option<TelemetrySample>, Self::Error> {
+    ) -> ::core::result::Result<Option<TelemetrySample>, Self::Error> {
         Ok(None)
     }
 
     fn next_activation_sample(
         &mut self,
-    ) -> core::result::Result<Option<ActivationTelemetrySample>, Self::Error>
+    ) -> ::core::result::Result<Option<ActivationTelemetrySample>, Self::Error>
     {
         Ok(self.activation.pop())
     }
 
     fn next_region_sample(
         &mut self,
-    ) -> core::result::Result<Option<RegionTelemetrySample>, Self::Error> {
+    ) -> ::core::result::Result<Option<RegionTelemetrySample>, Self::Error>
+    {
         Ok(self.region.pop())
     }
 }
@@ -128,11 +129,11 @@ impl RegionExecutor for TransactionalRegion {
         &self,
         _scope: ExecutionScope,
         region: &Region,
-    ) -> polyasm_compiler::CandidateAvailabilityReason {
+    ) -> ::polyasm_compiler::CandidateAvailabilityReason {
         if region.placement().target == Target::Wasm {
-            polyasm_compiler::CandidateAvailabilityReason::InternalWasm
+            ::polyasm_compiler::CandidateAvailabilityReason::InternalWasm
         } else {
-            polyasm_compiler::CandidateAvailabilityReason::Ready
+            ::polyasm_compiler::CandidateAvailabilityReason::Ready
         }
     }
 
@@ -192,11 +193,11 @@ impl RegionExecutor for RecordingRegion {
         &self,
         _scope: ExecutionScope,
         region: &Region,
-    ) -> polyasm_compiler::CandidateAvailabilityReason {
+    ) -> ::polyasm_compiler::CandidateAvailabilityReason {
         if region.placement().target == Target::Wasm {
-            polyasm_compiler::CandidateAvailabilityReason::InternalWasm
+            ::polyasm_compiler::CandidateAvailabilityReason::InternalWasm
         } else {
-            polyasm_compiler::CandidateAvailabilityReason::Ready
+            ::polyasm_compiler::CandidateAvailabilityReason::Ready
         }
     }
 
@@ -617,7 +618,7 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
         executor.module_id(),
         executor.plan_epoch(),
         executor.workload_geometry(),
-        vec![polyasm_compiler::DemandRoot::measured(0, 1)],
+        vec![::polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![MeasuredRegionCounter {
             block: 0,
             function: 0,
@@ -650,14 +651,14 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
         executor.module_id(),
         executor.plan_epoch() - 1,
         executor.workload_geometry(),
-        vec![polyasm_compiler::DemandRoot::measured(0, 1)],
+        vec![::polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![valid_counter],
     );
     let wrong_module = MeasuredDemandSnapshot::new(
         ModuleId::new("different-module").unwrap(),
         executor.plan_epoch(),
         executor.workload_geometry(),
-        vec![polyasm_compiler::DemandRoot::measured(0, 1)],
+        vec![::polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![valid_counter],
     );
     let wrong_geometry = MeasuredDemandSnapshot::new(
@@ -665,7 +666,7 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
         executor.plan_epoch(),
         WorkloadGeometry::new(Workload::queries(1), "different-path-geometry")
             .unwrap(),
-        vec![polyasm_compiler::DemandRoot::measured(0, 1)],
+        vec![::polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![valid_counter],
     );
     for invalid in [&stale, &wrong_module, &wrong_geometry] {
@@ -686,21 +687,21 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
         executor.module_id(),
         executor.plan_epoch(),
         executor.workload_geometry(),
-        vec![polyasm_compiler::DemandRoot::measured(0, 1)],
+        vec![::polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![],
     );
     let duplicate = MeasuredDemandSnapshot::new(
         executor.module_id(),
         executor.plan_epoch(),
         executor.workload_geometry(),
-        vec![polyasm_compiler::DemandRoot::measured(0, 1)],
+        vec![::polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![valid_counter, valid_counter],
     );
     let extra = MeasuredDemandSnapshot::new(
         executor.module_id(),
         executor.plan_epoch(),
         executor.workload_geometry(),
-        vec![polyasm_compiler::DemandRoot::measured(0, 1)],
+        vec![::polyasm_compiler::DemandRoot::measured(0, 1)],
         vec![MeasuredRegionCounter {
             block: 99,
             function: 0,

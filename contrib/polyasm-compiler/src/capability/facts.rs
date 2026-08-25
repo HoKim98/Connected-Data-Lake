@@ -293,7 +293,7 @@ pub(super) fn validate_native_memory(
                 memory_pages
                     .filter(|&pages| pages != 0)
                     .ok_or(Error::new(ErrorKind::InvalidMemory))?,
-            ) * polyasm::PAGE_SIZE as u64;
+            ) * ::polyasm::PAGE_SIZE as u64;
             let upper_bound = match memory_address_class!(address) {
                 MemoryAddressClass::Bounded(upper_bound) => upper_bound,
                 MemoryAddressClass::Stack | MemoryAddressClass::Unbounded => {
@@ -319,7 +319,7 @@ pub(super) fn validate_static_memory_upper(
     function: &Function,
     memory_pages: u32,
 ) -> Vec<Error> {
-    let memory_bytes = u64::from(memory_pages) * polyasm::PAGE_SIZE as u64;
+    let memory_bytes = u64::from(memory_pages) * ::polyasm::PAGE_SIZE as u64;
     let mut errors = Vec::new();
     for (block, source) in function.blocks.iter().enumerate() {
         for (instruction, operation) in source.instructions.iter().enumerate() {
@@ -376,7 +376,7 @@ mod tests {
         let facts = InstructionFacts::new(
             &function,
             &Instruction::Unary {
-                operator: UnaryOperator::Reinterpret(polyasm::ByteOrder::Big),
+                operator: UnaryOperator::Reinterpret(::polyasm::ByteOrder::Big),
                 ty: ValueType::U32,
                 dst: 1,
                 src: 0,
@@ -395,14 +395,14 @@ mod tests {
         function.registers.push(ValueType::U64);
 
         let load = Instruction::Load {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             ty: ValueType::U64,
             width: MemoryWidth::U64,
             dst: 0,
             address: MemoryAddress::Fixed(8),
         };
         let store = Instruction::Store {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             width: MemoryWidth::U64,
             address: MemoryAddress::Fixed(8),
             src: 0,

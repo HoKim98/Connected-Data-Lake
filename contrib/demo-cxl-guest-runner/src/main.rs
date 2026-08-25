@@ -1,8 +1,4 @@
-// The #[static_element] / #[main] macros expand to const-trait + TAIT code.
-#![feature(const_default)]
 #![feature(const_trait_impl)]
-#![feature(derive_const)]
-#![feature(type_alias_impl_trait)]
 
 //! `cxl-guest-runner` — the host that runs a wasm-direct guest and lets it
 //! share part of its CXL-backed memory with a guest in another VM, zero-copy.
@@ -119,7 +115,7 @@ extern "C" fn host_share(window_off: u64, window_len: u64) -> u64 {
         .build()
     {
         Ok(mapping) => {
-            core::mem::forget(mapping); // keep the overlay for the process life
+            ::core::mem::forget(mapping); // keep the overlay for the process life
             target as u64
         }
         Err(_) => 0,
@@ -453,7 +449,7 @@ fn alloc_arena(arena_len: usize) -> Result<*mut u8> {
         .private()
         .build()?;
     let raw = arena.as_mut_ptr() as usize;
-    core::mem::forget(arena);
+    ::core::mem::forget(arena);
     Ok(((raw + ALIGN - 1) & !(ALIGN - 1)) as *mut u8)
 }
 
@@ -482,10 +478,10 @@ fn open_shared(path: &str, shared_len: usize, format: bool) -> Result<i32> {
 /// (names containing `@` stay addressable); otherwise a trailing `@<u64>`
 /// whose base path exists is folded into the mapping offset.
 fn resolve_path_offset(path: &str, offset: u64) -> Result<(String, u64)> {
-    if !std::path::Path::new(path).exists()
+    if !::std::path::Path::new(path).exists()
         && let Some((base, suffix)) = path.rsplit_once('@')
         && let Ok(extra) = suffix.parse::<u64>()
-        && std::path::Path::new(base).exists()
+        && ::std::path::Path::new(base).exists()
     {
         let combined = match offset.checked_add(extra) {
             Some(combined) => combined,
@@ -560,7 +556,7 @@ async fn run_wasm_epipe(
     // SAFETY: `alloc_raw` returned a guest allocation of `command_len` bytes;
     // both the guest instance and `command` remain alive through the call.
     unsafe {
-        core::ptr::copy_nonoverlapping(
+        ::core::ptr::copy_nonoverlapping(
             command.as_ptr(),
             command_host.cast::<u8>(),
             command.len(),
@@ -1038,7 +1034,7 @@ async fn run_consume(a: &ConsumeArgs) -> Result<()> {
 
 /// Returns `true` if `addr` falls within any mapping in `/proc/self/maps`.
 fn maps_contains(addr: usize) -> bool {
-    let maps = match std::fs::read_to_string("/proc/self/maps") {
+    let maps = match ::std::fs::read_to_string("/proc/self/maps") {
         Ok(s) => s,
         Err(_) => return false,
     };
@@ -1127,7 +1123,7 @@ fn main() {
         // Preserve the runner's established terminal diagnostic as well as the
         // machine-readable record above it.
         eprintln!("Error: {error:?}");
-        std::process::exit(1);
+        ::std::process::exit(1);
     }
 }
 

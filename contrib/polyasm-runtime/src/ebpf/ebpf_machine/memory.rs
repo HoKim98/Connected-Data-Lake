@@ -13,8 +13,8 @@ use super::{
 
 #[derive(Clone)]
 enum MemoryLocation {
-    Guest(core::ops::Range<usize>),
-    Stack(core::ops::Range<usize>),
+    Guest(::core::ops::Range<usize>),
+    Stack(::core::ops::Range<usize>),
 }
 
 impl<'code, 'context> Machine<'code, 'context> {

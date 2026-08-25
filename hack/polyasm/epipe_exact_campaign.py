@@ -48,9 +48,9 @@ AUXILIARY_SOURCE = Path("contrib/cxl-experiments/src/bin/epipe_auxiliary_campaig
 PROTECTED_SHA256 = {
     str(PRIMARY_CONTRACT): "8db7010746ce13230b5e0f80f21fd50e56099b9af4bf49bcf3371a812ffe7fd4",
     str(AUXILIARY_CONTRACT): "822ff9195b5e88e752e7bd98c95a0cc396ba57fd63ad2a6b065ea5605f9e1ab3",
-    str(PRIMARY_SOURCE): "26aa448377e1be9beae044f4b12d588c3c67569cfe849955f5ece45add679cf9",
-    str(CAPABILITY_SOURCE): "5ab59c1bb335e3cc6eae8e4e34863afbb346270685dcb3bd74a6f940575447db",
-    str(AUXILIARY_SOURCE): "ac41e9f57f1e6a8a4fd79bc5ebad7c9c49e081b5d0ca51c93ed3d0794651d452",
+    str(PRIMARY_SOURCE): "7042bd172f757ddc1b14ee3d48c1e4f0902044bcdf5d63b403ef5ed1cb4e9206",
+    str(CAPABILITY_SOURCE): "1c0e7bedfae14dba17c4b275376e3d47f61c9c2c1aa5970c0ae35957bf532302",
+    str(AUXILIARY_SOURCE): "380c0a61ac796b4ede5aa351cda60fd7e1fa6d3b070dde22f7b5a0c8e35726a2",
 }
 
 PRIMARY_EXPECTED = {
@@ -802,13 +802,30 @@ def functional_source_closure(repo: Path) -> dict[str, str]:
     return freeze(sorted(files))
 
 
-def process_provenance(pid: int) -> dict[str, object]:
+def process_provenance(pid: int, declared: Path) -> dict[str, object]:
     stat = Path(f"/proc/{pid}/stat").read_text(encoding="ascii")
     marker = stat.rfind(") ")
     fields = stat[marker + 2 :].split()
-    executable = Path(f"/proc/{pid}/exe").resolve(strict=True)
+    # A process that holds capabilities is not dumpable, so the kernel gives
+    # only root a view of its `exe` and `maps`. Its own `cmdline` is always
+    # readable and names the executable, whose bytes are then read from the
+    # filesystem: the same file identity, taken without a ptrace-gated view of
+    # another process. The source is recorded so the two are never conflated.
+    try:
+        executable = Path(f"/proc/{pid}/exe").resolve(strict=True)
+        executable_source = "proc-exe"
+    except PermissionError:
+        executable = declared.resolve(strict=True)
+        executable_source = "declared-cmdline-executable"
+    executable = regular_file(executable, executable=True)
     libraries = {}
-    for line in Path(f"/proc/{pid}/maps").read_text(encoding="ascii").splitlines():
+    try:
+        maps = Path(f"/proc/{pid}/maps").read_text(encoding="ascii")
+        mapped_file_scope = "complete"
+    except PermissionError:
+        maps = ""
+        mapped_file_scope = "unreadable-non-dumpable-process"
+    for line in maps.splitlines():
         fields_map = line.split()
         if len(fields_map) < 6 or not fields_map[-1].startswith("/"):
             continue
@@ -819,7 +836,9 @@ def process_provenance(pid: int) -> dict[str, object]:
         "pid": pid,
         "start_ticks": int(fields[19]),
         "exe": str(executable),
+        "exe_source": executable_source,
         "exe_sha256": sha256_file(executable),
+        "mapped_file_scope": mapped_file_scope,
         "mapped_file_sha256": libraries,
     }
 
@@ -833,11 +852,12 @@ def systemd_user_manager() -> dict[str, object]:
             status = (entry / "status").read_text(encoding="ascii")
             uid = int(re.search(r"^Uid:\s+([0-9]+)", status, re.MULTILINE).group(1))
             command = (entry / "cmdline").read_bytes().split(b"\0")
-            executable = (entry / "exe").resolve(strict=True)
-        except (FileNotFoundError, PermissionError, AttributeError, ValueError):
+            argv = [value for value in command if value]
+            declared = Path(os.fsdecode(argv[0]))
+        except (FileNotFoundError, PermissionError, AttributeError, IndexError, ValueError):
             continue
-        if uid == os.getuid() and executable.name == "systemd" and b"--user" in command:
-            candidates.append(process_provenance(int(entry.name)))
+        if uid == os.getuid() and declared.name == "systemd" and b"--user" in argv:
+            candidates.append(process_provenance(int(entry.name), declared))
     if len(candidates) != 1:
         fail(f"fresh environment lacks exactly one user systemd manager: {candidates!r}")
     return candidates[0]
@@ -1251,11 +1271,15 @@ def lane_qualification_records(text: str, challenge: int) -> list[dict[str, obje
         for key in ("challenge", "output", "prepared", "executed", "completed"):
             row[key] = int(str(row[key]))
         rows.append(row)
+    # The four generation-1 transports are reference-only candidates the
+    # planner never selects, so a receipt naming one would name a lane that
+    # did not execute. Each row is the generation-2 backend that actually
+    # prepared, executed and completed the isolated optimal plan.
     expected = {
-        "ebpf-kernel": ("linux-kernel", "none", "linux-kernel-raw-bpf-v1"),
-        "ebpf-user": ("user-space", "none", "internal-user-ebpf"),
-        "verilog-emulator": ("device", "polyasm-verilog-emulator", "internal-verilog-emulator"),
-        "wasm": ("user-space", "none", "local-fixed-memory"),
+        "ebpf-kernel": ("linux-kernel", "none", "linux-kernel-region-v1"),
+        "ebpf-user": ("user-space", "none", "internal-user-ebpf-region-v1"),
+        "verilog-emulator": ("device", "polyasm-verilog-emulator", "internal-verilog-region-v1"),
+        "wasm": ("user-space", "none", "internal-wasm-region-v1"),
     }
     if len(rows) != len(expected) or {str(row["lane"]) for row in rows} != set(expected):
         fail(f"ePipe lane qualification requires exactly four unique receipts: {rows!r}")

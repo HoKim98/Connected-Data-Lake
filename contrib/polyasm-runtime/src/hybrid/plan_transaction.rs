@@ -40,7 +40,7 @@ use super::{
 
 impl HybridExecutor<UnsupportedHost, DefaultMemory, UnsupportedRegionExecutor> {
     /// Creates a portable executor whose deterministic placement is Wasm.
-    pub fn new(module: &polyasm::Module) -> Result<Self> {
+    pub fn new(module: &::polyasm::Module) -> Result<Self> {
         let memory = memory::default_memory(module.memory_pages())?;
         Self::new_wasm(module, memory, UnsupportedHost)
     }
@@ -54,7 +54,7 @@ where
     /// Creates the import-free Wasm engine while retaining a linked PolyASM
     /// whole-program fallback when one is carried by the same module.
     pub fn new_wasm(
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         memory: M,
         host: H,
     ) -> Result<Self> {
@@ -91,7 +91,7 @@ where
     /// Compiles and plans every reachable region before execution begins.
     #[allow(clippy::too_many_arguments)]
     pub fn with_parts(
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         memory: M,
         host: H,
         regions: R,
@@ -116,7 +116,7 @@ where
     /// Compiles and plans with a caller-selected placement-cost equation.
     #[allow(clippy::too_many_arguments)]
     pub fn with_parts_and_cost<C>(
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         memory: M,
         host: H,
         regions: R,
@@ -152,7 +152,7 @@ where
     /// may atomically publish the first optimal heterogeneous plan.
     #[allow(clippy::too_many_arguments)]
     pub fn with_parts_for_measured_bootstrap(
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         memory: M,
         host: H,
         regions: R,
@@ -178,7 +178,7 @@ where
     /// inventory without publishing that inventory as invocation demand.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_parts_for_measured_bootstrap_reachability(
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         memory: M,
         host: H,
         regions: R,
@@ -204,7 +204,7 @@ where
 
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn with_parts_and_cost_for_measured_bootstrap_reachability<C>(
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         memory: M,
         host: H,
         regions: R,
@@ -262,7 +262,7 @@ where
         executor.placement_evidence.optimal = false;
         executor.placement_evidence.paper = None;
         executor.placement_evidence.proof =
-            polyasm_compiler::GlobalPlacementProof::PortableBootstrap;
+            ::polyasm_compiler::GlobalPlacementProof::PortableBootstrap;
         executor.workload_geometry = geometry;
         Ok(executor)
     }
@@ -270,7 +270,7 @@ where
     /// Compiles one guest against explicit entry or lifecycle demand roots.
     #[allow(clippy::too_many_arguments)]
     pub fn with_parts_and_cost_and_roots<C>(
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         memory: M,
         host: H,
         mut regions: R,
@@ -284,8 +284,8 @@ where
     where
         C: Cost + ?Sized,
     {
-        polyasm::verify(module).map_err(|_| invalid_module())?;
-        let module_id = polyasm_compiler::module_artifact_id(module)
+        ::polyasm::verify(module).map_err(|_| invalid_module())?;
+        let module_id = ::polyasm_compiler::module_artifact_id(module)
             .ok_or_else(invalid_module)?;
         let portable = PortableArtifact::for_domain(module)?;
         let memory = match &portable {
@@ -412,7 +412,7 @@ where
                 },
                 plan_fingerprint: selected.plan_fingerprint,
                 proof: if portable_bootstrap {
-                    polyasm_compiler::GlobalPlacementProof::PortableBootstrap
+                    ::polyasm_compiler::GlobalPlacementProof::PortableBootstrap
                 } else {
                     selected.proof
                 },
@@ -781,7 +781,7 @@ where
         };
         self.placement_evidence.plan_fingerprint = selected.plan_fingerprint;
         self.placement_evidence.proof = if portable_bootstrap {
-            polyasm_compiler::GlobalPlacementProof::PortableBootstrap
+            ::polyasm_compiler::GlobalPlacementProof::PortableBootstrap
         } else {
             selected.proof
         };
@@ -855,6 +855,13 @@ impl<'a> CandidateRecordCursor<'a> {
         Self { next: 0, records }
     }
 
+    fn finish(self) -> Result<()> {
+        if self.next != self.records.len() {
+            return Err(invalid_module());
+        }
+        Ok(())
+    }
+
     fn take(
         &mut self,
         function: u32,
@@ -871,13 +878,6 @@ impl<'a> CandidateRecordCursor<'a> {
             return Err(invalid_module());
         }
         Ok((index, record))
-    }
-
-    fn finish(self) -> Result<()> {
-        if self.next != self.records.len() {
-            return Err(invalid_module());
-        }
-        Ok(())
     }
 }
 
@@ -949,15 +949,22 @@ fn enable_incomplete_telemetry_bootstrap(
         for region in graph.regions() {
             for candidate in region.candidates() {
                 let (_, record) = records.take(function, region, candidate)?;
+                // An attested runtime generation was claimed for this process
+                // from above, so an exact optimum may not silently drop it:
+                // the snapshot stays incomplete until that claim is priced,
+                // however the executor probed the lane underneath it.
                 incomplete |= region.visits() != 0
                     && !candidate.reference_only
                     && candidate.environment_available
                     && !candidate.region_telemetry_available
-                    && matches!(
+                    && (matches!(
                         record.reason,
                         CandidateAvailabilityReason::InternalWasm
                             | CandidateAvailabilityReason::Ready
-                    );
+                    ) || candidate
+                        .activation
+                        .runtime_fingerprint
+                        .is_some());
             }
         }
     }
@@ -973,6 +980,17 @@ fn enable_incomplete_telemetry_bootstrap(
                     availability[record].available = false;
                     availability[record].reason =
                         CandidateAvailabilityReason::BootstrapDeferred;
+                } else if !candidate.reference_only
+                    && candidate.environment_available
+                    && !candidate.region_telemetry_available
+                    && candidate.activation.runtime_fingerprint.is_some()
+                {
+                    // An attested runtime this process cannot measure is
+                    // never priced by any probe, so its deferred record keeps
+                    // the first fail-closed static reason. Every other lane
+                    // still reports the outcome the executor observed.
+                    availability[record].reason =
+                        CandidateAvailabilityReason::MissingTelemetry;
                 }
                 record += 1;
             }
@@ -1061,7 +1079,7 @@ pub(super) fn region_fallback(
 }
 
 fn bootstrap_reachability_roots(
-    module: &polyasm::Module,
+    module: &::polyasm::Module,
     workload: Workload,
     functions: &[u32],
 ) -> Result<Vec<DemandRoot>> {

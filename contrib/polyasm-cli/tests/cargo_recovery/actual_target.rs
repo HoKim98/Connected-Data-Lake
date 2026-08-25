@@ -134,7 +134,7 @@ pub fn polyasm_entry() -> u32 {
     let artifact = target
         .join(RUST_TARGET)
         .join("release/polyasm_current_static_selection.poly");
-    let module = polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
+    let module = ::polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
     let pulley = decode_pulley(&module);
     assert!(module.functions().iter().all(|function| {
         !function.name().contains("invoke_static_faster_on")
@@ -156,7 +156,7 @@ pub fn polyasm_entry() -> u32 {
             function
                 .code()
                 .iter()
-                .all(|instruction| instruction.opcode != polyasm::Opcode::Xor)
+                .all(|instruction| instruction.opcode != ::polyasm::Opcode::Xor)
         }),
         "the rejected static-clock closure body was still compiled",
     );
@@ -178,7 +178,7 @@ pub fn polyasm_entry() -> u32 {
     let calls = choice
         .code()
         .iter()
-        .filter(|instruction| instruction.opcode == polyasm::Opcode::Call)
+        .filter(|instruction| instruction.opcode == ::polyasm::Opcode::Call)
         .map(|instruction| usize::try_from(instruction.immediate).unwrap())
         .collect::<Vec<_>>();
     assert_eq!(calls, [selected]);
@@ -187,7 +187,7 @@ pub fn polyasm_entry() -> u32 {
         closure_choice
             .code()
             .iter()
-            .filter(|instruction| instruction.opcode == polyasm::Opcode::Call)
+            .filter(|instruction| instruction.opcode == ::polyasm::Opcode::Call)
             .count(),
         1,
     );
@@ -211,7 +211,7 @@ pub fn polyasm_entry() -> u32 {
             .iter()
             .filter(|relocation| {
                 relocation.target()
-                    == polyasm::executable::RelocationTarget::Function
+                    == ::polyasm::executable::RelocationTarget::Function
             })
             .map(|relocation| relocation.target_index())
             .collect::<Vec<_>>()
@@ -263,7 +263,7 @@ pub(super) fn actual_target_preserves_exact_bom_crlf_and_erases_release_source()
     let debug = target
         .join(RUST_TARGET)
         .join("debug/polyasm_exact_debug_source.poly");
-    let module = polyasm::decode(&fs::read(&debug).unwrap()).unwrap();
+    let module = ::polyasm::decode(&fs::read(&debug).unwrap()).unwrap();
     let entry = &module.functions()[module.entry() as usize];
     let source_index = entry.source().expect("debug entry has no Rust source");
     assert_eq!(module.sources()[source_index as usize].contents(), source);
@@ -271,7 +271,7 @@ pub(super) fn actual_target_preserves_exact_bom_crlf_and_erases_release_source()
         .code()
         .iter()
         .position(|instruction| {
-            instruction.opcode == polyasm::Opcode::Const
+            instruction.opcode == ::polyasm::Opcode::Const
                 && instruction.immediate == 42
         })
         .expect("debug entry has no constant 42") as u32;
@@ -308,7 +308,7 @@ pub(super) fn actual_target_preserves_exact_bom_crlf_and_erases_release_source()
     assert_ne!(recovered_debug, source);
     assert!(!recovered_debug.starts_with(&[0xef, 0xbb, 0xbf]));
     assert!(
-        core::str::from_utf8(&recovered_debug)
+        ::core::str::from_utf8(&recovered_debug)
             .unwrap()
             .contains("answer")
     );
@@ -316,7 +316,7 @@ pub(super) fn actual_target_preserves_exact_bom_crlf_and_erases_release_source()
     let release = target
         .join(RUST_TARGET)
         .join("release/polyasm_exact_debug_source.poly");
-    let module = polyasm::decode(&fs::read(&release).unwrap()).unwrap();
+    let module = ::polyasm::decode(&fs::read(&release).unwrap()).unwrap();
     assert!(module.sources().is_empty());
     assert!(
         module
@@ -371,11 +371,11 @@ pub(super) fn actual_target_recovers_multiple_debug_sources_as_one_executable_ru
         .join(RUST_TARGET)
         .join("debug/polyasm_multi_source_recovery.poly");
     let bytes = fs::read(&artifact).unwrap();
-    let module = polyasm::decode(&bytes).unwrap();
+    let module = ::polyasm::decode(&bytes).unwrap();
     assert!(
         module.functions().iter().all(|function| {
             function.code().iter().all(|instruction| {
-                instruction.opcode != polyasm::Opcode::PortableFallback
+                instruction.opcode != ::polyasm::Opcode::PortableFallback
             })
         }),
         "the simple multi-source graph unexpectedly needs Pulley fallback",
@@ -411,7 +411,7 @@ pub(super) fn actual_target_recovers_multiple_debug_sources_as_one_executable_ru
     let call_pc = entry
         .code()
         .iter()
-        .position(|instruction| instruction.opcode == polyasm::Opcode::Call)
+        .position(|instruction| instruction.opcode == ::polyasm::Opcode::Call)
         .expect("multi-source entry lost its helper call")
         as u32;
     assert!(entry.locations().iter().any(|location| {
@@ -429,7 +429,7 @@ pub(super) fn actual_target_recovers_multiple_debug_sources_as_one_executable_ru
         .code()
         .iter()
         .position(|instruction| {
-            instruction.opcode == polyasm::Opcode::Const
+            instruction.opcode == ::polyasm::Opcode::Const
                 && instruction.immediate == 42
         })
         .expect("multi-source helper lost its constant")
@@ -451,7 +451,7 @@ pub(super) fn actual_target_recovers_multiple_debug_sources_as_one_executable_ru
         (root_index, &root_source[..]),
         (helper_index, &helper_source[..]),
     ] {
-        let original = core::str::from_utf8(original).unwrap();
+        let original = ::core::str::from_utf8(original).unwrap();
         let source = &module.sources()[index];
         assert!(
             recovered_source.contains(&format!(
@@ -465,7 +465,7 @@ pub(super) fn actual_target_recovers_multiple_debug_sources_as_one_executable_ru
         for location in source.locations() {
             if !matches!(
                 module.sources()[location.source as usize].language(),
-                polyasm::SourceLanguage::Rust
+                ::polyasm::SourceLanguage::Rust
             ) {
                 continue;
             }
@@ -496,7 +496,7 @@ pub(super) fn actual_target_recovers_multiple_debug_sources_as_one_executable_ru
         recovered_package.join("main.rs"),
         format!(
             "fn main() {{\n    let sources = polyasm_recovered_debug::POLYASM_DEBUG_SOURCES;\n    assert_eq!(sources.iter().find(|source| source.0 == {root_index}).unwrap().2.as_bytes(), include_bytes!(\"../src/lib.rs\"));\n    assert_eq!(sources.iter().find(|source| source.0 == {helper_index}).unwrap().2.as_bytes(), include_bytes!(\"../src/helper.rs\"));\n    let mut memory = vec![0_u8; {}];\n    let result = polyasm_recovered_debug::polyasm_entry(&mut memory);\n    println!(\"{{result}}\");\n}}\n",
-            module.memory_pages() as usize * polyasm::PAGE_SIZE,
+            module.memory_pages() as usize * ::polyasm::PAGE_SIZE,
         ),
     )
     .unwrap();
@@ -640,9 +640,9 @@ fn portable_only(
         .join(RUST_TARGET)
         .join("release/polyasm_release_fallback_recovery.poly");
     let bytes = fs::read(&artifact).unwrap();
-    let module = polyasm::decode(&bytes).unwrap();
-    assert_eq!(polyasm::encode(&module).unwrap(), bytes);
-    polyasm::verify(&module).unwrap();
+    let module = ::polyasm::decode(&bytes).unwrap();
+    assert_eq!(::polyasm::encode(&module).unwrap(), bytes);
+    ::polyasm::verify(&module).unwrap();
     assert!(module.sources().is_empty());
 
     let supported = module
@@ -659,13 +659,13 @@ fn portable_only(
     assert_automatic_scopes_exact(
         &module,
         supported,
-        polyasm::AlwaysScopeKind::Function,
+        ::polyasm::AlwaysScopeKind::Function,
     );
     let ranges = supported
         .always_scopes()
         .iter()
         .filter(|scope| {
-            scope.kind() == polyasm::AlwaysScopeKind::StatementRange
+            scope.kind() == ::polyasm::AlwaysScopeKind::StatementRange
         })
         .collect::<Vec<_>>();
     assert_eq!(ranges.len(), 1, "compiler-required range is not unique");
@@ -678,7 +678,7 @@ fn portable_only(
         range.start < range.end && range.end as usize <= supported.code().len()
     }));
 
-    let explicit_root = |needle: &str, kind: polyasm::AlwaysScopeKind| {
+    let explicit_root = |needle: &str, kind: ::polyasm::AlwaysScopeKind| {
         let matches = module
             .functions()
             .iter()
@@ -701,20 +701,20 @@ fn portable_only(
     };
     let ordinary = explicit_root(
         "ordinary_no_fragment",
-        polyasm::AlwaysScopeKind::Function,
+        ::polyasm::AlwaysScopeKind::Function,
     );
     let zero = explicit_root(
         "register_zero_no_fragment",
-        polyasm::AlwaysScopeKind::Closure,
+        ::polyasm::AlwaysScopeKind::Closure,
     );
     let capturing = explicit_root(
         "register_capturing_no_fragment",
-        polyasm::AlwaysScopeKind::Closure,
+        ::polyasm::AlwaysScopeKind::Closure,
     );
     for (index, function) in [ordinary, zero, capturing] {
         assert_eq!(
             function.code(),
-            &[polyasm::Instruction::portable_fallback(index as u32)],
+            &[::polyasm::Instruction::portable_fallback(index as u32)],
             "{} did not use its explicit no-fragment root",
             function.name(),
         );
@@ -726,7 +726,7 @@ fn portable_only(
         );
     }
     let positive_closure =
-        explicit_root("register_positive", polyasm::AlwaysScopeKind::Closure);
+        explicit_root("register_positive", ::polyasm::AlwaysScopeKind::Closure);
     assert_ne!(
         positive_closure.1.always_scopes()[0].capabilities()
             & Capability::Ebpf.bit(),
@@ -736,7 +736,7 @@ fn portable_only(
     assert_automatic_scopes_exact(
         &module,
         positive_closure.1,
-        polyasm::AlwaysScopeKind::Closure,
+        ::polyasm::AlwaysScopeKind::Closure,
     );
     let fallbacks = module
         .functions()
@@ -747,7 +747,7 @@ fn portable_only(
                 .code()
                 .iter()
                 .filter(|instruction| {
-                    instruction.opcode == polyasm::Opcode::PortableFallback
+                    instruction.opcode == ::polyasm::Opcode::PortableFallback
                 })
                 .map(move |instruction| (function, instruction.immediate))
         })
@@ -770,16 +770,16 @@ fn portable_only(
     assert_eq!(
         portable.1.params(),
         &[
-            polyasm::ValueType::F32,
-            polyasm::ValueType::U32,
-            polyasm::ValueType::F64,
-            polyasm::ValueType::I64,
+            ::polyasm::ValueType::F32,
+            ::polyasm::ValueType::U32,
+            ::polyasm::ValueType::F64,
+            ::polyasm::ValueType::I64,
         ],
         "the domain fallback lost its mixed parameter signature",
     );
     assert_eq!(
         portable.1.result(),
-        Some(polyasm::ValueType::F64),
+        Some(::polyasm::ValueType::F64),
         "the domain fallback lost its f64 result signature",
     );
     let pulley = decode_pulley(&module);
@@ -800,11 +800,11 @@ fn portable_only(
     );
     let entry = &module.functions()[module.entry() as usize];
     assert!(entry.code().iter().all(|instruction| {
-        instruction.opcode != polyasm::Opcode::PortableFallback
+        instruction.opcode != ::polyasm::Opcode::PortableFallback
     }));
     assert!(
         entry.code().iter().any(|instruction| {
-            instruction.opcode == polyasm::Opcode::Call
+            instruction.opcode == ::polyasm::Opcode::Call
                 && instruction.immediate == portable.0 as i64
         }),
         "domain entry does not route its mixed call to portable_only",
@@ -897,7 +897,7 @@ pub(super) fn actual_release_raw_pointer_executes_on_both_ebpf_lanes_without_fal
     let target = directory.path().join("target");
     cargo_build(&root, &target, true);
     let artifact = artifact(&target, "release");
-    let module = polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
+    let module = ::polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
     let (raw_pointer_index, raw_pointer) = module
         .functions()
         .iter()
@@ -914,54 +914,54 @@ pub(super) fn actual_release_raw_pointer_executes_on_both_ebpf_lanes_without_fal
         })
         .expect("release artifact lost the checked raw-pointer wrapper");
 
-    assert_eq!(raw_pointer.result(), Some(polyasm::ValueType::I32));
-    assert_eq!(checked_wrapper.result(), Some(polyasm::ValueType::U32));
+    assert_eq!(raw_pointer.result(), Some(::polyasm::ValueType::I32));
+    assert_eq!(checked_wrapper.result(), Some(::polyasm::ValueType::U32));
     for function in [raw_pointer, checked_wrapper] {
         assert!(
             function.code().iter().all(|instruction| {
-                instruction.opcode != polyasm::Opcode::PortableFallback
+                instruction.opcode != ::polyasm::Opcode::PortableFallback
             }),
             "raw-pointer release path retained a portable fallback: {:?}",
             function.code(),
         );
     }
     assert!(raw_pointer.code().iter().any(|instruction| {
-        instruction.opcode == polyasm::Opcode::Const
-            && instruction.ty == polyasm::ValueType::I32
+        instruction.opcode == ::polyasm::Opcode::Const
+            && instruction.ty == ::polyasm::ValueType::I32
             && instruction.immediate == 42
     }));
     assert!(raw_pointer.code().iter().any(|instruction| {
-        instruction.opcode == polyasm::Opcode::Const
-            && instruction.ty == polyasm::ValueType::U32
+        instruction.opcode == ::polyasm::Opcode::Const
+            && instruction.ty == ::polyasm::ValueType::U32
             && instruction.immediate != 0
     }));
     assert!(raw_pointer.code().iter().any(|instruction| {
-        instruction.opcode == polyasm::Opcode::Move
-            && instruction.ty == polyasm::ValueType::I32
+        instruction.opcode == ::polyasm::Opcode::Move
+            && instruction.ty == ::polyasm::ValueType::I32
     }));
 
     let call = checked_wrapper
         .code()
         .iter()
         .find(|instruction| {
-            instruction.opcode == polyasm::Opcode::Call
+            instruction.opcode == ::polyasm::Opcode::Call
                 && instruction.immediate == raw_pointer_index as i64
         })
         .expect("checked wrapper does not execute the exact raw-pointer body");
-    assert_eq!(call.ty, polyasm::ValueType::I32);
+    assert_eq!(call.ty, ::polyasm::ValueType::I32);
     let expected = checked_wrapper
         .code()
         .iter()
         .find(|instruction| {
-            instruction.opcode == polyasm::Opcode::Const
-                && instruction.ty == polyasm::ValueType::I32
+            instruction.opcode == ::polyasm::Opcode::Const
+                && instruction.ty == ::polyasm::ValueType::I32
                 && instruction.immediate == 42
         })
         .expect("checked wrapper lost the expected dereference value");
     assert!(
         checked_wrapper.code().iter().any(|instruction| {
-            instruction.opcode == polyasm::Opcode::CompareEq
-                && instruction.ty == polyasm::ValueType::I32
+            instruction.opcode == ::polyasm::Opcode::CompareEq
+                && instruction.ty == ::polyasm::ValueType::I32
                 && ((instruction.src0 == call.dst
                     && instruction.src1 == expected.dst)
                     || (instruction.src1 == call.dst
@@ -971,8 +971,8 @@ pub(super) fn actual_release_raw_pointer_executes_on_both_ebpf_lanes_without_fal
     );
     for expected in [0_i64, 42_i64] {
         assert!(checked_wrapper.code().iter().any(|instruction| {
-            instruction.opcode == polyasm::Opcode::Const
-                && instruction.ty == polyasm::ValueType::U32
+            instruction.opcode == ::polyasm::Opcode::Const
+                && instruction.ty == ::polyasm::ValueType::U32
                 && instruction.immediate == expected
         }));
     }
@@ -1002,13 +1002,13 @@ pub(super) fn actual_release_mixed_entry_plans_every_lane_and_runs_once() {
     let target = directory.path().join("target");
     cargo_build(&root, &target, true);
     let artifact = artifact(&target, "release");
-    let module = polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
+    let module = ::polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
     let entry_index = usize::try_from(module.entry()).unwrap();
     let entry = &module.functions()[entry_index];
     assert!(is_direct_source_function(entry.name(), "polyasm_entry"));
-    assert_eq!(entry.result(), Some(polyasm::ValueType::U32));
+    assert_eq!(entry.result(), Some(::polyasm::ValueType::U32));
     assert!(entry.code().iter().all(|instruction| {
-        instruction.opcode != polyasm::Opcode::PortableFallback
+        instruction.opcode != ::polyasm::Opcode::PortableFallback
     }));
 
     let source_function = |name: &str| {
@@ -1040,7 +1040,7 @@ pub(super) fn actual_release_mixed_entry_plans_every_lane_and_runs_once() {
         let (callee, _) = source_function(name);
         assert!(
             entry.code().iter().any(|instruction| {
-                instruction.opcode == polyasm::Opcode::Call
+                instruction.opcode == ::polyasm::Opcode::Call
                     && instruction.immediate == callee as i64
             }),
             "release entry does not execute {name}"
@@ -1048,14 +1048,14 @@ pub(super) fn actual_release_mixed_entry_plans_every_lane_and_runs_once() {
     }
     let (difference_index, difference) = source_function("tier_difference");
     assert!(difference.code().iter().all(|instruction| {
-        instruction.opcode != polyasm::Opcode::PortableFallback
+        instruction.opcode != ::polyasm::Opcode::PortableFallback
     }));
     assert_eq!(
         entry
             .code()
             .iter()
             .filter(|instruction| {
-                instruction.opcode == polyasm::Opcode::Call
+                instruction.opcode == ::polyasm::Opcode::Call
                     && instruction.immediate == difference_index as i64
             })
             .count(),
@@ -1068,15 +1068,15 @@ pub(super) fn actual_release_mixed_entry_plans_every_lane_and_runs_once() {
         wasm.code()
             .iter()
             .filter(|instruction| {
-                instruction.opcode == polyasm::Opcode::ReinterpretLittle
-                    && instruction.ty == polyasm::ValueType::U32
+                instruction.opcode == ::polyasm::Opcode::ReinterpretLittle
+                    && instruction.ty == ::polyasm::ValueType::U32
             })
             .count(),
         1,
         "wasm_only_bits lost its explicit little-endian bit reinterpretation",
     );
     assert!(wasm.code().iter().all(|instruction| {
-        instruction.opcode != polyasm::Opcode::PortableFallback
+        instruction.opcode != ::polyasm::Opcode::PortableFallback
     }));
     for name in [
         "ebpf_only",
@@ -1093,7 +1093,7 @@ pub(super) fn actual_release_mixed_entry_plans_every_lane_and_runs_once() {
         let (_, function) = source_function(name);
         assert!(
             function.code().iter().all(|instruction| {
-                instruction.opcode != polyasm::Opcode::PortableFallback
+                instruction.opcode != ::polyasm::Opcode::PortableFallback
             }),
             "{name} survived only as a portable fallback"
         );
@@ -1305,7 +1305,7 @@ pub fn polyasm_entry() -> u32 {
         "direct publication leaked temporary objects: {temporary_objects:?}",
     );
     let module =
-        polyasm::decode(&fs::read(&artifact).unwrap_or_else(|error| {
+        ::polyasm::decode(&fs::read(&artifact).unwrap_or_else(|error| {
             panic!(
                 "missing release evidence artifact {}: {error}",
                 artifact.display()
@@ -1336,7 +1336,7 @@ pub fn polyasm_entry() -> u32 {
     assert!(
         generic.iter().any(|&index| {
             module.functions()[index].code().iter().any(|instruction| {
-                instruction.opcode == polyasm::Opcode::Call
+                instruction.opcode == ::polyasm::Opcode::Call
                     && usize::try_from(instruction.immediate)
                         .is_ok_and(|callee| helper.contains(&callee))
             })
@@ -1347,10 +1347,10 @@ pub fn polyasm_entry() -> u32 {
         module.functions().iter().any(|function| {
             function.name().contains("register_evidence")
                 && function.always_scopes().first().is_some_and(|scope| {
-                    scope.kind() == polyasm::AlwaysScopeKind::Closure
+                    scope.kind() == ::polyasm::AlwaysScopeKind::Closure
                 })
                 && function.code().iter().any(|instruction| {
-                    instruction.opcode == polyasm::Opcode::Call
+                    instruction.opcode == ::polyasm::Opcode::Call
                         && usize::try_from(instruction.immediate).is_ok_and(
                             |callee| closure_helper.contains(&callee),
                         )
@@ -1470,7 +1470,7 @@ pub fn polyasm_entry() -> u32 {
     let artifact = target
         .join(RUST_TARGET)
         .join("release/polyasm_cross_crate_evidence.poly");
-    let module = polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
+    let module = ::polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
     let matches = module
         .functions()
         .iter()
@@ -1488,7 +1488,7 @@ pub fn polyasm_entry() -> u32 {
     assert!(
         module.functions().iter().all(|function| {
             function.code().iter().all(|instruction| {
-                instruction.opcode != polyasm::Opcode::Call
+                instruction.opcode != ::polyasm::Opcode::Call
                     || instruction.immediate
                         != i64::try_from(matches[0].0).unwrap()
             })
@@ -1497,13 +1497,13 @@ pub fn polyasm_entry() -> u32 {
     );
     assert!(
         matches[0].1.code().iter().all(|instruction| {
-            instruction.opcode != polyasm::Opcode::PortableFallback
+            instruction.opcode != ::polyasm::Opcode::PortableFallback
         }),
         "cross-crate evidence root was retained only as a portable fallback",
     );
     assert!(
         entry.code().iter().any(|instruction| {
-            instruction.opcode == polyasm::Opcode::Const
+            instruction.opcode == ::polyasm::Opcode::Const
                 && instruction.immediate == 42
         }),
         "cross-crate entry lost its evidence-independent runtime result: {:?}",
@@ -1528,7 +1528,7 @@ pub fn polyasm_entry() -> u32 {
         pulley.functions().iter().all(|function| {
             function.relocations().iter().all(|relocation| {
                 relocation.target()
-                    != polyasm::executable::RelocationTarget::Function
+                    != ::polyasm::executable::RelocationTarget::Function
                     || relocation.target_index()
                         != u32::try_from(target[0].0).unwrap()
             })

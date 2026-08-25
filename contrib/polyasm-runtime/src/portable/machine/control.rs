@@ -79,13 +79,19 @@ where
     }
 
     pub(super) fn run(mut self) -> Result<(u64, u64)> {
+        // The program outlives this machine, so its address is taken once and
+        // every fetch borrows out of it directly. The per-step clone this
+        // replaces existed only to end the borrow on `self` before `execute`
+        // takes `&mut self`, and it copied an `Instruction` -- a record that
+        // owns a `Vec` of branch targets -- once for every instruction the
+        // guest retires.
+        let program: &'a Program = self.program;
         loop {
             let (function, instruction) =
-                self.program.instruction(self.pc).ok_or_else(|| {
+                program.instruction(self.pc).ok_or_else(|| {
                     failure(ErrorKind::InvalidModule, u32::MAX, self.pc)
                 })?;
             let function = function.record;
-            let instruction = instruction.clone();
             if self.fuel == 0 {
                 return Err(failure(
                     ErrorKind::FuelExhausted,
@@ -95,7 +101,7 @@ where
             }
             self.fuel -= 1;
             self.pc = instruction.next;
-            if self.execute(function, &instruction)? {
+            if self.execute(function, instruction)? {
                 self.memory.check_identity(function, instruction.pc)?;
                 let result = match self.result_register {
                     ResultRegister::None => 0,

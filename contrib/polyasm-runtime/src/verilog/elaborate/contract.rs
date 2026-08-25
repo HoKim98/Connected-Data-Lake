@@ -161,11 +161,12 @@ mod tests {
 
     use polyasm_compiler::graph::{Signature, ValueType};
 
-    use super::*;
     use crate::verilog::{
         model::EmittedInstruction,
         syntax::{Assignment, Declaration, Expression, Number, Radix, Range},
     };
+
+    use super::*;
 
     #[test]
     fn register_and_return_bindings_form_one_typed_contract() {

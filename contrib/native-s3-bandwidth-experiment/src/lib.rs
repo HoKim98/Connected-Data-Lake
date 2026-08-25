@@ -202,7 +202,7 @@ fn parse_field<'a>(
     Ok(value)
 }
 
-fn parse_number<T: std::str::FromStr>(
+fn parse_number<T: ::std::str::FromStr>(
     fields: &[&str],
     index: usize,
     name: &str,
@@ -590,8 +590,8 @@ fn ln_gamma(value: f64) -> f64 {
         1.505_632_735_149_311_6e-7,
     ];
     if value < 0.5 {
-        return std::f64::consts::PI.ln()
-            - (std::f64::consts::PI * value).sin().ln()
+        return ::std::f64::consts::PI.ln()
+            - (::std::f64::consts::PI * value).sin().ln()
             - ln_gamma(1.0 - value);
     }
     let shifted = value - 1.0;
@@ -600,7 +600,7 @@ fn ln_gamma(value: f64) -> f64 {
         series += coefficient / (shifted + index as f64 + 1.0);
     }
     let t = shifted + COEFFICIENTS.len() as f64 - 0.5;
-    0.5 * (2.0 * std::f64::consts::PI).ln() + (shifted + 0.5) * t.ln() - t
+    0.5 * (2.0 * ::std::f64::consts::PI).ln() + (shifted + 0.5) * t.ln() - t
         + series.ln()
 }
 

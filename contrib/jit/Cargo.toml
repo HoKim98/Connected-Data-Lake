@@ -23,7 +23,12 @@ crate-type = ["cdylib", "rlib"]
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["bench", "unwind"]
+# `bench` is off by default: it forwards to `std`, and `std` can never be
+# enabled by default.
+default = ["unwind"]
+# `wasm-direct-core` is drawn on per functionality: `foreign-lang-items` hands
+# `panic_impl` and the allocator over to the linked `std`, which is the only
+# thing this crate needs from it. The `std` suite is never forwarded.
 std = [
     "backtrace/std",
     "cranelift-codegen/std",
@@ -31,7 +36,7 @@ std = [
     "dep:memmap2",
     "gimli?/std",
     "target-lexicon/std",
-    "wasm-direct-core/std",
+    "wasm-direct-core/foreign-lang-items",
     "wasm-direct-utils?/std",
 ]
 bench = ["dep:wasm-direct-utils", "std"]
@@ -41,7 +46,6 @@ unwind = ["cranelift-codegen/unwind", "dep:gimli"]
 wasm-direct-core = { workspace = true, features = [
     "alloc",
     "builtins-tests",
-    "compiler",
     "macros",
     "sys",
     "unwind-dwarf",

@@ -1,7 +1,7 @@
 use alloc::vec::Vec;
 
 use crate::{
-    cost::SharedActivationCost,
+    cost::PaperIndis2026,
     environment::{
         DeviceInventory, MetricKind, MetricOrigin, TelemetrySample,
         TelemetrySnapshot,
@@ -24,7 +24,7 @@ fn roots_charge_two_calls_and_leave_unused_variable_demand_zero() {
             &model,
             Workload::queries(3),
             &PlacementEnvironment::local(),
-            &SharedActivationCost,
+            &PaperIndis2026,
             &[DemandRoot::entry(2)],
         )
         .unwrap();
@@ -74,7 +74,7 @@ fn roots_charge_two_calls_and_leave_unused_variable_demand_zero() {
                 host_available: true,
                 kernel_runtime_fingerprint: None,
             },
-            &SharedActivationCost,
+            &PaperIndis2026,
             &[DemandRoot::entry(2)],
         )
         .unwrap();
@@ -110,7 +110,7 @@ fn entry_once_provenance_cannot_be_attached_to_an_arbitrary_function() {
             &CostModel::new(target_cost(Target::Wasm, 1)).unwrap(),
             Workload::queries(1),
             &PlacementEnvironment::local(),
-            &SharedActivationCost,
+            &PaperIndis2026,
             &[DemandRoot::entry(0)],
         )
         .unwrap_err();
@@ -129,7 +129,7 @@ fn measured_roots_must_match_entry_and_transitive_call_counters() {
             &model,
             Workload::queries(1),
             &PlacementEnvironment::local(),
-            &SharedActivationCost,
+            &PaperIndis2026,
             &[DemandRoot::entry(2)],
         )
         .unwrap();

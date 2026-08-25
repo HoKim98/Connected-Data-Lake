@@ -6,6 +6,11 @@ version.workspace = true
 
 [features]
 default = ["wasmtime"]
+# `std` gates no item and is never enabled by default: this host server
+# draws on `wasm-direct-core` through the per-functionality features
+# listed in `[dependencies]`, and `clap` is pinned to its own `std`
+# outright.  The `wasm-direct-core` `std` suite is never forwarded.
+std = []
 polyasm = [
     "dep:polyasm-host",
     "dep:polyasm-runtime",
@@ -43,9 +48,10 @@ wasm-direct-core = { path = "../../../crates/wasm-direct-core", default-features
     "edma-io-uring",
     "serde-json",
 ] }
+# Named per functionality, never as the `std` suite: `wasm-direct-http`'s own
+# `clap` feature already carries `std`, so the suite is never named here.
 wasm-direct-http = { path = "../../../crates/wasm-direct-http", default-features = false, features = [
     "clap",
     "runtime",
     "serde",
-    "std",
 ] }

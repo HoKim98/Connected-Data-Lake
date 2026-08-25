@@ -57,12 +57,12 @@ const SINGLE_GROUP_CLEANUP_PHASES: u64 = 3;
 const EMBEDDED_SELF_SOURCE: &[u8] =
     include_bytes!("epipe_capability_campaign.rs");
 
-type AnyResult<T> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
+type AnyResult<T> = Result<T, Box<dyn ::std::error::Error + Send + Sync>>;
 
 fn main() {
     if let Err(error) = real_main() {
         eprintln!("epipe-capability-campaign: {error}");
-        std::process::exit(2);
+        ::std::process::exit(2);
     }
 }
 
@@ -182,7 +182,7 @@ impl Args {
     fn parse<I>(arguments: I) -> AnyResult<Self>
     where
         I: IntoIterator,
-        I::Item: Into<std::ffi::OsString>,
+        I::Item: Into<::std::ffi::OsString>,
     {
         let mut args = Self::default();
         let mut iter = arguments.into_iter().map(Into::into).peekable();
@@ -523,7 +523,7 @@ impl Fold {
 }
 
 fn default_cargo_invocation_path(
-    home: Option<std::ffi::OsString>,
+    home: Option<::std::ffi::OsString>,
 ) -> AnyResult<PathBuf> {
     let home = home.ok_or(
         "HOME is required to resolve the final Cargo proxy without PATH",
@@ -612,7 +612,7 @@ fn checked_command_stdout(
         )
         .into());
     }
-    let stdout = std::str::from_utf8(&output.stdout)
+    let stdout = ::std::str::from_utf8(&output.stdout)
         .map_err(|_| format!("{label} stdout is not UTF-8"))?
         .trim()
         .to_owned();
@@ -780,11 +780,11 @@ fn pin_executable(
         )
         .into());
     }
-    let flags = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
+    let flags = unsafe { ::libc::fcntl(descriptor, ::libc::F_GETFD) };
     if flags < 0 {
         return Err(io::Error::last_os_error().into());
     }
-    if flags & libc::FD_CLOEXEC == 0 {
+    if flags & ::libc::FD_CLOEXEC == 0 {
         return Err(format!(
             "pinned {label} descriptor unexpectedly lacks close-on-exec"
         )
@@ -796,12 +796,15 @@ fn pin_executable(
 fn inherit_descriptor_for_command(command: &mut Command, descriptor: i32) {
     unsafe {
         command.pre_exec(move || {
-            let flags = libc::fcntl(descriptor, libc::F_GETFD);
+            let flags = ::libc::fcntl(descriptor, ::libc::F_GETFD);
             if flags < 0 {
                 return Err(io::Error::last_os_error());
             }
-            if libc::fcntl(descriptor, libc::F_SETFD, flags & !libc::FD_CLOEXEC)
-                < 0
+            if ::libc::fcntl(
+                descriptor,
+                ::libc::F_SETFD,
+                flags & !::libc::FD_CLOEXEC,
+            ) < 0
             {
                 return Err(io::Error::last_os_error());
             }
@@ -856,7 +859,7 @@ fn validate_cargo_tool_identity(config: &Config) -> AnyResult<CargoIdentity> {
     let rustc_fd_metadata = config.rustc_executable.metadata()?;
     let rustc_fd_sha256 = hash_file(&config.rustc)?;
     let rustc_fd_flags = unsafe {
-        libc::fcntl(config.rustc_executable.as_raw_fd(), libc::F_GETFD)
+        ::libc::fcntl(config.rustc_executable.as_raw_fd(), ::libc::F_GETFD)
     };
     if rustc_fd_flags < 0 {
         return Err(io::Error::last_os_error().into());
@@ -880,7 +883,7 @@ fn validate_cargo_tool_identity(config: &Config) -> AnyResult<CargoIdentity> {
         || rustc_fd_metadata.len() != expected.rustc_backend.bytes
         || rustc_fd_metadata.mode() & 0o7777 != expected.rustc_backend.mode
         || rustc_fd_sha256 != expected.rustc_backend.sha256
-        || rustc_fd_flags & libc::FD_CLOEXEC == 0
+        || rustc_fd_flags & ::libc::FD_CLOEXEC == 0
     {
         return Err(format!(
             "Cargo/rustc executable identity changed after capture: expected={expected:?} invocation={invocation:?} backend={backend:?} rustc_invocation={rustc_invocation:?} rustc_backend={rustc_backend:?} invocation_version={} backend_version={} rustc_invocation_version={} rustc_backend_version={} pinned_device={} pinned_inode={} pinned_bytes={} pinned_mode={:04o} pinned_sha256={fd_sha256} rustc_pinned_device={} rustc_pinned_inode={} rustc_pinned_bytes={} rustc_pinned_mode={:04o} rustc_pinned_sha256={rustc_fd_sha256} rustc_fd_flags={rustc_fd_flags}",
@@ -1361,7 +1364,7 @@ fn native_tool_override_name(name: &[u8]) -> bool {
 
 fn external_cargo_config_candidates(
     repo: &Path,
-    home: Option<std::ffi::OsString>,
+    home: Option<::std::ffi::OsString>,
 ) -> AnyResult<Vec<PathBuf>> {
     if !repo.is_absolute() {
         return Err(
@@ -1477,7 +1480,7 @@ fn normalize_power_of_two(value: usize) -> AnyResult<usize> {
 }
 
 fn host_page_size() -> AnyResult<usize> {
-    let value = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+    let value = unsafe { ::libc::sysconf(::libc::_SC_PAGESIZE) };
     let page = usize::try_from(value)
         .map_err(|_| "cannot determine a positive host page size")?;
     if page == 0 || !page.is_power_of_two() {
@@ -1534,7 +1537,7 @@ fn validate_source_paths(
         if source.is_absolute()
             || source
                 .components()
-                .any(|part| part == std::path::Component::ParentDir)
+                .any(|part| part == ::std::path::Component::ParentDir)
         {
             return Err(format!(
                 "source path must stay below the repository: {}",
@@ -1565,8 +1568,8 @@ fn reject_symlink_components(repo: &Path, relative: &Path) -> AnyResult<()> {
     let mut current = repo.to_owned();
     for component in relative.components() {
         match component {
-            std::path::Component::CurDir => continue,
-            std::path::Component::Normal(name) => current.push(name),
+            ::std::path::Component::CurDir => continue,
+            ::std::path::Component::Normal(name) => current.push(name),
             _ => {
                 return Err(format!(
                     "source path has a non-repository component: {}",
@@ -1692,7 +1695,7 @@ fn parse_cpu_set(value: &str) -> AnyResult<Vec<usize>> {
 }
 
 fn cpu_set_width() -> AnyResult<usize> {
-    mem::size_of::<libc::cpu_set_t>()
+    mem::size_of::<::libc::cpu_set_t>()
         .checked_mul(8)
         .ok_or_else(|| "cannot determine host CPU-set width".into())
 }
@@ -1702,12 +1705,12 @@ fn validate_cpu_set(cpus: &[usize]) -> AnyResult<()> {
         return Ok(());
     }
     let abi_bits = cpu_set_width()?;
-    let mut allowed: libc::cpu_set_t = unsafe { mem::zeroed() };
+    let mut allowed: ::libc::cpu_set_t = unsafe { mem::zeroed() };
     let rc = unsafe {
-        libc::sched_getaffinity(
+        ::libc::sched_getaffinity(
             0,
-            mem::size_of::<libc::cpu_set_t>(),
-            &mut allowed as *mut libc::cpu_set_t,
+            mem::size_of::<::libc::cpu_set_t>(),
+            &mut allowed as *mut ::libc::cpu_set_t,
         )
     };
     if rc != 0 {
@@ -1720,7 +1723,7 @@ fn validate_cpu_set(cpus: &[usize]) -> AnyResult<()> {
             )
             .into());
         }
-        if !unsafe { libc::CPU_ISSET(cpu, &allowed) } {
+        if !unsafe { ::libc::CPU_ISSET(cpu, &allowed) } {
             return Err(format!(
                 "CPU {cpu} is outside this process's allowed affinity"
             )
@@ -1744,7 +1747,7 @@ struct SourceMutationReport {
 impl SourceMutationWatch {
     fn start(repo: &Path, entries: &[SourceEntry]) -> AnyResult<Self> {
         let fd = unsafe {
-            libc::inotify_init1(libc::IN_NONBLOCK | libc::IN_CLOEXEC)
+            ::libc::inotify_init1(::libc::IN_NONBLOCK | ::libc::IN_CLOEXEC)
         };
         if fd < 0 {
             return Err(io::Error::last_os_error().into());
@@ -1757,15 +1760,15 @@ impl SourceMutationWatch {
             })?;
             directories.insert(fs::canonicalize(parent)?);
         }
-        let mask = libc::IN_MODIFY
-            | libc::IN_ATTRIB
-            | libc::IN_CLOSE_WRITE
-            | libc::IN_MOVED_FROM
-            | libc::IN_MOVED_TO
-            | libc::IN_CREATE
-            | libc::IN_DELETE
-            | libc::IN_DELETE_SELF
-            | libc::IN_MOVE_SELF;
+        let mask = ::libc::IN_MODIFY
+            | ::libc::IN_ATTRIB
+            | ::libc::IN_CLOSE_WRITE
+            | ::libc::IN_MOVED_FROM
+            | ::libc::IN_MOVED_TO
+            | ::libc::IN_CREATE
+            | ::libc::IN_DELETE
+            | ::libc::IN_DELETE_SELF
+            | ::libc::IN_MOVE_SELF;
         let mut watch_directories = BTreeMap::new();
         for directory in &directories {
             let encoded = CString::new(directory.as_os_str().as_bytes())
@@ -1775,12 +1778,13 @@ impl SourceMutationWatch {
                         directory.display()
                     )
                 })?;
-            let watch =
-                unsafe { libc::inotify_add_watch(fd, encoded.as_ptr(), mask) };
+            let watch = unsafe {
+                ::libc::inotify_add_watch(fd, encoded.as_ptr(), mask)
+            };
             if watch < 0 {
                 let error = io::Error::last_os_error();
                 unsafe {
-                    libc::close(fd);
+                    ::libc::close(fd);
                 }
                 return Err(format!(
                     "cannot watch source directory {}: {error}",
@@ -1790,7 +1794,7 @@ impl SourceMutationWatch {
             }
             if watch_directories.insert(watch, directory.clone()).is_some() {
                 unsafe {
-                    libc::close(fd);
+                    ::libc::close(fd);
                 }
                 return Err(format!(
                     "duplicate inotify watch descriptor {watch} for {}",
@@ -1815,23 +1819,23 @@ impl SourceMutationWatch {
         let mut buffer = [0_u8; 64 << 10];
         loop {
             let count = unsafe {
-                libc::read(self.fd, buffer.as_mut_ptr().cast(), buffer.len())
+                ::libc::read(self.fd, buffer.as_mut_ptr().cast(), buffer.len())
             };
             if count > 0 {
                 let count = usize::try_from(count)
                     .map_err(|_| "negative inotify byte count")?;
                 let mut offset = 0_usize;
                 while offset < count {
-                    let header_bytes = mem::size_of::<libc::inotify_event>();
+                    let header_bytes = mem::size_of::<::libc::inotify_event>();
                     if count - offset < header_bytes {
                         return Err("truncated inotify event header".into());
                     }
                     let event = unsafe {
-                        std::ptr::read_unaligned(
+                        ::std::ptr::read_unaligned(
                             buffer
                                 .as_ptr()
                                 .add(offset)
-                                .cast::<libc::inotify_event>(),
+                                .cast::<::libc::inotify_event>(),
                         )
                     };
                     let name_bytes = usize::try_from(event.len)
@@ -1882,7 +1886,7 @@ impl SourceMutationWatch {
                 _ => return Err(error.into()),
             }
         }
-        let close_result = unsafe { libc::close(self.fd) };
+        let close_result = unsafe { ::libc::close(self.fd) };
         self.fd = -1;
         if close_result != 0 {
             return Err(io::Error::last_os_error().into());
@@ -1898,7 +1902,7 @@ impl Drop for SourceMutationWatch {
     fn drop(&mut self) {
         if self.fd >= 0 {
             unsafe {
-                libc::close(self.fd);
+                ::libc::close(self.fd);
             }
             self.fd = -1;
         }
@@ -2086,7 +2090,7 @@ impl<'a> JsonParser<'a> {
             match byte {
                 b'"' => {
                     output.push_str(
-                        std::str::from_utf8(
+                        ::std::str::from_utf8(
                             &self.bytes[plain_start..self.offset],
                         )
                         .map_err(|_| {
@@ -2098,7 +2102,7 @@ impl<'a> JsonParser<'a> {
                 }
                 b'\\' => {
                     output.push_str(
-                        std::str::from_utf8(
+                        ::std::str::from_utf8(
                             &self.bytes[plain_start..self.offset],
                         )
                         .map_err(|_| {
@@ -2251,7 +2255,7 @@ impl<'a> JsonParser<'a> {
         }) {
             self.offset += 1;
         }
-        let token = std::str::from_utf8(&self.bytes[start..self.offset])
+        let token = ::std::str::from_utf8(&self.bytes[start..self.offset])
             .map_err(|_| "JSON number is not ASCII".to_owned())?;
         token
             .parse::<f64>()
@@ -2293,7 +2297,7 @@ impl Campaign {
         validate_capability_package_identity(&local_packages)?;
         for package in &local_packages {
             let roots = if package.is_vendored() {
-                std::slice::from_ref(&package.root_relative)
+                ::std::slice::from_ref(&package.root_relative)
             } else {
                 package.source_roots.as_slice()
             };
@@ -3013,7 +3017,7 @@ impl Campaign {
     fn create_region(&self, case: &str, bytes: u64) -> AnyResult<PathBuf> {
         let path = self.config.work_dir.join(format!(
             "epipe-capability.{}.{}.raw",
-            std::process::id(),
+            ::std::process::id(),
             sanitize_component(case)
         ));
         let file = OpenOptions::new()
@@ -3482,8 +3486,8 @@ fn canonical_repository_regular_file(
     let mut current = repo.to_owned();
     for component in lexical.components() {
         match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::Normal(name) => {
+            ::std::path::Component::CurDir => {}
+            ::std::path::Component::Normal(name) => {
                 current.push(name);
                 let metadata =
                     fs::symlink_metadata(&current).map_err(|error| {
@@ -3500,7 +3504,7 @@ fn canonical_repository_regular_file(
                     .into());
                 }
             }
-            std::path::Component::ParentDir => {
+            ::std::path::Component::ParentDir => {
                 if current == repo || !current.pop() {
                     return Err(format!(
                         "{label} escapes repository ancestry: {}",
@@ -4347,7 +4351,7 @@ fn collect_dep_info_files(
 }
 
 fn parse_dep_info_inputs(bytes: &[u8]) -> AnyResult<Vec<PathBuf>> {
-    let text = std::str::from_utf8(bytes)
+    let text = ::std::str::from_utf8(bytes)
         .map_err(|_| "Cargo/rustc dep-info is not UTF-8")?;
     let logical = text.replace("\\\r\n", "").replace("\\\n", "");
     let mut inputs = BTreeSet::new();
@@ -4981,7 +4985,7 @@ impl ProcessOutcome {
             }
             None => Self {
                 code: None,
-                signal: Some(libc::SIGKILL),
+                signal: Some(::libc::SIGKILL),
                 timed_out: true,
             },
         }
@@ -5142,32 +5146,32 @@ fn run_positive_pair(
 
 fn configure_child(command: &mut Command, cpus: &[usize]) {
     let cpus = cpus.to_vec();
-    let parent_pid = unsafe { libc::getpid() };
+    let parent_pid = unsafe { ::libc::getpid() };
     command.env("LC_ALL", "C").env("NO_COLOR", "1");
     unsafe {
         command.pre_exec(move || {
-            if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+            if ::libc::prctl(::libc::PR_SET_PDEATHSIG, ::libc::SIGKILL) != 0 {
                 return Err(io::Error::last_os_error());
             }
-            if libc::getppid() != parent_pid {
+            if ::libc::getppid() != parent_pid {
                 return Err(io::Error::new(
                     io::ErrorKind::Interrupted,
                     "campaign parent exited before child exec",
                 ));
             }
-            if libc::setpgid(0, 0) != 0 {
+            if ::libc::setpgid(0, 0) != 0 {
                 return Err(io::Error::last_os_error());
             }
             if !cpus.is_empty() {
-                let mut set: libc::cpu_set_t = mem::zeroed();
-                libc::CPU_ZERO(&mut set);
+                let mut set: ::libc::cpu_set_t = mem::zeroed();
+                ::libc::CPU_ZERO(&mut set);
                 for &cpu in &cpus {
-                    libc::CPU_SET(cpu, &mut set);
+                    ::libc::CPU_SET(cpu, &mut set);
                 }
-                if libc::sched_setaffinity(
+                if ::libc::sched_setaffinity(
                     0,
-                    mem::size_of::<libc::cpu_set_t>(),
-                    &set as *const libc::cpu_set_t,
+                    mem::size_of::<::libc::cpu_set_t>(),
+                    &set as *const ::libc::cpu_set_t,
                 ) != 0
                 {
                     return Err(io::Error::last_os_error());
@@ -5186,11 +5190,13 @@ static ACTIVE_GROUPS: [AtomicI32; ACTIVE_GROUP_SLOTS] =
 static SUPERVISOR_CLEANUP_FAILED: AtomicBool = AtomicBool::new(false);
 
 fn enable_child_subreaper() -> AnyResult<()> {
-    if unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1) } != 0 {
+    if unsafe { ::libc::prctl(::libc::PR_SET_CHILD_SUBREAPER, 1) } != 0 {
         return Err(io::Error::last_os_error().into());
     }
     let mut enabled = 0_i32;
-    if unsafe { libc::prctl(libc::PR_GET_CHILD_SUBREAPER, &mut enabled) } != 0 {
+    if unsafe { ::libc::prctl(::libc::PR_GET_CHILD_SUBREAPER, &mut enabled) }
+        != 0
+    {
         return Err(io::Error::last_os_error().into());
     }
     if enabled != 1 {
@@ -5200,12 +5206,17 @@ fn enable_child_subreaper() -> AnyResult<()> {
 }
 
 fn install_cleanup_signal_handlers() -> AnyResult<()> {
-    for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
-        let mut action: libc::sigaction = unsafe { mem::zeroed() };
+    for signal in [
+        ::libc::SIGINT,
+        ::libc::SIGTERM,
+        ::libc::SIGHUP,
+        ::libc::SIGQUIT,
+    ] {
+        let mut action: ::libc::sigaction = unsafe { mem::zeroed() };
         action.sa_sigaction = cleanup_signal_handler as *const () as usize;
         action.sa_flags = 0;
-        unsafe { libc::sigemptyset(&mut action.sa_mask) };
-        if unsafe { libc::sigaction(signal, &action, std::ptr::null_mut()) }
+        unsafe { ::libc::sigemptyset(&mut action.sa_mask) };
+        if unsafe { ::libc::sigaction(signal, &action, ::std::ptr::null_mut()) }
             != 0
         {
             return Err(io::Error::last_os_error().into());
@@ -5219,11 +5230,11 @@ extern "C" fn cleanup_signal_handler(signal: i32) {
         let pgid = slot.load(Ordering::Relaxed);
         if pgid > 0 {
             unsafe {
-                libc::kill(-pgid, libc::SIGKILL);
+                ::libc::kill(-pgid, ::libc::SIGKILL);
             }
         }
     }
-    unsafe { libc::_exit(128_i32.saturating_add(signal)) }
+    unsafe { ::libc::_exit(128_i32.saturating_add(signal)) }
 }
 
 struct GroupRegistration {
@@ -5294,7 +5305,7 @@ impl ChildGroup {
         let registration = match GroupRegistration::acquire(pgid) {
             Ok(registration) => registration,
             Err(error) => {
-                let _ = signal_process_group(pgid, libc::SIGKILL);
+                let _ = signal_process_group(pgid, ::libc::SIGKILL);
                 let _ = child.wait();
                 return Err(error);
             }
@@ -5341,7 +5352,7 @@ impl ChildGroup {
         if self.leader_status.is_none() {
             self.leader_status = self.child.try_wait()?;
         }
-        signal_process_group(self.pgid, libc::SIGTERM)?;
+        signal_process_group(self.pgid, ::libc::SIGTERM)?;
         let deadline = checked_deadline(grace, "child termination grace")?;
         loop {
             if self.leader_status.is_none() {
@@ -5372,7 +5383,7 @@ impl ChildGroup {
         grace: Duration,
         poll: Duration,
     ) -> AnyResult<()> {
-        signal_process_group(self.pgid, libc::SIGKILL)?;
+        signal_process_group(self.pgid, ::libc::SIGKILL)?;
         let deadline = checked_deadline(grace, "process-group kill deadline")?;
         while self.leader_status.is_none() {
             self.leader_status = self.child.try_wait()?;
@@ -5489,7 +5500,8 @@ fn reap_group_children(pgid: i32) -> AnyResult<usize> {
     let mut reaped = 0_usize;
     loop {
         let mut status = 0_i32;
-        let pid = unsafe { libc::waitpid(-pgid, &mut status, libc::WNOHANG) };
+        let pid =
+            unsafe { ::libc::waitpid(-pgid, &mut status, ::libc::WNOHANG) };
         if pid > 0 {
             reaped =
                 reaped.checked_add(1).ok_or("reaped-child count overflow")?;
@@ -5500,8 +5512,8 @@ fn reap_group_children(pgid: i32) -> AnyResult<usize> {
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
-            Some(libc::EINTR) => continue,
-            Some(libc::ECHILD) => return Ok(reaped),
+            Some(::libc::EINTR) => continue,
+            Some(::libc::ECHILD) => return Ok(reaped),
             _ => return Err(error.into()),
         }
     }
@@ -5519,7 +5531,7 @@ fn verify_process_group_absent(
         if population.total() == 0 && !kernel_group_exists {
             return Ok(());
         }
-        signal_process_group(pgid, libc::SIGKILL)?;
+        signal_process_group(pgid, ::libc::SIGKILL)?;
         if Instant::now() >= deadline {
             return Err(format!(
                 "process-group {pgid} residue after SIGKILL: non_zombie={} zombie={} kernel_group_exists={}",
@@ -5536,12 +5548,12 @@ fn verify_process_group_absent(
 }
 
 fn signal_process_group(pgid: i32, signal: i32) -> AnyResult<()> {
-    let rc = unsafe { libc::kill(-pgid, signal) };
+    let rc = unsafe { ::libc::kill(-pgid, signal) };
     if rc == 0 {
         return Ok(());
     }
     let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
+    if error.raw_os_error() == Some(::libc::ESRCH) {
         Ok(())
     } else {
         Err(error.into())
@@ -5549,14 +5561,14 @@ fn signal_process_group(pgid: i32, signal: i32) -> AnyResult<()> {
 }
 
 fn process_group_exists(pgid: i32) -> AnyResult<bool> {
-    let rc = unsafe { libc::kill(-pgid, 0) };
+    let rc = unsafe { ::libc::kill(-pgid, 0) };
     if rc == 0 {
         return Ok(true);
     }
     let error = io::Error::last_os_error();
     match error.raw_os_error() {
-        Some(libc::ESRCH) => Ok(false),
-        Some(libc::EPERM) => Ok(true),
+        Some(::libc::ESRCH) => Ok(false),
+        Some(::libc::EPERM) => Ok(true),
         _ => Err(error.into()),
     }
 }
@@ -5574,7 +5586,7 @@ impl AdoptedChild {
 }
 
 fn adopted_direct_children() -> AnyResult<Vec<AdoptedChild>> {
-    let parent = unsafe { libc::getpid() };
+    let parent = unsafe { ::libc::getpid() };
     let active_leaders = ACTIVE_GROUPS
         .iter()
         .map(|slot| slot.load(Ordering::SeqCst))
@@ -5620,12 +5632,12 @@ fn adopted_direct_children() -> AnyResult<Vec<AdoptedChild>> {
 }
 
 fn signal_process(pid: i32, signal: i32) -> AnyResult<()> {
-    let rc = unsafe { libc::kill(pid, signal) };
+    let rc = unsafe { ::libc::kill(pid, signal) };
     if rc == 0 {
         return Ok(());
     }
     let error = io::Error::last_os_error();
-    if error.raw_os_error() == Some(libc::ESRCH) {
+    if error.raw_os_error() == Some(::libc::ESRCH) {
         Ok(())
     } else {
         Err(error.into())
@@ -5635,7 +5647,8 @@ fn signal_process(pid: i32, signal: i32) -> AnyResult<()> {
 fn reap_adopted_child(pid: i32) -> AnyResult<bool> {
     loop {
         let mut status = 0_i32;
-        let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+        let waited =
+            unsafe { ::libc::waitpid(pid, &mut status, ::libc::WNOHANG) };
         if waited == pid {
             return Ok(true);
         }
@@ -5644,8 +5657,8 @@ fn reap_adopted_child(pid: i32) -> AnyResult<bool> {
         }
         let error = io::Error::last_os_error();
         match error.raw_os_error() {
-            Some(libc::EINTR) => continue,
-            Some(libc::ECHILD) => return Ok(true),
+            Some(::libc::EINTR) => continue,
+            Some(::libc::ECHILD) => return Ok(true),
             _ => return Err(error.into()),
         }
     }
@@ -5668,7 +5681,7 @@ fn cleanup_adopted_children_until(
             if child.zombie() {
                 let _ = reap_adopted_child(child.pid)?;
             } else {
-                signal_process(child.pid, libc::SIGTERM)?;
+                signal_process(child.pid, ::libc::SIGTERM)?;
             }
         }
         if Instant::now() >= term_deadline {
@@ -5688,7 +5701,7 @@ fn cleanup_adopted_children_until(
             if child.zombie() {
                 let _ = reap_adopted_child(child.pid)?;
             } else {
-                signal_process(child.pid, libc::SIGKILL)?;
+                signal_process(child.pid, ::libc::SIGKILL)?;
             }
         }
         for child in children {
@@ -6017,7 +6030,7 @@ fn snapshot_sources(
     let mut directories = Vec::new();
     collect_directories(snapshot, &mut directories)?;
     directories
-        .sort_by_key(|path| std::cmp::Reverse(path.components().count()));
+        .sort_by_key(|path| ::std::cmp::Reverse(path.components().count()));
     for directory in directories {
         set_mode(&directory, 0o555)?;
     }
@@ -6297,7 +6310,7 @@ fn scan_success_terminals(stdout: &[u8]) -> TerminalScan {
         }
         scan.marker_count = scan.marker_count.saturating_add(occurrences);
         let record = if occurrences == 1 && line.starts_with(MARKER) {
-            std::str::from_utf8(line)
+            ::std::str::from_utf8(line)
                 .ok()
                 .and_then(parse_success_terminal_line)
         } else {
@@ -6449,7 +6462,7 @@ fn scan_rejections(bytes: &[u8]) -> RejectionScan {
         }
         scan.marker_count = scan.marker_count.saturating_add(occurrences);
         let record = if occurrences == 1 && line.starts_with(MARKER) {
-            std::str::from_utf8(line)
+            ::std::str::from_utf8(line)
                 .ok()
                 .and_then(parse_rejection_line)
         } else {
@@ -6509,7 +6522,7 @@ fn parse_rejection_line(line: &str) -> Option<TypedRejection> {
 /// established terminal `Error` line. Free-form text elsewhere is ignored and
 /// can never satisfy the oracle.
 fn terminal_rejection(stderr: &[u8]) -> Option<TypedRejection> {
-    let text = std::str::from_utf8(stderr).ok()?;
+    let text = ::std::str::from_utf8(stderr).ok()?;
     let lines = text
         .lines()
         .map(str::trim)
@@ -7227,7 +7240,7 @@ mod tests {
         .ordinary_failure());
         assert!(!ProcessOutcome {
             code: None,
-            signal: Some(libc::SIGTERM),
+            signal: Some(::libc::SIGTERM),
             timed_out: false
         }
         .ordinary_failure());
@@ -7250,38 +7263,38 @@ mod tests {
         };
         let mode = mode.to_string_lossy();
         let mut pipe = [0_i32; 2];
-        assert_eq!(unsafe { libc::pipe(pipe.as_mut_ptr()) }, 0);
-        let descendant = unsafe { libc::fork() };
+        assert_eq!(unsafe { ::libc::pipe(pipe.as_mut_ptr()) }, 0);
+        let descendant = unsafe { ::libc::fork() };
         assert!(descendant >= 0);
         if descendant == 0 {
             unsafe {
-                libc::close(pipe[0]);
+                ::libc::close(pipe[0]);
                 if mode == "escaped-session" {
-                    assert!(libc::setsid() >= 0);
+                    assert!(::libc::setsid() >= 0);
                 }
                 if mode != "normal-descendant" {
-                    libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                    ::libc::signal(::libc::SIGTERM, ::libc::SIG_IGN);
                 }
                 let ready = [1_u8; 1];
                 let _ =
-                    libc::write(pipe[1], ready.as_ptr().cast(), ready.len());
-                libc::close(pipe[1]);
+                    ::libc::write(pipe[1], ready.as_ptr().cast(), ready.len());
+                ::libc::close(pipe[1]);
                 if mode == "normal-descendant" {
-                    libc::_exit(0);
+                    ::libc::_exit(0);
                 }
                 loop {
-                    libc::pause();
+                    ::libc::pause();
                 }
             }
         }
         unsafe {
-            libc::close(pipe[1]);
+            ::libc::close(pipe[1]);
             let mut ready = [0_u8; 1];
             assert_eq!(
-                libc::read(pipe[0], ready.as_mut_ptr().cast(), ready.len()),
+                ::libc::read(pipe[0], ready.as_mut_ptr().cast(), ready.len()),
                 1
             );
-            libc::close(pipe[0]);
+            ::libc::close(pipe[0]);
         }
         if mode == "normal-descendant" {
             thread::sleep(Duration::from_millis(50));
@@ -7293,15 +7306,15 @@ mod tests {
         fs::write(
             pid_file,
             format!("LEADER_PID={}\nDESCENDANT_PID={descendant}\n", unsafe {
-                libc::getpid()
+                ::libc::getpid()
             }),
         )
         .unwrap();
         if matches!(mode.as_ref(), "timeout" | "drop") {
             unsafe {
-                libc::signal(libc::SIGTERM, libc::SIG_IGN);
+                ::libc::signal(::libc::SIGTERM, ::libc::SIG_IGN);
                 loop {
-                    libc::pause();
+                    ::libc::pause();
                 }
             }
         }
@@ -7504,8 +7517,9 @@ mod tests {
         let descriptor_path =
             PathBuf::from(format!("/proc/self/fd/{descriptor}"));
         let expected = hash_file(&descriptor_path).unwrap();
-        let flags_before = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
-        assert_ne!(flags_before & libc::FD_CLOEXEC, 0);
+        let flags_before =
+            unsafe { ::libc::fcntl(descriptor, ::libc::F_GETFD) };
+        assert_ne!(flags_before & ::libc::FD_CLOEXEC, 0);
 
         let mut command = Command::new(env::current_exe().unwrap());
         command
@@ -7526,8 +7540,8 @@ mod tests {
         )
         .unwrap();
         assert!(outcome.success());
-        let flags_after = unsafe { libc::fcntl(descriptor, libc::F_GETFD) };
-        assert_ne!(flags_after & libc::FD_CLOEXEC, 0);
+        let flags_after = unsafe { ::libc::fcntl(descriptor, ::libc::F_GETFD) };
+        assert_ne!(flags_after & ::libc::FD_CLOEXEC, 0);
         fs::remove_dir_all(directory).unwrap();
     }
 
@@ -7887,7 +7901,7 @@ mod tests {
             source_roots: vec!["contrib/demo-epipe-guest/src".into()],
             support_paths: vec![REQUIRED_GUEST_MANIFEST.into()],
         };
-        assert!(validate_capability_package_identity(std::slice::from_ref(
+        assert!(validate_capability_package_identity(::std::slice::from_ref(
             &scalar_package
         ))
         .is_ok());
@@ -8050,7 +8064,7 @@ mod tests {
     fn test_temp_directory(label: &str) -> PathBuf {
         env::temp_dir().join(format!(
             "epipe-capability-{label}-{}-{}",
-            std::process::id(),
+            ::std::process::id(),
             SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .unwrap()

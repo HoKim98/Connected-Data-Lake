@@ -1,10 +1,17 @@
 extern crate alloc;
 
-use alloc::{string::ToString, vec};
+use alloc::vec;
 
 use crate::ErrorKind;
 
-use super::*;
+use super::{
+    ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiExtension, AbiParam,
+    AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
+    AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,
+    Function, Image, Linkage, REGISTER_COUNT, Relocation, RelocationKind,
+    RelocationTarget, decode, decode_atomic, encode, encode_atomic,
+    verify_atomic,
+};
 
 const OPERATIONS: [AtomicOperation; 14] = [
     AtomicOperation::Load,
@@ -99,8 +106,8 @@ fn canonical_image_round_trips_exactly() {
 #[test]
 fn function_abs8_uses_a_four_byte_pulley32_field_at_the_exact_end() {
     let mut image = image();
-    image.functions[1].code = vec![0; 4];
-    image.functions[1].relocations = vec![Relocation::new(
+    image.function_mut(1).set_code(vec![0; 4]);
+    image.function_mut(1).set_relocations(vec![Relocation::new(
         0,
         RelocationKind::Abs8,
         RelocationTarget::Data,
@@ -108,12 +115,12 @@ fn function_abs8_uses_a_four_byte_pulley32_field_at_the_exact_end() {
         0,
         0,
         0,
-    )];
+    )]);
 
     let section = encode(&image).unwrap();
     assert_eq!(decode(&section).unwrap(), image);
 
-    image.functions[1].relocations[0].offset = 1;
+    image.function_mut(1).relocation_mut(0).set_offset(1);
     assert_eq!(
         encode(&image).unwrap_err().kind(),
         ErrorKind::InvalidSection
@@ -123,8 +130,8 @@ fn function_abs8_uses_a_four_byte_pulley32_field_at_the_exact_end() {
 #[test]
 fn data_abs8_uses_an_eight_byte_field_at_the_exact_end() {
     let mut image = image();
-    image.data[0].bytes = vec![0; 8];
-    image.data[0].relocations = vec![Relocation::new(
+    image.data_mut(0).set_bytes(vec![0; 8]);
+    image.data_mut(0).set_relocations(vec![Relocation::new(
         0,
         RelocationKind::Abs8,
         RelocationTarget::Data,
@@ -132,12 +139,12 @@ fn data_abs8_uses_an_eight_byte_field_at_the_exact_end() {
         0,
         0,
         0,
-    )];
+    )]);
 
     let section = encode(&image).unwrap();
     assert_eq!(decode(&section).unwrap(), image);
 
-    image.data[0].relocations[0].offset = 1;
+    image.data_mut(0).relocation_mut(0).set_offset(1);
     assert_eq!(
         encode(&image).unwrap_err().kind(),
         ErrorKind::InvalidSection
@@ -147,8 +154,8 @@ fn data_abs8_uses_an_eight_byte_field_at_the_exact_end() {
 #[test]
 fn relocation_fields_must_not_overlap() {
     let mut image = image();
-    image.functions[1].code = vec![0; 8];
-    image.functions[1].relocations = vec![
+    image.function_mut(1).set_code(vec![0; 8]);
+    image.function_mut(1).set_relocations(vec![
         Relocation::new(
             0,
             RelocationKind::Abs4,
@@ -167,13 +174,13 @@ fn relocation_fields_must_not_overlap() {
             0,
             0,
         ),
-    ];
+    ]);
     assert_eq!(
         encode(&image).unwrap_err().kind(),
         ErrorKind::InvalidSection
     );
 
-    image.functions[1].relocations[1].offset = 4;
+    image.function_mut(1).relocation_mut(1).set_offset(4);
     let section = encode(&image).unwrap();
     assert_eq!(decode(&section).unwrap(), image);
 }
@@ -181,7 +188,10 @@ fn relocation_fields_must_not_overlap() {
 #[test]
 fn host_call_requires_a_numeric_syscall_target() {
     let mut image = image();
-    image.functions[1].relocations[0].target = RelocationTarget::Function;
+    image
+        .function_mut(1)
+        .relocation_mut(0)
+        .set_target(RelocationTarget::Function);
 
     assert_eq!(
         encode(&image).unwrap_err().kind(),
@@ -193,19 +203,24 @@ fn host_call_requires_a_numeric_syscall_target() {
 fn names_are_only_audit_metadata_for_syscall_relocations() {
     let mut left = image();
     let mut right = image();
-    left.functions[1].relocations[0].name = "audit-left".to_string();
-    right.functions[1].relocations[0].name = "audit-right".to_string();
+    left.function_mut(1)
+        .relocation_mut(0)
+        .set_name("audit-left");
+    right
+        .function_mut(1)
+        .relocation_mut(0)
+        .set_name("audit-right");
 
     assert_eq!(
-        left.functions[1].relocations[0].target_index(),
-        right.functions[1].relocations[0].target_index()
+        left.functions()[1].relocations()[0].target_index(),
+        right.functions()[1].relocations()[0].target_index()
     );
 }
 
 #[test]
 fn struct_return_pointer_has_no_by_value_size() {
     let mut image = image();
-    image.functions[1].params.push(AbiParam::new(
+    image.function_mut(1).push_param(AbiParam::new(
         AbiType::I32,
         AbiExtension::None,
         AbiPurpose::StructReturn,
@@ -215,11 +230,14 @@ fn struct_return_pointer_has_no_by_value_size() {
     let section = encode(&image).unwrap();
     assert_eq!(decode(&section).unwrap(), image);
 
-    image.functions[1].params[0] = AbiParam::new(
-        AbiType::I32,
-        AbiExtension::None,
-        AbiPurpose::StructReturn,
-        16,
+    image.function_mut(1).set_param(
+        0,
+        AbiParam::new(
+            AbiType::I32,
+            AbiExtension::None,
+            AbiPurpose::StructReturn,
+            16,
+        ),
     );
     assert_eq!(encode(&image).unwrap_err().kind(), ErrorKind::InvalidType);
 }
@@ -432,8 +450,8 @@ fn a_function_body_carries_atomic_instructions_verbatim() {
         16,
     ));
     let mut image = image();
-    image.functions[1].code = encode_atomic(load).unwrap();
-    image.functions[1].relocations = vec![];
+    image.function_mut(1).set_code(encode_atomic(load).unwrap());
+    image.function_mut(1).set_relocations(vec![]);
 
     let section = encode(&image).unwrap();
     let decoded = decode(&section).unwrap();

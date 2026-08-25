@@ -91,7 +91,7 @@ pub enum Instruction {
     },
     Syscall {
         offset: u32,
-        operation: polyasm::Syscall,
+        operation: ::polyasm::Syscall,
     },
     Unreachable(u32),
 }
@@ -105,21 +105,21 @@ pub enum Scalar {
 }
 
 impl Scalar {
-    pub const fn ty(self) -> ValueType {
-        match self {
-            Self::I32(_) => ValueType::I32,
-            Self::I64(_) => ValueType::I64,
-            Self::F32(_) => ValueType::F32,
-            Self::F64(_) => ValueType::F64,
-        }
-    }
-
     pub const fn zero(ty: ValueType) -> Self {
         match ty {
             ValueType::I32 => Self::I32(0),
             ValueType::I64 => Self::I64(0),
             ValueType::F32 => Self::F32(0),
             ValueType::F64 => Self::F64(0),
+        }
+    }
+
+    pub const fn ty(self) -> ValueType {
+        match self {
+            Self::I32(_) => ValueType::I32,
+            Self::I64(_) => ValueType::I64,
+            Self::F32(_) => ValueType::F32,
+            Self::F64(_) => ValueType::F64,
         }
     }
 }

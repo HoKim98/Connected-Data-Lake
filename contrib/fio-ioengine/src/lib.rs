@@ -8,8 +8,12 @@
 #![feature(const_trait_impl)]
 #![feature(sync_unsafe_cell)]
 #![feature(thread_local)]
+#![no_std]
 
-use std::{
+extern crate alloc;
+
+use alloc::boxed::Box;
+use core::{
     cell::SyncUnsafeCell,
     ffi::CStr,
     marker::{Destruct, PhantomData},

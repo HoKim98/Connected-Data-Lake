@@ -730,7 +730,7 @@ fn float_o32_store_obeys_bounds_and_read_only_permissions() {
         [0_u8; PAGE_SIZE],
         1,
         &[0; 16],
-        core::slice::from_ref(&read_only),
+        ::core::slice::from_ref(&read_only),
     )
     .unwrap();
     let mut host = UnsupportedPortableHost;
@@ -860,7 +860,7 @@ fn atomic_access_rejects_misaligned_out_of_bounds_and_read_only_addresses() {
         [0_u8; PAGE_SIZE],
         1,
         &[0; 16],
-        core::slice::from_ref(&read_only),
+        ::core::slice::from_ref(&read_only),
     )
     .unwrap();
     store[2..10].copy_from_slice(&8_u64.to_le_bytes());

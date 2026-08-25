@@ -25,6 +25,7 @@ crate-type = ["cdylib", "rlib"]
 [features]
 default = []
 std = [
+    "byte-unit/std",
     "serde/std",
     "wasm-direct-core/std",
     "wasm-direct-http/std",
@@ -44,11 +45,13 @@ debug-counter = [
 ]
 
 [dependencies]
-wasm-direct-core = { workspace = true }
+wasm-direct-core = { workspace = true, features = ["epipe-sha256sum"] }
 wasm-direct-http = { workspace = true, features = [
     "macros",
     "serde-urlencoded",
 ] }
+
+byte-unit = { workspace = true }
 
 # Pipes
 wasm-direct-scenario-log-filter-pipe = { path = "../log-filter-pipe" }

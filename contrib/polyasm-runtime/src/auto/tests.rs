@@ -38,7 +38,7 @@ fn scope_explicit_function(function: &mut Function, root_capabilities: u32) {
         u32::MAX,
         root_capabilities,
     ));
-    let starts = polyasm::always_block_starts(function)
+    let starts = ::polyasm::always_block_starts(function)
         .expect("block starts must be representable");
     for (block, &start) in starts.iter().enumerate() {
         let end = starts
@@ -243,7 +243,7 @@ fn retained_candidates(
     module: &Module,
     placement: &AutoPlacement,
 ) -> Vec<PlacementCandidate> {
-    let artifact = polyasm_compiler::module_artifact_id(module).unwrap();
+    let artifact = ::polyasm_compiler::module_artifact_id(module).unwrap();
     let graph =
         specialize_closed_calls(&lower_module(module).unwrap()).unwrap();
     let entry = graph.entry.unwrap();
@@ -767,7 +767,7 @@ fn one_guest_selects_wasm_and_retains_every_auto_lane() {
             .plan(&module, &BuiltinCost::default())
             .unwrap_err()
             .kind(),
-        polyasm_compiler::ErrorKind::TargetIneligible,
+        ::polyasm_compiler::ErrorKind::TargetIneligible,
     );
     let executor = HybridExecutor::with_parts_and_cost(
         &module,
@@ -813,7 +813,7 @@ fn one_guest_selects_wasm_and_retains_every_auto_lane() {
 fn wasm_observation_without_coordinator_identity_fails_closed() {
     let placement = AutoPlacement::local(Workload::queries(1)).unwrap();
     let mut regions = Tier1RegionExecutor::new(*placement.board());
-    let activation = polyasm_compiler::ActivationIdentity {
+    let activation = ::polyasm_compiler::ActivationIdentity {
         device: None,
         lane: ExecutionLane::Wasm,
         runtime_fingerprint: None,
@@ -1039,7 +1039,7 @@ fn regional_cost_ignores_broad_activation_execution_telemetry() {
         Some(ModuleId::new("runtime-auto-test-host").unwrap());
     let kernel_fingerprint = placement.environment().kernel_runtime_fingerprint;
     let activation =
-        |lane, transport: &str| polyasm_compiler::ActivationIdentity {
+        |lane, transport: &str| ::polyasm_compiler::ActivationIdentity {
             device: None,
             lane,
             runtime_fingerprint: (lane == ExecutionLane::EbpfKernel)
@@ -1074,7 +1074,7 @@ fn regional_cost_ignores_broad_activation_execution_telemetry() {
             .plan(&module, &BuiltinCost::default())
             .unwrap_err()
             .kind(),
-        polyasm_compiler::ErrorKind::TargetIneligible,
+        ::polyasm_compiler::ErrorKind::TargetIneligible,
     );
     push_exact_region_measurements(&module, &mut placement, |candidate| {
         generation_two_exact(
@@ -1264,7 +1264,7 @@ fn missing_dra_candidates_never_enter_the_exhaustive_search_domain() {
     for index in 0..17 {
         placement.environment_mut().devices.insert(
             DeviceResource::new(
-                alloc::format!("missing-{index:02}"),
+                ::alloc::format!("missing-{index:02}"),
                 DeviceClass::Fpga,
                 vec![target.clone()],
             )
@@ -1370,11 +1370,11 @@ fn registered_prepared_dra_runtime_executes_the_selected_device() {
     assert_eq!(selected.cost.transfer_ns, 0);
     assert_eq!(
         selected.regional_execution_accounting,
-        polyasm_compiler::RegionalExecutionAccounting::ExactPerVisitInclusive,
+        ::polyasm_compiler::RegionalExecutionAccounting::ExactPerVisitInclusive,
     );
     assert_eq!(
         selected.additive,
-        Some(polyasm_compiler::AdditiveCost {
+        Some(::polyasm_compiler::AdditiveCost {
             activation_setup_ns: 1,
             activation_variable_ns_per_query: 0,
             region_setup_ns: 1,
@@ -1520,7 +1520,7 @@ fn exact_dra_ebpf_lane_is_selected_prepared_and_executed_without_transfer_duplic
     assert_eq!(selected.cost.transfer_ns, 0);
     assert_eq!(
         selected.additive,
-        Some(polyasm_compiler::AdditiveCost {
+        Some(::polyasm_compiler::AdditiveCost {
             activation_setup_ns: 1,
             activation_variable_ns_per_query: 0,
             region_setup_ns: 1,
@@ -1888,7 +1888,7 @@ fn tier_one_replan_failure_restores_internal_and_external_state() {
     ));
     #[cfg(feature = "jit")]
     if let Some(architecture) =
-        polyasm_compiler::target::NativeArchitecture::current()
+        ::polyasm_compiler::target::NativeArchitecture::current()
     {
         model.insert_lane(LaneTargetCost::new(
             ExecutionLane::OtherDevice,
@@ -2007,7 +2007,7 @@ fn telemetry_can_select_and_execute_cranelift_native() {
         ],
     ));
     let architecture =
-        polyasm_compiler::target::NativeArchitecture::current().unwrap();
+        ::polyasm_compiler::target::NativeArchitecture::current().unwrap();
     let target = Target::Native(architecture);
     let mut placement = AutoPlacement::local(Workload::queries(1)).unwrap();
     placement.environment_mut().telemetry.push(TelemetrySample {
@@ -2023,7 +2023,7 @@ fn telemetry_can_select_and_execute_cranelift_native() {
             .plan(&module, &BuiltinCost::default())
             .unwrap_err()
             .kind(),
-        polyasm_compiler::ErrorKind::TargetIneligible,
+        ::polyasm_compiler::ErrorKind::TargetIneligible,
     );
     push_exact_region_measurements(&module, &mut placement, |candidate| {
         generation_two_exact(

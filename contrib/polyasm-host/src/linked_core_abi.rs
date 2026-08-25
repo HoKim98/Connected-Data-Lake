@@ -8,7 +8,8 @@ use core::{alloc::Layout, mem};
 use core::{pin::Pin, task::Poll};
 
 use polyasm_runtime::{
-    PortableGuestMemory, polyasm::polyasm_format::syscall::Id,
+    PORTABLE_STACK_BASE, PortableGuestMemory,
+    polyasm::polyasm_format::syscall::Id,
 };
 #[cfg(feature = "epipe-runtime")]
 use wasm_direct_core::{
@@ -33,29 +34,45 @@ struct GuestCallMemory<T> {
     layout: GuestLayout,
     ret: *mut Return<T>,
     ret_offset: usize,
+    /// Whether the private PolyASM stack, not the fixed linear allocation,
+    /// served the return slot.
+    stack: bool,
 }
 
 impl<T> GuestCallMemory<T>
 where
     T: Copy,
 {
+    /// Resolves and re-proves the exact physical return slot named by one
+    /// guest address.
+    ///
+    /// A guest names its return slot in either of the two regions a
+    /// [`PortableGuestMemory`] serves: the fixed linear allocation, or the
+    /// private PolyASM stack the calling frame owns. Only the fixed
+    /// allocation was accepted here, so an ordinary stack-resident local --
+    /// what `pipe::close` passes on an early-error path -- failed with
+    /// `MemoryUnavailable` before its call was even attempted. Both are
+    /// resolved now, each re-proved against its own base, and which one served
+    /// the slot is reported in [`Self::stack`] so a caller whose result may be
+    /// stored after this dispatch returns can refuse the stack, which is
+    /// reused the moment the frame naming it leaves.
     fn prepare(
         ret_offset: u64,
         guest_ranges: &[(usize, u64)],
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<Self> {
+    ) -> ::polyasm_runtime::Result<Self> {
         let ret_offset = offset(ret_offset, function, pc)?;
         let ret_len = mem::size_of::<Return<T>>();
         let ret_end = ret_offset.checked_add(ret_len).ok_or_else(|| {
-            failure(polyasm_runtime::ErrorKind::NumericOverflow, function, pc)
+            failure(::polyasm_runtime::ErrorKind::NumericOverflow, function, pc)
         })?;
         if guest_ranges.iter().any(|(guest_offset, guest_len)| {
             overlaps(ret_offset, ret_end, *guest_offset, *guest_len)
         }) {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -67,7 +84,7 @@ where
             let ret = bytes.as_mut_ptr().cast::<Return<T>>();
             if !ret.is_aligned() {
                 return Err(failure(
-                    polyasm_runtime::ErrorKind::InvalidArgument,
+                    ::polyasm_runtime::ErrorKind::InvalidArgument,
                     function,
                     pc,
                 ));
@@ -76,18 +93,46 @@ where
         };
         let memory_len = memory.len();
         let base = memory.linear_base_mut_ptr();
-        if ret.cast_const() != base.wrapping_add(ret_offset).cast_const().cast()
-        {
-            return Err(failure(
-                polyasm_runtime::ErrorKind::MemoryUnavailable,
-                function,
-                pc,
-            ));
+        let stack = ret.cast_const()
+            != base.wrapping_add(ret_offset).cast_const().cast();
+        if stack {
+            // The address resolved outside the fixed allocation, so only the
+            // private stack can have served it, and its own base re-proves the
+            // slot exactly where the linear base cannot.
+            let stack_offset = (ret_offset as u64)
+                .checked_sub(PORTABLE_STACK_BASE)
+                .ok_or_else(|| {
+                    failure(
+                        ::polyasm_runtime::ErrorKind::MemoryUnavailable,
+                        function,
+                        pc,
+                    )
+                })?;
+            let stack_offset =
+                usize::try_from(stack_offset).map_err(|_| {
+                    failure(
+                        ::polyasm_runtime::ErrorKind::NumericOverflow,
+                        function,
+                        pc,
+                    )
+                })?;
+            let stack_base = memory
+                .write(PORTABLE_STACK_BASE, 1, function, pc)?
+                .as_mut_ptr();
+            if ret.cast_const().cast::<u8>()
+                != stack_base.wrapping_add(stack_offset).cast_const()
+            {
+                return Err(failure(
+                    ::polyasm_runtime::ErrorKind::MemoryUnavailable,
+                    function,
+                    pc,
+                ));
+            }
         }
         let allocation =
             Layout::from_size_align(memory_len, 1).map_err(|_| {
                 failure(
-                    polyasm_runtime::ErrorKind::MemoryUnavailable,
+                    ::polyasm_runtime::ErrorKind::MemoryUnavailable,
                     function,
                     pc,
                 )
@@ -97,6 +142,7 @@ where
             layout: GuestLayout::from(allocation),
             ret,
             ret_offset,
+            stack,
         })
     }
 }
@@ -144,7 +190,7 @@ impl LinkedCoreAbi {
         function: u32,
         pc: u32,
         call: F,
-    ) -> polyasm_runtime::Result<u64>
+    ) -> ::polyasm_runtime::Result<u64>
     where
         T: Copy,
         F: FnOnce(*const Return<T>, *mut u8) -> WorkId,
@@ -180,7 +226,7 @@ impl LinkedCoreAbi {
                     // still active, before reporting the regression.
                     let lease =
                         runtime::lease_child(work_id).unwrap_or_else(|_| {
-                            wasm_direct_core::intrinsics::abort()
+                            ::wasm_direct_core::intrinsics::abort()
                         });
                     drop(lease);
                     true
@@ -190,7 +236,7 @@ impl LinkedCoreAbi {
         .map_err(|error| scope_failure(error, function, pc))?;
         if escaped {
             return Err(failure(
-                polyasm_runtime::ErrorKind::UnsupportedSyscall,
+                ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
                 function,
                 pc,
             ));
@@ -204,16 +250,16 @@ impl LinkedCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, fd] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
         };
         let fd = u32::try_from(*fd).map_err(|_| {
-            failure(polyasm_runtime::ErrorKind::InvalidArgument, function, pc)
+            failure(::polyasm_runtime::ErrorKind::InvalidArgument, function, pc)
         })? as i32;
         Self::call_blocking::<(), _>(
             *ret_offset,
@@ -231,10 +277,10 @@ impl LinkedCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, dst_offset, dst_len] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -266,10 +312,10 @@ impl LinkedCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, path_offset, path_len] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -301,10 +347,10 @@ impl LinkedCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -337,7 +383,7 @@ impl LinkedCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         match id {
             Id::PipeClose => Self::close(args, memory, function, pc),
             Id::FilesystemStatxRaw => Self::statx(args, memory, function, pc),
@@ -348,7 +394,7 @@ impl LinkedCoreAbi {
                 Self::fill_random(args, memory, function, pc)
             }
             _ => Err(failure(
-                polyasm_runtime::ErrorKind::UnsupportedSyscall,
+                ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
                 function,
                 pc,
             )),
@@ -365,10 +411,10 @@ impl CoreAbi for LinkedCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         if !runtime::is_running() || !self.supports_id(id) {
             return Err(failure(
-                polyasm_runtime::ErrorKind::UnsupportedSyscall,
+                ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
                 function,
                 pc,
             ));
@@ -384,7 +430,7 @@ impl CoreAbi for LinkedCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         // SAFETY: the trait contract requires the caller to have observed the
         // runtime-active and per-ID checks in `supports` without leaving the
         // current synchronous execution context.
@@ -457,10 +503,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, fd] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -483,10 +529,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -508,10 +554,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, fd] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -534,10 +580,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, src, dst_offset, count, nonblock] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -575,10 +621,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, src_offset, dst, count, nonblock] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -617,7 +663,7 @@ impl LinkedWorkCoreAbi {
         function: u32,
         pc: u32,
         call: F,
-    ) -> polyasm_runtime::Result<u64>
+    ) -> ::polyasm_runtime::Result<u64>
     where
         T: Copy,
         F: FnOnce(*const Return<T>, *mut u8) -> WorkId,
@@ -641,7 +687,7 @@ impl LinkedWorkCoreAbi {
         function: u32,
         pc: u32,
         call: F,
-    ) -> polyasm_runtime::Result<u64>
+    ) -> ::polyasm_runtime::Result<u64>
     where
         T: Copy,
         F: FnOnce(*const Return<T>, *mut u8) -> WorkId,
@@ -667,13 +713,17 @@ impl LinkedWorkCoreAbi {
         pc: u32,
         exclusive: bool,
         call: F,
-    ) -> polyasm_runtime::Result<u64>
+    ) -> ::polyasm_runtime::Result<u64>
     where
         T: Copy,
         F: FnOnce(*const Return<T>, *mut u8) -> WorkId,
     {
         self.children.try_reserve(1).map_err(|_| {
-            failure(polyasm_runtime::ErrorKind::MemoryUnavailable, function, pc)
+            failure(
+                ::polyasm_runtime::ErrorKind::MemoryUnavailable,
+                function,
+                pc,
+            )
         })?;
         let memory = GuestCallMemory::<T>::prepare(
             ret_offset,
@@ -682,6 +732,15 @@ impl LinkedWorkCoreAbi {
             function,
             pc,
         )?;
+        // The exclusive mapper names the return slot as one linear offset, so
+        // it can only reject aliases with a slot the fixed allocation serves.
+        if memory.stack && exclusive {
+            return Err(failure(
+                ::polyasm_runtime::ErrorKind::MemoryUnavailable,
+                function,
+                pc,
+            ));
+        }
         // SAFETY: this provider is owned by the same host as the fixed guest
         // allocation. Every non-NIL child is recorded below using capacity
         // reserved before the call, and finalization drains those children
@@ -725,10 +784,24 @@ impl LinkedWorkCoreAbi {
         // opportunity to poll it or expose an ID/waker. This provider and its
         // fixed guest allocation own every resulting copy until finalization.
         let lease = unsafe { runtime::lease_child(work_id) }
-            .unwrap_or_else(|_| wasm_direct_core::intrinsics::abort());
+            .unwrap_or_else(|_| ::wasm_direct_core::intrinsics::abort());
+        // A slot the private stack served is valid exactly as long as the
+        // frame naming it, so a child that would store into it after this
+        // dispatch returns is revoked while the scope is still active, and the
+        // call is reported unavailable rather than left to write into whatever
+        // frame later occupies those bytes. This provider cannot serve that
+        // call shape, which is the same regression `call_blocking` names.
+        if memory.stack {
+            drop(lease);
+            return Err(failure(
+                ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
+                function,
+                pc,
+            ));
+        }
         let id = lease
             .id()
-            .unwrap_or_else(|_| wasm_direct_core::intrinsics::abort());
+            .unwrap_or_else(|_| ::wasm_direct_core::intrinsics::abort());
         self.children.push(LeasedChild { lease });
         Ok(u64::from(id.into_inner() as u32))
     }
@@ -740,10 +813,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, src, src_offset, dst, dst_offset, count] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -776,10 +849,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, fd] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -802,10 +875,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, path_offset, path_len] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -839,17 +912,17 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, path_offset, path_len, mode, recursive] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
         };
         let path_offset = offset(*path_offset, function, pc)?;
         let mode = u32::try_from(*mode).map_err(|_| {
-            failure(polyasm_runtime::ErrorKind::InvalidArgument, function, pc)
+            failure(::polyasm_runtime::ErrorKind::InvalidArgument, function, pc)
         })?;
         let recursive = boolean(*recursive, function, pc)?;
         self.call_escaping::<(), _>(
@@ -882,10 +955,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, path_offset, path_len, options] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -921,10 +994,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, path_offset, path_len, options] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -960,11 +1033,11 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, src, src_offset, dst_offset, count, nonblock] = args
         else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1003,11 +1076,11 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, src_offset, dst, dst_offset, count, nonblock] = args
         else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1045,7 +1118,7 @@ impl LinkedWorkCoreAbi {
         args: &[u64],
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         match (id, args) {
             (Id::RuntimeAbort, [work_id]) => {
                 runtime::abi::abort(raw_i32(*work_id, function, pc)?);
@@ -1063,7 +1136,7 @@ impl LinkedWorkCoreAbi {
                 Ok(u64::from(runtime::abi::id() as u32))
             }
             _ => Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             )),
@@ -1077,10 +1150,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, src_offset, dst, count, nonblock] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1119,10 +1192,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, command_offset, command_len] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1157,7 +1230,7 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [
             ret_offset,
             command_offset,
@@ -1170,7 +1243,7 @@ impl LinkedWorkCoreAbi {
         ] = args
         else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1184,7 +1257,7 @@ impl LinkedWorkCoreAbi {
             .checked_mul(mem::size_of::<u64>() as u64)
             .ok_or_else(|| {
                 failure(
-                    polyasm_runtime::ErrorKind::NumericOverflow,
+                    ::polyasm_runtime::ErrorKind::NumericOverflow,
                     function,
                     pc,
                 )
@@ -1239,10 +1312,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, path_offset, path_len] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1276,10 +1349,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, path_offset, path_len] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1313,10 +1386,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, path_offset, path_len] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1350,10 +1423,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, src, dst_offset, count, nonblock] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1391,10 +1464,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, fd] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1417,10 +1490,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, address] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1443,10 +1516,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, address] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1469,10 +1542,10 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let [ret_offset, fd, backlog] = args else {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -1532,7 +1605,7 @@ impl LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         match id {
             Id::RuntimeAbort
             | Id::RuntimeWake
@@ -1589,7 +1662,7 @@ impl LinkedWorkCoreAbi {
     fn finish_children(
         &mut self,
         cancelled: bool,
-    ) -> polyasm_runtime::Result<()> {
+    ) -> ::polyasm_runtime::Result<()> {
         let mut pending = false;
         let mut index = 0;
         while index < self.children.len() {
@@ -1610,7 +1683,7 @@ impl LinkedWorkCoreAbi {
                     // only after all guest-memory authority is revoked.
                     drop(mem::take(&mut self.children));
                     return Err(failure(
-                        polyasm_runtime::ErrorKind::Trap,
+                        ::polyasm_runtime::ErrorKind::Trap,
                         u32::MAX,
                         u32::MAX,
                     ));
@@ -1619,7 +1692,7 @@ impl LinkedWorkCoreAbi {
         }
         if pending {
             return Err(failure(
-                polyasm_runtime::ErrorKind::TerminationPending,
+                ::polyasm_runtime::ErrorKind::TerminationPending,
                 u32::MAX,
                 u32::MAX,
             ));
@@ -1659,10 +1732,10 @@ impl CoreAbi for LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         if !runtime::is_running() || !self.supports_id(id) {
             return Err(failure(
-                polyasm_runtime::ErrorKind::UnsupportedSyscall,
+                ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
                 function,
                 pc,
             ));
@@ -1678,7 +1751,7 @@ impl CoreAbi for LinkedWorkCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         // SAFETY: the trait contract requires the caller to have observed the
         // runtime-active and per-ID checks in `supports` without leaving the
         // current synchronous execution context.
@@ -1689,7 +1762,7 @@ impl CoreAbi for LinkedWorkCoreAbi {
     fn finalize_work(
         &mut self,
         cancelled: bool,
-    ) -> polyasm_runtime::Result<()> {
+    ) -> ::polyasm_runtime::Result<()> {
         self.finish_children(cancelled)
     }
 
@@ -1704,19 +1777,23 @@ fn offset(
     value: u64,
     function: u32,
     pc: u32,
-) -> polyasm_runtime::Result<usize> {
+) -> ::polyasm_runtime::Result<usize> {
     let value = u32::try_from(value).map_err(|_| {
-        failure(polyasm_runtime::ErrorKind::InvalidArgument, function, pc)
+        failure(::polyasm_runtime::ErrorKind::InvalidArgument, function, pc)
     })?;
     usize::try_from(value).map_err(|_| {
-        failure(polyasm_runtime::ErrorKind::NumericOverflow, function, pc)
+        failure(::polyasm_runtime::ErrorKind::NumericOverflow, function, pc)
     })
 }
 
 #[inline]
-fn raw_i32(value: u64, function: u32, pc: u32) -> polyasm_runtime::Result<i32> {
+fn raw_i32(
+    value: u64,
+    function: u32,
+    pc: u32,
+) -> ::polyasm_runtime::Result<i32> {
     u32::try_from(value).map(|value| value as i32).map_err(|_| {
-        failure(polyasm_runtime::ErrorKind::InvalidArgument, function, pc)
+        failure(::polyasm_runtime::ErrorKind::InvalidArgument, function, pc)
     })
 }
 
@@ -1725,7 +1802,7 @@ fn raw_socket_addr(
     value: u64,
     function: u32,
     pc: u32,
-) -> polyasm_runtime::Result<u64> {
+) -> ::polyasm_runtime::Result<u64> {
     // `RawSocketAddr` is the bitwise ABI form of a repr(u8) address family
     // followed by its address payload. IPv4 is currently the sole admitted
     // family; rejecting every other discriminant before the linked builtin
@@ -1734,7 +1811,7 @@ fn raw_socket_addr(
         Ok(value)
     } else {
         Err(failure(
-            polyasm_runtime::ErrorKind::InvalidArgument,
+            ::polyasm_runtime::ErrorKind::InvalidArgument,
             function,
             pc,
         ))
@@ -1746,12 +1823,12 @@ fn boolean(
     value: u64,
     function: u32,
     pc: u32,
-) -> polyasm_runtime::Result<bool> {
+) -> ::polyasm_runtime::Result<bool> {
     match value {
         0 => Ok(false),
         1 => Ok(true),
         _ => Err(failure(
-            polyasm_runtime::ErrorKind::InvalidArgument,
+            ::polyasm_runtime::ErrorKind::InvalidArgument,
             function,
             pc,
         )),
@@ -1763,7 +1840,7 @@ fn file_options(
     value: u64,
     function: u32,
     pc: u32,
-) -> polyasm_runtime::Result<FileOptions> {
+) -> ::polyasm_runtime::Result<FileOptions> {
     let flags = raw_i32(value, function, pc)?;
     // SAFETY: `FileOptions` is a transparent one-field ABI wrapper whose own
     // compile-time checks require exactly the size and alignment of `i32`.
@@ -1789,11 +1866,11 @@ fn overlaps(
 
 #[inline]
 fn failure(
-    kind: polyasm_runtime::ErrorKind,
+    kind: ::polyasm_runtime::ErrorKind,
     function: u32,
     pc: u32,
-) -> polyasm_runtime::Error {
-    polyasm_runtime::Error::new(kind, function, pc)
+) -> ::polyasm_runtime::Error {
+    ::polyasm_runtime::Error::new(kind, function, pc)
 }
 
 #[inline]
@@ -1801,18 +1878,18 @@ fn scope_failure(
     error: CoreError,
     function: u32,
     pc: u32,
-) -> polyasm_runtime::Error {
+) -> ::polyasm_runtime::Error {
     let kind = match error.kind() {
         CoreErrorKind::InvalidInput => {
-            polyasm_runtime::ErrorKind::InvalidArgument
+            ::polyasm_runtime::ErrorKind::InvalidArgument
         }
         CoreErrorKind::OutOfMemory => {
-            polyasm_runtime::ErrorKind::MemoryOutOfBounds
+            ::polyasm_runtime::ErrorKind::MemoryOutOfBounds
         }
         CoreErrorKind::AlreadyExists => {
-            polyasm_runtime::ErrorKind::MemoryUnavailable
+            ::polyasm_runtime::ErrorKind::MemoryUnavailable
         }
-        _ => polyasm_runtime::ErrorKind::MemoryUnavailable,
+        _ => ::polyasm_runtime::ErrorKind::MemoryUnavailable,
     };
     failure(kind, function, pc)
 }
@@ -1909,17 +1986,17 @@ mod tests {
             args: &[u64],
             function: u32,
             pc: u32,
-        ) -> polyasm_runtime::Result<u64> {
+        ) -> ::polyasm_runtime::Result<u64> {
             let [event] = args else {
                 return Err(failure(
-                    polyasm_runtime::ErrorKind::InvalidArgument,
+                    ::polyasm_runtime::ErrorKind::InvalidArgument,
                     function,
                     pc,
                 ));
             };
             let event = u8::try_from(*event).map_err(|_| {
                 failure(
-                    polyasm_runtime::ErrorKind::InvalidArgument,
+                    ::polyasm_runtime::ErrorKind::InvalidArgument,
                     function,
                     pc,
                 )
@@ -1937,11 +2014,11 @@ mod tests {
             memory: &mut dyn PortableGuestMemory,
             function: u32,
             pc: u32,
-        ) -> polyasm_runtime::Result<u64> {
+        ) -> ::polyasm_runtime::Result<u64> {
             if id == Id::RuntimeAbort {
                 if !runtime::is_running() {
                     return Err(failure(
-                        polyasm_runtime::ErrorKind::UnsupportedSyscall,
+                        ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
                         function,
                         pc,
                     ));
@@ -1958,7 +2035,7 @@ mod tests {
             memory: &mut dyn PortableGuestMemory,
             function: u32,
             pc: u32,
-        ) -> polyasm_runtime::Result<u64> {
+        ) -> ::polyasm_runtime::Result<u64> {
             if id == Id::RuntimeAbort {
                 return self.record(args, function, pc);
             }
@@ -1978,7 +2055,7 @@ mod tests {
         fn finalize_work(
             &mut self,
             cancelled: bool,
-        ) -> polyasm_runtime::Result<()> {
+        ) -> ::polyasm_runtime::Result<()> {
             let result = CoreAbi::finalize_work(&mut self.inner, cancelled);
             self.events.borrow_mut().push(HOST_FINALIZE_EVENT);
             result
@@ -2250,7 +2327,7 @@ mod tests {
                 .unwrap_err();
                 assert_eq!(
                     error.kind(),
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds
+                    ::polyasm_runtime::ErrorKind::MemoryOutOfBounds
                 );
 
                 memory.reset_return();
@@ -2265,7 +2342,7 @@ mod tests {
                 .unwrap_err();
                 assert_eq!(
                     error.kind(),
-                    polyasm_runtime::ErrorKind::InvalidArgument
+                    ::polyasm_runtime::ErrorKind::InvalidArgument
                 );
                 assert!(!memory.ret().is_ready());
                 CoreResult::Ok(())
@@ -2374,7 +2451,7 @@ mod tests {
         runtime
             .try_block_on(async {
                 let pair =
-                    wasm_direct_core::builtins::pipe::pipe2_raw(4096).await?;
+                    ::wasm_direct_core::builtins::pipe::pipe2_raw(4096).await?;
                 // SAFETY: the generated wrapper returned ownership of these
                 // descriptors; this test closes both through the same ABI.
                 let rx = unsafe { OwnedFd::from_raw_fd(pair.rx) };
@@ -2423,7 +2500,7 @@ mod tests {
                     .unwrap_err();
                     assert_eq!(
                         error.kind(),
-                        polyasm_runtime::ErrorKind::InvalidArgument,
+                        ::polyasm_runtime::ErrorKind::InvalidArgument,
                     );
                 }
                 assert!(abi.children().is_empty());
@@ -2538,15 +2615,15 @@ mod tests {
                 let mut child = abi.children()[0];
                 while !memory.typed_return::<()>().is_ready() {
                     child.wake();
-                    wasm_direct_core::future::yield_now().await;
+                    ::wasm_direct_core::future::yield_now().await;
                 }
                 unsafe { memory.typed_return::<()>().take() }?;
                 while !matches!(
-                    wasm_direct_core::future::poll_once(Pin::new(&mut child)),
+                    ::wasm_direct_core::future::poll_once(Pin::new(&mut child)),
                     Poll::Ready(())
                 ) {
                     child.wake();
-                    wasm_direct_core::future::yield_now().await;
+                    ::wasm_direct_core::future::yield_now().await;
                 }
                 CoreAbi::finalize_work(&mut abi, false).unwrap();
                 assert!(abi.children().is_empty());
@@ -2682,15 +2759,15 @@ mod tests {
                 let mut child = abi.children()[0];
                 while !memory.typed_return::<()>().is_ready() {
                     child.wake();
-                    wasm_direct_core::future::yield_now().await;
+                    ::wasm_direct_core::future::yield_now().await;
                 }
                 unsafe { memory.typed_return::<()>().take() }?;
                 while !matches!(
-                    wasm_direct_core::future::poll_once(Pin::new(&mut child)),
+                    ::wasm_direct_core::future::poll_once(Pin::new(&mut child)),
                     Poll::Ready(())
                 ) {
                     child.wake();
-                    wasm_direct_core::future::yield_now().await;
+                    ::wasm_direct_core::future::yield_now().await;
                 }
                 CoreAbi::finalize_work(&mut abi, false).unwrap();
                 assert!(abi.children().is_empty());
@@ -3219,7 +3296,7 @@ mod tests {
             .try_block_on(async {
                 let destination =
                     OpenOptions::new().write(true).open("/dev/null").unwrap();
-                let pair = wasm_direct_core::builtins::pipe::pipe2_raw(4096)
+                let pair = ::wasm_direct_core::builtins::pipe::pipe2_raw(4096)
                     .await
                     .unwrap();
                 // SAFETY: the generated wrapper returned ownership of both
@@ -3304,7 +3381,7 @@ mod tests {
                     CoreAbi::finalize_work(&mut abi, false).unwrap_err();
                 assert_eq!(
                     error.kind(),
-                    polyasm_runtime::ErrorKind::TerminationPending
+                    ::polyasm_runtime::ErrorKind::TerminationPending
                 );
                 assert_eq!(abi.children().len(), 1);
                 assert!(!memory.typed_return::<u64>().is_ready());
@@ -3366,7 +3443,7 @@ mod tests {
 
                 loop {
                     child.wake();
-                    wasm_direct_core::future::yield_now().await;
+                    ::wasm_direct_core::future::yield_now().await;
                     if memory.typed_return::<DirEntry>().is_ready() {
                         let entry =
                             unsafe { memory.typed_return::<DirEntry>().take() }
@@ -3378,7 +3455,7 @@ mod tests {
                         continue;
                     }
                     if matches!(
-                        wasm_direct_core::future::poll_once(Pin::new(
+                        ::wasm_direct_core::future::poll_once(Pin::new(
                             &mut child
                         )),
                         Poll::Ready(())
@@ -3458,7 +3535,7 @@ mod tests {
                         .unwrap_err();
                     assert_eq!(
                         error.kind(),
-                        polyasm_runtime::ErrorKind::InvalidArgument
+                        ::polyasm_runtime::ErrorKind::InvalidArgument
                     );
                     assert!(CoreAbi::supports(&abi, id));
                 }
@@ -3474,7 +3551,7 @@ mod tests {
                         .unwrap_err();
                     assert_eq!(
                         error.kind(),
-                        polyasm_runtime::ErrorKind::InvalidArgument
+                        ::polyasm_runtime::ErrorKind::InvalidArgument
                     );
                 }
                 CoreAbi::finalize_work(&mut abi, false).unwrap();
@@ -3632,13 +3709,13 @@ mod tests {
                 let mut cloned_child = cloned.children()[0];
 
                 assert_eq!(
-                    wasm_direct_core::future::poll_once(Pin::new(
+                    ::wasm_direct_core::future::poll_once(Pin::new(
                         &mut cloned_child,
                     )),
                     Poll::Pending
                 );
                 assert_eq!(
-                    wasm_direct_core::future::poll_once(Pin::new(&mut child)),
+                    ::wasm_direct_core::future::poll_once(Pin::new(&mut child)),
                     Poll::Pending
                 );
 
@@ -3646,7 +3723,7 @@ mod tests {
                 assert!(cloned.children().is_empty());
                 assert_eq!(abi.children(), [child]);
                 assert_eq!(
-                    wasm_direct_core::future::poll_once(Pin::new(&mut child)),
+                    ::wasm_direct_core::future::poll_once(Pin::new(&mut child)),
                     Poll::Pending
                 );
 
@@ -3762,7 +3839,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.kind(),
-            polyasm_runtime::ErrorKind::UnsupportedSyscall
+            ::polyasm_runtime::ErrorKind::UnsupportedSyscall
         );
 
         let mut host = CorePortableHost::with_abi(abi).unwrap();
@@ -3779,7 +3856,7 @@ mod tests {
         .unwrap_err();
         assert_eq!(
             error.kind(),
-            polyasm_runtime::ErrorKind::UnsupportedSyscall
+            ::polyasm_runtime::ErrorKind::UnsupportedSyscall
         );
     }
 
@@ -3925,11 +4002,11 @@ mod tests {
             len: usize,
             function: u32,
             pc: u32,
-        ) -> polyasm_runtime::Result<&[u8]> {
+        ) -> ::polyasm_runtime::Result<&[u8]> {
             let range = range(address, len, function, pc)?;
             self.0.get(range).ok_or_else(|| {
                 failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
+                    ::polyasm_runtime::ErrorKind::MemoryOutOfBounds,
                     function,
                     pc,
                 )
@@ -3942,11 +4019,11 @@ mod tests {
             len: usize,
             function: u32,
             pc: u32,
-        ) -> polyasm_runtime::Result<&mut [u8]> {
+        ) -> ::polyasm_runtime::Result<&mut [u8]> {
             let range = range(address, len, function, pc)?;
             self.0.get_mut(range).ok_or_else(|| {
                 failure(
-                    polyasm_runtime::ErrorKind::MemoryOutOfBounds,
+                    ::polyasm_runtime::ErrorKind::MemoryOutOfBounds,
                     function,
                     pc,
                 )
@@ -3959,12 +4036,20 @@ mod tests {
         len: usize,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<core::ops::Range<usize>> {
+    ) -> ::polyasm_runtime::Result<::core::ops::Range<usize>> {
         let start = usize::try_from(address).map_err(|_| {
-            failure(polyasm_runtime::ErrorKind::MemoryOutOfBounds, function, pc)
+            failure(
+                ::polyasm_runtime::ErrorKind::MemoryOutOfBounds,
+                function,
+                pc,
+            )
         })?;
         let end = start.checked_add(len).ok_or_else(|| {
-            failure(polyasm_runtime::ErrorKind::MemoryOutOfBounds, function, pc)
+            failure(
+                ::polyasm_runtime::ErrorKind::MemoryOutOfBounds,
+                function,
+                pc,
+            )
         })?;
         Ok(start..end)
     }

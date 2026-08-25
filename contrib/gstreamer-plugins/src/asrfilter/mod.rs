@@ -29,7 +29,7 @@ glib::wrapper! {
     @extends
         Object,
         Element,
-        gst_base::BaseTransform
+        ::gst_base::BaseTransform
     ;
 }
 

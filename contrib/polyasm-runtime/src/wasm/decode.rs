@@ -205,7 +205,7 @@ fn decode_code(
             {
                 return invalid();
             }
-            locals.extend(core::iter::repeat_n(ty, count));
+            locals.extend(::core::iter::repeat_n(ty, count));
         }
         let mut instructions = 0_usize;
         let (code, stop) =
@@ -583,8 +583,9 @@ mod tests {
     use alloc::vec;
     use alloc::vec::Vec;
 
-    use super::decode;
     use crate::ErrorKind;
+
+    use super::decode;
 
     #[test]
     fn rejects_imports_before_execution() {

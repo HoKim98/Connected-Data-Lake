@@ -24,7 +24,7 @@ use self::ranges::{
 
 /// Lowers the executable `polyasm` bytecode model into compiler CFGs.
 #[inline]
-pub fn lower_module(module: &polyasm::Module) -> Result<Module> {
+pub fn lower_module(module: &::polyasm::Module) -> Result<Module> {
     lower_module_with_block_starts(module).map(|(module, _)| module)
 }
 
@@ -32,9 +32,9 @@ pub fn lower_module(module: &polyasm::Module) -> Result<Module> {
 /// retained block, so a caller can restate a graph proof in the bytecode
 /// statement coordinates [`polyasm::always_block_starts`] partitions.
 pub fn lower_module_with_block_starts(
-    module: &polyasm::Module,
+    module: &::polyasm::Module,
 ) -> Result<(Module, Vec<Vec<u32>>)> {
-    polyasm::verify(module).map_err(|error| {
+    ::polyasm::verify(module).map_err(|error| {
         let mut output = Error::new(ErrorKind::InvalidControlFlow);
         if let Some(function) = error.function() {
             output = output.at_function(function);
@@ -91,26 +91,26 @@ fn retained_block_starts(lowered: &LoweredFunction) -> Vec<u32> {
 
 /// Lowers one verified linear bytecode function into basic blocks.
 #[inline]
-pub fn lower_function(function: &polyasm::Function) -> Result<Function> {
+pub fn lower_function(function: &::polyasm::Function) -> Result<Function> {
     lower_function_with_memory(function, None, None).map(|item| item.function)
 }
 
 #[cfg(test)]
 pub(crate) fn explicit_function(
-    name: impl Into<alloc::string::String>,
-    params: Vec<polyasm::ValueType>,
-    result: Option<polyasm::ValueType>,
-    registers: Vec<polyasm::ValueType>,
-    code: Vec<polyasm::Instruction>,
-) -> polyasm::Function {
+    name: impl Into<::alloc::string::String>,
+    params: Vec<::polyasm::ValueType>,
+    result: Option<::polyasm::ValueType>,
+    registers: Vec<::polyasm::ValueType>,
+    code: Vec<::polyasm::Instruction>,
+) -> ::polyasm::Function {
     let mut function =
-        polyasm::Function::new(name, params, result, registers, code);
+        ::polyasm::Function::new(name, params, result, registers, code);
     // Test bytecode is a serialized-domain fixture: its statement proofs must
     // obey the same complete, normalized scope contract as production output.
-    for scope in polyasm::always_scopes(
+    for scope in ::polyasm::always_scopes(
         &function,
-        polyasm::AlwaysScopeKind::Function,
-        polyasm::ALWAYS_CAPABILITY_MASK,
+        ::polyasm::AlwaysScopeKind::Function,
+        ::polyasm::ALWAYS_CAPABILITY_MASK,
     )
     .expect("test fixture must have a representable scope partition")
     {
@@ -126,7 +126,7 @@ struct LoweredFunction {
 }
 
 fn lower_function_with_memory(
-    function: &polyasm::Function,
+    function: &::polyasm::Function,
     memory_pages: Option<u32>,
     call_contracts: Option<&[Signature]>,
 ) -> Result<LoweredFunction> {
@@ -136,7 +136,7 @@ fn lower_function_with_memory(
     let starts = block_starts(function)?;
     let range_entries = analyze_ranges(function, &starts, memory_pages)?;
     let memory_bytes = memory_pages.and_then(|pages| {
-        u64::from(pages).checked_mul(polyasm::PAGE_SIZE as u64)
+        u64::from(pages).checked_mul(::polyasm::PAGE_SIZE as u64)
     });
     let block_for_pc = |pc: u32| {
         starts
@@ -156,7 +156,7 @@ fn lower_function_with_memory(
             .last()
             .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
         let (body, mut terminator) = match last.opcode {
-            polyasm::Opcode::Branch => (
+            ::polyasm::Opcode::Branch => (
                 &code[..code.len() - 1],
                 Terminator::Jump(block_for_pc(
                     u32::try_from(last.immediate).map_err(|_| {
@@ -164,7 +164,7 @@ fn lower_function_with_memory(
                     })?,
                 )?),
             ),
-            polyasm::Opcode::BranchIf => {
+            ::polyasm::Opcode::BranchIf => {
                 let fallthrough = end;
                 (
                     &code[..code.len() - 1],
@@ -179,7 +179,7 @@ fn lower_function_with_memory(
                     },
                 )
             }
-            polyasm::Opcode::Return => (
+            ::polyasm::Opcode::Return => (
                 &code[..code.len() - 1],
                 if function.result().is_some() {
                     Terminator::Return(vec![last.src0])
@@ -187,7 +187,7 @@ fn lower_function_with_memory(
                     Terminator::Return(Vec::new())
                 },
             ),
-            polyasm::Opcode::PortableFallback => (
+            ::polyasm::Opcode::PortableFallback => (
                 &code[..code.len() - 1],
                 Terminator::PortableFallback {
                     record: u32::try_from(last.immediate).map_err(|_| {
@@ -195,7 +195,7 @@ fn lower_function_with_memory(
                     })?,
                 },
             ),
-            polyasm::Opcode::Trap => {
+            ::polyasm::Opcode::Trap => {
                 (&code[..code.len() - 1], Terminator::Unreachable)
             }
             _ if block_index + 1 < starts.len() => {
@@ -264,7 +264,7 @@ fn lower_function_with_memory(
         0,
     )?;
     let capability_ceiling = function.always_scopes().first().map_or(
-        polyasm::ALWAYS_CAPABILITY_MASK,
+        ::polyasm::ALWAYS_CAPABILITY_MASK,
         |scope| {
             scope.capabilities()
                 | Capability::Wasm.bit()
@@ -336,17 +336,17 @@ fn lower_function_with_memory(
 }
 
 fn lower_debug_projection(
-    projection: &polyasm::DebugProjection,
+    projection: &::polyasm::DebugProjection,
 ) -> DebugProjection {
     match projection {
-        polyasm::DebugProjection::Deref => DebugProjection::Deref,
-        polyasm::DebugProjection::Field(field) => {
+        ::polyasm::DebugProjection::Deref => DebugProjection::Deref,
+        ::polyasm::DebugProjection::Field(field) => {
             DebugProjection::Field(*field)
         }
-        polyasm::DebugProjection::Index(local) => {
+        ::polyasm::DebugProjection::Index(local) => {
             DebugProjection::Index(*local)
         }
-        polyasm::DebugProjection::ConstantIndex {
+        ::polyasm::DebugProjection::ConstantIndex {
             offset,
             min_length,
             from_end,
@@ -355,25 +355,25 @@ fn lower_debug_projection(
             min_length: *min_length,
             from_end: *from_end,
         },
-        polyasm::DebugProjection::Subslice { from, to, from_end } => {
+        ::polyasm::DebugProjection::Subslice { from, to, from_end } => {
             DebugProjection::Subslice {
                 from: *from,
                 to: *to,
                 from_end: *from_end,
             }
         }
-        polyasm::DebugProjection::Downcast(variant) => {
+        ::polyasm::DebugProjection::Downcast(variant) => {
             DebugProjection::Downcast(*variant)
         }
-        polyasm::DebugProjection::OpaqueCast => DebugProjection::OpaqueCast,
-        polyasm::DebugProjection::UnwrapUnsafeBinder => {
+        ::polyasm::DebugProjection::OpaqueCast => DebugProjection::OpaqueCast,
+        ::polyasm::DebugProjection::UnwrapUnsafeBinder => {
             DebugProjection::UnwrapUnsafeBinder
         }
     }
 }
 
 fn remap_debug_ranges(
-    ranges: &[polyasm::DebugRange],
+    ranges: &[::polyasm::DebugRange],
     starts: &[u32],
     block_map: &[Option<BlockId>],
     blocks: &[BasicBlock],
@@ -436,7 +436,9 @@ fn remap_debug_ranges(
 ///
 /// A function authoring no root claims no capability, so it lowers as a plain
 /// function under the same absent-evidence ceiling `capability_ceiling` uses.
-fn source_callable_kind(function: &polyasm::Function) -> Result<CallableKind> {
+fn source_callable_kind(
+    function: &::polyasm::Function,
+) -> Result<CallableKind> {
     let mut roots = function.always_scopes().iter().filter(|scope| {
         scope.block() == u32::MAX && scope.instruction() == u32::MAX
     });
@@ -444,18 +446,20 @@ fn source_callable_kind(function: &polyasm::Function) -> Result<CallableKind> {
     if roots.next().is_some() {
         return Err(Error::new(ErrorKind::InvalidProperty));
     }
-    match root.map(polyasm::AlwaysScope::kind) {
-        Some(polyasm::AlwaysScopeKind::Closure) => Ok(CallableKind::Closure),
-        Some(polyasm::AlwaysScopeKind::Function) => Ok(CallableKind::Function),
+    match root.map(::polyasm::AlwaysScope::kind) {
+        Some(::polyasm::AlwaysScopeKind::Closure) => Ok(CallableKind::Closure),
+        Some(::polyasm::AlwaysScopeKind::Function) => {
+            Ok(CallableKind::Function)
+        }
         Some(
-            polyasm::AlwaysScopeKind::Statement
-            | polyasm::AlwaysScopeKind::StatementRange,
+            ::polyasm::AlwaysScopeKind::Statement
+            | ::polyasm::AlwaysScopeKind::StatementRange,
         ) => Err(Error::new(ErrorKind::InvalidSignature)),
         None => Ok(CallableKind::Function),
     }
 }
 
-fn lower_signature(function: &polyasm::Function) -> Signature {
+fn lower_signature(function: &::polyasm::Function) -> Signature {
     Signature {
         params: function
             .params()
@@ -467,13 +471,13 @@ fn lower_signature(function: &polyasm::Function) -> Signature {
     }
 }
 
-fn block_starts(function: &polyasm::Function) -> Result<Vec<u32>> {
-    let mut starts = polyasm::always_block_starts(function)
+fn block_starts(function: &::polyasm::Function) -> Result<Vec<u32>> {
+    let mut starts = ::polyasm::always_block_starts(function)
         .ok_or_else(|| Error::new(ErrorKind::InvalidControlFlow))?;
     for range in function
         .always_scopes()
         .iter()
-        .filter_map(polyasm::AlwaysScope::range)
+        .filter_map(::polyasm::AlwaysScope::range)
     {
         // A serialized statement range is not capability authority. It is a
         // compiler-recorded partition boundary only; each resulting region is
@@ -486,7 +490,7 @@ fn block_starts(function: &polyasm::Function) -> Result<Vec<u32>> {
     for range in function
         .debug_variables()
         .iter()
-        .flat_map(polyasm::DebugVariable::ranges)
+        .flat_map(::polyasm::DebugVariable::ranges)
     {
         starts.push(range.start);
         if range.end < function.code().len() as u32 {
@@ -496,7 +500,7 @@ fn block_starts(function: &polyasm::Function) -> Result<Vec<u32>> {
     for (pc, instruction) in function.code().iter().enumerate() {
         // A call is the offload boundary section 6 partitions regions on, so
         // the lowered partition refines the bytecode one at every call site.
-        if instruction.opcode == polyasm::Opcode::Call {
+        if instruction.opcode == ::polyasm::Opcode::Call {
             starts.push(pc as u32);
             if pc + 1 < function.code().len() {
                 starts.push(pc as u32 + 1);
@@ -515,23 +519,23 @@ fn block_starts(function: &polyasm::Function) -> Result<Vec<u32>> {
 }
 
 fn rust_debug_source(
-    module: &polyasm::Module,
+    module: &::polyasm::Module,
     functions: &[LoweredFunction],
 ) -> Result<Option<DebugSource>> {
     let source = module
         .functions()
         .get(module.entry() as usize)
-        .and_then(polyasm::Function::source)
+        .and_then(::polyasm::Function::source)
         .filter(|&source| {
             module.sources()[source as usize].language()
-                == polyasm::SourceLanguage::Rust
+                == ::polyasm::SourceLanguage::Rust
         })
         .or_else(|| {
             module
                 .sources()
                 .iter()
                 .position(|source| {
-                    source.language() == polyasm::SourceLanguage::Rust
+                    source.language() == ::polyasm::SourceLanguage::Rust
                 })
                 .and_then(|source| u32::try_from(source).ok())
         });
@@ -606,14 +610,14 @@ fn source_offset(source: &[u8], line: u32, column: u32) -> Result<u32> {
 }
 
 fn lower_hints(
-    function: &polyasm::Function,
+    function: &::polyasm::Function,
     starts: &[u32],
     blocks: &mut [BasicBlock],
     runtime_hints: &mut Vec<u64>,
 ) {
     let code_len = function.code().len() as u32;
     for hint in function.hints() {
-        if hint.kind == polyasm::HintKind::Runtime {
+        if hint.kind == ::polyasm::HintKind::Runtime {
             runtime_hints.push(hint.value);
             continue;
         }
@@ -624,7 +628,7 @@ fn lower_hints(
                 continue;
             }
             match hint.kind {
-                polyasm::HintKind::Machine
+                ::polyasm::HintKind::Machine
                     if is_latch(block, block_index as BlockId) =>
                 {
                     block.loop_bound = Some(
@@ -633,17 +637,17 @@ fn lower_hints(
                             .map_or(hint.value, |bound| bound.min(hint.value)),
                     );
                 }
-                polyasm::HintKind::Compiler
+                ::polyasm::HintKind::Compiler
                     if function.code()[end as usize - 1].opcode
-                        == polyasm::Opcode::BranchIf
+                        == ::polyasm::Opcode::BranchIf
                         && end - 1 < hint.end =>
                 {
                     block.branch_likelihood =
                         Some(BranchLikelihood::from_hint(hint.value));
                 }
-                polyasm::HintKind::Machine
-                | polyasm::HintKind::Compiler
-                | polyasm::HintKind::Runtime => {}
+                ::polyasm::HintKind::Machine
+                | ::polyasm::HintKind::Compiler
+                | ::polyasm::HintKind::Runtime => {}
             }
         }
     }
@@ -661,8 +665,8 @@ fn is_latch(block: &BasicBlock, block_index: BlockId) -> bool {
 }
 
 fn fold_exact_definition(
-    function: &polyasm::Function,
-    source: &polyasm::Instruction,
+    function: &::polyasm::Function,
+    source: &::polyasm::Instruction,
     lowered: Instruction,
     ranges: Option<&[ValueRange]>,
 ) -> Result<Instruction> {
@@ -709,7 +713,7 @@ fn fold_exact_definition(
 }
 
 fn lower_instruction(
-    instruction: &polyasm::Instruction,
+    instruction: &::polyasm::Instruction,
     ranges: Option<&[ValueRange]>,
     memory_bytes: Option<u64>,
 ) -> Result<Instruction> {
@@ -891,7 +895,7 @@ fn lower_instruction(
             let args = (instruction.src0 as usize..end)
                 .map(|register| register as u16)
                 .collect();
-            let results = if instruction.dst == polyasm::UNUSED_REGISTER {
+            let results = if instruction.dst == ::polyasm::UNUSED_REGISTER {
                 Vec::new()
             } else {
                 vec![instruction.dst]
@@ -914,7 +918,7 @@ fn lower_instruction(
                 args: (instruction.src0 as usize..end)
                     .map(|register| register as u16)
                     .collect(),
-                results: if instruction.dst == polyasm::UNUSED_REGISTER {
+                results: if instruction.dst == ::polyasm::UNUSED_REGISTER {
                     Vec::new()
                 } else {
                     vec![instruction.dst]
@@ -931,18 +935,18 @@ fn lower_instruction(
     Ok(output)
 }
 
-fn immediate(ty: polyasm::ValueType, bits: i64) -> Immediate {
+fn immediate(ty: ::polyasm::ValueType, bits: i64) -> Immediate {
     match ty {
-        polyasm::ValueType::F32 => Immediate::F32(bits as u32),
-        polyasm::ValueType::F64 => Immediate::F64(bits as u64),
-        polyasm::ValueType::I32 => Immediate::I32(bits as i32),
-        polyasm::ValueType::I64 => Immediate::I64(bits),
-        polyasm::ValueType::U32 => Immediate::U32(bits as u32),
-        polyasm::ValueType::U64 => Immediate::U64(bits as u64),
+        ::polyasm::ValueType::F32 => Immediate::F32(bits as u32),
+        ::polyasm::ValueType::F64 => Immediate::F64(bits as u64),
+        ::polyasm::ValueType::I32 => Immediate::I32(bits as i32),
+        ::polyasm::ValueType::I64 => Immediate::I64(bits),
+        ::polyasm::ValueType::U32 => Immediate::U32(bits as u32),
+        ::polyasm::ValueType::U64 => Immediate::U64(bits as u64),
     }
 }
 
-fn memory_width(ty: polyasm::ValueType) -> MemoryWidth {
+fn memory_width(ty: ::polyasm::ValueType) -> MemoryWidth {
     match ty.bytes() {
         4 => MemoryWidth::U32,
         8 => MemoryWidth::U64,

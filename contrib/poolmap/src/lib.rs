@@ -1,22 +1,105 @@
 #![feature(allocator_api)]
 #![feature(const_trait_impl)]
+#![no_std]
 
-use std::{
-    alloc::{Allocator, Global},
+extern crate alloc;
+
+use alloc::alloc::Global;
+use core::{
+    alloc::Allocator,
     borrow::Borrow,
-    hash::{BuildHasher, Hash, RandomState},
-    io,
+    fmt,
+    hash::{BuildHasher, Hash, Hasher},
     marker::PhantomData,
     mem,
     sync::atomic::{AtomicU64, Ordering},
 };
 
-use wasm_direct_async_runtime::buf::{Buf, PagedBytesMut};
-use wasm_direct_utils::{dma_len, host_len};
+use wasm_direct_core::{
+    buf::{Buf, PagedBytesMut},
+    primitive::{BigPrimitive, Primitive},
+};
 
 type HashKey = u64;
 
 const EMPTY_KEY: u64 = 0;
+const HASH_OFFSET_BASIS: HashKey = 0xcbf2_9ce4_8422_2325;
+const HASH_PRIME: HashKey = 0x0000_0100_0000_01b3;
+
+/// Widens a host length into the hash space the slots are keyed in.
+///
+/// The hash space is a fixed 64 bits so that a buffer keyed by one host stays
+/// readable on another, whatever its pointer width.  The conversion itself is
+/// drawn from `wasm-direct-core`, so no cast is written by hand.
+#[inline]
+const fn dma_len(value: usize) -> HashKey {
+    HashKey::from_usize(value)
+}
+
+/// Narrows a hash-space length back into a host length.
+///
+/// # Safety
+///
+/// The value should be in the `0..=usize::MAX`. Every call site masks the
+/// value with [`SimplePoolMap::mask`] first, which is itself a host length.
+#[inline]
+const unsafe fn host_len(value: HashKey) -> usize {
+    unsafe { value.to_usize_unchecked() }
+}
+
+/// The reason a pooled insertion could not claim its slot.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum InsertError {
+    /// A live entry with a different key already owns the slot.
+    HashCollision,
+}
+
+impl fmt::Display for InsertError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::HashCollision => formatter.write_str("Hash collision"),
+        }
+    }
+}
+
+impl ::core::error::Error for InsertError {}
+
+/// The FNV-1a state behind the default hash builder.
+///
+/// `core` offers neither a hasher nor an entropy source, so the pool carries
+/// its own.  The digest doubles as the occupancy key of a slot, so it stays
+/// deterministic: a per-instance random seed would leave an entry written by
+/// one map unreachable through another over the same buffer.
+#[derive(Copy, Clone, Debug)]
+pub struct PoolHasher(HashKey);
+
+impl Hasher for PoolHasher {
+    #[inline]
+    fn finish(&self) -> HashKey {
+        self.0
+    }
+
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        for byte in bytes {
+            self.0 ^= HashKey::from(*byte);
+            self.0 = self.0.wrapping_mul(HASH_PRIME);
+        }
+    }
+}
+
+/// The default hash builder of [`SimplePoolMap`].
+#[derive(Copy, Clone, Debug, Default)]
+pub struct PoolHasherState;
+
+impl BuildHasher for PoolHasherState {
+    type Hasher = PoolHasher;
+
+    #[inline]
+    fn build_hasher(&self) -> Self::Hasher {
+        PoolHasher(HASH_OFFSET_BASIS)
+    }
+}
 
 #[must_use = "Creating a query is sometimes a heavy operation"]
 struct Query<'a, K, V> {
@@ -55,7 +138,7 @@ impl<'a, K, V> Query<'a, K, V> {
     }
 }
 
-pub struct SimplePoolMap<K, V, S = RandomState, A = Global>
+pub struct SimplePoolMap<K, V, S = PoolHasherState, A = Global>
 where
     A: Allocator,
 {
@@ -230,7 +313,7 @@ where
     }
 
     #[inline]
-    pub fn try_insert(&self, key: K, value: V) -> io::Result<()> {
+    pub fn try_insert(&self, key: K, value: V) -> Result<(), InsertError> {
         let hash = self.hash_builder.hash_one(&key);
         let entry = self.entry(hash);
         match {
@@ -253,9 +336,7 @@ where
                     entry.value.write(value);
                     Ok(())
                 } else {
-                    let kind = io::ErrorKind::StorageFull;
-                    let error = "Hash collision";
-                    Err(io::Error::new(kind, error))
+                    Err(InsertError::HashCollision)
                 }
             }
         }

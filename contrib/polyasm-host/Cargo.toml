@@ -56,11 +56,15 @@ wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = 
     "mmap",
 ] }
 
+# Both roots link a guest importing `EpipeRunHostRaw`, which only
+# `epipe-runtime` provides (`src/linked_core_abi.rs:1118`); built with plain
+# `runtime` they compile and then die in `validate_host` with
+# `UnsupportedSyscall`.
 [[test]]
 name = "epipe_exact_adapter"
 harness = false
-required-features = ["runtime"]
+required-features = ["epipe-runtime"]
 
 [[test]]
 name = "epipe_guest_replacement"
-required-features = ["runtime"]
+required-features = ["epipe-runtime"]

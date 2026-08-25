@@ -72,7 +72,9 @@ Exact regional optimization telemetry:
   transport, host, sequence. Linux-kernel and external-device lanes also
   require runtime_fingerprint. Region metrics additionally require artifact,
   function, block, queries, input_bytes_per_query, output_bytes_per_query.
-  Exact identity means host/artifact are nonzero lowercase 64-hex values. The unique
+  Exact identity means host/artifact are declared names, never digests: one
+  nonempty NUL-padded ASCII value of at most 128 printable bytes, carried
+  verbatim so that two processes agree by naming one thing. The unique
   greatest sequence in every series must be positive. Missing, partial,
   duplicate, zero, or mismatched data selects portable bootstrap and reports
   proof=PortableBootstrap optimal=false. Only complete exact telemetry can
@@ -122,8 +124,10 @@ pub fn execute(command: Command) -> Result<Output> {
             output,
             release,
         } => {
-            let input_text = polyasm_runtime::linux::read_to_string(&input)
-                .map_err(|error| Error::message(format!("{input}: {error}")))?;
+            let input_text = ::polyasm_runtime::linux::read_to_string(&input)
+                .map_err(|error| {
+                Error::message(format!("{input}: {error}"))
+            })?;
             let resolver = source::Includes::new(&input, &includes);
             write(
                 &output,
@@ -132,7 +136,7 @@ pub fn execute(command: Command) -> Result<Output> {
             Ok(Output::None)
         }
         Command::Disassemble { input } => with_module!(input, |module| {
-            Ok(Output::Text(polyasm::disassemble(&module)))
+            Ok(Output::Text(::polyasm::disassemble(&module)))
         }),
         Command::Emit {
             input,
@@ -145,7 +149,7 @@ pub fn execute(command: Command) -> Result<Output> {
         }),
         Command::Help => Ok(Output::Text(HELP.into())),
         Command::Hello { output } => {
-            write(&output, &polyasm::encode(&example::hello()?)?)?;
+            write(&output, &::polyasm::encode(&example::hello()?)?)?;
             Ok(Output::None)
         }
         Command::Inspect { input } => with_module!(input, |module| {
@@ -163,7 +167,7 @@ pub fn execute(command: Command) -> Result<Output> {
             {
                 return Ok(Output::Text(text));
             }
-            let module = polyasm::decode(&bytes)?;
+            let module = ::polyasm::decode(&bytes)?;
             Ok(Output::Text(report::plan_with_placement(
                 &module, cost, &placement,
             )?))
@@ -229,7 +233,7 @@ pub fn execute(command: Command) -> Result<Output> {
                 )? {
                     return Ok(Output::Text(text));
                 }
-                let module = polyasm::decode(&bytes)?;
+                let module = ::polyasm::decode(&bytes)?;
                 return if show_placement {
                     runner::run_with_placement_report(
                         &module, &args, cost, &placement,
@@ -240,7 +244,7 @@ pub fn execute(command: Command) -> Result<Output> {
                         .map(Output::Text)
                 };
             }
-            let module = polyasm::decode(&bytes)?;
+            let module = ::polyasm::decode(&bytes)?;
             if placement.is_specified() {
                 Err(Error::message(
                     "workload, work, Prometheus, and DRA placement options require --engine auto",
@@ -261,14 +265,14 @@ pub fn execute(command: Command) -> Result<Output> {
     }
 }
 
-fn read(path: &str) -> Result<alloc::vec::Vec<u8>> {
-    polyasm_runtime::linux::read(path)
+fn read(path: &str) -> Result<::alloc::vec::Vec<u8>> {
+    ::polyasm_runtime::linux::read(path)
         .map_err(|error| Error::message(format!("{path}: {error}")))
 }
 
 #[inline]
 fn read_module(path: &str) -> Result<Module> {
-    Ok(polyasm::decode(&read(path)?)?)
+    Ok(::polyasm::decode(&read(path)?)?)
 }
 
 /// Places one recovered unit at its recorded path beside the primary output.
@@ -288,7 +292,7 @@ fn sibling(output: &str, path: &str) -> Result<String> {
 }
 
 fn write(path: &str, bytes: &[u8]) -> Result<()> {
-    polyasm_runtime::linux::write(path, bytes)
+    ::polyasm_runtime::linux::write(path, bytes)
         .map_err(|error| Error::message(format!("{path}: {error}")))
 }
 

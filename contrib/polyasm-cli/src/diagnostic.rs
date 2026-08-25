@@ -83,7 +83,7 @@ fn always_violation(
     architecture: &str,
 ) -> String {
     let function = module.functions().get(function_index as usize);
-    let function_name = function.map_or("<unknown>", polyasm::Function::name);
+    let function_name = function.map_or("<unknown>", ::polyasm::Function::name);
     let reason_rejection = report
         .rejections()
         .iter()
@@ -136,13 +136,13 @@ fn always_violation(
     )
 }
 
-fn block_starts(function: &polyasm::Function) -> Vec<u32> {
+fn block_starts(function: &::polyasm::Function) -> Vec<u32> {
     let mut starts = vec![0_u32];
     for (pc, operation) in function.code().iter().enumerate() {
         let next = pc + 1;
         if matches!(
             operation.opcode,
-            polyasm::Opcode::Branch | polyasm::Opcode::BranchIf
+            ::polyasm::Opcode::Branch | ::polyasm::Opcode::BranchIf
         ) && let Ok(target) = u32::try_from(operation.immediate)
         {
             starts.push(target);
@@ -150,10 +150,10 @@ fn block_starts(function: &polyasm::Function) -> Vec<u32> {
         if next < function.code().len()
             && matches!(
                 operation.opcode,
-                polyasm::Opcode::Branch
-                    | polyasm::Opcode::BranchIf
-                    | polyasm::Opcode::Return
-                    | polyasm::Opcode::Trap
+                ::polyasm::Opcode::Branch
+                    | ::polyasm::Opcode::BranchIf
+                    | ::polyasm::Opcode::Return
+                    | ::polyasm::Opcode::Trap
             )
         {
             starts.push(next as u32);
@@ -235,7 +235,7 @@ mod tests {
     use super::*;
 
     fn root_violation(name: &str, kind: AlwaysScopeKind) -> String {
-        let mut function = polyasm::Function::new(
+        let mut function = ::polyasm::Function::new(
             name,
             vec![],
             None,
@@ -246,7 +246,7 @@ mod tests {
             kind,
             u32::MAX,
             u32::MAX,
-            polyasm::ALWAYS_CAPABILITY_MASK,
+            ::polyasm::ALWAYS_CAPABILITY_MASK,
         ));
         let mut module = Module::new(1);
         module.push_function(function);

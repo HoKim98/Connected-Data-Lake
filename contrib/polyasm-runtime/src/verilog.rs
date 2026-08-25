@@ -41,16 +41,16 @@ impl VerilogExecution {
         self.cycles
     }
 
-    /// Returns function results in signature order.
-    #[inline]
-    pub fn outputs(&self) -> &[Value] {
-        &self.outputs
-    }
-
     /// Consumes the execution record and returns its values.
     #[inline]
     pub fn into_outputs(self) -> Vec<Value> {
         self.outputs
+    }
+
+    /// Returns function results in signature order.
+    #[inline]
+    pub fn outputs(&self) -> &[Value] {
+        &self.outputs
     }
 }
 

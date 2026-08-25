@@ -8,6 +8,13 @@ description = "Dependency-free scalar WebAssembly origin for ePipe"
 [lib]
 crate-type = ["cdylib"]
 
+[features]
+default = []
+# `std` gates nothing: the crate carries no dependency to forward a
+# feature to, `lib.rs` is `#![no_std]`, and it owns its `panic_handler`,
+# so a `std` build would duplicate that lang item.
+std = []
+
 [dependencies]
 
 [lints]

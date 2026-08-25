@@ -21,7 +21,7 @@ pub enum WasmerBackend {
     #[cfg(feature = "wasmer-compiler-cranelift")]
     Cranelift,
     /// An `LLVM` compiler backend.
-    #[cfg(feature = "wasmer-compiler-cranelift")]
+    #[cfg(feature = "wasmer-compiler-llvm")]
     LLVM,
     /// A `WAMR` runtime backend.
     #[cfg(feature = "wasmer-runtime-wamr")]

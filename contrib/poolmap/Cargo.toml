@@ -29,10 +29,16 @@ harness = false
 
 [features]
 default = []
+# `std` gates no item: `lib.rs` is `#![no_std]`, carries its own `BuildHasher`,
+# and reads `core` plus `alloc::alloc::Global` only.  `wasm-direct-core` is
+# drawn on per functionality, so no suite is pulled.
+std = []
 
 [dependencies]
-wasm-direct-async-runtime = { workspace = true, features = ["io-uring"] }
-wasm-direct-utils = { workspace = true }
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "foreign-lang-items",
+] }
 
 [dev-dependencies]
 criterion = { workspace = true }

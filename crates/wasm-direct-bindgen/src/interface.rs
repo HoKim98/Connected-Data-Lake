@@ -295,7 +295,13 @@ pub(super) fn expand(
                 __Module: #module_name + 'static,
             {
                 // Allocate
-                #[cfg_attr(feature = "std", thread_local)]
+                //
+                // The link is emitted only under `runtime`, whose `link`,
+                // `unlink` and `with` mutate through an `UnsafeCell` with no
+                // synchronisation and whose `assert_running` demands the
+                // thread-local runtime; the datum is therefore per-thread, and
+                // `runtime` is also what enables `feature(thread_local)`.
+                #[thread_local]
                 static #link_name: #crate_path::edma::link::Link<
                     dyn #module_name
                 > = #crate_path::edma::link::core::default::Default::default();

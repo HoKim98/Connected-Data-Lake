@@ -19,7 +19,7 @@
 # suite uses the one mechanism on both substrates.
 
 REGION_STATE="${REGION_STATE:-$TMP/.regions.$$}"
-REGIONPOKE="${REGIONPOKE:-$REPO/target/production/regionpoke}"
+REGIONPOKE="${REGIONPOKE:-$REPO/target/release/regionpoke}"
 
 if [ -n "${EXP_DAX:-}" ]; then
   [ -c "$EXP_DAX" ] || { echo "FATAL: EXP_DAX=$EXP_DAX is not a character device" >&2; exit 1; }

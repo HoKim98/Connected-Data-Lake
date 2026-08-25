@@ -1,4 +1,7 @@
+#![feature(generic_const_exprs)]
+#![feature(more_qualified_paths)]
 #![feature(type_alias_impl_trait)]
+#![allow(incomplete_features)]
 #![no_std]
 
 extern crate alloc;
@@ -7,8 +10,13 @@ use alloc::{boxed::Box, string::String};
 use core::pin::Pin;
 
 use serde::Deserialize;
+use byte_unit::Byte;
 use wasm_direct_core::{
-    epipe::AnonymousNodeInstance, export, path::PathBuf, result::Result,
+    epipe::{AnonymousNodeInstance, EPipeBuf, StaticElement, builtins},
+    export,
+    futures::Stream,
+    path::PathBuf,
+    result::Result,
 };
 use wasm_direct_http::{HttpHandle, HttpResponse, LazyHttpHandle, offload};
 use wasm_direct_scenario_log_filter_pipe::build_pipeline;
@@ -51,15 +59,19 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         sha256,
     } = handle.query()?;
 
-    let mut pipeline: Pin<Box<dyn Stream<Item = Result<Bytes>>>> = match path {
+    let mut pipeline: Pin<Box<dyn Stream<Item = Result<EPipeBuf>>>> = match path
+    {
         // local file
         Some(path) => {
             // filesrc path={path}
-            let node = ::wasm_direct_pipe_filesrc::FileSrc {
-                path,
-                chunk_size: 0, // inherit
-            };
-            let src = node.call([]);
+            let src = AnonymousNodeInstance::call::<builtins::FileSrc>(
+                <builtins::FileSrc as StaticElement>::Template {
+                    path,
+                    chunk_size: Byte::from_u64(0), // inherit
+                    size: Byte::from_u64(0),       // inherit
+                },
+                [],
+            );
 
             // create a pipeline
             Box::pin(build_pipeline(src, &pattern))
@@ -68,7 +80,7 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
         // transfer-encoding
         None => {
             // create a pipeline
-            let src = handle.byte_chunks();
+            let src = AnonymousNodeInstance::with_chunks(handle.byte_chunks());
             Box::pin(build_pipeline(src, &pattern))
         }
     };
@@ -76,8 +88,10 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     // digest
     if sha256 {
         // sha256sum
-        let node = ::wasm_direct_pipe_sha256sum::Sha256Sum {};
-        pipeline = Box::pin(node.call([AnonymousNodeInstance::new(pipeline)]));
+        pipeline = Box::pin(AnonymousNodeInstance::call::<builtins::Sha256Sum>(
+            <builtins::Sha256Sum as StaticElement>::Template { expect: None },
+            [AnonymousNodeInstance::new(pipeline)],
+        ));
     }
 
     // complete

@@ -428,7 +428,7 @@ fn read_cell(root: &Path, tier: &str, expected: usize) -> Result<Vec<Rec>> {
         let fields: Vec<&str> = line.split(',').collect();
         ensure!(fields.len() == 8, "malformed run-sheet row in {tier}");
         let record_id = fields[1];
-        let raw: Value = serde_json::from_slice(
+        let raw: Value = ::serde_json::from_slice(
             &fs::read(
                 root.join("evidence/final/raw")
                     .join(format!("{record_id}.json")),
@@ -614,7 +614,7 @@ fn parse_rfc3339_ns(stamp: &str) -> Result<u128> {
 }
 
 fn canonical_json(value: &Value) -> String {
-    let mut out = serde_json::to_string_pretty(value).unwrap_or_default();
+    let mut out = ::serde_json::to_string_pretty(value).unwrap_or_default();
     out.push('\n');
     out
 }

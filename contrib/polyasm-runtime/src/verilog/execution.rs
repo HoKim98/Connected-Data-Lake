@@ -372,14 +372,14 @@ where
     let previous = if bytes == 4 {
         let slot: [u8; 4] = slot.try_into().unwrap();
         match order {
-            polyasm::ByteOrder::Little => u32::from_le_bytes(slot) as u64,
-            polyasm::ByteOrder::Big => u32::from_be_bytes(slot) as u64,
+            ::polyasm::ByteOrder::Little => u32::from_le_bytes(slot) as u64,
+            ::polyasm::ByteOrder::Big => u32::from_be_bytes(slot) as u64,
         }
     } else {
         let slot: [u8; 8] = slot.try_into().unwrap();
         match order {
-            polyasm::ByteOrder::Little => u64::from_le_bytes(slot),
-            polyasm::ByteOrder::Big => u64::from_be_bytes(slot),
+            ::polyasm::ByteOrder::Little => u64::from_le_bytes(slot),
+            ::polyasm::ByteOrder::Big => u64::from_be_bytes(slot),
         }
     };
     let mask = if bytes == 4 {
@@ -407,13 +407,13 @@ where
     if bytes == 4 {
         let next = next as u32;
         slot.copy_from_slice(&match order {
-            polyasm::ByteOrder::Little => next.to_le_bytes(),
-            polyasm::ByteOrder::Big => next.to_be_bytes(),
+            ::polyasm::ByteOrder::Little => next.to_le_bytes(),
+            ::polyasm::ByteOrder::Big => next.to_be_bytes(),
         });
     } else {
         slot.copy_from_slice(&match order {
-            polyasm::ByteOrder::Little => next.to_le_bytes(),
-            polyasm::ByteOrder::Big => next.to_be_bytes(),
+            ::polyasm::ByteOrder::Little => next.to_le_bytes(),
+            ::polyasm::ByteOrder::Big => next.to_be_bytes(),
         });
     }
     Ok(previous)
@@ -545,13 +545,13 @@ fn signed(value: u64, width: u8) -> i64 {
 }
 
 #[inline]
-const fn runtime_type(ty: GraphValueType) -> polyasm::ValueType {
+const fn runtime_type(ty: GraphValueType) -> ::polyasm::ValueType {
     match ty {
-        GraphValueType::I32 => polyasm::ValueType::I32,
-        GraphValueType::I64 => polyasm::ValueType::I64,
-        GraphValueType::U32 => polyasm::ValueType::U32,
-        GraphValueType::U64 => polyasm::ValueType::U64,
-        GraphValueType::F32 => polyasm::ValueType::F32,
-        GraphValueType::F64 => polyasm::ValueType::F64,
+        GraphValueType::I32 => ::polyasm::ValueType::I32,
+        GraphValueType::I64 => ::polyasm::ValueType::I64,
+        GraphValueType::U32 => ::polyasm::ValueType::U32,
+        GraphValueType::U64 => ::polyasm::ValueType::U64,
+        GraphValueType::F32 => ::polyasm::ValueType::F32,
+        GraphValueType::F64 => ::polyasm::ValueType::F64,
     }
 }

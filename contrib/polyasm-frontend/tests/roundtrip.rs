@@ -11,7 +11,7 @@ use polyasm_frontend::{
 };
 use polyasm_runtime::{Interpreter, LinearMemory, UnsupportedHost, Value};
 
-fn assert_roundtrip(module: polyasm::Module) -> polyasm::Module {
+fn assert_roundtrip(module: ::polyasm::Module) -> ::polyasm::Module {
     verify(&module).unwrap();
     let bytes = encode(&module).unwrap();
     let decoded = decode(&bytes).unwrap();
@@ -21,7 +21,7 @@ fn assert_roundtrip(module: polyasm::Module) -> polyasm::Module {
 }
 
 fn interpreter(
-    module: &polyasm::Module,
+    module: &::polyasm::Module,
 ) -> Interpreter<'_, UnsupportedHost, LinearMemory> {
     let memory = LinearMemory::new(module.memory_pages()).unwrap();
     Interpreter::with_parts(module, memory, UnsupportedHost).unwrap()
@@ -309,16 +309,16 @@ fn invalid_float_and_void_uses_fail_closed() {
 /// One resolver over an in-memory tree, so the test opens no real file.
 struct Tree(&'static [(&'static str, &'static str)]);
 
-impl polyasm_frontend::IncludeResolver for Tree {
+impl ::polyasm_frontend::IncludeResolver for Tree {
     fn resolve(
         &self,
         path: &str,
         angled: bool,
-    ) -> Option<polyasm_frontend::Include> {
+    ) -> Option<::polyasm_frontend::Include> {
         self.0
             .iter()
             .find(|(name, _)| !angled && *name == path)
-            .map(|(name, contents)| polyasm_frontend::Include {
+            .map(|(name, contents)| ::polyasm_frontend::Include {
                 contents: (*contents).to_owned(),
                 path: (*name).to_owned(),
             })

@@ -26,7 +26,7 @@ impl VirtualMemory {
     #[cfg(feature = "jit")]
     #[inline]
     pub(crate) fn anonymous(len: usize) -> Result<Self> {
-        Self::map(core::ptr::null_mut(), len, false)
+        Self::map(::core::ptr::null_mut(), len, false)
     }
 
     /// Maps and locks one anonymous read-write region at exactly `addr`.
@@ -110,7 +110,7 @@ impl VirtualMemory {
             len: self.len,
             ptr: self.ptr,
         };
-        core::mem::forget(self);
+        ::core::mem::forget(self);
         Ok(output)
     }
 
@@ -282,7 +282,7 @@ fn synchronize_instruction_cache(
     let cache_type: usize;
     // SAFETY: CTR_EL0 is readable at EL0 and does not access memory.
     unsafe {
-        core::arch::asm!(
+        ::core::arch::asm!(
             "mrs {cache_type}, ctr_el0",
             cache_type = out(reg) cache_type,
             options(nomem, nostack, preserves_flags),
@@ -299,7 +299,7 @@ fn synchronize_instruction_cache(
         // SAFETY: cache maintenance accepts every address in the owned
         // mapping and rounds it to the implementation's cache line.
         unsafe {
-            core::arch::asm!(
+            ::core::arch::asm!(
                 "dc cvau, {address}",
                 address = in(reg) address,
                 options(nostack, preserves_flags),
@@ -308,12 +308,12 @@ fn synchronize_instruction_cache(
         address += data_line;
     }
     // SAFETY: completes every preceding data-cache clean before invalidation.
-    unsafe { core::arch::asm!("dsb ish", options(nostack, preserves_flags)) };
+    unsafe { ::core::arch::asm!("dsb ish", options(nostack, preserves_flags)) };
     address = start & !(instruction_line - 1);
     while address < end {
         // SAFETY: the address lies in the owned executable mapping.
         unsafe {
-            core::arch::asm!(
+            ::core::arch::asm!(
                 "ic ivau, {address}",
                 address = in(reg) address,
                 options(nostack, preserves_flags),
@@ -323,7 +323,7 @@ fn synchronize_instruction_cache(
     }
     // SAFETY: completes invalidation before any instruction can be fetched.
     unsafe {
-        core::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags),)
+        ::core::arch::asm!("dsb ish", "isb", options(nostack, preserves_flags),)
     };
     Ok(())
 }

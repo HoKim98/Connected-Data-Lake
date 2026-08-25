@@ -261,8 +261,9 @@ mod tests {
 
     use alloc::vec;
 
-    use super::*;
     use crate::{Function, Instruction};
+
+    use super::*;
 
     #[test]
     fn disassembly_names_registers_and_entry() {

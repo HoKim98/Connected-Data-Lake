@@ -8,7 +8,7 @@ pub use self::guest::GuestWorkQueue;
 
 #[cfg(feature = "alloc")]
 mod local;
-#[cfg(all(feature = "alloc", feature = "epipe"))]
+#[cfg(feature = "epipe-parser")]
 pub(crate) use self::local::local_work_table_bytes;
 #[cfg(feature = "alloc")]
 pub use self::local::{LocalWorkQueue, LocalWorkTable, LocalWorkTableContext};

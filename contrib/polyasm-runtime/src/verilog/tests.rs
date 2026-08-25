@@ -20,7 +20,7 @@ use super::{VerilogEmulator, elaborate, lexer::Lexer};
 fn executes_the_complete_combinational_subset_with_static_cycles() {
     for &target in FPGA_TARGET_NAMES {
         let board =
-            polyasm_compiler::emit::FpgaBoard::from_target(target).unwrap();
+            ::polyasm_compiler::emit::FpgaBoard::from_target(target).unwrap();
         let mut function = Function::new(
             "combinational",
             Signature {
@@ -72,9 +72,11 @@ fn executes_the_complete_combinational_subset_with_static_cycles() {
 fn every_board_and_atomic_operator_matches_fpga_memory_semantics() {
     for &target in FPGA_TARGET_NAMES {
         let board =
-            polyasm_compiler::emit::FpgaBoard::from_target(target).unwrap();
+            ::polyasm_compiler::emit::FpgaBoard::from_target(target).unwrap();
         for width in [MemoryWidth::U32, MemoryWidth::U64] {
-            for order in [polyasm::ByteOrder::Little, polyasm::ByteOrder::Big] {
+            for order in
+                [::polyasm::ByteOrder::Little, ::polyasm::ByteOrder::Big]
+            {
                 for operator in [
                     AtomicOperator::Add,
                     AtomicOperator::And,
@@ -88,14 +90,14 @@ fn every_board_and_atomic_operator_matches_fpga_memory_semantics() {
                     let function = atomic_function(operator, width, order);
                     let mut memory = LinearMemory::new(1).unwrap();
                     let initial = match order {
-                        polyasm::ByteOrder::Little => 7_u64.to_le_bytes(),
-                        polyasm::ByteOrder::Big => 7_u64.to_be_bytes(),
+                        ::polyasm::ByteOrder::Little => 7_u64.to_le_bytes(),
+                        ::polyasm::ByteOrder::Big => 7_u64.to_be_bytes(),
                     };
                     let initial = match (width, order) {
-                        (MemoryWidth::U32, polyasm::ByteOrder::Little) => {
+                        (MemoryWidth::U32, ::polyasm::ByteOrder::Little) => {
                             &initial[..4]
                         }
-                        (MemoryWidth::U32, polyasm::ByteOrder::Big) => {
+                        (MemoryWidth::U32, ::polyasm::ByteOrder::Big) => {
                             &initial[4..]
                         }
                         (MemoryWidth::U64, _) => &initial[..],
@@ -146,22 +148,22 @@ fn every_board_and_atomic_operator_matches_fpga_memory_semantics() {
                         AtomicOperator::Load => 7,
                     };
                     let actual = match (width, order) {
-                        (MemoryWidth::U32, polyasm::ByteOrder::Little) => {
+                        (MemoryWidth::U32, ::polyasm::ByteOrder::Little) => {
                             u32::from_le_bytes(
                                 memory.as_slice()[8..12].try_into().unwrap(),
                             ) as u64
                         }
-                        (MemoryWidth::U32, polyasm::ByteOrder::Big) => {
+                        (MemoryWidth::U32, ::polyasm::ByteOrder::Big) => {
                             u32::from_be_bytes(
                                 memory.as_slice()[8..12].try_into().unwrap(),
                             ) as u64
                         }
-                        (MemoryWidth::U64, polyasm::ByteOrder::Little) => {
+                        (MemoryWidth::U64, ::polyasm::ByteOrder::Little) => {
                             u64::from_le_bytes(
                                 memory.as_slice()[8..16].try_into().unwrap(),
                             )
                         }
-                        (MemoryWidth::U64, polyasm::ByteOrder::Big) => {
+                        (MemoryWidth::U64, ::polyasm::ByteOrder::Big) => {
                             u64::from_be_bytes(
                                 memory.as_slice()[8..16].try_into().unwrap(),
                             )
@@ -183,7 +185,7 @@ fn every_board_and_atomic_operator_matches_fpga_memory_semantics() {
 #[test]
 fn rejects_functions_the_verilog_backend_cannot_emit() {
     let board =
-        polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
+        ::polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
             .unwrap();
     let mut function = Function::new("branch", Signature::default());
     function
@@ -199,7 +201,7 @@ fn rejects_functions_the_verilog_backend_cannot_emit() {
 #[test]
 fn elaboration_executes_the_emitted_text_not_the_source_instruction() {
     let board =
-        polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
+        ::polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
             .unwrap();
     let mut function = Function::new(
         "emitted_constant",
@@ -232,12 +234,12 @@ fn elaboration_executes_the_emitted_text_not_the_source_instruction() {
 #[test]
 fn generated_elaboration_is_independent_of_emitter_whitespace() {
     let board =
-        polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
+        ::polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
             .unwrap();
     let function = atomic_function(
         AtomicOperator::Add,
         MemoryWidth::U32,
-        polyasm::ByteOrder::Little,
+        ::polyasm::ByteOrder::Little,
     );
     let emitted = VerilogEmitter::new(board).emit(&function).unwrap();
     let modified = emitted
@@ -252,7 +254,7 @@ fn elaboration_binds_each_board_to_its_own_clock_table_and_atomic_unit() {
     let function = atomic_function(
         AtomicOperator::Add,
         MemoryWidth::U32,
-        polyasm::ByteOrder::Little,
+        ::polyasm::ByteOrder::Little,
     );
     let boards = FPGA_TARGET_NAMES
         .iter()
@@ -294,8 +296,8 @@ fn elaboration_binds_each_board_to_its_own_clock_table_and_atomic_unit() {
         // re-timing the atomic unit or swapping its implementation alone is
         // already a different board.
         let retimed = emitted.replace(
-            &alloc::format!("POLYASM_ATOMIC_CYCLES = 16'd{cycles};"),
-            &alloc::format!("POLYASM_ATOMIC_CYCLES = 16'd{};", cycles + 1),
+            &::alloc::format!("POLYASM_ATOMIC_CYCLES = 16'd{cycles};"),
+            &::alloc::format!("POLYASM_ATOMIC_CYCLES = 16'd{};", cycles + 1),
         );
         let foreign = attributes
             .into_iter()
@@ -305,7 +307,7 @@ fn elaboration_binds_each_board_to_its_own_clock_table_and_atomic_unit() {
             Some(own) => emitted.replace(own, foreign),
             None => emitted.replace(
                 "reg [63:0] memory [0:8191];",
-                &alloc::format!("{foreign}reg [63:0] memory [0:8191];"),
+                &::alloc::format!("{foreign}reg [63:0] memory [0:8191];"),
             ),
         };
         for modified in [retimed, reimplemented] {
@@ -343,12 +345,12 @@ fn elaboration_binds_each_board_to_its_own_clock_table_and_atomic_unit() {
 #[test]
 fn elaboration_rejects_an_atomic_primitive_semantic_change() {
     let board =
-        polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
+        ::polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
             .unwrap();
     let function = atomic_function(
         AtomicOperator::Add,
         MemoryWidth::U32,
-        polyasm::ByteOrder::Little,
+        ::polyasm::ByteOrder::Little,
     );
     let emitted = VerilogEmitter::new(board).emit(&function).unwrap();
     let modified = emitted.replacen(
@@ -368,12 +370,12 @@ fn elaboration_rejects_an_atomic_primitive_semantic_change() {
 #[test]
 fn elaboration_rejects_every_atomic_sequence_control_mutation() {
     let board =
-        polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
+        ::polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
             .unwrap();
     let function = atomic_function(
         AtomicOperator::Add,
         MemoryWidth::U32,
-        polyasm::ByteOrder::Little,
+        ::polyasm::ByteOrder::Little,
     );
     let emitted = VerilogEmitter::new(board).emit(&function).unwrap();
     let mutations = [
@@ -483,7 +485,7 @@ fn elaboration_rejects_every_atomic_sequence_control_mutation() {
 #[test]
 fn elaboration_rejects_misaligned_and_past_end_atomic_launches() {
     let board =
-        polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
+        ::polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
             .unwrap();
     for (width, address) in
         [(MemoryWidth::U32, "16'd6"), (MemoryWidth::U64, "16'd65532")]
@@ -491,7 +493,7 @@ fn elaboration_rejects_misaligned_and_past_end_atomic_launches() {
         let function = atomic_function(
             AtomicOperator::Add,
             width,
-            polyasm::ByteOrder::Little,
+            ::polyasm::ByteOrder::Little,
         );
         let emitted = VerilogEmitter::new(board).emit(&function).unwrap();
         let modified = emitted.replacen("atomic_address <= 16'd8;", address, 1);
@@ -509,12 +511,12 @@ fn elaboration_rejects_misaligned_and_past_end_atomic_launches() {
 #[test]
 fn emitted_design_parser_rejects_deterministic_random_token_corruption() {
     let board =
-        polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
+        ::polyasm_compiler::emit::FpgaBoard::from_target(FPGA_TARGET_NAMES[0])
             .unwrap();
     let function = atomic_function(
         AtomicOperator::CompareExchange,
         MemoryWidth::U64,
-        polyasm::ByteOrder::Big,
+        ::polyasm::ByteOrder::Big,
     );
     let emitted = VerilogEmitter::new(board).emit(&function).unwrap();
     let spans = Lexer::new(&emitted)
@@ -549,7 +551,7 @@ fn emitted_design_parser_rejects_deterministic_random_token_corruption() {
 fn atomic_function(
     operator: AtomicOperator,
     width: MemoryWidth,
-    order: polyasm::ByteOrder,
+    order: ::polyasm::ByteOrder,
 ) -> Function {
     let ty = match width {
         MemoryWidth::U32 => ValueType::U32,
@@ -574,12 +576,12 @@ fn atomic_function(
     let src = if operator.reads_source() {
         0
     } else {
-        polyasm::UNUSED_REGISTER
+        ::polyasm::UNUSED_REGISTER
     };
     let (dst, returns) = if operator.defines_destination() {
         (params.len() as u16, vec![ty])
     } else {
-        (polyasm::UNUSED_REGISTER, Vec::new())
+        (::polyasm::UNUSED_REGISTER, Vec::new())
     };
     let mut function = Function::new("atomic", Signature { params, returns });
     if operator.defines_destination() {

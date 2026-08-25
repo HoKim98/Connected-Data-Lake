@@ -7,7 +7,7 @@ use super::{
     },
 };
 
-pub(super) fn assert_runtime_clock_runs(module: &polyasm::Module) {
+pub(super) fn assert_runtime_clock_runs(module: &::polyasm::Module) {
     assert_runtime_dynamic_pulley_contract(module);
     for (function, expected_left, expected_right) in [
         ("runtime_function_choice", 0xf001_0071_u32, 0xf002_0073_u32),
@@ -27,7 +27,7 @@ pub(super) fn assert_runtime_clock_runs(module: &polyasm::Module) {
     }
 }
 
-fn assert_runtime_dynamic_pulley_contract(module: &polyasm::Module) {
+fn assert_runtime_dynamic_pulley_contract(module: &::polyasm::Module) {
     let pulley = decode_pulley(module);
     let record = |item: &str| direct_pulley_record(module, &pulley, item);
     let samples = record("runtime_samples");
@@ -78,12 +78,12 @@ fn assert_runtime_dynamic_pulley_contract(module: &polyasm::Module) {
         let source = direct_source_function(module, entry);
         assert_eq!(
             source.params(),
-            &[polyasm::ValueType::U64, polyasm::ValueType::U64],
+            &[::polyasm::ValueType::U64, ::polyasm::ValueType::U64],
             "{entry} is not one public two-runtime-sample API",
         );
         assert_eq!(
             source.result(),
-            Some(polyasm::ValueType::U32),
+            Some(::polyasm::ValueType::U32),
             "{entry} has the wrong public result type",
         );
         let reachable = reachable_pulley_functions(&pulley, record(entry));
@@ -101,12 +101,12 @@ fn assert_runtime_dynamic_pulley_contract(module: &polyasm::Module) {
             .iter()
             .filter(|relocation| {
                 relocation.target()
-                    == polyasm::executable::RelocationTarget::Data
+                    == ::polyasm::executable::RelocationTarget::Data
             })
             .filter_map(|relocation| {
                 pulley.data().get(relocation.target_index() as usize)
             })
-            .map(polyasm::executable::Data::name)
+            .map(::polyasm::executable::Data::name)
             .collect::<Vec<_>>()
     };
     let sampled_data = data_names(samples);
@@ -152,8 +152,8 @@ fn assert_runtime_dynamic_pulley_contract(module: &polyasm::Module) {
 }
 
 fn direct_pulley_record(
-    module: &polyasm::Module,
-    pulley: &polyasm::executable::Image,
+    module: &::polyasm::Module,
+    pulley: &::polyasm::executable::Image,
     item: &str,
 ) -> u32 {
     let name = direct_source_function(module, item).name();
@@ -173,7 +173,7 @@ fn direct_pulley_record(
 }
 
 fn reachable_pulley_functions(
-    pulley: &polyasm::executable::Image,
+    pulley: &::polyasm::executable::Image,
     entry: u32,
 ) -> Vec<u32> {
     let mut reachable = Vec::new();
@@ -192,7 +192,7 @@ fn reachable_pulley_functions(
         );
         for target in body.relocations().iter().filter_map(|relocation| {
             (relocation.target()
-                == polyasm::executable::RelocationTarget::Function)
+                == ::polyasm::executable::RelocationTarget::Function)
                 .then_some(relocation.target_index())
         }) {
             pending.push(target);
@@ -203,7 +203,7 @@ fn reachable_pulley_functions(
 }
 
 fn assert_runtime_clock_run(
-    module: &polyasm::Module,
+    module: &::polyasm::Module,
     function: &str,
     expected_left: u32,
     expected_right: u32,
@@ -266,15 +266,16 @@ fn assert_runtime_clock_run(
     let directory = TemporaryDirectory::new();
     let artifact = directory.path().join(format!("{function}.poly"));
     let runtime_index = u32::try_from(runtime_index).unwrap();
-    let mut runtime_pulley = polyasm::executable::Image::new(pulley_entry);
+    let mut runtime_pulley = ::polyasm::executable::Image::new(pulley_entry);
     for function in source_pulley.functions().iter().cloned() {
         runtime_pulley.push_function(function);
     }
     for data in source_pulley.data().iter().cloned() {
         runtime_pulley.push_data(data);
     }
-    let runtime_pulley = polyasm::executable::encode(&runtime_pulley).unwrap();
-    let mut runtime_module = polyasm::Module::new(module.memory_pages());
+    let runtime_pulley =
+        ::polyasm::executable::encode(&runtime_pulley).unwrap();
+    let mut runtime_module = ::polyasm::Module::new(module.memory_pages());
     runtime_module.set_entry(runtime_index);
     for source in module.sources().iter().cloned() {
         runtime_module.push_source(source);
@@ -284,14 +285,14 @@ fn assert_runtime_clock_run(
     }
     for section in module.sections() {
         if section.standardized_kind()
-            == Some(polyasm::SectionKind::PolyasmExecutable)
+            == Some(::polyasm::SectionKind::PolyasmExecutable)
         {
             runtime_module.push_section(runtime_pulley.clone());
         } else {
             runtime_module.push_section(section.clone());
         }
     }
-    let artifact_bytes = polyasm::encode(&runtime_module).unwrap();
+    let artifact_bytes = ::polyasm::encode(&runtime_module).unwrap();
     fs::write(&artifact, &artifact_bytes).unwrap();
     for (left_ticks, right_ticks, expected) in [
         (2_u64, 5_u64, expected_left),

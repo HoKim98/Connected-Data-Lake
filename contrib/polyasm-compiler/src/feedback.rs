@@ -68,7 +68,7 @@ impl ModuleId {
             .iter()
             .position(|&byte| byte == 0)
             .unwrap_or(MODULE_ID_BYTES);
-        core::str::from_utf8(&self.0[..end]).unwrap_or_default()
+        ::core::str::from_utf8(&self.0[..end]).unwrap_or_default()
     }
 
     /// Returns the fixed-width NUL-padded record field.
@@ -95,25 +95,42 @@ const fn admits_name_byte(byte: u8) -> bool {
 /// Returns one guest artifact's declared identity.
 ///
 /// A `.poly` module names its own code: the identity is the entry function's
-/// name, or the first function's name when the module declares no entry. Both
-/// a producer and a consumer of the same module read the same name, so no
-/// content is ever summarized to make them agree.
-pub fn module_artifact_id(module: &polyasm::Module) -> Option<ModuleId> {
+/// name, or, when the module declares no entry, the first declared name that
+/// fits the identity field. Both a producer and a consumer of the same module
+/// read the same name, so no content is ever summarized to make them agree.
+///
+/// The fallback names a *fitting* symbol rather than the first one because a
+/// module's identity is not a property of how long one mangled symbol happens
+/// to be. A generic instance that sorts first is chosen by optimisation, not
+/// declared by the module: the same guest built on the production profile led
+/// with a 145-byte symbol and lost its identity outright, while the dev-profile
+/// build of the same source kept one. Only a module declaring no name that fits
+/// at all has no identity.
+pub fn module_artifact_id(module: &::polyasm::Module) -> Option<ModuleId> {
     let functions = module.functions();
-    let function = functions
+    if let Some(id) = functions
         .get(module.entry() as usize)
-        .or_else(|| functions.first())?;
-    ModuleId::new(function.name())
+        .and_then(|function| ModuleId::new(function.name()))
+    {
+        return Some(id);
+    }
+    functions.iter().find_map(|function| ModuleId::new(function.name()))
 }
 
-impl core::fmt::Debug for ModuleId {
-    fn fmt(&self, output: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl ::core::fmt::Debug for ModuleId {
+    fn fmt(
+        &self,
+        output: &mut ::core::fmt::Formatter<'_>,
+    ) -> ::core::fmt::Result {
         write!(output, "ModuleId({:?})", self.as_str())
     }
 }
 
-impl core::fmt::Display for ModuleId {
-    fn fmt(&self, output: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl ::core::fmt::Display for ModuleId {
+    fn fmt(
+        &self,
+        output: &mut ::core::fmt::Formatter<'_>,
+    ) -> ::core::fmt::Result {
         output.write_str(self.as_str())
     }
 }
@@ -280,7 +297,7 @@ impl MeasuredDemandSnapshot {
             {
                 return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint));
             }
-            if !core::ptr::eq(snapshot, first) {
+            if !::core::ptr::eq(snapshot, first) {
                 for (total, current) in counters.iter_mut().zip(current) {
                     total.visits = total
                         .visits
@@ -401,7 +418,7 @@ impl RuntimeHintFeedback {
         source: &mut S,
         graph: &Module,
         model: &CostModel,
-    ) -> core::result::Result<
+    ) -> ::core::result::Result<
         Option<RuntimeFeedbackUpdate>,
         RuntimeFeedbackError<S::Error>,
     >
@@ -510,7 +527,7 @@ impl RuntimeHintFeedback {
         profiles: &mut Vec<RuntimeProfile>,
         sample: &TelemetrySample,
         key: u64,
-    ) -> core::result::Result<bool, RuntimeFeedbackError<E>> {
+    ) -> ::core::result::Result<bool, RuntimeFeedbackError<E>> {
         let existing = profiles.iter_mut().find(|profile| {
             profile.key == key
                 && profile.target == sample.target
@@ -815,7 +832,7 @@ mod tests {
 
         fn next_sample(
             &mut self,
-        ) -> core::result::Result<Option<TelemetrySample>, Self::Error>
+        ) -> ::core::result::Result<Option<TelemetrySample>, Self::Error>
         {
             Ok(self.0.pop())
         }
@@ -832,21 +849,23 @@ mod tests {
 
         fn next_sample(
             &mut self,
-        ) -> core::result::Result<Option<TelemetrySample>, Self::Error>
+        ) -> ::core::result::Result<Option<TelemetrySample>, Self::Error>
         {
             Ok(None)
         }
 
         fn next_activation_sample(
             &mut self,
-        ) -> core::result::Result<Option<ActivationTelemetrySample>, Self::Error>
-        {
+        ) -> ::core::result::Result<
+            Option<ActivationTelemetrySample>,
+            Self::Error,
+        > {
             Ok(self.activation.pop())
         }
 
         fn next_region_sample(
             &mut self,
-        ) -> core::result::Result<Option<RegionTelemetrySample>, Self::Error>
+        ) -> ::core::result::Result<Option<RegionTelemetrySample>, Self::Error>
         {
             Ok(self.region.pop())
         }

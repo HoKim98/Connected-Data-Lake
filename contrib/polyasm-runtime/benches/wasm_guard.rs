@@ -146,7 +146,7 @@ fn explicit_function(
         u32::MAX,
         ALWAYS_CAPABILITY_MASK,
     ));
-    let starts = polyasm_runtime::polyasm::always_block_starts(&function)
+    let starts = ::polyasm_runtime::polyasm::always_block_starts(&function)
         .expect("block starts must be representable");
     for (block, &start) in starts.iter().enumerate() {
         let end = starts

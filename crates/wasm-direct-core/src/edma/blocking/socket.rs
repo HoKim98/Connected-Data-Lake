@@ -371,11 +371,18 @@ impl crate::builtins::socket::Socket for super::Blocking {
             .block_once()?;
 
         // Connect
-        let address = (&address as *const SocketAddr).cast();
+        //
+        // `address` is a local of this `async fn`, so a raw pointer taken to
+        // it here names a stack slot the future is free to relocate before the
+        // `.await` below resumes. Linux reads the stale bytes as `AF_UNSPEC`,
+        // which dissolves the association and resets an established connection
+        // instead of completing it, so the retried closure owns the address and
+        // takes its pointer fresh on every call. `bind_tcp_raw` keeps the
+        // borrow because `block_once` never yields.
         let addrlen = addrlen as _;
         let handle = move || unsafe {
             // SAFETY: Valid parameters
-            ::libc::connect(socket, address, addrlen)
+            ::libc::connect(socket, (&raw const address).cast(), addrlen)
         };
         if let Err(error) = super::asyncify::AsyncifyBuilder::default()
             .repeat(handle)

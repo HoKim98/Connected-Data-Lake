@@ -13,13 +13,13 @@ use crate::error::{Error, Result};
 /// Derives compiler-issued `Always` reports for every lowered function.
 #[cfg(test)]
 pub(crate) fn derive(
-    module: &polyasm::Module,
+    module: &::polyasm::Module,
 ) -> Result<Vec<CapabilityReport>> {
     analyze(module).map(|(reports, _)| reports)
 }
 
 fn analyze(
-    module: &polyasm::Module,
+    module: &::polyasm::Module,
 ) -> Result<(Vec<CapabilityReport>, Vec<Vec<u32>>)> {
     let (graph, block_starts) = lower_module_with_block_starts(module)?;
     let reports = graph
@@ -49,7 +49,7 @@ fn preservation_hints() -> AnalysisHints {
 
 /// Derives and preserves function, closure, and statement proof scopes.
 pub(crate) fn derive_and_preserve(
-    module: &mut polyasm::Module,
+    module: &mut ::polyasm::Module,
 ) -> Result<Vec<CapabilityReport>> {
     let (reports, block_starts) = analyze(module)?;
     preserve(module, &reports, &block_starts)?;
@@ -57,7 +57,7 @@ pub(crate) fn derive_and_preserve(
 }
 
 fn preserve(
-    module: &mut polyasm::Module,
+    module: &mut ::polyasm::Module,
     reports: &[CapabilityReport],
     block_starts: &[Vec<u32>],
 ) -> Result<()> {
@@ -77,15 +77,15 @@ fn preserve(
             .iter()
             .copied()
             .filter(|scope| {
-                scope.kind() == polyasm::AlwaysScopeKind::StatementRange
+                scope.kind() == ::polyasm::AlwaysScopeKind::StatementRange
             })
             .collect::<Vec<_>>();
         let (root, statements) = restate(function, report, starts)?;
         function.always_scopes_mut().clear();
         function.push_always_scope(root);
         for (block, instruction, capabilities) in statements {
-            function.push_always_scope(polyasm::AlwaysScope::new(
-                polyasm::AlwaysScopeKind::Statement,
+            function.push_always_scope(::polyasm::AlwaysScope::new(
+                ::polyasm::AlwaysScopeKind::Statement,
                 block,
                 instruction,
                 capabilities,
@@ -104,23 +104,23 @@ fn preserve(
 /// A statement the lowered graph no longer retains proves nothing, so it is
 /// preserved with no capability rather than with a neighbour's.
 fn restate(
-    function: &polyasm::Function,
+    function: &::polyasm::Function,
     report: &CapabilityReport,
     starts: &[u32],
-) -> Result<(polyasm::AlwaysScope, Vec<(u32, u32, u32)>)> {
+) -> Result<(::polyasm::AlwaysScope, Vec<(u32, u32, u32)>)> {
     let callable = report.scopes().first().ok_or_else(|| {
         Error::message("Always report has no callable root scope")
     })?;
     let kind = match callable.kind() {
-        ScopeKind::Closure => polyasm::AlwaysScopeKind::Closure,
-        ScopeKind::Function => polyasm::AlwaysScopeKind::Function,
+        ScopeKind::Closure => ::polyasm::AlwaysScopeKind::Closure,
+        ScopeKind::Function => ::polyasm::AlwaysScopeKind::Function,
         ScopeKind::Statement { .. } => {
             return Err(Error::message(
                 "Always report has no callable root scope",
             ));
         }
     };
-    let root = polyasm::AlwaysScope::new(
+    let root = ::polyasm::AlwaysScope::new(
         kind,
         u32::MAX,
         u32::MAX,
@@ -142,9 +142,10 @@ fn restate(
             })?;
         proven[pc as usize] = scope.capabilities();
     }
-    let bytecode = polyasm::always_block_starts(function).ok_or_else(|| {
-        Error::message("Always statements have no bytecode partition")
-    })?;
+    let bytecode =
+        ::polyasm::always_block_starts(function).ok_or_else(|| {
+            Error::message("Always statements have no bytecode partition")
+        })?;
     let mut statements = Vec::new();
     for (block, &start) in bytecode.iter().enumerate() {
         let end = bytecode
@@ -162,14 +163,14 @@ fn restate(
     Ok((root, statements))
 }
 
-fn terminates(opcode: polyasm::Opcode) -> bool {
+fn terminates(opcode: ::polyasm::Opcode) -> bool {
     matches!(
         opcode,
-        polyasm::Opcode::Branch
-            | polyasm::Opcode::BranchIf
-            | polyasm::Opcode::PortableFallback
-            | polyasm::Opcode::Return
-            | polyasm::Opcode::Trap
+        ::polyasm::Opcode::Branch
+            | ::polyasm::Opcode::BranchIf
+            | ::polyasm::Opcode::PortableFallback
+            | ::polyasm::Opcode::Return
+            | ::polyasm::Opcode::Trap
     )
 }
 
@@ -182,9 +183,9 @@ mod tests {
     #[test]
     fn preservation_uses_a_complete_clock_witness_without_granting_float_verilog()
      {
-        let integer = polyasm_frontend::compile_c(
+        let integer = ::polyasm_frontend::compile_c(
             "uint32_t constant(void) { return 2; }",
-            polyasm_frontend::CompileOptions::release(),
+            ::polyasm_frontend::CompileOptions::release(),
         )
         .unwrap();
         let integer = derive(&integer).unwrap();
@@ -197,9 +198,9 @@ mod tests {
                 .all(|scope| scope.proves(Capability::StaticClock))
         );
 
-        let float = polyasm_frontend::compile_rust(
+        let float = ::polyasm_frontend::compile_rust(
             "pub fn rejected(value: f32) -> f32 { value + 1.0 }",
-            polyasm_frontend::CompileOptions::release(),
+            ::polyasm_frontend::CompileOptions::release(),
         )
         .unwrap();
         let float = derive(&float).unwrap();
@@ -208,30 +209,32 @@ mod tests {
 
     #[test]
     fn decoded_always_reports_are_never_proof_authority() {
-        let mut module = polyasm_frontend::compile_rust(
+        let mut module = ::polyasm_frontend::compile_rust(
             "pub fn add(left: f32, right: f32) -> f32 { left + right }",
-            polyasm_frontend::CompileOptions::release(),
+            ::polyasm_frontend::CompileOptions::release(),
         )
         .unwrap();
         derive_and_preserve(&mut module).unwrap();
         for function in module.functions_mut() {
             for scope in function.always_scopes_mut() {
-                *scope = polyasm::AlwaysScope::new(
+                *scope = ::polyasm::AlwaysScope::new(
                     scope.kind(),
                     scope.block(),
                     scope.instruction(),
-                    polyasm::ALWAYS_CAPABILITY_MASK,
+                    ::polyasm::ALWAYS_CAPABILITY_MASK,
                 );
             }
-            function.push_always_scope(polyasm::AlwaysScope::statement_range(
-                0,
-                1,
-                polyasm::ALWAYS_CAPABILITY_MASK,
-            ));
+            function.push_always_scope(
+                ::polyasm::AlwaysScope::statement_range(
+                    0,
+                    1,
+                    ::polyasm::ALWAYS_CAPABILITY_MASK,
+                ),
+            );
         }
 
-        let bytes = polyasm::encode(&module).unwrap();
-        let mut decoded = polyasm::decode(&bytes).unwrap();
+        let bytes = ::polyasm::encode(&module).unwrap();
+        let mut decoded = ::polyasm::decode(&bytes).unwrap();
         assert!(decoded.functions()[0]
             .always_scopes()
             .iter()
@@ -252,7 +255,7 @@ mod tests {
             .always_scopes()
             .iter()
             .find(|scope| {
-                scope.kind() == polyasm::AlwaysScopeKind::StatementRange
+                scope.kind() == ::polyasm::AlwaysScopeKind::StatementRange
             })
             .unwrap();
         assert_eq!(decoded_range.range(), Some(0..1));

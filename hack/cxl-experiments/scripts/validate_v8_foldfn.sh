@@ -14,7 +14,7 @@
 # copy-elimination benefit is fold-independent (the paper's stated claim).
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-BIN="$REPO/target/production"; OUT="$REPO/target/experiments/raw"
+BIN="$REPO/target/release"; OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$TMP" "$OUT"
 K="${K_V8:-30}"; STREAM="${STREAM:-268435456}"
 now(){ date +%s.%N; }; el(){ awk -v a="$1" -v b="$2" 'BEGIN{printf "%.6f",b-a}'; }

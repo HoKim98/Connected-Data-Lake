@@ -12,9 +12,9 @@
 # The payload sweep adds 1 KiB and 2 KiB to locate the small-message crossover.
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"
 GUEST="${GUEST:-$REPO/target/release/libdemo_cxl_guest.so}"
-BIN="$REPO/target/production"; OUT="$REPO/target/experiments/raw"
+BIN="$REPO/target/release"; OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$TMP" "$OUT"
 . "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"
 K="${K_V18:-20}"; SZ="${SZ_V18:-64M}"

@@ -28,7 +28,7 @@ pub trait MetricStream {
     /// Returns the next activation-scoped sample, or `None` at the boundary.
     fn next_activation_sample(
         &mut self,
-    ) -> core::result::Result<Option<ActivationTelemetrySample>, Self::Error>
+    ) -> ::core::result::Result<Option<ActivationTelemetrySample>, Self::Error>
     {
         Ok(None)
     }
@@ -36,14 +36,15 @@ pub trait MetricStream {
     /// Returns the next closed-region sample, or `None` at the boundary.
     fn next_region_sample(
         &mut self,
-    ) -> core::result::Result<Option<RegionTelemetrySample>, Self::Error> {
+    ) -> ::core::result::Result<Option<RegionTelemetrySample>, Self::Error>
+    {
         Ok(None)
     }
 
     /// Returns the next sample, or `None` at the current snapshot boundary.
     fn next_sample(
         &mut self,
-    ) -> core::result::Result<Option<TelemetrySample>, Self::Error>;
+    ) -> ::core::result::Result<Option<TelemetrySample>, Self::Error>;
 }
 
 /// A pull-based stream of normalized Kubernetes DRA resources.
@@ -53,7 +54,7 @@ pub trait DeviceStream {
     /// Returns the next resource, or `None` at the current snapshot boundary.
     fn next_device(
         &mut self,
-    ) -> core::result::Result<Option<DeviceResource>, Self::Error>;
+    ) -> ::core::result::Result<Option<DeviceResource>, Self::Error>;
 }
 
 /// Collects one bounded metric stream into the planner's unified snapshot.
@@ -63,7 +64,7 @@ pub trait DeviceStream {
 pub fn collect_metrics<S>(
     snapshot: &mut TelemetrySnapshot,
     source: &mut S,
-) -> core::result::Result<(), S::Error>
+) -> ::core::result::Result<(), S::Error>
 where
     S: MetricStream,
 {
@@ -95,7 +96,7 @@ where
 pub fn collect_devices<S>(
     inventory: &mut DeviceInventory,
     source: &mut S,
-) -> core::result::Result<(), S::Error>
+) -> ::core::result::Result<(), S::Error>
 where
     S: DeviceStream,
 {
@@ -137,7 +138,7 @@ macro_rules! origin_stream {
     (@stamp $method:ident, $sample:ident, $origin:ident) => {
         fn $method(
             &mut self,
-        ) -> core::result::Result<Option<$sample>, Self::Error> {
+        ) -> ::core::result::Result<Option<$sample>, Self::Error> {
             self.0.$method().map(|sample| {
                 sample.map(|mut sample| {
                     sample.origin = MetricOrigin::$origin;
@@ -177,7 +178,7 @@ macro_rules! relay_stream {
         #[inline]
         fn $method(
             &mut self,
-        ) -> core::result::Result<Option<$sample>, Self::Error> {
+        ) -> ::core::result::Result<Option<$sample>, Self::Error> {
             self.0.$method()
         }
     };
@@ -234,7 +235,7 @@ mod tests {
 
         fn next_sample(
             &mut self,
-        ) -> core::result::Result<Option<TelemetrySample>, Self::Error>
+        ) -> ::core::result::Result<Option<TelemetrySample>, Self::Error>
         {
             Ok(self.0.pop())
         }
@@ -247,7 +248,8 @@ mod tests {
 
         fn next_device(
             &mut self,
-        ) -> core::result::Result<Option<DeviceResource>, Self::Error> {
+        ) -> ::core::result::Result<Option<DeviceResource>, Self::Error>
+        {
             Ok(self.0.pop())
         }
     }

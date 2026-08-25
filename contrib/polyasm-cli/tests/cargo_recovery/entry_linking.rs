@@ -76,7 +76,7 @@ pub fn polyasm_entry() -> u32 {
         .join(RUST_TARGET)
         .join("release/polyasm_root_entry_owner.poly");
     let module =
-        polyasm::decode(&fs::read(&artifact).unwrap_or_else(|error| {
+        ::polyasm::decode(&fs::read(&artifact).unwrap_or_else(|error| {
             panic!(
                 "missing root-entry artifact {}: {error}",
                 artifact.display()
@@ -95,15 +95,15 @@ pub fn polyasm_entry() -> u32 {
         .iter()
         .find(|section| {
             section.standardized_kind()
-                == Some(polyasm::SectionKind::PolyasmExecutable)
+                == Some(::polyasm::SectionKind::PolyasmExecutable)
         })
         .expect("root-owned image has no PolyASM executable section");
-    let executable = polyasm::executable::decode(section).unwrap();
+    let executable = ::polyasm::executable::decode(section).unwrap();
     let executable_entry =
         &executable.functions()[usize::try_from(executable.entry()).unwrap()];
     assert_eq!(
         executable_entry.linkage(),
-        polyasm::executable::Linkage::Hidden,
+        ::polyasm::executable::Linkage::Hidden,
         "the compiler-selected root entry was internalized",
     );
     assert_eq!(
@@ -275,7 +275,7 @@ pub fn polyasm_entry() -> u32 {
         .join(RUST_TARGET)
         .join("release/polyasm_nested_entry_owner.poly");
     let module =
-        polyasm::decode(&fs::read(&artifact).unwrap_or_else(|error| {
+        ::polyasm::decode(&fs::read(&artifact).unwrap_or_else(|error| {
             panic!(
                 "missing nested-entry artifact {}: {error}",
                 artifact.display()
@@ -347,7 +347,7 @@ pub fn polyasm_entry() -> u32 {
     let artifact = target
         .join(RUST_TARGET)
         .join("release/polyasm_reified_entry_owner.poly");
-    let module = polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
+    let module = ::polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
     let entry = &module.functions()[usize::try_from(module.entry()).unwrap()];
     assert_eq!(
         entry.name(),

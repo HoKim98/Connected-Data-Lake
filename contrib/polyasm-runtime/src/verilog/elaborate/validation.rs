@@ -327,8 +327,9 @@ fn valid_atomic_connections(
 mod tests {
     use alloc::{string::String, vec};
 
-    use super::*;
     use crate::verilog::syntax::{Declaration, Expression};
+
+    use super::*;
 
     #[test]
     fn combinational_validation_is_independent_of_instruction_lowering() {

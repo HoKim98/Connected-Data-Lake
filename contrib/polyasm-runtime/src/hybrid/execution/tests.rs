@@ -300,7 +300,7 @@ fn effect_policy_snapshots_only_a_retryable_guest_memory_write() {
             Instruction::constant(ValueType::U64, 0, 8),
             Instruction::constant(ValueType::U64, 1, 42),
             Instruction::store(
-                polyasm::ByteOrder::Little,
+                ::polyasm::ByteOrder::Little,
                 ValueType::U64,
                 0,
                 1,
@@ -346,14 +346,14 @@ fn executes_dynamic_memory_as_a_guarded_wasm_region() {
             Instruction::constant(ValueType::I32, 0, 16),
             Instruction::constant(ValueType::I32, 1, 42),
             Instruction::store(
-                polyasm::ByteOrder::Little,
+                ::polyasm::ByteOrder::Little,
                 ValueType::I32,
                 0,
                 1,
                 0,
             ),
             Instruction::load(
-                polyasm::ByteOrder::Little,
+                ::polyasm::ByteOrder::Little,
                 ValueType::I32,
                 2,
                 0,

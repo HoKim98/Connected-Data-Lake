@@ -1,0 +1,40 @@
+Environment of the recorded run in this directory.
+
+date (run)          2026-08-25 11:00 KST
+os                  Ubuntu 24.04.4 LTS     # . /etc/os-release
+kernel              Linux 7.0.0-28-generic x86_64   # uname -srm
+cpu                 Intel(R) Xeon(R) Silver 4310 CPU @ 2.10GHz   # /proc/cpuinfo
+cpu-count           48                     # nproc
+rustc               1.99.0-nightly (09ee43b2d 2026-07-27), LLVM 22.1.8
+cargo               1.99.0-nightly (3efb1f477 2026-07-17)
+cargo-profile       production             # --profile production for all
+                    three runners; inherits release, plus lto = "fat",
+                    strip = true, debug = false
+native runner       built with `cargo build --locked --profile production
+                    -p polyasm-cli --bin polytime
+                    --features hosted,jit,pinned-memory`; 31.25 s wall with a
+                    warm dependency cache
+cross runners       built with `--profile production` and
+                    `-Zbuild-std=core,alloc`,
+                    `--no-default-features --features hosted,jit,pinned-memory`,
+                    `-C panic=abort`; 3 m 46 s (aarch64) and 3 m 02 s
+                    (riscv64) wall
+qemu-aarch64        /usr/bin/qemu-aarch64, version 8.2.2
+                    (Debian 1:8.2.2+ds-0ubuntu1.18)
+qemu-riscv64        /usr/bin/qemu-riscv64, version 8.2.2
+                    (Debian 1:8.2.2+ds-0ubuntu1.18)
+aarch64 sysroot     /usr/aarch64-linux-gnu
+riscv64 sysroot     /usr/riscv64-linux-gnu
+aarch64 linker      aarch64-linux-gnu-gcc
+riscv64 linker      riscv64-linux-gnu-gcc
+runner sizes        x86_64 8 520 032 B, aarch64 7 996 896 B,
+                    riscv64 9 270 952 B
+artifact            hello.poly, 718 B, module digest
+                    6dad2a598432197cbf4a1cc074f922cd69c106e8159017dbb9142165d5fb41c2
+load-average        4.61 9.98 9.56         # cut -d' ' -f1-3 /proc/loadavg,
+                    read immediately before the matrix
+concurrent-load     an unrelated build-and-test workload occupied part of
+                    the same 48-core host throughout, and no attempt was made
+                    to quiesce it. At the load above, roughly five of the 48
+                    cores were busy with unrelated work while these 60
+                    single-threaded processes ran. Nothing here is CPU-pinned.

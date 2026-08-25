@@ -1,6 +1,7 @@
 extern crate alloc;
 
 use alloc::{vec, vec::Vec};
+
 use polyasm_format::work;
 
 use crate::{
@@ -406,7 +407,7 @@ fn verify_always_scopes(
             || range.end > function.code().len() as u32
             || scope.capabilities() & !crate::ALWAYS_CAPABILITY_MASK != 0
             || required_ranges.last().is_some_and(
-                |previous: &core::ops::Range<u32>| {
+                |previous: &::core::ops::Range<u32>| {
                     previous.start > range.start
                         || (previous.start == range.start
                             && previous.end >= range.end)
@@ -938,6 +939,7 @@ mod tests {
     extern crate alloc;
 
     use alloc::vec;
+
     use polyasm_format::work::{self, Table, Work};
 
     use crate::{

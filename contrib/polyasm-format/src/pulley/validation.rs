@@ -18,50 +18,50 @@ use super::model::{
 
 /// Verifies canonical ordering, record consistency, and relocation bounds.
 pub fn verify(image: &Image) -> Result<()> {
-    if image.functions.len() > MAX_PULLEY_FUNCTIONS
-        || image.data.len() > MAX_PULLEY_DATA
+    if image.functions().len() > MAX_PULLEY_FUNCTIONS
+        || image.data().len() > MAX_PULLEY_DATA
     {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
-    if image.entry != u32::MAX {
-        let entry = usize::try_from(image.entry)
+    if image.entry() != u32::MAX {
+        let entry = usize::try_from(image.entry())
             .map_err(|_| Error::module(ErrorKind::InvalidEntry))?;
         if image
-            .functions
+            .functions()
             .get(entry)
             .is_none_or(|function| !function.is_defined())
         {
             return Err(Error::module(ErrorKind::InvalidEntry));
         }
     }
-    verify_names(image.functions.iter().map(Function::name))?;
-    verify_names(image.data.iter().map(Data::name))?;
-    for function in &image.functions {
+    verify_names(image.functions().iter().map(Function::name))?;
+    verify_names(image.data().iter().map(Data::name))?;
+    for function in image.functions() {
         verify_name(function.name())?;
-        verify_alignment(function.alignment)?;
-        if function.params.len() > u16::MAX as usize
-            || function.returns.len() > u16::MAX as usize
+        verify_alignment(function.alignment())?;
+        if function.params().len() > u16::MAX as usize
+            || function.returns().len() > u16::MAX as usize
         {
             return Err(Error::module(ErrorKind::LimitExceeded));
         }
-        for param in function.params.iter().chain(&function.returns) {
+        for param in function.params().iter().chain(function.returns()) {
             verify_param(*param)?;
         }
-        match function.syscall_id {
-            None if function.linkage == Linkage::Import => {
+        match function.syscall_id() {
+            None if function.linkage() == Linkage::Import => {
                 return Err(Error::module(ErrorKind::InvalidSection));
             }
             None => verify_relocations(
-                &function.code,
-                &function.relocations,
-                &image.functions,
-                &image.data,
+                function.code(),
+                function.relocations(),
+                image.functions(),
+                image.data(),
                 RelocationContents::FunctionCode,
             )?,
             Some(_)
-                if function.linkage != Linkage::Import
-                    || !function.code.is_empty()
-                    || !function.relocations.is_empty() =>
+                if function.linkage() != Linkage::Import
+                    || !function.code().is_empty()
+                    || !function.relocations().is_empty() =>
             {
                 return Err(Error::module(ErrorKind::InvalidSection));
             }
@@ -70,25 +70,25 @@ pub fn verify(image: &Image) -> Result<()> {
                     .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
                 if !syscall::matches_compiler_private(
                     descriptor,
-                    &function.params,
-                    &function.returns,
+                    function.params(),
+                    function.returns(),
                 ) {
                     return Err(Error::module(ErrorKind::InvalidType));
                 }
             }
         }
     }
-    for data in &image.data {
+    for data in image.data() {
         verify_name(data.name())?;
-        verify_alignment(data.alignment)?;
-        if data.linkage == Linkage::Import {
+        verify_alignment(data.alignment())?;
+        if data.linkage() == Linkage::Import {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
         verify_relocations(
-            &data.bytes,
-            &data.relocations,
-            &image.functions,
-            &image.data,
+            data.bytes(),
+            data.relocations(),
+            image.functions(),
+            image.data(),
             RelocationContents::Data,
         )?;
     }
@@ -107,11 +107,12 @@ pub fn verify_atomic(instruction: AtomicInstruction) -> Result<()> {
         AtomicInstruction::Fence => return Ok(()),
     };
     let unnamed_destination =
-        !access.operation.names_destination() && access.destination != 0;
-    let unnamed_source = !access.operation.names_source() && access.source != 0;
-    if access.base >= REGISTER_COUNT
-        || access.destination >= REGISTER_COUNT
-        || access.source >= REGISTER_COUNT
+        !access.operation().names_destination() && access.destination() != 0;
+    let unnamed_source =
+        !access.operation().names_source() && access.source() != 0;
+    if access.base() >= REGISTER_COUNT
+        || access.destination() >= REGISTER_COUNT
+        || access.source() >= REGISTER_COUNT
         || unnamed_destination
         || unnamed_source
     {
@@ -149,15 +150,15 @@ fn verify_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<()> {
 }
 
 fn verify_param(param: AbiParam) -> Result<()> {
-    let valid_struct_size = match param.purpose {
-        AbiPurpose::StructArgument => param.struct_size != 0,
+    let valid_struct_size = match param.purpose() {
+        AbiPurpose::StructArgument => param.struct_size() != 0,
         AbiPurpose::Normal
         | AbiPurpose::StructReturn
-        | AbiPurpose::VmContext => param.struct_size == 0,
+        | AbiPurpose::VmContext => param.struct_size() == 0,
     };
     if !valid_struct_size
-        || (!matches!(param.ty, AbiType::I8 | AbiType::I16)
-            && param.extension != AbiExtension::None)
+        || (!matches!(param.ty(), AbiType::I8 | AbiType::I16)
+            && param.extension() != AbiExtension::None)
     {
         return Err(Error::module(ErrorKind::InvalidType));
     }
@@ -182,13 +183,13 @@ fn verify_relocations(
     }
     let mut previous_end = 0_usize;
     for relocation in relocations {
-        verify_name_or_empty(&relocation.name)?;
-        let offset = usize::try_from(relocation.offset)
+        verify_name_or_empty(relocation.name())?;
+        let offset = usize::try_from(relocation.offset())
             .map_err(|_| Error::module(ErrorKind::InvalidSection))?;
         if offset < previous_end {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        let width = match (contents, relocation.kind) {
+        let width = match (contents, relocation.kind()) {
             (_, RelocationKind::Abs4 | RelocationKind::PcRelative4)
             | (RelocationContents::FunctionCode, RelocationKind::Abs8) => 4,
             (RelocationContents::Data, RelocationKind::Abs8) => 8,
@@ -199,16 +200,16 @@ fn verify_relocations(
             .filter(|end| *end <= bytes.len())
             .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
         previous_end = end;
-        match (relocation.kind, relocation.target) {
+        match (relocation.kind(), relocation.target()) {
             (RelocationKind::HostCallU8, RelocationTarget::Syscall)
-                if relocation.target_offset == 0
-                    && u8::try_from(relocation.target_index)
+                if relocation.target_offset() == 0
+                    && u8::try_from(relocation.target_index())
                         .ok()
                         .and_then(syscall::by_id)
                         .is_some()
                     && functions.iter().any(|function| {
                         function.syscall_id()
-                            == Some(relocation.target_index as u8)
+                            == Some(relocation.target_index() as u8)
                     }) => {}
             (RelocationKind::HostCallU8, _) => {
                 return Err(Error::module(ErrorKind::InvalidSection));
@@ -218,30 +219,32 @@ fn verify_relocations(
             }
             _ => {}
         }
-        let valid_target = match relocation.target {
+        let valid_target = match relocation.target() {
             RelocationTarget::Function => {
-                usize::try_from(relocation.target_index)
+                usize::try_from(relocation.target_index())
                     .ok()
                     .and_then(|index| functions.get(index))
                     .is_some_and(|function| {
                         function.is_defined()
-                            && usize::try_from(relocation.target_offset)
+                            && usize::try_from(relocation.target_offset())
                                 .is_ok_and(|offset| {
-                                    offset <= function.code.len()
+                                    offset <= function.code().len()
                                 })
                     })
             }
-            RelocationTarget::Data => usize::try_from(relocation.target_index)
-                .ok()
-                .and_then(|index| data.get(index))
-                .is_some_and(|data| {
-                    usize::try_from(relocation.target_offset)
-                        .is_ok_and(|offset| offset <= data.bytes.len())
-                }),
+            RelocationTarget::Data => {
+                usize::try_from(relocation.target_index())
+                    .ok()
+                    .and_then(|index| data.get(index))
+                    .is_some_and(|data| {
+                        usize::try_from(relocation.target_offset())
+                            .is_ok_and(|offset| offset <= data.bytes().len())
+                    })
+            }
             RelocationTarget::Syscall => true,
             RelocationTarget::SelfFunctionOffset => {
-                relocation.target_index == u32::MAX
-                    && usize::try_from(relocation.target_offset)
+                relocation.target_index() == u32::MAX
+                    && usize::try_from(relocation.target_offset())
                         .is_ok_and(|offset| offset <= bytes.len())
             }
         };

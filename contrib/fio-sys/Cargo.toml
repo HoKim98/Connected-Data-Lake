@@ -22,6 +22,10 @@ workspace = true
 [features]
 default = []
 ioengine = []
+# `std` gates no item: `src/lib.rs` is `#![no_std]`, `build.rs` generates the
+# bindings with `use_core()` so every generated path reads `::core::`, and the
+# hand-written half reads `::core::mem` only.  Nothing here forwards a suite.
+std = []
 
 [build-dependencies]
 bindgen = { workspace = true }

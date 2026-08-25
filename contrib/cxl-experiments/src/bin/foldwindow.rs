@@ -27,7 +27,7 @@ fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
 
 #[cfg(target_arch = "x86_64")]
 fn crc32c_hw_available() -> bool {
-    std::arch::is_x86_feature_detected!("sse4.2")
+    ::std::arch::is_x86_feature_detected!("sse4.2")
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -127,7 +127,7 @@ fn emit_terminal(
 
 fn die(msg: &str) -> ! {
     eprintln!("exp-foldwindow: {msg}");
-    std::process::exit(2);
+    ::std::process::exit(2);
 }
 
 fn zeroed_bytes(len: usize, what: &str) -> Vec<u8> {
@@ -162,7 +162,7 @@ fn main() {
     let mut chunk: usize = 65536;
     let mut slots: u64 = 256;
     let mut run_tag: Option<u64> = None;
-    let mut args = std::env::args().skip(1);
+    let mut args = ::std::env::args().skip(1);
     while let Some(a) = args.next() {
         match a.as_str() {
             "--fold" => match args.next().as_deref() {
@@ -245,12 +245,12 @@ fn main() {
                         }
                         return StreamResult { bytes, fold: h };
                     }
-                    std::hint::spin_loop();
+                    ::std::hint::spin_loop();
                 }
                 let slot = (tail % win.slots) as usize;
                 let len = win.lens[slot].load(Ordering::Acquire) as usize;
                 unsafe {
-                    std::ptr::copy_nonoverlapping(
+                    ::std::ptr::copy_nonoverlapping(
                         win.body.add(slot * win.chunk),
                         private.as_mut_ptr(),
                         len,
@@ -268,7 +268,7 @@ fn main() {
         // Producer: read each chunk from stdin, fold it into the running
         // stream checksum, and copy it INTO the next window slot (the first
         // staging copy).
-        let mut input = std::io::stdin().lock();
+        let mut input = ::std::io::stdin().lock();
         let mut buf = zeroed_bytes(win.chunk, "producer chunk");
         let mut h = fold.init();
         let mut head = 0u64;
@@ -292,11 +292,11 @@ fn main() {
             while head.wrapping_sub(win.tail.load(Ordering::Acquire))
                 >= win.slots
             {
-                std::hint::spin_loop();
+                ::std::hint::spin_loop();
             }
             let slot = (head % win.slots) as usize;
             unsafe {
-                std::ptr::copy_nonoverlapping(
+                ::std::ptr::copy_nonoverlapping(
                     buf.as_ptr(),
                     win.body.add(slot * win.chunk),
                     filled,

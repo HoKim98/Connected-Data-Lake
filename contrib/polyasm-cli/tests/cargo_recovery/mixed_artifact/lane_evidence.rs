@@ -49,7 +49,7 @@ impl LaneEvidence {
 
 pub(super) fn assert_joined_lane(
     stdout: &str,
-    module: &polyasm::Module,
+    module: &::polyasm::Module,
     artifact_id: &str,
     entry_index: u32,
     block: u32,

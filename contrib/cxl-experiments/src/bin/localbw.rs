@@ -14,7 +14,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 fn main() {
-    let trials: usize = std::env::args()
+    let trials: usize = ::std::env::args()
         .nth(1)
         .and_then(|s| s.parse().ok())
         .unwrap_or(40);

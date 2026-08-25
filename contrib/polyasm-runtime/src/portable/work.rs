@@ -8,6 +8,8 @@ mod engine;
 #[cfg(feature = "compiler")]
 mod evidence;
 mod lifecycle;
+#[cfg(test)]
+mod tests;
 
 #[cfg(feature = "compiler")]
 use alloc::collections::BTreeMap;
@@ -86,7 +88,7 @@ pub struct PolyasmWorkModule<H = UnsupportedPortableHost> {
     #[cfg(feature = "compiler")]
     cost: BuiltinCost,
     #[cfg(feature = "compiler")]
-    domain: Option<Arc<polyasm::Module>>,
+    domain: Option<Arc<::polyasm::Module>>,
     #[cfg(feature = "compiler")]
     environment: Option<PlacementEnvironment>,
     host: H,
@@ -105,7 +107,7 @@ impl PolyasmWorkModule<UnsupportedPortableHost> {
             #[cfg(feature = "compiler")]
             cost: BuiltinCost::default(),
             #[cfg(feature = "compiler")]
-            domain: polyasm::decode(bytes).ok().map(Arc::new),
+            domain: ::polyasm::decode(bytes).ok().map(Arc::new),
             #[cfg(feature = "compiler")]
             environment: None,
             host: UnsupportedPortableHost,
@@ -118,13 +120,12 @@ impl<H> PolyasmWorkModule<H>
 where
     H: WorkHost,
 {
-    /// Iterates every execution-authoritative numeric work identity.
-    pub fn ids(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
-        let works = self
-            .artifact
-            .lifecycle()
-            .map_or(&[][..], polyasm_format::work::Table::works);
-        works.iter().map(Work::id)
+    /// Selects the built-in equation retained by every work replan.
+    #[cfg(feature = "compiler")]
+    #[inline]
+    pub fn with_cost(mut self, cost: BuiltinCost) -> Self {
+        self.cost = cost;
+        self
     }
 
     /// Replaces the numeric host provider after validating every import.
@@ -144,14 +145,6 @@ where
             host,
             limits: self.limits,
         })
-    }
-
-    /// Selects the built-in equation retained by every work replan.
-    #[cfg(feature = "compiler")]
-    #[inline]
-    pub fn with_cost(mut self, cost: BuiltinCost) -> Self {
-        self.cost = cost;
-        self
     }
 
     /// Sets deterministic limits applied independently to each role call.
@@ -181,6 +174,15 @@ where
     ) -> Self {
         self.environment = Some(environment);
         self
+    }
+
+    /// Iterates every execution-authoritative numeric work identity.
+    pub fn ids(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
+        let works = self
+            .artifact
+            .lifecycle()
+            .map_or(&[][..], ::polyasm_format::work::Table::works);
+        works.iter().map(Work::id)
     }
 }
 
@@ -216,7 +218,7 @@ pub struct PolyasmWorkTemplate<H> {
     #[cfg(feature = "compiler")]
     cost: BuiltinCost,
     #[cfg(feature = "compiler")]
-    domain: Option<Arc<polyasm::Module>>,
+    domain: Option<Arc<::polyasm::Module>>,
     #[cfg(feature = "compiler")]
     environment: Option<PlacementEnvironment>,
     heap_alloc: u32,
@@ -409,7 +411,7 @@ where
 
 #[cfg(feature = "compiler")]
 fn adaptive_runtime_error(
-    error: AdaptiveError<core::convert::Infallible>,
+    error: AdaptiveError<::core::convert::Infallible>,
 ) -> Error {
     match error {
         AdaptiveError::Planner(error) => Error::new(
@@ -442,6 +444,3 @@ fn missing_demand_bounds() -> Error {
 fn numeric_overflow() -> Error {
     Error::new(ErrorKind::NumericOverflow, NO_LOCATION, NO_LOCATION)
 }
-
-#[cfg(test)]
-mod tests;

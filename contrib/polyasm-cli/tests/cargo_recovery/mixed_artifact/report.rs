@@ -153,8 +153,10 @@ pub(super) fn assert_report_schema_controls(report: &str) {
             );
             assert!(report_schema_is_exact(&forged));
             assert!(
-                std::panic::catch_unwind(|| ReportIdentity::from_line(&forged))
-                    .is_err()
+                ::std::panic::catch_unwind(|| ReportIdentity::from_line(
+                    &forged
+                ))
+                .is_err()
             );
         }
     }
@@ -183,8 +185,8 @@ pub(super) fn required_report_field<'line>(
 
 pub(super) fn parse_report_field<T>(line: &str, field: &str) -> T
 where
-    T: core::str::FromStr,
-    T::Err: core::fmt::Debug,
+    T: ::core::str::FromStr,
+    T::Err: ::core::fmt::Debug,
 {
     required_report_field(line, field)
         .parse()

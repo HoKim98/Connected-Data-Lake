@@ -113,15 +113,15 @@ struct PublishOpeningGateArgs {
     observed_host_master_link_speed_bps: u64,
 
     /// Fresh controller observation; must be false for direct PodIP use.
-    #[arg(long, action = clap::ArgAction::Set, required = true)]
+    #[arg(long, action = ::clap::ArgAction::Set, required = true)]
     observed_service_used: bool,
 
     /// Fresh path observation; must be false for the admitted direct path.
-    #[arg(long, action = clap::ArgAction::Set, required = true)]
+    #[arg(long, action = ::clap::ArgAction::Set, required = true)]
     observed_snat: bool,
 
     /// Fresh path observation; must be false for the admitted direct path.
-    #[arg(long, action = clap::ArgAction::Set, required = true)]
+    #[arg(long, action = ::clap::ArgAction::Set, required = true)]
     observed_dnat: bool,
 }
 
@@ -145,7 +145,7 @@ struct RunArgs {
 
     /// A constant client argument. Identity/path/output arguments are
     /// injected.
-    #[arg(long, action = clap::ArgAction::Append, allow_hyphen_values = true)]
+    #[arg(long, action = ::clap::ArgAction::Append, allow_hyphen_values = true)]
     client_arg: Vec<String>,
 
     /// Maximum number of new timed records in this invocation.
@@ -248,16 +248,16 @@ struct FrozenPlan {
     partition_spec_id: i32,
     planned_files: Vec<String>,
     projected_columns: Vec<String>,
-    query_parameters: serde_json::Value,
+    query_parameters: ::serde_json::Value,
     expected_storage_input_sequence: Vec<RangeEntry>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 struct FrozenOperation {
     logical_operation_id: String,
-    query_parameters: serde_json::Value,
+    query_parameters: ::serde_json::Value,
     projection: Vec<String>,
-    predicate: serde_json::Value,
+    predicate: ::serde_json::Value,
     aggregate: String,
     result_type: String,
 }
@@ -698,7 +698,7 @@ struct PrimitivePlan {
     partition_spec_id: i32,
     planned_files: Vec<String>,
     projected_columns: Vec<String>,
-    query_parameters: serde_json::Value,
+    query_parameters: ::serde_json::Value,
     expected_storage_input_sequence: Vec<RangeEntry>,
 }
 
@@ -850,7 +850,7 @@ struct EvidencePlan {
     partition_spec_id: i32,
     planned_files: Vec<String>,
     projected_columns: Vec<String>,
-    query_parameters: serde_json::Value,
+    query_parameters: ::serde_json::Value,
     #[serde(skip_serializing_if = "Option::is_none")]
     expected_storage_input_sequence: Option<Vec<RangeEntry>>,
 }
@@ -984,9 +984,9 @@ struct RecordWarmup {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct RecordOperation {
     logical_operation_id: String,
-    query_parameters: serde_json::Value,
+    query_parameters: ::serde_json::Value,
     projection: Vec<String>,
-    predicate: serde_json::Value,
+    predicate: ::serde_json::Value,
     aggregate: String,
     result_type: String,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -1070,7 +1070,8 @@ struct RunnerLock {
 
 impl Drop for RunnerLock {
     fn drop(&mut self) {
-        let _ = unsafe { libc::flock(self.file.as_raw_fd(), libc::LOCK_UN) };
+        let _ =
+            unsafe { ::libc::flock(self.file.as_raw_fd(), ::libc::LOCK_UN) };
     }
 }
 
@@ -1081,13 +1082,14 @@ fn acquire_runner_lock(evidence_dir: &Path) -> Result<RunnerLock> {
         .write(true)
         .create(true)
         .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .custom_flags(::libc::O_NOFOLLOW | ::libc::O_CLOEXEC)
         .open(&path)
         .with_context(|| {
             format!("open evidence runner lock {}", path.display())
         })?;
-    let result =
-        unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    let result = unsafe {
+        ::libc::flock(file.as_raw_fd(), ::libc::LOCK_EX | ::libc::LOCK_NB)
+    };
     if result != 0 {
         return Err(io::Error::last_os_error())
             .context("another evidence runner owns the active lock");
@@ -1096,8 +1098,8 @@ fn acquire_runner_lock(evidence_dir: &Path) -> Result<RunnerLock> {
     writeln!(
         file,
         "pid={} process_start_ticks={} monotonic_ns={}",
-        std::process::id(),
-        process_start_ticks(std::process::id())?
+        ::std::process::id(),
+        process_start_ticks(::std::process::id())?
             .context("current process has no proc start time")?,
         monotonic_ns()?
     )?;
@@ -1134,12 +1136,12 @@ fn process_start_ticks(pid: u32) -> Result<Option<u64>> {
 }
 
 fn monotonic_ns() -> Result<u64> {
-    let mut value = libc::timespec {
+    let mut value = ::libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     let status =
-        unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut value) };
+        unsafe { ::libc::clock_gettime(::libc::CLOCK_MONOTONIC, &mut value) };
     if status != 0 {
         return Err(io::Error::last_os_error().into());
     }
@@ -1156,18 +1158,18 @@ fn monotonic_ns() -> Result<u64> {
 fn read_json<T: for<'de> Deserialize<'de>>(path: &Path) -> Result<T> {
     let file =
         File::open(path).with_context(|| format!("open {}", path.display()))?;
-    serde_json::from_reader(file)
+    ::serde_json::from_reader(file)
         .with_context(|| format!("parse {}", path.display()))
 }
 
 fn load_run_sheet(path: &Path) -> Result<Vec<RunRow>> {
-    let mut reader = csv::ReaderBuilder::new()
+    let mut reader = ::csv::ReaderBuilder::new()
         .has_headers(true)
         .from_path(path)
         .with_context(|| format!("open run sheet {}", path.display()))?;
     let rows = reader
         .deserialize()
-        .collect::<std::result::Result<Vec<RunRow>, _>>()
+        .collect::<::std::result::Result<Vec<RunRow>, _>>()
         .with_context(|| format!("parse run sheet {}", path.display()))?;
     validate_run_sheet(&rows)?;
     Ok(rows)
@@ -1532,7 +1534,7 @@ fn validate_config(config: &FrozenConfig) -> Result<()> {
         || !config.admission_failures.is_empty()
         || config.published_monotonic_ns == 0
         || !config.published_at_utc.ends_with('Z')
-        || chrono::DateTime::parse_from_rfc3339(&config.published_at_utc)
+        || ::chrono::DateTime::parse_from_rfc3339(&config.published_at_utc)
             .is_err()
     {
         bail!("frozen config publication/admission metadata is invalid");
@@ -1758,7 +1760,7 @@ fn validate_frozen_evidence_files(
         let path = Path::new(relative);
         if path.is_absolute()
             || path.components().any(|component| {
-                !matches!(component, std::path::Component::Normal(_))
+                !matches!(component, ::std::path::Component::Normal(_))
             })
         {
             bail!(
@@ -1849,7 +1851,7 @@ fn direct_confined_evidence_file(
     let relative_path = Path::new(relative);
     if relative_path.is_absolute()
         || relative_path.components().any(|component| {
-            !matches!(component, std::path::Component::Normal(_))
+            !matches!(component, ::std::path::Component::Normal(_))
         })
     {
         bail!("{name} path is not a safe evidence-root-relative path");
@@ -1886,7 +1888,7 @@ fn validate_prefreeze_oracle_evidence(
     if sha256_hex(&bytes) != config.prefreeze_oracle.sha256 {
         bail!("prefreeze-oracle digest differs from frozen identity");
     }
-    let oracle: PrefreezeOracle = serde_json::from_slice(&bytes)
+    let oracle: PrefreezeOracle = ::serde_json::from_slice(&bytes)
         .context("parse prefreeze-oracle evidence")?;
     validate_bound_prefreeze_oracle(&oracle, config)
 }
@@ -2005,7 +2007,7 @@ fn validate_opening_gate_evidence(
     let relative = Path::new(&config.opening_gate.evidence_file);
     if relative.is_absolute()
         || relative.components().any(|component| {
-            !matches!(component, std::path::Component::Normal(_))
+            !matches!(component, ::std::path::Component::Normal(_))
         })
     {
         bail!("opening-gate evidence path is not evidence-root-relative");
@@ -2082,7 +2084,7 @@ fn validate_invocation_round_registration(
         || Path::new(round_id).components().count() != 1
         || Path::new(ledger_path).is_absolute()
         || Path::new(ledger_path).components().any(|component| {
-            !matches!(component, std::path::Component::Normal(_))
+            !matches!(component, ::std::path::Component::Normal(_))
         })
         || Path::new(ledger_path)
             .extension()
@@ -2287,9 +2289,9 @@ fn publish_invocation_round(args: &PublishInvocationRoundArgs) -> Result<()> {
     validate_config(&config)?;
     validate_analytical_client_execution_identity(
         &config,
-        std::env::var("NODE_NAME").ok().as_deref(),
-        std::env::var("HOSTNAME").ok().as_deref(),
-        std::env::var("POD_UID").ok().as_deref(),
+        ::std::env::var("NODE_NAME").ok().as_deref(),
+        ::std::env::var("HOSTNAME").ok().as_deref(),
+        ::std::env::var("POD_UID").ok().as_deref(),
     )?;
     validate_live_counter_interface(&config.network)?;
     validate_measurement_round_ledger(
@@ -2348,7 +2350,7 @@ fn validate_frozen_plan(plan: &FrozenPlan) -> Result<()> {
     {
         bail!("frozen plan contains an empty required sequence");
     }
-    let parameters = serde_json::json!({
+    let parameters = ::serde_json::json!({
         "shipdate_lower_inclusive": "1994-01-01",
         "shipdate_upper_exclusive": "1995-01-01",
         "discount_lower_inclusive": "0.05",
@@ -2383,7 +2385,7 @@ fn validate_frozen_plan(plan: &FrozenPlan) -> Result<()> {
 }
 
 fn validate_frozen_operation(operation: &FrozenOperation) -> Result<()> {
-    let parameters = serde_json::json!({
+    let parameters = ::serde_json::json!({
         "shipdate_lower_inclusive": "1994-01-01",
         "shipdate_upper_exclusive": "1995-01-01",
         "discount_lower_inclusive": "0.05",
@@ -2547,7 +2549,8 @@ fn parse_observation(output: &ProcessOutput) -> Result<ClientObservation> {
             stderr.trim().chars().take(1000).collect::<String>()
         );
     }
-    let mut deserializer = serde_json::Deserializer::from_slice(&output.stdout);
+    let mut deserializer =
+        ::serde_json::Deserializer::from_slice(&output.stdout);
     let observation = ClientObservation::deserialize(&mut deserializer)
         .context("client stdout is not one observation JSON object")?;
     deserializer
@@ -3091,7 +3094,7 @@ fn allowed_peer_shape_is_valid(peers: &[AllowedPeer]) -> bool {
             peer.peer_port > 0
                 && peer
                     .peer_ip
-                    .parse::<std::net::Ipv4Addr>()
+                    .parse::<::std::net::Ipv4Addr>()
                     .is_ok_and(|ip| ip.to_string() == peer.peer_ip)
         })
         && peers.windows(2).all(|pair| {
@@ -3112,7 +3115,7 @@ fn observed_flows_are_exact(
                 && flow.packet_count > 0
                 && flow
                     .peer_ip
-                    .parse::<std::net::Ipv4Addr>()
+                    .parse::<::std::net::Ipv4Addr>()
                     .is_ok_and(|ip| ip.to_string() == flow.peer_ip)
                 && expected.iter().any(|peer| {
                     flow.peer_ip == peer.peer_ip
@@ -3242,10 +3245,10 @@ fn validate_bound_flow_guard(
     let storage_ip = config
         .network
         .storage_pod_ip
-        .parse::<std::net::Ipv4Addr>()
+        .parse::<::std::net::Ipv4Addr>()
         .context("frozen storage PodIP is not IPv4")?;
     if expected.iter().any(|peer| {
-        peer.peer_ip.parse::<std::net::Ipv4Addr>().ok() != Some(storage_ip)
+        peer.peer_ip.parse::<::std::net::Ipv4Addr>().ok() != Some(storage_ip)
     }) || !value.admitted
         || !value.admission_failures.is_empty()
         || value.record_id != row.record_id
@@ -3723,7 +3726,7 @@ fn validate_raw_object(
     {
         bail!("raw record identity/state does not match run sheet");
     }
-    chrono::DateTime::parse_from_rfc3339(&value.completed_at_utc)
+    ::chrono::DateTime::parse_from_rfc3339(&value.completed_at_utc)
         .context("raw completion time is not RFC3339")?;
     if value.result.canonical_scalar.scale != 4
         || value.result.canonical_scalar.signed_scale_4_i64.to_string()
@@ -3838,8 +3841,8 @@ fn validate_raw_object(
     {
         bail!("raw operation differs from frozen operation");
     }
-    if serde_json::to_value(&value.operation)?
-        != serde_json::to_value(&warmup.operation)?
+    if ::serde_json::to_value(&value.operation)?
+        != ::serde_json::to_value(&warmup.operation)?
     {
         bail!("timed raw operation differs from its warm-up operation");
     }
@@ -4082,7 +4085,7 @@ fn atomic_publish<T: Serialize>(final_path: &Path, value: &T) -> Result<()> {
 }
 
 fn serialized_json_line<T: Serialize>(value: &T) -> Result<Vec<u8>> {
-    let mut bytes = serde_json::to_vec(value)?;
+    let mut bytes = ::serde_json::to_vec(value)?;
     bytes.push(b'\n');
     Ok(bytes)
 }
@@ -4096,12 +4099,12 @@ fn rename_noreplace(source: &Path, destination: &Path) -> Result<()> {
     // registered by the evidence contract. It atomically moves the complete
     // partial inode and refuses an existing destination.
     let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
+        ::libc::renameat2(
+            ::libc::AT_FDCWD,
             source.as_ptr(),
-            libc::AT_FDCWD,
+            ::libc::AT_FDCWD,
             destination.as_ptr(),
-            libc::RENAME_NOREPLACE,
+            ::libc::RENAME_NOREPLACE,
         )
     };
     if result != 0 {
@@ -4303,29 +4306,29 @@ fn validate_finalizer_template_locations(
 }
 
 fn json_string<'a>(
-    value: &'a serde_json::Value,
+    value: &'a ::serde_json::Value,
     pointer: &str,
     name: &str,
 ) -> Result<&'a str> {
     value
         .pointer(pointer)
-        .and_then(serde_json::Value::as_str)
+        .and_then(::serde_json::Value::as_str)
         .filter(|value| !value.is_empty())
         .with_context(|| format!("Kubernetes observation omits {name}"))
 }
 
 fn json_array<'a>(
-    value: &'a serde_json::Value,
+    value: &'a ::serde_json::Value,
     pointer: &str,
     name: &str,
-) -> Result<&'a Vec<serde_json::Value>> {
+) -> Result<&'a Vec<::serde_json::Value>> {
     value
         .pointer(pointer)
-        .and_then(serde_json::Value::as_array)
+        .and_then(::serde_json::Value::as_array)
         .with_context(|| format!("Kubernetes observation omits {name}"))
 }
 
-fn ensure_not_deleting(value: &serde_json::Value, name: &str) -> Result<()> {
+fn ensure_not_deleting(value: &::serde_json::Value, name: &str) -> Result<()> {
     if value
         .pointer("/metadata/deletionTimestamp")
         .is_some_and(|value| !value.is_null())
@@ -4336,15 +4339,15 @@ fn ensure_not_deleting(value: &serde_json::Value, name: &str) -> Result<()> {
 }
 
 fn named_list_item<'a>(
-    list: &'a serde_json::Value,
+    list: &'a ::serde_json::Value,
     name: &str,
     kind: &str,
-) -> Result<&'a serde_json::Value> {
+) -> Result<&'a ::serde_json::Value> {
     let matches = json_array(list, "/items", kind)?
         .iter()
         .filter(|item| {
             item.pointer("/metadata/name")
-                .and_then(serde_json::Value::as_str)
+                .and_then(::serde_json::Value::as_str)
                 == Some(name)
         })
         .collect::<Vec<_>>();
@@ -4385,7 +4388,7 @@ fn parse_kubernetes_bytes(value: &str) -> Result<u64> {
 }
 
 fn pod_container_names(
-    pod: &serde_json::Value,
+    pod: &::serde_json::Value,
     pointer: &str,
 ) -> Result<BTreeSet<String>> {
     Ok(json_array(pod, pointer, pointer)?
@@ -4396,7 +4399,7 @@ fn pod_container_names(
         .collect::<Result<_>>()?)
 }
 
-fn pod_restart_count(pod: &serde_json::Value) -> Result<u64> {
+fn pod_restart_count(pod: &::serde_json::Value) -> Result<u64> {
     let required = pod_container_names(pod, "/spec/containers")?;
     let statuses =
         json_array(pod, "/status/containerStatuses", "container statuses")?;
@@ -4409,7 +4412,7 @@ fn pod_restart_count(pod: &serde_json::Value) -> Result<u64> {
         .collect::<Result<BTreeSet<_>>>()?;
     if observed != required
         || statuses.iter().any(|status| {
-            status.pointer("/ready") != Some(&serde_json::Value::Bool(true))
+            status.pointer("/ready") != Some(&::serde_json::Value::Bool(true))
                 || json_string(status, "/imageID", "container image ID")
                     .is_err()
         })
@@ -4433,7 +4436,7 @@ fn pod_restart_count(pod: &serde_json::Value) -> Result<u64> {
                 .checked_add(
                     status
                         .pointer("/restartCount")
-                        .and_then(serde_json::Value::as_u64)
+                        .and_then(::serde_json::Value::as_u64)
                         .context("Pod status omits restartCount")?,
                 )
                 .context("Pod restart count overflow")?;
@@ -4443,7 +4446,7 @@ fn pod_restart_count(pod: &serde_json::Value) -> Result<u64> {
 }
 
 fn validate_ready_pod(
-    pod: &serde_json::Value,
+    pod: &::serde_json::Value,
     name: &str,
     uid: &str,
     node: &str,
@@ -4463,14 +4466,14 @@ fn validate_ready_pod(
         .filter(|condition| {
             condition
                 .pointer("/type")
-                .and_then(serde_json::Value::as_str)
+                .and_then(::serde_json::Value::as_str)
                 == Some("Ready")
         })
         .collect::<Vec<_>>();
     if ready.len() != 1
         || ready[0]
             .pointer("/status")
-            .and_then(serde_json::Value::as_str)
+            .and_then(::serde_json::Value::as_str)
             != Some("True")
     {
         bail!("Pod {name} does not have one true Ready condition");
@@ -4478,7 +4481,10 @@ fn validate_ready_pod(
     pod_restart_count(pod)
 }
 
-fn pod_claim_mounts(pod: &serde_json::Value, claim: &str) -> Result<Vec<bool>> {
+fn pod_claim_mounts(
+    pod: &::serde_json::Value,
+    claim: &str,
+) -> Result<Vec<bool>> {
     let mut volume_names = BTreeSet::new();
     let Some(volumes) = pod.pointer("/spec/volumes") else {
         return Ok(Vec::new());
@@ -4486,7 +4492,7 @@ fn pod_claim_mounts(pod: &serde_json::Value, claim: &str) -> Result<Vec<bool>> {
     for volume in volumes.as_array().context("Pod volumes is not an array")? {
         if volume
             .pointer("/persistentVolumeClaim/claimName")
-            .and_then(serde_json::Value::as_str)
+            .and_then(::serde_json::Value::as_str)
             == Some(claim)
         {
             volume_names.insert(
@@ -4522,7 +4528,7 @@ fn pod_claim_mounts(pod: &serde_json::Value, claim: &str) -> Result<Vec<bool>> {
                     mounts.push(
                         mount
                             .pointer("/readOnly")
-                            .and_then(serde_json::Value::as_bool)
+                            .and_then(::serde_json::Value::as_bool)
                             .unwrap_or(false),
                     );
                 }
@@ -4535,7 +4541,7 @@ fn pod_claim_mounts(pod: &serde_json::Value, claim: &str) -> Result<Vec<bool>> {
     Ok(mounts)
 }
 
-fn pod_has_any_volume_mount(pod: &serde_json::Value) -> Result<bool> {
+fn pod_has_any_volume_mount(pod: &::serde_json::Value) -> Result<bool> {
     for pointer in [
         "/spec/initContainers",
         "/spec/containers",
@@ -4550,7 +4556,7 @@ fn pod_has_any_volume_mount(pod: &serde_json::Value) -> Result<bool> {
         {
             if container
                 .pointer("/volumeMounts")
-                .and_then(serde_json::Value::as_array)
+                .and_then(::serde_json::Value::as_array)
                 .is_some_and(|mounts| !mounts.is_empty())
             {
                 return Ok(true);
@@ -4561,7 +4567,7 @@ fn pod_has_any_volume_mount(pod: &serde_json::Value) -> Result<bool> {
 }
 
 fn pod_container_image_identity(
-    pod: &serde_json::Value,
+    pod: &::serde_json::Value,
     container_name: &str,
 ) -> Result<(String, String)> {
     let containers = json_array(pod, "/spec/containers", "Pod containers")?
@@ -4569,7 +4575,7 @@ fn pod_container_image_identity(
         .filter(|container| {
             container
                 .pointer("/name")
-                .and_then(serde_json::Value::as_str)
+                .and_then(::serde_json::Value::as_str)
                 == Some(container_name)
         })
         .collect::<Vec<_>>();
@@ -4577,7 +4583,9 @@ fn pod_container_image_identity(
         json_array(pod, "/status/containerStatuses", "Pod container statuses")?
             .iter()
             .filter(|status| {
-                status.pointer("/name").and_then(serde_json::Value::as_str)
+                status
+                    .pointer("/name")
+                    .and_then(::serde_json::Value::as_str)
                     == Some(container_name)
             })
             .collect::<Vec<_>>();
@@ -4603,16 +4611,16 @@ fn image_has_version(image: &str, version: &str) -> bool {
 }
 
 struct ControllerSnapshots<'a> {
-    namespace: &'a serde_json::Value,
-    pvcs: &'a serde_json::Value,
-    pv: &'a serde_json::Value,
-    storage_class: &'a serde_json::Value,
-    pods: &'a serde_json::Value,
-    client_node: &'a serde_json::Value,
-    storage_node: &'a serde_json::Value,
-    kubernetes_version: &'a serde_json::Value,
-    rook_operator: &'a serde_json::Value,
-    ceph_cluster: &'a serde_json::Value,
+    namespace: &'a ::serde_json::Value,
+    pvcs: &'a ::serde_json::Value,
+    pv: &'a ::serde_json::Value,
+    storage_class: &'a ::serde_json::Value,
+    pods: &'a ::serde_json::Value,
+    client_node: &'a ::serde_json::Value,
+    storage_node: &'a ::serde_json::Value,
+    kubernetes_version: &'a ::serde_json::Value,
+    rook_operator: &'a ::serde_json::Value,
+    ceph_cluster: &'a ::serde_json::Value,
 }
 
 fn controller_observations_from_snapshots(
@@ -4643,7 +4651,7 @@ fn controller_observations_from_snapshots(
             .iter()
             .any(|item| {
                 item.pointer("/metadata/name")
-                    .and_then(serde_json::Value::as_str)
+                    .and_then(::serde_json::Value::as_str)
                     == Some(rejected)
             })
         {
@@ -4842,7 +4850,7 @@ fn controller_observations_from_snapshots(
         .filter(|container| {
             container
                 .pointer("/name")
-                .and_then(serde_json::Value::as_str)
+                .and_then(::serde_json::Value::as_str)
                 == Some("versitygw-readonly")
         })
         .collect::<Vec<_>>();
@@ -4854,7 +4862,9 @@ fn controller_observations_from_snapshots(
     let versity_status = storage_statuses
         .iter()
         .filter(|status| {
-            status.pointer("/name").and_then(serde_json::Value::as_str)
+            status
+                .pointer("/name")
+                .and_then(::serde_json::Value::as_str)
                 == Some("versitygw-readonly")
         })
         .collect::<Vec<_>>();
@@ -4928,7 +4938,7 @@ fn controller_observations_from_snapshots(
     Ok((resource, environment))
 }
 
-fn kubectl_json(arguments: &[&str]) -> Result<serde_json::Value> {
+fn kubectl_json(arguments: &[&str]) -> Result<::serde_json::Value> {
     let output = Command::new("kubectl")
         .args([
             "--kubeconfig",
@@ -4945,7 +4955,7 @@ fn kubectl_json(arguments: &[&str]) -> Result<serde_json::Value> {
             output.status
         );
     }
-    serde_json::from_slice(&output.stdout)
+    ::serde_json::from_slice(&output.stdout)
         .context("parse controller kubectl JSON observation")
 }
 
@@ -5815,17 +5825,17 @@ fn finalize_capture(args: &FinalizeCaptureArgs) -> Result<()> {
     validate_finalizer_template_locations(args)?;
     let rows = load_run_sheet(&args.run_sheet)?;
     let config_bytes = fs::read(&args.config)?;
-    let config: FrozenConfig =
-        serde_json::from_slice(&config_bytes).context("parse frozen config")?;
+    let config: FrozenConfig = ::serde_json::from_slice(&config_bytes)
+        .context("parse frozen config")?;
     validate_config(&config)?;
     validate_config_for_run_sheet(&config, &rows)?;
     validate_frozen_evidence_files(&config, &args.evidence_dir)?;
     validate_preregistration(&args.ledger_root, &config)?;
     validate_analytical_client_execution_identity(
         &config,
-        std::env::var("NODE_NAME").ok().as_deref(),
-        std::env::var("HOSTNAME").ok().as_deref(),
-        std::env::var("POD_UID").ok().as_deref(),
+        ::std::env::var("NODE_NAME").ok().as_deref(),
+        ::std::env::var("HOSTNAME").ok().as_deref(),
+        ::std::env::var("POD_UID").ok().as_deref(),
     )?;
     validate_live_counter_interface(&config.network)?;
     let _runner_lock = acquire_runner_lock(&args.evidence_dir)?;
@@ -6222,7 +6232,7 @@ fn opening_gate_output_path(
     let relative = Path::new(&template.opening_gate.evidence_file);
     if relative.is_absolute()
         || relative.components().any(|component| {
-            !matches!(component, std::path::Component::Normal(_))
+            !matches!(component, ::std::path::Component::Normal(_))
         })
     {
         bail!("opening-gate output path is not evidence-root-relative");
@@ -6230,7 +6240,7 @@ fn opening_gate_output_path(
     let mut current = evidence_dir.to_path_buf();
     if let Some(parent) = relative.parent() {
         for component in parent.components() {
-            let std::path::Component::Normal(name) = component else {
+            let ::std::path::Component::Normal(name) = component else {
                 bail!("opening-gate output parent is not normal");
             };
             current.push(name);
@@ -6334,14 +6344,14 @@ fn publish_opening_gate(args: &PublishOpeningGateArgs) -> Result<()> {
     validate_opening_gate_template(&template)?;
     let output = opening_gate_output_path(&template, &args.evidence_dir)?;
     ensure_opening_output_absent(&output)?;
-    let pod_name = std::env::var("POD_NAME")
+    let pod_name = ::std::env::var("POD_NAME")
         .ok()
-        .or_else(|| std::env::var("HOSTNAME").ok());
+        .or_else(|| ::std::env::var("HOSTNAME").ok());
     validate_analytical_client_placement_identity(
         &template.placement,
-        std::env::var("NODE_NAME").ok().as_deref(),
+        ::std::env::var("NODE_NAME").ok().as_deref(),
         pod_name.as_deref(),
-        std::env::var("POD_UID").ok().as_deref(),
+        ::std::env::var("POD_UID").ok().as_deref(),
     )?;
     let observation = OpeningGateObservation {
         client_pod_ip: args.observed_client_pod_ip.clone(),
@@ -6368,9 +6378,9 @@ fn publish_opening_gate(args: &PublishOpeningGateArgs) -> Result<()> {
     probe_direct_endpoint(result_return, client_ip)?;
     validate_analytical_client_placement_identity(
         &template.placement,
-        std::env::var("NODE_NAME").ok().as_deref(),
+        ::std::env::var("NODE_NAME").ok().as_deref(),
         pod_name.as_deref(),
-        std::env::var("POD_UID").ok().as_deref(),
+        ::std::env::var("POD_UID").ok().as_deref(),
     )?;
     if current_interface_index("eth0")? != observation.counter_ifindex {
         bail!("counter interface identity changed during opening probes");
@@ -6393,16 +6403,16 @@ fn publish_frozen_config(
     prefreeze_oracle_path: &Path,
     evidence_dir: &Path,
 ) -> Result<()> {
-    let pod_name = std::env::var("POD_NAME")
+    let pod_name = ::std::env::var("POD_NAME")
         .ok()
-        .or_else(|| std::env::var("HOSTNAME").ok());
+        .or_else(|| ::std::env::var("HOSTNAME").ok());
     publish_frozen_config_with_identity(
         template_path,
         prefreeze_oracle_path,
         evidence_dir,
-        std::env::var("NODE_NAME").ok().as_deref(),
+        ::std::env::var("NODE_NAME").ok().as_deref(),
         pod_name.as_deref(),
-        std::env::var("POD_UID").ok().as_deref(),
+        ::std::env::var("POD_UID").ok().as_deref(),
     )
 }
 
@@ -6443,10 +6453,9 @@ fn publish_frozen_config_with_identity(
     let relative_oracle = canonical_oracle
         .strip_prefix(&canonical_root)
         .context("prefreeze-oracle input is outside evidence root")?;
-    if relative_oracle
-        .components()
-        .any(|component| !matches!(component, std::path::Component::Normal(_)))
-    {
+    if relative_oracle.components().any(|component| {
+        !matches!(component, ::std::path::Component::Normal(_))
+    }) {
         bail!("prefreeze-oracle input has a non-normal relative path");
     }
     let relative_oracle = relative_oracle
@@ -6455,7 +6464,7 @@ fn publish_frozen_config_with_identity(
         .to_owned();
     let oracle_bytes =
         fs::read(&canonical_oracle).context("read prefreeze-oracle input")?;
-    let oracle: PrefreezeOracle = serde_json::from_slice(&oracle_bytes)
+    let oracle: PrefreezeOracle = ::serde_json::from_slice(&oracle_bytes)
         .context("parse prefreeze-oracle input")?;
     let opening_gate_path = opening_gate_output_path(&template, evidence_dir)?;
     require_direct_regular_file(
@@ -6641,7 +6650,7 @@ fn existing_prefix(
 }
 
 fn validate_bc_identity(rows: &[RunRow], evidence_dir: &Path) -> Result<()> {
-    let mut baseline: Option<(String, serde_json::Value)> = None;
+    let mut baseline: Option<(String, ::serde_json::Value)> = None;
     for row in rows {
         let path = evidence_dir
             .join("raw")
@@ -6654,7 +6663,7 @@ fn validate_bc_identity(rows: &[RunRow], evidence_dir: &Path) -> Result<()> {
             record.path.as_str(),
             "B-wasm-serial" | "C-wasm-batch" | "C-wasm-edma"
         ) {
-            let mut operation = serde_json::to_value(&record.operation)?;
+            let mut operation = ::serde_json::to_value(&record.operation)?;
             operation
                 .as_object_mut()
                 .context("offload operation is not an object")?
@@ -6791,9 +6800,9 @@ fn run(args: RunArgs) -> Result<()> {
     validate_frozen_evidence_files(&config, &args.evidence_dir)?;
     validate_analytical_client_execution_identity(
         &config,
-        std::env::var("NODE_NAME").ok().as_deref(),
-        std::env::var("HOSTNAME").ok().as_deref(),
-        std::env::var("POD_UID").ok().as_deref(),
+        ::std::env::var("NODE_NAME").ok().as_deref(),
+        ::std::env::var("HOSTNAME").ok().as_deref(),
+        ::std::env::var("POD_UID").ok().as_deref(),
     )?;
     validate_live_counter_interface(&config.network)?;
     let round: InvocationRoundEvidence = read_json(&args.round_evidence)?;
@@ -7242,7 +7251,7 @@ mod tests {
                     "l_quantity".to_owned(),
                     "l_extendedprice".to_owned(),
                 ],
-                query_parameters: serde_json::json!({
+                query_parameters: ::serde_json::json!({
                     "shipdate_lower_inclusive": "1994-01-01",
                     "shipdate_upper_exclusive": "1995-01-01",
                     "discount_lower_inclusive": "0.05",
@@ -7258,7 +7267,7 @@ mod tests {
             },
             operation: FrozenOperation {
                 logical_operation_id: "tpch-q6-derived".to_owned(),
-                query_parameters: serde_json::json!({
+                query_parameters: ::serde_json::json!({
                     "shipdate_lower_inclusive": "1994-01-01",
                     "shipdate_upper_exclusive": "1995-01-01",
                     "discount_lower_inclusive": "0.05",
@@ -7269,7 +7278,7 @@ mod tests {
                     "l_extendedprice".to_owned(),
                     "l_discount".to_owned(),
                 ],
-                predicate: serde_json::json!({
+                predicate: ::serde_json::json!({
                     "shipdate_lower_inclusive": "1994-01-01",
                     "shipdate_upper_exclusive": "1995-01-01",
                     "discount_lower_inclusive": "0.05",
@@ -7654,7 +7663,7 @@ mod tests {
     ) {
         let path = root.join(&config.prefreeze_oracle.evidence_file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut bytes = serde_json::to_vec(oracle).unwrap();
+        let mut bytes = ::serde_json::to_vec(oracle).unwrap();
         bytes.push(b'\n');
         fs::write(&path, &bytes).unwrap();
         config.prefreeze_oracle.sha256 = sha256_hex(&bytes);
@@ -7719,8 +7728,8 @@ mod tests {
         let isolation = root.join(&config.resource_isolation.evidence_file);
         fs::create_dir_all(isolation.parent().unwrap()).unwrap();
         let isolation_identities =
-            std::iter::once(config.resource_isolation.namespace.as_str())
-                .chain(std::iter::once(
+            ::std::iter::once(config.resource_isolation.namespace.as_str())
+                .chain(::std::iter::once(
                     config.resource_isolation.persistent_volume_claim.as_str(),
                 ))
                 .chain(
@@ -7786,7 +7795,7 @@ mod tests {
             snat_observed: false,
             dnat_observed: false,
         };
-        fs::write(opening, serde_json::to_vec(&value).unwrap()).unwrap();
+        fs::write(opening, ::serde_json::to_vec(&value).unwrap()).unwrap();
     }
 
     fn invocation_round(id: &str, start: f64) -> InvocationRoundEvidence {
@@ -7892,10 +7901,10 @@ mod tests {
         node: &str,
         ip: &str,
         storage_claim: Option<&str>,
-    ) -> serde_json::Value {
+    ) -> ::serde_json::Value {
         let storage = storage_claim.is_some();
         let containers = if storage {
-            serde_json::json!([
+            ::serde_json::json!([
                 {
                     "name": "versitygw-readonly",
                     "image": "docker.io/versity/versitygw:v1.4.1@sha256:abc",
@@ -7908,10 +7917,10 @@ mod tests {
                 }
             ])
         } else {
-            serde_json::json!([{"name": "client", "image": "indis26/client:r09"}])
+            ::serde_json::json!([{"name": "client", "image": "indis26/client:r09"}])
         };
         let statuses = if storage {
-            serde_json::json!([
+            ::serde_json::json!([
                 {
                     "name": "versitygw-readonly",
                     "ready": true,
@@ -7926,14 +7935,14 @@ mod tests {
                 }
             ])
         } else {
-            serde_json::json!([{
+            ::serde_json::json!([{
                 "name": "client",
                 "ready": true,
                 "restartCount": 0,
                 "imageID": "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
             }])
         };
-        let mut pod = serde_json::json!({
+        let mut pod = ::serde_json::json!({
             "metadata": {"name": name, "uid": uid},
             "spec": {"nodeName": node, "containers": containers},
             "status": {
@@ -7950,7 +7959,7 @@ mod tests {
                 .unwrap()
                 .insert(
                     "initContainers".to_owned(),
-                    serde_json::json!([{
+                    ::serde_json::json!([{
                         "name": "verify",
                         "volumeMounts": [{"name": "lake", "readOnly": true}]
                     }]),
@@ -7961,7 +7970,7 @@ mod tests {
                 .unwrap()
                 .insert(
                     "volumes".to_owned(),
-                    serde_json::json!([{
+                    ::serde_json::json!([{
                         "name": "lake",
                         "persistentVolumeClaim": {"claimName": claim}
                     }]),
@@ -7972,7 +7981,7 @@ mod tests {
                 .unwrap()
                 .insert(
                     "initContainerStatuses".to_owned(),
-                    serde_json::json!([{"name": "verify", "restartCount": 0}]),
+                    ::serde_json::json!([{"name": "verify", "restartCount": 0}]),
                 );
         }
         pod
@@ -7982,27 +7991,27 @@ mod tests {
     fn controller_snapshot_values(
         config: &FrozenConfig,
     ) -> (
-        serde_json::Value,
-        serde_json::Value,
-        serde_json::Value,
-        serde_json::Value,
-        serde_json::Value,
-        serde_json::Value,
-        serde_json::Value,
-        serde_json::Value,
-        serde_json::Value,
-        serde_json::Value,
+        ::serde_json::Value,
+        ::serde_json::Value,
+        ::serde_json::Value,
+        ::serde_json::Value,
+        ::serde_json::Value,
+        ::serde_json::Value,
+        ::serde_json::Value,
+        ::serde_json::Value,
+        ::serde_json::Value,
+        ::serde_json::Value,
     ) {
         let isolation = &config.resource_isolation;
         let placement = &config.placement;
         (
-            serde_json::json!({
+            ::serde_json::json!({
                 "metadata": {
                     "name": isolation.namespace,
                     "uid": isolation.namespace_uid
                 }
             }),
-            serde_json::json!({
+            ::serde_json::json!({
                 "items": [{
                     "metadata": {
                         "name": isolation.persistent_volume_claim,
@@ -8017,7 +8026,7 @@ mod tests {
                     "status": {"phase": "Bound"}
                 }]
             }),
-            serde_json::json!({
+            ::serde_json::json!({
                 "metadata": {"name": isolation.pv_name, "uid": isolation.pv_uid},
                 "spec": {
                     "storageClassName": isolation.storage_class,
@@ -8030,8 +8039,8 @@ mod tests {
                 },
                 "status": {"phase": "Bound"}
             }),
-            serde_json::json!({"metadata": {"name": isolation.storage_class}}),
-            serde_json::json!({
+            ::serde_json::json!({"metadata": {"name": isolation.storage_class}}),
+            ::serde_json::json!({
                 "items": [
                     pod_snapshot(
                         &placement.client_pod_name,
@@ -8049,28 +8058,28 @@ mod tests {
                     )
                 ]
             }),
-            serde_json::json!({
+            ::serde_json::json!({
                 "metadata": {"name": placement.client_node},
                 "status": {"nodeInfo": {
                     "osImage": "Ubuntu 24.04.1 LTS",
                     "kernelVersion": "6.14.0-35-generic"
                 }}
             }),
-            serde_json::json!({
+            ::serde_json::json!({
                 "metadata": {"name": placement.storage_node},
                 "status": {"nodeInfo": {
                     "osImage": "Ubuntu 24.04.4 LTS",
                     "kernelVersion": "6.17.0-35-generic"
                 }}
             }),
-            serde_json::json!({"serverVersion": {"gitVersion": "v1.34.3"}}),
-            serde_json::json!({
+            ::serde_json::json!({"serverVersion": {"gitVersion": "v1.34.3"}}),
+            ::serde_json::json!({
                 "spec": {"template": {"spec": {"containers": [{
                     "name": "rook-ceph-operator",
                     "image": "docker.io/rook/ceph:v1.19.0"
                 }]}}}
             }),
-            serde_json::json!({
+            ::serde_json::json!({
                 "spec": {"cephVersion": {"image": "quay.io/ceph/ceph:v19.2.1"}}
             }),
         )
@@ -8148,7 +8157,7 @@ mod tests {
 
     #[test]
     fn r10_frozen_evidence_uses_dynamic_resource_identities_and_depth() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let mut config = config_r10();
         let oracle = prefreeze_oracle(&config);
         assert_eq!(oracle.result_return_depth, 8);
@@ -8203,7 +8212,7 @@ mod tests {
 
     #[test]
     fn missing_prefreeze_oracle_is_rejected() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let config = config();
         assert!(
             validate_prefreeze_oracle_evidence(&config, directory.path())
@@ -8213,7 +8222,7 @@ mod tests {
 
     #[test]
     fn tampered_prefreeze_oracle_is_rejected_by_digest() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let mut config = config();
         let oracle = prefreeze_oracle(&config);
         write_and_bind_prefreeze_oracle(directory.path(), &mut config, &oracle);
@@ -8232,7 +8241,7 @@ mod tests {
 
     #[test]
     fn mismatched_prefreeze_oracle_plan_or_scalar_is_rejected() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let mut config = config();
         let mut oracle = prefreeze_oracle(&config);
         oracle.expected_canonical_scaled_integer = "170001".to_owned();
@@ -8254,7 +8263,7 @@ mod tests {
 
     #[test]
     fn prefreeze_oracle_requires_strict_v4_flow_guard() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let mut config = config();
         let mut oracle = prefreeze_oracle(&config);
         oracle.flow_guard = None;
@@ -8267,7 +8276,7 @@ mod tests {
 
     #[test]
     fn publisher_derives_and_atomically_seals_frozen_config() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let root = directory.path();
         let mut config = config();
         config.network.counter_ifindex =
@@ -8288,7 +8297,7 @@ mod tests {
         )
         .unwrap();
         let template_path = root.join("FROZEN-CONFIG-TEMPLATE.json");
-        fs::write(&template_path, serde_json::to_vec(&template).unwrap())
+        fs::write(&template_path, ::serde_json::to_vec(&template).unwrap())
             .unwrap();
         let oracle_path = root.join(&config.prefreeze_oracle.evidence_file);
 
@@ -8529,19 +8538,21 @@ mod tests {
     #[test]
     fn opening_gate_template_rejects_nested_unknown_fields() {
         let template = template_from_config(&config());
-        let mut value = serde_json::to_value(template).unwrap();
+        let mut value = ::serde_json::to_value(template).unwrap();
         value
             .get_mut("network")
             .unwrap()
             .as_object_mut()
             .unwrap()
-            .insert("counter_ifndex".to_owned(), serde_json::json!(2));
-        assert!(serde_json::from_value::<FrozenConfigTemplate>(value).is_err());
+            .insert("counter_ifndex".to_owned(), ::serde_json::json!(2));
+        assert!(
+            ::serde_json::from_value::<FrozenConfigTemplate>(value).is_err()
+        );
     }
 
     #[test]
     fn opening_gate_output_is_direct_confined_and_no_replace() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let root = directory.path();
         fs::create_dir(root.join("frozen")).unwrap();
         let mut template = template_from_config(&config());
@@ -8564,11 +8575,11 @@ mod tests {
 
     #[test]
     fn opening_gate_rejects_symlink_parent_and_existing_partial() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let root = directory.path();
         let outside = root.join("outside");
         fs::create_dir(&outside).unwrap();
-        std::os::unix::fs::symlink(&outside, root.join("frozen")).unwrap();
+        ::std::os::unix::fs::symlink(&outside, root.join("frozen")).unwrap();
         let template = template_from_config(&config());
         assert!(opening_gate_output_path(&template, root).is_err());
 
@@ -8583,7 +8594,7 @@ mod tests {
         let real_template = root.join("template.json");
         let template_link = root.join("template-link.json");
         fs::write(&real_template, b"{}\n").unwrap();
-        std::os::unix::fs::symlink(&real_template, &template_link).unwrap();
+        ::std::os::unix::fs::symlink(&real_template, &template_link).unwrap();
         assert!(
             require_direct_regular_file(
                 &template_link,
@@ -8652,13 +8663,13 @@ mod tests {
 
     #[test]
     fn opening_gate_direct_endpoint_probe_is_live_and_exact() {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = ::std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = listener.local_addr().unwrap();
         let accept = thread::spawn(move || listener.accept().unwrap());
         probe_direct_endpoint(endpoint, "127.0.0.1".parse().unwrap()).unwrap();
         accept.join().unwrap();
 
-        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let closed = ::std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let closed_endpoint = closed.local_addr().unwrap();
         drop(closed);
         assert!(
@@ -8744,7 +8755,7 @@ mod tests {
 
     #[test]
     fn invocation_round_requires_exact_active_bound_ledger() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let config = config();
         let path = directory.path().join("TIME-LEDGER-ROUND-23.md");
         let ledger = format!(
@@ -8799,7 +8810,7 @@ mod tests {
 
     #[test]
     fn invocation_round_publication_is_exact_and_no_replace() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let evidence_dir = directory.path().join("evidence/final");
         fs::create_dir_all(evidence_dir.join("rounds")).unwrap();
         let config = config();
@@ -8893,11 +8904,12 @@ mod tests {
         assert!(value.admission_failures.contains(&"identity".to_owned()));
         assert!(validate_flow_guard(&value).is_err());
 
-        let mut legacy_json = serde_json::to_value(flow(row, &config)).unwrap();
+        let mut legacy_json =
+            ::serde_json::to_value(flow(row, &config)).unwrap();
         let object = legacy_json.as_object_mut().unwrap();
         object.insert(
             "schema_version".to_owned(),
-            serde_json::json!("indis26.flow-guard.v2"),
+            ::serde_json::json!("indis26.flow-guard.v2"),
         );
         object.remove("packet_classification");
         for observed in object
@@ -8908,15 +8920,15 @@ mod tests {
         {
             observed.as_object_mut().unwrap().remove("packet_count");
         }
-        assert!(serde_json::from_value::<FlowGuard>(legacy_json).is_err());
+        assert!(::serde_json::from_value::<FlowGuard>(legacy_json).is_err());
 
         let mut hidden_field =
-            serde_json::to_value(flow(row, &config)).unwrap();
+            ::serde_json::to_value(flow(row, &config)).unwrap();
         hidden_field
             .as_object_mut()
             .unwrap()
-            .insert("unclassified_packets".to_owned(), serde_json::json!(0));
-        assert!(serde_json::from_value::<FlowGuard>(hidden_field).is_err());
+            .insert("unclassified_packets".to_owned(), ::serde_json::json!(0));
+        assert!(::serde_json::from_value::<FlowGuard>(hidden_field).is_err());
     }
 
     #[test]
@@ -9253,7 +9265,7 @@ mod tests {
 
     #[test]
     fn frozen_config_and_artifact_directories_share_one_root() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let root = directory.path();
         let config_path = root.join("FROZEN-CONFIG.json");
         fs::write(&config_path, b"{}\n").unwrap();
@@ -9323,13 +9335,13 @@ mod tests {
 
     #[test]
     fn atomic_final_cannot_be_replaced() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let path = directory.path().join("evidence.json");
-        let original = serde_json::json!({"complete": true});
+        let original = ::serde_json::json!({"complete": true});
         atomic_publish(&path, &original).unwrap();
         let original_bytes = fs::read(&path).unwrap();
         assert!(
-            atomic_publish(&path, &serde_json::json!({"complete": false}))
+            atomic_publish(&path, &::serde_json::json!({"complete": false}))
                 .is_err()
         );
         assert_eq!(fs::read(&path).unwrap(), original_bytes);
@@ -9338,10 +9350,10 @@ mod tests {
 
     #[test]
     fn support_publication_resumes_only_exact_bytes_without_overwrite() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let path = directory.path().join("resource-final.json");
         let partial = directory.path().join("resource-final.json.partial");
-        let value = serde_json::json!({"complete": true, "sequence": 7});
+        let value = ::serde_json::json!({"complete": true, "sequence": 7});
         fs::write(&partial, serialized_json_line(&value).unwrap()).unwrap();
 
         publish_or_verify_exact(&path, &value).unwrap();
@@ -9353,7 +9365,7 @@ mod tests {
         assert!(
             publish_or_verify_exact(
                 &path,
-                &serde_json::json!({"complete": true, "sequence": 8}),
+                &::serde_json::json!({"complete": true, "sequence": 8}),
             )
             .is_err()
         );
@@ -9362,7 +9374,7 @@ mod tests {
 
     #[test]
     fn runner_lock_rejects_live_owner_and_recovers_dead_owner() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let first = acquire_runner_lock(directory.path()).unwrap();
         assert!(acquire_runner_lock(directory.path()).is_err());
         drop(first);
@@ -9486,7 +9498,7 @@ mod tests {
         ) = controller_snapshot_values(&config);
         pods.pointer_mut("/items/1/status/containerStatuses/0/restartCount")
             .unwrap()
-            .clone_from(&serde_json::json!(1));
+            .clone_from(&::serde_json::json!(1));
         let snapshots = ControllerSnapshots {
             namespace: &namespace,
             pvcs: &pvcs,
@@ -9515,7 +9527,7 @@ mod tests {
             .unwrap()
             .as_array_mut()
             .unwrap()
-            .push(serde_json::json!({
+            .push(::serde_json::json!({
                 "metadata": {"name": config.resource_isolation.rejected_prior_resources[0]}
             }));
         let snapshots = ControllerSnapshots {
@@ -9629,7 +9641,7 @@ mod tests {
 
     #[test]
     fn capture_round_template_reads_closed_measurement_and_closure_ledgers() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let measurement_path = directory.path().join("measurement.md");
         let closure_path = directory.path().join("closure.md");
         fs::write(
@@ -9693,7 +9705,7 @@ mod tests {
 
     #[test]
     fn ledger_parser_rejects_duplicate_labels_nonclosure_and_multiple_charge() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let path = directory.path().join("round.md");
         let registration = CaptureRoundRegistration {
             round_id: "round-23".to_owned(),
@@ -9744,7 +9756,7 @@ mod tests {
 
     #[test]
     fn ledger_parser_enforces_utc_interval_and_cross_round_order() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let path = directory.path().join("round.md");
         let registration = CaptureRoundRegistration {
             round_id: "round-23".to_owned(),
@@ -9816,7 +9828,7 @@ mod tests {
 
     #[test]
     fn finalizer_layout_matches_analyzer_campaign_root() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let ledger_root = directory.path();
         let evidence_dir = ledger_root.join("evidence/final");
         fs::create_dir_all(&evidence_dir).unwrap();

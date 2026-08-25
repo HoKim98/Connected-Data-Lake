@@ -11,7 +11,7 @@
 #  Commands:
 #    list                 list all experiments (this help)
 #    config               print the current (env-overridable) node configuration
-#    build                build the runner + exp-* bins (production) + native tools
+#    build                build the runner + exp-* bins (bench) + native tools
 #    stats                intra-node statistical suite  -> raw/*.csv
 #    localbw              local memory bandwidth (n>=30, traceable)  -> raw/membw_localbw.csv
 #    validate             independent-validation suite (V1..V5)     [needs runner]
@@ -32,7 +32,7 @@ export EXP_BUILD="${EXP_BUILD:-$REPO/target/exp-build}"
 export EXP_WORK="${EXP_WORK:-$EXP_BUILD/work}"
 ANALYSIS_SCRIPTS="$REPO/contrib/cxl-experiments/scripts"
 SHELL_SCRIPTS="$REPO/hack/cxl-experiments/scripts"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"
 
 # ── two-node config — PLACEHOLDERS; override all of these for your cluster ───────
 export PEER_HOST="${PEER_HOST:-myhost2}"            # ssh target of the consumer node
@@ -67,8 +67,8 @@ case "$cmd" in
     echo "LOCAL_RDMA_DEV=$LOCAL_RDMA_DEV  PEER_RDMA_DEV=$PEER_RDMA_DEV  GID_IDX=$GID_IDX"
     ;;
   build)
-    echo "== building cxl-guest-runner + exp-* bins (production profile) =="
-    cargo build --profile production -p demo-cxl-guest-runner -p cxl-experiments 2>&1 | tail -2
+    echo "== building cxl-guest-runner + exp-* bins (bench profile) =="
+    cargo build --profile bench -p demo-cxl-guest-runner -p cxl-experiments 2>&1 | tail -2
     echo "== building native tools (rdma_xfer, cxl_emu) =="
     gcc -O2 "$REPO/contrib/cxl-experiments/src/native/rdma_xfer.c" -o "$EXP_BUILD/rdma_xfer" -libverbs 2>/dev/null && echo "  rdma_xfer OK" || echo "  rdma_xfer SKIP (no libibverbs-dev)"
     gcc -O2 "$REPO/contrib/cxl-experiments/src/native/cxl_emu.c" -o "$EXP_BUILD/cxl_emu" -libverbs -lpthread 2>/dev/null && echo "  cxl_emu OK" || echo "  cxl_emu SKIP (no libibverbs-dev)"
@@ -81,7 +81,7 @@ case "$cmd" in
   xnode)     need_peer; bash "$SHELL_SCRIPTS/dist_xnode_transfer.sh" "${arg:-rdma}" ;;
   emu)       need_peer; bash "$SHELL_SCRIPTS/dist_cxl_emu.sh" "${arg:-rdma}" ;;
   all-local)
-    [ -x "$RUN" ] || cargo build --profile production -p demo-cxl-guest-runner -p cxl-experiments 2>&1 | tail -1
+    [ -x "$RUN" ] || cargo build --profile bench -p demo-cxl-guest-runner -p cxl-experiments 2>&1 | tail -1
     bash "$SHELL_SCRIPTS/run_experiments.sh" && bash "$SHELL_SCRIPTS/measure_localbw.sh" && bash "$SHELL_SCRIPTS/validate_experiments.sh" && \
     bash "$SHELL_SCRIPTS/validate_v3b_cpuscaling.sh" && bash "$SHELL_SCRIPTS/validate_v5_foldcost.sh" && \
     python3 "$ANALYSIS_SCRIPTS/analyze.py" && python3 "$ANALYSIS_SCRIPTS/analyze_dist.py"

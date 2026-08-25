@@ -45,17 +45,6 @@ impl Error {
         }
     }
 
-    /// Creates a module-level error.
-    #[inline]
-    pub const fn module(kind: ErrorKind) -> Self {
-        Self {
-            function: None,
-            instruction: None,
-            kind,
-            offset: None,
-        }
-    }
-
     /// Creates an instruction-level verification error.
     #[inline]
     pub const fn instruction(
@@ -66,6 +55,17 @@ impl Error {
         Self {
             function: Some(function),
             instruction: Some(instruction),
+            kind,
+            offset: None,
+        }
+    }
+
+    /// Creates a module-level error.
+    #[inline]
+    pub const fn module(kind: ErrorKind) -> Self {
+        Self {
+            function: None,
+            instruction: None,
             kind,
             offset: None,
         }
@@ -96,7 +96,7 @@ impl Error {
     }
 }
 
-impl core::error::Error for Error {}
+impl ::core::error::Error for Error {}
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -114,8 +114,8 @@ impl fmt::Display for Error {
     }
 }
 
-impl From<polyasm_format::Error> for Error {
-    fn from(error: polyasm_format::Error) -> Self {
+impl From<::polyasm_format::Error> for Error {
+    fn from(error: ::polyasm_format::Error) -> Self {
         use polyasm_format::ErrorKind as WireErrorKind;
 
         let kind = match error.kind() {

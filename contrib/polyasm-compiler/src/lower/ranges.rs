@@ -18,7 +18,7 @@ pub(super) struct ValueRange {
 
 impl ValueRange {
     #[inline]
-    fn exact(ty: polyasm::ValueType, value: u64) -> Self {
+    fn exact(ty: ::polyasm::ValueType, value: u64) -> Self {
         let bits = ty.bytes() as u8 * 8;
         let value = value & value_mask(bits);
         Self {
@@ -29,7 +29,7 @@ impl ValueRange {
     }
 
     #[inline]
-    fn top(ty: polyasm::ValueType) -> Self {
+    fn top(ty: ::polyasm::ValueType) -> Self {
         let bits = ty.bytes() as u8 * 8;
         Self {
             bits,
@@ -76,7 +76,7 @@ pub(super) fn exact_register(
 }
 
 pub(super) fn analyze_ranges(
-    function: &polyasm::Function,
+    function: &::polyasm::Function,
     starts: &[u32],
     memory_pages: Option<u32>,
 ) -> Result<Option<Vec<Option<Vec<ValueRange>>>>> {
@@ -133,7 +133,7 @@ pub(super) fn analyze_ranges(
 }
 
 fn range_successors(
-    function: &polyasm::Function,
+    function: &::polyasm::Function,
     starts: &[u32],
     block: usize,
     ranges: &[ValueRange],
@@ -156,10 +156,10 @@ fn range_successors(
             .ok_or(Error::new(ErrorKind::InvalidControlFlow))
     };
     match instruction.opcode {
-        polyasm::Opcode::Branch => {
+        ::polyasm::Opcode::Branch => {
             Ok([Some(target(instruction.immediate)?), None])
         }
-        polyasm::Opcode::BranchIf => {
+        ::polyasm::Opcode::BranchIf => {
             let when_true = target(instruction.immediate)?;
             let when_false = fallthrough()?;
             match exact_register(Some(ranges), instruction.src0) {
@@ -168,9 +168,9 @@ fn range_successors(
                 None => Ok([Some(when_true), Some(when_false)]),
             }
         }
-        polyasm::Opcode::PortableFallback
-        | polyasm::Opcode::Return
-        | polyasm::Opcode::Trap => Ok([None, None]),
+        ::polyasm::Opcode::PortableFallback
+        | ::polyasm::Opcode::Return
+        | ::polyasm::Opcode::Trap => Ok([None, None]),
         _ if block + 1 < starts.len() => Ok([Some(block + 1), None]),
         _ => Err(Error::new(ErrorKind::InvalidControlFlow)),
     }
@@ -195,8 +195,8 @@ fn merge_range_entry(
 }
 
 pub(super) fn transfer_ranges(
-    function: &polyasm::Function,
-    instruction: &polyasm::Instruction,
+    function: &::polyasm::Function,
+    instruction: &::polyasm::Instruction,
     ranges: &mut [ValueRange],
     memory_pages: Option<u32>,
 ) -> Result<()> {
@@ -284,7 +284,7 @@ pub(super) fn transfer_ranges(
         | P::AtomicXorBig
         | P::Call
         | P::Syscall => {
-            (instruction.dst != polyasm::UNUSED_REGISTER).then(|| {
+            (instruction.dst != ::polyasm::UNUSED_REGISTER).then(|| {
                 ValueRange::top(function.registers()[instruction.dst as usize])
             })
         }
@@ -313,12 +313,12 @@ pub(super) fn transfer_ranges(
     Ok(())
 }
 
-fn unary_range(opcode: polyasm::Opcode, input: ValueRange) -> ValueRange {
+fn unary_range(opcode: ::polyasm::Opcode, input: ValueRange) -> ValueRange {
     let mask = value_mask(input.bits);
     if input.is_exact() {
         let value = match opcode {
-            polyasm::Opcode::Neg => 0_u64.wrapping_sub(input.min) & mask,
-            polyasm::Opcode::Not => !input.min & mask,
+            ::polyasm::Opcode::Neg => 0_u64.wrapping_sub(input.min) & mask,
+            ::polyasm::Opcode::Not => !input.min & mask,
             _ => return input,
         };
         return ValueRange {
@@ -328,12 +328,12 @@ fn unary_range(opcode: polyasm::Opcode, input: ValueRange) -> ValueRange {
         };
     }
     match opcode {
-        polyasm::Opcode::Not => ValueRange {
+        ::polyasm::Opcode::Not => ValueRange {
             min: mask ^ input.max,
             max: mask ^ input.min,
             ..input
         },
-        polyasm::Opcode::Neg if input.min != 0 => {
+        ::polyasm::Opcode::Neg if input.min != 0 => {
             let modulus = 1_u128 << input.bits;
             ValueRange {
                 min: (modulus - u128::from(input.max)) as u64,
@@ -341,7 +341,7 @@ fn unary_range(opcode: polyasm::Opcode, input: ValueRange) -> ValueRange {
                 ..input
             }
         }
-        polyasm::Opcode::Neg => ValueRange {
+        ::polyasm::Opcode::Neg => ValueRange {
             min: 0,
             max: mask,
             ..input
@@ -351,8 +351,8 @@ fn unary_range(opcode: polyasm::Opcode, input: ValueRange) -> ValueRange {
 }
 
 fn binary_range(
-    opcode: polyasm::Opcode,
-    ty: polyasm::ValueType,
+    opcode: ::polyasm::Opcode,
+    ty: ::polyasm::ValueType,
     lhs: ValueRange,
     rhs: ValueRange,
 ) -> ValueRange {
@@ -373,40 +373,40 @@ fn binary_range(
         })
     };
     match opcode {
-        polyasm::Opcode::Add => bounded(
+        ::polyasm::Opcode::Add => bounded(
             u128::from(lhs.min) + u128::from(rhs.min),
             u128::from(lhs.max) + u128::from(rhs.max),
         ),
-        polyasm::Opcode::Sub if lhs.min >= rhs.max => bounded(
+        ::polyasm::Opcode::Sub if lhs.min >= rhs.max => bounded(
             u128::from(lhs.min - rhs.max),
             u128::from(lhs.max - rhs.min),
         ),
-        polyasm::Opcode::Mul => bounded(
+        ::polyasm::Opcode::Mul => bounded(
             u128::from(lhs.min) * u128::from(rhs.min),
             u128::from(lhs.max) * u128::from(rhs.max),
         ),
-        polyasm::Opcode::And => Some(ValueRange {
+        ::polyasm::Opcode::And => Some(ValueRange {
             bits: lhs.bits,
             min: 0,
             max: lhs.max.min(rhs.max),
         }),
-        polyasm::Opcode::Or | polyasm::Opcode::Xor => Some(ValueRange {
+        ::polyasm::Opcode::Or | ::polyasm::Opcode::Xor => Some(ValueRange {
             bits: lhs.bits,
             min: 0,
             max: covering_mask(lhs.max) | covering_mask(rhs.max),
         }),
-        polyasm::Opcode::Div if !ty.is_signed() && rhs.min != 0 => bounded(
+        ::polyasm::Opcode::Div if !ty.is_signed() && rhs.min != 0 => bounded(
             u128::from(lhs.min / rhs.max),
             u128::from(lhs.max / rhs.min),
         ),
-        polyasm::Opcode::Rem if !ty.is_signed() && rhs.min != 0 => {
+        ::polyasm::Opcode::Rem if !ty.is_signed() && rhs.min != 0 => {
             bounded(0, u128::from(lhs.max.min(rhs.max - 1)))
         }
-        polyasm::Opcode::ShiftLeft if rhs.is_exact() => {
+        ::polyasm::Opcode::ShiftLeft if rhs.is_exact() => {
             let shift = (rhs.min as u32) & u32::from(lhs.bits - 1);
             bounded(u128::from(lhs.min) << shift, u128::from(lhs.max) << shift)
         }
-        polyasm::Opcode::ShiftRight if rhs.is_exact() && !ty.is_signed() => {
+        ::polyasm::Opcode::ShiftRight if rhs.is_exact() && !ty.is_signed() => {
             let shift = (rhs.min as u32) & u32::from(lhs.bits - 1);
             bounded(u128::from(lhs.min >> shift), u128::from(lhs.max >> shift))
         }
@@ -416,9 +416,9 @@ fn binary_range(
 }
 
 fn compare_range(
-    opcode: polyasm::Opcode,
-    operand_ty: polyasm::ValueType,
-    result_ty: polyasm::ValueType,
+    opcode: ::polyasm::Opcode,
+    operand_ty: ::polyasm::ValueType,
+    result_ty: ::polyasm::ValueType,
     lhs: ValueRange,
     rhs: ValueRange,
 ) -> ValueRange {
@@ -431,32 +431,32 @@ fn compare_range(
     }
     let bits = operand_ty.bytes() as u8 * 8;
     let value = match opcode {
-        polyasm::Opcode::CompareEq => lhs.min == rhs.min,
-        polyasm::Opcode::CompareNe => lhs.min != rhs.min,
-        polyasm::Opcode::CompareGe if operand_ty.is_signed() => {
+        ::polyasm::Opcode::CompareEq => lhs.min == rhs.min,
+        ::polyasm::Opcode::CompareNe => lhs.min != rhs.min,
+        ::polyasm::Opcode::CompareGe if operand_ty.is_signed() => {
             signed_value(lhs.min, bits) >= signed_value(rhs.min, bits)
         }
-        polyasm::Opcode::CompareGt if operand_ty.is_signed() => {
+        ::polyasm::Opcode::CompareGt if operand_ty.is_signed() => {
             signed_value(lhs.min, bits) > signed_value(rhs.min, bits)
         }
-        polyasm::Opcode::CompareLe if operand_ty.is_signed() => {
+        ::polyasm::Opcode::CompareLe if operand_ty.is_signed() => {
             signed_value(lhs.min, bits) <= signed_value(rhs.min, bits)
         }
-        polyasm::Opcode::CompareLt if operand_ty.is_signed() => {
+        ::polyasm::Opcode::CompareLt if operand_ty.is_signed() => {
             signed_value(lhs.min, bits) < signed_value(rhs.min, bits)
         }
-        polyasm::Opcode::CompareGe => lhs.min >= rhs.min,
-        polyasm::Opcode::CompareGt => lhs.min > rhs.min,
-        polyasm::Opcode::CompareLe => lhs.min <= rhs.min,
-        polyasm::Opcode::CompareLt => lhs.min < rhs.min,
+        ::polyasm::Opcode::CompareGe => lhs.min >= rhs.min,
+        ::polyasm::Opcode::CompareGt => lhs.min > rhs.min,
+        ::polyasm::Opcode::CompareLe => lhs.min <= rhs.min,
+        ::polyasm::Opcode::CompareLt => lhs.min < rhs.min,
         _ => return ValueRange::top(result_ty),
     };
     ValueRange::exact(result_ty, u64::from(value))
 }
 
 fn exact_binary(
-    opcode: polyasm::Opcode,
-    ty: polyasm::ValueType,
+    opcode: ::polyasm::Opcode,
+    ty: ::polyasm::ValueType,
     lhs: u64,
     rhs: u64,
 ) -> Option<u64> {
@@ -464,19 +464,21 @@ fn exact_binary(
     let mask = value_mask(bits);
     let shift = (rhs as u32) & u32::from(bits - 1);
     let value = match opcode {
-        polyasm::Opcode::Add => lhs.wrapping_add(rhs),
-        polyasm::Opcode::And => lhs & rhs,
-        polyasm::Opcode::Mul => lhs.wrapping_mul(rhs),
-        polyasm::Opcode::Or => lhs | rhs,
-        polyasm::Opcode::ShiftLeft => lhs.wrapping_shl(shift),
-        polyasm::Opcode::Sub => lhs.wrapping_sub(rhs),
-        polyasm::Opcode::Xor => lhs ^ rhs,
-        polyasm::Opcode::ShiftRight if ty.is_signed() => {
+        ::polyasm::Opcode::Add => lhs.wrapping_add(rhs),
+        ::polyasm::Opcode::And => lhs & rhs,
+        ::polyasm::Opcode::Mul => lhs.wrapping_mul(rhs),
+        ::polyasm::Opcode::Or => lhs | rhs,
+        ::polyasm::Opcode::ShiftLeft => lhs.wrapping_shl(shift),
+        ::polyasm::Opcode::Sub => lhs.wrapping_sub(rhs),
+        ::polyasm::Opcode::Xor => lhs ^ rhs,
+        ::polyasm::Opcode::ShiftRight if ty.is_signed() => {
             signed_value(lhs, bits).wrapping_shr(shift) as u64
         }
-        polyasm::Opcode::ShiftRight => lhs.wrapping_shr(shift),
-        polyasm::Opcode::Div | polyasm::Opcode::Rem if rhs == 0 => return None,
-        polyasm::Opcode::Div if ty.is_signed() => {
+        ::polyasm::Opcode::ShiftRight => lhs.wrapping_shr(shift),
+        ::polyasm::Opcode::Div | ::polyasm::Opcode::Rem if rhs == 0 => {
+            return None;
+        }
+        ::polyasm::Opcode::Div if ty.is_signed() => {
             let lhs = signed_value(lhs, bits);
             let rhs = signed_value(rhs, bits);
             let minimum = -(1_i128 << (bits - 1));
@@ -485,7 +487,7 @@ fn exact_binary(
             }
             (lhs / rhs) as u64
         }
-        polyasm::Opcode::Rem if ty.is_signed() => {
+        ::polyasm::Opcode::Rem if ty.is_signed() => {
             let lhs = signed_value(lhs, bits);
             let rhs = signed_value(rhs, bits);
             let minimum = -(1_i128 << (bits - 1));
@@ -495,8 +497,8 @@ fn exact_binary(
                 (lhs % rhs) as u64
             }
         }
-        polyasm::Opcode::Div => lhs / rhs,
-        polyasm::Opcode::Rem => lhs % rhs,
+        ::polyasm::Opcode::Div => lhs / rhs,
+        ::polyasm::Opcode::Rem => lhs % rhs,
         _ => return None,
     };
     Some(value & mask)
@@ -530,7 +532,7 @@ const fn covering_mask(value: u64) -> u64 {
 }
 
 pub(super) fn memory_address(
-    instruction: &polyasm::Instruction,
+    instruction: &::polyasm::Instruction,
     ranges: Option<&[ValueRange]>,
     memory_bytes: Option<u64>,
 ) -> Result<MemoryAddress> {

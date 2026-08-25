@@ -45,16 +45,16 @@ impl<T> DirectHost<T> {
         Self(provider)
     }
 
-    /// Returns the direct-transfer provider.
-    #[inline]
-    pub const fn provider(&self) -> &T {
-        &self.0
-    }
-
     /// Removes the host wrapper without touching provider-owned resources.
     #[inline]
     pub fn into_inner(self) -> T {
         self.0
+    }
+
+    /// Returns the direct-transfer provider.
+    #[inline]
+    pub const fn provider(&self) -> &T {
+        &self.0
     }
 }
 
@@ -92,8 +92,9 @@ where
 mod tests {
     use polyasm::Syscall;
 
-    use super::*;
     use crate::Value;
+
+    use super::*;
 
     #[derive(Default)]
     struct Probe {
@@ -165,7 +166,7 @@ mod tests {
         assert_eq!(&memory[range], &[0x2a; 8]);
     }
 
-    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
         #[test]
         fn descriptor_uses_the_fixed_pinned_guest_address() {
             use crate::{GuestMemory, LINEAR_MEMORY_BASE, PinnedMemory};

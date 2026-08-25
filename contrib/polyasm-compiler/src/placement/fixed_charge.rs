@@ -113,8 +113,11 @@ pub(super) fn validate_availability<'a>(
                             )
                             .is_some_and(|record| {
                                 !record.available
-                                    && record.reason
-                                        == CandidateAvailabilityReason::BootstrapDeferred
+                                    && matches!(
+                                        record.reason,
+                                        CandidateAvailabilityReason::BootstrapDeferred
+                                            | CandidateAvailabilityReason::MissingTelemetry
+                                    )
                             })
                         && has_enabled_portable_reference(
                             &availability,
@@ -158,18 +161,32 @@ pub(super) fn validate_availability<'a>(
                         && (region.visits() != 0
                             || candidate.region_telemetry_available)
                 } else if !candidate.region_telemetry_available {
+                    // A demanded candidate the executor probed is reported by
+                    // the executor. Only an attested runtime inside a fully
+                    // deferred bootstrap keeps the first fail-closed static
+                    // reason instead, because nothing this process can probe
+                    // ever prices a claim it cannot measure.
                     !record.available
-                        && (matches!(
-                            record.reason,
-                            CandidateAvailabilityReason::MissingRuntime
-                                | CandidateAvailabilityReason::NonTransactionalRuntime
-                                | CandidateAvailabilityReason::PrepareRejected
-                        ) && region.visits() != 0
-                            && candidate.activation.lane != ExecutionLane::Wasm
-                            && candidate.target != Target::Wasm
-                            || (region.visits() == 0
+                        && (region.visits() == 0
                             && record.reason
-                                == CandidateAvailabilityReason::MissingTelemetry))
+                                == CandidateAvailabilityReason::MissingTelemetry
+                            || region.visits() != 0
+                                && candidate.activation.lane
+                                    != ExecutionLane::Wasm
+                                && candidate.target != Target::Wasm
+                                && (matches!(
+                                    record.reason,
+                                    CandidateAvailabilityReason::MissingRuntime
+                                        | CandidateAvailabilityReason::NonTransactionalRuntime
+                                        | CandidateAvailabilityReason::PrepareRejected
+                                ) || incomplete_telemetry
+                                    && portable_reference
+                                    && candidate
+                                        .activation
+                                        .runtime_fingerprint
+                                        .is_some()
+                                    && record.reason
+                                        == CandidateAvailabilityReason::MissingTelemetry))
                 } else if let Some(reason) =
                     CandidateAvailabilityReason::static_unavailable(candidate)
                 {

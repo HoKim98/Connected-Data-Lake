@@ -19,5 +19,12 @@ workspace = true
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = []
+# `std` gates no item: `lib.rs` is `#![no_std]` and reads `core` plus
+# `alloc::boxed::Box` only.  It forwards to `fio-sys/std` alone, never to a
+# suite, because the bindings crate is the sole dependency below it.
+std = ["fio-sys/std"]
+
 [dependencies]
 fio-sys = { workspace = true, features = ["ioengine"] }

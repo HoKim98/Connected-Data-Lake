@@ -35,7 +35,7 @@ mod lang {
 
     impl Write for Stderr {
         fn write_str(&mut self, text: &str) -> fmt::Result {
-            polyasm_runtime::linux::write_stderr(text.as_bytes())
+            ::polyasm_runtime::linux::write_stderr(text.as_bytes())
                 .map_err(|_| fmt::Error)
         }
     }
@@ -44,7 +44,7 @@ mod lang {
     #[panic_handler]
     fn panic(information: &PanicInfo<'_>) -> ! {
         let _ = writeln!(Stderr, "polytime: {information}");
-        polyasm_runtime::linux::exit(101)
+        ::polyasm_runtime::linux::exit(101)
     }
 
     /// Answers the unwinder personality a `panic = "unwind"` target requires.
@@ -60,7 +60,7 @@ mod lang {
     /// above never returns, so no landing pad is ever entered.
     #[unsafe(no_mangle)]
     extern "C" fn _Unwind_Resume() -> ! {
-        polyasm_runtime::linux::exit(101)
+        ::polyasm_runtime::linux::exit(101)
     }
 }
 
@@ -78,8 +78,8 @@ mod mem {
     /// Both pointers must be valid for `count` bytes.
     #[unsafe(no_mangle)]
     pub unsafe extern "C" fn bcmp(
-        left: *const core::ffi::c_void,
-        right: *const core::ffi::c_void,
+        left: *const ::core::ffi::c_void,
+        right: *const ::core::ffi::c_void,
         count: usize,
     ) -> i32 {
         let (left, right) = (left.cast::<u8>(), right.cast::<u8>());
@@ -101,7 +101,7 @@ mod mem {
     ///
     /// `text` must point at a NUL-terminated byte string.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn strlen(text: *const core::ffi::c_char) -> usize {
+    pub unsafe extern "C" fn strlen(text: *const ::core::ffi::c_char) -> usize {
         let mut length = 0_usize;
         while unsafe { *text.add(length) } != 0 {
             length += 1;
@@ -132,7 +132,7 @@ pub const BYTECODE_EXTENSION: &str = "poly";
 fn run(arguments: Vec<String>) -> command::Result<()> {
     let command = args::parse(arguments).map_err(command::Error::message)?;
     if let Some(output) = command::execute(command)?.text() {
-        polyasm_runtime::linux::write_stdout(output.as_bytes())?;
+        ::polyasm_runtime::linux::write_stdout(output.as_bytes())?;
     }
     Ok(())
 }

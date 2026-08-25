@@ -72,7 +72,7 @@ fn main() -> Result<()> {
     let mut fixed_common_operation = None;
     let mut fixed_scalar = None;
     let mut fixed_route = None;
-    let mut used_capture_rounds = std::collections::BTreeSet::new();
+    let mut used_capture_rounds = ::std::collections::BTreeSet::new();
     for row in &rows {
         let raw_path = args
             .evidence_root
@@ -104,7 +104,7 @@ fn main() -> Result<()> {
         );
         used_capture_rounds.insert(
             raw.pointer("/round/round_id")
-                .and_then(serde_json::Value::as_str)
+                .and_then(::serde_json::Value::as_str)
                 .ok_or_else(|| anyhow!("raw record has no round_id"))?
                 .to_owned(),
         );
@@ -119,7 +119,7 @@ fn main() -> Result<()> {
         analysis.paired_contrasts
     );
 
-    let json = serde_json::to_vec_pretty(&analysis)?;
+    let json = ::serde_json::to_vec_pretty(&analysis)?;
     let tex = render::latex(&analysis)?;
     let csv = render::bandwidth_csv(&analysis.practical_bandwidth)?;
     publish_three(

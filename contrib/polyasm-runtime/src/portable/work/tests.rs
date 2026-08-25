@@ -302,7 +302,7 @@ fn scope_domain_function(function: &mut DomainFunction, root: u32) {
         u32::MAX,
         root,
     ));
-    let starts = polyasm::always_block_starts(&function).unwrap();
+    let starts = ::polyasm::always_block_starts(&function).unwrap();
     for (block, &start) in starts.iter().enumerate() {
         let end = starts
             .get(block + 1)
@@ -313,11 +313,11 @@ fn scope_domain_function(function: &mut DomainFunction, root: u32) {
                 |instruction| {
                     matches!(
                         instruction.opcode,
-                        polyasm::Opcode::Branch
-                            | polyasm::Opcode::BranchIf
-                            | polyasm::Opcode::PortableFallback
-                            | polyasm::Opcode::Return
-                            | polyasm::Opcode::Trap
+                        ::polyasm::Opcode::Branch
+                            | ::polyasm::Opcode::BranchIf
+                            | ::polyasm::Opcode::PortableFallback
+                            | ::polyasm::Opcode::Return
+                            | ::polyasm::Opcode::Trap
                     )
                 },
             ));
@@ -326,7 +326,7 @@ fn scope_domain_function(function: &mut DomainFunction, root: u32) {
                 AlwaysScopeKind::Statement,
                 block as u32,
                 instruction - start,
-                polyasm::ALWAYS_CAPABILITY_MASK,
+                ::polyasm::ALWAYS_CAPABILITY_MASK,
             ));
         }
     }
@@ -342,7 +342,7 @@ fn domain_function(
 ) -> DomainFunction {
     let mut function =
         DomainFunction::new(name, params, result, registers, code);
-    scope_domain_function(&mut function, polyasm::ALWAYS_CAPABILITY_MASK);
+    scope_domain_function(&mut function, ::polyasm::ALWAYS_CAPABILITY_MASK);
     function
 }
 
@@ -555,20 +555,20 @@ fn hybrid_artifact() -> Vec<u8> {
     ));
     module.push_section(executable::encode(&image).unwrap());
     module.push_section(sections[1].clone());
-    polyasm::verify(&module).unwrap();
-    polyasm::encode(&module).unwrap()
+    ::polyasm::verify(&module).unwrap();
+    ::polyasm::encode(&module).unwrap()
 }
 
 #[cfg(feature = "compiler")]
 fn pending_hybrid_artifact() -> Vec<u8> {
-    let mut module = polyasm::decode(&hybrid_artifact()).unwrap();
+    let mut module = ::polyasm::decode(&hybrid_artifact()).unwrap();
     let start = &mut module.functions_mut()[3];
     let return_index = start.code().len() - 1;
     start
         .code_mut()
         .insert(return_index, Instruction::constant(ValueType::U32, 4, 0));
-    scope_domain_function(start, polyasm::ALWAYS_CAPABILITY_MASK);
-    polyasm::encode(&module).unwrap()
+    scope_domain_function(start, ::polyasm::ALWAYS_CAPABILITY_MASK);
+    ::polyasm::encode(&module).unwrap()
 }
 
 fn counting_artifact(state_virt: i16) -> Vec<u8> {
@@ -671,8 +671,8 @@ fn pending_hybrid_counting_artifact() -> Vec<u8> {
     ));
     module.push_section(sections[0].clone());
     module.push_section(sections[1].clone());
-    polyasm::verify(&module).unwrap();
-    polyasm::encode(&module).unwrap()
+    ::polyasm::verify(&module).unwrap();
+    ::polyasm::encode(&module).unwrap()
 }
 
 fn multiple_work_artifact() -> (Vec<u8>, Vec<(u32, u8)>) {
@@ -847,7 +847,7 @@ fn work_only_artifact_has_no_ordinary_invokable_entry() {
 #[cfg(feature = "compiler")]
 #[test]
 fn semantic_only_work_domain_retains_its_linked_record_engine() {
-    let mut module = polyasm::decode(&hybrid_artifact()).unwrap();
+    let mut module = ::polyasm::decode(&hybrid_artifact()).unwrap();
     module.functions_mut()[0] = domain_function(
         "a-heap-alloc",
         vec![ValueType::U32; 2],
@@ -886,7 +886,7 @@ fn semantic_only_work_domain_retains_its_linked_record_engine() {
     }
     assert!(module.functions().iter().all(|function| {
         function.code().iter().all(|instruction| {
-            instruction.opcode != polyasm::Opcode::PortableFallback
+            instruction.opcode != ::polyasm::Opcode::PortableFallback
         })
     }));
 
@@ -1327,7 +1327,7 @@ fn disposable_lane_measurement_includes_real_dealloc_and_replans_fresh() {
     );
 
     let native_target =
-        Target::Native(polyasm_compiler::target::NativeArchitecture::X86_64);
+        Target::Native(::polyasm_compiler::target::NativeArchitecture::X86_64);
     let mut native = fallback_event.clone();
     native.activation.lane = ExecutionLane::OtherDevice;
     native.activation.target = native_target.clone();
@@ -1495,7 +1495,7 @@ fn disposable_lane_measurement_includes_real_dealloc_and_replans_fresh() {
     for execution in &mut mixed_epoch.invocations[0].executions {
         execution.identity.plan_epoch = first_epoch;
     }
-    for prepared in &mut mixed_epoch.invocations[0].preparations {
+    for prepared in Arc::make_mut(&mut mixed_epoch.invocations[0].preparations) {
         prepared.identity.plan_epoch = first_epoch;
     }
     rebuild(&mut mixed_epoch);
@@ -1966,12 +1966,12 @@ fn measured_bootstrap_covers_real_lifecycle_and_reuses_only_exact_profile() {
     struct NoMetrics;
 
     impl MetricStream for NoMetrics {
-        type Error = core::convert::Infallible;
+        type Error = ::core::convert::Infallible;
 
         fn next_sample(
             &mut self,
-        ) -> core::result::Result<
-            Option<polyasm_compiler::environment::TelemetrySample>,
+        ) -> ::core::result::Result<
+            Option<::polyasm_compiler::environment::TelemetrySample>,
             Self::Error,
         > {
             Ok(None)
@@ -2107,7 +2107,7 @@ fn measured_bootstrap_covers_real_lifecycle_and_reuses_only_exact_profile() {
     assert!(reused.require_tier_one_execution().is_err());
 
     let wrong = MeasuredDemandSnapshot::new(
-        polyasm_compiler::ModuleId::new("different-module").unwrap(),
+        ::polyasm_compiler::ModuleId::new("different-module").unwrap(),
         snapshot.plan_epoch(),
         snapshot.geometry(),
         snapshot.roots().to_vec(),
@@ -2153,7 +2153,7 @@ fn every_hybrid_lifecycle_role_retains_its_complete_invocation_vector() {
     ));
 
     let mut skipped = evidence.clone();
-    for prepared in &mut skipped.invocations[1].preparations {
+    for prepared in Arc::make_mut(&mut skipped.invocations[1].preparations) {
         prepared.identity.invocation_id = 77;
     }
     for execution in &mut skipped.invocations[1].executions {
@@ -2234,7 +2234,7 @@ fn request_workload_replans_transactionally_without_input_only_target_claims() {
     assert!(work.placement_evidence().unwrap().demand_roots.iter().all(
         |root| {
             match root.provenance {
-            polyasm_compiler::DemandRootProvenance::EnforcedUpperBound {
+            ::polyasm_compiler::DemandRootProvenance::EnforcedUpperBound {
                 workload_input_bytes_per_query,
                 ..
             } => workload_input_bytes_per_query == 1_048_576,
@@ -2313,7 +2313,7 @@ fn lifecycle_roles_sharing_one_function_merge_into_one_checked_root() {
     assert_eq!(roots[0].invocations_per_query, 1056);
     assert!(matches!(
         roots[0].provenance,
-        polyasm_compiler::DemandRootProvenance::EnforcedUpperBound {
+        ::polyasm_compiler::DemandRootProvenance::EnforcedUpperBound {
             equation_name: "shared-work-poll-budget",
             equation_version: 1,
             workload_input_bytes_per_query: 2049,
@@ -2382,7 +2382,9 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         WorkExecutionEvidence {
             invocations: vec![WorkInvocationEvidence {
                 backend: backend.clone(),
-                candidate_availability: candidate_availability.clone(),
+                candidate_availability: candidate_availability
+                    .clone()
+                    .into(),
                 demand_roots: demand_roots.clone(),
                 executions: executions.clone(),
                 function: executions
@@ -2391,7 +2393,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
                 module_id,
                 placement: Some(placement.clone()),
                 plan_epoch: 3,
-                preparations: preparations.to_vec(),
+                preparations: Arc::from(preparations),
             }],
             backend,
             executions,
@@ -2494,8 +2496,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         (CandidateAvailabilityReason::PrepareRejected, false),
     ] {
         let mut forged_reference = invocation.clone();
-        let record = forged_reference
-            .candidate_availability
+        let record = Arc::make_mut(&mut forged_reference.candidate_availability)
             .iter_mut()
             .find(|record| {
                 record.function == selected_reference.0
@@ -2508,8 +2509,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         assert!(forged_reference.verify().is_err());
     }
     let mut selected_nonreference = invocation.clone();
-    selected_nonreference
-        .preparations
+    Arc::make_mut(&mut selected_nonreference.preparations)
         .iter_mut()
         .find(|prepared| {
             prepared.function == selected_reference.0
@@ -2561,8 +2561,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
             })
             .unwrap();
         let mut forged_available = invocation.clone();
-        forged_available
-            .preparations
+        Arc::make_mut(&mut forged_available.preparations)
             .iter_mut()
             .find(|prepared| {
                 prepared.function == *function && prepared.block == *block
@@ -2573,8 +2572,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
             .find(|candidate| candidate.activation == *activation)
             .unwrap()
             .region_telemetry_available = true;
-        let record = forged_available
-            .candidate_availability
+        let record = Arc::make_mut(&mut forged_available.candidate_availability)
             .iter_mut()
             .find(|record| {
                 record.function == *function
@@ -2605,8 +2603,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         .next()
         .unwrap();
     let mut unavailable_wasm = invocation.clone();
-    unavailable_wasm
-        .preparations
+    Arc::make_mut(&mut unavailable_wasm.preparations)
         .iter_mut()
         .find(|prepared| {
             prepared.function == wasm_environment_candidate.0
@@ -2618,8 +2615,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         .find(|candidate| candidate.activation == wasm_environment_candidate.2)
         .unwrap()
         .environment_available = false;
-    let unavailable_wasm_record = unavailable_wasm
-        .candidate_availability
+    let unavailable_wasm_record = Arc::make_mut(&mut unavailable_wasm.candidate_availability)
         .iter_mut()
         .find(|record| {
             record.function == wasm_environment_candidate.0
@@ -2640,8 +2636,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
             })
             .unwrap();
     let mut non_wasm_reference = invocation.clone();
-    non_wasm_reference
-        .preparations
+    Arc::make_mut(&mut non_wasm_reference.preparations)
         .iter_mut()
         .find(|prepared| {
             prepared.function == *telemetry_function
@@ -2661,8 +2656,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         (CandidateAvailabilityReason::PrepareRejected, false),
     ] {
         let mut forged_reference = non_wasm_reference.clone();
-        let record = forged_reference
-            .candidate_availability
+        let record = Arc::make_mut(&mut forged_reference.candidate_availability)
             .iter_mut()
             .find(|record| {
                 record.function == *telemetry_function
@@ -2680,8 +2674,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         CandidateAvailabilityReason::NonTransactionalRuntime,
     ] {
         let mut executor_negative = invocation.clone();
-        executor_negative
-            .candidate_availability
+        Arc::make_mut(&mut executor_negative.candidate_availability)
             .iter_mut()
             .find(|record| {
                 record.function == *telemetry_function
@@ -2697,8 +2690,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         CandidateAvailabilityReason::EnvironmentUnavailable,
     ] {
         let mut wrong_static_reason = invocation.clone();
-        wrong_static_reason
-            .candidate_availability
+        Arc::make_mut(&mut wrong_static_reason.candidate_availability)
             .iter_mut()
             .find(|record| {
                 record.function == *telemetry_function
@@ -2739,7 +2731,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         .position(|event| event.identity == bounded_identity)
         .unwrap();
     let mut exceeded_visits = invocation.clone();
-    exceeded_visits.preparations[bounded_index].visits =
+    Arc::make_mut(&mut exceeded_visits.preparations)[bounded_index].visits =
         u128::try_from(reached).unwrap();
     let duplicate_execution =
         exceeded_visits.executions[bounded_execution_index].clone();
@@ -2788,14 +2780,14 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     control_execution.route = RegionRoute::Control;
     let control_evidence = WorkInvocationEvidence {
         backend: Vec::new(),
-        candidate_availability: candidate_availability.clone(),
+        candidate_availability: candidate_availability.clone().into(),
         demand_roots: demand_roots.clone(),
         executions: vec![control_execution],
         function: executions[0].function,
         module_id,
         placement: Some(placement.clone()),
         plan_epoch: 3,
-        preparations: preparations.clone(),
+        preparations: preparations.clone().into(),
     };
     control_evidence.verify().unwrap();
     let mut engine_on_control = control_evidence.clone();
@@ -2843,8 +2835,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         CandidateAvailabilityReason::PrepareRejected,
     ] {
         let mut forged_zero_visit = deferred.clone();
-        forged_zero_visit
-            .candidate_availability
+        Arc::make_mut(&mut forged_zero_visit.candidate_availability)
             .iter_mut()
             .find(|record| {
                 record.function == zero_function
@@ -2919,12 +2910,13 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     assert!(reached_deferred.verify().is_err());
 
     let mut malformed_deferred = deferred.clone();
-    malformed_deferred.preparations[deferred_index].scope =
-        Some(crate::ExecutionScope::UserSpace);
+    Arc::make_mut(&mut malformed_deferred.preparations)[deferred_index]
+        .scope = Some(crate::ExecutionScope::UserSpace);
     assert!(malformed_deferred.verify().is_err());
 
     let mut forged_deferred = deferred.clone();
-    let prepared = &mut forged_deferred.preparations[deferred_index];
+    let prepared =
+        &mut Arc::make_mut(&mut forged_deferred.preparations)[deferred_index];
     prepared.ready = true;
     prepared.scope = Some(match prepared.activation.lane {
         ExecutionLane::EbpfKernel => crate::ExecutionScope::LinuxKernel,
@@ -2941,13 +2933,13 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     let mut missing_availability = candidate_availability.clone();
     missing_availability.pop();
     let mut missing = evidence.invocations[0].clone();
-    missing.candidate_availability = missing_availability;
+    missing.candidate_availability = missing_availability.into();
     assert!(missing.verify().is_err());
 
     let mut duplicated_availability = candidate_availability.clone();
     duplicated_availability.push(candidate_availability[0].clone());
     let mut duplicated = evidence.invocations[0].clone();
-    duplicated.candidate_availability = duplicated_availability;
+    duplicated.candidate_availability = duplicated_availability.into();
     assert!(duplicated.verify().is_err());
 
     let mut wrong_selected_availability = candidate_availability.clone();
@@ -2963,12 +2955,12 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     record.available = false;
     record.reason = CandidateAvailabilityReason::PrepareRejected;
     let mut wrong_selected = evidence.invocations[0].clone();
-    wrong_selected.candidate_availability = wrong_selected_availability;
+    wrong_selected.candidate_availability =
+        wrong_selected_availability.into();
     assert!(wrong_selected.verify().is_err());
 
     let mut wrong_reason = evidence.invocations[0].clone();
-    wrong_reason
-        .candidate_availability
+    Arc::make_mut(&mut wrong_reason.candidate_availability)
         .iter_mut()
         .find(|record| {
             record.function == selected[0].function
@@ -3035,7 +3027,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     assert!(wrong_derivation_version.verify().is_err());
 
     let mut zero_invocation = evidence.invocations[0].clone();
-    for prepared in &mut zero_invocation.preparations {
+    for prepared in Arc::make_mut(&mut zero_invocation.preparations) {
         prepared.identity.invocation_id = 0;
     }
     for execution in &mut zero_invocation.executions {
@@ -3050,7 +3042,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     assert!(zero_invocation.verify().is_err());
 
     let mut maximum_invocation = evidence.clone();
-    for prepared in &mut maximum_invocation.invocations[0].preparations {
+    for prepared in Arc::make_mut(&mut maximum_invocation.invocations[0].preparations) {
         prepared.identity.invocation_id = u64::MAX;
     }
     for execution in &mut maximum_invocation.invocations[0].executions {
@@ -3209,7 +3201,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         }
     };
     let mut reordered_sequence = evidence.invocations[0].clone();
-    for prepared in &mut reordered_sequence.preparations {
+    for prepared in Arc::make_mut(&mut reordered_sequence.preparations) {
         prepared.identity = swap_region_sequence(prepared.identity);
     }
     for execution in &mut reordered_sequence.executions {
@@ -3221,7 +3213,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     assert!(reordered_sequence.verify().is_err());
 
     let mut wrong_device = backend.clone();
-    wrong_device[2].device = Some(alloc::string::String::from("wrong"));
+    wrong_device[2].device = Some(::alloc::string::String::from("wrong"));
     assert!(
         execution_evidence(&preparations, wrong_device, executions.clone(),)
             .verify()
@@ -3266,7 +3258,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
 
     let mut wrong_preparation_device = preparations.clone();
     wrong_preparation_device[2].device =
-        Some(alloc::string::String::from("fpga0"));
+        Some(::alloc::string::String::from("fpga0"));
     assert!(
         execution_evidence(
             &wrong_preparation_device,
@@ -3433,7 +3425,7 @@ fn missing_lifecycle_and_wrong_role_abi_fail_before_instantiation() {
     let missing = encode_container(
         container.header(),
         &[],
-        core::slice::from_ref(&sections[0]),
+        ::core::slice::from_ref(&sections[0]),
     )
     .unwrap();
     assert_eq!(

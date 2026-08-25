@@ -44,78 +44,6 @@ impl Tier1RegionExecutor {
         }
     }
 
-    /// Returns every attempted target execution in invocation order.
-    #[inline]
-    pub fn events(&self) -> &[BackendExecution] {
-        &self.events
-    }
-
-    /// Registers one statically linked runtime for a prepared DRA device.
-    ///
-    /// IDs are unique and must equal the opaque identity selected by the
-    /// placement inventory. Dynamic libraries are neither loaded nor needed.
-    pub fn register_device_runtime<R>(&mut self, runtime: R) -> Result<()>
-    where
-        R: PreparedDeviceRuntime + 'static,
-    {
-        if runtime.device_id().is_empty()
-            || runtime.runtime_fingerprint() == ModuleId::NONE
-            || self
-                .devices
-                .iter()
-                .any(|registered| registered.device_id() == runtime.device_id())
-        {
-            return Err(Error::new(
-                ErrorKind::InvalidArgument,
-                u32::MAX,
-                u32::MAX,
-            ));
-        }
-        self.devices.push(Box::new(runtime));
-        self.devices
-            .sort_by(|lhs, rhs| lhs.device_id().cmp(rhs.device_id()));
-        Ok(())
-    }
-
-    /// Returns the number of registered prepared-device runtimes.
-    #[inline]
-    pub fn registered_device_runtimes(&self) -> usize {
-        self.devices.len()
-    }
-
-    fn device_runtime(
-        &self,
-        device_id: &str,
-        target: &Target,
-        runtime_fingerprint: Option<ModuleId>,
-    ) -> Option<&dyn PreparedDeviceRuntime> {
-        let runtime_fingerprint = runtime_fingerprint
-            .filter(|fingerprint| *fingerprint != ModuleId::NONE)?;
-        self.devices
-            .iter()
-            .find(|runtime| {
-                runtime.device_id() == device_id
-                    && runtime.runtime_fingerprint() == runtime_fingerprint
-                    && runtime.supports(target)
-            })
-            .map(Box::as_ref)
-    }
-
-    fn device_runtime_index(
-        &self,
-        device_id: &str,
-        target: &Target,
-        runtime_fingerprint: Option<ModuleId>,
-    ) -> Option<usize> {
-        let runtime_fingerprint = runtime_fingerprint
-            .filter(|fingerprint| *fingerprint != ModuleId::NONE)?;
-        self.devices.iter().position(|runtime| {
-            runtime.device_id() == device_id
-                && runtime.runtime_fingerprint() == runtime_fingerprint
-                && runtime.supports(target)
-        })
-    }
-
     fn begin_transaction(&mut self, selected: Option<&[Region]>) -> Result<()> {
         if self.updating {
             return Err(invalid_module());
@@ -183,6 +111,78 @@ impl Tier1RegionExecutor {
         }
         self.updating = true;
         Ok(())
+    }
+
+    fn device_runtime(
+        &self,
+        device_id: &str,
+        target: &Target,
+        runtime_fingerprint: Option<ModuleId>,
+    ) -> Option<&dyn PreparedDeviceRuntime> {
+        let runtime_fingerprint = runtime_fingerprint
+            .filter(|fingerprint| *fingerprint != ModuleId::NONE)?;
+        self.devices
+            .iter()
+            .find(|runtime| {
+                runtime.device_id() == device_id
+                    && runtime.runtime_fingerprint() == runtime_fingerprint
+                    && runtime.supports(target)
+            })
+            .map(Box::as_ref)
+    }
+
+    fn device_runtime_index(
+        &self,
+        device_id: &str,
+        target: &Target,
+        runtime_fingerprint: Option<ModuleId>,
+    ) -> Option<usize> {
+        let runtime_fingerprint = runtime_fingerprint
+            .filter(|fingerprint| *fingerprint != ModuleId::NONE)?;
+        self.devices.iter().position(|runtime| {
+            runtime.device_id() == device_id
+                && runtime.runtime_fingerprint() == runtime_fingerprint
+                && runtime.supports(target)
+        })
+    }
+
+    /// Returns every attempted target execution in invocation order.
+    #[inline]
+    pub fn events(&self) -> &[BackendExecution] {
+        &self.events
+    }
+
+    /// Registers one statically linked runtime for a prepared DRA device.
+    ///
+    /// IDs are unique and must equal the opaque identity selected by the
+    /// placement inventory. Dynamic libraries are neither loaded nor needed.
+    pub fn register_device_runtime<R>(&mut self, runtime: R) -> Result<()>
+    where
+        R: PreparedDeviceRuntime + 'static,
+    {
+        if runtime.device_id().is_empty()
+            || runtime.runtime_fingerprint() == ModuleId::NONE
+            || self
+                .devices
+                .iter()
+                .any(|registered| registered.device_id() == runtime.device_id())
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidArgument,
+                u32::MAX,
+                u32::MAX,
+            ));
+        }
+        self.devices.push(Box::new(runtime));
+        self.devices
+            .sort_by(|lhs, rhs| lhs.device_id().cmp(rhs.device_id()));
+        Ok(())
+    }
+
+    /// Returns the number of registered prepared-device runtimes.
+    #[inline]
+    pub fn registered_device_runtimes(&self) -> usize {
+        self.devices.len()
     }
 }
 
@@ -442,7 +442,7 @@ impl RegionExecutor for Tier1RegionExecutor {
         block: u32,
         completed: bool,
         fallback_engine: FallbackEngine,
-        activation: &polyasm_compiler::ActivationIdentity,
+        activation: &::polyasm_compiler::ActivationIdentity,
     ) -> Result<()> {
         let identity = self.identity.take().ok_or_else(invalid_module)?;
         self.events.push(BackendExecution {

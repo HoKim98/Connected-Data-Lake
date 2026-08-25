@@ -1,7 +1,7 @@
 #![feature(core_float_math)]
 #![no_std]
 
-polyasm_format::polyasm_supported_host! {
+::polyasm_format::polyasm_supported_host! {
     all(any(feature = "jit", feature = "pinned-memory")) not()
     compile_error!(
         "PolyASM runtime features `jit` or `pinned-memory` require Linux on \
@@ -30,16 +30,16 @@ mod fixed;
 #[cfg(feature = "compiler")]
 mod hybrid;
 mod interpreter;
-polyasm_format::polyasm_supported_host! { all(feature = "jit")
+::polyasm_format::polyasm_supported_host! { all(feature = "jit")
     mod jit;
 }
 mod limits;
-polyasm_format::polyasm_supported_host! { all()
+::polyasm_format::polyasm_supported_host! { all()
     pub mod linux;
 }
 mod loopback;
 mod memory;
-polyasm_format::polyasm_supported_host! { all(feature = "jit")
+::polyasm_format::polyasm_supported_host! { all(feature = "jit")
     mod native_region;
 }
 mod portable;
@@ -49,12 +49,20 @@ mod syscall;
 mod value;
 #[cfg(feature = "compiler")]
 mod verilog;
-polyasm_format::polyasm_supported_host! {
+::polyasm_format::polyasm_supported_host! {
     all(any(feature = "jit", feature = "pinned-memory"))
     mod virtual_memory;
 }
 #[cfg(feature = "compiler")]
 mod wasm;
+
+#[cfg(feature = "compiler")]
+pub use polyasm_compiler::{
+    ActivationIdentity, ActivationTelemetrySample, CandidateAvailability,
+    DemandEvidence, GlobalPlacementEvidence, MeasuredDemandSnapshot,
+    MeasuredRegionCounter, MetricStream, ModuleId, RegionTelemetryIdentity,
+    RegionTelemetrySample, Workload, WorkloadGeometry,
+};
 
 pub use self::{
     direct::{
@@ -109,19 +117,11 @@ pub use self::{
     },
 };
 
-#[cfg(feature = "compiler")]
-pub use polyasm_compiler::{
-    ActivationIdentity, ActivationTelemetrySample, CandidateAvailability,
-    DemandEvidence, GlobalPlacementEvidence, MeasuredDemandSnapshot,
-    MeasuredRegionCounter, MetricStream, ModuleId, RegionTelemetryIdentity,
-    RegionTelemetrySample, Workload, WorkloadGeometry,
-};
-
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     pub use self::memory::PinnedMemory;
 }
 
-polyasm_format::polyasm_supported_host! { all(feature = "jit")
+::polyasm_format::polyasm_supported_host! { all(feature = "jit")
     pub use self::jit::JitFunction;
 
     pub use self::native_region::NativeRegionExecutor;

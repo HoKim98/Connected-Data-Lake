@@ -378,14 +378,6 @@ impl WorkDemandState {
         }
     }
 
-    pub(super) fn roots(&self) -> &[DemandRoot] {
-        match self {
-            Self::Bootstrap { .. } => &[],
-            Self::Conservative(demand) => &demand.roots,
-            Self::Measured(demand) => &demand.roots,
-        }
-    }
-
     pub(super) fn reset_conservative_query(
         &mut self,
         workload: Workload,
@@ -398,6 +390,14 @@ impl WorkDemandState {
         };
         *current = current.reset(workload)?;
         Ok(())
+    }
+
+    pub(super) fn roots(&self) -> &[DemandRoot] {
+        match self {
+            Self::Bootstrap { .. } => &[],
+            Self::Conservative(demand) => &demand.roots,
+            Self::Measured(demand) => &demand.roots,
+        }
     }
 
     pub(super) fn validate_role(&self, role: Role) -> Result<()> {
@@ -454,11 +454,6 @@ impl WorkDemandBudget {
         Ok(())
     }
 
-    #[inline]
-    pub(super) fn roots(&self) -> &[DemandRoot] {
-        &self.roots
-    }
-
     pub(super) fn reset(&self, workload: Workload) -> Result<Self> {
         Self::new(
             self.demand,
@@ -467,6 +462,11 @@ impl WorkDemandBudget {
             self.heap_dealloc,
             workload,
         )
+    }
+
+    #[inline]
+    pub(super) fn roots(&self) -> &[DemandRoot] {
+        &self.roots
     }
 }
 

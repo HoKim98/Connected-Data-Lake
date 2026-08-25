@@ -160,8 +160,11 @@ fn generates_and_executes_edma_epipe_hello() {
 fn auto_measures_exact_regional_telemetry_before_execution() {
     let directory = temporary_directory();
     let bytecode = directory.join("heterogeneous.poly");
-    fs::write(&bytecode, polyasm::encode(&heterogeneous_guest()).unwrap())
-        .unwrap();
+    fs::write(
+        &bytecode,
+        ::polyasm::encode(&heterogeneous_guest()).unwrap(),
+    )
+    .unwrap();
 
     let plan = success(polytime(&["plan", bytecode.to_str().unwrap()]));
     for lane in [
@@ -276,7 +279,7 @@ fn auto_measures_exact_regional_telemetry_before_execution() {
     fs::remove_dir_all(directory).unwrap();
 }
 
-fn heterogeneous_guest() -> polyasm::Module {
+fn heterogeneous_guest() -> ::polyasm::Module {
     use polyasm::{Function, Instruction, Module, Opcode, Syscall, ValueType};
 
     let mut code = vec![Instruction::nop(); 8];
@@ -484,10 +487,10 @@ fn placement_field<'report>(report: &'report str, field: &str) -> &'report str {
 }
 
 fn temporary_directory() -> PathBuf {
-    let directory = std::env::temp_dir().join(format!(
+    let directory = ::std::env::temp_dir().join(format!(
         "polyasm-cli-{}-{}",
-        std::process::id(),
-        std::thread::current().name().unwrap_or("test")
+        ::std::process::id(),
+        ::std::thread::current().name().unwrap_or("test")
     ));
     fs::create_dir_all(&directory).unwrap();
     directory

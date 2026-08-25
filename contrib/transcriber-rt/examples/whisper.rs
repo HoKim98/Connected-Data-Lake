@@ -18,9 +18,9 @@ use whisper_rs::{WhisperVadContext, WhisperVadContextParams};
 fn main() {
     // TODO: Refactor all
 
-    let path_to_audio = std::env::args().nth(1).unwrap();
-    let path_to_vad = std::env::args().nth(2).unwrap();
-    let path_to_model = std::env::args().nth(3).unwrap();
+    let path_to_audio = ::std::env::args().nth(1).unwrap();
+    let path_to_vad = ::std::env::args().nth(2).unwrap();
+    let path_to_model = ::std::env::args().nth(3).unwrap();
 
     let commit_length = 5;
 

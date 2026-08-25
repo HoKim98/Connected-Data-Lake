@@ -30,7 +30,7 @@ fn explicit_function(
     code: Vec<Instruction>,
 ) -> Function {
     let mut function = Function::new(name, params, result, registers, code);
-    let scopes = polyasm::always_scopes(
+    let scopes = ::polyasm::always_scopes(
         &function,
         AlwaysScopeKind::Function,
         ALWAYS_CAPABILITY_MASK,
@@ -73,14 +73,14 @@ fn executes_integer_branch_call_and_memory_from_wasm_bytes() {
             Instruction::constant(ValueType::I32, 3, 22),
             Instruction::call(ValueType::I32, 4, 2, 2, 0),
             Instruction::store(
-                polyasm::ByteOrder::Little,
+                ::polyasm::ByteOrder::Little,
                 ValueType::I32,
                 1,
                 4,
                 0,
             ),
             Instruction::load(
-                polyasm::ByteOrder::Little,
+                ::polyasm::ByteOrder::Little,
                 ValueType::I32,
                 5,
                 1,
@@ -115,7 +115,7 @@ fn wasm_reinterpret_preserves_exact_bits_for_every_pair_and_order() {
         (ValueType::F64, ValueType::U64, 0x7ff8_1234_5678_9abc),
         (ValueType::U64, ValueType::F64, 0x8000_0000_0000_0001),
     ];
-    for order in [polyasm::ByteOrder::Little, polyasm::ByteOrder::Big] {
+    for order in [::polyasm::ByteOrder::Little, ::polyasm::ByteOrder::Big] {
         for (source, destination, bits) in cases {
             let mut module = Module::new(1);
             module.push_function(explicit_function(
@@ -201,7 +201,7 @@ fn repeated_static_load_module(accesses: u64) -> Module {
     let mut code = vec![Instruction::constant(ValueType::U64, 1, 8)];
     for _ in 0..accesses {
         code.push(Instruction::load(
-            polyasm::ByteOrder::Little,
+            ::polyasm::ByteOrder::Little,
             ValueType::U32,
             2,
             1,
@@ -209,7 +209,7 @@ fn repeated_static_load_module(accesses: u64) -> Module {
         ));
     }
     code.push(Instruction::load(
-        polyasm::ByteOrder::Little,
+        ::polyasm::ByteOrder::Little,
         ValueType::U32,
         3,
         0,
@@ -234,7 +234,7 @@ fn repeated_static_load_module(accesses: u64) -> Module {
 
 #[test]
 fn automatic_memory_protection_retains_every_out_of_bounds_guard() {
-    let address = polyasm::PAGE_SIZE as u32 - 1;
+    let address = ::polyasm::PAGE_SIZE as u32 - 1;
     let mut function = GraphFunction::new(
         "two_out_of_bounds_loads",
         GraphSignature {
@@ -246,7 +246,7 @@ fn automatic_memory_protection_retains_every_out_of_bounds_guard() {
     for _ in 0..2 {
         function.blocks.push(GraphBlock::new(
             vec![GraphInstruction::Load {
-                order: polyasm::ByteOrder::Little,
+                order: ::polyasm::ByteOrder::Little,
                 ty: GraphValueType::U32,
                 width: MemoryWidth::U32,
                 dst: 0,
@@ -300,13 +300,19 @@ fn big_endian_load_and_store_match_the_polyasm_interpreter() {
         vec![
             Instruction::constant(ValueType::U64, 1, 40),
             Instruction::store(
-                polyasm::ByteOrder::Big,
+                ::polyasm::ByteOrder::Big,
                 ValueType::U32,
                 1,
                 0,
                 0,
             ),
-            Instruction::load(polyasm::ByteOrder::Big, ValueType::U32, 2, 1, 0),
+            Instruction::load(
+                ::polyasm::ByteOrder::Big,
+                ValueType::U32,
+                2,
+                1,
+                0,
+            ),
             Instruction::return_(ValueType::U32, 2),
         ],
     ));
@@ -344,13 +350,19 @@ fn expanded_big_endian_dynamic_accesses_retain_every_guard() {
         vec![ValueType::U64, ValueType::U32, ValueType::U32],
         vec![
             Instruction::store(
-                polyasm::ByteOrder::Big,
+                ::polyasm::ByteOrder::Big,
                 ValueType::U32,
                 0,
                 1,
                 0,
             ),
-            Instruction::load(polyasm::ByteOrder::Big, ValueType::U32, 2, 0, 0),
+            Instruction::load(
+                ::polyasm::ByteOrder::Big,
+                ValueType::U32,
+                2,
+                0,
+                0,
+            ),
             Instruction::return_(ValueType::U32, 2),
         ],
     ));
@@ -495,7 +507,7 @@ fn atomics_match_the_interpreter_for_width_result_and_alignment() {
     for (opcode, order, ty, address, initial, value, next) in [
         (
             Opcode::AtomicAddLittle,
-            polyasm::ByteOrder::Little,
+            ::polyasm::ByteOrder::Little,
             ValueType::U32,
             8,
             7_u64,
@@ -504,7 +516,7 @@ fn atomics_match_the_interpreter_for_width_result_and_alignment() {
         ),
         (
             Opcode::AtomicXorLittle,
-            polyasm::ByteOrder::Little,
+            ::polyasm::ByteOrder::Little,
             ValueType::U64,
             16,
             11_u64,
@@ -513,7 +525,7 @@ fn atomics_match_the_interpreter_for_width_result_and_alignment() {
         ),
         (
             Opcode::AtomicAddBig,
-            polyasm::ByteOrder::Big,
+            ::polyasm::ByteOrder::Big,
             ValueType::U32,
             24,
             7_u64,
@@ -522,7 +534,7 @@ fn atomics_match_the_interpreter_for_width_result_and_alignment() {
         ),
         (
             Opcode::AtomicXorBig,
-            polyasm::ByteOrder::Big,
+            ::polyasm::ByteOrder::Big,
             ValueType::U64,
             32,
             11_u64,
@@ -533,12 +545,12 @@ fn atomics_match_the_interpreter_for_width_result_and_alignment() {
         let module = atomic_module(opcode, ty);
         let width = ty.bytes();
         let initial_bytes = match order {
-            polyasm::ByteOrder::Little => initial.to_le_bytes(),
-            polyasm::ByteOrder::Big => initial.to_be_bytes(),
+            ::polyasm::ByteOrder::Little => initial.to_le_bytes(),
+            ::polyasm::ByteOrder::Big => initial.to_be_bytes(),
         };
         let initial_bytes = match order {
-            polyasm::ByteOrder::Little => &initial_bytes[..width],
-            polyasm::ByteOrder::Big => &initial_bytes[8 - width..],
+            ::polyasm::ByteOrder::Little => &initial_bytes[..width],
+            ::polyasm::ByteOrder::Big => &initial_bytes[8 - width..],
         };
         let mut interpreter_memory = LinearMemory::new(1).unwrap();
         interpreter_memory.as_mut_slice()
@@ -565,12 +577,12 @@ fn atomics_match_the_interpreter_for_width_result_and_alignment() {
         assert_eq!(interpreter_result.bits(), initial);
         assert_eq!(wasm_result, [interpreter_result]);
         let next_bytes = match order {
-            polyasm::ByteOrder::Little => next.to_le_bytes(),
-            polyasm::ByteOrder::Big => next.to_be_bytes(),
+            ::polyasm::ByteOrder::Little => next.to_le_bytes(),
+            ::polyasm::ByteOrder::Big => next.to_be_bytes(),
         };
         let next_bytes = match order {
-            polyasm::ByteOrder::Little => &next_bytes[..width],
-            polyasm::ByteOrder::Big => &next_bytes[8 - width..],
+            ::polyasm::ByteOrder::Little => &next_bytes[..width],
+            ::polyasm::ByteOrder::Big => &next_bytes[8 - width..],
         };
         assert_eq!(
             &wasm_memory.as_slice()[address as usize..address as usize + width],
@@ -607,26 +619,26 @@ fn atomics_match_the_interpreter_for_width_result_and_alignment() {
 fn atomic_loads_and_stores_match_the_interpreter_on_both_orders() {
     for (order, ty, address, initial, value) in [
         (
-            polyasm::ByteOrder::Little,
+            ::polyasm::ByteOrder::Little,
             ValueType::U32,
             8_u64,
             7_u64,
             5_u64,
         ),
-        (polyasm::ByteOrder::Little, ValueType::U64, 16, 11, 3),
-        (polyasm::ByteOrder::Big, ValueType::U32, 24, 7, 5),
-        (polyasm::ByteOrder::Big, ValueType::U64, 32, 11, 3),
+        (::polyasm::ByteOrder::Little, ValueType::U64, 16, 11, 3),
+        (::polyasm::ByteOrder::Big, ValueType::U32, 24, 7, 5),
+        (::polyasm::ByteOrder::Big, ValueType::U64, 32, 11, 3),
     ] {
         let width = ty.bytes();
         let slot = address as usize..address as usize + width;
         let encode = |value: u64| {
             let bytes = match order {
-                polyasm::ByteOrder::Little => value.to_le_bytes(),
-                polyasm::ByteOrder::Big => value.to_be_bytes(),
+                ::polyasm::ByteOrder::Little => value.to_le_bytes(),
+                ::polyasm::ByteOrder::Big => value.to_be_bytes(),
             };
             match order {
-                polyasm::ByteOrder::Little => bytes[..width].to_vec(),
-                polyasm::ByteOrder::Big => bytes[8 - width..].to_vec(),
+                ::polyasm::ByteOrder::Little => bytes[..width].to_vec(),
+                ::polyasm::ByteOrder::Big => bytes[8 - width..].to_vec(),
             }
         };
         let seeded = |initial: u64| {
@@ -677,11 +689,11 @@ fn atomic_loads_and_stores_match_the_interpreter_on_both_orders() {
 fn atomic_loads_and_stores_reject_a_misaligned_address() {
     for (module, args) in [
         (
-            atomic_load_module(polyasm::ByteOrder::Little, ValueType::U32),
+            atomic_load_module(::polyasm::ByteOrder::Little, ValueType::U32),
             vec![Value::u32(2)],
         ),
         (
-            atomic_store_module(polyasm::ByteOrder::Little, ValueType::U32),
+            atomic_store_module(::polyasm::ByteOrder::Little, ValueType::U32),
             vec![Value::u32(2), Value::u32(1)],
         ),
     ] {
@@ -714,7 +726,7 @@ fn atomic_metadata_requires_a_known_explicit_byte_order() {
     let module = atomic_module(Opcode::AtomicAddBig, ValueType::U32);
     let artifact = WasmArtifact::compile(&module).unwrap();
     let mut bytes = artifact.bytes().to_vec();
-    assert_eq!(bytes.last(), Some(&(polyasm::ByteOrder::Big as u8)));
+    assert_eq!(bytes.last(), Some(&(::polyasm::ByteOrder::Big as u8)));
     *bytes.last_mut().unwrap() = 2;
 
     assert_eq!(
@@ -739,7 +751,7 @@ fn executes_atomic_compare_exchange_markers() {
     function.registers.push(GraphValueType::U64);
     function.blocks.push(GraphBlock::new(
         vec![GraphInstruction::Atomic {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             operator: AtomicOperator::CompareExchange,
             width: MemoryWidth::U64,
             dst: 3,
@@ -850,7 +862,7 @@ fn load_module_with_address(offset: i64, address: ValueType) -> Module {
         vec![address, ValueType::U32],
         vec![
             Instruction::load(
-                polyasm::ByteOrder::Little,
+                ::polyasm::ByteOrder::Little,
                 ValueType::U32,
                 1,
                 0,
@@ -877,7 +889,7 @@ fn atomic_module(opcode: Opcode, ty: ValueType) -> Module {
     module
 }
 
-fn atomic_load_module(order: polyasm::ByteOrder, ty: ValueType) -> Module {
+fn atomic_load_module(order: ::polyasm::ByteOrder, ty: ValueType) -> Module {
     let mut module = Module::new(1);
     module.push_function(explicit_function(
         "atomic_load",
@@ -892,7 +904,7 @@ fn atomic_load_module(order: polyasm::ByteOrder, ty: ValueType) -> Module {
     module
 }
 
-fn atomic_store_module(order: polyasm::ByteOrder, ty: ValueType) -> Module {
+fn atomic_store_module(order: ::polyasm::ByteOrder, ty: ValueType) -> Module {
     let mut module = Module::new(1);
     module.push_function(explicit_function(
         "atomic_store",

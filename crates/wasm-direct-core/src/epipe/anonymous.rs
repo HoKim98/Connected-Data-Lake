@@ -12,7 +12,7 @@ use itertools::Itertools;
 use crate::{
     buf::{Buf, BufDyn},
     error::bail,
-    future::DynStream,
+    future::{DynFuture, DynStream},
     page,
     result::Result,
 };
@@ -28,6 +28,52 @@ const QUEUE_SIZE: usize = 32;
 /// An anonymous `ePipe` node source instance.
 pub struct AnonymousNodeInstance(DynStream<'static, Result<EPipeBuf>>);
 
+/// An anonymous byte chunk stream owning one source buffer pool.
+struct AnonymousChunkState<B> {
+    bufs: Option<EPipeBufQueue>,
+    src: DynStream<'static, Result<B>>,
+}
+
+impl<B> AnonymousChunkState<B>
+where
+    B: AsRef<[u8]>,
+{
+    /// Copies the next source chunk into the buffer pool.
+    async fn next(mut self) -> Option<(Result<EPipeBuf>, Self)> {
+        let chunk = match self.src.next().await {
+            Some(Ok(chunk)) => chunk,
+            Some(Err(error)) => return Some((Err(error), self)),
+            None => return None,
+        };
+        let chunk = chunk.as_ref();
+
+        // grow the buffer pool if the chunk does not fit in
+        let is_small = match self.bufs {
+            Some(ref bufs) => bufs.chunk_size() < chunk.len(),
+            None => true,
+        };
+        if is_small {
+            let chunk_size =
+                chunk.len().next_power_of_two().max(page::PAGE_SIZE);
+            match EPipeBufQueue::new(chunk_size, QUEUE_SIZE) {
+                Ok(bufs) => self.bufs = Some(bufs),
+                Err(error) => return Some((Err(error.into()), self)),
+            }
+        }
+
+        // copy
+        let bufs = match self.bufs {
+            Some(ref mut bufs) => bufs,
+            None => return None,
+        };
+        let mut src = bufs.alloc().await;
+        match src.extend_from_slice(chunk) {
+            Ok(()) => Some((Ok(src.freeze()), self)),
+            Err(error) => Some((Err(error), self)),
+        }
+    }
+}
+
 impl AnonymousNodeInstance {
     /// Creates a new unnamed [`AnonymousNodeInstance`] with the given `src`
     /// stream.
@@ -37,6 +83,42 @@ impl AnonymousNodeInstance {
         S: Stream<Item = Result<EPipeBuf>> + 'static,
     {
         Self(Box::pin(src))
+    }
+
+    /// Creates a new unnamed [`AnonymousNodeInstance`] with the given `src`
+    /// byte chunk stream, copying every chunk into its own buffer pool.
+    #[inline]
+    pub fn with_chunks<S, B>(src: S) -> Self
+    where
+        S: Stream<Item = Result<B>> + 'static,
+        B: AsRef<[u8]> + 'static,
+    {
+        let init = AnonymousChunkState {
+            bufs: None,
+            src: Box::pin(src),
+        };
+        Self(Box::pin(stream::unfold(init, AnonymousChunkState::next)))
+    }
+
+    /// Consumes the given `srcs` nodes with `T`, yielding the node's output.
+    #[inline]
+    pub fn call<T>(
+        template: T::Template,
+        srcs: [Self; T::NUM_SRCS],
+    ) -> Self
+    where
+        T: StaticElement + 'static,
+        [(); T::NUM_SRCS]:,
+        [(); T::NUM_SINKS]:,
+    {
+        // The step future is boxed: an inline `async fn` body would make the
+        // unfold state self-referential over a `T::NUM_SRCS` array, which the
+        // `Freeze` obligation cannot evaluate.
+        let init = AnonymousNodeState::<T>::new(template, srcs);
+        let next = |state: AnonymousNodeState<T>| -> DynFuture<'static, _> {
+            Box::pin(AnonymousNodeState::next(state))
+        };
+        Self(Box::pin(stream::unfold(init, next)))
     }
 }
 

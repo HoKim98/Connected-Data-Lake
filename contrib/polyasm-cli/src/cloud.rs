@@ -1,4 +1,4 @@
-use alloc::{format, string::String, vec, vec::Vec};
+use alloc::{format, string::String, vec};
 use core::convert::Infallible;
 
 use polyasm_compiler::{
@@ -35,12 +35,12 @@ pub fn placement(sources: &PlacementSources) -> Result<AutoPlacement> {
     })?;
     placement.environment_mut().host_identity = local_host_identity();
     if let Some(path) = &sources.prometheus {
-        let input = polyasm_runtime::linux::read_to_string(path)
+        let input = ::polyasm_runtime::linux::read_to_string(path)
             .map_err(|error| Error::message(format!("{path}: {error}")))?;
         apply_prometheus(&mut placement, &input)?;
     }
     if let Some(path) = &sources.kprobe {
-        let input = polyasm_runtime::linux::read(path)
+        let input = ::polyasm_runtime::linux::read(path)
             .map_err(|error| Error::message(format!("{path}: {error}")))?;
         apply_kprobe(&mut placement, &input)?;
     }
@@ -336,8 +336,7 @@ mod tests {
             &mut placement,
             &mut KubernetesDra::default(),
             concat!(
-                "fpga:fpga0@00000000000000000000000000000000",
-                "00000000000000000000000000000001:",
+                "fpga:fpga0@dra-runtime-generation-1:",
                 "verilog:xilinx-zynq-7000-100mhz",
             ),
             0,
@@ -346,10 +345,10 @@ mod tests {
         let mut module = Module::new(1);
         module.push_function(Function::new(
             "dra_candidate",
-            alloc::vec![],
+            ::alloc::vec![],
             Some(ValueType::U64),
-            alloc::vec![ValueType::U64],
-            alloc::vec![
+            ::alloc::vec![ValueType::U64],
+            ::alloc::vec![
                 Instruction::constant(ValueType::U64, 0, 42),
                 Instruction::return_(ValueType::U64, 0),
             ],
@@ -363,7 +362,7 @@ mod tests {
                 placement.model(),
                 placement.workload(),
                 placement.environment(),
-                &polyasm_compiler::BuiltinCost::default(),
+                &::polyasm_compiler::BuiltinCost::default(),
                 &[DemandRoot::entry(entry)],
                 ModuleId::new("dra-fpga-test").unwrap(),
             )
@@ -432,26 +431,34 @@ mod tests {
         }
     }
 
+    /// A runtime generation is named, never summarized, so the only DRA
+    /// authorities a claim can lose are the ones a name can lose: the name
+    /// or the device it speaks for is absent, or the name could not be read
+    /// back out of the records that carry it.
     #[test]
-    fn dra_requires_a_nonzero_canonical_runtime_fingerprint() {
+    fn dra_requires_a_declared_unambiguous_runtime_name() {
         let valid = concat!(
-            "fpga:fpga0@abcdef0123456789abcdef0123456789",
-            "abcdef0123456789abcdef0123456789:",
+            "fpga:fpga0@dra-runtime-generation-1:",
             "verilog:xilinx-zynq-7000-100mhz",
         );
         assert!(parse_dra_device(valid).is_ok());
         for source in [
+            // No runtime generation is named at all.
+            valid.replace("@dra-runtime-generation-1", ""),
+            // The name is present but empty, so it declares nothing.
+            valid.replace("dra-runtime-generation-1", ""),
+            // No device is named for the runtime generation to speak for.
+            valid.replace("fpga0@", "@"),
+            // A name carrying a record separator, or a byte that is not
+            // printable, cannot be recovered from the text, wire and
+            // command-line records it travels in.
+            valid.replace("dra-runtime-generation-1", "dra runtime 1"),
+            valid.replace("dra-runtime-generation-1", "dra,runtime=1"),
+            valid.replace("dra-runtime-generation-1", "dra\"runtime\\1"),
+            // A name wider than the identity field has no verbatim record.
             valid.replace(
-                "@abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
-                "",
-            ),
-            valid.replace(
-                "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
-                "ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789",
-            ),
-            valid.replace(
-                "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
-                "0000000000000000000000000000000000000000000000000000000000000000",
+                "dra-runtime-generation-1",
+                &"d".repeat(::polyasm_compiler::MODULE_ID_BYTES + 1),
             ),
         ] {
             assert!(
@@ -479,10 +486,10 @@ mod tests {
         let mut module = Module::new(1);
         module.push_function(Function::new(
             "claimed_fpga_verilog",
-            alloc::vec![],
+            ::alloc::vec![],
             Some(ValueType::U64),
-            alloc::vec![ValueType::U64],
-            alloc::vec![
+            ::alloc::vec![ValueType::U64],
+            ::alloc::vec![
                 Instruction::constant(ValueType::U64, 0, 42),
                 Instruction::return_(ValueType::U64, 0),
             ],
@@ -495,7 +502,7 @@ mod tests {
                 placement.model(),
                 placement.workload(),
                 placement.environment(),
-                &polyasm_compiler::BuiltinCost::default(),
+                &::polyasm_compiler::BuiltinCost::default(),
                 &[DemandRoot::entry(graph.entry.unwrap())],
                 ModuleId::new("claimed-fpga-verilog").unwrap(),
             )
@@ -557,10 +564,10 @@ mod tests {
             let mut module = Module::new(1);
             module.push_function(Function::new(
                 "heterogeneous",
-                alloc::vec![],
+                ::alloc::vec![],
                 Some(ValueType::U64),
-                alloc::vec![ValueType::U64],
-                alloc::vec![
+                ::alloc::vec![ValueType::U64],
+                ::alloc::vec![
                     Instruction::constant(ValueType::U64, 0, 42),
                     Instruction::return_(ValueType::U64, 0),
                 ],
@@ -575,7 +582,7 @@ mod tests {
                         placement.model(),
                         placement.workload(),
                         placement.environment(),
-                        &polyasm_compiler::BuiltinCost::default(),
+                        &::polyasm_compiler::BuiltinCost::default(),
                         &[DemandRoot::entry(graph.entry.unwrap())],
                         artifact,
                     )

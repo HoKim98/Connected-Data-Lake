@@ -4,7 +4,7 @@
 # stream)? Sweep slot (chunk) size and stream size; report zero-copy throughput.
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"; OUT="$REPO/target/experiments/raw"
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"; OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$TMP" "$OUT"
 . "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"
 K="${K_V9:-20}"; now(){ date +%s.%N; }; el(){ awk -v a="$1" -v b="$2" 'BEGIN{printf "%.6f",b-a}'; }

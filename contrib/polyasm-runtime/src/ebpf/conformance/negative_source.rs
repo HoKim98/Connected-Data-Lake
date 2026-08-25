@@ -179,7 +179,8 @@ fn bytes(value: &str) -> Vec<u8> {
         .0
         .iter()
         .map(|pair| {
-            u8::from_str_radix(core::str::from_utf8(pair).unwrap(), 16).unwrap()
+            u8::from_str_radix(::core::str::from_utf8(pair).unwrap(), 16)
+                .unwrap()
         })
         .collect()
 }

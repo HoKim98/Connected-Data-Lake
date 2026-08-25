@@ -1,0 +1,7 @@
+metric,events,trials,rate,interpretation
+poison_emitted_before_detection_bare,200,200,1.000,"recycled-slot payload forwarded downstream before any detection"
+poison_emitted_before_detection_epoch,0,200,0.000,"recycled-slot payload forwarded downstream with the epoch gate armed"
+eof_fnv_eventually_detects_bare,200,200,1.000,"whole-stream fold eventually flags the corruption, after forwarding"
+bytes_actually_differ,200,200,1.000,"the replayed bytes genuinely differ from the intended bytes"
+epoch_false_positive_clean,0,200,0.000,"epoch gate fires on a clean stream (false positive)"
+oob_index_rejected,200,200,1.000,"out-of-pool descriptor index rejected by the point-of-use bounds check"

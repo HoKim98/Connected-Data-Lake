@@ -306,7 +306,7 @@ fn register_types(
 
 fn mark_cold_blocks(
     function: &Function,
-    blocks: &[cranelift_codegen::ir::Block],
+    blocks: &[::cranelift_codegen::ir::Block],
     clif: &mut ClifFunction,
 ) {
     let mut cold = vec![false; blocks.len()];
@@ -680,7 +680,7 @@ fn emit_import_call(
 
 const fn integer_type_for_width(
     width: MemoryWidth,
-) -> cranelift_codegen::ir::Type {
+) -> ::cranelift_codegen::ir::Type {
     match width {
         MemoryWidth::U8 => types::I8,
         MemoryWidth::U16 => types::I16,
@@ -692,7 +692,7 @@ const fn integer_type_for_width(
 fn narrow_integer(
     value: Value,
     source: ValueType,
-    target: cranelift_codegen::ir::Type,
+    target: ::cranelift_codegen::ir::Type,
     cursor: &mut FuncCursor<'_>,
 ) -> Result<Value> {
     if source.is_float() || source.width() < target.bits() as u8 {
@@ -707,7 +707,7 @@ fn narrow_integer(
 
 fn widen_integer(
     value: Value,
-    source: cranelift_codegen::ir::Type,
+    source: ::cranelift_codegen::ir::Type,
     target: ValueType,
     cursor: &mut FuncCursor<'_>,
 ) -> Result<Value> {
@@ -745,7 +745,7 @@ for_each_atomic_rmw_operator!(lower_atomic_rmw_operator);
 fn lower_terminator(
     function: &Function,
     terminator: &Terminator,
-    blocks: &[cranelift_codegen::ir::Block],
+    blocks: &[::cranelift_codegen::ir::Block],
     slots: &[StackSlot],
     cursor: &mut FuncCursor<'_>,
 ) -> Result<()> {
@@ -793,7 +793,7 @@ fn guest_address(
     cursor: &mut FuncCursor<'_>,
 ) -> Result<(Value, i32)> {
     let memory_len = u64::from(lowering.memory_pages)
-        .checked_mul(polyasm::PAGE_SIZE as u64)
+        .checked_mul(::polyasm::PAGE_SIZE as u64)
         .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
     match address {
         MemoryAddress::Fixed(address) => {

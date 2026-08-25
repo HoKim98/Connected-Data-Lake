@@ -14,7 +14,7 @@ fn main() {
     loop {
         dst.copy_from_slice(&src);
         // prevent the optimizer from eliding the copy
-        std::hint::black_box(dst[(src[0] as usize) & (n - 1)]);
-        std::mem::swap(&mut src, &mut dst);
+        ::std::hint::black_box(dst[(src[0] as usize) & (n - 1)]);
+        ::std::mem::swap(&mut src, &mut dst);
     }
 }

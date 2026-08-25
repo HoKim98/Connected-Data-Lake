@@ -85,11 +85,11 @@ macro_rules! scalar_types {
             }
         }
 
-        impl From<polyasm::ValueType> for ValueType {
+        impl From<::polyasm::ValueType> for ValueType {
             #[inline]
-            fn from(value: polyasm::ValueType) -> Self {
+            fn from(value: ::polyasm::ValueType) -> Self {
                 match value {
-                    $(polyasm::ValueType::$variant => Self::$variant),+
+                    $(::polyasm::ValueType::$variant => Self::$variant),+
                 }
             }
         }
@@ -935,7 +935,7 @@ impl Function {
             debug_scopes: Vec::new(),
             debug_variables: Vec::new(),
             callable_kind: CallableKind::Function,
-            capability_ceiling: polyasm::ALWAYS_CAPABILITY_MASK,
+            capability_ceiling: ::polyasm::ALWAYS_CAPABILITY_MASK,
             call_contracts: None,
             proof_shape: None,
         }
@@ -960,7 +960,7 @@ impl Function {
             debug_scopes: Vec::new(),
             debug_variables: Vec::new(),
             callable_kind: CallableKind::Function,
-            capability_ceiling: polyasm::ALWAYS_CAPABILITY_MASK,
+            capability_ceiling: ::polyasm::ALWAYS_CAPABILITY_MASK,
             call_contracts: None,
             proof_shape: None,
         };

@@ -138,7 +138,7 @@ where
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         self.inner.call(id, args, memory, function, pc)
     }
 }
@@ -151,7 +151,7 @@ where
     fn finalize_work(
         &mut self,
         cancelled: bool,
-    ) -> polyasm_runtime::Result<()> {
+    ) -> ::polyasm_runtime::Result<()> {
         Host::finalize_work(&mut self.inner, cancelled)
     }
 
@@ -162,7 +162,7 @@ where
         memory: SyscallBuffer<'_>,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         Host::syscall(&mut self.inner, request, memory, function, pc)
     }
 
@@ -223,7 +223,7 @@ impl RequestBudget {
         &mut self,
         input: u64,
         output: u64,
-    ) -> core::result::Result<(), ChargeError> {
+    ) -> ::core::result::Result<(), ChargeError> {
         let input_used =
             Self::next(self.input_used, input, self.limits.max_input)?;
         let output_used =
@@ -238,7 +238,7 @@ impl RequestBudget {
         used: u64,
         requested: u64,
         limit: u64,
-    ) -> core::result::Result<u64, ChargeError> {
+    ) -> ::core::result::Result<u64, ChargeError> {
         let next = used.checked_add(requested).ok_or(ChargeError::Overflow)?;
         if next > limit {
             return Err(ChargeError::LimitExceeded);
@@ -267,7 +267,7 @@ impl<H> BudgetedPortableHost<H> {
         &mut self,
         input: u64,
         output: u64,
-    ) -> core::result::Result<(), ChargeError> {
+    ) -> ::core::result::Result<(), ChargeError> {
         self.budget.charge(input, output)
     }
 
@@ -277,7 +277,7 @@ impl<H> BudgetedPortableHost<H> {
         output: u64,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<()> {
+    ) -> ::polyasm_runtime::Result<()> {
         self.charge(input, output)
             .map_err(|error| charge_failure(error, function, pc))
     }
@@ -317,7 +317,7 @@ where
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let (input, output) = requested_bytes(id, args, function, pc)?;
         self.charge_execution(input, output, function, pc)?;
         self.host.call(id, args, memory, function, pc)
@@ -332,7 +332,7 @@ where
     fn finalize_work(
         &mut self,
         cancelled: bool,
-    ) -> polyasm_runtime::Result<()> {
+    ) -> ::polyasm_runtime::Result<()> {
         self.host.finalize_work(cancelled)
     }
 
@@ -342,14 +342,14 @@ where
         memory: SyscallBuffer<'_>,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let (input, output, maximum) =
             requested_transport_bytes(&request, &memory, function, pc)?;
         self.charge_execution(input, output, function, pc)?;
         let transferred = self.host.syscall(request, memory, function, pc)?;
         if transferred > maximum {
             return Err(failure(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -363,30 +363,38 @@ fn requested_bytes(
     args: &[u64],
     function: u32,
     pc: u32,
-) -> polyasm_runtime::Result<(u64, u64)> {
+) -> ::polyasm_runtime::Result<(u64, u64)> {
     let budget = core_call_budget(id).ok_or_else(|| {
-        failure(polyasm_runtime::ErrorKind::UnsupportedSyscall, function, pc)
+        failure(
+            ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
+            function,
+            pc,
+        )
     })?;
     if budget == CoreCallBudget::Rejected {
         return Err(failure(
-            polyasm_runtime::ErrorKind::UnsupportedSyscall,
+            ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
             function,
             pc,
         ));
     }
     let descriptor = syscall::by_id(id as u8).ok_or_else(|| {
-        failure(polyasm_runtime::ErrorKind::UnsupportedSyscall, function, pc)
+        failure(
+            ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
+            function,
+            pc,
+        )
     })?;
     if args.len() != descriptor.params().len() {
         return Err(failure(
-            polyasm_runtime::ErrorKind::InvalidArgument,
+            ::polyasm_runtime::ErrorKind::InvalidArgument,
             function,
             pc,
         ));
     }
     let count = |index| {
         args.get(index).copied().ok_or_else(|| {
-            failure(polyasm_runtime::ErrorKind::InvalidArgument, function, pc)
+            failure(::polyasm_runtime::ErrorKind::InvalidArgument, function, pc)
         })
     };
     match budget {
@@ -398,7 +406,7 @@ fn requested_bytes(
             Ok((count, count))
         }
         CoreCallBudget::Rejected => Err(failure(
-            polyasm_runtime::ErrorKind::UnsupportedSyscall,
+            ::polyasm_runtime::ErrorKind::UnsupportedSyscall,
             function,
             pc,
         )),
@@ -461,7 +469,7 @@ fn requested_transport_bytes(
     memory: &SyscallBuffer<'_>,
     function: u32,
     pc: u32,
-) -> polyasm_runtime::Result<(u64, u64, u64)> {
+) -> ::polyasm_runtime::Result<(u64, u64, u64)> {
     let operation = request.operation();
     let valid_request = matches!(
         (request, operation),
@@ -476,7 +484,7 @@ fn requested_transport_bytes(
     let range = request.memory();
     let Some(len) = range.end.checked_sub(range.start) else {
         return Err(failure(
-            polyasm_runtime::ErrorKind::InvalidArgument,
+            ::polyasm_runtime::ErrorKind::InvalidArgument,
             function,
             pc,
         ));
@@ -493,13 +501,13 @@ fn requested_transport_bytes(
     );
     if !valid_request || !valid_direction || memory.len() != len {
         return Err(failure(
-            polyasm_runtime::ErrorKind::InvalidArgument,
+            ::polyasm_runtime::ErrorKind::InvalidArgument,
             function,
             pc,
         ));
     }
     let bytes = u64::try_from(len).map_err(|_| {
-        failure(polyasm_runtime::ErrorKind::NumericOverflow, function, pc)
+        failure(::polyasm_runtime::ErrorKind::NumericOverflow, function, pc)
     })?;
     Ok(match operation {
         Syscall::EdmaRead | Syscall::EpipeReceive => (bytes, 0, bytes),
@@ -512,23 +520,23 @@ fn charge_failure(
     error: ChargeError,
     function: u32,
     pc: u32,
-) -> polyasm_runtime::Error {
+) -> ::polyasm_runtime::Error {
     let kind = match error {
         ChargeError::LimitExceeded => {
-            polyasm_runtime::ErrorKind::InvalidArgument
+            ::polyasm_runtime::ErrorKind::InvalidArgument
         }
-        ChargeError::Overflow => polyasm_runtime::ErrorKind::NumericOverflow,
+        ChargeError::Overflow => ::polyasm_runtime::ErrorKind::NumericOverflow,
     };
     failure(kind, function, pc)
 }
 
 #[inline]
 fn failure(
-    kind: polyasm_runtime::ErrorKind,
+    kind: ::polyasm_runtime::ErrorKind,
     function: u32,
     pc: u32,
-) -> polyasm_runtime::Error {
-    polyasm_runtime::Error::new(kind, function, pc)
+) -> ::polyasm_runtime::Error {
+    ::polyasm_runtime::Error::new(kind, function, pc)
 }
 
 #[cfg(test)]
@@ -576,10 +584,10 @@ mod tests {
             _memory: &mut dyn PortableGuestMemory,
             function: u32,
             pc: u32,
-        ) -> polyasm_runtime::Result<u64> {
+        ) -> ::polyasm_runtime::Result<u64> {
             self.calls += 1;
             if self.fail {
-                Err(failure(polyasm_runtime::ErrorKind::Trap, function, pc))
+                Err(failure(::polyasm_runtime::ErrorKind::Trap, function, pc))
             } else {
                 Ok(self.result)
             }
@@ -595,18 +603,18 @@ mod tests {
             memory: &mut dyn PortableGuestMemory,
             function: u32,
             pc: u32,
-        ) -> polyasm_runtime::Result<u64> {
+        ) -> ::polyasm_runtime::Result<u64> {
             PortableHost::call(self, id, args, memory, function, pc)
         }
 
         fn finalize_work(
             &mut self,
             cancelled: bool,
-        ) -> polyasm_runtime::Result<()> {
+        ) -> ::polyasm_runtime::Result<()> {
             self.finalizations += 1;
             self.cancellations += u64::from(cancelled);
             if self.fail {
-                Err(failure(polyasm_runtime::ErrorKind::Trap, 0, 0))
+                Err(failure(::polyasm_runtime::ErrorKind::Trap, 0, 0))
             } else {
                 Ok(())
             }
@@ -623,7 +631,7 @@ mod tests {
         fn finalize_work(
             &mut self,
             cancelled: bool,
-        ) -> polyasm_runtime::Result<()> {
+        ) -> ::polyasm_runtime::Result<()> {
             CoreAbi::finalize_work(self, cancelled)
         }
 
@@ -633,10 +641,10 @@ mod tests {
             _memory: SyscallBuffer<'_>,
             function: u32,
             pc: u32,
-        ) -> polyasm_runtime::Result<u64> {
+        ) -> ::polyasm_runtime::Result<u64> {
             self.host_calls += 1;
             if self.fail {
-                Err(failure(polyasm_runtime::ErrorKind::Trap, function, pc))
+                Err(failure(::polyasm_runtime::ErrorKind::Trap, function, pc))
             } else {
                 Ok(self.result)
             }
@@ -801,7 +809,7 @@ mod tests {
                 .unwrap_err();
             assert_eq!(
                 error.kind(),
-                polyasm_runtime::ErrorKind::InvalidArgument
+                ::polyasm_runtime::ErrorKind::InvalidArgument
             );
             assert_eq!(host.budget.input_used, 0);
             assert_eq!(host.budget.output_used, 0);
@@ -824,7 +832,7 @@ mod tests {
             let error = host.call(id, &args, &mut memory, 2, 3).unwrap_err();
             assert_eq!(
                 error.kind(),
-                polyasm_runtime::ErrorKind::UnsupportedSyscall
+                ::polyasm_runtime::ErrorKind::UnsupportedSyscall
             );
             assert_eq!(host.budget.input_used, 0);
             assert_eq!(host.budget.output_used, 0);
@@ -847,7 +855,7 @@ mod tests {
         let error = host
             .call(Id::PipeReadRaw, &[0, 1, 2, 1, 0], &mut memory, 2, 4)
             .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
         assert_eq!(host.budget.input_used, 8);
         assert_eq!(host.host.calls, 1);
 
@@ -859,7 +867,7 @@ mod tests {
         let error = host
             .call(Id::PipeWriteRaw, &[0, 1, 2, 1, 0], &mut memory, 2, 6)
             .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
         assert_eq!(host.budget.output_used, 8);
         assert_eq!(host.host.calls, 2);
     }
@@ -875,7 +883,7 @@ mod tests {
             .call(Id::PipeCopyPiped, &[0, 1, 2, 3, 4, 8], &mut memory, 2, 3)
             .unwrap_err();
 
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
         assert_eq!(host.budget.input_used, 0);
         assert_eq!(host.budget.output_used, 0);
         assert_eq!(host.host.calls, 0);
@@ -893,7 +901,7 @@ mod tests {
             .call(Id::SocketRecvRaw, &[0, 1, 2, 1, 0], &mut memory, 7, 9)
             .unwrap_err();
 
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::NumericOverflow);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::NumericOverflow);
         assert_eq!(host.budget.input_used, u64::MAX);
         assert_eq!(host.budget.output_used, 0);
         assert_eq!(host.host.calls, 0);
@@ -917,7 +925,7 @@ mod tests {
         let error = host
             .call(Id::PipeWriteRaw, &[0, 1, 2, 4, 0], &mut memory, 2, 4)
             .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::Trap);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::Trap);
         assert_eq!(host.budget.output_used, 12);
         assert_eq!(host.host.calls, 2);
     }
@@ -969,7 +977,7 @@ mod tests {
             .call(Id::PipePreadRaw, &[0, 1, 2, 3, 7], &mut memory, 2, 3)
             .unwrap_err();
 
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
         assert_eq!(host.budget.input_used, 0);
         assert_eq!(host.budget.output_used, 0);
         assert_eq!(host.host.calls, 0);
@@ -1027,7 +1035,7 @@ mod tests {
             3,
         )
         .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
 
         let error = Host::syscall(
             &mut host,
@@ -1037,7 +1045,7 @@ mod tests {
             4,
         )
         .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
 
         let error = Host::syscall(
             &mut host,
@@ -1047,7 +1055,7 @@ mod tests {
             5,
         )
         .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
 
         let error = Host::syscall(
             &mut host,
@@ -1062,9 +1070,9 @@ mod tests {
             6,
         )
         .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
 
-        let reversed_start = core::hint::black_box(7);
+        let reversed_start = ::core::hint::black_box(7);
         let error = Host::syscall(
             &mut host,
             SyscallRequest::Epipe {
@@ -1077,7 +1085,7 @@ mod tests {
             7,
         )
         .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
         assert_eq!(host.budget.input_used, 0);
         assert_eq!(host.budget.output_used, 0);
         assert_eq!(host.host.host_calls, 0);
@@ -1112,7 +1120,7 @@ mod tests {
             4,
         )
         .unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::Trap);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::Trap);
         assert_eq!(host.budget.output_used, 12);
         assert_eq!(host.host.host_calls, 2);
     }
@@ -1133,7 +1141,7 @@ mod tests {
         // A cleanup failure is reported, never hidden by the wrapper.
         host.inner.host.abi_mut().fail = true;
         let error = Host::finalize_work(&mut host, false).unwrap_err();
-        assert_eq!(error.kind(), polyasm_runtime::ErrorKind::Trap);
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::Trap);
         assert_eq!(host.inner.host.abi().finalizations, 3);
 
         // Finalization is not an I/O transfer and charges no request budget.

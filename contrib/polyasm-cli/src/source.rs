@@ -51,7 +51,7 @@ impl IncludeResolver for Includes {
         for directory in self.directories.iter().skip(skip) {
             let opened = format!("{directory}/{path}");
             if let Ok(contents) =
-                polyasm_runtime::linux::read_to_string(&opened)
+                ::polyasm_runtime::linux::read_to_string(&opened)
             {
                 return Some(Include {
                     contents,
@@ -81,18 +81,18 @@ pub fn compile(
                 $(Language::$variant => $compiler(source, options, resolver),)+
                 // Rust names no preprocessor, so it opens no second unit.
                 Language::Rust => {
-                    polyasm_frontend::compile_rust(source, options)
+                    ::polyasm_frontend::compile_rust(source, options)
                 }
             }
         };
     }
 
     let mut module = compile_language!(
-        C => polyasm_frontend::compile_c_with_includes,
-        Cpp => polyasm_frontend::compile_cpp_with_includes,
+        C => ::polyasm_frontend::compile_c_with_includes,
+        Cpp => ::polyasm_frontend::compile_cpp_with_includes,
     )?;
     crate::always::derive_and_preserve(&mut module)?;
-    Ok(polyasm::encode(&module)?)
+    Ok(::polyasm::encode(&module)?)
 }
 
 pub fn recover_rust(module: &Module) -> Result<String> {
@@ -100,22 +100,22 @@ pub fn recover_rust(module: &Module) -> Result<String> {
     let rust_sources = module
         .sources()
         .iter()
-        .filter(|source| source.language() == polyasm::SourceLanguage::Rust)
+        .filter(|source| source.language() == ::polyasm::SourceLanguage::Rust)
         .count();
     let fallback = module.functions().iter().any(|function| {
         function.code().iter().any(|instruction| {
-            instruction.opcode == polyasm::Opcode::PortableFallback
+            instruction.opcode == ::polyasm::Opcode::PortableFallback
         })
     });
     let mut has_portable = false;
     let mut initialized_data = false;
     for section in module.sections().iter().filter(|section| {
         section.standardized_kind()
-            == Some(polyasm::SectionKind::PolyasmExecutable)
+            == Some(::polyasm::SectionKind::PolyasmExecutable)
     }) {
         has_portable = true;
-        let image = polyasm::executable::decode(section)
-            .map_err(polyasm::Error::from)?;
+        let image = ::polyasm::executable::decode(section)
+            .map_err(::polyasm::Error::from)?;
         initialized_data |=
             image.data().iter().any(|data| !data.bytes().is_empty());
     }
@@ -138,8 +138,8 @@ pub fn recover_rust(module: &Module) -> Result<String> {
 }
 
 fn recover_portable_rust(module: &Module) -> Result<String> {
-    let encoded = polyasm::encode(module)?;
-    let _ = polyasm_runtime::PortableArtifact::decode(&encoded)?;
+    let encoded = ::polyasm::encode(module)?;
+    let _ = ::polyasm_runtime::PortableArtifact::decode(&encoded)?;
     let mut recovered = String::from(
         "#![no_std]\n\n//! Executable structural recovery of a PolyASM artifact.\n//!\n//! This is the sole recovered source file. It deliberately reuses the\n//! authoritative no-std polyasm-runtime portable engine instead of copying a\n//! second interpreter. Add polyasm-runtime with default-features = false\n//! from this workspace (or the matching published version) to the consuming\n//! Cargo package.\n\nextern crate polyasm_runtime;\n\n/// Exact canonical executable bytes from which this source was recovered.\npub const POLYASM_ARTIFACT: &[u8] = &[",
     );
@@ -189,7 +189,7 @@ fn recover_portable_rust(module: &Module) -> Result<String> {
     );
     for (function, source) in module.functions().iter().enumerate() {
         for instruction in source.code() {
-            if instruction.opcode == polyasm::Opcode::PortableFallback {
+            if instruction.opcode == ::polyasm::Opcode::PortableFallback {
                 let record =
                     u32::try_from(instruction.immediate).map_err(|_| {
                         Error::message("invalid portable fallback record")
@@ -258,41 +258,41 @@ fn append_typed_portable_entry(
     }
     recovered.push_str("    ], limits)?;\n    Ok(");
     recovered.push_str(match entry.result() {
-        Some(polyasm::ValueType::F32) => "f32::from_bits(result as u32)",
-        Some(polyasm::ValueType::F64) => "f64::from_bits(result)",
-        Some(polyasm::ValueType::I32) => "result as u32 as i32",
-        Some(polyasm::ValueType::I64) => "result as i64",
-        Some(polyasm::ValueType::U32) => "result as u32",
-        Some(polyasm::ValueType::U64) => "result",
+        Some(::polyasm::ValueType::F32) => "f32::from_bits(result as u32)",
+        Some(::polyasm::ValueType::F64) => "f64::from_bits(result)",
+        Some(::polyasm::ValueType::I32) => "result as u32 as i32",
+        Some(::polyasm::ValueType::I64) => "result as i64",
+        Some(::polyasm::ValueType::U32) => "result as u32",
+        Some(::polyasm::ValueType::U64) => "result",
         None => "()",
     });
     recovered.push_str(")\n}\n\n");
     Ok(())
 }
 
-fn recovered_argument(index: usize, ty: polyasm::ValueType) -> String {
+fn recovered_argument(index: usize, ty: ::polyasm::ValueType) -> String {
     match ty {
-        polyasm::ValueType::F32 => {
-            alloc::format!("u64::from(r{index}.to_bits())")
+        ::polyasm::ValueType::F32 => {
+            ::alloc::format!("u64::from(r{index}.to_bits())")
         }
-        polyasm::ValueType::F64 => alloc::format!("r{index}.to_bits()"),
-        polyasm::ValueType::I32 => {
-            alloc::format!("u64::from(r{index} as u32)")
+        ::polyasm::ValueType::F64 => ::alloc::format!("r{index}.to_bits()"),
+        ::polyasm::ValueType::I32 => {
+            ::alloc::format!("u64::from(r{index} as u32)")
         }
-        polyasm::ValueType::I64 => alloc::format!("r{index} as u64"),
-        polyasm::ValueType::U32 => alloc::format!("u64::from(r{index})"),
-        polyasm::ValueType::U64 => alloc::format!("r{index}"),
+        ::polyasm::ValueType::I64 => ::alloc::format!("r{index} as u64"),
+        ::polyasm::ValueType::U32 => ::alloc::format!("u64::from(r{index})"),
+        ::polyasm::ValueType::U64 => ::alloc::format!("r{index}"),
     }
 }
 
-const fn recovered_rust_type(ty: polyasm::ValueType) -> &'static str {
+const fn recovered_rust_type(ty: ::polyasm::ValueType) -> &'static str {
     match ty {
-        polyasm::ValueType::F32 => "f32",
-        polyasm::ValueType::F64 => "f64",
-        polyasm::ValueType::I32 => "i32",
-        polyasm::ValueType::I64 => "i64",
-        polyasm::ValueType::U32 => "u32",
-        polyasm::ValueType::U64 => "u64",
+        ::polyasm::ValueType::F32 => "f32",
+        ::polyasm::ValueType::F64 => "f64",
+        ::polyasm::ValueType::I32 => "i32",
+        ::polyasm::ValueType::I64 => "i64",
+        ::polyasm::ValueType::U32 => "u32",
+        ::polyasm::ValueType::U64 => "u64",
     }
 }
 
@@ -305,10 +305,10 @@ fn append_debug_archive(module: &Module, recovered: &mut String) -> Result<()> {
          pub const POLYASM_DEBUG_SOURCES: &[(u32, &str, &str)] = &[\n",
     );
     for (index, source) in module.sources().iter().enumerate() {
-        if source.language() != polyasm::SourceLanguage::Rust {
+        if source.language() != ::polyasm::SourceLanguage::Rust {
             continue;
         }
-        let rust = core::str::from_utf8(source.contents()).map_err(|_| {
+        let rust = ::core::str::from_utf8(source.contents()).map_err(|_| {
             Error::message("recoverable Rust source is not valid UTF-8")
         })?;
         writeln!(recovered, "    ({index}, {:?}, {rust:?}),", source.path())
@@ -329,7 +329,7 @@ fn append_debug_archive(module: &Module, recovered: &mut String) -> Result<()> {
                     "debug location refers to a missing source",
                 ));
             };
-            if debug_source.language() != polyasm::SourceLanguage::Rust {
+            if debug_source.language() != ::polyasm::SourceLanguage::Rust {
                 continue;
             }
             writeln!(
@@ -364,24 +364,24 @@ fn append_byte_values(bytes: &[u8], output: &mut String) -> Result<()> {
 /// opened, in the order the preprocessor opened them, so a C or C++ artifact
 /// restores the `#include` lines and the files they named alike.
 pub fn recover_units(module: &Module) -> Result<Vec<(String, String)>> {
-    polyasm::verify(module)?;
+    ::polyasm::verify(module)?;
     let primary = module
         .functions()
         .get(module.entry() as usize)
-        .and_then(polyasm::Function::source)
+        .and_then(::polyasm::Function::source)
         .or_else(|| (!module.sources().is_empty()).then_some(0))
         .ok_or_else(|| {
             Error::message("module contains no recoverable source")
         })?;
     let mut units = Vec::new();
-    for index in core::iter::once(primary).chain(
+    for index in ::core::iter::once(primary).chain(
         (0..module.sources().len() as u32).filter(|index| *index != primary),
     ) {
         let source = module.sources().get(index as usize).ok_or_else(|| {
             Error::message("module contains no recoverable source")
         })?;
         let contents =
-            core::str::from_utf8(source.contents()).map_err(|_| {
+            ::core::str::from_utf8(source.contents()).map_err(|_| {
                 Error::message("recoverable source is not valid UTF-8")
             })?;
         units.push((String::from(source.path()), String::from(contents)));
@@ -400,7 +400,7 @@ mod tests {
 
     fn assert_always_scope_roundtrip(language: Language, source: &str) {
         let bytes = compile(source, language, true, &NoIncludes).unwrap();
-        let module = polyasm::decode(&bytes).unwrap();
+        let module = ::polyasm::decode(&bytes).unwrap();
         let reports = crate::always::derive(&module).unwrap();
 
         assert_eq!(reports.len(), module.functions().len());
@@ -416,7 +416,7 @@ mod tests {
                     ScopeKind::Function => {
                         assert_eq!(
                             preserved.kind(),
-                            polyasm::AlwaysScopeKind::Function
+                            ::polyasm::AlwaysScopeKind::Function
                         );
                         assert_eq!(preserved.block(), u32::MAX);
                         assert_eq!(preserved.instruction(), u32::MAX);
@@ -424,7 +424,7 @@ mod tests {
                     ScopeKind::Statement { block, instruction } => {
                         assert_eq!(
                             preserved.kind(),
-                            polyasm::AlwaysScopeKind::Statement
+                            ::polyasm::AlwaysScopeKind::Statement
                         );
                         assert_eq!(preserved.block(), block);
                         assert_eq!(preserved.instruction(), instruction);
@@ -432,7 +432,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(polyasm::encode(&module).unwrap(), bytes);
+        assert_eq!(::polyasm::encode(&module).unwrap(), bytes);
     }
 
     #[test]
@@ -442,7 +442,7 @@ mod tests {
             (Language::Cpp, "long add(long a, long b) { return a + b; }"),
         ] {
             let bytes = compile(source, language, true, &NoIncludes).unwrap();
-            assert!(polyasm::decode(&bytes).is_ok());
+            assert!(::polyasm::decode(&bytes).is_ok());
         }
     }
 
@@ -475,7 +475,7 @@ mod tests {
             ),
         ] {
             let module =
-                polyasm::decode(
+                ::polyasm::decode(
                     &compile(source, language, false, &NoIncludes).unwrap(),
                 )
                 .unwrap();
@@ -499,9 +499,9 @@ mod tests {
                 &self,
                 path: &str,
                 angled: bool,
-            ) -> Option<polyasm_frontend::Include> {
+            ) -> Option<::polyasm_frontend::Include> {
                 (!angled && path == "lane.h").then(|| {
-                    polyasm_frontend::Include {
+                    ::polyasm_frontend::Include {
                         contents: String::from(HEADER),
                         path: String::from(path),
                     }
@@ -510,7 +510,7 @@ mod tests {
         }
 
         let bytes = compile(PRIMARY, Language::C, false, &OneHeader).unwrap();
-        let module = polyasm::decode(&bytes).unwrap();
+        let module = ::polyasm::decode(&bytes).unwrap();
         let units = recover_units(&module).unwrap();
 
         assert_eq!(units.len(), 2);
@@ -521,9 +521,9 @@ mod tests {
 
         // `lane_t` came from the header, and `LANES` folded to its literal.
         let function = &module.functions()[0];
-        assert_eq!(function.params(), [polyasm::ValueType::U32]);
+        assert_eq!(function.params(), [::polyasm::ValueType::U32]);
         assert!(function.code().iter().any(|instruction| {
-            instruction.opcode == polyasm::Opcode::Const
+            instruction.opcode == ::polyasm::Opcode::Const
                 && instruction.immediate == 3
         }));
 
@@ -542,7 +542,8 @@ mod tests {
     #[test]
     fn recovers_typed_structural_debug_and_release_rust() {
         let source = "pub fn identity(value: u64) -> u64 {\r\n    let restored_name: u64 = value;\r\n    restored_name\r\n}\r\n";
-        let debug = polyasm::decode(&compile_test_rust(source, false)).unwrap();
+        let debug =
+            ::polyasm::decode(&compile_test_rust(source, false)).unwrap();
         let recovered_debug = recover_rust(&debug).unwrap();
         assert!(recovered_debug.starts_with("#![no_std]"));
         assert!(recovered_debug.contains("polyasm_fn_0"));
@@ -553,7 +554,7 @@ mod tests {
         }));
 
         let release =
-            polyasm::decode(&compile_test_rust(source, true)).unwrap();
+            ::polyasm::decode(&compile_test_rust(source, true)).unwrap();
         assert!(release.sources().is_empty());
         assert!(
             release
@@ -576,15 +577,15 @@ mod tests {
         };
 
         let mut module = Module::new(1);
-        let mut function = polyasm::Function::new(
+        let mut function = ::polyasm::Function::new(
             "polyasm_entry",
-            vec![polyasm::ValueType::U64],
-            Some(polyasm::ValueType::U32),
-            vec![polyasm::ValueType::U64],
-            vec![polyasm::Instruction::portable_fallback(0)],
+            vec![::polyasm::ValueType::U64],
+            Some(::polyasm::ValueType::U32),
+            vec![::polyasm::ValueType::U64],
+            vec![::polyasm::Instruction::portable_fallback(0)],
         );
-        function.push_always_scope(polyasm::AlwaysScope::new(
-            polyasm::AlwaysScopeKind::Function,
+        function.push_always_scope(::polyasm::AlwaysScope::new(
+            ::polyasm::AlwaysScopeKind::Function,
             u32::MAX,
             u32::MAX,
             0,
@@ -606,9 +607,9 @@ mod tests {
             .unwrap(),
             vec![],
         ));
-        module.push_section(polyasm::executable::encode(&image).unwrap());
+        module.push_section(::polyasm::executable::encode(&image).unwrap());
 
-        let canonical = polyasm::encode(&module).unwrap();
+        let canonical = ::polyasm::encode(&module).unwrap();
         let recovered = recover_rust(&module).unwrap();
         let bytes = canonical
             .iter()
@@ -629,7 +630,7 @@ mod tests {
         assert!(recovered.contains(") -> polyasm_runtime::Result<u32>\nwhere"));
         assert!(recovered.contains("pub const POLYASM_PORTABLE_FALLBACKS"));
         assert!(recovered.contains("(0, 0)"));
-        assert!(recovered.contains(&alloc::format!(
+        assert!(recovered.contains(&::alloc::format!(
             "pub const POLYASM_ARTIFACT: &[u8] = &[{bytes}]"
         )));
     }
@@ -637,19 +638,23 @@ mod tests {
     #[test]
     fn invalid_exact_debug_never_silently_downgrades() {
         let mut module = Module::new(1);
-        let source = module.push_source(polyasm::Source::new(
-            polyasm::SourceLanguage::Rust,
+        let source = module.push_source(::polyasm::Source::new(
+            ::polyasm::SourceLanguage::Rust,
             "invalid.rs",
             vec![0xff],
         ));
-        let mut function = polyasm::Function::new(
+        let mut function = ::polyasm::Function::new(
             "value",
             vec![],
-            Some(polyasm::ValueType::I32),
-            vec![polyasm::ValueType::I32],
+            Some(::polyasm::ValueType::I32),
+            vec![::polyasm::ValueType::I32],
             vec![
-                polyasm::Instruction::constant(polyasm::ValueType::I32, 0, 2),
-                polyasm::Instruction::return_(polyasm::ValueType::I32, 0),
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::I32,
+                    0,
+                    2,
+                ),
+                ::polyasm::Instruction::return_(::polyasm::ValueType::I32, 0),
             ],
         );
         function.set_source(Some(source));
@@ -666,8 +671,8 @@ mod tests {
             CompileOptions::debug()
         };
         let mut module =
-            polyasm_frontend::compile_rust(source, options).unwrap();
+            ::polyasm_frontend::compile_rust(source, options).unwrap();
         crate::always::derive_and_preserve(&mut module).unwrap();
-        polyasm::encode(&module).unwrap()
+        ::polyasm::encode(&module).unwrap()
     }
 }

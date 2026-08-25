@@ -35,8 +35,7 @@ pub use self::{
         ActivationIdentity, AdditiveCost, BuiltinCost, Cost, CostEquation,
         CostModel, LaneTargetCost, PaperEquationEvidence, PaperIndis2026,
         Placement, PlacementCandidate, PlacementPlanner,
-        RegionalExecutionAccounting, SharedActivationCost, SteadyState,
-        TransferMode, Workload,
+        RegionalExecutionAccounting, SteadyState, TransferMode, Workload,
     },
     environment::{
         ActivationTelemetrySample, DeviceInventory, PlacementEnvironment,

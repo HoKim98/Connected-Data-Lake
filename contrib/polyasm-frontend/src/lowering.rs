@@ -49,7 +49,7 @@ pub(crate) fn lower(
         }
         signatures.push(Signature {
             index: u32::try_from(index).map_err(|_| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "too many source functions"
                 )
@@ -115,9 +115,9 @@ fn take_slot(frame: &mut u32) -> Result<u32> {
     let address = *frame;
     let next = address
         .checked_add(SLOT_BYTES)
-        .filter(|next| *next <= polyasm::PAGE_SIZE as u32)
+        .filter(|next| *next <= ::polyasm::PAGE_SIZE as u32)
         .ok_or_else(|| {
-            wasm_direct_core::error::error!(
+            ::wasm_direct_core::error::error!(
                 InvalidInput,
                 "addressed locals exceed the fixed guest memory"
             )
@@ -131,8 +131,8 @@ fn reaches_itself(
     callees: &[Vec<String>],
     signatures: &[Signature],
 ) -> bool {
-    let mut seen = alloc::vec![false; callees.len()];
-    let mut pending = alloc::vec![index];
+    let mut seen = ::alloc::vec![false; callees.len()];
+    let mut pending = ::alloc::vec![index];
     while let Some(current) = pending.pop() {
         for name in &callees[current] {
             let Some(next) = signatures
@@ -299,7 +299,7 @@ impl<'a> FunctionLowerer<'a> {
         let mut registers = Vec::new();
         for (index, parameter) in parameters.into_iter().enumerate() {
             let register = Register(u32::try_from(index).map_err(|_| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "too many function parameters"
                 )
@@ -366,14 +366,14 @@ impl<'a> FunctionLowerer<'a> {
         self.resolve_labels()?;
         if self.wrapped {
             let end = u32::try_from(self.instructions.len()).map_err(|_| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "function is too large"
                 )
             })?;
             let hint =
                 LoweredHint::runtime(end, &self.name).ok_or_else(|| {
-                    wasm_direct_core::error::error!(
+                    ::wasm_direct_core::error::error!(
                         InvalidInput,
                         "wrapped function contains no instructions"
                     )
@@ -396,7 +396,7 @@ impl<'a> FunctionLowerer<'a> {
         tail_returns: bool,
     ) -> Result<bool> {
         self.scope = self.scope.checked_add(1).ok_or_else(|| {
-            wasm_direct_core::error::error!(
+            ::wasm_direct_core::error::error!(
                 InvalidInput,
                 "scope depth overflow"
             )
@@ -668,7 +668,7 @@ impl<'a> FunctionLowerer<'a> {
         let bound = self.prove_loop_bound(condition, body)?;
         let snapshot = self.constants();
         let start = u32::try_from(self.instructions.len()).map_err(|_| {
-            wasm_direct_core::error::error!(
+            ::wasm_direct_core::error::error!(
                 InvalidInput,
                 "function is too large"
             )
@@ -694,14 +694,14 @@ impl<'a> FunctionLowerer<'a> {
         if !body_terminated {
             self.branch(loop_label, offset)?;
             let end = u32::try_from(self.instructions.len()).map_err(|_| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "function is too large"
                 )
             })?;
             let hint =
                 LoweredHint::machine(start, end, bound).ok_or_else(|| {
-                    wasm_direct_core::error::error!(
+                    ::wasm_direct_core::error::error!(
                         InvalidInput,
                         "invalid finite loop hint"
                     )
@@ -777,7 +777,7 @@ impl<'a> FunctionLowerer<'a> {
     fn allocate_register(&mut self, ty: ScalarType) -> Result<Register> {
         let register =
             Register(u32::try_from(self.registers.len()).map_err(|_| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "too many expression registers"
                 )
@@ -813,7 +813,7 @@ impl<'a> FunctionLowerer<'a> {
 
     fn mark(&mut self, label: usize) -> Result<()> {
         let pc = u32::try_from(self.instructions.len()).map_err(|_| {
-            wasm_direct_core::error::error!(
+            ::wasm_direct_core::error::error!(
                 InvalidInput,
                 "function is too large"
             )
@@ -850,14 +850,14 @@ impl<'a> FunctionLowerer<'a> {
             && let Some(prediction) = prediction
         {
             let instruction = u32::try_from(instruction).map_err(|_| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "function is too large"
                 )
             })?;
             let hint = LoweredHint::compiler(instruction, prediction)
                 .ok_or_else(|| {
-                    wasm_direct_core::error::error!(
+                    ::wasm_direct_core::error::error!(
                         InvalidInput,
                         "invalid branch hint"
                     )
@@ -870,7 +870,7 @@ impl<'a> FunctionLowerer<'a> {
     fn resolve_labels(&mut self) -> Result<()> {
         for patch in &self.patches {
             let target = self.labels[patch.label].ok_or_else(|| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "undefined control-flow label"
                 )

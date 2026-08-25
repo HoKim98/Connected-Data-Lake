@@ -1,7 +1,7 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     use core::slice;
 }
 #[cfg(test)]
@@ -11,13 +11,13 @@ use core::{mem, ops::Range};
 use polyasm::{ByteOrder, Opcode};
 pub use polyasm::{LINEAR_MEMORY_BASE, PAGE_SIZE};
 use wasm_direct_core::atomic::AccessMode;
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     use wasm_direct_core::buf::Buf;
 }
 
 use crate::error::{Error, ErrorKind, Result};
 pub use crate::fixed::{FixedMemory, GuestMemory, MemoryLayout};
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     use crate::virtual_memory::VirtualMemory;
 }
 
@@ -33,7 +33,7 @@ pub(crate) fn lock_default_memory() -> DefaultMemoryTestGuard {
         .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
-        core::hint::spin_loop();
+        ::core::hint::spin_loop();
     }
     DefaultMemoryTestGuard
 }
@@ -75,30 +75,30 @@ unsafe impl FixedMemory for LinearMemory {
     }
 }
 
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     /// Fixed-virtual-address, page-backed guest memory for hosted execution.
     #[derive(Debug)]
     pub struct PinnedMemory(VirtualMemory);
 }
 
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     impl PinnedMemory {
         /// Maps exactly `pages` virtual pages at [`LINEAR_MEMORY_BASE`].
-        pub fn new(pages: u32) -> wasm_direct_core::result::Result<Self> {
+        pub fn new(pages: u32) -> ::wasm_direct_core::result::Result<Self> {
             let capacity = memory_len(pages).ok_or_else(|| {
-                wasm_direct_core::error::Error::from_kind(
-                    wasm_direct_core::error::ErrorKind::InvalidInput,
+                ::wasm_direct_core::error::Error::from_kind(
+                    ::wasm_direct_core::error::ErrorKind::InvalidInput,
                 )
             })?;
             let addr =
-                core::ptr::without_provenance_mut::<u8>(LINEAR_MEMORY_BASE);
+                ::core::ptr::without_provenance_mut::<u8>(LINEAR_MEMORY_BASE);
             let memory = VirtualMemory::pinned_at(addr, capacity)?;
             Ok(Self(memory))
         }
     }
 }
 
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     // SAFETY: `VirtualMemory` owns one immutable-length mapping until drop and
     // `pinned_at` additionally fixes and locks its virtual pages.
     unsafe impl FixedMemory for PinnedMemory {
@@ -126,18 +126,18 @@ polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     }
 }
 
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     /// The memory implementation used by [`crate::Interpreter::new`].
     pub type DefaultMemory = PinnedMemory;
 }
 
-polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
     /// The memory implementation used by [`crate::Interpreter::new`].
     pub type DefaultMemory = LinearMemory;
 }
 
 pub(crate) fn default_memory(pages: u32) -> Result<DefaultMemory> {
-    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
         {
             let mut memory = PinnedMemory::new(pages).map_err(|_| {
                 Error::new(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
@@ -156,7 +156,7 @@ pub(crate) fn default_memory(pages: u32) -> Result<DefaultMemory> {
             Ok(memory)
         }
     }
-    polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
         {
             let mut memory = LinearMemory::new(pages).ok_or_else(|| {
                 Error::new(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
@@ -170,7 +170,7 @@ pub(crate) fn default_memory(pages: u32) -> Result<DefaultMemory> {
 }
 
 pub(crate) fn memory_len(pages: u32) -> Option<usize> {
-    if pages == 0 || pages > polyasm::limits::MAX_MEMORY_PAGES {
+    if pages == 0 || pages > ::polyasm::limits::MAX_MEMORY_PAGES {
         return None;
     }
     (pages as usize).checked_mul(PAGE_SIZE)
@@ -283,7 +283,7 @@ pub(crate) fn atomic(
                     // checked, and every atomic opcode path uses the same
                     // atomic discipline.
                     let encoded = unsafe {
-                        wasm_direct_core::atomic::load::<
+                        ::wasm_direct_core::atomic::load::<
                             { AccessMode::AtomicSeqCst },
                             $primitive,
                         >(ptr.cast())
@@ -306,7 +306,7 @@ pub(crate) fn atomic(
                     // SAFETY: identical to the atomic load above, and `range`
                     // also proves the location is writable.
                     unsafe {
-                        wasm_direct_core::atomic::store::<
+                        ::wasm_direct_core::atomic::store::<
                             { AccessMode::AtomicSeqCst },
                             $primitive,
                         >(ptr.cast(), encoded)
@@ -323,7 +323,7 @@ pub(crate) fn atomic(
             // SAFETY: `range` proves validity, the alignment was checked, and
             // every atomic opcode path uses the same atomic discipline.
             match unsafe {
-                wasm_direct_core::atomic::update::<
+                ::wasm_direct_core::atomic::update::<
                     { AccessMode::AtomicSeqCst },
                     $primitive,
                     _,
@@ -477,7 +477,7 @@ mod tests {
         }
     }
 
-    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
         #[test]
         fn pinned_memory_owns_the_exact_locked_zeroed_mapping() {
             let _memory_lock = lock_default_memory();

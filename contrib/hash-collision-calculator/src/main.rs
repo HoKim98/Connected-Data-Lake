@@ -4,7 +4,7 @@ use std::{
 };
 
 use clap::Parser;
-use rand::{Rng, distr::Uniform, rng};
+use rand::{RngExt, distr::Uniform, rng};
 
 #[derive(Debug, Default)]
 struct UnitStat<T = usize> {

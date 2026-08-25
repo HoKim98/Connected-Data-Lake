@@ -311,7 +311,7 @@ fn invalid(offset: usize) -> Error {
 mod tests {
     extern crate alloc;
 
-    use self::alloc::vec::Vec;
+    use alloc::vec::Vec;
 
     use super::{Lexer, Token};
 

@@ -1,13 +1,24 @@
 //! Exhaustive finite-state models for the local ePipe safety obligations.
 //!
-//! The explorer deliberately depends only on Rust's standard library.  Each
+//! The explorer deliberately depends on `core` and `alloc` alone.  Each
 //! model exposes an acyclic transition relation, a safety predicate, and an
 //! explicit premise-weakened variant.  Breadth-first and depth-first traversals
 //! must agree on the reachable state set before a positive result is accepted.
+//!
+//! State containers are ordered rather than hashed: `alloc` offers no hasher,
+//! and every model node is a tuple of scalars that already orders totally.
 
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::fmt;
-use std::hash::Hash;
+#![no_std]
+
+extern crate alloc;
+
+use alloc::{
+    collections::{BTreeMap, BTreeSet, VecDeque},
+    string::String,
+    vec,
+    vec::Vec,
+};
+use core::fmt;
 
 /// Hard limits supplied by the experiment contract rather than compiled into
 /// the model.  A run fails closed when any limit is exhausted.
@@ -35,7 +46,7 @@ impl Limits {
 }
 
 /// The four bounded local obligations evaluated by the paper.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ModelKind {
     Publication,
     GenerationAdoption,
@@ -68,7 +79,7 @@ impl fmt::Display for ModelKind {
 }
 
 /// Selects the complete protocol or the corresponding one-premise mutant.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Variant {
     Complete,
     WeakenedPremise,
@@ -102,7 +113,7 @@ impl ModelConfig {
 }
 
 /// One labelled edge in a counterexample.
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct Action(pub &'static str);
 
 impl fmt::Display for Action {
@@ -111,7 +122,7 @@ impl fmt::Display for Action {
     }
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum State {
     Publication(PublicationState),
     Generation(GenerationState),
@@ -119,7 +130,7 @@ enum State {
     Lifetime(LifetimeState),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct PublicationState {
     producer_pc: u8,
     consumer_pc: u8,
@@ -136,7 +147,7 @@ struct PublicationState {
     observed_checksum: u8,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct GenerationState {
     publisher_pc: u8,
     recycler_pc: u8,
@@ -150,7 +161,7 @@ struct GenerationState {
     rejected: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ReuseState {
     publisher_pc: u8,
     published_generations: u32,
@@ -164,7 +175,7 @@ struct ReuseState {
     rejected: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum ReferenceOwner {
     Producer,
     Published,
@@ -173,7 +184,7 @@ enum ReferenceOwner {
     Recycled,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct LifetimeState {
     producer_pc: u8,
     consumer_pc: u8,
@@ -196,7 +207,7 @@ struct Transition<S> {
 /// Declarative transition relation consumed by both traversal algorithms.
 /// The explorer is independent of the protocol state's concrete shape.
 trait Relation {
-    type Node: Clone + Eq + Hash;
+    type Node: Clone + Eq + Ord;
 
     fn kind(&self) -> ModelKind;
     fn initial(&self) -> Self::Node;
@@ -297,7 +308,7 @@ impl fmt::Display for ExploreError {
     }
 }
 
-impl std::error::Error for ExploreError {}
+impl ::core::error::Error for ExploreError {}
 
 /// Exhaustively verifies one complete model with independent breadth-first and
 /// depth-first traversals over the same declarative transition relation.
@@ -975,7 +986,7 @@ fn transition(action: &'static str, state: State) -> Transition<State> {
 }
 
 struct BreadthReport<S> {
-    states: HashSet<S>,
+    states: BTreeSet<S>,
 }
 
 fn breadth_first<R>(
@@ -987,8 +998,8 @@ where
 {
     let initial = model.initial();
     let mut queue = VecDeque::from([(initial.clone(), 0_usize)]);
-    let mut predecessor: HashMap<R::Node, Option<(R::Node, Action)>> =
-        HashMap::from([(initial, None)]);
+    let mut predecessor: BTreeMap<R::Node, Option<(R::Node, Action)>> =
+        BTreeMap::from([(initial, None)]);
 
     while let Some((state, depth)) = queue.pop_front() {
         if let Err(reason) = model.invariant(&state) {
@@ -1033,11 +1044,11 @@ where
 }
 
 fn reconstruct_trace<S>(
-    predecessor: &HashMap<S, Option<(S, Action)>>,
+    predecessor: &BTreeMap<S, Option<(S, Action)>>,
     state: &S,
 ) -> Vec<Action>
 where
-    S: Eq + Hash,
+    S: Ord,
 {
     let mut cursor = state;
     let mut reversed = Vec::new();
@@ -1050,7 +1061,7 @@ where
 }
 
 struct DepthReport<S> {
-    states: HashSet<S>,
+    states: BTreeSet<S>,
     terminal_paths: u128,
     maximum_depth: usize,
 }
@@ -1064,7 +1075,7 @@ where
 {
     let initial = model.initial();
     let mut stack = vec![(initial, 0_usize)];
-    let mut states = HashSet::new();
+    let mut states = BTreeSet::new();
     let mut terminal_paths = 0_u128;
     let mut maximum_depth = 0_usize;
     while let Some((state, depth)) = stack.pop() {
@@ -1300,7 +1311,7 @@ mod tests {
         }
     }
 
-    #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+    #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
     enum InjectedNode {
         Initial,
     }

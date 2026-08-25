@@ -1,5 +1,9 @@
-use std::env;
-use std::process::ExitCode;
+//! CLI shell over the `#![no_std]` explorer library.
+//!
+//! `env::args` and `ExitCode` are the only reasons this target exists, so the
+//! manifest gates it behind `std` and the library carries no such dependency.
+
+use std::{env, process::ExitCode};
 
 use epipe_state_model::{
     Limits, ModelConfig, ModelKind, verify_complete, verify_mutant,
@@ -147,7 +151,7 @@ fn next_value(
 
 fn parse_value<T>(value: &str, option: &str) -> Result<T, String>
 where
-    T: std::str::FromStr,
+    T: ::core::str::FromStr,
 {
     value
         .parse()

@@ -1,0 +1,13 @@
+isa,environment,claim,order,role,selector,samples,min_ns,median_ns,max_ns,mean_ns
+x86_64,native,native-host-observation-only,high-portable,high-performance,ebpf,5,1023680,1065668,1439441,1141925.8
+x86_64,native,native-host-observation-only,high-portable,portable-baseline,interpreter,5,636228,665930,755664,690778.6
+x86_64,native,native-host-observation-only,portable-high,high-performance,ebpf,5,961721,990144,1304868,1087479.8
+x86_64,native,native-host-observation-only,portable-high,portable-baseline,interpreter,5,608710,658103,821905,679439.8
+aarch64,qemu-user,emulated-comparative-only,high-portable,high-performance,ebpf,5,116706119,117962987,119633679,117939055.4
+aarch64,qemu-user,emulated-comparative-only,high-portable,portable-baseline,interpreter,5,23469530,23595636,23840762,23623630.2
+aarch64,qemu-user,emulated-comparative-only,portable-high,high-performance,ebpf,5,117058779,118644273,130467260,121436357.0
+aarch64,qemu-user,emulated-comparative-only,portable-high,portable-baseline,interpreter,5,23480415,23810064,24185585,23823953.2
+riscv64,qemu-user,emulated-comparative-only,high-portable,high-performance,ebpf,5,95957645,98732627,117749976,101800459.0
+riscv64,qemu-user,emulated-comparative-only,high-portable,portable-baseline,interpreter,5,19563304,19963127,21884428,20258134.2
+riscv64,qemu-user,emulated-comparative-only,portable-high,high-performance,ebpf,5,95827393,96066525,97162325,96319768.2
+riscv64,qemu-user,emulated-comparative-only,portable-high,portable-baseline,interpreter,5,19399392,19487695,19909736,19581872.8

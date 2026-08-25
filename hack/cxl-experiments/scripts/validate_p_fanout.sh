@@ -15,12 +15,12 @@
 # DETERMINISTIC) and aggregate CPU (user+sys, statistical). Both are O(1) vs O(M).
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-BIN="$REPO/target/production"; OUT="$REPO/target/experiments/raw"
+BIN="$REPO/target/release"; OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$OUT" "$TMP"
 MMAP="$BIN/exp-mmapfold"; FNV="$BIN/exp-fnvfold"
 KF="${KF:-30}"; N=$((256*1024*1024))
-echo "== building helpers (production profile = release + fat LTO) =="
-cargo build -p cxl-experiments --profile production --bin exp-mmapfold --bin exp-fnvfold 2>&1 | tail -1
+echo "== building helpers (bench profile = release + fat LTO, opt-level 3, unstripped) =="
+cargo build -p cxl-experiments --profile bench --bin exp-mmapfold --bin exp-fnvfold 2>&1 | tail -1
 F="$TMP/shared.bin"; head -c "$N" /dev/urandom > "$F"; cat "$F" >/dev/null
 # fairness gate
 [ "$("$MMAP" "$F")" = "$("$FNV" < "$F")" ] || { echo "FATAL: checksum mismatch"; exit 1; }

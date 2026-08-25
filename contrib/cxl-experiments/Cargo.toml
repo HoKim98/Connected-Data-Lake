@@ -11,9 +11,16 @@ description = "ePipe-over-CXL experiment harness: intra-node statistical suite +
 # unavoidable (regionpoke: Device-DAX has no write(2) path).
 autobins = false
 
+[features]
+default = []
+# `std` is never enabled by default and forwards per functionality, never
+# as a suite: `libc` is the only dependency here carrying a `std` feature
+# of its own.  No `wasm-direct-core` feature is involved.
+std = ["libc/std"]
+
 [dependencies]
-dynstat = { path = "../../crates/dynstat" }
-libc = "0.2"
+dynstat = { workspace = true }
+libc = { workspace = true }
 
 [[bin]]
 name = "exp-foldwindow"

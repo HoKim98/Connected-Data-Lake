@@ -13,19 +13,19 @@ use crate::{GuestMemory, Host, HybridExecutor, RegionExecutor};
 
 type GlobalReplacements = (
     Vec<u32>,
-    Vec<polyasm_compiler::GraphPlan>,
+    Vec<::polyasm_compiler::GraphPlan>,
     DemandEvidence,
-    Vec<polyasm_compiler::DemandRoot>,
+    Vec<::polyasm_compiler::DemandRoot>,
 );
 
 fn replan_entry(
-    module: &polyasm_compiler::graph::Module,
-) -> polyasm_compiler::Result<u32> {
+    module: &::polyasm_compiler::graph::Module,
+) -> ::polyasm_compiler::Result<u32> {
     match module.entry {
         Some(entry) if (entry as usize) < module.functions.len() => Ok(entry),
         None => Ok(u32::MAX),
-        Some(_) => Err(polyasm_compiler::Error::new(
-            polyasm_compiler::ErrorKind::InvalidEntry,
+        Some(_) => Err(::polyasm_compiler::Error::new(
+            ::polyasm_compiler::ErrorKind::InvalidEntry,
         )),
     }
 }
@@ -39,7 +39,7 @@ pub(super) fn measured_replacements<C, H, M, R>(
     hints: AnalysisHints,
     cost: &C,
     snapshot: &MeasuredDemandSnapshot,
-) -> polyasm_compiler::Result<(Vec<u32>, Vec<polyasm_compiler::GraphPlan>)>
+) -> ::polyasm_compiler::Result<(Vec<u32>, Vec<::polyasm_compiler::GraphPlan>)>
 where
     C: Cost + ?Sized,
     H: Host,
@@ -60,8 +60,8 @@ where
         )?;
     let (entry, mut replacements, _demand, _roots) = candidate.into_parts();
     if entry != replan_entry(&specialized)? {
-        return Err(polyasm_compiler::Error::new(
-            polyasm_compiler::ErrorKind::UnmodeledGlobalConstraint,
+        return Err(::polyasm_compiler::Error::new(
+            ::polyasm_compiler::ErrorKind::UnmodeledGlobalConstraint,
         ));
     }
     validate_measured_root_counters(
@@ -88,7 +88,7 @@ pub(super) fn global_replacements<C, H, M, R>(
     environment: &PlacementEnvironment,
     hints: AnalysisHints,
     cost: &C,
-) -> polyasm_compiler::Result<GlobalReplacements>
+) -> ::polyasm_compiler::Result<GlobalReplacements>
 where
     C: Cost + ?Sized,
     H: Host,
@@ -115,8 +115,8 @@ pub(super) fn global_replacements_with_roots<C, H, M, R>(
     environment: &PlacementEnvironment,
     hints: AnalysisHints,
     cost: &C,
-    roots: &[polyasm_compiler::DemandRoot],
-) -> polyasm_compiler::Result<GlobalReplacements>
+    roots: &[::polyasm_compiler::DemandRoot],
+) -> ::polyasm_compiler::Result<GlobalReplacements>
 where
     C: Cost + ?Sized,
     H: Host,
@@ -137,8 +137,8 @@ where
         )?;
     let (entry, replacements, demand, roots) = candidate.into_parts();
     if entry != replan_entry(&specialized)? {
-        return Err(polyasm_compiler::Error::new(
-            polyasm_compiler::ErrorKind::UnmodeledGlobalConstraint,
+        return Err(::polyasm_compiler::Error::new(
+            ::polyasm_compiler::ErrorKind::UnmodeledGlobalConstraint,
         ));
     }
     let affected_functions = (0..replacements.len())
@@ -177,7 +177,7 @@ mod tests {
         module.entry = Some(1);
         assert_eq!(
             replan_entry(&module).unwrap_err().kind(),
-            polyasm_compiler::ErrorKind::InvalidEntry,
+            ::polyasm_compiler::ErrorKind::InvalidEntry,
         );
     }
 }

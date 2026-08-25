@@ -19,9 +19,9 @@ pub(super) use self::source_contract::{
 };
 
 pub(super) fn specialized_reinterpret_entry_block(
-    module: &polyasm::Module,
-    lowered: &polyasm_compiler::graph::Module,
-    specialized: &polyasm_compiler::graph::Module,
+    module: &::polyasm::Module,
+    lowered: &::polyasm_compiler::graph::Module,
+    specialized: &::polyasm_compiler::graph::Module,
 ) -> u32 {
     embedded_graph::specialized_function_block(
         module,

@@ -1,5 +1,7 @@
 extern crate alloc;
 
+#[cfg(test)]
+mod conformance;
 mod ebpf_machine;
 mod isa;
 mod kernel;
@@ -127,73 +129,6 @@ impl EbpfUserSpaceExecutor {
         }
     }
 
-    /// Returns the number of distinct emitted graph regions.
-    #[inline]
-    pub fn cached_programs(&self) -> usize {
-        self.cache.len()
-    }
-
-    /// Returns successful user-space eBPF emissions performed by this executor.
-    #[inline]
-    pub const fn emission_count(&self) -> u64 {
-        self.emission_count
-    }
-
-    /// Returns successful strict Linux verifier/JIT executions.
-    #[inline]
-    pub const fn kernel_execution_count(&self) -> u64 {
-        self.kernel_execution_count
-    }
-
-    /// Returns whether actual running-kernel load verification is compiled.
-    #[inline]
-    pub const fn kernel_loader_compiled(&self) -> bool {
-        kernel::loader_compiled()
-    }
-
-    /// Returns the raw-syscall ABI name and implementation-generation digest
-    /// used by kernel program load and test-run operations. The host identity
-    /// independently binds the linked executable containing this loader.
-    #[inline]
-    pub fn kernel_loader_identity() -> Option<(String, ModuleId)> {
-        kernel::loader_identity()
-    }
-
-    /// Returns the implementation-generation digest of the active kernel
-    /// loader, or `None` when no verified loader is available. Exact regional
-    /// authority additionally binds the linked executable through its host
-    /// identity.
-    #[inline]
-    pub fn kernel_loader_fingerprint() -> Option<ModuleId> {
-        kernel::loader_available()
-            .then(Self::kernel_loader_identity)
-            .flatten()
-            .map(|(_, fingerprint)| fingerprint)
-    }
-
-    #[cfg(test)]
-    #[inline]
-    pub(crate) fn cache_snapshot(&self) -> Vec<CachedProgram> {
-        self.cache.clone()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn kernel_cache_snapshot(
-        &self,
-    ) -> Vec<(ActivationIdentity, u32, Function, EbpfProgramKind)> {
-        self.kernel_cache
-            .iter()
-            .map(|cached| {
-                (
-                    cached.activation.clone(),
-                    cached.block,
-                    cached.function.clone(),
-                    cached.kind,
-                )
-            })
-            .collect()
-    }
-
     /// Captures the append-only preparation state for atomic plan updates.
     #[inline]
     pub(crate) const fn cache_checkpoint(&self) -> EbpfCacheCheckpoint {
@@ -204,36 +139,27 @@ impl EbpfUserSpaceExecutor {
         }
     }
 
-    /// Discards only programs appended after an exact checkpoint.
-    pub(crate) fn rollback_cache(
-        &mut self,
-        checkpoint: EbpfCacheCheckpoint,
-    ) -> Result<()> {
-        if checkpoint.programs > self.cache.len()
-            || checkpoint.kernel_programs > self.kernel_cache.len()
-            || checkpoint.emission_count > self.emission_count
-        {
-            return Err(Error::new(
-                ErrorKind::InvalidModule,
-                u32::MAX,
-                u32::MAX,
-            ));
-        }
-        self.cache.truncate(checkpoint.programs);
-        self.kernel_cache.truncate(checkpoint.kernel_programs);
-        self.emission_count = checkpoint.emission_count;
-        Ok(())
+    #[cfg(test)]
+    #[inline]
+    pub(crate) fn cache_snapshot(&self) -> Vec<CachedProgram> {
+        self.cache.clone()
+    }
+
+    /// Returns the number of distinct emitted graph regions.
+    #[inline]
+    pub fn cached_programs(&self) -> usize {
+        self.cache.len()
     }
 
     fn compile(
         &mut self,
-        region: &polyasm_compiler::Region,
+        region: &::polyasm_compiler::Region,
         kind: EbpfProgramKind,
         memory_pages: u32,
     ) -> Result<usize> {
         let memory_len = usize::try_from(memory_pages)
             .ok()
-            .and_then(|pages| pages.checked_mul(polyasm::PAGE_SIZE))
+            .and_then(|pages| pages.checked_mul(::polyasm::PAGE_SIZE))
             .ok_or_else(|| {
                 Error::new(ErrorKind::InvalidModule, u32::MAX, region.block())
             })?;
@@ -285,7 +211,7 @@ impl EbpfUserSpaceExecutor {
 
     fn compile_kernel(
         &mut self,
-        region: &polyasm_compiler::Region,
+        region: &::polyasm_compiler::Region,
         kind: EbpfProgramKind,
     ) -> Result<usize> {
         if let Some(index) = self.kernel_cache.iter().position(|program| {
@@ -307,6 +233,82 @@ impl EbpfUserSpaceExecutor {
         });
         Ok(self.kernel_cache.len() - 1)
     }
+
+    /// Returns successful user-space eBPF emissions performed by this executor.
+    #[inline]
+    pub const fn emission_count(&self) -> u64 {
+        self.emission_count
+    }
+
+    #[cfg(test)]
+    pub(crate) fn kernel_cache_snapshot(
+        &self,
+    ) -> Vec<(ActivationIdentity, u32, Function, EbpfProgramKind)> {
+        self.kernel_cache
+            .iter()
+            .map(|cached| {
+                (
+                    cached.activation.clone(),
+                    cached.block,
+                    cached.function.clone(),
+                    cached.kind,
+                )
+            })
+            .collect()
+    }
+
+    /// Returns successful strict Linux verifier/JIT executions.
+    #[inline]
+    pub const fn kernel_execution_count(&self) -> u64 {
+        self.kernel_execution_count
+    }
+
+    /// Returns whether actual running-kernel load verification is compiled.
+    #[inline]
+    pub const fn kernel_loader_compiled(&self) -> bool {
+        kernel::loader_compiled()
+    }
+
+    /// Returns the implementation-generation digest of the active kernel
+    /// loader, or `None` when no verified loader is available. Exact regional
+    /// authority additionally binds the linked executable through its host
+    /// identity.
+    #[inline]
+    pub fn kernel_loader_fingerprint() -> Option<ModuleId> {
+        kernel::loader_available()
+            .then(Self::kernel_loader_identity)
+            .flatten()
+            .map(|(_, fingerprint)| fingerprint)
+    }
+
+    /// Returns the raw-syscall ABI name and implementation-generation digest
+    /// used by kernel program load and test-run operations. The host identity
+    /// independently binds the linked executable containing this loader.
+    #[inline]
+    pub fn kernel_loader_identity() -> Option<(String, ModuleId)> {
+        kernel::loader_identity()
+    }
+
+    /// Discards only programs appended after an exact checkpoint.
+    pub(crate) fn rollback_cache(
+        &mut self,
+        checkpoint: EbpfCacheCheckpoint,
+    ) -> Result<()> {
+        if checkpoint.programs > self.cache.len()
+            || checkpoint.kernel_programs > self.kernel_cache.len()
+            || checkpoint.emission_count > self.emission_count
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidModule,
+                u32::MAX,
+                u32::MAX,
+            ));
+        }
+        self.cache.truncate(checkpoint.programs);
+        self.kernel_cache.truncate(checkpoint.kernel_programs);
+        self.emission_count = checkpoint.emission_count;
+        Ok(())
+    }
 }
 
 impl Default for EbpfUserSpaceExecutor {
@@ -324,7 +326,7 @@ where
     /// Plans eligible regions for user-space eBPF and retains exact Wasm
     /// fallbacks for every other region.
     pub fn new_user_ebpf(
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         memory: M,
         host: H,
     ) -> Result<Self> {
@@ -333,7 +335,7 @@ where
 
     /// Plans user-space eBPF regions with a caller-selected cost equation.
     pub fn new_user_ebpf_with_cost<C>(
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         memory: M,
         host: H,
         cost: &C,
@@ -410,7 +412,7 @@ impl RegionExecutor for EbpfUserSpaceExecutor {
 
     fn retain_plan_regions(
         &mut self,
-        regions: &[polyasm_compiler::Region],
+        regions: &[::polyasm_compiler::Region],
     ) -> Result<()> {
         self.retained = Some(
             regions
@@ -430,7 +432,7 @@ impl RegionExecutor for EbpfUserSpaceExecutor {
     fn probe_candidate(
         &self,
         scope: ExecutionScope,
-        region: &polyasm_compiler::Region,
+        region: &::polyasm_compiler::Region,
     ) -> CandidateAvailabilityReason {
         match (&region.placement().target, scope) {
             (Target::Wasm, _) => CandidateAvailabilityReason::InternalWasm,
@@ -454,7 +456,7 @@ impl RegionExecutor for EbpfUserSpaceExecutor {
         &mut self,
         _function: u32,
         scope: ExecutionScope,
-        region: &polyasm_compiler::Region,
+        region: &::polyasm_compiler::Region,
         memory_pages: u32,
     ) -> Result<bool> {
         let kind = match region.placement().target {
@@ -504,7 +506,7 @@ impl RegionExecutor for EbpfUserSpaceExecutor {
     fn failure_policy(
         &self,
         _scope: ExecutionScope,
-        region: &polyasm_compiler::Region,
+        region: &::polyasm_compiler::Region,
     ) -> RegionFailurePolicy {
         match region.placement().target {
             Target::Ebpf | Target::Xdp => {
@@ -517,7 +519,7 @@ impl RegionExecutor for EbpfUserSpaceExecutor {
     fn invoke(
         &mut self,
         scope: ExecutionScope,
-        region: &polyasm_compiler::Region,
+        region: &::polyasm_compiler::Region,
         inputs: &[Value],
         context: RegionContext<'_>,
     ) -> Result<Vec<Value>> {
@@ -568,8 +570,10 @@ impl RegionExecutor for EbpfUserSpaceExecutor {
                 )?;
                 let memory_bytes = context.memory.as_slice().len();
                 let memory_pages = memory_bytes
-                    .checked_div(polyasm::PAGE_SIZE)
-                    .filter(|_| memory_bytes.is_multiple_of(polyasm::PAGE_SIZE))
+                    .checked_div(::polyasm::PAGE_SIZE)
+                    .filter(|_| {
+                        memory_bytes.is_multiple_of(::polyasm::PAGE_SIZE)
+                    })
                     .and_then(|pages| u32::try_from(pages).ok())
                     .filter(|&pages| pages != 0)
                     .ok_or_else(|| {
@@ -671,12 +675,13 @@ mod tests {
         },
     };
 
-    use super::{EbpfUserSpaceExecutor, Machine, candidate_rejection};
     use crate::{
         DirectHost, DirectTransfer, ErrorKind, ExecutionScope, GuestMemory,
         HybridExecutor, LinearMemory, LoopbackHost, RegionContext,
         SyscallBuffer, SyscallRequest, TransferDescriptor, UnsupportedHost,
     };
+
+    use super::{EbpfUserSpaceExecutor, Machine, candidate_rejection};
 
     const MESSAGE: &[u8; 8] = b"transfer";
 
@@ -690,7 +695,7 @@ mod tests {
         let mut function =
             BytecodeFunction::new(name, params, result, registers, code);
         assert!(
-            function.push_always_partition(polyasm::ALWAYS_CAPABILITY_MASK)
+            function.push_always_partition(::polyasm::ALWAYS_CAPABILITY_MASK)
         );
         function
     }
@@ -777,7 +782,7 @@ mod tests {
             vec![ValueType::U64; 3],
             vec![
                 BytecodeInstruction::binary(
-                    polyasm::Opcode::Add,
+                    ::polyasm::Opcode::Add,
                     ValueType::U64,
                     2,
                     0,
@@ -810,7 +815,7 @@ mod tests {
         assert!(executor.preparations().iter().any(|preparation| {
             preparation.ready
                 && preparation.scope == Some(ExecutionScope::UserSpace)
-                && preparation.target == polyasm_compiler::Target::Ebpf
+                && preparation.target == ::polyasm_compiler::Target::Ebpf
         }));
         assert!(executor.region_executions().iter().any(|execution| {
             execution.prepared
@@ -818,7 +823,7 @@ mod tests {
                 && execution.offload_completed
                 && !execution.fallback_completed
                 && execution.scope == Some(ExecutionScope::UserSpace)
-                && execution.target == polyasm_compiler::Target::Ebpf
+                && execution.target == ::polyasm_compiler::Target::Ebpf
         }));
         assert_eq!(executor.region_executor().cached_programs(), 1);
         assert_eq!(
@@ -847,7 +852,7 @@ mod tests {
             vec![ValueType::U32; 2],
             vec![
                 BytecodeInstruction::unary(
-                    polyasm::Opcode::Move,
+                    ::polyasm::Opcode::Move,
                     ValueType::U32,
                     1,
                     0,
@@ -880,7 +885,7 @@ mod tests {
             vec![ValueType::I32; 2],
             vec![
                 BytecodeInstruction::unary(
-                    polyasm::Opcode::Move,
+                    ::polyasm::Opcode::Move,
                     ValueType::I32,
                     1,
                     0,
@@ -995,7 +1000,7 @@ mod tests {
                 BytecodeInstruction::constant(ValueType::U64, 0, 6),
                 BytecodeInstruction::constant(ValueType::U64, 1, 7),
                 BytecodeInstruction::binary(
-                    polyasm::Opcode::Mul,
+                    ::polyasm::Opcode::Mul,
                     ValueType::U64,
                     2,
                     0,
@@ -1157,7 +1162,7 @@ mod tests {
         function.registers.push(GraphValueType::U64);
         function.blocks.push(BasicBlock::new(
             vec![Instruction::Load {
-                order: polyasm::ByteOrder::Little,
+                order: ::polyasm::ByteOrder::Little,
                 ty: GraphValueType::U64,
                 width: MemoryWidth::U64,
                 dst: 0,
@@ -1223,7 +1228,7 @@ mod tests {
                     value: Immediate::U32(0x0102_0304),
                 },
                 Instruction::Store {
-                    order: polyasm::ByteOrder::Big,
+                    order: ::polyasm::ByteOrder::Big,
                     width: MemoryWidth::U32,
                     address: MemoryAddress::Stack(-4),
                     src: 0,
@@ -1233,7 +1238,7 @@ mod tests {
                     value: Immediate::U32(1),
                 },
                 Instruction::Atomic {
-                    order: polyasm::ByteOrder::Big,
+                    order: ::polyasm::ByteOrder::Big,
                     operator: AtomicOperator::Add,
                     width: MemoryWidth::U32,
                     dst: 2,
@@ -1242,7 +1247,7 @@ mod tests {
                     expected: None,
                 },
                 Instruction::Load {
-                    order: polyasm::ByteOrder::Big,
+                    order: ::polyasm::ByteOrder::Big,
                     ty: GraphValueType::U32,
                     width: MemoryWidth::U32,
                     dst: 3,
@@ -1271,7 +1276,7 @@ mod tests {
 
     #[test]
     fn user_ebpf_runs_atomic_load_and_store_on_both_byte_orders() {
-        for order in [polyasm::ByteOrder::Little, polyasm::ByteOrder::Big] {
+        for order in [::polyasm::ByteOrder::Little, ::polyasm::ByteOrder::Big] {
             let mut function = Function::new(
                 "atomic_load_store",
                 Signature {
@@ -1293,7 +1298,7 @@ mod tests {
                         order,
                         operator: AtomicOperator::Store,
                         width: MemoryWidth::U32,
-                        dst: polyasm::UNUSED_REGISTER,
+                        dst: ::polyasm::UNUSED_REGISTER,
                         address: MemoryAddress::Stack(-4),
                         src: 0,
                         expected: None,
@@ -1304,7 +1309,7 @@ mod tests {
                         width: MemoryWidth::U32,
                         dst: 1,
                         address: MemoryAddress::Stack(-4),
-                        src: polyasm::UNUSED_REGISTER,
+                        src: ::polyasm::UNUSED_REGISTER,
                         expected: None,
                     },
                 ],
@@ -1352,6 +1357,3 @@ mod tests {
         assert_eq!(error.kind(), ErrorKind::MemoryUnavailable);
     }
 }
-
-#[cfg(test)]
-mod conformance;

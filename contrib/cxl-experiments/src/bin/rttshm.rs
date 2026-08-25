@@ -91,12 +91,12 @@ fn wait_for(flag: &AtomicU64, value: u64) {
         if spins >= SPIN_CAP {
             panic!("peer stalled");
         }
-        std::hint::spin_loop();
+        ::std::hint::spin_loop();
     }
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = ::std::env::args().skip(1);
     let payload: usize =
         args.next().and_then(|s| s.parse().ok()).unwrap_or(256);
     let count: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(2000);
@@ -140,7 +140,7 @@ fn main() {
             // fold that stamps the reply's checksum (black_box keeps the two
             // folds over the unchanged buffer from being merged).
             unsafe { copy_in(w.resp.body, &staging) };
-            let stamped = fnv1a32(std::hint::black_box(&staging));
+            let stamped = fnv1a32(::std::hint::black_box(&staging));
             w.resp.checksum.store(stamped as u64, Ordering::Release);
             w.resp.publish.store(seq + 1, Ordering::Release);
             wait_for(&w.resp.consumed, seq + 1);

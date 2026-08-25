@@ -16,7 +16,7 @@
 #   +   authored bounded-state explorer / va_guard run and captured.
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"   # production = release + fat LTO
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"   # bench = release + fat LTO, opt-level 3, debug symbols kept, unstripped
 OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"
 mkdir -p "$OUT" "$TMP"

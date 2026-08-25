@@ -1,0 +1,12 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: iceberg-q6-mn01
+  namespace: indis26-lakehouse-q6-20260825-mn01
+spec:
+  accessModes: [ReadWriteMany]
+  resources:
+    requests:
+      storage: 256Gi
+  storageClassName: ceph-filesystem
+  volumeMode: Filesystem

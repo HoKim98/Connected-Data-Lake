@@ -1,5 +1,5 @@
 use core::{
-    num::NonZeroU64,
+    num::{NonZeroU32, NonZeroU64},
     sync::atomic::{AtomicBool, Ordering},
 };
 use std::{
@@ -84,6 +84,14 @@ pub(super) struct EngineBuilder {
     )]
     default_expected_status: Option<u16>,
 
+    /// Root directory holding the stored S3 object oracles.
+    #[arg(
+        long = "polyasm-object-root",
+        env = "POLYASM_OBJECT_ROOT",
+        value_name = "DIR"
+    )]
+    object_root: String,
+
     /// Maximum guest heap allocations for one request.
     #[arg(
         long = "polyasm-max-heap-alloc-calls-per-request",
@@ -131,6 +139,19 @@ pub(super) struct EngineBuilder {
         value_name = "COUNT"
     )]
     max_instructions_per_invocation: NonZeroU64,
+
+    /// Maximum nested guest call depth for one guest invocation.
+    ///
+    /// The served guests are built on the dev profile, where nothing is
+    /// inlined and one `core::fmt` call nests far deeper than the leaf guest
+    /// [`Limits::default`] sizes, so this boundary is declared rather than
+    /// inherited.
+    #[arg(
+        long = "polyasm-max-call-depth-per-invocation",
+        env = "POLYASM_MAX_CALL_DEPTH_PER_INVOCATION",
+        value_name = "DEPTH"
+    )]
+    max_call_depth_per_invocation: NonZeroU32,
 }
 
 impl EngineBuilder {
@@ -138,12 +159,14 @@ impl EngineBuilder {
     pub(super) fn build(self) -> Result<Engine> {
         let Self {
             default_expected_status,
+            max_call_depth_per_invocation,
             max_heap_alloc_calls,
             max_heap_dealloc_calls,
             max_input_bytes,
             max_instructions_per_invocation,
             max_output_bytes,
             max_poll_calls,
+            object_root,
         } = self;
 
         // validate
@@ -164,6 +187,7 @@ impl EngineBuilder {
         // complete
         Ok(Engine {
             default_expected_status,
+            object_root: StdPath::new(String::leak(object_root)),
             demand: WorkDemand::service_budget(
                 BUDGET_EQUATION,
                 BUDGET_VERSION,
@@ -172,8 +196,8 @@ impl EngineBuilder {
                 max_heap_dealloc_calls,
             ),
             limits: Limits {
+                call_depth: max_call_depth_per_invocation.get(),
                 fuel: max_instructions_per_invocation.get(),
-                ..Limits::default()
             },
             workload: Workload {
                 queries: 1,
@@ -190,6 +214,7 @@ pub(super) struct Engine {
     default_expected_status: Option<u16>,
     demand: WorkDemand,
     limits: Limits,
+    object_root: &'static StdPath,
     workload: Workload,
 }
 
@@ -379,6 +404,7 @@ impl Engine {
                 let request = RequestEvidence::from_handle(
                     &handle,
                     engine.default_expected_status,
+                    engine.object_root,
                 );
                 let module = module.clone();
                 let placement = placement.clone();
@@ -1083,6 +1109,7 @@ struct RequestEvidence {
     expected_response_bytes: Option<u64>,
     expected_status: Option<u16>,
     method: String,
+    object_root: &'static StdPath,
     target: String,
     workload: evidence::Workload,
 }
@@ -1091,6 +1118,7 @@ impl RequestEvidence {
     fn from_handle(
         handle: &HttpHandle,
         default_expected_status: Option<u16>,
+        object_root: &'static StdPath,
     ) -> Result<Self> {
         let tag = evidence::Tag::from_handle(handle)?;
         let expected_status =
@@ -1119,6 +1147,7 @@ impl RequestEvidence {
             expected_response_bytes,
             expected_status,
             method: handle.method().to_string(),
+            object_root,
             target,
             workload: tag.workload,
         })
@@ -1160,7 +1189,7 @@ struct VerifiedResponse {
     status: u16,
 }
 
-fn stored_object(target: &str) -> Result<Vec<u8>> {
+fn stored_object(root: &StdPath, target: &str) -> Result<Vec<u8>> {
     let path = target.split('?').next().unwrap_or(target).trim_matches('/');
     let (_, object) = path.split_once('/').ok_or_else(|| {
         Error::InvalidData(format_args!("S3 object response has no object key"))
@@ -1173,7 +1202,7 @@ fn stored_object(target: &str) -> Result<Vec<u8>> {
         bail!(InvalidData, "S3 object response has an unsafe object key")
     }
     let mut candidates = Vec::new();
-    for entry in fs::read_dir("./data/objects")? {
+    for entry in fs::read_dir(root)? {
         let entry = entry?;
         if entry.file_type()?.is_dir() {
             let candidate = entry.path().join(object);
@@ -1215,18 +1244,24 @@ fn verify_response(
     let output = if request.method == "GET"
         && request.target.trim_matches('/').contains('/')
     {
-        let oracle_body = stored_object(&request.target)?;
+        let oracle_body = stored_object(request.object_root, &request.target)?;
+        if response.body != oracle_body {
+            bail!(InvalidData, "S3 object response differs from its oracle")
+        }
+        let oracle_bytes = u64::try_from(oracle_body.len()).map_err(|_| {
+            Error::InvalidData(format_args!("S3 oracle length overflowed"))
+        })?;
         (
-            WorkOutputIdentity::bytes(&response.body),
-            WorkOutputIdentity::bytes(&oracle_body),
+            WorkOutputIdentity::u64(bytes),
+            WorkOutputIdentity::u64(oracle_bytes),
         )
     } else if request.method == "PUT"
         && request.target.trim_matches('/').contains('/')
     {
-        (
-            WorkOutputIdentity::bytes(&response.body),
-            WorkOutputIdentity::bytes(&[]),
-        )
+        if !response.body.is_empty() {
+            bail!(InvalidData, "S3 object write answered with a body")
+        }
+        (WorkOutputIdentity::u64(bytes), WorkOutputIdentity::u64(0))
     } else if let Some(expected_bytes) = request.expected_response_bytes {
         (
             WorkOutputIdentity::u64(bytes),

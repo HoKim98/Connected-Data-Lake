@@ -177,13 +177,6 @@ pub struct PaperIndis2026;
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct SteadyState;
 
-/// A general additive equation with setup shared by activation identity.
-///
-/// This deliberately has a different name from the paper equation: it is a
-/// systems fixed-charge model, not the paper's sync/offload crossover model.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
-pub struct SharedActivationCost;
-
 /// Cost equations selectable by `polytime` without constraining custom users.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum BuiltinCost {
@@ -252,7 +245,7 @@ pub struct Placement {
     pub activation: ActivationIdentity,
     pub target: Target,
     pub cost: CostBreakdown,
-    pub device: Option<alloc::string::String>,
+    pub device: Option<::alloc::string::String>,
     pub guest_path_boundary: bool,
     pub lane: crate::placement::ExecutionLane,
     /// Exact measurement identity selected for this closed region, including
@@ -270,7 +263,7 @@ pub struct PlacementCandidate {
     pub activation: ActivationIdentity,
     pub additive: Option<AdditiveCost>,
     pub cost: CostBreakdown,
-    pub device: Option<alloc::string::String>,
+    pub device: Option<::alloc::string::String>,
     pub environment_available: bool,
     pub region_telemetry: Option<crate::environment::RegionTelemetryIdentity>,
     pub region_telemetry_available: bool,

@@ -182,7 +182,7 @@ pub fn emit(module: &Module, target: &str) -> Result<Artifact> {
 }
 
 #[inline]
-fn emit_wasm(graph: polyasm_compiler::graph::Module) -> Result<Vec<u8>> {
+fn emit_wasm(graph: ::polyasm_compiler::graph::Module) -> Result<Vec<u8>> {
     Ok(WasmEmitter.emit(&graph)?)
 }
 
@@ -265,7 +265,7 @@ mod tests {
     fn actual_ineligible_statement_has_a_source_located_always_diagnostic() {
         let source = "pub fn rejected(value: f32) -> f32 {\n    value + 1.0\n}";
         let module = rust_module(source, false);
-        let error = alloc::format!("{}", emit(&module, "ebpf").unwrap_err());
+        let error = ::alloc::format!("{}", emit(&module, "ebpf").unwrap_err());
         assert!(error.contains("error[E0277]"), "{error}");
         assert!(error.contains("Always<EBPF, arch::Ebpf>"), "{error}");
         assert!(error.contains("module.rs:2:"), "{error}");
@@ -289,9 +289,9 @@ mod tests {
             [("p4", "P4, arch::P4"), ("ptx", "PTX, arch::Ptx")]
         {
             let error =
-                alloc::format!("{}", emit(&module, target).unwrap_err());
+                ::alloc::format!("{}", emit(&module, target).unwrap_err());
             assert!(
-                error.contains(&alloc::format!("Always<{property}>")),
+                error.contains(&::alloc::format!("Always<{property}>")),
                 "{target}: {error}"
             );
             assert!(
@@ -311,12 +311,12 @@ mod tests {
 
     fn rust_module(source: &str, release: bool) -> Module {
         let options = if release {
-            polyasm_frontend::CompileOptions::release()
+            ::polyasm_frontend::CompileOptions::release()
         } else {
-            polyasm_frontend::CompileOptions::debug()
+            ::polyasm_frontend::CompileOptions::debug()
         };
         let mut module =
-            polyasm_frontend::compile_rust(source, options).unwrap();
+            ::polyasm_frontend::compile_rust(source, options).unwrap();
         always::derive_and_preserve(&mut module).unwrap();
         module
     }

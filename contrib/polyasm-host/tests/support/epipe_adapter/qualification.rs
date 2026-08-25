@@ -27,6 +27,13 @@ const QUALIFICATION_DESELECTED_NS: u64 = 1_000_000;
 const QUALIFICATION_REGION_EXECUTION_NS_PER_VISIT: u64 = 1;
 const QUALIFICATION_REGION_PREPARATION_NS: u64 = 1;
 
+/// Names the exact invariant a lane failed, so a fail-closed qualification
+/// says which receipt is missing instead of one undifferentiated kind.
+fn reject(stage: &str) -> Error {
+    eprintln!("POLYASM_EPIPE_LANE_QUALIFICATION_REJECT v=1 stage={stage}");
+    invalid_input()
+}
+
 /// Runs four isolated optimal plans so every retained lane has one actual
 /// preparation, execution, and backend-completion receipt.
 pub(super) fn run_lane_qualifications() -> Result<(), Error> {
@@ -58,7 +65,7 @@ fn qualify_lane(
 ) -> Result<(), Error> {
     let module = qualification_module(challenge);
     let mut placement = map_result(AutoPlacement::local(
-        polyasm_runtime::Workload::queries(1),
+        ::polyasm_runtime::Workload::queries(1),
     ))?;
     let (expected_activation, expected_region) =
         declare_isolated_environment(&module, &mut placement, lane, host)?;
@@ -95,32 +102,45 @@ fn qualify_lane(
             .checked_add(evidence.region_cost_ns)
             != Some(evidence.objective_ns)
     {
-        return Err(invalid_input());
+        return Err(reject("placement-evidence"));
     }
     let [prepared] = executor.preparations() else {
-        return Err(invalid_input());
+        return Err(reject("preparation-cardinality"));
     };
     let prepared = prepared.clone();
-    if prepared.activation != expected_activation
-        || prepared.block != expected_region.block
-        || prepared.function != expected_region.function
-        || prepared.target != expected_activation.target
-        || prepared.device != expected_activation.device
-        || !prepared.ready
-        || prepared.visits == 0
-        || prepared.scope != Some(expected_scope)
-    {
-        return Err(invalid_input());
+    if prepared.activation != expected_activation {
+        return Err(reject("preparation-activation"));
+    }
+    if prepared.block != expected_region.block {
+        return Err(reject("preparation-block"));
+    }
+    if prepared.function != expected_region.function {
+        return Err(reject("preparation-function"));
+    }
+    if prepared.target != expected_activation.target {
+        return Err(reject("preparation-target"));
+    }
+    if prepared.device != expected_activation.device {
+        return Err(reject("preparation-device"));
+    }
+    if !prepared.ready {
+        return Err(reject("preparation-ready"));
+    }
+    if prepared.visits == 0 {
+        return Err(reject("preparation-visits"));
+    }
+    if prepared.scope != Some(expected_scope) {
+        return Err(reject("preparation-scope"));
     }
     let mut selected_candidates = prepared
         .candidates
         .iter()
         .filter(|candidate| candidate.activation == prepared.activation);
     let Some(selected_candidate) = selected_candidates.next() else {
-        return Err(invalid_input());
+        return Err(reject("selected-candidate-missing"));
     };
     let Some(additive) = selected_candidate.additive else {
-        return Err(invalid_input());
+        return Err(reject("selected-candidate-additive"));
     };
     if selected_candidates.next().is_some()
         || !selected_candidate.environment_available
@@ -143,7 +163,7 @@ fn qualify_lane(
             visits: prepared.visits,
         }])
     {
-        return Err(invalid_input());
+        return Err(reject("selected-candidate-cost"));
     }
     for retained in qualification_lanes() {
         if !executor.candidate_availability().iter().any(|candidate| {
@@ -151,7 +171,7 @@ fn qualify_lane(
                 && candidate.block == prepared.block
                 && candidate.activation.lane == retained
         }) {
-            return Err(invalid_input());
+            return Err(reject("candidate-retention"));
         }
     }
     let mut selected_availability = executor
@@ -163,7 +183,7 @@ fn qualify_lane(
                 && candidate.activation == prepared.activation
         });
     let Some(selected) = selected_availability.next() else {
-        return Err(invalid_input());
+        return Err(reject("availability-missing"));
     };
     let reason = if lane == ExecutionLane::Wasm {
         CandidateAvailabilityReason::InternalWasm
@@ -174,18 +194,18 @@ fn qualify_lane(
         || !selected.available
         || selected.reason != reason
     {
-        return Err(invalid_input());
+        return Err(reject("availability-fields"));
     }
 
     let output = map_result(executor.invoke_entry(&[]))?;
     if output != [Value::u32(challenge)] {
-        return Err(invalid_input());
+        return Err(reject("entry-output"));
     }
     let [execution] = executor.region_executions() else {
-        return Err(invalid_input());
+        return Err(reject("region-execution-cardinality"));
     };
     let [event] = executor.region_executor().events() else {
-        return Err(invalid_input());
+        return Err(reject("backend-event-cardinality"));
     };
     if !execution_matches(execution, &prepared)
         || execution.route != RegionRoute::Backend
@@ -207,7 +227,7 @@ fn qualify_lane(
         || Some(event.scope) != execution.scope
         || event.target != execution.target
     {
-        return Err(invalid_input());
+        return Err(reject("execution-receipt"));
     }
 
     println!(
@@ -246,12 +266,13 @@ fn declare_isolated_environment(
         sequence = sequence.saturating_add(1);
     }
 
-    let artifact = module_artifact_id(module).ok_or_else(invalid_input)?;
+    let artifact =
+        module_artifact_id(module).ok_or_else(|| reject("artifact-id"))?;
     let graph = specialize_closed_calls(
-        &lower_module(module).map_err(|_| invalid_input())?,
+        &lower_module(module).map_err(|_| reject("lower-module"))?,
     )
-    .map_err(|_| invalid_input())?;
-    let entry = graph.entry.ok_or_else(invalid_input)?;
+    .map_err(|_| reject("specialize-closed-calls"))?;
+    let entry = graph.entry.ok_or_else(|| reject("graph-entry"))?;
     let candidates = GuestPlacementPlanner
         .candidate_graphs_with_cost_and_roots_for_artifact(
             &graph,
@@ -263,7 +284,7 @@ fn declare_isolated_environment(
             &[DemandRoot::entry(entry)],
             artifact,
         )
-        .map_err(|_| invalid_input())?;
+        .map_err(|_| reject("candidate-graphs"))?;
     let (_, graphs, _, _) = candidates.into_parts();
     let mut exact_candidates = Vec::new();
     for candidate in graphs
@@ -276,14 +297,14 @@ fn declare_isolated_environment(
         })
     {
         let Some(region) = candidate.region_telemetry.clone() else {
-            return Err(invalid_input());
+            return Err(reject("candidate-region-telemetry-missing"));
         };
         if region.activation != candidate.activation
             || region.artifact != artifact
             || region.host != host
             || region.workload != placement.workload()
         {
-            return Err(invalid_input());
+            return Err(reject("candidate-region-telemetry-fields"));
         }
         exact_candidates.push((candidate.activation.clone(), region));
     }
@@ -291,12 +312,12 @@ fn declare_isolated_environment(
         .iter()
         .filter(|(activation, _)| activation.lane == selected);
     let Some(candidate) = selected_candidates.next() else {
-        return Err(invalid_input());
+        return Err(reject("selected-lane-candidate-missing"));
     };
     let activation = candidate.0.clone();
     let region = candidate.1.clone();
     if selected_candidates.next().is_some() {
-        return Err(invalid_input());
+        return Err(reject("selected-lane-candidate-duplicate"));
     }
 
     // Exact regional planning is all-or-none. Supply all three metrics for

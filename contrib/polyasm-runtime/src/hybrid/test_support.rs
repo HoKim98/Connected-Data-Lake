@@ -328,7 +328,7 @@ impl RegionExecutor for RecordingExecutor {
         block: u32,
         completed: bool,
         _fallback_engine: FallbackEngine,
-        _activation: &polyasm_compiler::ActivationIdentity,
+        _activation: &::polyasm_compiler::ActivationIdentity,
     ) -> Result<()> {
         self.wasm.push((String::from(name), block, completed));
         Ok(())

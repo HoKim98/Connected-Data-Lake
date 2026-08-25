@@ -1,4 +1,52 @@
-use super::*;
+use std::{env, fs, fs::File, mem::size_of, os::fd::AsRawFd};
+
+use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
+use polyasm_runtime::{
+    AutoPlacement, ExecutionScope, Limits, PolyasmWorkModule, WorkDemand,
+    WorkOutputIdentity, Workload,
+    polyasm::polyasm_format::work,
+    polyasm_compiler::{
+        CandidateAvailabilityReason, ExecutionLane,
+        environment::PlacementEnvironment, target::Target,
+    },
+};
+use wasm_direct_core::{
+    RuntimeBuilder,
+    default::TryDefault,
+    dylib::handle::GuestWorkHandleExt,
+    epipe::{EPipeInterpreter, EPipeSize, builtins::NoopBuilder},
+    error::Error,
+};
+
+use demo_cxl_guest_runner::epipe_cxl::{
+    EPipeTerminalRole, RegionsrcBuilder, clear_epipe_success_terminal,
+    clear_region_capabilities, register_region_capability,
+    take_epipe_success_terminal,
+};
+
+use super::{
+    DEFAULT_CAPABILITY, DEFAULT_REGION_BYTES, DEFAULT_TIMEOUT_MS,
+    environment_u64, host_identity, invalid_input, optional_environment_u64,
+    required_path,
+};
+
+const DEFAULT_CHUNK_BYTES: u64 = 512;
+const DEFAULT_EXPECTED_BYTES: u64 = 4096;
+const DEFAULT_RING_CAPACITY: u64 = 8;
+
+const EPIPE_CONSUME_WORK_ID: u32 = work::compiler_id("epipe", "consume");
+
+/// Per-role-call budget this unchanged guest needs, declared like the
+/// reference consumer's.
+///
+/// The library default suits an optimised leaf guest. This guest is built on
+/// the dev profile, where nothing is inlined, and formats its policy through
+/// `core::fmt`, so both the nesting and the instruction count of one `Start`
+/// exceed that default by more than an order of magnitude.
+const EPIPE_LIMITS: Limits = Limits {
+    call_depth: 512,
+    fuel: 100_000_000,
+};
 
 #[derive(Clone, Copy, Debug, Default)]
 struct ExecutionCounts {
@@ -128,8 +176,8 @@ pub(super) fn run() {
     .unwrap();
 
     let bytes = fs::read(module_path).unwrap();
-    let module_id = polyasm_runtime::polyasm_compiler::module_artifact_id(
-        &polyasm_runtime::polyasm::decode(&bytes).unwrap(),
+    let module_id = ::polyasm_runtime::polyasm_compiler::module_artifact_id(
+        &::polyasm_runtime::polyasm::decode(&bytes).unwrap(),
     )
     .unwrap();
     let mut interpreter = EPipeInterpreter::<EPipeSize>::try_empty().unwrap();
@@ -143,7 +191,8 @@ pub(super) fn run() {
     let (terminal, candidates, counts, evidence, preparations, executions) =
         runtime
             .block_on(async move {
-                let module = map_result(PolyasmWorkModule::decode(&bytes))?;
+                let module = map_result(PolyasmWorkModule::decode(&bytes))?
+                    .with_limits(EPIPE_LIMITS);
                 let ids = module.ids().collect::<Vec<_>>();
                 if ids.as_slice() != [EPIPE_CONSUME_WORK_ID] {
                     return Err(invalid_input());
@@ -518,4 +567,12 @@ pub(super) fn run() {
         counts.wasm_attempted,
         counts.wasm_completed,
     );
+}
+
+fn host_placement_environment(
+    workload: Workload,
+) -> Result<PlacementEnvironment, Error> {
+    let mut placement = map_result(AutoPlacement::local(workload))?;
+    placement.environment_mut().host_identity = Some(host_identity()?);
+    Ok(placement.environment().clone())
 }

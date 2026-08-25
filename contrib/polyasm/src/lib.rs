@@ -26,6 +26,10 @@ pub mod result {
 // Static properties
 pub mod property;
 
+pub use polyasm_format::{
+    FORMAT_VERSION, HAS_SECTIONS, MAGIC, Section, SectionKind, executable,
+};
+
 pub use self::{
     decode::{Decoder, decode},
     disassemble::disassemble,
@@ -42,9 +46,6 @@ pub use self::{
     },
     result::Result,
     verify::{always_block_starts, always_scopes, verify},
-};
-pub use polyasm_format::{
-    FORMAT_VERSION, HAS_SECTIONS, MAGIC, Section, SectionKind, executable,
 };
 
 /// Stable report bits allowed in serialized [`AlwaysScope`] metadata.

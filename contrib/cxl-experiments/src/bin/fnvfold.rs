@@ -17,7 +17,7 @@ fn fnv1a(mut h: u64, bytes: &[u8]) -> u64 {
 fn main() {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325; // FNV-1a 64-bit offset basis
     let mut buf = vec![0u8; 1 << 20];
-    let mut stdin = std::io::stdin().lock();
+    let mut stdin = ::std::io::stdin().lock();
     loop {
         let n = stdin.read(&mut buf).expect("read");
         if n == 0 {

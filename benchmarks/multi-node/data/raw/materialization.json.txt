@@ -1,0 +1,18 @@
+{
+  "final_metadata_uri": "s3a://indis26/warehouse/tpch/lineitem/metadata/00001-87975e83-897d-40f2-b170-47ba05c59099.metadata.json",
+  "snapshot_id": 6232440100891073491,
+  "file_count": 10,
+  "row_count": 59986052,
+  "ordered_file_uris": [
+    "s3a://indis26/data/lineitem/lineitem.1.parquet",
+    "s3a://indis26/data/lineitem/lineitem.10.parquet",
+    "s3a://indis26/data/lineitem/lineitem.2.parquet",
+    "s3a://indis26/data/lineitem/lineitem.3.parquet",
+    "s3a://indis26/data/lineitem/lineitem.4.parquet",
+    "s3a://indis26/data/lineitem/lineitem.5.parquet",
+    "s3a://indis26/data/lineitem/lineitem.6.parquet",
+    "s3a://indis26/data/lineitem/lineitem.7.parquet",
+    "s3a://indis26/data/lineitem/lineitem.8.parquet",
+    "s3a://indis26/data/lineitem/lineitem.9.parquet"
+  ]
+}

@@ -18,9 +18,9 @@
 # lower confidence bound exceeds one.
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"
-FOLDPIPE="${FOLDPIPE:-$REPO/target/production/exp-foldpipe}"
-FOLDWIN="${FOLDWIN:-$REPO/target/production/exp-foldwindow}"
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"
+FOLDPIPE="${FOLDPIPE:-$REPO/target/release/exp-foldpipe}"
+FOLDWIN="${FOLDWIN:-$REPO/target/release/exp-foldwindow}"
 OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"
 mkdir -p "$OUT" "$TMP"

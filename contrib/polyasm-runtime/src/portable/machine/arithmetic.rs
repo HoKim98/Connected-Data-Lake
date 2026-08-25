@@ -253,7 +253,7 @@ where
         function: u32,
     ) -> Result<()> {
         if instruction.opcode.operand_layout()
-            == polyasm_format::executable::OperandLayout::Atomic
+            == ::polyasm_format::executable::OperandLayout::Atomic
         {
             return self.atomic(instruction, function);
         }

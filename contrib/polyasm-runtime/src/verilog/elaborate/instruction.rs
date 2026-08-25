@@ -345,8 +345,9 @@ fn operand_width(
 mod tests {
     use alloc::{boxed::Box, string::String, vec};
 
-    use super::*;
     use crate::verilog::syntax::{Assignment, Number};
+
+    use super::*;
 
     #[test]
     fn binary_assignment_lowers_without_contract_or_atomic_state() {

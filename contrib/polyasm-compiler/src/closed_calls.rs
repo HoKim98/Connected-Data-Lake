@@ -768,7 +768,7 @@ mod tests {
             None,
         );
         callee.restrict_capabilities(
-            polyasm::ALWAYS_CAPABILITY_MASK & !Capability::Ebpf.bit(),
+            ::polyasm::ALWAYS_CAPABILITY_MASK & !Capability::Ebpf.bit(),
         );
         let caller = verified_function(
             "caller",

@@ -173,13 +173,13 @@ fn run_as_root(test_name: &str) -> bool {
     // `test result: ok. 0 passed`, so the child's own count is the proof
     // that the privileged case ran instead of being filtered away.
     const EXECUTED: &str = "test result: ok. 1 passed; 0 failed;";
-    if std::env::var_os(CHILD).is_some() {
+    if ::std::env::var_os(CHILD).is_some() {
         return true;
     }
-    let executable = std::env::current_exe().unwrap();
+    let executable = ::std::env::current_exe().unwrap();
     let output = Command::new("sudo")
         .args(["-n", "env"])
-        .arg(std::format!("{CHILD}=1"))
+        .arg(::std::format!("{CHILD}=1"))
         .arg(executable)
         .arg(test_name)
         .args(["--exact", "--nocapture"])
@@ -365,7 +365,7 @@ fn configure_exact_region_measurements(
 ) {
     placement.environment_mut().host_identity =
         Some(ModuleId::new("mixed-runtime-host").unwrap());
-    let artifact = polyasm_compiler::module_artifact_id(module).unwrap();
+    let artifact = ::polyasm_compiler::module_artifact_id(module).unwrap();
     let graph =
         specialize_closed_calls(&lower_module(module).unwrap()).unwrap();
     let entry = graph.entry.unwrap();
@@ -501,7 +501,7 @@ fn assert_exact_execution_receipts(
 fn compare_activations(
     lhs: &ActivationIdentity,
     rhs: &ActivationIdentity,
-) -> core::cmp::Ordering {
+) -> ::core::cmp::Ordering {
     (
         lhs.target.preference(),
         &lhs.target,
@@ -525,7 +525,7 @@ fn compare_activations(
 fn compare_candidates(
     lhs: &PlacementCandidate,
     rhs: &PlacementCandidate,
-) -> core::cmp::Ordering {
+) -> ::core::cmp::Ordering {
     (
         lhs.target.preference(),
         &lhs.target,
@@ -666,7 +666,7 @@ fn assert_capability_matrix(module: &Module, placement: &AutoPlacement) {
             && rejection.instruction.is_some()
     }));
     let emitted =
-        polyasm_compiler::emit::VerilogEmitter::new(*placement.board())
+        ::polyasm_compiler::emit::VerilogEmitter::new(*placement.board())
             .emit(&graph.functions[3])
             .unwrap();
     assert!(emitted.contains("$signed(32'h00000002)"));
@@ -836,7 +836,7 @@ fn explicit_function(
         u32::MAX,
         ALWAYS_CAPABILITY_MASK,
     ));
-    let starts = polyasm::always_block_starts(&function)
+    let starts = ::polyasm::always_block_starts(&function)
         .expect("block starts must be representable");
     for (block, &start) in starts.iter().enumerate() {
         let end = starts

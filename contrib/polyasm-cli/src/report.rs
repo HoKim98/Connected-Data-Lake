@@ -17,7 +17,7 @@ use crate::{
 
 pub fn inspect(module: &Module) -> String {
     let mut output = String::new();
-    let _ = writeln!(output, "format: {}", polyasm::FORMAT_VERSION);
+    let _ = writeln!(output, "format: {}", ::polyasm::FORMAT_VERSION);
     let _ = writeln!(output, "memory-pages: {}", module.memory_pages());
     let _ = writeln!(output, "entry: {}", module.entry());
     let _ = writeln!(output, "functions: {}", module.functions().len());
@@ -63,7 +63,7 @@ fn write_types(output: &mut String, types: &[ValueType]) {
 #[cfg(test)]
 pub fn plan(module: &Module, cost: BuiltinCost) -> Result<String> {
     let placement =
-        AutoPlacement::local(polyasm_compiler::Workload::queries(1))?;
+        AutoPlacement::local(::polyasm_compiler::Workload::queries(1))?;
     plan_with_placement(module, cost, &placement)
 }
 
@@ -258,7 +258,7 @@ pub fn plan_with_placement(
                 additive.activation_variable_ns_per_query,
                 additive.region_setup_ns,
                 additive.variable_ns_per_visit,
-                prepared.target == polyasm_compiler::Target::Wasm,
+                prepared.target == ::polyasm_compiler::Target::Wasm,
             );
         }
     }
@@ -288,9 +288,9 @@ mod tests {
 
     fn module() -> Module {
         let source = "pub fn add(lhs: i64, rhs: i64) -> i64 { lhs + rhs }";
-        let mut module = polyasm_frontend::compile_rust(
+        let mut module = ::polyasm_frontend::compile_rust(
             source,
-            polyasm_frontend::CompileOptions::release(),
+            ::polyasm_frontend::CompileOptions::release(),
         )
         .unwrap();
         always::derive_and_preserve(&mut module).unwrap();
@@ -320,7 +320,7 @@ mod tests {
         let _memory = crate::runner::lock_memory();
         let module = module();
         let placement =
-            AutoPlacement::local(polyasm_compiler::Workload::queries(1))
+            AutoPlacement::local(::polyasm_compiler::Workload::queries(1))
                 .unwrap();
         let planned =
             plan_with_placement(&module, BuiltinCost::default(), &placement)
@@ -340,7 +340,7 @@ mod tests {
                         || line.starts_with("prepared:")
                 })
                 .map(String::from)
-                .collect::<alloc::vec::Vec<_>>()
+                .collect::<::alloc::vec::Vec<_>>()
         };
         assert_eq!(selected(&planned), selected(&executed));
     }
@@ -349,26 +349,30 @@ mod tests {
     fn plan_exposes_automatic_closure_and_statement_proofs() {
         let _memory = crate::runner::lock_memory();
         let mut module = Module::new(1);
-        let mut function = polyasm::Function::new(
-            "entry::{closure#0}",
-            alloc::vec![],
+        let mut function = ::polyasm::Function::new(
+            // A closure enters a module under the raw symbol its linker
+            // emitted, never under pretty demangled text: pretty text
+            // carries record separators that no declared identity admits,
+            // so such a name could never be this module's artifact.
+            "_RNCNvCs_raw_v0_symbol",
+            ::alloc::vec![],
             Some(ValueType::U64),
-            alloc::vec![ValueType::U64],
-            alloc::vec![
-                polyasm::Instruction::constant(ValueType::U64, 0, 42),
-                polyasm::Instruction::return_(ValueType::U64, 0),
+            ::alloc::vec![ValueType::U64],
+            ::alloc::vec![
+                ::polyasm::Instruction::constant(ValueType::U64, 0, 42),
+                ::polyasm::Instruction::return_(ValueType::U64, 0),
             ],
         );
         // The closure marker is a preserved root scope, never the name: the
         // one non-terminator instruction needs its statement scope as well.
-        function.push_always_scope(polyasm::AlwaysScope::new(
-            polyasm::AlwaysScopeKind::Closure,
+        function.push_always_scope(::polyasm::AlwaysScope::new(
+            ::polyasm::AlwaysScopeKind::Closure,
             u32::MAX,
             u32::MAX,
             0,
         ));
-        function.push_always_scope(polyasm::AlwaysScope::new(
-            polyasm::AlwaysScopeKind::Statement,
+        function.push_always_scope(::polyasm::AlwaysScope::new(
+            ::polyasm::AlwaysScopeKind::Statement,
             0,
             0,
             0,

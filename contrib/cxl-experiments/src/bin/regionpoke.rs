@@ -21,32 +21,32 @@ use std::io::Read;
 use std::os::fd::AsRawFd;
 
 fn map_shared(path: &str, offset: u64, len: usize) -> (*mut u8, usize, usize) {
-    let file = std::fs::OpenOptions::new()
+    let file = ::std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open(path)
         .expect("open region");
     // Map the page-aligned span covering [offset, offset + len).
-    let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) } as u64;
+    let page = unsafe { ::libc::sysconf(::libc::_SC_PAGESIZE) } as u64;
     let map_start = offset / page * page;
     let in_map = (offset - map_start) as usize;
     let span = in_map + len;
     let base = unsafe {
-        libc::mmap(
-            std::ptr::null_mut(),
+        ::libc::mmap(
+            ::std::ptr::null_mut(),
             span,
-            libc::PROT_READ | libc::PROT_WRITE,
-            libc::MAP_SHARED,
+            ::libc::PROT_READ | ::libc::PROT_WRITE,
+            ::libc::MAP_SHARED,
             file.as_raw_fd(),
-            map_start as libc::off_t,
+            map_start as ::libc::off_t,
         )
     };
-    assert!(base != libc::MAP_FAILED, "mmap region");
+    assert!(base != ::libc::MAP_FAILED, "mmap region");
     (base as *mut u8, in_map, span)
 }
 
 fn main() {
-    let args: Vec<String> = std::env::args().collect();
+    let args: Vec<String> = ::std::env::args().collect();
     if args.len() == 5 && args[1] == "--zero" {
         let len: usize = args[2].parse().expect("length must be a byte count");
         let offset: u64 = args[4].parse().expect("offset must be a byte count");
@@ -54,19 +54,19 @@ fn main() {
             return;
         }
         let (base, in_map, span) = map_shared(&args[3], offset, len);
-        unsafe { std::ptr::write_bytes(base.add(in_map), 0, len) };
-        unsafe { libc::munmap(base as *mut libc::c_void, span) };
+        unsafe { ::std::ptr::write_bytes(base.add(in_map), 0, len) };
+        unsafe { ::libc::munmap(base as *mut ::libc::c_void, span) };
         return;
     }
     if args.len() != 3 {
         eprintln!(
             "usage: regionpoke <path> <byte-offset>  (bytes on stdin)\n       regionpoke --zero <byte-length> <path> <byte-offset>"
         );
-        std::process::exit(2);
+        ::std::process::exit(2);
     }
     let offset: u64 = args[2].parse().expect("offset must be a byte count");
     let mut bytes = Vec::new();
-    std::io::stdin()
+    ::std::io::stdin()
         .read_to_end(&mut bytes)
         .expect("read stdin");
     if bytes.is_empty() {
@@ -77,5 +77,5 @@ fn main() {
         // Volatile stores so the corruption is not elided or reordered away.
         unsafe { base.add(in_map + i).write_volatile(*b) };
     }
-    unsafe { libc::munmap(base as *mut libc::c_void, span) };
+    unsafe { ::libc::munmap(base as *mut ::libc::c_void, span) };
 }

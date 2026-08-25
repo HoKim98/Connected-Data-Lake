@@ -164,7 +164,7 @@ impl<'code, 'context> Machine<'code, 'context> {
     }
 }
 
-fn stack_frame(depth: usize) -> core::ops::Range<usize> {
+fn stack_frame(depth: usize) -> ::core::ops::Range<usize> {
     let end = STACK_STORAGE_BYTES - depth * STACK_BYTES;
     end - STACK_BYTES..end
 }

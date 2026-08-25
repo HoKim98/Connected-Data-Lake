@@ -39,12 +39,6 @@ impl WasmProtectionPlan {
         self.elided
     }
 
-    /// Returns memory operations that retain the runtime bounds-check path.
-    #[inline]
-    pub const fn retained_memory_guards(&self) -> u64 {
-        self.guarded
-    }
-
     pub(super) fn record(&mut self, guard: MemoryGuard) {
         match guard {
             MemoryGuard::Elided => self.elided = self.elided.saturating_add(1),
@@ -52,6 +46,12 @@ impl WasmProtectionPlan {
                 self.guarded = self.guarded.saturating_add(1)
             }
         }
+    }
+
+    /// Returns memory operations that retain the runtime bounds-check path.
+    #[inline]
+    pub const fn retained_memory_guards(&self) -> u64 {
+        self.guarded
     }
 }
 
@@ -96,6 +96,11 @@ impl WasmExecutionProfile {
         self.checked_range_calls
     }
 
+    #[inline]
+    pub(super) fn instruction(&mut self) {
+        self.instructions = self.instructions.saturating_add(1);
+    }
+
     /// Returns decoded Wasm instructions executed by the runtime.
     #[inline]
     pub const fn instructions(&self) -> u64 {
@@ -111,11 +116,6 @@ impl WasmExecutionProfile {
     pub const fn runtime_ticks(&self) -> u64 {
         self.instructions
             .saturating_add(self.checked_range_calls.saturating_mul(3))
-    }
-
-    #[inline]
-    pub(super) fn instruction(&mut self) {
-        self.instructions = self.instructions.saturating_add(1);
     }
 }
 
@@ -205,7 +205,7 @@ fn checked_range(
     memory_len: usize,
     function: u32,
     profile: &mut WasmExecutionProfile,
-) -> Result<core::ops::Range<usize>> {
+) -> Result<::core::ops::Range<usize>> {
     profile.checked_range_calls = profile.checked_range_calls.saturating_add(1);
     let start = (address as usize)
         .checked_add(offset as usize)
@@ -226,8 +226,9 @@ const fn error(function: u32) -> Error {
 mod tests {
     extern crate std;
 
-    use super::*;
     use crate::LinearMemory;
+
+    use super::*;
 
     #[test]
     fn guarded_access_rejects_an_invalid_range() {

@@ -70,7 +70,7 @@ const MAX_RECORDED_RESPONSE_BYTES: usize = 1 << 20;
 const Q6_MODULE_NAME: &str = "indis26_lakehouse_q6_guest.poly";
 
 #[cfg(feature = "polyasm")]
-#[derive(Debug, serde::Deserialize, serde::Serialize)]
+#[derive(Debug, ::serde::Deserialize, ::serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct ResultReturnReceipt {
     schema_version: String,
@@ -135,20 +135,20 @@ impl RecordingCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<Option<Vec<u8>>> {
+    ) -> ::polyasm_runtime::Result<Option<Vec<u8>>> {
         if id != Id::SocketSendRaw {
             return Ok(None);
         }
         let [_ret_offset, src_offset, _dst, count, _nonblock] = args else {
-            return Err(polyasm_runtime::Error::new(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+            return Err(::polyasm_runtime::Error::new(
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
         };
         let count = usize::try_from(*count).map_err(|_| {
-            polyasm_runtime::Error::new(
-                polyasm_runtime::ErrorKind::NumericOverflow,
+            ::polyasm_runtime::Error::new(
+                ::polyasm_runtime::ErrorKind::NumericOverflow,
                 function,
                 pc,
             )
@@ -159,8 +159,8 @@ impl RecordingCoreAbi {
             .checked_add(count)
             .is_none_or(|length| length > MAX_RECORDED_RESPONSE_BYTES)
         {
-            return Err(polyasm_runtime::Error::new(
-                polyasm_runtime::ErrorKind::InvalidArgument,
+            return Err(::polyasm_runtime::Error::new(
+                ::polyasm_runtime::ErrorKind::InvalidArgument,
                 function,
                 pc,
             ));
@@ -195,7 +195,7 @@ impl CoreAbi for RecordingCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         function: u32,
         pc: u32,
-    ) -> polyasm_runtime::Result<u64> {
+    ) -> ::polyasm_runtime::Result<u64> {
         let sent = self.recorded_send(id, args, memory, function, pc)?;
         let work =
             CoreAbi::call(&mut self.inner, id, args, memory, function, pc)?;
@@ -209,7 +209,7 @@ impl CoreAbi for RecordingCoreAbi {
     fn finalize_work(
         &mut self,
         cancelled: bool,
-    ) -> polyasm_runtime::Result<()> {
+    ) -> ::polyasm_runtime::Result<()> {
         CoreAbi::finalize_work(&mut self.inner, cancelled)
     }
 
@@ -233,7 +233,7 @@ fn q6_result_from_response(
             ))
         })?;
     let header =
-        std::str::from_utf8(&response[..header_end]).map_err(|_| {
+        ::std::str::from_utf8(&response[..header_end]).map_err(|_| {
             Error::InvalidData(format_args!("Q6 response header is not UTF-8"))
         })?;
     let mut lines = header.split("\r\n");
@@ -276,14 +276,14 @@ fn q6_result_from_response(
         )
     }
     let receipt: ResultReturnReceipt =
-        serde_json::from_slice(body).map_err(|_| {
+        ::serde_json::from_slice(body).map_err(|_| {
             Error::InvalidData(format_args!(
                 "Q6 response body is not exact JSON"
             ))
         })?;
     if receipt.schema_version != "indis26.result-return.v1"
         || receipt.record_id != expected_record
-        || serde_json::to_vec(&receipt).ok().as_deref() != Some(body)
+        || ::serde_json::to_vec(&receipt).ok().as_deref() != Some(body)
     {
         bail!(InvalidData, "Q6 response body identity is not canonical")
     }
@@ -443,7 +443,7 @@ impl FromStr for Kind {
     }
 }
 
-#[derive(Debug, clap::Args)]
+#[derive(Debug, ::clap::Args)]
 struct EngineOptions {
     #[cfg(feature = "wasmtime")]
     #[command(flatten)]
@@ -569,6 +569,23 @@ struct Args {
     #[arg(long, default_value_t = 9000)]
     observed_result_return_port: u16,
 
+    /// Registered storage endpoint port that the endpoint observer admits
+    /// beside the Result Return port.
+    #[arg(long, default_value_t = 7070)]
+    observed_storage_port: u16,
+
+    /// Directory holding the out-of-band Result Return trace artifacts. The
+    /// guest cannot read the environment, so it receives this same directory
+    /// in the `x-indis26-trace-root` request header and is admitted only when
+    /// the header repeats the value registered here.
+    #[arg(
+        long,
+        env = "INDIS26_TRACE_ROOT",
+        default_value = "/tmp/indis26-trace",
+        value_name = "DIR"
+    )]
+    trace_root: String,
+
     /// Registered background-load sources for a contention cell. The
     /// endpoint-exclusivity attestation then admits exactly the measurement
     /// client plus these declared peers, and still refuses any other source.
@@ -596,13 +613,26 @@ struct ObserverState {
     active: Option<ActiveObservation>,
 }
 
-#[derive(Default)]
 struct EndpointObserver {
     state: Mutex<ObserverState>,
     declared_load_peers: BTreeSet<IpAddr>,
+    storage_port: u16,
+    trace_root: String,
 }
 
 impl EndpointObserver {
+    /// Admits only a request naming this server's own registered trace root,
+    /// so a client can never redirect the guest's trace write elsewhere.
+    fn admits_trace_root(&self, value: Option<&str>) -> bool {
+        value == Some(self.trace_root.as_str())
+    }
+
+    /// The single place that spells the trace artifact layout, shared by the
+    /// start-of-observation collision check and the end-of-observation read.
+    fn trace_path(&self, phase: &str, record_id: &str) -> String {
+        format!("{}/{phase}-{record_id}.json", self.trace_root)
+    }
+
     fn begin(
         &self,
         record_id: String,
@@ -610,8 +640,10 @@ impl EndpointObserver {
         endpoint_port: u16,
         client_ip: IpAddr,
         result_return_port: u16,
-    ) -> std::io::Result<()> {
-        if endpoint_port != 7070 && endpoint_port != result_return_port {
+    ) -> ::std::io::Result<()> {
+        if endpoint_port != self.storage_port
+            && endpoint_port != result_return_port
+        {
             return Err(invalid_data("unregistered endpoint port"));
         }
         let mut state = self
@@ -621,8 +653,8 @@ impl EndpointObserver {
         if state.active.is_some() {
             return Err(invalid_data("an observation is already active"));
         }
-        let trace_path = format!("/tmp/indis26-trace/{phase}-{record_id}.json");
-        if std::path::Path::new(&trace_path).exists() {
+        let trace_path = self.trace_path(&phase, &record_id);
+        if ::std::path::Path::new(&trace_path).exists() {
             return Err(invalid_data("trace artifact already exists"));
         }
         state.active = Some(ActiveObservation {
@@ -681,7 +713,7 @@ impl EndpointObserver {
         &self,
         record_id: &str,
         client_ip: IpAddr,
-    ) -> std::io::Result<ActiveObservation> {
+    ) -> ::std::io::Result<ActiveObservation> {
         let mut state = self
             .state
             .lock()
@@ -704,8 +736,8 @@ impl EndpointObserver {
     }
 }
 
-fn invalid_data(message: &'static str) -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::InvalidData, message)
+fn invalid_data(message: &'static str) -> ::std::io::Error {
+    ::std::io::Error::new(::std::io::ErrorKind::InvalidData, message)
 }
 
 fn request_input_bytes(handle: &HttpHandle) -> Result<u64> {
@@ -724,21 +756,21 @@ fn request_input_bytes(handle: &HttpHandle) -> Result<u64> {
             "Q6 workload has multiple Content-Length headers"
         )
     }
-    let value = std::str::from_utf8(value.value).map_err(|_| {
+    let value = ::std::str::from_utf8(value.value).map_err(|_| {
         Error::InvalidData(format_args!("Content-Length is not UTF-8"))
     })?;
     parse_content_length(value)
 }
 
 #[cfg(feature = "polyasm")]
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, ::serde::Deserialize)]
 struct Q6InputFile {
     file: String,
     path: String,
 }
 
 #[cfg(feature = "polyasm")]
-#[derive(Debug, serde::Deserialize)]
+#[derive(Debug, ::serde::Deserialize)]
 struct Q6Request {
     schema_version: String,
     record_id: String,
@@ -795,14 +827,14 @@ impl Q6RequestGeometry {
 
 #[cfg(feature = "polyasm")]
 fn source_geometry(path: &str) -> Result<Q6SourceGeometry> {
-    let path_metadata = std::fs::symlink_metadata(path)?;
+    let path_metadata = ::std::fs::symlink_metadata(path)?;
     if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
         bail!(
             InvalidData,
             "Q6 input path is not a regular non-symlink file"
         )
     }
-    let file = std::fs::File::open(path)?;
+    let file = ::std::fs::File::open(path)?;
     let metadata = file.metadata()?;
     let identity = identity_of(&metadata);
     if !metadata.is_file() || identity != identity_of(&path_metadata) {
@@ -816,7 +848,7 @@ fn source_geometry(path: &str) -> Result<Q6SourceGeometry> {
 }
 
 #[cfg(feature = "polyasm")]
-fn identity_of(metadata: &std::fs::Metadata) -> Q6SourceIdentity {
+fn identity_of(metadata: &::std::fs::Metadata) -> Q6SourceIdentity {
     use std::os::unix::fs::MetadataExt;
 
     Q6SourceIdentity {
@@ -846,7 +878,7 @@ fn request_geometry(
             "Q6 Content-Length differs from the buffered body"
         )
     }
-    let request: Q6Request = serde_json::from_slice(body).map_err(|_| {
+    let request: Q6Request = ::serde_json::from_slice(body).map_err(|_| {
         Error::InvalidData(format_args!("invalid Q6 Result Return request"))
     })?;
     if request.schema_version != "indis26.result-return-request.v1"
@@ -918,7 +950,7 @@ fn valid_phase(value: &str) -> bool {
     matches!(value, "warmup" | "timed" | "oracle")
 }
 
-fn peer_ip(fd: i32) -> std::io::Result<IpAddr> {
+fn peer_ip(fd: i32) -> ::std::io::Result<IpAddr> {
     use std::{mem::ManuallyDrop, os::fd::FromRawFd};
 
     // SAFETY: `fd` belongs to the live HTTP handle for this call. Wrapping it
@@ -927,11 +959,11 @@ fn peer_ip(fd: i32) -> std::io::Result<IpAddr> {
     socket.peer_addr().map(|address| address.ip())
 }
 
-fn proc_ip(value: &str) -> std::io::Result<IpAddr> {
+fn proc_ip(value: &str) -> ::std::io::Result<IpAddr> {
     let mut bytes = Vec::with_capacity(value.len() / 2);
     for pair in value.as_bytes().as_chunks::<2>().0 {
         let pair =
-            std::str::from_utf8(pair).map_err(|_| invalid_data("proc IP"))?;
+            ::std::str::from_utf8(pair).map_err(|_| invalid_data("proc IP"))?;
         bytes.push(
             u8::from_str_radix(pair, 16)
                 .map_err(|_| invalid_data("proc IP"))?,
@@ -966,7 +998,7 @@ fn proc_ip(value: &str) -> std::io::Result<IpAddr> {
 fn scan_table(
     path: &str,
     local_port: u16,
-) -> std::io::Result<BTreeSet<IpAddr>> {
+) -> ::std::io::Result<BTreeSet<IpAddr>> {
     let table = read_to_string(path)?;
     let mut peers = BTreeSet::new();
     for line in table.lines().skip(1) {
@@ -1037,7 +1069,7 @@ fn handle_observer_control(
     mut stream: TcpStream,
     observer: &EndpointObserver,
     result_return_port: u16,
-) -> std::io::Result<()> {
+) -> ::std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(5)))?;
     stream.set_write_timeout(Some(Duration::from_secs(5)))?;
     let client_ip = stream.peer_addr()?.ip();
@@ -1065,10 +1097,8 @@ fn handle_observer_control(
         ["END", record_id] if valid_record_id(record_id) => {
             let observation = observer.finish(record_id, client_ip)?;
             let trace = if observation.endpoint_port == result_return_port {
-                let path = format!(
-                    "/tmp/indis26-trace/{}-{}.json",
-                    observation.phase, observation.record_id
-                );
+                let path = observer
+                    .trace_path(&observation.phase, &observation.record_id);
                 let trace = read_to_string(path)?;
                 if trace.is_empty() || trace.contains(['\n', '\r', '\t']) {
                     return Err(invalid_data("invalid trace artifact"));
@@ -1096,12 +1126,16 @@ fn start_endpoint_observer(
     address: SocketAddr,
     result_return_port: u16,
     declared_load_peers: BTreeSet<IpAddr>,
-) -> std::io::Result<Arc<EndpointObserver>> {
-    create_dir_all("/tmp/indis26-trace")?;
+    storage_port: u16,
+    trace_root: String,
+) -> ::std::io::Result<Arc<EndpointObserver>> {
+    create_dir_all(&trace_root)?;
     let listener = TcpListener::bind(address)?;
     let observer = Arc::new(EndpointObserver {
         state: Mutex::default(),
         declared_load_peers,
+        storage_port,
+        trace_root,
     });
     start_socket_monitor(Arc::clone(&observer));
     let control_observer = Arc::clone(&observer);
@@ -1160,6 +1194,9 @@ where
             let phase = handle
                 .get_header_first("x-indis26-phase")
                 .map(str::to_owned);
+            let admitted_trace_root = observer.admits_trace_root(
+                handle.get_header_first("x-indis26-trace-root"),
+            );
             match peer_ip(handle.as_raw_fd()) {
                 Ok(peer) => observer.observe(
                     result_return_port,
@@ -1170,6 +1207,12 @@ where
                 Err(_) => observer.capture_drop(result_return_port),
             }
             async move {
+                if !admitted_trace_root {
+                    bail!(
+                        InvalidInput,
+                        "request omits this server's registered trace root"
+                    )
+                }
                 let input_bytes = match input_bytes {
                     Ok(input_bytes) => input_bytes,
                     Err(error) => return Err(error),
@@ -1237,11 +1280,11 @@ async fn serve_polyasm(
     {
         bail!(InvalidInput, "Q6 PolyASM module has the wrong leaf name")
     }
-    let path_metadata = std::fs::symlink_metadata(module_path)?;
+    let path_metadata = ::std::fs::symlink_metadata(module_path)?;
     if path_metadata.file_type().is_symlink() || !path_metadata.is_file() {
         bail!(InvalidInput, "Q6 PolyASM module is not a regular file")
     }
-    let identity = |metadata: &std::fs::Metadata| {
+    let identity = |metadata: &::std::fs::Metadata| {
         (
             metadata.dev(),
             metadata.ino(),
@@ -1252,7 +1295,7 @@ async fn serve_polyasm(
             metadata.ctime_nsec(),
         )
     };
-    let mut file = std::fs::File::open(module_path)?;
+    let mut file = ::std::fs::File::open(module_path)?;
     let opened_metadata = file.metadata()?;
     if identity(&opened_metadata) != identity(&path_metadata) {
         bail!(
@@ -1269,9 +1312,11 @@ async fn serve_polyasm(
     {
         bail!(InvalidData, "Q6 PolyASM module changed while read")
     }
-    let Some(loaded_id) = polyasm_runtime::polyasm_compiler::module_artifact_id(
-        &map_result(polyasm_runtime::polyasm::decode(&bytes))?,
-    ) else {
+    let Some(loaded_id) =
+        ::polyasm_runtime::polyasm_compiler::module_artifact_id(&map_result(
+            ::polyasm_runtime::polyasm::decode(&bytes),
+        )?)
+    else {
         bail!(InvalidData, "Q6 PolyASM module has no identity")
     };
     let id = compiler_id("rpc", "http");
@@ -1452,6 +1497,8 @@ fn main() -> Result<()> {
         peer_probe_addr,
         observer_only,
         observed_result_return_port,
+        observed_storage_port,
+        trace_root,
         declared_load_peer,
         engine,
         server,
@@ -1465,6 +1512,8 @@ fn main() -> Result<()> {
         peer_probe_addr,
         result_return_port,
         declared_load_peer.into_iter().collect(),
+        observed_storage_port,
+        trace_root,
     )?;
     if observer_only {
         loop {
@@ -1484,7 +1533,7 @@ mod tests {
     #[cfg(feature = "polyasm")]
     #[test]
     fn q6_receipt_rejects_forged_digest_oracle_and_lane() {
-        let body = serde_json::to_vec(&ResultReturnReceipt {
+        let body = ::serde_json::to_vec(&ResultReturnReceipt {
             schema_version: "indis26.result-return.v1".to_owned(),
             record_id: "record-1".to_owned(),
             canonical_scaled_integer: "42".to_owned(),
@@ -1549,16 +1598,16 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
 
         static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
-        let file = std::env::temp_dir().join(format!(
+        let file = ::std::env::temp_dir().join(format!(
             "polyasm-q6-server-{}-{}.parquet",
-            std::process::id(),
+            ::std::process::id(),
             NEXT_FILE.fetch_add(1, Ordering::Relaxed),
         ));
-        std::fs::write(&file, b"aaaa").unwrap();
+        ::std::fs::write(&file, b"aaaa").unwrap();
         let symlink = file.with_extension("symlink");
-        std::os::unix::fs::symlink(&file, &symlink).unwrap();
+        ::std::os::unix::fs::symlink(&file, &symlink).unwrap();
         assert!(source_geometry(symlink.to_str().unwrap()).is_err());
-        std::fs::remove_file(&symlink).unwrap();
+        ::std::fs::remove_file(&symlink).unwrap();
         let path = file.to_str().unwrap();
         let body = |record_id: &str| {
             format!(
@@ -1589,7 +1638,7 @@ mod tests {
         assert_ne!(left.dimensions, right.dimensions);
         assert_eq!(left.workload_input_bytes, left_body.len() as u64 + 4);
 
-        std::fs::write(&file, b"bbbb").unwrap();
+        ::std::fs::write(&file, b"bbbb").unwrap();
         let changed = request_geometry(
             "/query",
             "depth=1",
@@ -1623,7 +1672,7 @@ mod tests {
             )
             .is_err()
         );
-        std::fs::remove_file(file).unwrap();
+        ::std::fs::remove_file(file).unwrap();
     }
 
     #[test]

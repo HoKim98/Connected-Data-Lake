@@ -7,7 +7,7 @@ use super::scope_contract::{
 };
 
 pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
-    let module = polyasm::decode(&fs::read(artifact).unwrap()).unwrap();
+    let module = ::polyasm::decode(&fs::read(artifact).unwrap()).unwrap();
     for function in [
         "ebpf_only",
         "ebpf_compatible",
@@ -90,8 +90,8 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         .code()
         .iter()
         .filter(|instruction| {
-            instruction.opcode == polyasm::Opcode::ReinterpretLittle
-                && instruction.ty == polyasm::ValueType::U32
+            instruction.opcode == ::polyasm::Opcode::ReinterpretLittle
+                && instruction.ty == ::polyasm::ValueType::U32
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -102,7 +102,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
     );
     assert!(
         wasm_bits.code().iter().all(|instruction| {
-            instruction.opcode != polyasm::Opcode::PortableFallback
+            instruction.opcode != ::polyasm::Opcode::PortableFallback
         }),
         "wasm_only_bits regressed to an opaque PortableFallback",
     );
@@ -140,25 +140,25 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         .always_scopes()
         .iter()
         .filter(|scope| {
-            scope.kind() != polyasm::AlwaysScopeKind::StatementRange
+            scope.kind() != ::polyasm::AlwaysScopeKind::StatementRange
         })
         .collect::<Vec<_>>();
     assert_eq!(
         automatic_scopes.first().map(|scope| scope.kind()),
-        Some(polyasm::AlwaysScopeKind::Function),
+        Some(::polyasm::AlwaysScopeKind::Function),
         "verilog_only lost its automatic Function scope: {automatic_scopes:?}",
     );
     assert_eq!(
         automatic_scopes
             .iter()
-            .filter(|scope| scope.kind() == polyasm::AlwaysScopeKind::Function)
+            .filter(|scope| scope.kind() == ::polyasm::AlwaysScopeKind::Function)
             .count(),
         1,
         "verilog_only has duplicate automatic Function scopes: {automatic_scopes:?}",
     );
     assert!(
         automatic_scopes.iter().skip(1).all(|scope| {
-            scope.kind() == polyasm::AlwaysScopeKind::Statement
+            scope.kind() == ::polyasm::AlwaysScopeKind::Statement
                 && scope.block() != u32::MAX
                 && scope.instruction() != u32::MAX
                 && scope.capabilities() & Capability::Wasm.bit() != 0
@@ -169,7 +169,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         .always_scopes()
         .iter()
         .filter(|scope| {
-            scope.kind() == polyasm::AlwaysScopeKind::StatementRange
+            scope.kind() == ::polyasm::AlwaysScopeKind::StatementRange
         })
         .collect::<Vec<_>>();
     assert!(
@@ -184,7 +184,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
     assert!(
         statement_proofs.iter().any(|scope| {
             scope.capabilities()
-                & polyasm_compiler::capability::Capability::Verilog.bit()
+                & ::polyasm_compiler::capability::Capability::Verilog.bit()
                 != 0
                 && scope
                     .range()
@@ -193,15 +193,15 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         "the multi-instruction Verilog block was not preserved as an exact decoded range: {statement_proofs:?}",
     );
     let expected_statement_proofs = [
-        (Capability::Ebpf, 0..1, &[polyasm::Opcode::Xor][..]),
-        (Capability::Wasm, 2..3, &[polyasm::Opcode::And][..]),
+        (Capability::Ebpf, 0..1, &[::polyasm::Opcode::Xor][..]),
+        (Capability::Wasm, 2..3, &[::polyasm::Opcode::And][..]),
         (
             Capability::Verilog,
             4..7,
             &[
-                polyasm::Opcode::Or,
-                polyasm::Opcode::Const,
-                polyasm::Opcode::Xor,
+                ::polyasm::Opcode::Or,
+                ::polyasm::Opcode::Const,
+                ::polyasm::Opcode::Xor,
             ][..],
         ),
     ];
@@ -238,7 +238,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         .iter()
         .enumerate()
         .filter_map(|(pc, instruction)| {
-            (instruction.opcode == polyasm::Opcode::Div).then_some(pc)
+            (instruction.opcode == ::polyasm::Opcode::Div).then_some(pc)
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -276,38 +276,38 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
     assert_automatic_scopes_exact(
         &module,
         raw_pointer,
-        polyasm::AlwaysScopeKind::Function,
+        ::polyasm::AlwaysScopeKind::Function,
     );
     assert_automatic_scopes_exact(
         &module,
         verilog,
-        polyasm::AlwaysScopeKind::Function,
+        ::polyasm::AlwaysScopeKind::Function,
     );
     assert_automatic_scopes_exact(
         &module,
         user,
-        polyasm::AlwaysScopeKind::Function,
+        ::polyasm::AlwaysScopeKind::Function,
     );
     assert_automatic_scopes_exact(
         &module,
         direct_source_function(&module, "wasm_only"),
-        polyasm::AlwaysScopeKind::Function,
+        ::polyasm::AlwaysScopeKind::Function,
     );
     assert_automatic_scopes_exact(
         &module,
         wasm_bits,
-        polyasm::AlwaysScopeKind::Function,
+        ::polyasm::AlwaysScopeKind::Function,
     );
     assert_root_scope(
         wasm_bits,
-        polyasm::AlwaysScopeKind::Function,
+        ::polyasm::AlwaysScopeKind::Function,
         &[Capability::Wasm],
     );
     let wasm_bits_root = wasm_bits
         .always_scopes()
         .iter()
         .find(|scope| {
-            scope.kind() == polyasm::AlwaysScopeKind::Function
+            scope.kind() == ::polyasm::AlwaysScopeKind::Function
                 && scope.block() == u32::MAX
                 && scope.instruction() == u32::MAX
         })
@@ -320,14 +320,14 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
     );
     assert_root_scope(
         raw_pointer,
-        polyasm::AlwaysScopeKind::Function,
+        ::polyasm::AlwaysScopeKind::Function,
         &[Capability::StaticMemory, Capability::Ebpf],
     );
     let raw_pointer_root = raw_pointer
         .always_scopes()
         .iter()
         .find(|scope| {
-            scope.kind() == polyasm::AlwaysScopeKind::Function
+            scope.kind() == ::polyasm::AlwaysScopeKind::Function
                 && scope.block() == u32::MAX
                 && scope.instruction() == u32::MAX
         })
@@ -342,11 +342,11 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         .iter()
         .filter(|function| {
             function.code().iter().any(|instruction| {
-                instruction.opcode == polyasm::Opcode::Const
-                    && instruction.ty == polyasm::ValueType::U32
+                instruction.opcode == ::polyasm::Opcode::Const
+                    && instruction.ty == ::polyasm::ValueType::U32
                     && instruction.immediate == 23
             }) && function.always_scopes().iter().any(|scope| {
-                scope.kind() == polyasm::AlwaysScopeKind::Closure
+                scope.kind() == ::polyasm::AlwaysScopeKind::Closure
                     && scope.block() == u32::MAX
                     && scope.instruction() == u32::MAX
                     && scope.capabilities() & Capability::Ebpf.bit() != 0
@@ -364,11 +364,11 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         .iter()
         .filter(|function| {
             function.code().iter().any(|instruction| {
-                instruction.opcode == polyasm::Opcode::Const
-                    && instruction.ty == polyasm::ValueType::F32
+                instruction.opcode == ::polyasm::Opcode::Const
+                    && instruction.ty == ::polyasm::ValueType::F32
                     && instruction.immediate == i64::from(2.5_f32.to_bits())
             }) && function.always_scopes().iter().any(|scope| {
-                scope.kind() == polyasm::AlwaysScopeKind::Closure
+                scope.kind() == ::polyasm::AlwaysScopeKind::Closure
                     && scope.block() == u32::MAX
                     && scope.instruction() == u32::MAX
                     && scope.capabilities() & Capability::Ebpf.bit() == 0
@@ -384,38 +384,38 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
     let negative_closure = negative_closures[0];
     assert!(
         positive_closure.code().iter().all(|instruction| {
-            instruction.opcode != polyasm::Opcode::PortableFallback
+            instruction.opcode != ::polyasm::Opcode::PortableFallback
         }),
         "positive closure survived only as a portable fallback",
     );
     assert!(
         negative_closure.code().iter().any(|instruction| {
-            instruction.opcode == polyasm::Opcode::Const
-                && instruction.ty == polyasm::ValueType::F32
+            instruction.opcode == ::polyasm::Opcode::Const
+                && instruction.ty == ::polyasm::ValueType::F32
                 && instruction.immediate == i64::from(2.5_f32.to_bits())
         }),
         "negative closure is not the compiler-checked floating-point body",
     );
     assert_root_scope(
         positive_closure,
-        polyasm::AlwaysScopeKind::Closure,
+        ::polyasm::AlwaysScopeKind::Closure,
         &[Capability::Ebpf, Capability::Wasm],
     );
     assert_root_scope(
         negative_closure,
-        polyasm::AlwaysScopeKind::Closure,
+        ::polyasm::AlwaysScopeKind::Closure,
         &[Capability::Wasm],
     );
     assert_automatic_scopes_exact(
         &module,
         negative_closure,
-        polyasm::AlwaysScopeKind::Closure,
+        ::polyasm::AlwaysScopeKind::Closure,
     );
     let negative_root = negative_closure
         .always_scopes()
         .iter()
         .find(|scope| {
-            scope.kind() == polyasm::AlwaysScopeKind::Closure
+            scope.kind() == ::polyasm::AlwaysScopeKind::Closure
                 && scope.block() == u32::MAX
                 && scope.instruction() == u32::MAX
         })
@@ -428,19 +428,19 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
     let load = user
         .code()
         .iter()
-        .find(|instruction| instruction.opcode == polyasm::Opcode::LoadLittle)
+        .find(|instruction| instruction.opcode == ::polyasm::Opcode::LoadLittle)
         .unwrap_or_else(|| {
             panic!(
                 "ebpf_user_only was not lowered to a fixed little-endian load: {:?}",
                 user.code()
             )
         });
-    assert_eq!(load.ty, polyasm::ValueType::U32);
+    assert_eq!(load.ty, ::polyasm::ValueType::U32);
     let address = user
         .code()
         .iter()
         .find(|instruction| {
-            instruction.opcode == polyasm::Opcode::Const
+            instruction.opcode == ::polyasm::Opcode::Const
                 && instruction.dst == load.src0
         })
         .expect("ebpf_user_only has no linked guest data address");
@@ -452,7 +452,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
                     .checked_add(u64::try_from(load.ty.bytes()).unwrap())
                     .is_some_and(|end| {
                         end <= u64::from(module.memory_pages())
-                            * polyasm::PAGE_SIZE as u64
+                            * ::polyasm::PAGE_SIZE as u64
                     })
             }),
         "ebpf_user_only data address is outside fixed guest memory"
@@ -463,7 +463,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
     );
     assert!(
         entry.code().iter().all(|instruction| instruction.opcode
-            != polyasm::Opcode::PortableFallback),
+            != ::polyasm::Opcode::PortableFallback),
         "polyasm_entry was replaced by a PortableFallback"
     );
     assert_static_clock_choice(
@@ -512,7 +512,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         for instruction in function
             .code()
             .iter()
-            .filter(|instruction| instruction.opcode == polyasm::Opcode::Call)
+            .filter(|instruction| instruction.opcode == ::polyasm::Opcode::Call)
         {
             let callee = usize::try_from(instruction.immediate)
                 .ok()
@@ -554,7 +554,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
             .expect("mixed wrapper leaf was not retained");
         assert!(
             wrapper.code().iter().any(|instruction| {
-                instruction.opcode == polyasm::Opcode::Call
+                instruction.opcode == ::polyasm::Opcode::Call
                     && usize::try_from(instruction.immediate).ok()
                         == Some(leaf_index)
             }),
@@ -580,7 +580,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         expected_calls.push(callee_index);
         assert!(
             entry.code().iter().any(|instruction| {
-                instruction.opcode == polyasm::Opcode::Call
+                instruction.opcode == ::polyasm::Opcode::Call
                     && instruction.immediate == callee_index
             }),
             "polyasm_entry has no semantic Call to {callee_name} at closed index {callee_index}"
@@ -608,7 +608,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         .code()
         .iter()
         .filter_map(|instruction| {
-            (instruction.opcode == polyasm::Opcode::Call)
+            (instruction.opcode == ::polyasm::Opcode::Call)
                 .then_some(instruction.immediate)
         })
         .collect::<Vec<_>>();
@@ -627,7 +627,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
                     function.source().is_some()
                         && function.code().iter().all(|instruction| {
                             instruction.opcode
-                                != polyasm::Opcode::PortableFallback
+                                != ::polyasm::Opcode::PortableFallback
                         })
                 })
                 .all(|function| {
@@ -660,7 +660,7 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
 }
 
 fn assert_static_clock_choice(
-    module: &polyasm::Module,
+    module: &::polyasm::Module,
     function_name: &str,
     fast_value: i64,
     slow_value: i64,
@@ -677,14 +677,14 @@ fn assert_static_clock_choice(
         });
     assert!(
         choice.code().iter().all(|instruction| instruction.opcode
-            != polyasm::Opcode::PortableFallback),
+            != ::polyasm::Opcode::PortableFallback),
         "{function_name} was replaced by a PortableFallback: {:?}",
         choice.code(),
     );
     let calls = choice
         .code()
         .iter()
-        .filter(|instruction| instruction.opcode == polyasm::Opcode::Call)
+        .filter(|instruction| instruction.opcode == ::polyasm::Opcode::Call)
         .collect::<Vec<_>>();
     assert!(
         calls.len() <= 1,
@@ -704,7 +704,7 @@ fn assert_static_clock_choice(
         let call_pc = choice
             .code()
             .iter()
-            .position(|instruction| core::ptr::eq(instruction, *call))
+            .position(|instruction| ::core::ptr::eq(instruction, *call))
             .expect("selected static call does not belong to its function");
         let call_locations = choice
             .locations()
@@ -758,30 +758,30 @@ fn assert_static_clock_choice(
         );
         assert!(
             selected.code().iter().all(|instruction| {
-                instruction.opcode != polyasm::Opcode::PortableFallback
+                instruction.opcode != ::polyasm::Opcode::PortableFallback
             }),
             "{function_name} selected closure survived only as a portable fallback: {:?}",
             selected.code(),
         );
         assert_root_scope(
             selected,
-            polyasm::AlwaysScopeKind::Closure,
+            ::polyasm::AlwaysScopeKind::Closure,
             &[Capability::StaticClock],
         );
         assert_automatic_scopes_exact(
             module,
             selected,
-            polyasm::AlwaysScopeKind::Closure,
+            ::polyasm::AlwaysScopeKind::Closure,
         );
     }
     let choice_index = module
         .functions()
         .iter()
-        .position(|function| core::ptr::eq(function, choice))
+        .position(|function| ::core::ptr::eq(function, choice))
         .unwrap();
     assert!(
         selected.code().iter().any(|instruction| {
-            instruction.opcode == polyasm::Opcode::Const
+            instruction.opcode == ::polyasm::Opcode::Const
                 && instruction.immediate == fast_value
         }),
         "{function_name} did not select the faster body: {:?}",
@@ -789,7 +789,7 @@ fn assert_static_clock_choice(
     );
     assert!(
         selected.code().iter().all(|instruction| {
-            instruction.opcode != polyasm::Opcode::Const
+            instruction.opcode != ::polyasm::Opcode::Const
                 || instruction.immediate != slow_value
         }),
         "{function_name} retained the slower body in its selected path: {:?}",
@@ -802,7 +802,7 @@ fn assert_static_clock_choice(
         .iter()
         .filter(|function| {
             function.code().iter().any(|instruction| {
-                instruction.opcode == polyasm::Opcode::Const
+                instruction.opcode == ::polyasm::Opcode::Const
                     && instruction.immediate == slow_value
             })
         })
@@ -845,7 +845,7 @@ fn assert_static_clock_choice(
         .iter()
         .filter(|relocation| {
             relocation.target()
-                == polyasm::executable::RelocationTarget::Function
+                == ::polyasm::executable::RelocationTarget::Function
         })
         .collect::<Vec<_>>();
     assert_eq!(
@@ -879,8 +879,8 @@ fn assert_static_clock_choice(
 }
 
 fn expected_static_call_position(
-    module: &polyasm::Module,
-    choice: &polyasm::Function,
+    module: &::polyasm::Module,
+    choice: &::polyasm::Function,
     function_name: &str,
 ) -> (u32, u32, u32) {
     let source_index = choice.source().unwrap_or_else(|| {
@@ -900,7 +900,7 @@ fn expected_static_call_position(
         source.path(),
     );
     let source_text =
-        std::str::from_utf8(source.contents()).unwrap_or_else(|error| {
+        ::std::str::from_utf8(source.contents()).unwrap_or_else(|error| {
             panic!("debug Rust source is not UTF-8: {error}")
         });
     let declaration = format!("pub fn {function_name}() -> u32 {{");
@@ -950,7 +950,7 @@ fn expected_static_call_position(
 }
 
 fn reachable_domain_functions(
-    module: &polyasm::Module,
+    module: &::polyasm::Module,
     entry: u32,
 ) -> Vec<u32> {
     let mut reachable = Vec::new();
@@ -968,7 +968,7 @@ fn reachable_domain_functions(
                     panic!("domain call graph has open function {function}")
                 });
         for target in body.code().iter().filter_map(|instruction| {
-            (instruction.opcode == polyasm::Opcode::Call)
+            (instruction.opcode == ::polyasm::Opcode::Call)
                 .then(|| u32::try_from(instruction.immediate).ok())
                 .flatten()
         }) {

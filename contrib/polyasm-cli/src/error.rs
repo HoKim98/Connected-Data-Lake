@@ -11,7 +11,7 @@ impl Error {
     }
 }
 
-impl core::error::Error for Error {}
+impl ::core::error::Error for Error {}
 
 impl fmt::Display for Error {
     #[inline]
@@ -32,13 +32,13 @@ macro_rules! error_from {
 }
 
 error_from!(
-    polyasm::Error,
-    polyasm_compiler::Error,
-    polyasm_runtime::Error,
-    wasm_direct_core::error::Error,
+    ::polyasm::Error,
+    ::polyasm_compiler::Error,
+    ::polyasm_runtime::Error,
+    ::wasm_direct_core::error::Error,
 );
 
-pub type Result<T> = core::result::Result<T, Error>;
+pub type Result<T> = ::core::result::Result<T, Error>;
 
 #[cfg(test)]
 mod tests {
@@ -47,7 +47,8 @@ mod tests {
     #[test]
     fn wraps_text_and_typed_errors() {
         assert_eq!(Error::message("invalid").to_string(), "invalid");
-        let error = polyasm::Error::module(polyasm::ErrorKind::InvalidEntry);
+        let error =
+            ::polyasm::Error::module(::polyasm::ErrorKind::InvalidEntry);
         assert!(Error::from(error).to_string().contains("InvalidEntry"));
     }
 }

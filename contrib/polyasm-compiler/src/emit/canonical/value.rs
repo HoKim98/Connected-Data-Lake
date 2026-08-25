@@ -236,7 +236,9 @@ pub(super) fn register_ty(
 }
 
 #[inline]
-pub(super) fn value_type(ty: cranelift_codegen::ir::Type) -> Result<ValueType> {
+pub(super) fn value_type(
+    ty: ::cranelift_codegen::ir::Type,
+) -> Result<ValueType> {
     value_type_with_sign(ty, true)
 }
 
@@ -259,7 +261,7 @@ pub(super) fn register_type(
 }
 
 fn value_type_with_sign(
-    ty: cranelift_codegen::ir::Type,
+    ty: ::cranelift_codegen::ir::Type,
     signed: bool,
 ) -> Result<ValueType> {
     match (ty, signed) {
@@ -275,7 +277,7 @@ fn value_type_with_sign(
 
 pub(super) const fn value_type_matches_clif(
     ty: ValueType,
-    clif: cranelift_codegen::ir::Type,
+    clif: ::cranelift_codegen::ir::Type,
 ) -> bool {
     matches!(
         (ty, clif),

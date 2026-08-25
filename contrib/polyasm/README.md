@@ -88,8 +88,8 @@ fingerprint, transport, host, and sequence. Both region metrics add the exact
 serialized-module `artifact`, function and block indices, and complete workload
 (`queries`, input bytes per query, and output bytes per query). Production timing
 uses runtime generation 2 or newer. Artifact, host, and any required runtime
-fingerprint are nonzero canonical 64-lowercase-hex digests; a generation-2 Linux
-kernel or external-device activation requires that fingerprint. Queries must be
+fingerprint are declared printable names; a generation-2 Linux kernel or
+external-device activation requires that fingerprint. Queries must be
 positive, while either per-query byte count may be zero.
 
 The greatest sequence in every exact series must be unique. A duplicate greatest
@@ -1358,7 +1358,7 @@ Placement consumes normalized data, not a telemetry wire protocol:
     --input-bytes-per-query 1048576 \
     --output-bytes-per-query 4096 \
     --prometheus metrics.prom \
-    --dra-device fpga:fpga0@abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789:verilog:xilinx-zynq-7000-100mhz
+    --dra-device fpga:fpga0@dra-runtime-generation-1:verilog:xilinx-zynq-7000-100mhz
 ```
 
 `--queries` supplies the positive expected invocation count used by the
@@ -1368,8 +1368,8 @@ per-invocation transfer payload; both default to zero. The plan prints all
 three values, so a byte-bearing workload cannot silently reuse a zero-transfer
 cost. The setup metric identifies `target`, `lane`, optional `device`,
 `runtime_generation`, any required `runtime_fingerprint`, `transport`, the
-canonical nonzero 64-lowercase-hex `host`, and `sequence`. Both region metrics
-repeat that activation identity and add the canonical nonzero `artifact`, `function`,
+declared nonempty `host`, and `sequence`. Both region metrics
+repeat that activation identity and add the declared nonempty `artifact`, `function`,
 `block`, and exact workload. Runtime generation must be at least 2, queries must
 be positive, and the I/O byte counts may be zero. Each metric's newest sequence
 for that complete identity must occur exactly once and its value must be greater
@@ -1379,7 +1379,7 @@ duplicate newest sequences, and newest zero values fail closed. Remote
 device execution, so broad transfer telemetry is not overlaid on it.
 
 The CLI form is
-`<class>:<id>@<64-lowercase-hex-runtime-fingerprint>:<target>` and normalizes an
+`<class>:<id>@<runtime-name>:<target>` and normalizes an
 already-prepared claim into the plan. External device execution remains
 unavailable unless the `polytime` binary has a transactional prepared-device
 runtime linked and registered for that opaque DRA identity and its reported

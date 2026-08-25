@@ -224,7 +224,7 @@ impl<T> LocalWorkTable<T> {
 }
 
 /// Returns the requested state-table allocation for `capacity` entries.
-#[cfg(feature = "epipe")]
+#[cfg(feature = "epipe-parser")]
 #[inline]
 pub(crate) const fn local_work_table_bytes(capacity: usize) -> Option<usize> {
     capacity.checked_mul(mem::size_of::<LocalWorkState>())

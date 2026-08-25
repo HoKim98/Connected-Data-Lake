@@ -14,7 +14,7 @@ use polyasm_runtime::{
 use crate::error::{Error, Result};
 
 pub fn host_identity(
-    identity: Option<polyasm_compiler::ModuleId>,
+    identity: Option<::polyasm_compiler::ModuleId>,
 ) -> String {
     identity
         .map(|identity| format!("{identity}"))
@@ -418,7 +418,7 @@ fn fallback_engine(engine: Option<FallbackEngine>) -> &'static str {
 }
 
 #[inline]
-fn allocation_failed(_error: core::fmt::Error) -> Error {
+fn allocation_failed(_error: ::core::fmt::Error) -> Error {
     Error::message("placement report allocation failed")
 }
 

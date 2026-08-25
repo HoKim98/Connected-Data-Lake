@@ -71,13 +71,13 @@ fn design_spec(design: CaptureDesign) -> DesignSpec {
 }
 
 pub fn read_run_sheet(path: &Path) -> Result<Vec<RunRow>> {
-    let mut reader = csv::ReaderBuilder::new()
+    let mut reader = ::csv::ReaderBuilder::new()
         .flexible(false)
         .from_path(path)
         .with_context(|| format!("open run sheet {}", path.display()))?;
     Ok(reader
         .deserialize()
-        .collect::<std::result::Result<Vec<RunRow>, csv::Error>>()?)
+        .collect::<::std::result::Result<Vec<RunRow>, ::csv::Error>>()?)
 }
 
 pub fn input_layout(
@@ -271,7 +271,7 @@ fn registered_schedule_r10(rows: &[RunRow]) -> Result<()> {
 pub fn read_json(path: &Path) -> Result<Value> {
     let file = File::open(path)
         .with_context(|| format!("open immutable JSON {}", path.display()))?;
-    serde_json::from_reader(BufReader::new(file))
+    ::serde_json::from_reader(BufReader::new(file))
         .with_context(|| format!("parse JSON {}", path.display()))
 }
 
@@ -339,7 +339,7 @@ pub fn frozen_oracle(
             "/engine/iceberg_scan_task_granularity",
         ],
     )?;
-    let expected_parameters = serde_json::json!({
+    let expected_parameters = ::serde_json::json!({
         "shipdate_lower_inclusive": "1994-01-01",
         "shipdate_upper_exclusive": "1995-01-01",
         "discount_lower_inclusive": "0.05",
@@ -727,7 +727,7 @@ pub fn frozen_oracle(
 fn confined_evidence_file(
     root: &Path,
     relative: &str,
-) -> Result<std::path::PathBuf> {
+) -> Result<::std::path::PathBuf> {
     ensure!(
         !relative.is_empty()
             && !relative.contains("PENDING")
@@ -753,7 +753,7 @@ fn direct_confined_evidence_file(
     root: &Path,
     relative: &str,
     name: &str,
-) -> Result<std::path::PathBuf> {
+) -> Result<::std::path::PathBuf> {
     ensure!(
         !relative.is_empty()
             && !relative.contains("PENDING")
@@ -765,7 +765,7 @@ fn direct_confined_evidence_file(
         !relative_path.is_absolute()
             && relative_path.components().all(|component| matches!(
                 component,
-                std::path::Component::Normal(_)
+                ::std::path::Component::Normal(_)
             )),
         "{name} is not evidence-root-relative"
     );
@@ -835,7 +835,7 @@ fn validate_prefreeze_oracle_binding(
         sha256_hex(&bytes) == registered_sha,
         "prefreeze-oracle digest differs from frozen identity"
     );
-    let oracle: Value = serde_json::from_slice(&bytes)
+    let oracle: Value = ::serde_json::from_slice(&bytes)
         .context("parse prefreeze-oracle evidence")?;
     eq_str(&oracle, "/schema_version", "indis26.prefreeze-oracle.v1")?;
     is_true(&oracle, "/complete")?;
@@ -986,7 +986,7 @@ pub fn capture_admission(
     let rounds = req_array(value, "/capture_rounds")?;
     ensure!(!rounds.is_empty(), "capture admission has no round ledgers");
     let mut round_ids = BTreeSet::new();
-    let mut capture_rounds = std::collections::BTreeMap::new();
+    let mut capture_rounds = ::std::collections::BTreeMap::new();
     let mut admitted_ledger_files = BTreeSet::new();
     let mut previous_end = None;
     let mut previous_end_utc = None;
@@ -1234,7 +1234,7 @@ fn validate_capture_typed_scalars(
         }
     };
     let mut all_scalar: Option<i64> = None;
-    let mut practical = std::collections::BTreeMap::<
+    let mut practical = ::std::collections::BTreeMap::<
         u32,
         (BTreeSet<String>, BTreeSet<i64>),
     >::new();
@@ -2017,7 +2017,7 @@ fn placement_and_network(
 }
 
 fn literal_ip(value: &str) -> bool {
-    value.parse::<std::net::IpAddr>().is_ok()
+    value.parse::<::std::net::IpAddr>().is_ok()
         && !value.contains("PENDING")
         && !value.contains('<')
 }
@@ -2763,9 +2763,10 @@ fn measurement(raw: &Value) -> Result<(u64, u64, Vec<Sample>)> {
         "sample gap bound changed"
     );
     is_true(raw, "/measurement/end_at_scalar_arrival")?;
-    let samples: Vec<Sample> =
-        serde_json::from_value(value_at(raw, "/measurement/samples")?.clone())
-            .context("decode samples")?;
+    let samples: Vec<Sample> = ::serde_json::from_value(
+        value_at(raw, "/measurement/samples")?.clone(),
+    )
+    .context("decode samples")?;
     ensure!(samples.len() >= 2, "fewer than two samples");
     for (index, sample) in samples.iter().enumerate() {
         ensure!(
@@ -2792,11 +2793,11 @@ fn measurement(raw: &Value) -> Result<(u64, u64, Vec<Sample>)> {
     let start = samples[0];
     let end = *samples.last().expect("length checked");
     ensure!(
-        value_at(raw, "/measurement/start")? == &serde_json::to_value(start)?,
+        value_at(raw, "/measurement/start")? == &::serde_json::to_value(start)?,
         "start differs from first sample"
     );
     ensure!(
-        value_at(raw, "/measurement/end")? == &serde_json::to_value(end)?,
+        value_at(raw, "/measurement/end")? == &::serde_json::to_value(end)?,
         "end differs from last sample"
     );
     let elapsed = end.monotonic_ns - start.monotonic_ns;
@@ -3034,8 +3035,8 @@ mod tests {
         }
     }
 
-    fn bound_prefreeze_fixture(root: &std::path::Path) -> (Value, Value) {
-        let plan = serde_json::json!({
+    fn bound_prefreeze_fixture(root: &::std::path::Path) -> (Value, Value) {
+        let plan = ::serde_json::json!({
             "snapshot_id": "123",
             "schema_id": 0,
             "partition_spec_id": 0,
@@ -3051,7 +3052,7 @@ mod tests {
                 "length_bytes": 4096
             }]
         });
-        let flow_guard = serde_json::json!({
+        let flow_guard = ::serde_json::json!({
             "schema_version": "indis26.flow-guard.v4",
             "record_id": "prefreeze-r09",
             "phase": "oracle",
@@ -3098,7 +3099,7 @@ mod tests {
             "admitted": true,
             "admission_failures": []
         });
-        let oracle = serde_json::json!({
+        let oracle = ::serde_json::json!({
             "schema_version": "indis26.prefreeze-oracle.v1",
             "complete": true,
             "admitted": true,
@@ -3130,10 +3131,10 @@ mod tests {
         let relative = "frozen/prefreeze-oracle.json";
         let path = root.join(relative);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut bytes = serde_json::to_vec(&oracle).unwrap();
+        let mut bytes = ::serde_json::to_vec(&oracle).unwrap();
         bytes.push(b'\n');
         fs::write(&path, &bytes).unwrap();
-        let frozen = serde_json::json!({
+        let frozen = ::serde_json::json!({
             "prefreeze_oracle": {
                 "evidence_file": relative,
                 "sha256": sha256_hex(&bytes),
@@ -3161,7 +3162,7 @@ mod tests {
 
     #[test]
     fn analyzer_binds_exact_prefreeze_oracle_bytes() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let (frozen, _) = bound_prefreeze_fixture(directory.path());
         validate_prefreeze_oracle_binding(&frozen, directory.path(), 50, 1)
             .unwrap();
@@ -3178,11 +3179,11 @@ mod tests {
 
     #[test]
     fn r10_prefreeze_oracle_requires_depth_eight() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let (mut frozen, mut oracle) =
             bound_prefreeze_fixture(directory.path());
-        oracle["result_return_depth"] = serde_json::json!(8);
-        let mut bytes = serde_json::to_vec(&oracle).unwrap();
+        oracle["result_return_depth"] = ::serde_json::json!(8);
+        let mut bytes = ::serde_json::to_vec(&oracle).unwrap();
         bytes.push(b'\n');
         fs::write(
             directory.path().join("frozen/prefreeze-oracle.json"),
@@ -3190,7 +3191,7 @@ mod tests {
         )
         .unwrap();
         frozen["prefreeze_oracle"]["sha256"] =
-            serde_json::json!(sha256_hex(&bytes));
+            ::serde_json::json!(sha256_hex(&bytes));
         validate_prefreeze_oracle_binding(&frozen, directory.path(), 50, 8)
             .unwrap();
         assert!(
@@ -3206,7 +3207,7 @@ mod tests {
 
     #[test]
     fn analyzer_rejects_missing_or_mismatched_prefreeze_oracle() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let (mut frozen, mut oracle) =
             bound_prefreeze_fixture(directory.path());
         fs::remove_file(directory.path().join("frozen/prefreeze-oracle.json"))
@@ -3217,13 +3218,13 @@ mod tests {
         );
 
         oracle["expected_canonical_scaled_integer"] =
-            serde_json::json!("170001");
-        let mut bytes = serde_json::to_vec(&oracle).unwrap();
+            ::serde_json::json!("170001");
+        let mut bytes = ::serde_json::to_vec(&oracle).unwrap();
         bytes.push(b'\n');
         let path = directory.path().join("frozen/prefreeze-oracle.json");
         fs::write(path, &bytes).unwrap();
         frozen["prefreeze_oracle"]["sha256"] =
-            serde_json::json!(sha256_hex(&bytes));
+            ::serde_json::json!(sha256_hex(&bytes));
         assert!(
             validate_prefreeze_oracle_binding(&frozen, directory.path(), 50, 1)
                 .is_err()
@@ -3232,7 +3233,7 @@ mod tests {
 
     #[test]
     fn analysis_uses_the_same_direct_final_root_as_the_runner() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let ledger_root = directory.path();
         let evidence_root = ledger_root.join("evidence/final");
         fs::create_dir_all(&evidence_root).unwrap();
@@ -3283,7 +3284,7 @@ mod tests {
             ("s3-planning", "10.1.0.2:7070".parse().unwrap()),
             ("result-return", "10.1.0.2:9000".parse().unwrap()),
         ];
-        let mut flow = serde_json::json!({
+        let mut flow = ::serde_json::json!({
             "schema_version": "indis26.flow-guard.v4",
             "record_id": row.record_id,
             "phase": "timed",
@@ -3334,7 +3335,7 @@ mod tests {
             .unwrap();
 
         let mut v2 = flow.clone();
-        v2["schema_version"] = serde_json::json!("indis26.flow-guard.v2");
+        v2["schema_version"] = ::serde_json::json!("indis26.flow-guard.v2");
         assert!(
             validate_one_flow(
                 &v2, &row, "timed", 100, 200, "eth0", 2, &expected
@@ -3344,7 +3345,7 @@ mod tests {
 
         let mut tampered_total = flow.clone();
         tampered_total["packet_classification"]["allowed_ipv4_tcp_transport_packets"] =
-            serde_json::json!(3);
+            ::serde_json::json!(3);
         assert!(
             validate_one_flow(
                 &tampered_total,
@@ -3361,11 +3362,11 @@ mod tests {
 
         let mut control = flow.clone();
         control["packet_classification"]["non_application_control_packets"] =
-            serde_json::json!(1);
+            ::serde_json::json!(1);
         control["packet_classification"]["non_application_control_by_type"] =
-            serde_json::json!([{"kind":"arp","count":1}]);
-        control["captured_packets"] = serde_json::json!(5);
-        control["processed_packets"] = serde_json::json!(5);
+            ::serde_json::json!([{"kind":"arp","count":1}]);
+        control["captured_packets"] = ::serde_json::json!(5);
+        control["processed_packets"] = ::serde_json::json!(5);
         assert!(
             validate_one_flow(
                 &control, &row, "timed", 100, 200, "eth0", 2, &expected,
@@ -3375,11 +3376,11 @@ mod tests {
 
         let mut rejected = flow.clone();
         rejected["packet_classification"]["rejected_packets"] =
-            serde_json::json!(1);
+            ::serde_json::json!(1);
         rejected["packet_classification"]["rejected_by_reason"] =
-            serde_json::json!([{"kind":"udp-transport","count":1}]);
-        rejected["captured_packets"] = serde_json::json!(5);
-        rejected["processed_packets"] = serde_json::json!(5);
+            ::serde_json::json!([{"kind":"udp-transport","count":1}]);
+        rejected["captured_packets"] = ::serde_json::json!(5);
+        rejected["processed_packets"] = ::serde_json::json!(5);
         assert!(
             validate_one_flow(
                 &rejected, &row, "timed", 100, 200, "eth0", 2, &expected,
@@ -3389,7 +3390,7 @@ mod tests {
 
         let mut unregistered_transport = flow.clone();
         unregistered_transport["observed_flows"][0]["transport"] =
-            serde_json::json!("udp");
+            ::serde_json::json!("udp");
         assert!(
             validate_one_flow(
                 &unregistered_transport,
@@ -3418,7 +3419,7 @@ mod tests {
 
         let mut zero_breakdown = flow.clone();
         zero_breakdown["observed_flows"][0]["packet_count"] =
-            serde_json::json!(0);
+            ::serde_json::json!(0);
         assert!(
             validate_one_flow(
                 &zero_breakdown,
@@ -3433,8 +3434,8 @@ mod tests {
             .is_err()
         );
 
-        flow["allowed_peers"][0]["peer_ip"] = serde_json::json!("10.1.0.99");
-        flow["observed_flows"][0]["peer_ip"] = serde_json::json!("10.1.0.99");
+        flow["allowed_peers"][0]["peer_ip"] = ::serde_json::json!("10.1.0.99");
+        flow["observed_flows"][0]["peer_ip"] = ::serde_json::json!("10.1.0.99");
         assert!(
             validate_one_flow(
                 &flow, &row, "timed", 100, 200, "eth0", 2, &expected,
@@ -3445,7 +3446,7 @@ mod tests {
 
     #[test]
     fn packet_kind_breakdowns_are_independently_positive_sorted_and_unique() {
-        let valid = serde_json::json!({
+        let valid = ::serde_json::json!({
             "items": [
                 {"kind":"alpha","count":1},
                 {"kind":"beta","count":2}
@@ -3457,15 +3458,15 @@ mod tests {
         );
 
         for invalid in [
-            serde_json::json!({"items":[
+            ::serde_json::json!({"items":[
                 {"kind":"beta","count":1},
                 {"kind":"alpha","count":1}
             ]}),
-            serde_json::json!({"items":[
+            ::serde_json::json!({"items":[
                 {"kind":"alpha","count":1},
                 {"kind":"alpha","count":1}
             ]}),
-            serde_json::json!({"items":[{"kind":"alpha","count":0}]}),
+            ::serde_json::json!({"items":[{"kind":"alpha","count":0}]}),
         ] {
             assert!(
                 validate_positive_sorted_kind_breakdown(&invalid, "/items")
@@ -3478,14 +3479,14 @@ mod tests {
     fn capture_admission_rejects_predeclared_analysis_gates() {
         let checks = capture_admission_check_names(CaptureDesign::LegacyR09)
             .into_iter()
-            .map(|name| (name.to_owned(), serde_json::Value::Bool(true)))
-            .collect::<serde_json::Map<_, _>>();
-        let mut capture = serde_json::json!({"admission_checks": checks});
+            .map(|name| (name.to_owned(), ::serde_json::Value::Bool(true)))
+            .collect::<::serde_json::Map<_, _>>();
+        let mut capture = ::serde_json::json!({"admission_checks": checks});
         validate_capture_admission_checks(&capture, CaptureDesign::LegacyR09)
             .unwrap();
 
         capture["admission_checks"]["statistical_gates"] =
-            serde_json::Value::Bool(true);
+            ::serde_json::Value::Bool(true);
         assert!(
             validate_capture_admission_checks(
                 &capture,
@@ -3497,7 +3498,7 @@ mod tests {
             .as_object_mut()
             .unwrap()
             .remove("statistical_gates");
-        capture["traffic_guard"] = serde_json::Value::Bool(true);
+        capture["traffic_guard"] = ::serde_json::Value::Bool(true);
         assert!(
             validate_capture_admission_checks(
                 &capture,
@@ -3511,18 +3512,18 @@ mod tests {
     fn r10_capture_admission_uses_exact_r10_check_names() {
         let checks = capture_admission_check_names(CaptureDesign::OffloadR10)
             .into_iter()
-            .map(|name| (name.to_owned(), serde_json::Value::Bool(true)))
-            .collect::<serde_json::Map<_, _>>();
-        let mut capture = serde_json::json!({"admission_checks": checks});
+            .map(|name| (name.to_owned(), ::serde_json::Value::Bool(true)))
+            .collect::<::serde_json::Map<_, _>>();
+        let mut capture = ::serde_json::json!({"admission_checks": checks});
         validate_capture_admission_checks(&capture, CaptureDesign::OffloadR10)
             .unwrap();
         assert_eq!(
             capture["admission_checks"]["twelve_unique_records"],
-            serde_json::Value::Bool(true)
+            ::serde_json::Value::Bool(true)
         );
         assert_eq!(
             capture["admission_checks"]["offload_operation_identity"],
-            serde_json::Value::Bool(true)
+            ::serde_json::Value::Bool(true)
         );
         assert!(
             capture["admission_checks"]
@@ -3551,7 +3552,7 @@ mod tests {
 
     #[test]
     fn typed_scalar_gate_covers_six_r10_practical_pairs() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let raw_dir = directory.path().join("raw");
         fs::create_dir(&raw_dir).unwrap();
         let mut rows = Vec::new();
@@ -3576,7 +3577,7 @@ mod tests {
                 };
                 fs::write(
                     raw_dir.join(format!("{record_id}.json")),
-                    serde_json::to_vec(&serde_json::json!({
+                    ::serde_json::to_vec(&::serde_json::json!({
                         "schema_version":"indis26.raw-record.v2",
                         "result": {
                             "canonical_scaled_integer":"170000",
@@ -3608,7 +3609,7 @@ mod tests {
 
     #[test]
     fn missing_listed_capture_ledger_is_rejected() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         assert!(
             confined_evidence_file(
                 directory.path(),
@@ -3634,8 +3635,8 @@ mod tests {
         .join("\n")
     }
 
-    fn validate_capture_ledger_text(text: &str) -> anyhow::Result<()> {
-        let directory = tempfile::tempdir().unwrap();
+    fn validate_capture_ledger_text(text: &str) -> ::anyhow::Result<()> {
+        let directory = ::tempfile::tempdir().unwrap();
         let path = directory.path().join("TIME-LEDGER.md");
         fs::write(&path, text).unwrap();
         validate_ledger_file(

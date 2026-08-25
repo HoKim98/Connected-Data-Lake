@@ -21,21 +21,6 @@ use polyasm_compiler::{
     target::Target,
 };
 
-pub(crate) struct RuntimePlanReplacement {
-    pub(crate) demand: DemandEvidence,
-    pub(crate) demand_roots: Vec<DemandRoot>,
-    pub(crate) equation: CostEquation,
-    pub(crate) measured_counters: Option<Vec<MeasuredRegionCounter>>,
-    pub(crate) plans: Vec<GraphPlan>,
-    pub(crate) workload: Workload,
-    pub(crate) workload_geometry: WorkloadGeometry,
-}
-
-pub use self::lane_measurement::{
-    LaneMeasurement, LaneMeasurements, MonotonicClock,
-    publish_lane_measurements,
-};
-
 use crate::{
     error::{Error, ErrorKind, Result},
     limits::Limits,
@@ -45,6 +30,22 @@ use crate::{
     value::Value,
     wasm::WasmArtifact,
 };
+
+pub use self::lane_measurement::{
+    LaneMeasurement, LaneMeasurements, MonotonicClock,
+    publish_lane_measurements,
+};
+
+/// One replanning result produced from a measured telemetry epoch.
+pub(crate) struct RuntimePlanReplacement {
+    pub(crate) demand: DemandEvidence,
+    pub(crate) demand_roots: Vec<DemandRoot>,
+    pub(crate) equation: CostEquation,
+    pub(crate) measured_counters: Option<Vec<MeasuredRegionCounter>>,
+    pub(crate) plans: Vec<GraphPlan>,
+    pub(crate) workload: Workload,
+    pub(crate) workload_geometry: WorkloadGeometry,
+}
 
 /// The trust boundary selected for one offloaded graph region.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -249,7 +250,7 @@ pub trait RegionExecutor {
         _block: u32,
         _completed: bool,
         _fallback_engine: FallbackEngine,
-        _activation: &polyasm_compiler::ActivationIdentity,
+        _activation: &::polyasm_compiler::ActivationIdentity,
     ) -> Result<()> {
         Ok(())
     }
@@ -336,7 +337,7 @@ pub struct ExecutionStats {
 /// until a later demand-authoritative replan selects it with positive demand.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RegionPreparation {
-    pub activation: polyasm_compiler::ActivationIdentity,
+    pub activation: ::polyasm_compiler::ActivationIdentity,
     pub block: u32,
     pub candidates: Vec<PlacementCandidate>,
     pub device: Option<String>,
@@ -357,7 +358,7 @@ pub struct RegionPreparation {
 /// unavailable-target and post-failure fallback paths.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RegionExecution {
-    pub activation: polyasm_compiler::ActivationIdentity,
+    pub activation: ::polyasm_compiler::ActivationIdentity,
     pub block: u32,
     pub device: Option<String>,
     pub fallback_completed: bool,
@@ -427,20 +428,20 @@ struct FunctionPlan {
 
 fn execution_scope(region: &Region) -> ExecutionScope {
     match region.placement().lane {
-        polyasm_compiler::ExecutionLane::EbpfKernel => {
+        ::polyasm_compiler::ExecutionLane::EbpfKernel => {
             ExecutionScope::LinuxKernel
         }
-        polyasm_compiler::ExecutionLane::EbpfUser
-        | polyasm_compiler::ExecutionLane::Wasm => ExecutionScope::UserSpace,
-        polyasm_compiler::ExecutionLane::OtherDevice
+        ::polyasm_compiler::ExecutionLane::EbpfUser
+        | ::polyasm_compiler::ExecutionLane::Wasm => ExecutionScope::UserSpace,
+        ::polyasm_compiler::ExecutionLane::OtherDevice
             if region.placement().device.is_none()
                 && matches!(region.placement().target, Target::Native(_)) =>
         {
             ExecutionScope::Native
         }
-        polyasm_compiler::ExecutionLane::OtherDevice
-        | polyasm_compiler::ExecutionLane::VerilogDevice
-        | polyasm_compiler::ExecutionLane::VerilogEmulator => {
+        ::polyasm_compiler::ExecutionLane::OtherDevice
+        | ::polyasm_compiler::ExecutionLane::VerilogDevice
+        | ::polyasm_compiler::ExecutionLane::VerilogEmulator => {
             ExecutionScope::Device
         }
     }
@@ -452,6 +453,12 @@ where
     M: GuestMemory,
     R: RegionExecutor,
 {
+    /// Returns every retained candidate's executor-authoritative availability.
+    #[inline]
+    pub fn candidate_availability(&self) -> &[CandidateAvailability] {
+        &self.candidate_availability
+    }
+
     /// Returns the retained Wasm artifact when no linked portable image exists.
     #[inline]
     pub const fn fallback(&self) -> Option<&WasmArtifact> {
@@ -470,10 +477,20 @@ where
         self.last_stats
     }
 
-    /// Returns reached-region evidence from the most recent invocation.
+    /// Marks a caller-selected backend as execution policy, not a measured
+    /// optimum over heterogeneous alternatives.
+    pub(crate) fn mark_forced_execution(&mut self) {
+        self.placement_evidence.optimal = false;
+        self.placement_evidence.paper = None;
+        self.placement_evidence.proof =
+            ::polyasm_compiler::GlobalPlacementProof::ForcedExecution;
+    }
+
+    /// Returns the complete counter multiset committed by measured replanning.
+    /// Static and bootstrap plans return `None`.
     #[inline]
-    pub fn region_executions(&self) -> &[RegionExecution] {
-        &self.executions
+    pub fn measured_counters(&self) -> Option<&[MeasuredRegionCounter]> {
+        self.measured_counters.as_deref()
     }
 
     /// Returns the fixed guest memory shared by all placements.
@@ -488,53 +505,22 @@ where
         self.memory_layout
     }
 
+    /// Returns mutable fixed guest memory shared by all placements.
+    #[inline]
+    pub fn memory_mut(&mut self) -> &mut M {
+        self.memory.linear_mut()
+    }
+
     /// Returns the exact digest of the serialized module held by this guest.
     #[inline]
     pub const fn module_id(&self) -> ModuleId {
         self.module_id
     }
 
-    /// Returns the complete counter multiset committed by measured replanning.
-    /// Static and bootstrap plans return `None`.
-    #[inline]
-    pub fn measured_counters(&self) -> Option<&[MeasuredRegionCounter]> {
-        self.measured_counters.as_deref()
-    }
-
-    /// Returns the exact workload and opaque dimensions bound to profiles.
-    #[inline]
-    pub const fn workload_geometry(&self) -> WorkloadGeometry {
-        self.workload_geometry
-    }
-
-    /// Returns committed target availability for every function and region.
-    ///
-    /// Zero-demand selections remain visible but deferred with
-    /// `ready == false` and `scope == None`.
-    #[inline]
-    pub fn preparations(&self) -> &[RegionPreparation] {
-        &self.preparations
-    }
-
-    /// Returns every retained candidate's executor-authoritative availability.
-    #[inline]
-    pub fn candidate_availability(&self) -> &[CandidateAvailability] {
-        &self.candidate_availability
-    }
-
     /// Returns exact compiler evidence for the currently committed guest plan.
     #[inline]
     pub const fn placement_evidence(&self) -> &GlobalPlacementEvidence {
         &self.placement_evidence
-    }
-
-    /// Marks a caller-selected backend as execution policy, not a measured
-    /// optimum over heterogeneous alternatives.
-    pub(crate) fn mark_forced_execution(&mut self) {
-        self.placement_evidence.optimal = false;
-        self.placement_evidence.paper = None;
-        self.placement_evidence.proof =
-            polyasm_compiler::GlobalPlacementProof::ForcedExecution;
     }
 
     /// Returns the committed availability-filtered graph for one function.
@@ -547,12 +533,6 @@ where
     #[inline]
     pub const fn plan_epoch(&self) -> u64 {
         self.plan_epoch
-    }
-
-    /// Returns mutable fixed guest memory shared by all placements.
-    #[inline]
-    pub fn memory_mut(&mut self) -> &mut M {
-        self.memory.linear_mut()
     }
 
     /// Returns the mutable portable host shared by every selected region.
@@ -570,6 +550,21 @@ where
         &mut self,
     ) -> &mut dyn crate::PortableGuestMemory {
         &mut self.memory
+    }
+
+    /// Returns committed target availability for every function and region.
+    ///
+    /// Zero-demand selections remain visible but deferred with
+    /// `ready == false` and `scope == None`.
+    #[inline]
+    pub fn preparations(&self) -> &[RegionPreparation] {
+        &self.preparations
+    }
+
+    /// Returns reached-region evidence from the most recent invocation.
+    #[inline]
+    pub fn region_executions(&self) -> &[RegionExecution] {
+        &self.executions
     }
 
     /// Returns the target-specific region executor and its compiled state.
@@ -593,6 +588,12 @@ where
     #[inline]
     pub(crate) const fn source_graph_module(&self) -> &GraphModule {
         &self.source_graph
+    }
+
+    /// Returns the exact workload and opaque dimensions bound to profiles.
+    #[inline]
+    pub const fn workload_geometry(&self) -> WorkloadGeometry {
+        self.workload_geometry
     }
 }
 

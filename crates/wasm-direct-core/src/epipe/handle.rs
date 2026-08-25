@@ -17,9 +17,12 @@ use crate::{
     result::Result,
     work_queue::{
         FIFOWorkQueue, GuestWorkQueue, LocalWorkQueue, LocalWorkTable,
-        WorkQueue, WorkTable, local_work_table_bytes,
+        WorkQueue, WorkTable,
     },
 };
+// Only the parser-gated `EPipeCommand::eval` sizes the scheduler table.
+#[cfg(feature = "epipe-parser")]
+use crate::work_queue::local_work_table_bytes;
 
 use super::{
     abi::{EPipeEntry, EPipeSize},

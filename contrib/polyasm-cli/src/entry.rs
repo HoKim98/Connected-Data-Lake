@@ -20,19 +20,19 @@ pub(super) unsafe extern "C" fn start(initial_stack: *const usize) -> ! {
         Ok(()) => 0,
         Err(error) => {
             let message = format!("polytime: {error}\n");
-            let _ = polyasm_runtime::linux::write_stderr(message.as_bytes());
+            let _ = ::polyasm_runtime::linux::write_stderr(message.as_bytes());
             1
         }
     };
-    polyasm_runtime::linux::exit(status)
+    ::polyasm_runtime::linux::exit(status)
 }
 
 #[cfg(not(test))]
 fn run(initial_stack: *const usize) -> Result<()> {
     // SAFETY: Forwarded from `start` without modifying the initial stack.
     let arguments =
-        unsafe { polyasm_runtime::linux::arguments(initial_stack) }?
-            .collect::<wasm_direct_core::result::Result<Vec<_>>>()
+        unsafe { ::polyasm_runtime::linux::arguments(initial_stack) }?
+            .collect::<::wasm_direct_core::result::Result<Vec<_>>>()
             .map_err(Error::from)?;
     crate::run(arguments)
 }

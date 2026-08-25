@@ -4,6 +4,13 @@ edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[features]
+default = []
+# `std` gates no item: this host client pins `clap` and `futures` to their
+# own `std` features outright, and no `wasm-direct-core` feature is
+# involved.  It is never enabled by default and never forwards a suite.
+std = []
+
 [dependencies]
 anyhow = "=1.0.104"
 clap = { version = "=4.6", features = [

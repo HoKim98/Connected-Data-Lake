@@ -5,10 +5,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use polyasm::{Function, Module, ValueType};
 use polyasm_compiler::BuiltinCost;
-polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
     use polyasm_runtime::LinearMemory;
 }
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     use polyasm_runtime::PinnedMemory;
 }
 use polyasm_runtime::{
@@ -22,11 +22,11 @@ use crate::{
     placement_text,
 };
 
-polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
     pub(crate) type AutoExecutor =
         HybridExecutor<LoopbackHost, LinearMemory, Tier1RegionExecutor>;
 }
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     pub(crate) type AutoExecutor =
         HybridExecutor<LoopbackHost, PinnedMemory, Tier1RegionExecutor>;
 }
@@ -43,7 +43,7 @@ pub(crate) fn lock_memory() -> MemoryTestGuard {
         .compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
         .is_err()
     {
-        core::hint::spin_loop();
+        ::core::hint::spin_loop();
     }
     MemoryTestGuard
 }
@@ -84,7 +84,7 @@ pub fn run(
 ) -> Result<String> {
     if engine == Engine::Auto {
         let placement =
-            AutoPlacement::local(polyasm_compiler::Workload::queries(1))?;
+            AutoPlacement::local(::polyasm_compiler::Workload::queries(1))?;
         return run_with_placement(module, args, cost, &placement);
     }
     let function = module
@@ -116,10 +116,10 @@ pub fn run(
 }
 
 /// Reads the one monotonic clock every measured elapsed time comes from.
-fn monotonic_ns() -> polyasm_runtime::Result<u64> {
-    polyasm_runtime::linux::monotonic_ns().map_err(|_| {
-        polyasm_runtime::Error::new(
-            polyasm_runtime::ErrorKind::MemoryUnavailable,
+fn monotonic_ns() -> ::polyasm_runtime::Result<u64> {
+    ::polyasm_runtime::linux::monotonic_ns().map_err(|_| {
+        ::polyasm_runtime::Error::new(
+            ::polyasm_runtime::ErrorKind::MemoryUnavailable,
             u32::MAX,
             u32::MAX,
         )
@@ -159,10 +159,10 @@ fn measured_placement(
 
 /// Publishes one measured elapsed time per exact telemetry series.
 fn publish_measurements(
-    environment: &mut polyasm_compiler::environment::PlacementEnvironment,
+    environment: &mut ::polyasm_compiler::environment::PlacementEnvironment,
     measured: &LaneMeasurements,
 ) -> Result<()> {
-    polyasm_runtime::publish_lane_measurements(environment, measured)?;
+    ::polyasm_runtime::publish_lane_measurements(environment, measured)?;
     Ok(())
 }
 
@@ -309,7 +309,7 @@ pub(crate) fn execution_text(
     output: &[u8],
     values: &[Value],
 ) -> Result<String> {
-    let output = core::str::from_utf8(output)
+    let output = ::core::str::from_utf8(output)
         .map_err(|_| Error::message("ePipe output is not UTF-8"))?;
     let mut text = String::from(output);
     text.push_str(&values_text(values)?);
@@ -322,14 +322,14 @@ pub(crate) fn host() -> Result<LoopbackHost> {
         .ok_or_else(|| Error::message("eDMA endpoint allocation failed"))
 }
 
-polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
     fn memory(module: &Module) -> Result<LinearMemory> {
         LinearMemory::new(module.memory_pages())
             .ok_or_else(|| Error::message("guest memory allocation failed"))
     }
 }
 
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     fn memory(module: &Module) -> Result<PinnedMemory> {
         PinnedMemory::new(module.memory_pages())
             .map_err(|error| Error::message(error.to_string()))
@@ -430,24 +430,27 @@ mod tests {
         id: String,
     }
 
-    impl polyasm_runtime::PreparedDeviceRuntime for LinkedDevice {
+    impl ::polyasm_runtime::PreparedDeviceRuntime for LinkedDevice {
         fn device_id(&self) -> &str {
             &self.id
         }
 
-        fn runtime_fingerprint(&self) -> polyasm_compiler::ModuleId {
-            polyasm_compiler::ModuleId::new("cli-device-runtime").unwrap()
+        fn runtime_fingerprint(&self) -> ::polyasm_compiler::ModuleId {
+            ::polyasm_compiler::ModuleId::new("cli-device-runtime").unwrap()
         }
 
-        fn supports(&self, target: &polyasm_compiler::target::Target) -> bool {
-            matches!(target, polyasm_compiler::target::Target::Verilog(_))
+        fn supports(
+            &self,
+            target: &::polyasm_compiler::target::Target,
+        ) -> bool {
+            matches!(target, ::polyasm_compiler::target::Target::Verilog(_))
         }
 
         fn supports_plan_transactions(&self) -> bool {
             true
         }
 
-        fn begin_plan_update(&mut self) -> polyasm_runtime::Result<()> {
+        fn begin_plan_update(&mut self) -> ::polyasm_runtime::Result<()> {
             Ok(())
         }
 
@@ -457,42 +460,45 @@ mod tests {
 
         fn retain_plan_regions(
             &mut self,
-            _regions: &[polyasm_compiler::Region],
-        ) -> polyasm_runtime::Result<()> {
+            _regions: &[::polyasm_compiler::Region],
+        ) -> ::polyasm_runtime::Result<()> {
             Ok(())
         }
 
         fn prepare(
             &mut self,
-            _target: &polyasm_compiler::target::Target,
-            _region: &polyasm_compiler::Region,
-        ) -> polyasm_runtime::Result<polyasm_runtime::DevicePreparation>
+            _target: &::polyasm_compiler::target::Target,
+            _region: &::polyasm_compiler::Region,
+        ) -> ::polyasm_runtime::Result<::polyasm_runtime::DevicePreparation>
         {
-            Ok(polyasm_runtime::DevicePreparation::Ready)
+            Ok(::polyasm_runtime::DevicePreparation::Ready)
         }
 
         fn failure_policy(
             &self,
-            _region: &polyasm_compiler::Region,
-        ) -> polyasm_runtime::RegionFailurePolicy {
-            polyasm_runtime::RegionFailurePolicy::Fallback
+            _region: &::polyasm_compiler::Region,
+        ) -> ::polyasm_runtime::RegionFailurePolicy {
+            ::polyasm_runtime::RegionFailurePolicy::Fallback
         }
 
         fn invoke(
             &mut self,
-            _target: &polyasm_compiler::target::Target,
-            _region: &polyasm_compiler::Region,
+            _target: &::polyasm_compiler::target::Target,
+            _region: &::polyasm_compiler::Region,
             _inputs: &[Value],
-            _context: polyasm_runtime::RegionContext<'_>,
-        ) -> polyasm_runtime::Result<polyasm_runtime::DeviceExecution> {
-            Ok(polyasm_runtime::DeviceExecution::new(vec![Value::i64(42)]))
+            _context: ::polyasm_runtime::RegionContext<'_>,
+        ) -> ::polyasm_runtime::Result<::polyasm_runtime::DeviceExecution>
+        {
+            Ok(::polyasm_runtime::DeviceExecution::new(vec![Value::i64(
+                42,
+            )]))
         }
     }
 
     fn module(source: &str) -> Module {
-        let mut module = polyasm_frontend::compile_rust(
+        let mut module = ::polyasm_frontend::compile_rust(
             source,
-            polyasm_frontend::CompileOptions::release(),
+            ::polyasm_frontend::CompileOptions::release(),
         )
         .unwrap();
         always::derive_and_preserve(&mut module).unwrap();
@@ -556,7 +562,7 @@ mod tests {
             .unwrap(),
             vec![],
         ));
-        module.push_section(polyasm::executable::encode(&image).unwrap());
+        module.push_section(::polyasm::executable::encode(&image).unwrap());
         module
     }
 
@@ -619,7 +625,7 @@ mod tests {
         publish_measurements(
             &mut environment,
             &LaneMeasurements {
-                measurements: vec![polyasm_runtime::LaneMeasurement {
+                measurements: vec![::polyasm_runtime::LaneMeasurement {
                     activation_setup_ns: 101,
                     execution_ns: 103,
                     preparation_ns: 102,
@@ -709,7 +715,7 @@ mod tests {
             );
         }
         let placement =
-            AutoPlacement::local(polyasm_compiler::Workload::queries(1))
+            AutoPlacement::local(::polyasm_compiler::Workload::queries(1))
                 .unwrap();
         let report = run_with_placement_report(
             &module,
@@ -773,10 +779,10 @@ mod tests {
         let _memory = lock_memory();
         let module = module("pub fn answer() -> i64 { 42 }");
         let mut placement =
-            AutoPlacement::local(polyasm_compiler::Workload::queries(1))
+            AutoPlacement::local(::polyasm_compiler::Workload::queries(1))
                 .unwrap();
         let target =
-            Target::Verilog(String::from(polyasm_runtime::AUTO_FPGA_TARGET));
+            Target::Verilog(String::from(::polyasm_runtime::AUTO_FPGA_TARGET));
         placement.environment_mut().devices.insert(
             DeviceResource::new(
                 "fpga0",
@@ -784,19 +790,22 @@ mod tests {
                 vec![target.clone()],
             )
             .with_runtime_fingerprint(
-                polyasm_compiler::ModuleId::new("cli-device-runtime").unwrap(),
+                ::polyasm_compiler::ModuleId::new("cli-device-runtime")
+                    .unwrap(),
             )
             .unwrap(),
         );
-        let host = polyasm_compiler::ModuleId::new("cli-linked-device-test-host").unwrap();
+        let host =
+            ::polyasm_compiler::ModuleId::new("cli-linked-device-test-host")
+                .unwrap();
         placement.environment_mut().host_identity = Some(host);
         let artifact =
-            polyasm_compiler::module_artifact_id(&module).unwrap();
-        let graph = polyasm_compiler::specialize_closed_calls(
-            &polyasm_compiler::lower_module(&module).unwrap(),
+            ::polyasm_compiler::module_artifact_id(&module).unwrap();
+        let graph = ::polyasm_compiler::specialize_closed_calls(
+            &::polyasm_compiler::lower_module(&module).unwrap(),
         )
         .unwrap();
-        let candidates = polyasm_compiler::GuestPlacementPlanner
+        let candidates = ::polyasm_compiler::GuestPlacementPlanner
             .candidate_graphs_with_cost_and_roots_for_artifact(
                 &graph,
                 placement.hints(),
@@ -804,7 +813,7 @@ mod tests {
                 placement.workload(),
                 placement.environment(),
                 &BuiltinCost::default(),
-                &[polyasm_compiler::DemandRoot::entry(graph.entry.unwrap())],
+                &[::polyasm_compiler::DemandRoot::entry(graph.entry.unwrap())],
                 artifact,
             )
             .unwrap();
@@ -816,7 +825,7 @@ mod tests {
             .flat_map(|region| region.candidates())
             .filter(|candidate| {
                 candidate.regional_execution_accounting
-                    == polyasm_compiler::RegionalExecutionAccounting::ExactPerVisitInclusive
+                    == ::polyasm_compiler::RegionalExecutionAccounting::ExactPerVisitInclusive
             })
             .map(|candidate| {
                 (
@@ -919,7 +928,7 @@ mod tests {
         ] {
             assert_eq!(
                 run(&module, &[], BuiltinCost::default(), engine).unwrap(),
-                core::str::from_utf8(example::HELLO_MESSAGE).unwrap(),
+                ::core::str::from_utf8(example::HELLO_MESSAGE).unwrap(),
             );
         }
     }
@@ -929,10 +938,10 @@ mod tests {
         let _memory = lock_memory();
         let module = example::hello().unwrap();
         assert!(
-            polyasm_runtime::StaticTransferArtifact::compile(&module).is_ok()
+            ::polyasm_runtime::StaticTransferArtifact::compile(&module).is_ok()
         );
         let placement =
-            AutoPlacement::local(polyasm_compiler::Workload::queries(1))
+            AutoPlacement::local(::polyasm_compiler::Workload::queries(1))
                 .unwrap();
         let report = run_with_placement_report(
             &module,
@@ -962,14 +971,12 @@ mod tests {
                 || routed.contains("route=Call")
         );
         assert!(report.contains("regions="), "{report}");
-        assert!(
-            report.ends_with(
-                core::str::from_utf8(example::HELLO_MESSAGE).unwrap()
-            )
-        );
+        assert!(report.ends_with(
+            ::core::str::from_utf8(example::HELLO_MESSAGE).unwrap()
+        ));
     }
 
-    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
         #[test]
         fn hosted_cli_default_is_fixed_and_pinned() {
             use polyasm_runtime::{

@@ -59,7 +59,27 @@ impl Error {
     }
 }
 
-impl core::error::Error for Error {}
+impl ::core::error::Error for Error {}
+
+/// Converts a location-aware PolyASM failure into the common core failure.
+///
+/// The core error records only a category, so this is the one place the
+/// function and instruction are dropped; every boundary that reports a
+/// PolyASM failure to `wasm-direct-core` agrees on the category here.
+impl From<Error> for ::wasm_direct_core::error::Error {
+    fn from(error: Error) -> Self {
+        use ::wasm_direct_core::error::ErrorKind as CoreErrorKind;
+
+        Self::from_kind(match error.kind() {
+            ErrorKind::MemoryUnavailable => CoreErrorKind::OutOfMemory,
+            ErrorKind::MemoryReadOnly => CoreErrorKind::PermissionDenied,
+            ErrorKind::FuelExhausted => CoreErrorKind::TimedOut,
+            ErrorKind::UnsupportedInstruction
+            | ErrorKind::UnsupportedSyscall => CoreErrorKind::Unsupported,
+            _ => CoreErrorKind::InvalidData,
+        })
+    }
+}
 
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -72,4 +92,4 @@ impl fmt::Display for Error {
 }
 
 /// A PolyASM execution result.
-pub type Result<T> = core::result::Result<T, Error>;
+pub type Result<T> = ::core::result::Result<T, Error>;

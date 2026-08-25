@@ -76,67 +76,6 @@ where
         })
     }
 
-    /// Returns the syscall provider.
-    #[inline]
-    pub fn host_mut(&mut self) -> &mut H {
-        &mut self.host
-    }
-
-    /// Invokes the module entry function.
-    #[inline]
-    pub fn invoke_entry(&mut self, args: &[Value]) -> Result<Option<Value>> {
-        self.invoke(self.module.entry(), args)
-    }
-
-    /// Invokes a function by index.
-    pub fn invoke(
-        &mut self,
-        function: u32,
-        args: &[Value],
-    ) -> Result<Option<Value>> {
-        self.validate_memory(function, 0)?;
-        self.fuel = self.limits.fuel;
-        let result = self.execute(function, args, 0);
-        self.validate_memory(function, 0)?;
-        result
-    }
-
-    /// Returns the execution limits.
-    #[inline]
-    pub const fn limits(&self) -> Limits {
-        self.limits
-    }
-
-    /// Returns guest memory.
-    #[inline]
-    pub fn memory(&self) -> &M {
-        self.memory.linear()
-    }
-
-    /// Returns the immutable page count and allocation identity.
-    #[inline]
-    pub const fn memory_layout(&self) -> MemoryLayout {
-        self.memory.layout()
-    }
-
-    /// Returns mutable guest memory.
-    #[inline]
-    pub fn memory_mut(&mut self) -> &mut M {
-        self.memory.linear_mut()
-    }
-
-    /// Replaces the execution limits.
-    #[inline]
-    pub fn set_limits(&mut self, limits: Limits) {
-        self.limits = limits;
-        self.fuel = self.fuel.min(limits.fuel);
-    }
-
-    #[inline]
-    fn validate_memory(&mut self, function: u32, pc: u32) -> Result<()> {
-        self.memory.check_linear_identity(function, pc)
-    }
-
     fn execute(
         &mut self,
         function_index: u32,
@@ -547,6 +486,67 @@ where
             pc = next;
         }
     }
+
+    /// Returns the syscall provider.
+    #[inline]
+    pub fn host_mut(&mut self) -> &mut H {
+        &mut self.host
+    }
+
+    /// Invokes a function by index.
+    pub fn invoke(
+        &mut self,
+        function: u32,
+        args: &[Value],
+    ) -> Result<Option<Value>> {
+        self.validate_memory(function, 0)?;
+        self.fuel = self.limits.fuel;
+        let result = self.execute(function, args, 0);
+        self.validate_memory(function, 0)?;
+        result
+    }
+
+    /// Invokes the module entry function.
+    #[inline]
+    pub fn invoke_entry(&mut self, args: &[Value]) -> Result<Option<Value>> {
+        self.invoke(self.module.entry(), args)
+    }
+
+    /// Returns the execution limits.
+    #[inline]
+    pub const fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// Returns guest memory.
+    #[inline]
+    pub fn memory(&self) -> &M {
+        self.memory.linear()
+    }
+
+    /// Returns the immutable page count and allocation identity.
+    #[inline]
+    pub const fn memory_layout(&self) -> MemoryLayout {
+        self.memory.layout()
+    }
+
+    /// Returns mutable guest memory.
+    #[inline]
+    pub fn memory_mut(&mut self) -> &mut M {
+        self.memory.linear_mut()
+    }
+
+    /// Replaces the execution limits.
+    #[inline]
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
+        self.fuel = self.fuel.min(limits.fuel);
+    }
+
+    #[inline]
+    fn validate_memory(&mut self, function: u32, pc: u32) -> Result<()> {
+        self.memory.check_linear_identity(function, pc)
+    }
 }
 
 fn verify_module(module: &Module) -> Result<()> {
@@ -813,8 +813,6 @@ mod tests {
 
     use alloc::{vec, vec::Vec};
 
-    use super::*;
-    use crate::memory::LinearMemory;
     use polyasm::{
         ALWAYS_CAPABILITY_MASK, ByteOrder, Function, Instruction, Syscall,
         ValueType,
@@ -824,6 +822,10 @@ mod tests {
             Opcode as ExecutableOpcode, ScalarType,
         },
     };
+
+    use crate::memory::LinearMemory;
+
+    use super::*;
 
     fn explicit_function(
         name: &str,
@@ -1213,7 +1215,7 @@ mod tests {
         ));
 
         let mut interpreter = Interpreter::new(&module).unwrap();
-        polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+        ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
             {
                 assert!(interpreter.memory_layout().is_pinned());
                 assert_eq!(
@@ -1262,7 +1264,7 @@ mod tests {
 
     #[test]
     fn rejects_invalid_module_before_memory_allocation() {
-        let mut module = Module::new(polyasm::limits::MAX_MEMORY_PAGES + 1);
+        let mut module = Module::new(::polyasm::limits::MAX_MEMORY_PAGES + 1);
         module.push_function(explicit_function(
             "empty",
             vec![],

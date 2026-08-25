@@ -26,7 +26,7 @@ set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 RESULTS="${EXP_RESULTS:-$REPO/target/experiments}"
 BUILD="${EXP_BUILD:-$REPO/target/exp-build}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"
 
 BACKEND="${1:-rdma}"
 PEER_HOST="${PEER_HOST:-myhost2}"

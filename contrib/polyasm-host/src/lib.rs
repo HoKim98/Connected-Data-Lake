@@ -33,12 +33,12 @@ macro_rules! fixed_test_memory {
                 len: usize,
                 function: u32,
                 pc: u32,
-            ) -> polyasm_runtime::Result<&[u8]> {
+            ) -> ::polyasm_runtime::Result<&[u8]> {
                 let (start, end) =
                     fixed_test_memory!(@span self, address, len, function, pc);
                 self.0.get(start..end).ok_or_else(|| {
                     failure(
-                        polyasm_runtime::ErrorKind::MemoryOutOfBounds,
+                        ::polyasm_runtime::ErrorKind::MemoryOutOfBounds,
                         function,
                         pc,
                     )
@@ -51,12 +51,12 @@ macro_rules! fixed_test_memory {
                 len: usize,
                 function: u32,
                 pc: u32,
-            ) -> polyasm_runtime::Result<&mut [u8]> {
+            ) -> ::polyasm_runtime::Result<&mut [u8]> {
                 let (start, end) =
                     fixed_test_memory!(@span self, address, len, function, pc);
                 self.0.get_mut(start..end).ok_or_else(|| {
                     failure(
-                        polyasm_runtime::ErrorKind::MemoryOutOfBounds,
+                        ::polyasm_runtime::ErrorKind::MemoryOutOfBounds,
                         function,
                         pc,
                     )
@@ -67,14 +67,14 @@ macro_rules! fixed_test_memory {
     (@span $memory:ident, $address:ident, $len:ident, $function:ident, $pc:ident) => {{
         let start = usize::try_from($address).map_err(|_| {
             failure(
-                polyasm_runtime::ErrorKind::MemoryOutOfBounds,
+                ::polyasm_runtime::ErrorKind::MemoryOutOfBounds,
                 $function,
                 $pc,
             )
         })?;
         let end = start.checked_add($len).ok_or_else(|| {
             failure(
-                polyasm_runtime::ErrorKind::MemoryOutOfBounds,
+                ::polyasm_runtime::ErrorKind::MemoryOutOfBounds,
                 $function,
                 $pc,
             )
@@ -103,7 +103,7 @@ macro_rules! portable_host_override {
             memory: &mut dyn PortableGuestMemory,
             function: u32,
             pc: u32,
-        ) -> polyasm_runtime::Result<u64> {
+        ) -> ::polyasm_runtime::Result<u64> {
             PortableHost::call(self, id, args, memory, function, pc)
         }
     };

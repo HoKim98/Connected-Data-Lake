@@ -19,14 +19,14 @@ const MAX_STRING_BYTES: usize = 16 * 1024;
 const DEFAULT_CHUNK_BYTES: usize = 64 * 1024;
 const MAX_CHUNK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LINE_BYTES: usize = 64 * 1024 * 1024;
-const SOCKET_TIMEOUT_SECONDS: u64 = 1800;
-const CONNECT_TIMEOUT_SECONDS: u64 = 60;
-const ACCEPT_DEADLINE_SECONDS: u64 = 300;
+const DEFAULT_SOCKET_TIMEOUT_SECONDS: usize = 1800;
+const DEFAULT_CONNECT_TIMEOUT_SECONDS: usize = 60;
+const DEFAULT_ACCEPT_DEADLINE_SECONDS: usize = 300;
 
 fn main() {
     if let Err(error) = run() {
         eprintln!("connectable-connected-experiment: {error}");
-        std::process::exit(1);
+        ::std::process::exit(1);
     }
 }
 
@@ -58,21 +58,21 @@ fn usage() -> String {
      connectable-connected-experiment manifest --dataset PATH [--chunk-bytes N]\n\
      connectable-connected-experiment result-manifest --dataset PATH [--chunk-bytes N]\n\
      connectable-connected-experiment schedule --input-sha256 HEX --artifact-sha256 HEX --output PATH [--blocks N]\n\
-     connectable-connected-experiment holder --listen ADDR --dataset PATH --expected-bytes N --expected-sha256 HEX --physical-manifest-sha256 HEX --session ID --node-label LABEL [--chunk-bytes N]\n\
-     connectable-connected-experiment gateway --listen ADDR --placement co-located|remote --operation client-execution|gateway-execution --expected-bytes N --expected-sha256 HEX --physical-manifest-sha256 HEX --session ID --node-label LABEL (--dataset PATH | --holder ADDR) [--chunk-bytes N]\n\
-     connectable-connected-experiment client --gateway ADDR --placement co-located|remote --operation client-execution|gateway-execution --expected-bytes N --expected-sha256 HEX --expected-result-bytes N --expected-result-sha256 HEX --physical-manifest-sha256 HEX --node-label LABEL --output-dir PATH [--chunk-bytes N] --session ID [--block N] [--trial N] [--randomized-position N]\n\
-     connectable-connected-experiment campaign --dataset PATH --output-dir PATH [--trials N] [--chunk-bytes N] [--node-label LABEL]"
+     connectable-connected-experiment holder --listen ADDR --dataset PATH --expected-bytes N --expected-sha256 HEX --physical-manifest-sha256 HEX --session ID --node-label LABEL [--chunk-bytes N] [--socket-timeout-seconds N] [--connect-timeout-seconds N] [--accept-deadline-seconds N]\n\
+     connectable-connected-experiment gateway --listen ADDR --placement co-located|remote --operation client-execution|gateway-execution --expected-bytes N --expected-sha256 HEX --physical-manifest-sha256 HEX --session ID --node-label LABEL (--dataset PATH | --holder ADDR) [--chunk-bytes N] [--socket-timeout-seconds N] [--connect-timeout-seconds N] [--accept-deadline-seconds N]\n\
+     connectable-connected-experiment client --gateway ADDR --placement co-located|remote --operation client-execution|gateway-execution --expected-bytes N --expected-sha256 HEX --expected-result-bytes N --expected-result-sha256 HEX --physical-manifest-sha256 HEX --node-label LABEL --output-dir PATH [--chunk-bytes N] --session ID [--block N] [--trial N] [--randomized-position N] [--socket-timeout-seconds N] [--connect-timeout-seconds N] [--accept-deadline-seconds N]\n\
+     connectable-connected-experiment campaign --dataset PATH --output-dir PATH [--trials N] [--chunk-bytes N] [--node-label LABEL] [--socket-timeout-seconds N] [--connect-timeout-seconds N] [--accept-deadline-seconds N]"
         .to_owned()
 }
 
 #[derive(Default)]
 struct Options {
-    values: std::collections::BTreeMap<String, String>,
+    values: ::std::collections::BTreeMap<String, String>,
 }
 
 impl Options {
     fn parse(mut args: impl Iterator<Item = String>) -> AppResult<Self> {
-        let mut values = std::collections::BTreeMap::new();
+        let mut values = ::std::collections::BTreeMap::new();
         while let Some(option) = args.next() {
             if !option.starts_with("--") || option.len() <= 2 {
                 return Err(format!("expected an option, got {option:?}"));
@@ -155,6 +155,35 @@ fn parse_nonnegative_usize(value: &str, name: &str) -> AppResult<usize> {
     value
         .parse::<usize>()
         .map_err(|_| format!("{name} does not fit usize"))
+}
+
+/// Wall-clock guards for the three TCP roles. A slow fabric, a large dataset
+/// or a hand-started peer moves every one of them, so none is compiled in:
+/// the three options below carry them, the `DEFAULT_*` constants above are
+/// only this program's declared defaults, and `environment.txt` records the
+/// values the run actually used.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Timeouts {
+    socket_seconds: u64,
+    connect_seconds: u64,
+    accept_seconds: u64,
+}
+
+fn parse_timeouts(options: &mut Options) -> AppResult<Timeouts> {
+    Ok(Timeouts {
+        socket_seconds: options.usize(
+            "--socket-timeout-seconds",
+            DEFAULT_SOCKET_TIMEOUT_SECONDS,
+        )? as u64,
+        connect_seconds: options.usize(
+            "--connect-timeout-seconds",
+            DEFAULT_CONNECT_TIMEOUT_SECONDS,
+        )? as u64,
+        accept_seconds: options.usize(
+            "--accept-deadline-seconds",
+            DEFAULT_ACCEPT_DEADLINE_SECONDS,
+        )? as u64,
+    })
 }
 
 fn parse_chunk_bytes(options: &mut Options) -> AppResult<usize> {
@@ -491,17 +520,16 @@ struct MeteredTcp {
 }
 
 impl MeteredTcp {
-    fn new(stream: TcpStream) -> AppResult<Self> {
+    fn new(stream: TcpStream, timeouts: Timeouts) -> AppResult<Self> {
+        let socket = Duration::from_secs(timeouts.socket_seconds);
         stream
             .set_nodelay(true)
             .map_err(|error| format!("cannot set TCP_NODELAY: {error}"))?;
         stream
-            .set_read_timeout(Some(Duration::from_secs(SOCKET_TIMEOUT_SECONDS)))
+            .set_read_timeout(Some(socket))
             .map_err(|error| format!("cannot set read timeout: {error}"))?;
         stream
-            .set_write_timeout(Some(Duration::from_secs(
-                SOCKET_TIMEOUT_SECONDS,
-            )))
+            .set_write_timeout(Some(socket))
             .map_err(|error| format!("cannot set write timeout: {error}"))?;
         Ok(Self {
             stream,
@@ -557,24 +585,29 @@ impl MeteredTcp {
     }
 }
 
-fn connect_metered(address: SocketAddr, role: &str) -> AppResult<MeteredTcp> {
+fn connect_metered(
+    address: SocketAddr,
+    role: &str,
+    timeouts: Timeouts,
+) -> AppResult<MeteredTcp> {
     let stream = TcpStream::connect_timeout(
         &address,
-        Duration::from_secs(CONNECT_TIMEOUT_SECONDS),
+        Duration::from_secs(timeouts.connect_seconds),
     )
     .map_err(|error| format!("cannot connect to {role} {address}: {error}"))?;
-    MeteredTcp::new(stream)
+    MeteredTcp::new(stream, timeouts)
 }
 
 fn accept_with_deadline(
     listener: &TcpListener,
     role: &str,
+    timeouts: Timeouts,
 ) -> AppResult<TcpStream> {
     listener.set_nonblocking(true).map_err(|error| {
         format!("cannot make {role} listener nonblocking: {error}")
     })?;
-    let deadline =
-        Instant::now() + Duration::from_secs(ACCEPT_DEADLINE_SECONDS);
+    let seconds = timeouts.accept_seconds;
+    let deadline = Instant::now() + Duration::from_secs(seconds);
     loop {
         match listener.accept() {
             Ok((stream, _)) => {
@@ -585,10 +618,10 @@ fn accept_with_deadline(
                 })?;
                 return Ok(stream);
             }
-            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+            Err(error) if error.kind() == ::std::io::ErrorKind::WouldBlock => {
                 if Instant::now() >= deadline {
                     return Err(format!(
-                        "{role} accept deadline exceeded after {ACCEPT_DEADLINE_SECONDS}s"
+                        "{role} accept deadline exceeded after {seconds}s"
                     ));
                 }
                 thread::sleep(Duration::from_millis(10));
@@ -1094,11 +1127,12 @@ impl RemoteSource {
         expected: DatasetIdentity,
         session: &str,
         physical_manifest_sha256: Option<[u8; 32]>,
+        timeouts: Timeouts,
     ) -> AppResult<Self> {
         let socket = endpoint.parse::<SocketAddr>().map_err(|error| {
             format!("invalid holder endpoint {endpoint:?}: {error}")
         })?;
-        let mut stream = connect_metered(socket, "holder")?;
+        let mut stream = connect_metered(socket, "holder", timeouts)?;
         let receiver_local = stream.local_addr()?;
         let receiver_peer = stream.peer_addr()?;
         write_magic(&mut stream, HOLDER_MAGIC)?;
@@ -1260,6 +1294,7 @@ struct GatewayConfig {
     physical_manifest_sha256: Option<[u8; 32]>,
     configured_listen: String,
     chunk_bytes: usize,
+    timeouts: Timeouts,
 }
 
 #[derive(Clone, Debug)]
@@ -1281,14 +1316,15 @@ struct HolderConfig {
     session: String,
     physical_manifest_sha256: Option<[u8; 32]>,
     chunk_bytes: usize,
+    timeouts: Timeouts,
 }
 
 fn serve_holder_once(
     listener: TcpListener,
     config: HolderConfig,
 ) -> AppResult<()> {
-    let socket = accept_with_deadline(&listener, "holder")?;
-    let mut stream = MeteredTcp::new(socket)?;
+    let socket = accept_with_deadline(&listener, "holder", config.timeouts)?;
+    let mut stream = MeteredTcp::new(socket, config.timeouts)?;
     let sender_local = stream.local_addr()?;
     let sender_peer = stream.peer_addr()?;
     read_magic(&mut stream, HOLDER_MAGIC)?;
@@ -1375,8 +1411,8 @@ fn serve_gateway_once(
         .local_addr()
         .map_err(|error| format!("cannot inspect gateway endpoint: {error}"))?
         .to_string();
-    let socket = accept_with_deadline(&listener, "gateway")?;
-    let mut client = MeteredTcp::new(socket)?;
+    let socket = accept_with_deadline(&listener, "gateway", config.timeouts)?;
+    let mut client = MeteredTcp::new(socket, config.timeouts)?;
     let gateway_client_local = client.local_addr()?;
     let gateway_client_peer = client.peer_addr()?;
     read_magic(&mut client, CLIENT_MAGIC)?;
@@ -1415,6 +1451,7 @@ fn serve_gateway_once(
             config.expected,
             &config.session,
             config.physical_manifest_sha256,
+            config.timeouts,
         )?),
         Placement::CoLocated => None,
     };
@@ -1669,6 +1706,7 @@ struct ClientConfig {
     randomized_position: usize,
     diagnostic_only: bool,
     physical_manifest_sha256: Option<[u8; 32]>,
+    timeouts: Timeouts,
 }
 
 struct ClientOutcome {
@@ -1687,7 +1725,8 @@ fn run_client(config: ClientConfig) -> AppResult<ClientOutcome> {
         .map_err(|error| format!("system clock precedes epoch: {error}"))?
         .as_nanos();
     let start = Instant::now();
-    let mut stream = connect_metered(gateway_addr, "gateway")?;
+    let mut stream =
+        connect_metered(gateway_addr, "gateway", config.timeouts)?;
     let client_local = stream.local_addr()?;
     let client_peer = stream.peer_addr()?;
     write_magic(&mut stream, CLIENT_MAGIC)?;
@@ -2374,6 +2413,7 @@ fn command_holder(mut options: Options) -> AppResult<()> {
     validate_text(&session, "session")?;
     let node = NodeIdentity::local(options.required("--node-label")?)?;
     let chunk_bytes = parse_chunk_bytes(&mut options)?;
+    let timeouts = parse_timeouts(&mut options)?;
     options.finish()?;
     let listener = TcpListener::bind(listen_addr)
         .map_err(|error| format!("cannot bind holder {listen}: {error}"))?;
@@ -2391,6 +2431,7 @@ fn command_holder(mut options: Options) -> AppResult<()> {
             session,
             physical_manifest_sha256,
             chunk_bytes,
+            timeouts,
         },
     )
 }
@@ -2416,6 +2457,7 @@ fn parse_gateway_config(
         parse_exact_endpoint(endpoint, "holder dial")?;
     }
     let chunk_bytes = parse_chunk_bytes(options)?;
+    let timeouts = parse_timeouts(options)?;
     match placement {
         Placement::CoLocated if dataset.is_none() || holder.is_some() => {
             return Err(
@@ -2444,6 +2486,7 @@ fn parse_gateway_config(
             physical_manifest_sha256,
             configured_listen: listen_addr.to_string(),
             chunk_bytes,
+            timeouts,
         },
     ))
 }
@@ -2480,6 +2523,7 @@ fn command_client(mut options: Options) -> AppResult<()> {
     let trial = options.nonnegative_usize("--trial", 0)?;
     let randomized_position =
         options.nonnegative_usize("--randomized-position", 0)?;
+    let timeouts = parse_timeouts(&mut options)?;
     options.finish()?;
     let config = ClientConfig {
         gateway,
@@ -2495,6 +2539,7 @@ fn command_client(mut options: Options) -> AppResult<()> {
         randomized_position,
         diagnostic_only: false,
         physical_manifest_sha256,
+        timeouts,
     };
     let fallback_start_wall = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -2513,9 +2558,10 @@ fn command_client(mut options: Options) -> AppResult<()> {
     };
     write_outputs(
         &output_dir,
-        std::slice::from_ref(&outcome.trial),
-        std::slice::from_ref(&outcome.placement),
+        ::std::slice::from_ref(&outcome.trial),
+        ::std::slice::from_ref(&outcome.placement),
         "physical-role-run",
+        timeouts,
     )?;
     if outcome.accepted {
         Ok(())
@@ -2532,6 +2578,7 @@ fn command_campaign(mut options: Options) -> AppResult<()> {
     let label = options
         .take("--node-label")
         .unwrap_or_else(|| "loopback".to_owned());
+    let timeouts = parse_timeouts(&mut options)?;
     options.finish()?;
     let expected = identify_file(&dataset, chunk_bytes)?;
     let expected_result = identify_result_file(&dataset, chunk_bytes)?;
@@ -2576,6 +2623,7 @@ fn command_campaign(mut options: Options) -> AppResult<()> {
                                 session: holder_session,
                                 physical_manifest_sha256: None,
                                 chunk_bytes,
+                                timeouts,
                             },
                         )
                     });
@@ -2603,6 +2651,7 @@ fn command_campaign(mut options: Options) -> AppResult<()> {
                 physical_manifest_sha256: None,
                 configured_listen: gateway_endpoint.clone(),
                 chunk_bytes,
+                timeouts,
             };
             let gateway_handle = thread::spawn(move || {
                 serve_gateway_once(gateway_listener, gateway_config)
@@ -2621,6 +2670,7 @@ fn command_campaign(mut options: Options) -> AppResult<()> {
                 randomized_position: position,
                 diagnostic_only: true,
                 physical_manifest_sha256: None,
+                timeouts,
             });
             let gateway_result = gateway_handle
                 .join()
@@ -2676,6 +2726,7 @@ fn command_campaign(mut options: Options) -> AppResult<()> {
         &records,
         &placements,
         "loopback-protocol-validation",
+        timeouts,
     )?;
     println!(
         "session={} trials={} output={}",
@@ -2691,7 +2742,7 @@ fn session_id() -> String {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos();
-    format!("session-{nanos}-{}", std::process::id())
+    format!("session-{nanos}-{}", ::std::process::id())
 }
 
 fn write_outputs(
@@ -2699,6 +2750,7 @@ fn write_outputs(
     trials: &[TrialRecord],
     placements: &[PlacementRecord],
     scope: &str,
+    timeouts: Timeouts,
 ) -> AppResult<()> {
     fs::create_dir_all(output_dir)
         .map_err(|error| format!("cannot create output directory: {error}"))?;
@@ -2721,7 +2773,7 @@ fn write_outputs(
     }
     let nonce = format!(
         "{}.{}",
-        std::process::id(),
+        ::std::process::id(),
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -2736,7 +2788,7 @@ fn write_outputs(
         output_dir.join(format!(".complete.marker.{nonce}.tmp"));
     write_trials(&trials_temp, trials)?;
     write_placements(&placements_temp, placements)?;
-    write_environment(&environment_temp, scope, trials)?;
+    write_environment(&environment_temp, scope, trials, timeouts)?;
     fs::rename(&trials_temp, &trials_path)
         .map_err(|error| format!("cannot publish trials.csv: {error}"))?;
     fs::rename(&placements_temp, &placements_path)
@@ -2909,6 +2961,7 @@ fn write_environment(
     path: &Path,
     scope: &str,
     trials: &[TrialRecord],
+    timeouts: Timeouts,
 ) -> AppResult<()> {
     let mut writer = create_new_writer(path)?;
     writeln!(writer, "schema={SCHEMA}").map_err(|e| e.to_string())?;
@@ -2951,12 +3004,24 @@ fn write_environment(
     )
     .map_err(|e| e.to_string())?;
     writeln!(writer, "tcp_nodelay=true").map_err(|e| e.to_string())?;
-    writeln!(writer, "socket_timeout_seconds={SOCKET_TIMEOUT_SECONDS}")
-        .map_err(|e| e.to_string())?;
-    writeln!(writer, "connect_timeout_seconds={CONNECT_TIMEOUT_SECONDS}")
-        .map_err(|e| e.to_string())?;
-    writeln!(writer, "accept_deadline_seconds={ACCEPT_DEADLINE_SECONDS}")
-        .map_err(|e| e.to_string())?;
+    writeln!(
+        writer,
+        "socket_timeout_seconds={}",
+        timeouts.socket_seconds
+    )
+    .map_err(|e| e.to_string())?;
+    writeln!(
+        writer,
+        "connect_timeout_seconds={}",
+        timeouts.connect_seconds
+    )
+    .map_err(|e| e.to_string())?;
+    writeln!(
+        writer,
+        "accept_deadline_seconds={}",
+        timeouts.accept_seconds
+    )
+    .map_err(|e| e.to_string())?;
     writeln!(
         writer,
         "wire_definition=length-prefix-plus-payload-plus-zero-length-marker"

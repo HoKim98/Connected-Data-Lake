@@ -13,7 +13,7 @@ set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
 BUILD="${EXP_BUILD:-$REPO/target/exp-build}"
 RESULTS="${EXP_RESULTS:-$REPO/target/experiments}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"
 MODE="${1:-rdma}"
 PEER_HOST="${PEER_HOST:-myhost2}"; PEER_IP="${PEER_IP:-10.0.0.2}"
 LOCAL_DEV="${LOCAL_RDMA_DEV:-mlx5_0}"; PEER_DEV="${PEER_RDMA_DEV:-mlx5_0}"; GID="${GID_IDX:-3}"

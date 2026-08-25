@@ -116,7 +116,7 @@ fn main() {
         SAMPLE_COUNT,
         cells * SAMPLE_COUNT,
         minimum,
-        polyasm_compiler::performance::FERIVER_PEAK_INSTRUCTIONS_PER_SECOND,
+        ::polyasm_compiler::performance::FERIVER_PEAK_INSTRUCTIONS_PER_SECOND,
     );
     assert!(
         all_samples_exceed_feriver,
@@ -137,7 +137,7 @@ fn require_release() {}
 
 fn assert_run(
     verifier: &DualModelVerifier<'_>,
-    result: polyasm_compiler::performance::Rv32Verification,
+    result: ::polyasm_compiler::performance::Rv32Verification,
     error_rate: FeriverErrorRate,
 ) {
     let expected_mismatches = error_rate

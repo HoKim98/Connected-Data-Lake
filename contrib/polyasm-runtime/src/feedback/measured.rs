@@ -34,7 +34,7 @@ impl RuntimeOptimizer {
         hints: AnalysisHints,
         cost: &C,
         snapshot: &MeasuredDemandSnapshot,
-    ) -> core::result::Result<AdaptiveUpdate, AdaptiveError<Infallible>>
+    ) -> ::core::result::Result<AdaptiveUpdate, AdaptiveError<Infallible>>
     where
         C: Cost + ?Sized,
         H: Host,

@@ -36,7 +36,7 @@ pub(crate) fn emit(
     if options.includes_debug_info() {
         sources
             .try_reserve_exact(unit.units().len())
-            .map_err(|_| wasm_direct_core::error::error!(OutOfMemory))?;
+            .map_err(|_| ::wasm_direct_core::error::error!(OutOfMemory))?;
         for retained in unit.units() {
             if retained.contents.len() > limits::MAX_SOURCE_BYTES {
                 bail!(
@@ -59,8 +59,8 @@ pub(crate) fn emit(
         module.push_function(emit_function(function, unit, &sources)?);
     }
     module.set_entry(program.entry);
-    polyasm::verify(&module).map_err(|_| {
-        wasm_direct_core::error::error!(
+    ::polyasm::verify(&module).map_err(|_| {
+        ::wasm_direct_core::error::error!(
             InvalidData,
             "frontend emitted an invalid PolyASM module"
         )
@@ -108,10 +108,10 @@ fn emit_function(
     // retained instruction. The frontend decides no target, so it reports the
     // whole partition and excludes no capability; the analyzer downstream
     // reproves every bit from the decoded graph.
-    let Some(scopes) = polyasm::always_scopes(
+    let Some(scopes) = ::polyasm::always_scopes(
         &output,
         AlwaysScopeKind::Function,
-        polyasm::ALWAYS_CAPABILITY_MASK,
+        ::polyasm::ALWAYS_CAPABILITY_MASK,
     ) else {
         bail!(
             InvalidInput,
@@ -132,7 +132,7 @@ fn emit_function(
         output.push_debug_scope(DebugScope::new(None));
         for (pc, instruction) in instructions.iter().enumerate() {
             let pc = u32::try_from(pc).map_err(|_| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "too many debug locations"
                 )
@@ -153,7 +153,7 @@ fn emit_instructions(
 ) -> Result<Vec<PolyInstruction>> {
     let mut code = Vec::new();
     code.try_reserve_exact(instructions.len())
-        .map_err(|_| wasm_direct_core::error::error!(OutOfMemory))?;
+        .map_err(|_| ::wasm_direct_core::error::error!(OutOfMemory))?;
     for instruction in instructions {
         code.push(match *instruction {
             Instruction::Binary {
@@ -354,7 +354,7 @@ const fn opcode(operator: BinaryOperator) -> Opcode {
 
 fn register(register: Register) -> Result<PolyRegister> {
     PolyRegister::try_from(register.0).map_err(|_| {
-        wasm_direct_core::error::error!(
+        ::wasm_direct_core::error::error!(
             InvalidInput,
             "function requires too many registers"
         )

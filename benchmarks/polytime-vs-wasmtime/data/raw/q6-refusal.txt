@@ -1,0 +1,11 @@
+### lakehouse-q6, Wasmtime arm, production guest, 50 newline-separated Parquet paths, depth 8
+POLYASM_WORK_REJECT workload=q6 stage=invoke
+Error: Error { kind: Other }
+wasmtime-arm-exit=1
+
+### lakehouse-q6, PolyASM arm, production guest, same input
+POLYASM_WORK_BOOTSTRAP workload=q6 queries=1 input_bytes_per_query=22987810715 output_bytes_per_query=8 epoch=1 fingerprint=15129310314973341739 optimal=0
+POLYASM_WORK_REJECT workload=q6 stage=bootstrap-execute
+POLYASM_WORK_REJECT workload=q6 stage=bootstrap
+Error: Error { kind: InvalidData }
+polyasm-arm-exit=1

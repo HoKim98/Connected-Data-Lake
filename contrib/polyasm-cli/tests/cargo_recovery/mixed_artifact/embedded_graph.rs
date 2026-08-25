@@ -79,18 +79,18 @@ pub(super) struct SourceBlockIdentity {
 }
 
 struct EmbeddedFunctionMatcher<'graph> {
-    candidate: &'graph polyasm_compiler::graph::Function,
+    candidate: &'graph ::polyasm_compiler::graph::Function,
     candidate_to_source_register: BTreeMap<u16, u16>,
     continuation: Option<u32>,
-    source: &'graph polyasm_compiler::graph::Function,
+    source: &'graph ::polyasm_compiler::graph::Function,
     source_to_candidate_block: BTreeMap<u32, u32>,
     source_to_candidate_register: BTreeMap<u16, u16>,
 }
 
 impl<'graph> EmbeddedFunctionMatcher<'graph> {
     fn new(
-        source: &'graph polyasm_compiler::graph::Function,
-        candidate: &'graph polyasm_compiler::graph::Function,
+        source: &'graph ::polyasm_compiler::graph::Function,
+        candidate: &'graph ::polyasm_compiler::graph::Function,
     ) -> Self {
         Self {
             candidate,
@@ -577,9 +577,9 @@ impl<'graph> EmbeddedFunctionMatcher<'graph> {
 }
 
 pub(super) fn specialized_function_block(
-    module: &polyasm::Module,
-    lowered: &polyasm_compiler::graph::Module,
-    specialized: &polyasm_compiler::graph::Module,
+    module: &::polyasm::Module,
+    lowered: &::polyasm_compiler::graph::Module,
+    specialized: &::polyasm_compiler::graph::Module,
     candidate_name: &str,
     source_name: &str,
     anchor: OperationAnchor,
@@ -601,9 +601,9 @@ pub(super) fn specialized_function_block(
 }
 
 pub(super) fn specialized_function_blocks(
-    module: &polyasm::Module,
-    lowered: &polyasm_compiler::graph::Module,
-    specialized: &polyasm_compiler::graph::Module,
+    module: &::polyasm::Module,
+    lowered: &::polyasm_compiler::graph::Module,
+    specialized: &::polyasm_compiler::graph::Module,
     candidate_name: &str,
     source_name: &str,
     anchor: OperationAnchor,
@@ -683,7 +683,7 @@ pub(super) fn specialized_function_blocks(
 
 fn assert_source_signature(
     source_name: &str,
-    source: &polyasm_compiler::graph::Function,
+    source: &::polyasm_compiler::graph::Function,
 ) {
     let (parameters, returns) = match source_name {
         "ebpf_only" => (&[][..], &[GraphValueType::I32][..]),

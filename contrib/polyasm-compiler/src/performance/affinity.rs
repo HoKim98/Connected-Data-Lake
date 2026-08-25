@@ -1,6 +1,6 @@
 //! Linux benchmark-thread affinity without an external runtime dependency.
 
-polyasm_format::polyasm_supported_host! { all()
+::polyasm_format::polyasm_supported_host! { all()
     const AFFINITY_BYTES: usize = 128;
 
     type AffinityMask = [u8; AFFINITY_BYTES];
@@ -22,7 +22,7 @@ pub struct AffinityGuard {
     original: AffinityMask,
 }
 
-polyasm_format::polyasm_supported_host! { all()
+::polyasm_format::polyasm_supported_host! { all()
     impl Drop for AffinityGuard {
         fn drop(&mut self) {
             set_current_affinity(&self.original);
@@ -43,14 +43,14 @@ polyasm_format::polyasm_supported_host! { all()
     }
 }
 
-polyasm_format::polyasm_supported_host! { not()
+::polyasm_format::polyasm_supported_host! { not()
     /// Refuses to benchmark without the supported Linux affinity ABI.
     pub fn pin_to_one_cpu() -> (AffinityGuard, usize) {
         panic!("a PolyASM benchmark requires Linux x86_64, AArch64, or RISC-V")
     }
 }
 
-polyasm_format::polyasm_supported_host! { all()
+::polyasm_format::polyasm_supported_host! { all()
     /// Proves that the benchmark thread remains pinned to the selected CPU.
     pub fn assert_pinned(cpu: usize) {
         let current = current_affinity();
@@ -62,14 +62,14 @@ polyasm_format::polyasm_supported_host! { all()
     }
 }
 
-polyasm_format::polyasm_supported_host! { not()
+::polyasm_format::polyasm_supported_host! { not()
     /// This path is unreachable because unsupported hosts fail while pinning.
     pub fn assert_pinned(_: usize) {
         unreachable!("unsupported benchmark affinity host")
     }
 }
 
-polyasm_format::polyasm_supported_host! { all()
+::polyasm_format::polyasm_supported_host! { all()
     fn current_affinity() -> AffinityMask {
         let mut mask = [0_u8; AFFINITY_BYTES];
         // SAFETY: `mask` is writable for the complete byte length passed to
@@ -161,7 +161,7 @@ unsafe fn syscall3(
     let result: isize;
     // SAFETY: register assignment follows the Linux x86_64 syscall ABI.
     unsafe {
-        core::arch::asm!(
+        ::core::arch::asm!(
             "syscall",
             inlateout("rax") number as isize => result,
             in("rdi") arg0,
@@ -185,7 +185,7 @@ unsafe fn syscall3(
     let result: isize;
     // SAFETY: register assignment follows the Linux AArch64 syscall ABI.
     unsafe {
-        core::arch::asm!(
+        ::core::arch::asm!(
             "svc 0",
             in("x8") number,
             inlateout("x0") arg0 as isize => result,
@@ -207,7 +207,7 @@ unsafe fn syscall3(
     let result: isize;
     // SAFETY: register assignment follows the Linux RISC-V syscall ABI.
     unsafe {
-        core::arch::asm!(
+        ::core::arch::asm!(
             "ecall",
             in("a7") number,
             inlateout("a0") arg0 as isize => result,

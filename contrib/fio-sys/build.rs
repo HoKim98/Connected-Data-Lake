@@ -107,6 +107,7 @@ fn main() {
         .header("src/shim-common.h")
         .layout_tests(false)
         .parse_callbacks(Box::new(::bindgen::CargoCallbacks::default()))
+        .use_core()
         .generate()
         .expect("unable to generate bindings");
 

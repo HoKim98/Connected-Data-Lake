@@ -91,14 +91,14 @@ pub(super) fn parse(
             _ => return Err(invalid()),
         };
         let order = match big_endian.value {
-            0 => polyasm::ByteOrder::Little,
-            1 => polyasm::ByteOrder::Big,
+            0 => ::polyasm::ByteOrder::Little,
+            1 => ::polyasm::ByteOrder::Big,
             _ => return Err(invalid()),
         };
         let address = u32::try_from(address.value).map_err(|_| invalid())?;
         let bytes = u32::from(width.bytes());
         let memory_bytes =
-            u32::try_from(polyasm::PAGE_SIZE).map_err(|_| invalid())?;
+            u32::try_from(::polyasm::PAGE_SIZE).map_err(|_| invalid())?;
         if !address.is_multiple_of(bytes)
             || address
                 .checked_add(bytes)

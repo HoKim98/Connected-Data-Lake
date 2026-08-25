@@ -4,6 +4,13 @@ edition.workspace = true
 rust-version.workspace = true
 version.workspace = true
 
+[features]
+default = []
+# `std` gates no item: this host evidence collector pins `chrono` and
+# `clap` to their own `std` features outright, and no `wasm-direct-core`
+# feature is involved.  It is never enabled by default.
+std = []
+
 [dependencies]
 anyhow = "=1.0.104"
 chrono = { version = "=0.4.45", default-features = false, features = [

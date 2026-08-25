@@ -37,7 +37,7 @@ pub(super) fn derive_static_memory(
                 let emitted_accesses = match instruction {
                     graph::Instruction::Load { order, width, .. }
                     | graph::Instruction::Store { order, width, .. } => {
-                        if *order == polyasm::ByteOrder::Big {
+                        if *order == ::polyasm::ByteOrder::Big {
                             usize::from(width.bytes())
                         } else {
                             1

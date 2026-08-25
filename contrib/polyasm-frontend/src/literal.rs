@@ -56,7 +56,7 @@ pub(crate) fn parse(
             .checked_mul(base)
             .and_then(|value| value.checked_add(u64::from(digit)))
             .ok_or_else(|| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "integer literal overflows u64"
                 )
@@ -131,7 +131,7 @@ pub(crate) fn parse_float(
     let mut normalized = String::new();
     normalized
         .try_reserve(number.len())
-        .map_err(|_| wasm_direct_core::error::error!(OutOfMemory))?;
+        .map_err(|_| ::wasm_direct_core::error::error!(OutOfMemory))?;
     normalized.extend(number.chars().filter(|character| *character != '_'));
     let valid = match ty {
         Some(LiteralType::F32) => normalized

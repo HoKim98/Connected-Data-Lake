@@ -19,7 +19,7 @@ use crate::{
     },
 };
 
-const FPGA_LINEAR_MEMORY_BYTES: u32 = polyasm::PAGE_SIZE as u32;
+const FPGA_LINEAR_MEMORY_BYTES: u32 = ::polyasm::PAGE_SIZE as u32;
 
 macro_rules! emitln {
     ($output:expr $(, $argument:expr)* $(,)?) => {
@@ -580,7 +580,7 @@ fn emit_atomic_function(
         .instructions
         .iter()
         .filter(|instruction| matches!(instruction, Instruction::Atomic { .. }))
-        .collect::<alloc::vec::Vec<_>>();
+        .collect::<::alloc::vec::Vec<_>>();
     let mut output = String::new();
     let mut ports = vec![
         String::from("input wire clk"),

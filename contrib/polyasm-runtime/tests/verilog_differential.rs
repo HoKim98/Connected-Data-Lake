@@ -748,12 +748,12 @@ fn atomic_function(
     let src = if operator.reads_source() {
         0
     } else {
-        polyasm::UNUSED_REGISTER
+        ::polyasm::UNUSED_REGISTER
     };
     let (dst, returns) = if operator.defines_destination() {
         (params.len() as u16, vec![ty])
     } else {
-        (polyasm::UNUSED_REGISTER, Vec::new())
+        (::polyasm::UNUSED_REGISTER, Vec::new())
     };
     let mut function =
         Function::new("atomic_differential", Signature { params, returns });
@@ -1178,9 +1178,9 @@ fn simulate_scalar(
         ));
     }
     testbench.push_str("$display(\"PASS\");\n$finish;\nend\nendmodule\n");
-    let executable = std::env::temp_dir().join(format!(
+    let executable = ::std::env::temp_dir().join(format!(
         "polyasm-verilog-differential-scalar-{}-{target}",
-        std::process::id(),
+        ::std::process::id(),
     ));
     compile(&testbench, &executable);
     run(target, &executable);
@@ -1283,9 +1283,9 @@ fn simulate_atomic(
     testbench.push_str(
         "$display(\"PASS\");\n$finish;\nend\nend\n$fatal(1, \"ready timeout\");\nend\nendmodule\n",
     );
-    let executable = std::env::temp_dir().join(format!(
+    let executable = ::std::env::temp_dir().join(format!(
         "polyasm-verilog-differential-atomic-{}-{target}-{operator_name}-{bits}-{order_name}-{outcome}-{address}",
-        std::process::id(),
+        ::std::process::id(),
     ));
     compile(&testbench, &executable);
     run(target, &executable);
@@ -1302,9 +1302,9 @@ fn simulate_atomic_sequence(
 ) {
     let module =
         format!("polyasm_{}_atomic_sequence", target.replace('-', "_"));
-    let executable = std::env::temp_dir().join(format!(
+    let executable = ::std::env::temp_dir().join(format!(
         "polyasm-verilog-differential-sequence-{}-{target}",
-        std::process::id(),
+        ::std::process::id(),
     ));
     let testbench = format!(
         "{verilog}\nmodule testbench;\nreg clk = 0;\nreg reset_n = 0;\nreg request = 0;\nreg [31:0] in_0 = 32'h{:08x};\nreg [63:0] in_1 = 64'h{:016x};\nwire [31:0] out_0;\nwire [63:0] out_1;\nwire ready;\ninteger cycles;\n{module} dut(.clk(clk), .reset_n(reset_n), .request(request), .in_0(in_0), .in_1(in_1), .out_0(out_0), .out_1(out_1), .ready(ready));\nalways #1 clk = ~clk;\ninitial begin\ndut.atomic_unit.memory[1] = 64'h{:016x};\ndut.atomic_unit.memory[2] = 64'h{:016x};\nrepeat (2) @(negedge clk);\nreset_n = 1;\nrequest = 1;\n@(negedge clk);\nrequest = 0;\ncycles = 0;\nrepeat (1024) begin\n@(negedge clk);\ncycles = cycles + 1;\nif (ready) begin\nif (cycles !== {expected_cycles}) $fatal(1, \"cycles\");\nif (out_0 !== 32'h00000007) $fatal(1, \"out_0\");\nif (out_1 !== 64'h0000000000000007) $fatal(1, \"out_1\");\nif (dut.atomic_unit.memory[1] !== 64'h{:016x}) $fatal(1, \"memory_1\");\nif (dut.atomic_unit.memory[2] !== 64'h{:016x}) $fatal(1, \"memory_2\");\n$display(\"PASS\");\n$finish;\nend\nend\n$fatal(1, \"ready timeout\");\nend\nendmodule\n",
@@ -1323,9 +1323,9 @@ fn simulate_atomic_sequence(
 fn simulate_atomic_protocol(target: &str, expected_cycles: u64, verilog: &str) {
     let module =
         format!("polyasm_{}_atomic_differential", target.replace('-', "_"));
-    let executable = std::env::temp_dir().join(format!(
+    let executable = ::std::env::temp_dir().join(format!(
         "polyasm-verilog-differential-protocol-{}-{target}",
-        std::process::id(),
+        ::std::process::id(),
     ));
     let preserved = 0xa55a_9669_u64;
     let initial = 7_u64;

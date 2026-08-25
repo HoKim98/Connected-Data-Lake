@@ -19,6 +19,13 @@ workspace = true
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = []
+# `std` gates no item: `hyperlight-host` requires the standard library
+# unconditionally.  The `wasm-direct-core` features below are named one by one
+# — `opentelemetry-all` and `standalone` — so no `std` suite is pulled.
+std = []
+
 [dependencies]
 wasm-direct-core = { workspace = true, features = [
     "opentelemetry-all",

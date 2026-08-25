@@ -141,7 +141,7 @@ struct Mapping {
 impl Drop for Mapping {
     fn drop(&mut self) {
         unsafe {
-            libc::munmap(self.raw.cast(), self.raw_len);
+            ::libc::munmap(self.raw.cast(), self.raw_len);
         }
     }
 }
@@ -177,7 +177,7 @@ impl Mapping {
                 align_of::<Header>()
             ));
         }
-        let page = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+        let page = unsafe { ::libc::sysconf(::libc::_SC_PAGESIZE) };
         if page <= 0 {
             return Err("cannot determine host page size".to_owned());
         }
@@ -196,29 +196,29 @@ impl Mapping {
                     .to_owned(),
             );
         }
-        let offset = libc::off_t::try_from(mapped_offset)
+        let offset = ::libc::off_t::try_from(mapped_offset)
             .map_err(|_| "mapping offset does not fit off_t")?;
         let raw = unsafe {
-            libc::mmap(
+            ::libc::mmap(
                 ptr::null_mut(),
                 raw_len,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_SHARED,
+                ::libc::PROT_READ | ::libc::PROT_WRITE,
+                ::libc::MAP_SHARED,
                 file.as_raw_fd(),
                 offset,
             )
         };
-        if raw == libc::MAP_FAILED {
+        if raw == ::libc::MAP_FAILED {
             return Err(format!(
                 "cannot map shared interval: {}",
-                std::io::Error::last_os_error()
+                ::std::io::Error::last_os_error()
             ));
         }
         let raw = raw.cast::<u8>();
         let base = unsafe { raw.add(delta) };
         if !(base as usize).is_multiple_of(align_of::<Header>()) {
             unsafe {
-                libc::munmap(raw.cast(), raw_len);
+                ::libc::munmap(raw.cast(), raw_len);
             }
             return Err(
                 "mapped interval does not satisfy header alignment".to_owned()
@@ -367,7 +367,7 @@ fn crc32c_sw(state: u64, bytes: &[u8]) -> u64 {
 
 fn crc32c(state: u64, bytes: &[u8]) -> u64 {
     #[cfg(target_arch = "x86_64")]
-    if std::arch::is_x86_feature_detected!("sse4.2") {
+    if ::std::arch::is_x86_feature_detected!("sse4.2") {
         return unsafe { crc32c_hw(state, bytes) };
     }
     crc32c_sw(state, bytes)
@@ -378,7 +378,7 @@ fn wait(deadline: Instant, what: &str) -> StreamResult<()> {
         return Err(format!("timed out waiting for {what}"));
     }
     for _ in 0..64 {
-        std::hint::spin_loop();
+        ::std::hint::spin_loop();
     }
     thread::yield_now();
     Ok(())
@@ -493,7 +493,7 @@ pub fn produce(args: &ProducerArgs) -> StreamResult<Outcome> {
             }
             let slot = usize::try_from(published % slots).unwrap();
             let payload = unsafe {
-                std::slice::from_raw_parts_mut(
+                ::std::slice::from_raw_parts_mut(
                     mapping.payload(layout, slot, chunk),
                     chunk,
                 )
@@ -680,7 +680,7 @@ pub fn consume(args: &ConsumerArgs) -> StreamResult<Outcome> {
             }
             let length = usize::try_from(descriptor.length).unwrap();
             let payload = unsafe {
-                std::slice::from_raw_parts(
+                ::std::slice::from_raw_parts(
                     mapping.payload(expected_layout, slot, chunk),
                     length,
                 )
@@ -900,8 +900,12 @@ mod tests {
     use std::os::fd::{FromRawFd, RawFd};
 
     fn memfd(name: *const c_char) -> File {
-        let fd = unsafe { libc::memfd_create(name, libc::MFD_CLOEXEC) };
-        assert!(fd >= 0, "memfd_create: {}", std::io::Error::last_os_error());
+        let fd = unsafe { ::libc::memfd_create(name, ::libc::MFD_CLOEXEC) };
+        assert!(
+            fd >= 0,
+            "memfd_create: {}",
+            ::std::io::Error::last_os_error()
+        );
         unsafe { File::from_raw_fd(fd) }
     }
 

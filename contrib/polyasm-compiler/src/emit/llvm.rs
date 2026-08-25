@@ -703,7 +703,7 @@ mod enabled {
                     let types = values
                         .iter()
                         .map(|&value| self.value_type(value))
-                        .collect::<Result<alloc::vec::Vec<_>>>()?;
+                        .collect::<Result<::alloc::vec::Vec<_>>>()?;
                     let aggregate = format!("{{ {} }}", types.join(", "));
                     for (index, &value) in values.iter().enumerate() {
                         let previous = if index == 0 {
@@ -880,7 +880,7 @@ mod enabled {
     }
 
     #[inline]
-    fn fmt_error(_: core::fmt::Error) -> Error {
+    fn fmt_error(_: ::core::fmt::Error) -> Error {
         Error::new(ErrorKind::ArithmeticOverflow)
     }
 }
@@ -930,7 +930,7 @@ mod tests {
         function.registers.push(ValueType::U32);
         function.blocks.push(BasicBlock::new(
             vec![Instruction::Load {
-                order: polyasm::ByteOrder::Little,
+                order: ::polyasm::ByteOrder::Little,
                 ty: ValueType::U32,
                 width: MemoryWidth::U32,
                 dst: 0,
@@ -1016,7 +1016,7 @@ mod tests {
         function.registers.push(ValueType::U64);
         function.blocks.push(BasicBlock::new(
             vec![Instruction::Unary {
-                operator: UnaryOperator::Reinterpret(polyasm::ByteOrder::Big),
+                operator: UnaryOperator::Reinterpret(::polyasm::ByteOrder::Big),
                 ty: ValueType::U64,
                 dst: 1,
                 src: 0,

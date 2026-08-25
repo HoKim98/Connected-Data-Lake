@@ -42,7 +42,7 @@ pub(super) fn assert_linked_sysroots() {
 
     let cargo = sysroot
         .join("bin")
-        .join(format!("cargo{}", std::env::consts::EXE_SUFFIX));
+        .join(format!("cargo{}", ::std::env::consts::EXE_SUFFIX));
     assert!(
         cargo.is_file(),
         "linked stage1 sysroot is missing compiler-owned Cargo: {}",
@@ -350,15 +350,15 @@ impl TemporaryDirectory {
     pub(super) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
-            let path = std::env::temp_dir().join(format!(
+            let path = ::std::env::temp_dir().join(format!(
                 "polyasm-cargo-recovery-{}-{}",
-                std::process::id(),
+                ::std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error)
-                    if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    if error.kind() == ::std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
                     panic!("failed to create temporary directory: {error}")
                 }

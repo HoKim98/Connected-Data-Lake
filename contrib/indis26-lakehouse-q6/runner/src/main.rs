@@ -7,14 +7,15 @@ use std::{
 };
 
 #[cfg(feature = "polyasm")]
-use std::{cell::RefCell, fs, io::Read, mem::size_of, path::Path};
+use std::{cell::RefCell, fs, mem::size_of, path::Path};
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]
 use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(feature = "polyasm")]
 use polyasm_runtime::{
-    ExecutionIdentity, MeasuredDemandSnapshot, ModuleId, PolyasmWorkModule,
+    ExecutionIdentity, Limits, MeasuredDemandSnapshot, ModuleId,
+    PolyasmWorkModule,
     PolyasmWorkTemplate, WorkExecutionSummary, WorkOutputIdentity,
     WorkOutputReceipt, Workload, WorkloadGeometry,
     polyasm_compiler::ExecutionLane,
@@ -44,6 +45,26 @@ const ENGINE_LABEL: &str = "wasmtime";
 
 #[cfg(feature = "polyasm")]
 const Q6_MODULE_NAME: &str = "indis26_lakehouse_q6_guest.poly";
+
+/// Deterministic per-role-call budget this measurement grants the Q6 guest.
+///
+/// [`Limits::default`] sizes a small optimised leaf guest. Q6 is a dev-profile
+/// module -- validation builds every guest as a functional input, not as a
+/// measurement host -- carrying `arrow` and `parquet`, so one `Poll` decodes a
+/// column chunk through uninlined code. The call budget covers the decoder's
+/// nesting.
+///
+/// The instruction budget no longer matches the gateway's 100,000,000 per
+/// invocation: one `Poll` runs from one `NeedsData` to the next, which over an
+/// SF100 `lineitem` file is a whole row group -- about two million rows across
+/// four columns -- and 100,000,000 is measured to exhaust inside it. This bound
+/// is only known to be sufficient, not measured to be tight; sizing it exactly
+/// belongs with the decision on what input this step should decode at all.
+#[cfg(feature = "polyasm")]
+const Q6_LIMITS: Limits = Limits {
+    call_depth: 4096,
+    fuel: 8_000_000_000,
+};
 
 #[cfg(feature = "polyasm")]
 struct SelectedPlanRecord {
@@ -194,7 +215,7 @@ struct Args {
     #[arg(long)]
     path: String,
 
-    #[arg(long, value_parser = clap::value_parser!(u32).range(1..=8))]
+    #[arg(long, value_parser = ::clap::value_parser!(u32).range(1..=8))]
     depth: u32,
 
     /// Untimed invocations after module compilation and before measurement.
@@ -203,7 +224,7 @@ struct Args {
 
     /// Timed invocations. Every result must match the first result or
     /// `--expected-result` exactly.
-    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..))]
+    #[arg(long, default_value_t = 1, value_parser = ::clap::value_parser!(u32).range(1..))]
     samples: u32,
 
     /// Optional independently known Q6 result oracle.
@@ -211,7 +232,7 @@ struct Args {
     expected_result: Option<i64>,
 
     #[command(flatten)]
-    runtime: wasm_direct_core::RuntimeBuilder,
+    runtime: ::wasm_direct_core::RuntimeBuilder,
 }
 
 #[cfg(feature = "polyasm")]
@@ -239,46 +260,81 @@ impl WorkTemplate {
         if bytes.is_empty() {
             bail!(InvalidData, "Q6 PolyASM module is empty")
         }
-        let Some(module_id) =
-            polyasm_runtime::polyasm_compiler::module_artifact_id(
-                &map_result(polyasm_runtime::polyasm::decode(&bytes))?,
-            )
-        else {
-            bail!(InvalidData, "Q6 PolyASM module has no identity")
+        // `polyasm::decode` reports the module crate's own error, which is
+        // not the runtime error `map_result` converts.
+        let Ok(domain) = ::polyasm_runtime::polyasm::decode(&bytes) else {
+            return staged("module-domain-decode", Err(invalid("decode")));
         };
-        let module = map_result(PolyasmWorkModule::decode(&bytes))?;
+        let Some(module_id) =
+            ::polyasm_runtime::polyasm_compiler::module_artifact_id(&domain)
+        else {
+            return staged("module-identity", Err(invalid("identity")));
+        };
+        let module =
+            staged("module-decode", map_result(PolyasmWorkModule::decode(
+                &bytes,
+            )))?;
         // SAFETY: every instance owns this provider and its fixed guest
         // memory through finalization inside one active runtime parent.
         let abi = unsafe { LinkedWorkCoreAbi::new_for_work() };
         let host = CorePortableHost::with_abi(abi)?;
-        let module = map_result(module.with_host(host))?;
-        let id = polyasm_runtime::polyasm::polyasm_format::work::compiler_id(
+        let module =
+            staged("module-host-imports", map_result(module.with_host(host)))?
+                .with_limits(Q6_LIMITS);
+        // Export names are compiler input: `#[export]` canonicalises both
+        // halves of the symbol to kebab case before the compiler folds them
+        // into the numeric identity, and that conversion opens a word at every
+        // letter-to-digit boundary. The guest's `name = "q6"` is therefore
+        // published as `q-6`, so the canonical symbol resolved here is the one
+        // the artifact actually carries, not the attribute's spelling.
+        let id = ::polyasm_runtime::polyasm::polyasm_format::work::compiler_id(
             "lakehouse",
-            "q6",
+            "q-6",
         );
+        let template = match map_result(module.get(id)) {
+            Ok(template) => template,
+            Err(error) => {
+                // The work table is addressed by numeric identity alone, so a
+                // miss must name both the identity asked for and the ones the
+                // artifact actually publishes.
+                eprintln!(
+                    "POLYASM_WORK_REJECT workload=q6 stage=module-work-table \
+                     wanted={id:#010x} published={:#010x?}",
+                    module.ids().collect::<Vec<_>>(),
+                );
+                return Err(error);
+            }
+        };
         Ok(Self {
             module_id,
             snapshot: RefCell::new(None),
-            template: map_result(module.get(id))?,
+            template,
             work_id: id,
         })
     }
 
     async fn calibrate(&self, path: &str, depth: u32) -> Result<Option<i64>> {
-        let geometry = q6_geometry(path, depth)?;
+        let geometry = staged("bootstrap-geometry", q6_geometry(path, depth))?;
         let workload = q6_workload(geometry.workload_input_bytes);
-        let mut instance =
+        let mut instance = staged(
+            "bootstrap-instantiate",
             map_result(self.template.instantiate_for_measured_bootstrap(
                 workload,
                 &geometry.dimensions,
-            ))?;
-        let placement = instance.placement_evidence().ok_or_else(|| {
-            Error::InvalidData(format_args!(
-                "PolyASM did not retain Q6 bootstrap evidence"
-            ))
-        })?;
+            )),
+        )?;
+        let placement = staged(
+            "bootstrap-evidence",
+            instance.placement_evidence().ok_or_else(|| {
+                Error::InvalidData(format_args!(
+                    "PolyASM did not retain Q6 bootstrap evidence"
+                ))
+            }),
+        )?;
         if placement.optimal {
-            bail!(InvalidData, "Q6 bootstrap claimed an optimum")
+            staged::<()>("bootstrap-not-optimal", Err(Error::InvalidData(
+                format_args!("Q6 bootstrap claimed an optimum"),
+            )))?;
         }
         eprintln!(
             "POLYASM_WORK_BOOTSTRAP workload=q6 queries=1 \
@@ -288,15 +344,28 @@ impl WorkTemplate {
             epoch = instance.plan_epoch(),
             fingerprint = placement.plan_fingerprint,
         );
-        let size = path_size(path)?;
-        let (virtual_address, physical_address) =
-            map_result(instance.alloc_raw(size, align_of::<u8>() as u32))?;
+        let size = staged("bootstrap-path-size", path_size(path))?;
+        let (virtual_address, physical_address) = staged(
+            "bootstrap-alloc",
+            map_result(instance.alloc_raw(size, align_of::<u8>() as u32)),
+        )?;
         copy_path(path, physical_address);
         let mut instance: TypedGuestWork<(u32, u32, u32), i64, _> =
             instance.typed()?;
-        let result = instance(virtual_address, size, depth).await?;
-        let (update, snapshot) =
-            map_result(instance.complete_measured_bootstrap())?;
+        let executed = instance(virtual_address, size, depth).await;
+        if let Err(failure) = executed {
+            // The common error carries only a category, so the PolyASM
+            // function and instruction that trapped are read from the work.
+            if let Some(trap) = instance.trap() {
+                eprintln!("POLYASM_WORK_TRAP workload=q6 trap={trap}");
+            }
+            return staged("bootstrap-execute", Err(failure));
+        }
+        let result = executed?;
+        let (update, snapshot) = staged(
+            "bootstrap-complete",
+            map_result(instance.complete_measured_bootstrap()),
+        )?;
         eprintln!(
             "POLYASM_WORK_BOOTSTRAP_COMPLETE workload=q6 epoch={} \
              invalidated_regions={} roots={} counters={}",
@@ -458,7 +527,7 @@ fn q6_geometry(paths: &str, depth: u32) -> Result<Q6Geometry> {
             }
             bail!(InvalidInput, "empty Parquet path")
         }
-        let path = std::str::from_utf8(path).map_err(|_| {
+        let path = ::std::str::from_utf8(path).map_err(|_| {
             Error::InvalidInput(format_args!("Parquet path is not UTF-8"))
         })?;
         let path_metadata = fs::symlink_metadata(path)?;
@@ -506,6 +575,25 @@ fn q6_geometry(paths: &str, depth: u32) -> Result<Q6Geometry> {
     })
 }
 
+/// Names the rejected stage on stderr before propagating its bare category.
+///
+/// [`Error`] carries only an [`ErrorKind`], so one `InvalidData` exit cannot
+/// say which of this runner's checks produced it. Every stage that can fail
+/// before the first `POLYASM_WORK_*` line is reported through here, in the
+/// same machine-readable schema as those lines.
+///
+/// [`ErrorKind`]: wasm_direct_core::error::ErrorKind
+fn invalid(what: &str) -> Error {
+    Error::InvalidData(format_args!("Q6 PolyASM module {what} failed"))
+}
+
+fn staged<T>(stage: &str, result: Result<T>) -> Result<T> {
+    if result.is_err() {
+        eprintln!("POLYASM_WORK_REJECT workload=q6 stage={stage}");
+    }
+    result
+}
+
 async fn invoke(
     template: &WorkTemplate,
     path: &str,
@@ -534,8 +622,9 @@ async fn run(
             "Q6 requires an independent --expected-result oracle"
         )));
     }
-    let template = WorkTemplate::load(kind, module)?;
-    let bootstrap = template.calibrate(path, depth).await?;
+    let template = staged("module-load", WorkTemplate::load(kind, module))?;
+    let bootstrap =
+        staged("bootstrap", template.calibrate(path, depth).await)?;
     if let Some(result) = bootstrap {
         match oracle {
             Some(expected) if result != expected => {
@@ -554,8 +643,10 @@ async fn run(
     let mut durations = Vec::with_capacity(samples as usize);
     for index in 0..iterations {
         let start = Instant::now();
-        let result =
-            invoke(&template, path, depth, oracle.unwrap_or_default()).await?;
+        let result = staged(
+            "invoke",
+            invoke(&template, path, depth, oracle.unwrap_or_default()).await,
+        )?;
         let elapsed = start.elapsed();
         match oracle {
             Some(expected) if result != expected => {
@@ -728,12 +819,12 @@ mod tests {
         use std::sync::atomic::{AtomicU64, Ordering};
 
         static NEXT_FILE: AtomicU64 = AtomicU64::new(0);
-        let file = std::env::temp_dir().join(format!(
+        let file = ::std::env::temp_dir().join(format!(
             "polyasm-q6-runner-{}-{}.parquet",
-            std::process::id(),
+            ::std::process::id(),
             NEXT_FILE.fetch_add(1, Ordering::Relaxed),
         ));
-        std::fs::write(&file, b"aaaa").unwrap();
+        ::std::fs::write(&file, b"aaaa").unwrap();
         let path = file.to_str().unwrap();
         let initial = super::q6_geometry(path, 1).unwrap();
         assert_eq!(
@@ -742,14 +833,14 @@ mod tests {
         );
         assert_ne!(initial, super::q6_geometry(path, 2).unwrap());
 
-        std::fs::write(&file, b"bbbb").unwrap();
+        ::std::fs::write(&file, b"bbbb").unwrap();
         assert_ne!(initial, super::q6_geometry(path, 1).unwrap());
 
         let symlink = file.with_extension("symlink");
-        std::os::unix::fs::symlink(&file, &symlink).unwrap();
+        ::std::os::unix::fs::symlink(&file, &symlink).unwrap();
         assert!(super::q6_geometry(symlink.to_str().unwrap(), 1).is_err());
-        std::fs::remove_file(symlink).unwrap();
-        std::fs::remove_file(file).unwrap();
+        ::std::fs::remove_file(symlink).unwrap();
+        ::std::fs::remove_file(file).unwrap();
     }
 
     #[test]

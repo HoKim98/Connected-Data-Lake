@@ -735,7 +735,7 @@ fn guest_consume(mut args: stream::ConsumerArgs) -> AppResult<()> {
 }
 
 fn run() -> AppResult<()> {
-    let mut iterator = std::env::args().skip(1);
+    let mut iterator = ::std::env::args().skip(1);
     let command = iterator.next().ok_or_else(|| usage().to_owned())?;
     match command.as_str() {
         "invoke" => invoke(parse_invoke(iterator)?),
@@ -776,11 +776,11 @@ mod tests {
 
     fn memfd(name: &CStr) -> File {
         let descriptor =
-            unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+            unsafe { ::libc::memfd_create(name.as_ptr(), ::libc::MFD_CLOEXEC) };
         assert!(
             descriptor >= 0,
             "memfd_create failed: {}",
-            std::io::Error::last_os_error()
+            ::std::io::Error::last_os_error()
         );
         unsafe { File::from_raw_fd(descriptor) }
     }
@@ -954,7 +954,7 @@ mod tests {
         let mut wrong = correct.clone();
         wrong.capability ^= 1;
         let scalar = stream::scalar(&correct);
-        std::thread::scope(|scope| {
+        ::std::thread::scope(|scope| {
             let producer_thread = scope.spawn(|| stream::produce(&producer));
             assert!(
                 stream::consume(&wrong)

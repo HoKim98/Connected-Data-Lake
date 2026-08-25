@@ -1,0 +1,19 @@
+Environment of the recorded run in this directory.
+Collected on the same host, immediately after the run, by the commands named
+beside each line.
+
+date (run)          2026-08-25 07:38 KST   # wall clock of `cargo bench`
+os                  Ubuntu 24.04.4 LTS     # . /etc/os-release
+kernel              Linux 7.0.0-28-generic x86_64   # uname -srm
+cpu                 Intel(R) Xeon(R) Silver 4310 CPU @ 2.10GHz   # /proc/cpuinfo
+cpu-count           48                     # nproc
+pinned-cpu          0                      # printed by the bench as cpu=0
+rustc               1.99.0-nightly (09ee43b2d 2026-07-27), LLVM 22.1.8
+cargo               1.99.0-nightly (3efb1f477 2026-07-17)
+cargo-profile       bench (opt-level 3, lto = "fat", debug = true)
+build-time          53.28 s                # `Finished` line of the same run
+target-dir          /mnt/build/connected-data-lake/target
+                    # pinned as build.target-dir in .cargo/config.toml
+concurrent-load     an unrelated build-and-test workload occupied part of
+                    the same host throughout; the 1-minute load average at
+                    launch was 9.49 over 48 cores.

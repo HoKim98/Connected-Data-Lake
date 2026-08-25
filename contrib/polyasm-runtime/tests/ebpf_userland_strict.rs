@@ -125,7 +125,7 @@ fn fixed_input_window_is_checked_before_execution() {
     ];
     assert_error(
         &code,
-        polyasm_runtime::PAGE_SIZE + 1,
+        ::polyasm_runtime::PAGE_SIZE + 1,
         ErrorKind::MemoryOutOfBounds,
         0,
     );
@@ -457,7 +457,7 @@ fn assert_error(
 fn execute(
     instructions: &[Instruction],
     input_len: usize,
-) -> polyasm_runtime::Result<u64> {
+) -> ::polyasm_runtime::Result<u64> {
     let mut code = Vec::with_capacity(instructions.len() * 8);
     for instruction in instructions {
         instruction.encode(&mut code);
@@ -480,7 +480,7 @@ fn explicit_function(
         u32::MAX,
         ALWAYS_CAPABILITY_MASK,
     ));
-    let starts = polyasm::always_block_starts(&function)
+    let starts = ::polyasm::always_block_starts(&function)
         .expect("block starts must be representable");
     for (block, &start) in starts.iter().enumerate() {
         let end = starts

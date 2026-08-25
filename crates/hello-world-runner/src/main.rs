@@ -1,6 +1,6 @@
 #[cfg(feature = "polyasm")]
 use std::mem::size_of;
-use std::{fs, os::unix::fs::MetadataExt, path::PathBuf};
+use std::{fs, path::PathBuf};
 
 use clap::{Parser, ValueEnum};
 use dynstat::{CLOCK_ID, TRIAL_SCHEMA, TrialTimer};
@@ -188,14 +188,10 @@ fn monotonic_ns() -> polyasm_runtime::Result<u64> {
 
 fn read_module(path: &PathBuf) -> Result<Vec<u8>> {
     let metadata = fs::symlink_metadata(path)?;
-    if metadata.file_type().is_symlink()
-        || !metadata.is_file()
-        || metadata.nlink() != 1
-    {
-        bail!(
-            InvalidInput,
-            "hello-world module is not a single-link regular file"
-        )
+    // Cargo uplifts a guest artifact by hard-linking it out of `deps/`, so a
+    // built module always carries a second link; only a symlink is refused.
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        bail!(InvalidInput, "hello-world module is not a regular file")
     }
     let bytes = fs::read(path)?;
     if bytes.is_empty() {
@@ -273,7 +269,22 @@ async fn execute(bytes: &[u8], work: Work, expected: u32) -> Result<Execution> {
             monotonic_ns,
         ))?;
         let mut instance: TypedGuestWork<(), u32, _> = instance.typed()?;
-        let output = instance().await?;
+        // The common error carries only a category, so the PolyASM function
+        // and instruction that trapped are read back from the work, exactly
+        // as the ePipe and Q6 runners already report theirs.
+        let output = match instance().await {
+            Ok(output) => output,
+            Err(failure) => {
+                if let Some(trap) = instance.trap() {
+                    eprintln!(
+                        "HELLO_WORLD_TRAP engine={ENGINE} work={} \
+                         stage=lane-measurement trap={trap}",
+                        work.symbol(),
+                    );
+                }
+                return Err(failure);
+            }
+        };
         if output != expected {
             bail!(InvalidData, "hello-world PolyASM measurement differs")
         }
@@ -295,7 +306,19 @@ async fn execute(bytes: &[u8], work: Work, expected: u32) -> Result<Execution> {
     )?;
     let mut instance: TypedGuestWork<(), u32, _> = instance.typed()?;
     let timer = TrialTimer::start()?;
-    let output = instance().await?;
+    let output = match instance().await {
+        Ok(output) => output,
+        Err(failure) => {
+            if let Some(trap) = instance.trap() {
+                eprintln!(
+                    "HELLO_WORLD_TRAP engine={ENGINE} work={} \
+                     stage=selected-plan trap={trap}",
+                    work.symbol(),
+                );
+            }
+            return Err(failure);
+        }
+    };
     let timing = timer.stop()?;
     map_result(instance.complete_execution())?;
     let evidence: &WorkExecutionEvidence = instance.as_ref();

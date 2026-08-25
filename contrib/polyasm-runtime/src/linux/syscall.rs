@@ -39,7 +39,7 @@ pub(crate) unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
     let result: isize;
     // SAFETY: Register assignment follows the Linux x86_64 syscall ABI.
     unsafe {
-        core::arch::asm!(
+        ::core::arch::asm!(
             "syscall",
             inlateout("rax") number as isize => result,
             in("rdi") arg0,
@@ -68,7 +68,7 @@ pub(crate) unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
     let result: isize;
     // SAFETY: Register assignment follows the Linux aarch64 syscall ABI.
     unsafe {
-        core::arch::asm!(
+        ::core::arch::asm!(
             "svc 0",
             in("x8") number,
             inlateout("x0") arg0 as isize => result,
@@ -95,7 +95,7 @@ pub(crate) unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
     let result: isize;
     // SAFETY: Register assignment follows the Linux riscv64 syscall ABI.
     unsafe {
-        core::arch::asm!(
+        ::core::arch::asm!(
             "ecall",
             in("a7") number,
             inlateout("a0") arg0 as isize => result,

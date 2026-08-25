@@ -68,11 +68,11 @@ impl Preprocessed {
     pub(crate) fn verbatim(source: &str, path: &str) -> Self {
         Self {
             text: source.to_string(),
-            units: alloc::vec![Unit {
+            units: ::alloc::vec![Unit {
                 path: path.to_string(),
                 contents: source.to_string(),
             }],
-            segments: alloc::vec![Segment {
+            segments: ::alloc::vec![Segment {
                 start: 0,
                 unit: 0,
                 offset: 0,
@@ -600,7 +600,7 @@ impl Preprocessor<'_> {
             unit.path == include.path && unit.contents == include.contents
         }) {
             let unit = u32::try_from(index).map_err(|_| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "translation unit opens too many `#include`s"
                 )
@@ -616,7 +616,7 @@ impl Preprocessor<'_> {
             bail!(InvalidInput, "included unit exceeds encoding limits")
         }
         let unit = u32::try_from(self.units.len()).map_err(|_| {
-            wasm_direct_core::error::error!(
+            ::wasm_direct_core::error::error!(
                 InvalidInput,
                 "translation unit opens too many `#include`s"
             )
@@ -831,9 +831,9 @@ impl Condition<'_> {
         if start == self.cursor {
             bail!(InvalidInput, "`#if` expression is incomplete")
         }
-        let word = core::str::from_utf8(&self.bytes[start..self.cursor])
+        let word = ::core::str::from_utf8(&self.bytes[start..self.cursor])
             .map_err(|_| {
-                wasm_direct_core::error::error!(
+                ::wasm_direct_core::error::error!(
                     InvalidInput,
                     "`#if` expression is not valid UTF-8"
                 )
@@ -843,13 +843,13 @@ impl Condition<'_> {
             return Ok(0);
         }
         let (value, _) =
-            crate::literal::parse(word, polyasm::SourceLanguage::C)?;
+            crate::literal::parse(word, ::polyasm::SourceLanguage::C)?;
         Ok(value as i64)
     }
 }
 
-fn divide_by_zero() -> wasm_direct_core::error::Error {
-    wasm_direct_core::error::error!(
+fn divide_by_zero() -> ::wasm_direct_core::error::Error {
+    ::wasm_direct_core::error::error!(
         InvalidInput,
         "`#if` expression divides by zero"
     )
@@ -906,7 +906,7 @@ mod tests {
         }
     }
 
-    fn expand(source: &str) -> alloc::string::String {
+    fn expand(source: &str) -> ::alloc::string::String {
         run(source, "module.c", &NoIncludes).unwrap().text
     }
 

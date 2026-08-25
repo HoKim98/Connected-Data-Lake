@@ -4,10 +4,7 @@ use alloc::vec::Vec;
 
 use polyasm_format::{Header, Section, decode_container, decode_sections};
 
-use crate::{
-    error::{Error, ErrorKind, Result},
-    polyasm,
-};
+use crate::error::{Error, ErrorKind, Result};
 
 /// One verified v6 envelope with an unambiguous section-table boundary.
 #[derive(Debug)]
@@ -27,12 +24,12 @@ pub(super) fn decode(bytes: &[u8]) -> Result<ExecutableContainer> {
     let view = decode_container(bytes).map_err(|_| invalid())?;
     let header = view.header();
     if header.memory_pages() == 0
-        || header.memory_pages() > polyasm::limits::MAX_MEMORY_PAGES
+        || header.memory_pages() > ::polyasm::limits::MAX_MEMORY_PAGES
     {
         return Err(invalid());
     }
 
-    let domain = polyasm::decode(bytes)
+    let domain = ::polyasm::decode(bytes)
         .ok()
         .map(|module| module.sections().to_vec());
     let section_only = (header.source_count() == 0)
@@ -74,9 +71,9 @@ mod tests {
 
     fn explicit_function(
         name: &str,
-        params: Vec<polyasm::ValueType>,
-        result: Option<polyasm::ValueType>,
-        registers: Vec<polyasm::ValueType>,
+        params: Vec<::polyasm::ValueType>,
+        result: Option<::polyasm::ValueType>,
+        registers: Vec<::polyasm::ValueType>,
         code: Vec<Instruction>,
     ) -> Function {
         let mut function = Function::new(name, params, result, registers, code);
@@ -109,15 +106,15 @@ mod tests {
         module.push_function(explicit_function(
             "entry",
             Vec::new(),
-            Some(polyasm::ValueType::I32),
-            vec![polyasm::ValueType::I32],
+            Some(::polyasm::ValueType::I32),
+            vec![::polyasm::ValueType::I32],
             vec![
-                Instruction::constant(polyasm::ValueType::I32, 0, 1),
-                Instruction::return_(polyasm::ValueType::I32, 0),
+                Instruction::constant(::polyasm::ValueType::I32, 0, 1),
+                Instruction::return_(::polyasm::ValueType::I32, 0),
             ],
         ));
         module.push_section(executable_section());
-        let decoded = decode(&polyasm::encode(&module).unwrap()).unwrap();
+        let decoded = decode(&::polyasm::encode(&module).unwrap()).unwrap();
 
         assert_eq!(decoded.header.function_count(), 1);
         assert_eq!(decoded.sections, module.sections());
@@ -129,7 +126,7 @@ mod tests {
         let bytes = encode_container(
             Header::new(1, 0, 1, 0),
             &[],
-            core::slice::from_ref(&section),
+            ::core::slice::from_ref(&section),
         )
         .unwrap();
         let decoded = decode(&bytes).unwrap();
@@ -144,7 +141,7 @@ mod tests {
         let bytes = encode_container(
             Header::new(1, 0, 1, 1),
             &[],
-            core::slice::from_ref(&section),
+            ::core::slice::from_ref(&section),
         )
         .unwrap();
 

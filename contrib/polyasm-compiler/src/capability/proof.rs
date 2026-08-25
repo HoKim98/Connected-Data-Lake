@@ -42,11 +42,11 @@ macro_rules! capability_proofs {
             pub fn $method(
                 &self,
             ) -> Option<
-                polyasm::property::Proof<polyasm::property::$property>,
+                ::polyasm::property::Proof<::polyasm::property::$property>,
             > {
                 self.proves(Capability::$capability).then(|| {
                     // SAFETY: this report came from the complete CFG analyzer.
-                    unsafe { polyasm::property::Proof::new_unchecked() }
+                    unsafe { ::polyasm::property::Proof::new_unchecked() }
                 })
             }
         )+
@@ -153,7 +153,7 @@ impl CapabilityReport {
     #[inline]
     pub const fn static_clock_schedule(
         &self,
-    ) -> Option<polyasm::property::ClockSchedule> {
+    ) -> Option<::polyasm::property::ClockSchedule> {
         if !self.proves(Capability::StaticClock) {
             return None;
         }
@@ -163,16 +163,16 @@ impl CapabilityReport {
         let Some(cycles) = self.static_cycles else {
             return None;
         };
-        polyasm::property::ClockSchedule::new(cycles, clock.clock_hz())
+        ::polyasm::property::ClockSchedule::new(cycles, clock.clock_hz())
     }
 
     /// Returns board-scoped `Always<StaticClock>` evidence.
     #[inline]
     pub const fn static_clock_proof_for<A>(
         &self,
-    ) -> Option<polyasm::property::StaticClockProof<A>>
+    ) -> Option<::polyasm::property::StaticClockProof<A>>
     where
-        A: polyasm::property::StaticClockArchitecture,
+        A: ::polyasm::property::StaticClockArchitecture,
     {
         let Some(schedule) = self.static_clock_schedule() else {
             return None;
@@ -185,14 +185,16 @@ impl CapabilityReport {
         }
         // SAFETY: StaticClock is set only after complete CFG timing analysis.
         let proof = unsafe {
-            polyasm::property::Proof::<
-                polyasm::property::StaticClock,
+            ::polyasm::property::Proof::<
+                ::polyasm::property::StaticClock,
                 A,
             >::new_unchecked()
         };
         // SAFETY: The schedule and property proof come from this same report.
         Some(unsafe {
-            polyasm::property::StaticClockProof::new_unchecked(proof, schedule)
+            ::polyasm::property::StaticClockProof::new_unchecked(
+                proof, schedule,
+            )
         })
     }
 
@@ -263,7 +265,7 @@ pub trait CapabilityMarker {
     const CAPABILITY: Capability;
 
     /// Public language property proven by this compiler capability.
-    type Property: polyasm::property::Property;
+    type Property: ::polyasm::property::Property;
 }
 
 /// Architecture marker types shared with the PolyASM language.
@@ -362,7 +364,7 @@ macro_rules! fpga_architecture_eligibility {
                     }
                     machine_clock.is_some_and(|clock| {
                         clock.matches_fpga_board(
-                            &polyasm_format::board::$constant,
+                            &::polyasm_format::board::$constant,
                         )
                     })
                 }
@@ -371,7 +373,7 @@ macro_rules! fpga_architecture_eligibility {
     };
 }
 
-polyasm_format::polyasm_for_each_fpga_board!(fpga_architecture_eligibility);
+::polyasm_format::polyasm_for_each_fpga_board!(fpga_architecture_eligibility);
 
 /// Capability marker types.
 pub mod marker {
@@ -386,7 +388,7 @@ pub mod marker {
                 impl CapabilityMarker for $name {
                     const CAPABILITY: Capability = Capability::$name;
 
-                    type Property = polyasm::property::$property;
+                    type Property = ::polyasm::property::$property;
                 }
             )+
         };
@@ -426,7 +428,7 @@ where
 // SAFETY: `Verified` is constructible only through the analyzer's `verify*`
 // APIs, which establish the complete-function property and architecture
 // admission before creating the value.
-unsafe impl<C, A> polyasm::property::CompilerEvidence<C::Property, A>
+unsafe impl<C, A> ::polyasm::property::CompilerEvidence<C::Property, A>
     for Verified<'_, C, A>
 where
     C: CapabilityMarker,
@@ -447,7 +449,7 @@ where
 // SAFETY: `VerifiedScope` is constructible only through `verify_scope_for`,
 // which checks both the automatically derived scope bit and architecture
 // admission for `C`.
-unsafe impl<C, A> polyasm::property::CompilerEvidence<C::Property, A>
+unsafe impl<C, A> ::polyasm::property::CompilerEvidence<C::Property, A>
     for VerifiedScope<'_, C, A>
 where
     C: CapabilityMarker,
@@ -470,10 +472,10 @@ where
     #[inline]
     pub const fn always_proof(
         &self,
-    ) -> polyasm::property::Proof<C::Property, A> {
+    ) -> ::polyasm::property::Proof<C::Property, A> {
         // SAFETY: This value exists only after automatic scope and
         // architecture verification for `C` succeeds.
-        unsafe { polyasm::property::Proof::new_unchecked() }
+        unsafe { ::polyasm::property::Proof::new_unchecked() }
     }
 }
 
@@ -485,10 +487,10 @@ where
     #[inline]
     pub const fn static_memory_proof(
         &self,
-    ) -> polyasm::property::Proof<polyasm::property::StaticMemory, A> {
+    ) -> ::polyasm::property::Proof<::polyasm::property::StaticMemory, A> {
         // SAFETY: `VerifiedScope<StaticMemory, A>` can only be constructed
         // from automatically derived scope metadata and architecture admission.
-        unsafe { polyasm::property::Proof::new_unchecked() }
+        unsafe { ::polyasm::property::Proof::new_unchecked() }
     }
 }
 
@@ -524,22 +526,22 @@ where
     #[inline]
     pub const fn always_proof(
         &self,
-    ) -> polyasm::property::Proof<C::Property, A> {
+    ) -> ::polyasm::property::Proof<C::Property, A> {
         // SAFETY: `Verified<C, A>` is constructed only after complete graph
         // and architecture admission for `C` succeeds.
-        unsafe { polyasm::property::Proof::new_unchecked() }
+        unsafe { ::polyasm::property::Proof::new_unchecked() }
     }
 }
 
 impl<A> Verified<'_, marker::StaticClock, A>
 where
-    A: polyasm::property::StaticClockArchitecture,
+    A: ::polyasm::property::StaticClockArchitecture,
 {
     /// Returns architecture-scoped value-carrying static-clock evidence.
     #[inline]
     pub const fn static_clock_proof(
         &self,
-    ) -> Option<polyasm::property::StaticClockProof<A>> {
+    ) -> Option<::polyasm::property::StaticClockProof<A>> {
         self.report.static_clock_proof_for::<A>()
     }
 }
@@ -552,10 +554,10 @@ where
     #[inline]
     pub const fn static_memory_proof(
         &self,
-    ) -> polyasm::property::Proof<polyasm::property::StaticMemory, A> {
+    ) -> ::polyasm::property::Proof<::polyasm::property::StaticMemory, A> {
         // SAFETY: `Verified<StaticMemory, A>` is constructed only after both
         // capability and architecture admission succeed.
-        unsafe { polyasm::property::Proof::new_unchecked() }
+        unsafe { ::polyasm::property::Proof::new_unchecked() }
     }
 }
 
@@ -575,7 +577,7 @@ mod tests {
     };
 
     fn require_ebpf<
-        T: polyasm::property::Always<polyasm::property::EBPF, arch::Ebpf>,
+        T: ::polyasm::property::Always<::polyasm::property::EBPF, arch::Ebpf>,
     >(
         _scope: &T,
     ) {
@@ -591,7 +593,7 @@ mod tests {
             Capability::StaticClock
         ));
         let clock = super::MachineClockHint::from_fpga_board(
-            &polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ,
+            &::polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ,
         );
         assert!(arch::XilinxZynq7000At100Mhz::accepts_machine_clock(
             Capability::StaticClock,

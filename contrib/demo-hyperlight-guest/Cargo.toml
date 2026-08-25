@@ -19,8 +19,16 @@ workspace = true
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = []
+# `std` gates nothing: `main.rs` is `#![no_std]` / `#![no_main]`, the
+# hyperlight guest ABI owns the entry point, and this demo reads no gated
+# wasm-direct-core item.  Forwarding to `wasm-direct-core/std` would pull
+# the whole suite into a guest that has no host below it.
+std = []
+
 [dependencies]
-wasm-direct-core = { workspace = true }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false }
 
 hyperlight-common = { version = "=0.13", default-features = false }
 hyperlight-guest = { version = "=0.13" }

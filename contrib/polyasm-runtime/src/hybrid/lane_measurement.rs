@@ -176,13 +176,13 @@ struct MeasuredMetrics {
 }
 
 impl MetricStream for MeasuredMetrics {
-    type Error = core::convert::Infallible;
+    type Error = ::core::convert::Infallible;
 
     #[inline]
     fn next_sample(
         &mut self,
-    ) -> core::result::Result<
-        Option<polyasm_compiler::environment::TelemetrySample>,
+    ) -> ::core::result::Result<
+        Option<::polyasm_compiler::environment::TelemetrySample>,
         Self::Error,
     > {
         Ok(None)
@@ -191,7 +191,7 @@ impl MetricStream for MeasuredMetrics {
     #[inline]
     fn next_activation_sample(
         &mut self,
-    ) -> core::result::Result<Option<ActivationTelemetrySample>, Self::Error>
+    ) -> ::core::result::Result<Option<ActivationTelemetrySample>, Self::Error>
     {
         Ok(self.activations.pop())
     }
@@ -199,7 +199,8 @@ impl MetricStream for MeasuredMetrics {
     #[inline]
     fn next_region_sample(
         &mut self,
-    ) -> core::result::Result<Option<RegionTelemetrySample>, Self::Error> {
+    ) -> ::core::result::Result<Option<RegionTelemetrySample>, Self::Error>
+    {
         Ok(self.regions.pop())
     }
 }
@@ -233,7 +234,7 @@ where
     /// graph's absent-entry sentinel.
     pub fn begin_lane_measurement(
         &mut self,
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         clock: MonotonicClock,
     ) -> Result<()> {
         if self.measurement.is_some() {
@@ -292,7 +293,7 @@ where
     /// its lane set must be discarded before the reported placement is run.
     pub fn measure_entry(
         &mut self,
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         args: &[Value],
         clock: MonotonicClock,
     ) -> Result<LaneMeasurements> {

@@ -241,7 +241,7 @@ impl CostModel {
             return Err(Error::new(ErrorKind::MissingTargetCost));
         }
         Ok(Self {
-            costs: alloc::vec![wasm],
+            costs: ::alloc::vec![wasm],
             lanes: Vec::new(),
         })
     }
@@ -897,7 +897,7 @@ fn candidate_lanes(
 
     match target {
         Target::Ebpf if device.is_some() => {
-            alloc::vec![ExecutionLane::OtherDevice]
+            ::alloc::vec![ExecutionLane::OtherDevice]
         }
         Target::Ebpf => {
             let mut lanes = Vec::new();
@@ -910,13 +910,13 @@ fn candidate_lanes(
         Target::Xdp
             if device.is_some() && report.proves(Capability::LinuxSafe) =>
         {
-            alloc::vec![ExecutionLane::OtherDevice]
+            ::alloc::vec![ExecutionLane::OtherDevice]
         }
         Target::Xdp if report.proves(Capability::LinuxSafe) => {
-            alloc::vec![ExecutionLane::EbpfKernel]
+            ::alloc::vec![ExecutionLane::EbpfKernel]
         }
         Target::Xdp => Vec::new(),
-        Target::Verilog(_) => alloc::vec![
+        Target::Verilog(_) => ::alloc::vec![
             device
                 .and_then(|device| environment.devices.resource(device))
                 .map_or(ExecutionLane::VerilogDevice, |resource| {
@@ -928,7 +928,7 @@ fn candidate_lanes(
                 })
         ],
         Target::Wasm if device.is_none() => {
-            alloc::vec![ExecutionLane::Wasm]
+            ::alloc::vec![ExecutionLane::Wasm]
         }
         Target::Wasm => Vec::new(),
         Target::Rust
@@ -937,9 +937,9 @@ fn candidate_lanes(
         | Target::Dpa
         | Target::Ptx
         | Target::P4
-        | Target::LlvmBridge => alloc::vec![ExecutionLane::OtherDevice],
+        | Target::LlvmBridge => ::alloc::vec![ExecutionLane::OtherDevice],
         Target::Native(_) if device.is_none() => {
-            alloc::vec![ExecutionLane::OtherDevice]
+            ::alloc::vec![ExecutionLane::OtherDevice]
         }
         Target::Native(_) => Vec::new(),
     }
@@ -955,7 +955,7 @@ fn default_transport(mode: TransferMode) -> &'static str {
 fn compare_candidates(
     lhs: &PlacementCandidate,
     rhs: &PlacementCandidate,
-) -> core::cmp::Ordering {
+) -> ::core::cmp::Ordering {
     lhs.cost
         .total_ns
         .cmp(&rhs.cost.total_ns)

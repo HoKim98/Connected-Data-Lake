@@ -22,6 +22,10 @@ workspace = true
 [features]
 default = []
 serde = ["dep:serde"]
+# `std` gates no item: `whisper-rs` and `string-combiner` both require the
+# standard library unconditionally, so this host runtime cannot drop it.  The
+# feature exists so no consumer reaches a `std` suite through this crate.
+std = []
 
 # common H/W acceleration
 openblas = ["whisper-rs/openblas"]

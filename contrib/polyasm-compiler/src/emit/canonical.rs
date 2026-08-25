@@ -2,10 +2,10 @@ extern crate alloc;
 
 macro_rules! decode_truthy_compare {
     ($clif:expr, $compare:expr, $source:expr, $error:ident) => {{
-        let cranelift_codegen::ir::InstructionData::IntCompareImm {
-            opcode: cranelift_codegen::ir::Opcode::IcmpImm,
+        let ::cranelift_codegen::ir::InstructionData::IntCompareImm {
+            opcode: ::cranelift_codegen::ir::Opcode::IcmpImm,
             arg,
-            cond: cranelift_codegen::ir::condcodes::IntCC::NotEqual,
+            cond: ::cranelift_codegen::ir::condcodes::IntCC::NotEqual,
             imm,
         } = $clif.dfg.insts[$compare]
         else {
@@ -15,7 +15,7 @@ macro_rules! decode_truthy_compare {
         };
         if imm.bits() != 0
             || $clif.dfg.value_def(arg)
-                != cranelift_codegen::ir::ValueDef::Result($source, 0)
+                != ::cranelift_codegen::ir::ValueDef::Result($source, 0)
         {
             return Err($crate::error::Error::new(
                 $crate::error::ErrorKind::$error,

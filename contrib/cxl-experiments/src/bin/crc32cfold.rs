@@ -33,12 +33,12 @@ fn crc32c(crc: u32, _bytes: &[u8]) -> u32 {
 fn main() {
     #[cfg(target_arch = "x86_64")]
     assert!(
-        std::is_x86_feature_detected!("sse4.2"),
+        ::std::is_x86_feature_detected!("sse4.2"),
         "SSE4.2 (hardware CRC32C) required"
     );
     let mut crc: u32 = 0xffff_ffff;
     let mut buf = vec![0u8; 1 << 20];
-    let mut stdin = std::io::stdin().lock();
+    let mut stdin = ::std::io::stdin().lock();
     loop {
         let n = stdin.read(&mut buf).expect("read");
         if n == 0 {

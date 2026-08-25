@@ -7,7 +7,7 @@ use crate::error::{Error, ErrorKind};
 /// A bounded telemetry, graph-planning, or plan-commit failure.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AdaptiveError<E> {
-    Planner(polyasm_compiler::Error),
+    Planner(::polyasm_compiler::Error),
     Runtime(Error),
     Telemetry(CompilerFeedbackError<E>),
 }

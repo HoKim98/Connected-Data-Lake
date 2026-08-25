@@ -662,7 +662,7 @@ mod tests {
                 .paths
                 .contains_key("C-wasm-edma")
         );
-        let json = serde_json::to_value(&analysis).unwrap();
+        let json = ::serde_json::to_value(&analysis).unwrap();
         assert_eq!(json["gates"]["offload_operation_identity"], true);
         assert!(json["gates"].get("core_traffic_ratio_c_over_b").is_none());
         assert!(

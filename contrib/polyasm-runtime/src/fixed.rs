@@ -126,22 +126,10 @@ impl MemoryLayout {
         self.bytes
     }
 
-    /// Returns the exact allocation size in PolyASM pages.
-    #[inline]
-    pub const fn pages(self) -> u32 {
-        self.pages
-    }
-
     /// Returns whether all backing pages were locked before capture.
     #[inline]
     pub const fn is_pinned(self) -> bool {
         self.pinned
-    }
-
-    /// Returns the stable address interpreted by guest memory operations.
-    #[inline]
-    pub const fn virtual_address(self) -> usize {
-        polyasm::LINEAR_MEMORY_BASE
     }
 
     /// Checks that an allocation still has the captured address and size.
@@ -149,13 +137,25 @@ impl MemoryLayout {
     pub fn matches(self, memory: &mut (impl FixedMemory + ?Sized)) -> bool {
         observe(memory) == Some((self.address, self.bytes, self.pinned))
     }
+
+    /// Returns the exact allocation size in PolyASM pages.
+    #[inline]
+    pub const fn pages(self) -> u32 {
+        self.pages
+    }
+
+    /// Returns the stable address interpreted by guest memory operations.
+    #[inline]
+    pub const fn virtual_address(self) -> usize {
+        ::polyasm::LINEAR_MEMORY_BASE
+    }
 }
 
 fn memory_len(pages: u32) -> Option<usize> {
-    if pages == 0 || pages > polyasm::limits::MAX_MEMORY_PAGES {
+    if pages == 0 || pages > ::polyasm::limits::MAX_MEMORY_PAGES {
         return None;
     }
-    (pages as usize).checked_mul(polyasm::PAGE_SIZE)
+    (pages as usize).checked_mul(::polyasm::PAGE_SIZE)
 }
 
 fn observe(
@@ -169,7 +169,7 @@ fn observe(
         return None;
     }
     let pinned = memory.is_pinned();
-    if pinned && read_address != polyasm::LINEAR_MEMORY_BASE {
+    if pinned && read_address != ::polyasm::LINEAR_MEMORY_BASE {
         return None;
     }
     Some((read_address, read_len, pinned))
@@ -195,12 +195,13 @@ mod tests {
         target::Target,
     };
 
-    use super::{FixedMemory, MemoryLayout};
     use crate::{
         ErrorKind, GuestMemory, HybridExecutor, Interpreter, Limits,
         LinearMemory, PAGE_SIZE, UnsupportedHost, UnsupportedRegionExecutor,
         Value, WasmArtifact,
     };
+
+    use super::{FixedMemory, MemoryLayout};
 
     struct RelocatingMemory {
         active: usize,
@@ -431,14 +432,14 @@ mod tests {
                 Instruction::constant(ValueType::U64, 0, 0),
                 Instruction::constant(ValueType::U64, 1, 42),
                 Instruction::store(
-                    polyasm::ByteOrder::Little,
+                    ::polyasm::ByteOrder::Little,
                     ValueType::U64,
                     0,
                     1,
                     0,
                 ),
                 Instruction::load(
-                    polyasm::ByteOrder::Little,
+                    ::polyasm::ByteOrder::Little,
                     ValueType::U64,
                     2,
                     0,
@@ -467,7 +468,7 @@ mod tests {
         assert_eq!(executor.last_stats().offloaded_regions, 1);
     }
 
-    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
         #[test]
         fn pinned_memory_has_the_canonical_locked_mapping() {
             use crate::{LINEAR_MEMORY_BASE, PinnedMemory};
@@ -486,7 +487,7 @@ mod tests {
         }
     }
 
-    polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
         #[test]
         fn every_hosted_execution_engine_uses_locked_fixed_memory() {
             use crate::{LINEAR_MEMORY_BASE, PinnedMemory};
@@ -551,7 +552,7 @@ mod tests {
         }
     }
 
-    polyasm_format::polyasm_supported_host! {
+    ::polyasm_format::polyasm_supported_host! {
         all(feature = "jit", feature = "pinned-memory")
         #[test]
         fn native_cranelift_regions_share_the_pinned_layout() {

@@ -247,7 +247,7 @@ fn structural_syscall_uses_a_directional_host_trait() {
     function.registers.push(ValueType::U64);
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Syscall {
-            number: polyasm::Syscall::EdmaRead as u16,
+            number: ::polyasm::Syscall::EdmaRead as u16,
             args: vec![0, 1, 2, 3],
             results: vec![4],
         }],
@@ -287,7 +287,7 @@ fn structural_memory_is_safe_and_compiles() {
     function.blocks.push(BasicBlock::new(
         vec![
             Instruction::Store {
-                order: polyasm::ByteOrder::Big,
+                order: ::polyasm::ByteOrder::Big,
                 width: MemoryWidth::U32,
                 address: MemoryAddress::Register {
                     base: 0,
@@ -297,7 +297,7 @@ fn structural_memory_is_safe_and_compiles() {
                 src: 1,
             },
             Instruction::Load {
-                order: polyasm::ByteOrder::Big,
+                order: ::polyasm::ByteOrder::Big,
                 ty: ValueType::U32,
                 width: MemoryWidth::U32,
                 dst: 2,

@@ -37,7 +37,7 @@ struct Signature {
 
 impl WasmArtifact {
     /// Lowers a `.poly` module and retains its validated Wasm byte stream.
-    pub fn compile(source: &polyasm::Module) -> Result<Self> {
+    pub fn compile(source: &::polyasm::Module) -> Result<Self> {
         Self::compile_with_memory_protection(
             source,
             WasmMemoryProtection::Automatic,
@@ -46,10 +46,10 @@ impl WasmArtifact {
 
     /// Compiles with automatic proof use or explicitly retained guards.
     pub fn compile_with_memory_protection(
-        source: &polyasm::Module,
+        source: &::polyasm::Module,
         protection: WasmMemoryProtection,
     ) -> Result<Self> {
-        polyasm::verify(source).map_err(|_| invalid_module())?;
+        ::polyasm::verify(source).map_err(|_| invalid_module())?;
         let graph = lower_module(source).map_err(|_| invalid_module())?;
         let entry = graph.entry.ok_or_else(invalid_module)?;
         Self::compile_graph_with_memory_protection(&graph, entry, protection)
@@ -125,10 +125,16 @@ impl WasmArtifact {
         self.entry
     }
 
-    /// Returns the concrete bounds-check paths in the runtime plan.
-    #[inline]
-    pub fn protection_plan(&self) -> WasmProtectionPlan {
-        protection_plan(&self.module)
+    /// Invokes a compiled function through the internal Wasm engine.
+    pub fn invoke(
+        &self,
+        function: u32,
+        args: &[Value],
+        memory: &mut impl GuestMemory,
+        limits: Limits,
+    ) -> Result<Vec<Value>> {
+        let mut host = UnsupportedHost;
+        self.invoke_with_host(function, args, memory, &mut host, limits)
     }
 
     /// Invokes the internal entry through the export-free Wasm engine.
@@ -169,31 +175,6 @@ impl WasmArtifact {
     ) -> Result<Vec<Value>> {
         let mut fuel = limits.fuel;
         self.invoke_with_fuel(self.entry, args, memory, host, limits, &mut fuel)
-    }
-
-    /// Invokes a compiled function through the internal Wasm engine.
-    pub fn invoke(
-        &self,
-        function: u32,
-        args: &[Value],
-        memory: &mut impl GuestMemory,
-        limits: Limits,
-    ) -> Result<Vec<Value>> {
-        let mut host = UnsupportedHost;
-        self.invoke_with_host(function, args, memory, &mut host, limits)
-    }
-
-    /// Invokes a compiled function with the canonical eDMA/ePipe Host ABI.
-    pub fn invoke_with_host<H: Host + ?Sized>(
-        &self,
-        function: u32,
-        args: &[Value],
-        memory: &mut impl GuestMemory,
-        host: &mut H,
-        limits: Limits,
-    ) -> Result<Vec<Value>> {
-        let mut fuel = limits.fuel;
-        self.invoke_with_fuel(function, args, memory, host, limits, &mut fuel)
     }
 
     pub(crate) fn invoke_with_fuel<H: Host + ?Sized>(
@@ -251,6 +232,25 @@ impl WasmArtifact {
             .zip(&signature.returns)
             .map(|(value, &ty)| restore(value, ty, function))
             .collect()
+    }
+
+    /// Invokes a compiled function with the canonical eDMA/ePipe Host ABI.
+    pub fn invoke_with_host<H: Host + ?Sized>(
+        &self,
+        function: u32,
+        args: &[Value],
+        memory: &mut impl GuestMemory,
+        host: &mut H,
+        limits: Limits,
+    ) -> Result<Vec<Value>> {
+        let mut fuel = limits.fuel;
+        self.invoke_with_fuel(function, args, memory, host, limits, &mut fuel)
+    }
+
+    /// Returns the concrete bounds-check paths in the runtime plan.
+    #[inline]
+    pub fn protection_plan(&self) -> WasmProtectionPlan {
+        protection_plan(&self.module)
     }
 }
 

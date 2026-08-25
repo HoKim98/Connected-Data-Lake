@@ -12,10 +12,8 @@ reads one definition; `little_endian_cursor!`/`little_endian_writer!` declare ea
 cursor and buffer, `polyasm_supported_host!` rule 7's Linux x86_64/aarch64/riscv64 gate.
 
 - **`container.rs`, `section.rs`, `error.rs`, `limits.rs`** — the v6 envelope: a
-  28-byte header (`POLY`, version `5`, `HAS_SECTIONS`, payload length, pages, entry,
-  function and source counts), the domain records, then a section table keyed by kind,
-  version and length. Integers are little-endian container storage, not a target byte
-  order, and an unknown section kind round-trips without authority. The absent-entry sentinel gains authority only from one verified `WorkLifecycle` section.
+  28-byte header (`POLY`, version, `HAS_SECTIONS`, payload length, pages, entry, function and source counts), the domain records, then a section table keyed by kind, version and length. Integers are little-endian container storage, not a target byte
+  order, and an unknown section kind round-trips without authority.
 - **`executable/`, `pulley/`** — public executable v1 owns distinct ABI/linkage/relocation types plus a length-framed, private-opcode instruction stream. Pulley enters only at one-way compiler translation and never appears decoded/runtime. Functions hold name/linkage/calling convention/typed signature/framed instructions/relocations; data has a syscall-ID whose `NO_SYSCALL_ID` marks local definitions. Imports must name registered syscalls, have no code/relocation and match descriptors.
 - **Atomic table.** Upstream Pulley names no atomic and no fence, so PolyASM owns
   `323..=421`: 14 operations × 7 spellings, then the fence, an opcode derived from operation
@@ -28,19 +26,13 @@ cursor and buffer, `polyasm_supported_host!` rule 7's Linux x86_64/aarch64/riscv
   execution-authoritative lookup. A work `Table` holds the heap allocator pair and works
   sorted by identity, each five role indexes and a manifest; a loader dispatches numbers,
   never names.
-- **`native.rs`** — prelinked PIC sections for x86-64, AArch64 and RISC-V 64: an `unsafe
-extern "C" fn(*mut u8) -> u64` entry over a fixed 64-byte context (memory, data and stack
-  spans, the syscall thunk, host state) plus a static admission list; no runtime symbol or
-  relocation table.
 
 ## 2. `polyasm` — the bytecode
 
-`#![no_std]` with `alloc` over `polyasm-format` alone, re-exporting the container names
-and its `stable_enum!`. `std = []` gates no item, no dependency and no test.
+`#![no_std]` with `alloc` over `polyasm-format` alone, re-exporting the container names and its `stable_enum!`.
 
 - **`instruction.rs`** — the fixed 16-byte `#[repr(C)]` instruction: opcode, type, three
-  `u16` registers and an `i64` immediate, `UNUSED_REGISTER` marking an absent operand. Byte
-  order is opcode identity: load, store and the seven integer atomics — add, and, exchange,
+  `u16` registers and an `i64` immediate, `UNUSED_REGISTER` marking an absent operand. Byte order is opcode identity: load, store and the seven integer atomics — add, and, exchange,
   or, xor, load (`0x3d`, `0x55`), store (`0x3e`, `0x56`) — carry a little and a big
   spelling, so `Opcode::byte_order` is derived and no opcode means the machine's order.
 - **`model.rs`** — `Module` (pages, entry, functions, sources, sections) and `Function`
@@ -61,9 +53,7 @@ and its `stable_enum!`. `std = []` gates no item, no dependency and no test.
   Memory is fixed, so `MemoryGrow` is rejected. `PortableFallback` is cross-checked against
   exactly one `PolyasmExecutable` section — same entry and count, name for name, and an
   ABI-compatible or opaque-internal signature — and is that function's only instruction; Work-only modules may omit the ordinary entry, all others may not.
-- **`disassemble.rs`, `limits.rs`, `lib.rs`** — deterministic AI-readable text with no path
-  back, recovery being the compiler's; and the language constants, `PAGE_SIZE` 65 536 and
-  `LINEAR_MEMORY_BASE`.
+- **`disassemble.rs`, `limits.rs`, `lib.rs`** — deterministic AI-readable text with no path back, recovery being the compiler's; and the language constants, `PAGE_SIZE` 65 536 and `LINEAR_MEMORY_BASE`.
 
 ## 3. `polyasm::property` — the `Always` types
 
@@ -91,9 +81,8 @@ markers, 12 virtual `Architecture` types and the boards from the shared board ma
 
 ## 4. `polyasm-frontend` — Rust, C and C++ subsets
 
-`compile_rust`/`compile_c`/`compile_cpp` produce a verified `polyasm::Module` over `polyasm`
-and `wasm-direct-core` alone — no parser generator, generated runtime or build hook: target,
-device and telemetry decisions are downstream, and `Current` stands.
+`compile_rust`/`compile_c`/`compile_cpp` produce a verified `polyasm::Module` over `polyasm` and
+`wasm-direct-core` alone: target, device and telemetry decisions are downstream, and `Current` stands.
 
 - **Preprocessor.** `preprocess.rs` runs on the C and C++ entries alone, before
   tokenization: `#include` opens a unit through the caller's `IncludeResolver`, default
@@ -130,8 +119,7 @@ device and telemetry decisions are downstream, and `Current` stands.
 
 Bridges `polyasm-runtime`'s `Host`/`PortableHost` onto the linked `wasm-direct-core` runtime,
 owning no engine, placement or format knowledge beyond the syscall descriptors and ABI types;
-`map_result` is its only error translation, an unmapped category becoming `InvalidData`; tests consume the demo runner's public `epipe_cxl` provider through its crate boundary, never its source path.
-`lib.rs` declares the two repetitions once: `portable_host_override!`, `fixed_test_memory!`.
+`map_result` is its only error translation, an unmapped category becoming `InvalidData`. `lib.rs` declares the two repetitions once: `portable_host_override!`, `fixed_test_memory!`.
 
 - **`core_host.rs`** — `CoreAbi` receives guest offsets and a `dyn PortableGuestMemory`,
   never an ambient pointer, and the default `UnavailableCoreAbi` refuses everything.
@@ -157,11 +145,11 @@ owning no engine, placement or format knowledge beyond the syscall descriptors a
 `gateway/evidence.rs` accepts only `s3`, `get-http` or `log-filter-http` tags and, without
 basename authority, joins loaded bytes/request cell/actual completion/response oracle.
 Only `watcher.rs` chooses `.poly`/`.so`/`.wasm`; unchanged S3/HTTP guests share one gateway.
-wasm-direct-core has no suite feature; no-std gates cover abort/allocator, path/page and ePipe/runtime TLS. Node/NodeInstance closes zero-source Consumed; three no-std facades import protected pipe/FileSrc/Sha256Sum. CXL headers: host-only; PolyASM: no medium endian. foreign-lang-items keeps allocator/exports artifact-owned. fd Drop/close/transfer consumes once; borrow never closes. Futures pin pre-poll. Connect owns address, awaits POLLOUT, checks SO_ERROR. Const work::compiler_id("rpc","http") dispatches numerically.
+No-std gates cover abort/allocator, path/page and ePipe/runtime TLS. foreign-lang-items keeps allocator/exports artifact-owned. fd Drop/close/transfer consumes once; borrow never closes. Futures pin pre-poll. Const work::compiler_id("rpc","http") dispatches numerically.
 Nonzero poll/heap/I/O budgets form service_budget over one-query Workload and reset BudgetedCorePortableHost; required nonzero instructions-per-invocation sets Limits.fuel. The factory retains the module. First untagged alone measures a disposable lifecycle; tagged never. Cancellation drops future/lease. Handlers cache optimum, reset host, finish Dealloc/reinitialize, and evict errors. Hello v2/S3 v7 bind digest/optimum/typed output and ordered nonempty lane:target:engine:invocation:epoch:region:completion receipts; lane/engine counts differ from S3's four retained candidates/cells.
 
 Core `Filesystem` owns `rmdir_raw` on every eDMA: blocking `rmdir`, io_uring `UnlinkAt`+`AT_REMOVEDIR`, tokio delegating.
-Blocking dev/test eDMA: no EAGAIN self-wake; EBADF Err. I/O/accept leases one OFD; splice two. Syscalls use leases; poll(-1) dups. Cancel clears waker→eventfd→join. RAII permits=64; overflow EBUSY; exits return it. Connect owns OFD, waits. Runtime parks only for valid-target raw wakers; inbox lock+unpark closes pre/post-park/last-drop; else block_on fails. io_uring retries -EAGAIN; other negative CQEs Err.
+Blocking dev/test eDMA: no EAGAIN self-wake; EBADF Err. I/O/accept leases one OFD; splice two. Connect owns OFD, waits. io_uring retries -EAGAIN; other negative CQEs Err.
 
 Pre-Cargo: CARGO_INCREMENTAL=0. Python hashes sorted path+bytes for regular nonsymlink rustc/Cargo, sole driver/backend SO, paired host/PolyASM rlib/rmeta and sole host libstd SO; hardlinks valid. GUEST_TARGET: equal bytes reuse; change switches retained dir; post-PolyASM digest matches. Roles reuse crates. Exact sudo -n binds engine UID/capability/kernel+BPF fingerprints, probes routes/responses, pairs raw intervals; runners bind numeric foo/bench-empty, 42 and bytes.
 s3v4 owns signing; HTTP owns methods/body prefetch/URL serde/core paths. Content-Length streams exact raw bytes; only chunked transfer parses chunks. Artifact inference excludes pacing; route-client groups die at the 30s deadline. HTTP readiness/warmup/measured calls use monotonic()+30s; readiness=min(call,route). Client/gateway sessions/PGIDs separate; cleanup: TERM→KILL→communicate→group-gone.
@@ -192,12 +180,19 @@ or macro invocation, a null allocator and a looping panic handler — one artifa
 
 ## 8. Boundaries and rules
 
-- Dependencies run one way: `polyasm-format` → `polyasm` → `polyasm-frontend`,
-  `polyasm-runtime` → `polyasm-host` → the gateway. Only the gateway runs a program: no crate
-  selects a target or plans placement — the compiler, `polyasm-runtime` and `polyasm-cli` do.
-- No native byte order anywhere: opcode identity alone names one. No digest or checksum:
-  explicit magic, version, length and record checks reject every malformed container; only
-  `work::compiler_id` folds.
-- One crate/API owns each campaign schema/scalar ePipe provider/getrandom/rust build-helper/Cranelift wrapper flag/portable-atomic version/detect/outline/table/lock/macro/intrinsics/interrupt source; inclusions never reverse. No `libc`, external runtime, shell script, or verification-only crate/code path:
+- Only the gateway runs a program: no crate selects a target or plans placement — the
+  compiler, `polyasm-runtime` and `polyasm-cli` do.
+- No digest or checksum: only `work::compiler_id` folds.
+- Portability and performance are one property, never traded. One compiled unit emits every
+  Tier-1 target, every supported architecture and every board, and the same bytes then run
+  twice: pinned to the portable lane, and placed automatically. A lane is retained on its own
+  measured cost, never on a configured guess; placement proves its route optimal by exhaustive
+  fixed charge and takes a lane strictly cheaper than the portable one, so a fallback that both
+  stays available and still answers costs nothing while it is not the one that runs. Dropping
+  an emission, silencing the pinned portable run, routing off the proven minimum, losing the
+  strict margin over the portable lane, completing on a fallback, or changing the answer each
+  break the property alone; the gate's `portable` record carries both wall clocks and the lane
+  set that prove none did.
+- No `libc`, external runtime, shell script, or verification-only crate/code path:
   `wasm-direct-core` is the only operating-system boundary, reached through an explicit
   `polyasm-host` provider whose features are named one by one, never a suite such as `std`.

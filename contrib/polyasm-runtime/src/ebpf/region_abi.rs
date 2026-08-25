@@ -19,7 +19,7 @@ use crate::{
 pub(super) struct UserRegionAbi {
     parameter_count: u8,
     parameters: [Option<(u8, u64)>; USER_EBPF_MAX_PARAMETERS],
-    result: Option<polyasm::ValueType>,
+    result: Option<::polyasm::ValueType>,
 }
 
 impl UserRegionAbi {
@@ -111,15 +111,15 @@ fn canonical_bits(ty: GraphValueType, bits: u64, block: u32) -> Result<u64> {
     }
 }
 
-fn compiler_error(kind: polyasm_compiler::ErrorKind, block: u32) -> Error {
+fn compiler_error(kind: ::polyasm_compiler::ErrorKind, block: u32) -> Error {
     let kind = match kind {
-        polyasm_compiler::ErrorKind::OpenEbpfRegion => {
+        ::polyasm_compiler::ErrorKind::OpenEbpfRegion => {
             ErrorKind::OpenEbpfRegion
         }
-        polyasm_compiler::ErrorKind::UnsupportedEbpfAbiType => {
+        ::polyasm_compiler::ErrorKind::UnsupportedEbpfAbiType => {
             ErrorKind::UnsupportedEbpfAbiType
         }
-        polyasm_compiler::ErrorKind::UnsupportedEbpfArity => {
+        ::polyasm_compiler::ErrorKind::UnsupportedEbpfArity => {
             ErrorKind::UnsupportedEbpfArity
         }
         _ => ErrorKind::InvalidModule,
@@ -132,14 +132,14 @@ const fn error(kind: ErrorKind, block: u32) -> Error {
     Error::new(kind, u32::MAX, block)
 }
 
-const fn runtime_type(ty: GraphValueType) -> polyasm::ValueType {
+const fn runtime_type(ty: GraphValueType) -> ::polyasm::ValueType {
     match ty {
-        GraphValueType::F32 => polyasm::ValueType::F32,
-        GraphValueType::F64 => polyasm::ValueType::F64,
-        GraphValueType::I32 => polyasm::ValueType::I32,
-        GraphValueType::I64 => polyasm::ValueType::I64,
-        GraphValueType::U32 => polyasm::ValueType::U32,
-        GraphValueType::U64 => polyasm::ValueType::U64,
+        GraphValueType::F32 => ::polyasm::ValueType::F32,
+        GraphValueType::F64 => ::polyasm::ValueType::F64,
+        GraphValueType::I32 => ::polyasm::ValueType::I32,
+        GraphValueType::I64 => ::polyasm::ValueType::I64,
+        GraphValueType::U32 => ::polyasm::ValueType::U32,
+        GraphValueType::U64 => ::polyasm::ValueType::U64,
     }
 }
 
@@ -149,8 +149,9 @@ mod tests {
 
     use polyasm_compiler::graph::{Function, Signature, ValueType};
 
-    use super::UserRegionAbi;
     use crate::{ErrorKind, Value};
+
+    use super::UserRegionAbi;
 
     #[test]
     fn binds_integer_and_canonical_boolean_values_in_signature_order() {

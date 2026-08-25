@@ -295,7 +295,7 @@ impl AlwaysScope {
 
     /// Returns the exact nonempty half-open PC range recorded for a statement.
     #[inline]
-    pub const fn range(&self) -> Option<core::ops::Range<u32>> {
+    pub const fn range(&self) -> Option<::core::ops::Range<u32>> {
         match self.kind {
             AlwaysScopeKind::StatementRange => {
                 Some(self.block..self.instruction)
@@ -436,18 +436,6 @@ impl Function {
         &self.params
     }
 
-    /// Appends an optimization hint.
-    #[inline]
-    pub fn push_hint(&mut self, hint: Hint) {
-        self.hints.push(hint)
-    }
-
-    /// Preserves one compiler-issued function, closure, or statement marker.
-    #[inline]
-    pub fn push_always_scope(&mut self, scope: AlwaysScope) {
-        self.always_scopes.push(scope)
-    }
-
     /// Preserves the whole [`crate::always_scopes`] partition at once, with
     /// `root` reported for the callable and every stable bit per statement.
     ///
@@ -470,6 +458,12 @@ impl Function {
         true
     }
 
+    /// Preserves one compiler-issued function, closure, or statement marker.
+    #[inline]
+    pub fn push_always_scope(&mut self, scope: AlwaysScope) {
+        self.always_scopes.push(scope)
+    }
+
     /// Appends a compiler-authored lexical source scope.
     #[inline]
     pub fn push_debug_scope(&mut self, scope: DebugScope) {
@@ -480,6 +474,12 @@ impl Function {
     #[inline]
     pub fn push_debug_variable(&mut self, variable: DebugVariable) {
         self.debug_variables.push(variable)
+    }
+
+    /// Appends an optimization hint.
+    #[inline]
+    pub fn push_hint(&mut self, hint: Hint) {
+        self.hints.push(hint)
     }
 
     /// Appends a debug location.
@@ -567,17 +567,17 @@ impl Module {
         index
     }
 
-    /// Appends source debug information and returns its stable index.
-    pub fn push_source(&mut self, source: Source) -> u32 {
-        let index = self.sources.len() as u32;
-        self.sources.push(source);
-        index
-    }
-
     /// Appends an executable or metadata section.
     pub fn push_section(&mut self, section: Section) -> u32 {
         let index = self.sections.len() as u32;
         self.sections.push(section);
+        index
+    }
+
+    /// Appends source debug information and returns its stable index.
+    pub fn push_source(&mut self, source: Source) -> u32 {
+        let index = self.sources.len() as u32;
+        self.sources.push(source);
         index
     }
 

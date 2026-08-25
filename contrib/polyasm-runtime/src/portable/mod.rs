@@ -55,7 +55,7 @@ pub struct PortableArtifact {
     data: Vec<u8>,
     entry: Option<u32>,
     imports: Vec<Id>,
-    lifecycle: Option<polyasm_format::work::Table>,
+    lifecycle: Option<::polyasm_format::work::Table>,
     pages: u32,
     program: Program,
     read_only: Vec<Range<usize>>,
@@ -96,7 +96,7 @@ impl PortableArtifact {
 
     fn from_sections(
         header: Header,
-        sections: &[polyasm_format::Section],
+        sections: &[::polyasm_format::Section],
     ) -> Result<Self> {
         let pages = header.memory_pages();
         if !private_stack_pages(pages) {
@@ -136,6 +136,36 @@ impl PortableArtifact {
         )
     }
 
+    /// Returns the closed numeric host-operation inventory.
+    #[inline]
+    pub fn imports(&self) -> &[Id] {
+        &self.imports
+    }
+
+    /// Instantiates the artifact over an exact fixed allocation.
+    pub fn instantiate<M, H>(
+        &self,
+        memory: M,
+        host: H,
+    ) -> Result<PortableInstance<M, H>>
+    where
+        M: FixedMemory,
+        H: PortableHost,
+    {
+        self.validate_host(&host)?;
+        Ok(PortableInstance {
+            entry: self.entry,
+            host,
+            memory: Memory::new(
+                memory,
+                self.pages,
+                &self.data,
+                &self.read_only,
+            )?,
+            program: self.program.clone(),
+        })
+    }
+
     pub(crate) fn invoke_domain_record<M, H>(
         &self,
         memory: &mut Memory<M>,
@@ -165,45 +195,15 @@ impl PortableArtifact {
         )
     }
 
-    /// Instantiates the artifact over an exact fixed allocation.
-    pub fn instantiate<M, H>(
-        &self,
-        memory: M,
-        host: H,
-    ) -> Result<PortableInstance<M, H>>
-    where
-        M: FixedMemory,
-        H: PortableHost,
-    {
-        self.validate_host(&host)?;
-        Ok(PortableInstance {
-            entry: self.entry,
-            host,
-            memory: Memory::new(
-                memory,
-                self.pages,
-                &self.data,
-                &self.read_only,
-            )?,
-            program: self.program.clone(),
-        })
+    #[inline]
+    fn lifecycle(&self) -> Option<&::polyasm_format::work::Table> {
+        self.lifecycle.as_ref()
     }
 
     /// Returns the fixed linear-memory page count.
     #[inline]
     pub const fn memory_pages(&self) -> u32 {
         self.pages
-    }
-
-    /// Returns the closed numeric host-operation inventory.
-    #[inline]
-    pub fn imports(&self) -> &[Id] {
-        &self.imports
-    }
-
-    #[inline]
-    fn lifecycle(&self) -> Option<&polyasm_format::work::Table> {
-        self.lifecycle.as_ref()
     }
 
     fn validate_host(&self, host: &impl PortableHost) -> Result<()> {
@@ -243,6 +243,18 @@ where
     M: FixedMemory,
     H: PortableHost,
 {
+    /// Returns the numeric host provider.
+    #[inline]
+    pub const fn host(&self) -> &H {
+        &self.host
+    }
+
+    /// Returns the numeric host provider mutably.
+    #[inline]
+    pub fn host_mut(&mut self) -> &mut H {
+        &mut self.host
+    }
+
     /// Invokes the linked entry function.
     pub fn invoke_entry(
         &mut self,
@@ -292,18 +304,6 @@ where
     pub fn memory_mut(&mut self) -> &mut dyn PortableGuestMemory {
         &mut self.memory
     }
-
-    /// Returns the numeric host provider.
-    #[inline]
-    pub const fn host(&self) -> &H {
-        &self.host
-    }
-
-    /// Returns the numeric host provider mutably.
-    #[inline]
-    pub fn host_mut(&mut self) -> &mut H {
-        &mut self.host
-    }
 }
 
 fn validate_host_calls(program: &Program, imports: &[Id]) -> Result<()> {
@@ -335,10 +335,11 @@ mod tests {
         RelocationKind, RelocationTarget, ScalarType,
     };
 
-    use super::*;
     use crate::{
         Interpreter, Value, memory::LinearMemory, syscall::UnsupportedHost,
     };
+
+    use super::*;
 
     fn explicit_function(
         name: &str,

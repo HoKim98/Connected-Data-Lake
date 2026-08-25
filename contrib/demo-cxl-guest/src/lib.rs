@@ -240,7 +240,7 @@ unsafe fn ring_produce(
         if spins >= SPIN_CAP {
             bail!(TimedOut, "ring full: consumer stalled");
         }
-        core::hint::spin_loop();
+        ::core::hint::spin_loop();
     }
 
     let slot = unsafe { slot_at(base, off, slot_bytes, ring_slots, tail) };
@@ -276,7 +276,7 @@ unsafe fn ring_wait(base: *mut u8, off: u64) -> Result<u64> {
         if spins >= SPIN_CAP {
             bail!(TimedOut, "ring empty: peer stalled");
         }
-        core::hint::spin_loop();
+        ::core::hint::spin_loop();
     }
 }
 
@@ -324,7 +324,7 @@ unsafe fn ring_produce_pattern(
         if spins >= SPIN_CAP {
             bail!(TimedOut, "ring full: consumer stalled");
         }
-        core::hint::spin_loop();
+        ::core::hint::spin_loop();
     }
 
     let slot = unsafe { slot_at(base, off, slot_bytes, ring_slots, tail) };
@@ -679,7 +679,7 @@ pub async fn cxl_share(
     }
 
     let share: ShareFn =
-        unsafe { core::mem::transmute::<usize, ShareFn>(share_fn as usize) };
+        unsafe { ::core::mem::transmute::<usize, ShareFn>(share_fn as usize) };
     let win = share(window_off as u64, shared_len as u64);
     if win == 0 {
         bail!(Other, "host refused the dynamic share request");

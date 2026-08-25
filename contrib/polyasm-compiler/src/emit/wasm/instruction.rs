@@ -264,7 +264,7 @@ pub(super) fn emit_instruction(
                 markers.atomics,
                 |offset| (offset, *operator, *width, *order),
                 if operator.defines_destination() {
-                    core::slice::from_ref(dst)
+                    ::core::slice::from_ref(dst)
                 } else {
                     &[]
                 }

@@ -856,7 +856,7 @@ where
         function: u32,
         block: u32,
     ) -> Result<(
-        polyasm_compiler::ActivationIdentity,
+        ::polyasm_compiler::ActivationIdentity,
         Option<String>,
         Option<ExecutionScope>,
         Target,

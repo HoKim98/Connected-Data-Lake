@@ -8,6 +8,11 @@ version.workspace = true
 
 [features]
 default = ["wasmtime"]
+# `std` gates no item and is never enabled by default: this host runner
+# draws on `wasm-direct-core` through the per-functionality features
+# listed in `[dependencies]`, and `clap` is pinned to its own `std`
+# outright.  The `wasm-direct-core` `std` suite is never forwarded.
+std = []
 polyasm = [
     "dep:polyasm-host",
     "dep:polyasm-runtime",
@@ -15,7 +20,7 @@ polyasm = [
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 [dependencies]
-clap = { version = "=4.6", features = [
+clap = { version = "=4.6", default-features = false, features = [
     "color",
     "derive",
     "env",
@@ -26,10 +31,11 @@ clap = { version = "=4.6", features = [
     "unicode",
     "usage",
 ] }
-polyasm-host = { path = "../../polyasm-host", optional = true, features = [
+polyasm-host = { path = "../../polyasm-host", default-features = false, optional = true, features = [
     "runtime",
 ] }
-polyasm-runtime = { path = "../../polyasm-runtime", optional = true, features = [
+polyasm-runtime = { path = "../../polyasm-runtime", default-features = false, optional = true, features = [
+    "jit",
     "portable",
 ] }
 wasm-direct-core = { path = "../../../crates/wasm-direct-core", default-features = false, features = [

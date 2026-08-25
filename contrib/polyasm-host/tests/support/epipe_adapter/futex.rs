@@ -1,3 +1,9 @@
+use std::{
+    env, fs,
+    process::Command,
+    time::{Duration, Instant},
+};
+
 use super::guest::GuestArguments;
 use super::profile::{
     current_process_group, descendant_identities, enable_child_subreaper,
@@ -5,7 +11,7 @@ use super::profile::{
     spawn_inherited_child, terminate_child, terminate_descendants,
     wait_child_until,
 };
-use super::*;
+use super::required_path;
 
 pub(super) fn run_futex_supervisor() -> Result<(), String> {
     enable_child_subreaper()?;
@@ -32,12 +38,12 @@ pub(super) fn run_futex_supervisor() -> Result<(), String> {
     let deadline = Instant::now()
         .checked_add(Duration::from_millis(arguments.timeout_ms))
         .ok_or_else(|| String::from("futex peer deadline overflow"))?;
-    let group = current_process_group(std::process::id())?;
+    let group = current_process_group(::std::process::id())?;
     if group <= 0 {
         return Err(String::from("futex process group is not positive"));
     }
     let baseline_group = process_group_identities(group)?;
-    let baseline_descendants = descendant_identities(std::process::id())?;
+    let baseline_descendants = descendant_identities(::std::process::id())?;
     if !baseline_descendants.is_empty() {
         return Err(format!(
             "futex supervisor began with descendants: {baseline_descendants:?}"
@@ -82,7 +88,10 @@ pub(super) fn run_futex_supervisor() -> Result<(), String> {
         Ok(consumer) => consumer,
         Err(error) => {
             terminate_child(&mut producer, "futex producer")?;
-            terminate_descendants(std::process::id(), Duration::from_secs(1))?;
+            terminate_descendants(
+                ::std::process::id(),
+                Duration::from_secs(1),
+            )?;
             return Err(error);
         }
     };
@@ -91,7 +100,7 @@ pub(super) fn run_futex_supervisor() -> Result<(), String> {
     {
         terminate_child(&mut consumer, "futex consumer")?;
         terminate_child(&mut producer, "futex producer")?;
-        terminate_descendants(std::process::id(), Duration::from_secs(1))?;
+        terminate_descendants(::std::process::id(), Duration::from_secs(1))?;
         return Err(String::from(
             "futex supervisor and both peers do not share one process group",
         ));
@@ -102,7 +111,7 @@ pub(super) fn run_futex_supervisor() -> Result<(), String> {
             Err(error) => {
                 terminate_child(&mut producer, "futex producer")?;
                 terminate_descendants(
-                    std::process::id(),
+                    ::std::process::id(),
                     Duration::from_secs(1),
                 )?;
                 return Err(error);
@@ -110,7 +119,7 @@ pub(super) fn run_futex_supervisor() -> Result<(), String> {
         };
     if !consumer_status.success() {
         terminate_child(&mut producer, "futex producer")?;
-        terminate_descendants(std::process::id(), Duration::from_secs(1))?;
+        terminate_descendants(::std::process::id(), Duration::from_secs(1))?;
         return Err(format!("futex consumer failed: {consumer_status}"));
     }
     let producer_status =
@@ -118,19 +127,19 @@ pub(super) fn run_futex_supervisor() -> Result<(), String> {
             Ok(status) => status,
             Err(error) => {
                 terminate_descendants(
-                    std::process::id(),
+                    ::std::process::id(),
                     Duration::from_secs(1),
                 )?;
                 return Err(error);
             }
         };
     if !producer_status.success() {
-        terminate_descendants(std::process::id(), Duration::from_secs(1))?;
+        terminate_descendants(::std::process::id(), Duration::from_secs(1))?;
         return Err(format!("futex producer failed: {producer_status}"));
     }
     reap_adopted_children()?;
     let final_group = process_group_identities(group)?;
-    let final_descendants = descendant_identities(std::process::id())?;
+    let final_descendants = descendant_identities(::std::process::id())?;
     if final_group != baseline_group || !final_descendants.is_empty() {
         return Err(format!(
             "futex process tree leaked or reused identities: baseline={baseline_group:?} final={final_group:?} descendants={final_descendants:?}"

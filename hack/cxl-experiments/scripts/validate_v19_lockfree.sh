@@ -18,7 +18,7 @@
 # (the checked handshake has no mutual-exclusion flag at all).
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"
 GUEST="${GUEST:-$REPO/target/release/libdemo_cxl_guest.so}"
 OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"

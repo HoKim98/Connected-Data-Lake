@@ -83,8 +83,8 @@ fn emits_assembles_and_executes_every_tier2_and_tier3_target() {
         format!("{EXPECTED_RESULT}\n")
     );
 
-    let module = polyasm::decode(&fs::read(&bytecode).unwrap()).unwrap();
-    polyasm::verify(&module).unwrap();
+    let module = ::polyasm::decode(&fs::read(&bytecode).unwrap()).unwrap();
+    ::polyasm::verify(&module).unwrap();
     let graph = lower_module(&module).unwrap();
     let entry = graph.entry.unwrap() as usize;
     let function = &graph.functions[entry];
@@ -413,7 +413,7 @@ fn run_optional(command: &mut Command, context: &str) -> Option<Output> {
             );
             Some(output)
         }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) if error.kind() == ::std::io::ErrorKind::NotFound => None,
         Err(error) => panic!("could not run {context}: {error}"),
     }
 }
@@ -429,15 +429,15 @@ impl TemporaryDirectory {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
-            let path = std::env::temp_dir().join(format!(
+            let path = ::std::env::temp_dir().join(format!(
                 "polyasm-tier2-{}-{}",
-                std::process::id(),
+                ::std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error)
-                    if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    if error.kind() == ::std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
                     panic!("failed to create temporary directory: {error}")
                 }

@@ -85,45 +85,45 @@ fn independently_places_float_and_integer_subgraphs() {
 #[test]
 fn compiler_statement_boundary_retains_an_eligible_region_inside_a_rejected_function()
  {
-    let mut bytecode = polyasm::Function::new(
+    let mut bytecode = ::polyasm::Function::new(
         "mixed-statement",
         vec![],
-        Some(polyasm::ValueType::U32),
-        vec![polyasm::ValueType::F32, polyasm::ValueType::U32],
+        Some(::polyasm::ValueType::U32),
+        vec![::polyasm::ValueType::F32, ::polyasm::ValueType::U32],
         vec![
-            polyasm::Instruction::constant(
-                polyasm::ValueType::F32,
+            ::polyasm::Instruction::constant(
+                ::polyasm::ValueType::F32,
                 0,
                 i64::from(1.0_f32.to_bits()),
             ),
-            polyasm::Instruction::constant(polyasm::ValueType::U32, 1, 42),
-            polyasm::Instruction::return_(polyasm::ValueType::U32, 1),
+            ::polyasm::Instruction::constant(::polyasm::ValueType::U32, 1, 42),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::U32, 1),
         ],
     );
-    bytecode.push_always_scope(polyasm::AlwaysScope::new(
-        polyasm::AlwaysScopeKind::Function,
+    bytecode.push_always_scope(::polyasm::AlwaysScope::new(
+        ::polyasm::AlwaysScopeKind::Function,
         u32::MAX,
         u32::MAX,
-        polyasm::ALWAYS_CAPABILITY_MASK & !Capability::Ebpf.bit(),
+        ::polyasm::ALWAYS_CAPABILITY_MASK & !Capability::Ebpf.bit(),
     ));
-    bytecode.push_always_scope(polyasm::AlwaysScope::new(
-        polyasm::AlwaysScopeKind::Statement,
+    bytecode.push_always_scope(::polyasm::AlwaysScope::new(
+        ::polyasm::AlwaysScopeKind::Statement,
         0,
         0,
         0,
     ));
-    bytecode.push_always_scope(polyasm::AlwaysScope::new(
-        polyasm::AlwaysScopeKind::Statement,
+    bytecode.push_always_scope(::polyasm::AlwaysScope::new(
+        ::polyasm::AlwaysScopeKind::Statement,
         0,
         1,
         0,
     ));
-    bytecode.push_always_scope(polyasm::AlwaysScope::statement_range(
+    bytecode.push_always_scope(::polyasm::AlwaysScope::statement_range(
         1,
         2,
-        polyasm::ALWAYS_CAPABILITY_MASK,
+        ::polyasm::ALWAYS_CAPABILITY_MASK,
     ));
-    let mut module = polyasm::Module::new(1);
+    let mut module = ::polyasm::Module::new(1);
     let entry = module.push_function(bytecode);
     module.set_entry(entry);
 
@@ -172,7 +172,7 @@ fn closed_region_preserves_consecutive_user_ebpf_syscall_registers() {
                 value: Immediate::U64(16),
             },
             Instruction::Syscall {
-                number: polyasm::Syscall::EpipeSend as u16,
+                number: ::polyasm::Syscall::EpipeSend as u16,
                 args: vec![0, 1, 2],
                 results: vec![3],
             },
@@ -248,7 +248,7 @@ fn partition_preserves_memory_upper_bound_proof() {
     function.registers.push(ValueType::U32);
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Load {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             ty: ValueType::U32,
             width: MemoryWidth::U32,
             dst: 1,
@@ -288,7 +288,7 @@ fn memory_context_preserves_native_placement() {
     function.registers.push(ValueType::U64);
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Load {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             ty: ValueType::U64,
             width: MemoryWidth::U64,
             dst: 0,
@@ -326,25 +326,25 @@ fn memory_context_preserves_native_placement() {
 
 #[test]
 fn verified_calls_retain_the_mandatory_wasm_fallback() {
-    let mut module = polyasm::Module::new(1);
+    let mut module = ::polyasm::Module::new(1);
     module.push_function(explicit_function(
         "callee",
         vec![],
-        Some(polyasm::ValueType::I32),
-        vec![polyasm::ValueType::I32],
+        Some(::polyasm::ValueType::I32),
+        vec![::polyasm::ValueType::I32],
         vec![
-            polyasm::Instruction::constant(polyasm::ValueType::I32, 0, 7),
-            polyasm::Instruction::return_(polyasm::ValueType::I32, 0),
+            ::polyasm::Instruction::constant(::polyasm::ValueType::I32, 0, 7),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::I32, 0),
         ],
     ));
     let entry = module.push_function(explicit_function(
         "caller",
         vec![],
-        Some(polyasm::ValueType::I32),
-        vec![polyasm::ValueType::I32],
+        Some(::polyasm::ValueType::I32),
+        vec![::polyasm::ValueType::I32],
         vec![
-            polyasm::Instruction::call(polyasm::ValueType::I32, 0, 0, 0, 0),
-            polyasm::Instruction::return_(polyasm::ValueType::I32, 0),
+            ::polyasm::Instruction::call(::polyasm::ValueType::I32, 0, 0, 0, 0),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::I32, 0),
         ],
     ));
     module.set_entry(entry);

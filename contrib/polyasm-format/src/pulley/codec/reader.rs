@@ -133,17 +133,17 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     if defined != syscall_id.is_none() {
         return Err(cursor.error(ErrorKind::InvalidSection));
     }
-    Ok(Function {
-        alignment,
-        call_conv,
-        code,
-        linkage,
+    Ok(Function::decoded(
         name,
+        linkage,
+        call_conv,
         params,
-        relocations,
         returns,
+        alignment,
+        code,
+        relocations,
         syscall_id,
-    })
+    ))
 }
 
 fn decode_data(cursor: &mut Cursor<'_>) -> Result<Data> {
@@ -160,15 +160,15 @@ fn decode_data(cursor: &mut Cursor<'_>) -> Result<Data> {
     let name = cursor.string(name_len)?;
     let bytes = cursor.take(bytes_len)?.to_vec();
     let relocations = decode_relocations(cursor, relocation_count)?;
-    Ok(Data {
-        alignment,
-        bytes,
-        linkage,
+    Ok(Data::new(
         name,
+        linkage,
+        alignment,
+        flags & 2 != 0,
+        flags & 4 != 0,
+        bytes,
         relocations,
-        tls: flags & 4 != 0,
-        writable: flags & 2 != 0,
-    })
+    ))
 }
 
 fn decode_params(

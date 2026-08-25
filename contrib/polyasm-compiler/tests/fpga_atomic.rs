@@ -24,7 +24,9 @@ fn every_board_executes_chained_u32_and_u64_atomics() {
     for &target in FPGA_TARGET_NAMES {
         let board = FpgaBoard::from_target(target).unwrap();
         for width in [MemoryWidth::U32, MemoryWidth::U64] {
-            for order in [polyasm::ByteOrder::Little, polyasm::ByteOrder::Big] {
+            for order in
+                [::polyasm::ByteOrder::Little, ::polyasm::ByteOrder::Big]
+            {
                 let function = chained_atomic_function(width, order);
                 let report = FunctionAnalyzer
                     .analyze(
@@ -173,12 +175,12 @@ fn atomic_function(
     let dst = if operator.defines_destination() {
         params.len() as u16
     } else {
-        polyasm::UNUSED_REGISTER
+        ::polyasm::UNUSED_REGISTER
     };
     let src = if operator.reads_source() {
         0
     } else {
-        polyasm::UNUSED_REGISTER
+        ::polyasm::UNUSED_REGISTER
     };
     let mut function = Function::new(
         "atomic",
@@ -195,7 +197,7 @@ fn atomic_function(
     };
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Atomic {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             operator,
             width,
             dst,
@@ -210,7 +212,7 @@ fn atomic_function(
 
 fn chained_atomic_function(
     width: MemoryWidth,
-    order: polyasm::ByteOrder,
+    order: ::polyasm::ByteOrder,
 ) -> Function {
     let (name, ty, address, five, nine) = match width {
         MemoryWidth::U32 => (
@@ -281,7 +283,7 @@ fn chained_atomic_function(
 fn simulate(
     target: &str,
     width: MemoryWidth,
-    order: polyasm::ByteOrder,
+    order: ::polyasm::ByteOrder,
     expected_cycles: u64,
     verilog: &str,
 ) {
@@ -293,23 +295,23 @@ fn simulate(
     let module_name =
         format!("polyasm_{}_atomic_{width_name}", target.replace('-', "_"));
     let (output_width, initial, final_value) = match (width, order) {
-        (MemoryWidth::U32, polyasm::ByteOrder::Little) => {
+        (MemoryWidth::U32, ::polyasm::ByteOrder::Little) => {
             (32, "64'h00000007feedbeef", "64'h00000009feedbeef")
         }
-        (MemoryWidth::U32, polyasm::ByteOrder::Big) => {
+        (MemoryWidth::U32, ::polyasm::ByteOrder::Big) => {
             (32, "64'h07000000feedbeef", "64'h09000000feedbeef")
         }
-        (MemoryWidth::U64, polyasm::ByteOrder::Little) => {
+        (MemoryWidth::U64, ::polyasm::ByteOrder::Little) => {
             (64, "64'h0000000000000007", "64'h0000000000000009")
         }
-        (MemoryWidth::U64, polyasm::ByteOrder::Big) => {
+        (MemoryWidth::U64, ::polyasm::ByteOrder::Big) => {
             (64, "64'h0700000000000000", "64'h0900000000000000")
         }
         (MemoryWidth::U8 | MemoryWidth::U16, _) => unreachable!(),
     };
     let order_name = match order {
-        polyasm::ByteOrder::Little => "little",
-        polyasm::ByteOrder::Big => "big",
+        ::polyasm::ByteOrder::Little => "little",
+        ::polyasm::ByteOrder::Big => "big",
     };
     let testbench = format!(
         r#"{verilog}
@@ -360,9 +362,9 @@ endmodule
 "#,
         output_width_minus_one = output_width - 1,
     );
-    let simulation = std::env::temp_dir().join(format!(
+    let simulation = ::std::env::temp_dir().join(format!(
         "polyasm-fpga-atomic-{}-{target}-{width_name}-{order_name}",
-        std::process::id(),
+        ::std::process::id(),
     ));
     compile(&testbench, &simulation);
     let output = Command::new("vvp")

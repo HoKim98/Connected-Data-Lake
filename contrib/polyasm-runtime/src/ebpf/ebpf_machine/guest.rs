@@ -74,7 +74,7 @@ impl<'code, 'context> Machine<'code, 'context> {
             unsafe { self.context.memory.as_slice().as_ptr().add(start) };
         let mut bytes = [0_u8; 8];
         unsafe {
-            core::ptr::copy_nonoverlapping(source, bytes.as_mut_ptr(), width)
+            ::core::ptr::copy_nonoverlapping(source, bytes.as_mut_ptr(), width)
         };
         match order {
             ByteOrder::Little => u64::from_le_bytes(bytes),
@@ -98,7 +98,7 @@ impl<'code, 'context> Machine<'code, 'context> {
         };
         let (bytes, start) = guest_bytes(value, width, order);
         unsafe {
-            core::ptr::copy_nonoverlapping(
+            ::core::ptr::copy_nonoverlapping(
                 bytes.as_ptr().add(start),
                 destination,
                 width,
@@ -134,7 +134,7 @@ fn guest_range(
     memory_len: usize,
     block: u32,
     pc: usize,
-) -> Result<core::ops::Range<usize>> {
+) -> Result<::core::ops::Range<usize>> {
     let start = usize::try_from(address).map_err(|_| {
         Error::new(ErrorKind::MemoryOutOfBounds, block, pc as u32)
     })?;

@@ -22,8 +22,16 @@ crate-type = ["cdylib", "rlib", "staticlib"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
+[features]
+default = []
+# `std` gates nothing: `lib.rs` is `#![no_std]` and only exercises the
+# wasm-direct-core allocator, so `alloc` and `panic` are the only
+# wasm-direct-core features it needs.  Forwarding to `wasm-direct-core/std`
+# would pull the whole suite and replace the allocator under test.
+std = []
+
 [dependencies]
-wasm-direct-core = { path = "../wasm-direct-core", default-features = false, features = [
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
     "alloc",
     "panic",
 ] }

@@ -169,8 +169,8 @@ pub(crate) fn syscall_types(
     number: u16,
     args: &[Register],
     results: &[Register],
-) -> Result<(polyasm::Syscall, Register)> {
-    let syscall = polyasm::Syscall::from_number(number)
+) -> Result<(::polyasm::Syscall, Register)> {
+    let syscall = ::polyasm::Syscall::from_number(number)
         .ok_or(Error::new(ErrorKind::InvalidImmediate))?;
     let valid_args = args.len() == syscall.parameters().len()
         && args.iter().zip(syscall.parameters()).all(

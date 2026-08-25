@@ -1,10 +1,88 @@
+use std::{
+    env,
+    ffi::CString,
+    fs,
+    fs::{File, OpenOptions},
+    io::{Read, Write},
+    mem::size_of,
+    os::unix::process::CommandExt,
+    os::{
+        fd::{AsRawFd, FromRawFd, RawFd},
+        unix::ffi::OsStrExt,
+    },
+    process::{Child, Command, ExitStatus, Stdio},
+    thread,
+    time::{Duration, Instant},
+};
+
 use super::guest::GuestArguments;
-use super::*;
+use super::{optional_environment_u64, required_environment, required_path};
+
+const LANDLOCK_ACCESS_FS_WRITE_FILE: u64 = 1 << 1;
+const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1 << 0;
+const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
+const LANDLOCK_RULE_SHA256: &str =
+    "9f876b70d54aeb94025599650f90ee799b1b40d007cd551210c6b6b04480200e";
+const PROFILE_F_GETFD: i32 = 1;
+const PROFILE_F_GETFL: i32 = 3;
+const PROFILE_F_SETFD: i32 = 2;
+const PROFILE_FD_CLOEXEC: i32 = 1;
+const PROFILE_O_ACCMODE: i32 = 3;
+const PROFILE_O_CLOEXEC: i32 = 0o2_000_000;
+const PROFILE_O_PATH: i32 = 0o10_000_000;
+const PROFILE_O_RDWR: i32 = 2;
+const PROFILE_O_WRONLY: i32 = 1;
+const PROFILE_PR_SET_NO_NEW_PRIVS: i32 = 38;
+const PROFILE_SYS_LANDLOCK_ADD_RULE: isize = 445;
+const PROFILE_SYS_LANDLOCK_CREATE_RULESET: isize = 444;
+const PROFILE_SYS_LANDLOCK_RESTRICT_SELF: isize = 446;
+
+unsafe extern "C" {
+    fn fcntl(fd: i32, command: i32, ...) -> i32;
+    fn geteuid() -> u32;
+    fn kill(pid: i32, signal: i32) -> i32;
+    fn open(path: *const i8, flags: i32, ...) -> i32;
+    fn prctl(option: i32, ...) -> i32;
+    fn syscall(number: isize, ...) -> isize;
+    fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
+}
+
+unsafe fn profile_fcntl(fd: i32, command: i32, argument: i32) -> i32 {
+    unsafe { fcntl(fd, command, argument) }
+}
+
+unsafe fn profile_geteuid() -> u32 {
+    unsafe { geteuid() }
+}
+
+unsafe fn profile_open(path: *const i8, flags: i32) -> i32 {
+    unsafe { open(path, flags) }
+}
+
+unsafe fn profile_prctl(
+    option: i32,
+    first: usize,
+    second: usize,
+    third: usize,
+    fourth: usize,
+) -> i32 {
+    unsafe { prctl(option, first, second, third, fourth) }
+}
+
+unsafe fn profile_syscall(
+    number: isize,
+    first: isize,
+    second: isize,
+    third: isize,
+    fourth: isize,
+) -> isize {
+    unsafe { syscall(number, first, second, third, fourth) }
+}
 
 struct ProfileChild {
     child: Child,
-    stderr: thread::JoinHandle<std::io::Result<Vec<u8>>>,
-    stdout: thread::JoinHandle<std::io::Result<Vec<u8>>>,
+    stderr: thread::JoinHandle<::std::io::Result<Vec<u8>>>,
+    stdout: thread::JoinHandle<::std::io::Result<Vec<u8>>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -32,7 +110,7 @@ impl ProfileChild {
         unsafe {
             command.pre_exec(move || {
                 if profile_prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 {
-                    return Err(std::io::Error::last_os_error());
+                    return Err(::std::io::Error::last_os_error());
                 }
                 apply_current_affinity(&cpus)
             });
@@ -176,12 +254,12 @@ pub(super) fn run_profile_supervisor() -> Result<(), String> {
     let child_deadline = Instant::now()
         .checked_add(timeout)
         .ok_or_else(|| String::from("profile child deadline overflow"))?;
-    let group = current_process_group(std::process::id())?;
+    let group = current_process_group(::std::process::id())?;
     if group <= 0 {
         return Err(String::from("profile process group is not positive"));
     }
     let baseline = process_group_identities(group)?;
-    let baseline_descendants = descendant_identities(std::process::id())?;
+    let baseline_descendants = descendant_identities(::std::process::id())?;
     if !baseline_descendants.is_empty() {
         return Err(format!(
             "profile supervisor began with descendants: {baseline_descendants:?}"
@@ -224,7 +302,7 @@ pub(super) fn run_profile_supervisor() -> Result<(), String> {
             Err(error) => {
                 producer.terminate()?;
                 terminate_descendants(
-                    std::process::id(),
+                    ::std::process::id(),
                     Duration::from_secs(1),
                 )?;
                 return Err(error);
@@ -236,31 +314,35 @@ pub(super) fn run_profile_supervisor() -> Result<(), String> {
         producer.terminate()?;
         let mut consumer = consumer;
         consumer.terminate()?;
-        terminate_descendants(std::process::id(), Duration::from_secs(1))?;
+        terminate_descendants(::std::process::id(), Duration::from_secs(1))?;
         return Err(String::from(
             "profile leader, producer, and consumer do not share one isolated PGID",
         ));
     }
 
-    let (consumer_status, consumer_stdout, consumer_stderr) = match consumer
-        .wait(child_deadline, "profile consumer")
-    {
-        Ok(value) => value,
-        Err(error) => {
-            producer.terminate()?;
-            terminate_descendants(std::process::id(), Duration::from_secs(1))?;
-            return Err(error);
-        }
-    };
-    let (producer_status, producer_stdout, producer_stderr) = match producer
-        .wait(child_deadline, "profile producer")
-    {
-        Ok(value) => value,
-        Err(error) => {
-            terminate_descendants(std::process::id(), Duration::from_secs(1))?;
-            return Err(error);
-        }
-    };
+    let (consumer_status, consumer_stdout, consumer_stderr) =
+        match consumer.wait(child_deadline, "profile consumer") {
+            Ok(value) => value,
+            Err(error) => {
+                producer.terminate()?;
+                terminate_descendants(
+                    ::std::process::id(),
+                    Duration::from_secs(1),
+                )?;
+                return Err(error);
+            }
+        };
+    let (producer_status, producer_stdout, producer_stderr) =
+        match producer.wait(child_deadline, "profile producer") {
+            Ok(value) => value,
+            Err(error) => {
+                terminate_descendants(
+                    ::std::process::id(),
+                    Duration::from_secs(1),
+                )?;
+                return Err(error);
+            }
+        };
     if !producer_status.success() || !consumer_status.success() {
         write_profile_output(
             &producer_stdout,
@@ -268,7 +350,7 @@ pub(super) fn run_profile_supervisor() -> Result<(), String> {
             &producer_stderr,
             &consumer_stderr,
         )?;
-        terminate_descendants(std::process::id(), Duration::from_secs(1))?;
+        terminate_descendants(::std::process::id(), Duration::from_secs(1))?;
         return Err(format!(
             "profile children failed: producer={producer_status} consumer={consumer_status}"
         ));
@@ -278,7 +360,7 @@ pub(super) fn run_profile_supervisor() -> Result<(), String> {
     wait_profile_barrier(&release, release_record.as_bytes(), timeout)?;
     let final_group = process_group_identities(group)?;
     reap_adopted_children()?;
-    let descendants = descendant_identities(std::process::id())?;
+    let descendants = descendant_identities(::std::process::id())?;
     if final_group != baseline || !descendants.is_empty() {
         return Err(format!(
             "profile process tree leaked or reused identities: baseline={baseline:?} final={final_group:?} descendants={descendants:?}"
@@ -337,7 +419,7 @@ fn restrict_profile_writes(token: &str) -> Result<i32, String> {
         if profile_prctl(PROFILE_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
             return Err(format!(
                 "set no-new-privileges: {}",
-                std::io::Error::last_os_error()
+                ::std::io::Error::last_os_error()
             ));
         }
         if profile_syscall(
@@ -350,7 +432,7 @@ fn restrict_profile_writes(token: &str) -> Result<i32, String> {
         {
             return Err(format!(
                 "restrict profile with Landlock: {}",
-                std::io::Error::last_os_error()
+                ::std::io::Error::last_os_error()
             ));
         }
     }
@@ -373,7 +455,7 @@ fn restrict_profile_writes(token: &str) -> Result<i32, String> {
 
     let scope = unified_cgroup_path()?;
     let uid = unsafe { profile_geteuid() };
-    let root = std::path::Path::new("/sys/fs/cgroup");
+    let root = ::std::path::Path::new("/sys/fs/cgroup");
     expect_landlock_write_denied(&root.join(format!(
         "user.slice/user-{uid}.slice/user@{uid}.service/app.slice/cgroup.procs"
     )))?;
@@ -394,14 +476,14 @@ fn landlock_abi() -> Result<i32, String> {
     if result < 0 {
         return Err(format!(
             "query Landlock ABI: {}",
-            std::io::Error::last_os_error()
+            ::std::io::Error::last_os_error()
         ));
     }
     i32::try_from(result).map_err(|_| String::from("Landlock ABI exceeds i32"))
 }
 
 fn prepare_landlock_write_ruleset(
-    root: &std::path::Path,
+    root: &::std::path::Path,
 ) -> Result<File, String> {
     let attributes = LandlockRulesetAttr {
         handled_access_fs: LANDLOCK_ACCESS_FS_WRITE_FILE,
@@ -418,7 +500,7 @@ fn prepare_landlock_write_ruleset(
     if descriptor < 0 {
         return Err(format!(
             "create Landlock ruleset: {}",
-            std::io::Error::last_os_error()
+            ::std::io::Error::last_os_error()
         ));
     }
     let descriptor = i32::try_from(descriptor)
@@ -430,20 +512,20 @@ fn prepare_landlock_write_ruleset(
     {
         return Err(format!(
             "mark Landlock ruleset close-on-exec: {}",
-            std::io::Error::last_os_error()
+            ::std::io::Error::last_os_error()
         ));
     }
     add_landlock_write_rule(ruleset.as_raw_fd(), root)?;
     add_landlock_write_rule(
         ruleset.as_raw_fd(),
-        std::path::Path::new("/dev/null"),
+        ::std::path::Path::new("/dev/null"),
     )?;
     Ok(ruleset)
 }
 
 fn add_landlock_write_rule(
     ruleset: RawFd,
-    path: &std::path::Path,
+    path: &::std::path::Path,
 ) -> Result<(), String> {
     let path = CString::new(path.as_os_str().as_bytes())
         .map_err(|_| String::from("Landlock path contains NUL"))?;
@@ -453,7 +535,7 @@ fn add_landlock_write_rule(
     if parent < 0 {
         return Err(format!(
             "open Landlock rule path: {}",
-            std::io::Error::last_os_error()
+            ::std::io::Error::last_os_error()
         ));
     }
     let parent = unsafe { File::from_raw_fd(parent) };
@@ -473,7 +555,7 @@ fn add_landlock_write_rule(
     if result != 0 {
         return Err(format!(
             "add Landlock write rule: {}",
-            std::io::Error::last_os_error()
+            ::std::io::Error::last_os_error()
         ));
     }
     Ok(())
@@ -493,7 +575,7 @@ fn validate_no_inherited_writable_cgroup_fd() -> Result<(), String> {
         let descriptor_flags = unsafe { profile_fcntl(fd, PROFILE_F_GETFD, 0) };
         let status_flags = unsafe { profile_fcntl(fd, PROFILE_F_GETFL, 0) };
         if descriptor_flags < 0 || status_flags < 0 {
-            let error = std::io::Error::last_os_error();
+            let error = ::std::io::Error::last_os_error();
             if matches!(error.raw_os_error(), Some(2 | 9)) {
                 continue;
             }
@@ -502,7 +584,7 @@ fn validate_no_inherited_writable_cgroup_fd() -> Result<(), String> {
         let target = match fs::read_link(format!("/proc/self/fd/{fd}")) {
             Ok(target) => target,
             Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
+                if error.kind() == ::std::io::ErrorKind::NotFound
                     || error.raw_os_error() == Some(9) =>
             {
                 continue;
@@ -520,7 +602,7 @@ fn validate_no_inherited_writable_cgroup_fd() -> Result<(), String> {
         );
         if inherited
             && writable
-            && (target == std::path::Path::new("/sys/fs/cgroup")
+            && (target == ::std::path::Path::new("/sys/fs/cgroup")
                 || target.starts_with("/sys/fs/cgroup"))
         {
             return Err(format!(
@@ -532,7 +614,7 @@ fn validate_no_inherited_writable_cgroup_fd() -> Result<(), String> {
     Ok(())
 }
 
-fn unified_cgroup_path() -> Result<std::path::PathBuf, String> {
+fn unified_cgroup_path() -> Result<::std::path::PathBuf, String> {
     let text = fs::read_to_string("/proc/self/cgroup")
         .map_err(|error| format!("read profile cgroup: {error}"))?;
     let line = text
@@ -542,11 +624,11 @@ fn unified_cgroup_path() -> Result<std::path::PathBuf, String> {
         .ok_or_else(|| {
             String::from("profile has no canonical unified cgroup")
         })?;
-    let path = std::path::PathBuf::from(line);
+    let path = ::std::path::PathBuf::from(line);
     if path.as_os_str().is_empty()
         || path.is_absolute()
         || path.components().any(|component| {
-            !matches!(component, std::path::Component::Normal(_))
+            !matches!(component, ::std::path::Component::Normal(_))
         })
     {
         return Err(String::from(
@@ -556,7 +638,9 @@ fn unified_cgroup_path() -> Result<std::path::PathBuf, String> {
     Ok(path)
 }
 
-fn expect_landlock_write_denied(path: &std::path::Path) -> Result<(), String> {
+fn expect_landlock_write_denied(
+    path: &::std::path::Path,
+) -> Result<(), String> {
     match OpenOptions::new().write(true).open(path) {
         Err(error) if error.raw_os_error() == Some(13) => Ok(()),
         Err(error) => Err(format!(
@@ -568,13 +652,13 @@ fn expect_landlock_write_denied(path: &std::path::Path) -> Result<(), String> {
     }
 }
 
-pub(super) fn apply_current_affinity(cpus: &[usize]) -> std::io::Result<()> {
+pub(super) fn apply_current_affinity(cpus: &[usize]) -> ::std::io::Result<()> {
     const MAX_CPUS: usize = 1024;
     let mut mask = [0_u8; MAX_CPUS / 8];
     for &cpu in cpus {
         if cpu >= MAX_CPUS {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
+            return Err(::std::io::Error::new(
+                ::std::io::ErrorKind::InvalidInput,
                 "profile CPU exceeds the 1024-CPU affinity ABI",
             ));
         }
@@ -588,7 +672,7 @@ pub(super) fn apply_current_affinity(cpus: &[usize]) -> std::io::Result<()> {
         ) -> i32;
     }
     if unsafe { sched_setaffinity(0, mask.len(), mask.as_ptr()) } != 0 {
-        return Err(std::io::Error::last_os_error());
+        return Err(::std::io::Error::last_os_error());
     }
     Ok(())
 }
@@ -613,7 +697,7 @@ pub(super) fn enable_child_subreaper() -> Result<(), String> {
         if profile_prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) != 0 {
             return Err(format!(
                 "enable child subreaper: {}",
-                std::io::Error::last_os_error()
+                ::std::io::Error::last_os_error()
             ));
         }
     }
@@ -623,7 +707,7 @@ pub(super) fn enable_child_subreaper() -> Result<(), String> {
 pub(super) fn process_group_identities(
     group: i32,
 ) -> Result<Vec<ProcessIdentity>, String> {
-    let self_pid = std::process::id();
+    let self_pid = ::std::process::id();
     let mut identities = Vec::new();
     for entry in fs::read_dir("/proc")
         .map_err(|error| format!("enumerate process group: {error}"))?
@@ -670,7 +754,7 @@ pub(super) fn descendant_identities(
         };
         let stat = match fs::read_to_string(format!("/proc/{pid}/stat")) {
             Ok(stat) => stat,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(error) if error.kind() == ::std::io::ErrorKind::NotFound => {
                 continue;
             }
             Err(error) => {
@@ -722,7 +806,7 @@ pub(super) fn reap_adopted_children() -> Result<(), String> {
         if result == 0 {
             return Ok(());
         }
-        let error = std::io::Error::last_os_error();
+        let error = ::std::io::Error::last_os_error();
         if error.raw_os_error() == Some(10) {
             return Ok(());
         }
@@ -751,7 +835,7 @@ pub(super) fn terminate_descendants(
                 let pid = i32::try_from(identity.pid)
                     .map_err(|_| String::from("descendant PID exceeds i32"))?;
                 if unsafe { kill(pid, signal) } != 0 {
-                    let error = std::io::Error::last_os_error();
+                    let error = ::std::io::Error::last_os_error();
                     if error.raw_os_error() != Some(3) {
                         return Err(format!(
                             "signal descendant {identity:?}: {error}"
@@ -819,7 +903,7 @@ pub(super) fn profile_cpu_set(name: &str) -> Result<Vec<usize>, String> {
 }
 
 fn publish_profile_barrier(
-    path: &std::path::Path,
+    path: &::std::path::Path,
     body: &[u8],
 ) -> Result<(), String> {
     let mut stream = OpenOptions::new()
@@ -841,7 +925,7 @@ fn publish_profile_barrier(
 }
 
 fn wait_profile_barrier(
-    path: &std::path::Path,
+    path: &::std::path::Path,
     expected: &[u8],
     timeout: Duration,
 ) -> Result<(), String> {
@@ -856,7 +940,7 @@ fn wait_profile_barrier(
                     "profile barrier is noncanonical: {observed:?}"
                 ));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) if error.kind() == ::std::io::ErrorKind::NotFound => {}
             Err(error) => {
                 return Err(format!("read profile barrier: {error}"));
             }
@@ -868,7 +952,7 @@ fn wait_profile_barrier(
     }
 }
 
-fn read_all(mut stream: impl Read) -> std::io::Result<Vec<u8>> {
+fn read_all(mut stream: impl Read) -> ::std::io::Result<Vec<u8>> {
     let mut output = Vec::new();
     stream.read_to_end(&mut output)?;
     Ok(output)
@@ -880,13 +964,13 @@ fn write_profile_output(
     producer_stderr: &[u8],
     consumer_stderr: &[u8],
 ) -> Result<(), String> {
-    let mut stdout = std::io::stdout().lock();
+    let mut stdout = ::std::io::stdout().lock();
     stdout
         .write_all(producer_stdout)
         .and_then(|()| stdout.write_all(consumer_stdout))
         .and_then(|()| stdout.flush())
         .map_err(|error| format!("forward profile stdout: {error}"))?;
-    let mut stderr = std::io::stderr().lock();
+    let mut stderr = ::std::io::stderr().lock();
     stderr
         .write_all(producer_stderr)
         .and_then(|()| stderr.write_all(consumer_stderr))
@@ -908,7 +992,7 @@ pub(super) fn spawn_inherited_child(
     unsafe {
         command.pre_exec(move || {
             if profile_prctl(PR_SET_PDEATHSIG, SIGKILL, 0, 0, 0) != 0 {
-                return Err(std::io::Error::last_os_error());
+                return Err(::std::io::Error::last_os_error());
             }
             apply_current_affinity(&cpus)
         });
@@ -933,7 +1017,7 @@ pub(super) fn terminate_child(
     if unsafe { kill(pid, SIGTERM) } != 0 {
         return Err(format!(
             "terminate {label}: {}",
-            std::io::Error::last_os_error()
+            ::std::io::Error::last_os_error()
         ));
     }
     let deadline = Instant::now()

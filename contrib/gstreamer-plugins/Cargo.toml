@@ -28,6 +28,10 @@ default = ["minimal"]
 minimal = ["openblas"]
 # full = ["cuda", "minimal", "openblas" "vulkan"]
 full = ["cuda", "minimal", "openblas"]
+# `std` gates no item: the GStreamer bindings and `serde-json` below require
+# the standard library unconditionally.  The feature exists so no consumer
+# reaches a `std` suite through this plugin.
+std = []
 
 # common H/W acceleration
 openblas = ["wasm-direct-transcriber-rt/openblas"]
@@ -38,7 +42,6 @@ cuda = ["wasm-direct-transcriber-rt/cuda"]
 
 [dependencies]
 wasm-direct-gstreamer-derive = { workspace = true }
-wasm-direct-plugin = { workspace = true, features = ["full-broker"] }
 wasm-direct-transcriber-rt = { workspace = true, features = ["serde"] }
 
 gst = { workspace = true }

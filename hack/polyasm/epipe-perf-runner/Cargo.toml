@@ -47,6 +47,7 @@ polyasm-host = { path = "../../../contrib/polyasm-host", optional = true, featur
     "epipe-runtime",
 ] }
 polyasm-runtime = { path = "../../../contrib/polyasm-runtime", optional = true, features = [
+    "jit",
     "portable",
 ] }
 serde = { workspace = true, features = ["alloc", "derive"] }

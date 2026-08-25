@@ -1,26 +1,13 @@
 //! Error conversion at the PolyASM-to-core runtime boundary.
 
-use wasm_direct_core::{error::ErrorKind, result::Result};
+use wasm_direct_core::result::Result;
 
 /// Converts a location-aware PolyASM result into the common core result.
-pub fn map_result<T>(result: polyasm_runtime::Result<T>) -> Result<T> {
-    result.map_err(|error| {
-        let kind = match error.kind() {
-            polyasm_runtime::ErrorKind::MemoryUnavailable => {
-                ErrorKind::OutOfMemory
-            }
-            polyasm_runtime::ErrorKind::MemoryReadOnly => {
-                ErrorKind::PermissionDenied
-            }
-            polyasm_runtime::ErrorKind::FuelExhausted => ErrorKind::TimedOut,
-            polyasm_runtime::ErrorKind::UnsupportedInstruction
-            | polyasm_runtime::ErrorKind::UnsupportedSyscall => {
-                ErrorKind::Unsupported
-            }
-            _ => ErrorKind::InvalidData,
-        };
-        wasm_direct_core::error::Error::from_kind(kind)
-    })
+///
+/// The runtime owns the category mapping, so a trapped work handle and this
+/// boundary cannot disagree about what a PolyASM failure means.
+pub fn map_result<T>(result: ::polyasm_runtime::Result<T>) -> Result<T> {
+    result.map_err(Into::into)
 }
 
 #[cfg(test)]

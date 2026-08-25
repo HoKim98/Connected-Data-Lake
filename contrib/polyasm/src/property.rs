@@ -32,7 +32,7 @@ pub trait StaticClockArchitecture:
     Architecture + architecture_seal::StaticClockArchitecture
 {
     /// The immutable board ABI represented by this architecture.
-    const BOARD: &'static polyasm_format::board::FpgaBoard;
+    const BOARD: &'static ::polyasm_format::board::FpgaBoard;
 
     /// The immutable target clock registered for this architecture.
     const CLOCK_HZ: u64 = Self::BOARD.clock_hz();
@@ -88,20 +88,20 @@ pub mod arch {
                 impl super::architecture_seal::StaticClockArchitecture for $name {}
 
                 impl super::StaticClockArchitecture for $name {
-                    const BOARD: &'static polyasm_format::board::FpgaBoard =
-                        &polyasm_format::board::$constant;
+                    const BOARD: &'static ::polyasm_format::board::FpgaBoard =
+                        &::polyasm_format::board::$constant;
                 }
 
                 impl $name {
                     /// The stable Verilog board target represented by this type.
                     pub const TARGET: &'static str =
-                        polyasm_format::board::$constant.target();
+                        ::polyasm_format::board::$constant.target();
                 }
             )+
         };
     }
 
-    polyasm_format::polyasm_for_each_fpga_board!(fpga_architecture);
+    ::polyasm_format::polyasm_for_each_fpga_board!(fpga_architecture);
 
     cfg_select! {
         not(target_abi = "polyasm") => {
@@ -732,19 +732,25 @@ mod tests {
 
         assert_eq!(
             <Zynq as StaticClockArchitecture>::BOARD,
-            &polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ
+            &::polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ
         );
         assert_eq!(
             <Alveo as StaticClockArchitecture>::BOARD,
-            &polyasm_format::board::XILINX_ALVEO_U250_AT_250_MHZ
+            &::polyasm_format::board::XILINX_ALVEO_U250_AT_250_MHZ
         );
         assert_eq!(
             <Agilex as StaticClockArchitecture>::BOARD,
-            &polyasm_format::board::INTEL_AGILEX_AT_300_MHZ
+            &::polyasm_format::board::INTEL_AGILEX_AT_300_MHZ
         );
-        assert_eq!(Zynq::TARGET, polyasm_format::board::FPGA_TARGET_NAMES[0]);
-        assert_eq!(Alveo::TARGET, polyasm_format::board::FPGA_TARGET_NAMES[1]);
-        assert_eq!(Agilex::TARGET, polyasm_format::board::FPGA_TARGET_NAMES[2]);
+        assert_eq!(Zynq::TARGET, ::polyasm_format::board::FPGA_TARGET_NAMES[0]);
+        assert_eq!(
+            Alveo::TARGET,
+            ::polyasm_format::board::FPGA_TARGET_NAMES[1]
+        );
+        assert_eq!(
+            Agilex::TARGET,
+            ::polyasm_format::board::FPGA_TARGET_NAMES[2]
+        );
     }
 
     #[test]

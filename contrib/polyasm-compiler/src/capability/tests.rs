@@ -201,15 +201,15 @@ fn verilog_div_rem_proof_matches_every_emitter_rejected_immediate() {
 fn carries_exact_typed_static_clock_evidence() {
     fn assert_always<A, T>(_proof: &T)
     where
-        A: polyasm::property::Architecture,
-        T: polyasm::property::Always<polyasm::property::StaticClock, A>,
+        A: ::polyasm::property::Architecture,
+        T: ::polyasm::property::Always<::polyasm::property::StaticClock, A>,
     {
     }
 
     type Board = arch::XilinxZynq7000At100Mhz;
 
     let clock = MachineClockHint::from_fpga_board(
-        &polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ,
+        &::polyasm_format::board::XILINX_ZYNQ_7000_AT_100_MHZ,
     );
     let function = add_function();
     let report = FunctionAnalyzer
@@ -322,8 +322,8 @@ fn rejects_capability_on_the_wrong_architecture() {
 fn automatically_verifies_function_closure_and_statement_scopes() {
     fn assert_always<T>(_proof: &T)
     where
-        T: polyasm::property::Always<
-                polyasm::property::StaticMemory,
+        T: ::polyasm::property::Always<
+                ::polyasm::property::StaticMemory,
                 arch::Current,
             >,
     {
@@ -363,7 +363,7 @@ fn reinterpret_retains_emitters_but_statement_proof_is_wasm_only() {
     function.registers.push(ValueType::U32);
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Unary {
-            operator: UnaryOperator::Reinterpret(polyasm::ByteOrder::Big),
+            operator: UnaryOperator::Reinterpret(::polyasm::ByteOrder::Big),
             ty: ValueType::U32,
             dst: 1,
             src: 0,
@@ -415,7 +415,7 @@ fn statement_always_failure_preserves_its_location() {
         vec![ValueType::U64, ValueType::U64],
         vec![BasicBlock::new(
             vec![Instruction::Load {
-                order: polyasm::ByteOrder::Little,
+                order: ::polyasm::ByteOrder::Little,
                 ty: ValueType::U64,
                 width: MemoryWidth::U64,
                 dst: 1,
@@ -459,7 +459,7 @@ fn distinguishes_fixed_from_bounded_register_memory() {
         vec![ValueType::U64, ValueType::U64],
         vec![BasicBlock::new(
             vec![Instruction::Load {
-                order: polyasm::ByteOrder::Little,
+                order: ::polyasm::ByteOrder::Little,
                 ty: ValueType::U64,
                 width: MemoryWidth::U64,
                 dst: 1,
@@ -485,7 +485,7 @@ fn distinguishes_fixed_from_bounded_register_memory() {
 
 #[test]
 fn native_memory_proof_requires_exact_page_context() {
-    let address = polyasm::PAGE_SIZE as u32 - 4;
+    let address = ::polyasm::PAGE_SIZE as u32 - 4;
     let mut function = Function::new(
         "load",
         Signature {
@@ -496,7 +496,7 @@ fn native_memory_proof_requires_exact_page_context() {
     function.registers.push(ValueType::U64);
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Load {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             ty: ValueType::U64,
             width: MemoryWidth::U64,
             dst: 0,
@@ -563,7 +563,7 @@ fn fixed_page_proof_does_not_misclassify_the_ebpf_stack() {
     );
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Store {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             width: MemoryWidth::U64,
             address: MemoryAddress::Stack(-8),
             src: 0,
@@ -609,7 +609,7 @@ fn native_proof_requires_full_width_memory_accesses() {
     load.registers.push(ValueType::U64);
     load.blocks.push(BasicBlock::new(
         vec![Instruction::Load {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             ty: ValueType::U64,
             width: MemoryWidth::U8,
             dst: 0,
@@ -626,7 +626,7 @@ fn native_proof_requires_full_width_memory_accesses() {
     );
     store.blocks.push(BasicBlock::new(
         vec![Instruction::Store {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             width: MemoryWidth::U8,
             address: MemoryAddress::Fixed(0),
             src: 0,
@@ -651,7 +651,7 @@ fn rejects_invalid_store_and_syscall_abis() {
             returns: vec![],
         },
         Instruction::Store {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             width: MemoryWidth::U64,
             address: MemoryAddress::Fixed(0),
             src: 0,
@@ -673,7 +673,7 @@ fn rejects_invalid_store_and_syscall_abis() {
             returns: vec![],
         },
         Instruction::Syscall {
-            number: polyasm::Syscall::EpipeSend as u16,
+            number: ::polyasm::Syscall::EpipeSend as u16,
             args: vec![0],
             results: vec![0],
         },

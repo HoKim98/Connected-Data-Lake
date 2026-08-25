@@ -249,8 +249,8 @@ fn verify_work_abi(image: &Image, table: &Table) -> Result<()> {
 fn verify_signature(
     image: &Image,
     record: u32,
-    params: &[polyasm_format::executable::AbiParam],
-    returns: &[polyasm_format::executable::AbiParam],
+    params: &[::polyasm_format::executable::AbiParam],
+    returns: &[::polyasm_format::executable::AbiParam],
 ) -> Result<()> {
     let function = usize::try_from(record)
         .ok()
@@ -638,11 +638,11 @@ mod tests {
         let section = executable::encode(&image("audit", 0)).unwrap();
 
         assert!(
-            link(core::slice::from_ref(&section), Header::new(1, 1, 1, 0))
+            link(::core::slice::from_ref(&section), Header::new(1, 1, 1, 0))
                 .is_err()
         );
         assert!(
-            link(core::slice::from_ref(&section), Header::new(1, 0, 2, 0))
+            link(::core::slice::from_ref(&section), Header::new(1, 0, 2, 0))
                 .is_err()
         );
         assert!(link(&[section], Header::new(1, 0, 1, 0)).is_ok());

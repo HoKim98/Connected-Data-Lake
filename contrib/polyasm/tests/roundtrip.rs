@@ -365,7 +365,7 @@ fn verifier_rejects_an_unknown_always_capability() {
         AlwaysScopeKind::Statement,
         0,
         0,
-        polyasm::ALWAYS_CAPABILITY_MASK + 1,
+        ::polyasm::ALWAYS_CAPABILITY_MASK + 1,
     );
     assert_eq!(verify(&module).unwrap_err().kind(), ErrorKind::InvalidProof);
 }

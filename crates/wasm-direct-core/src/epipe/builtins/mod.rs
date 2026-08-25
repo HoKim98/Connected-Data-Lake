@@ -2,14 +2,15 @@ use crate::primitive::BigPrimitive;
 
 macro_rules! link_builtins {
     ( $(
-        $(#[$meta:meta])* $vis:vis $mod:ident : $builder:ident => $element:ident
+        $(#[$meta:meta])* $vis:vis $mod:ident :
+            $node:ident => $builder:ident => $element:ident
     ),* $(,)? ) => {
         $(
             $(#[$meta])*
             mod $mod;
 
             $(#[$meta])*
-            $vis use self::$mod::{$builder, $element};
+            $vis use self::$mod::{$builder, $element, $node};
         )*
 
         /// Links all built-in `ePipe` nodes.
@@ -32,23 +33,23 @@ macro_rules! link_builtins {
 
 link_builtins! {
     #[cfg(feature = "epipe-fdsink")]
-    pub fdsink: FdSinkBuilder => FdSinkElement,
+    pub fdsink: FdSink => FdSinkBuilder => FdSinkElement,
     #[cfg(feature = "epipe-fdsrc")]
-    pub fdsrc: FdSrcBuilder => FdSrcElement,
+    pub fdsrc: FdSrc => FdSrcBuilder => FdSrcElement,
     #[cfg(feature = "epipe-filesink")]
-    pub filesink: FileSinkBuilder => FileSinkElement,
+    pub filesink: FileSink => FileSinkBuilder => FileSinkElement,
     #[cfg(feature = "epipe-filesrc")]
-    pub filesrc: FileSrcBuilder => FileSrcElement,
+    pub filesrc: FileSrc => FileSrcBuilder => FileSrcElement,
     #[cfg(feature = "epipe-grep")]
-    pub grep: GrepBuilder => GrepElement,
+    pub grep: Grep => GrepBuilder => GrepElement,
     #[cfg(feature = "epipe-interpolate")]
-    pub interpolate: InterpolateBuilder => InterpolateElement,
-    pub noop: NoopBuilder => NoopElement,
+    pub interpolate: Interpolate => InterpolateBuilder => InterpolateElement,
+    pub noop: Noop => NoopBuilder => NoopElement,
     #[cfg(all(feature = "epipe-nvmecmd", feature = "pci", unix))]
-    pub nvmecmd: NvmeCmdBuilder => NvmeCmdElement,
+    pub nvmecmd: NvmeCmd => NvmeCmdBuilder => NvmeCmdElement,
     #[cfg(all(feature = "epipe-nvmesrc", feature = "pci", unix))]
-    pub nvmesrc: NvmeSrcBuilder => NvmeSrcElement,
-    pub queue: QueueBuilder => QueueElement,
+    pub nvmesrc: NvmeSrc => NvmeSrcBuilder => NvmeSrcElement,
+    pub queue: Queue => QueueBuilder => QueueElement,
     #[cfg(feature = "epipe-sha256sum")]
-    pub sha256sum: Sha256SumBuilder => Sha256SumElement,
+    pub sha256sum: Sha256Sum => Sha256SumBuilder => Sha256SumElement,
 }

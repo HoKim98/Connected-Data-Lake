@@ -83,16 +83,13 @@ impl NativeRegionExecutor {
         }
     }
 
-    /// Returns successful Cranelift compilations performed by this executor.
+    /// Captures the append-only preparation state for atomic plan updates.
     #[inline]
-    pub const fn compile_count(&self) -> u64 {
-        self.compile_count
-    }
-
-    /// Returns the number of distinct cached graph regions.
-    #[inline]
-    pub fn cached_regions(&self) -> usize {
-        self.cache.len()
+    pub(crate) const fn cache_checkpoint(&self) -> NativeCacheCheckpoint {
+        NativeCacheCheckpoint {
+            compile_count: self.compile_count,
+            regions: self.cache.len(),
+        }
     }
 
     #[cfg(test)]
@@ -103,7 +100,7 @@ impl NativeRegionExecutor {
                 // SAFETY: an executable mapping remains readable for its
                 // complete requested length while it is owned by `cached`.
                 let code = unsafe {
-                    core::slice::from_raw_parts(
+                    ::core::slice::from_raw_parts(
                         cached.code.as_ptr().cast::<u8>(),
                         cached.code.len(),
                     )
@@ -134,37 +131,15 @@ impl NativeRegionExecutor {
             .map(|cached| cached.clif.as_str())
     }
 
-    /// Captures the append-only preparation state for atomic plan updates.
+    /// Returns the number of distinct cached graph regions.
     #[inline]
-    pub(crate) const fn cache_checkpoint(&self) -> NativeCacheCheckpoint {
-        NativeCacheCheckpoint {
-            compile_count: self.compile_count,
-            regions: self.cache.len(),
-        }
-    }
-
-    /// Discards only regions appended after an exact checkpoint.
-    pub(crate) fn rollback_cache(
-        &mut self,
-        checkpoint: NativeCacheCheckpoint,
-    ) -> Result<()> {
-        if checkpoint.regions > self.cache.len()
-            || checkpoint.compile_count > self.compile_count
-        {
-            return Err(Error::new(
-                ErrorKind::InvalidModule,
-                u32::MAX,
-                u32::MAX,
-            ));
-        }
-        self.cache.truncate(checkpoint.regions);
-        self.compile_count = checkpoint.compile_count;
-        Ok(())
+    pub fn cached_regions(&self) -> usize {
+        self.cache.len()
     }
 
     pub(crate) fn compile(
         &mut self,
-        region: &polyasm_compiler::Region,
+        region: &::polyasm_compiler::Region,
         architecture: NativeArchitecture,
         memory_pages: u32,
     ) -> Result<usize> {
@@ -219,18 +194,43 @@ impl NativeRegionExecutor {
         self.compile_count = self.compile_count.saturating_add(1);
         Ok(self.cache.len() - 1)
     }
+
+    /// Returns successful Cranelift compilations performed by this executor.
+    #[inline]
+    pub const fn compile_count(&self) -> u64 {
+        self.compile_count
+    }
+
+    /// Discards only regions appended after an exact checkpoint.
+    pub(crate) fn rollback_cache(
+        &mut self,
+        checkpoint: NativeCacheCheckpoint,
+    ) -> Result<()> {
+        if checkpoint.regions > self.cache.len()
+            || checkpoint.compile_count > self.compile_count
+        {
+            return Err(Error::new(
+                ErrorKind::InvalidModule,
+                u32::MAX,
+                u32::MAX,
+            ));
+        }
+        self.cache.truncate(checkpoint.regions);
+        self.compile_count = checkpoint.compile_count;
+        Ok(())
+    }
 }
 
 impl HybridExecutor<UnsupportedHost, DefaultMemory, NativeRegionExecutor> {
     /// Plans the current host with the default paper cost equation.
     #[inline]
-    pub fn new_native(module: &polyasm::Module) -> Result<Self> {
+    pub fn new_native(module: &::polyasm::Module) -> Result<Self> {
         Self::new_native_with_cost(module, &PaperIndis2026)
     }
 
     /// Plans current-host Cranelift regions with a selected cost equation.
     pub fn new_native_with_cost<C>(
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         cost: &C,
     ) -> Result<Self>
     where
@@ -246,7 +246,7 @@ where
 {
     /// Plans current-host Cranelift regions with an explicit syscall host.
     pub fn new_native_with_host_and_cost<C>(
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         host: H,
         cost: &C,
     ) -> Result<Self>
@@ -319,7 +319,7 @@ impl RegionExecutor for NativeRegionExecutor {
 
     fn retain_plan_regions(
         &mut self,
-        regions: &[polyasm_compiler::Region],
+        regions: &[::polyasm_compiler::Region],
     ) -> Result<()> {
         self.retained = Some(
             self.cache
@@ -340,7 +340,7 @@ impl RegionExecutor for NativeRegionExecutor {
     fn probe_candidate(
         &self,
         scope: ExecutionScope,
-        region: &polyasm_compiler::Region,
+        region: &::polyasm_compiler::Region,
     ) -> CandidateAvailabilityReason {
         match region.placement().target {
             Target::Wasm => CandidateAvailabilityReason::InternalWasm,
@@ -359,7 +359,7 @@ impl RegionExecutor for NativeRegionExecutor {
         &mut self,
         _function: u32,
         scope: ExecutionScope,
-        region: &polyasm_compiler::Region,
+        region: &::polyasm_compiler::Region,
         memory_pages: u32,
     ) -> Result<bool> {
         let Target::Native(architecture) = region.placement().target else {
@@ -383,7 +383,7 @@ impl RegionExecutor for NativeRegionExecutor {
     fn failure_policy(
         &self,
         scope: ExecutionScope,
-        region: &polyasm_compiler::Region,
+        region: &::polyasm_compiler::Region,
     ) -> RegionFailurePolicy {
         if scope == ExecutionScope::Native
             && matches!(region.placement().target, Target::Native(_))
@@ -397,7 +397,7 @@ impl RegionExecutor for NativeRegionExecutor {
     fn invoke(
         &mut self,
         scope: ExecutionScope,
-        region: &polyasm_compiler::Region,
+        region: &::polyasm_compiler::Region,
         inputs: &[Value],
         context: RegionContext<'_>,
     ) -> Result<Vec<Value>> {
@@ -543,10 +543,11 @@ mod tests {
         target::{NativeArchitecture, Target},
     };
 
-    use super::{NativeRegionExecutor, abi_admits, native_arguments};
     use crate::{
         GuestMemory, HybridExecutor, LinearMemory, UnsupportedHost, Value,
     };
+
+    use super::{NativeRegionExecutor, abi_admits, native_arguments};
 
     fn explicit_function(
         name: &str,
@@ -618,7 +619,7 @@ mod tests {
             vec![
                 Instruction::constant(ValueType::F32, 1, 0x3f80_0000),
                 Instruction::binary(
-                    polyasm::Opcode::Add,
+                    ::polyasm::Opcode::Add,
                     ValueType::U64,
                     2,
                     0,
@@ -721,7 +722,7 @@ mod tests {
             vec![
                 Instruction::constant(ValueType::U64, 0, 8),
                 Instruction::load(
-                    polyasm::ByteOrder::Big,
+                    ::polyasm::ByteOrder::Big,
                     ValueType::U64,
                     1,
                     0,
@@ -782,7 +783,7 @@ mod tests {
             vec![ValueType::U64; 9],
             vec![
                 Instruction::load(
-                    polyasm::ByteOrder::Big,
+                    ::polyasm::ByteOrder::Big,
                     ValueType::U64,
                     8,
                     0,

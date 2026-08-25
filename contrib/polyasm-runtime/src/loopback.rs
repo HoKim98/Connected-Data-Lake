@@ -48,18 +48,6 @@ impl LoopbackHost {
         &self.output
     }
 
-    /// Replaces bytes available to ePipe receive operations.
-    pub fn set_input(&mut self, input: &[u8]) -> bool {
-        let mut replacement = Vec::new();
-        if replacement.try_reserve_exact(input.len()).is_err() {
-            return false;
-        }
-        replacement.extend_from_slice(input);
-        self.input = replacement;
-        self.input_offset = 0;
-        true
-    }
-
     fn remote_range(
         &self,
         offset: u64,
@@ -76,6 +64,18 @@ impl LoopbackHost {
                 invalid(ErrorKind::MemoryOutOfBounds, function, pc)
             })?;
         Ok(start..end)
+    }
+
+    /// Replaces bytes available to ePipe receive operations.
+    pub fn set_input(&mut self, input: &[u8]) -> bool {
+        let mut replacement = Vec::new();
+        if replacement.try_reserve_exact(input.len()).is_err() {
+            return false;
+        }
+        replacement.extend_from_slice(input);
+        self.input = replacement;
+        self.input_offset = 0;
+        true
     }
 }
 

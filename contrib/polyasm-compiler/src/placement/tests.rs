@@ -3,7 +3,7 @@ use alloc::{string::String, vec};
 use polyasm::{Instruction, Module as BytecodeModule, ValueType};
 
 use crate::{
-    cost::{LaneTargetCost, SharedActivationCost},
+    cost::{LaneTargetCost, PaperIndis2026},
     environment::{
         DeviceClass, DeviceInventory, DeviceResource,
         INTERNAL_VERILOG_EMULATOR_DEVICE, MetricKind, MetricOrigin,
@@ -65,7 +65,7 @@ fn explicit_lifecycle_roots_use_only_the_planning_sentinel() {
             &model,
             workload,
             &environment,
-            &SharedActivationCost,
+            &PaperIndis2026,
             &roots,
         )
         .unwrap();
@@ -78,7 +78,7 @@ fn explicit_lifecycle_roots_use_only_the_planning_sentinel() {
                 &model,
                 workload,
                 &environment,
-                &SharedActivationCost,
+                &PaperIndis2026,
                 &[DemandRoot::entry(0)],
             )
             .unwrap_err()
@@ -93,7 +93,7 @@ fn explicit_lifecycle_roots_use_only_the_planning_sentinel() {
                 &model,
                 workload,
                 &environment,
-                &SharedActivationCost,
+                &PaperIndis2026,
             )
             .unwrap_err()
             .kind(),
@@ -118,7 +118,7 @@ fn plan_rooted_graph(
         &CostModel::new(target_cost(Target::Wasm, 1)).unwrap(),
         Workload::queries(1),
         &PlacementEnvironment::local(),
-        &SharedActivationCost,
+        &PaperIndis2026,
         &[DemandRoot::entry(root)],
     )
 }
@@ -420,7 +420,7 @@ fn kernel_and_user_ebpf_are_independent_candidates() {
             &model,
             Workload::queries(1),
             &PlacementEnvironment::local(),
-            &SharedActivationCost,
+            &PaperIndis2026,
         )
         .unwrap();
     assert!(candidates.iter().any(|candidate| {

@@ -30,7 +30,7 @@ pub(super) enum EmittedInstruction {
         dst: Option<u16>,
         expected: Option<u16>,
         operator: AtomicOperator,
-        order: polyasm::ByteOrder,
+        order: ::polyasm::ByteOrder,
         src: Option<u16>,
         width: MemoryWidth,
     },

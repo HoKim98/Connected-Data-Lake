@@ -133,6 +133,19 @@ struct Args {
     #[arg(long)]
     peer_probe_endpoint: SocketAddr,
 
+    /// Directory in which the Result Return guest writes its out-of-band
+    /// trace artifact. The guest can read neither the environment nor a file
+    /// of its own, so this value travels with the request; the server admits
+    /// it only when it repeats the root registered there, which is why both
+    /// programs read the same `INDIS26_TRACE_ROOT` name.
+    #[arg(
+        long,
+        env = "INDIS26_TRACE_ROOT",
+        default_value = "/tmp/indis26-trace",
+        value_name = "DIR"
+    )]
+    trace_root: String,
+
     #[arg(long)]
     storage_uri_prefix: String,
 
@@ -219,7 +232,7 @@ struct FrozenPlan {
     partition_spec_id: i32,
     planned_files: Vec<String>,
     projected_columns: Vec<String>,
-    query_parameters: serde_json::Value,
+    query_parameters: ::serde_json::Value,
     expected_storage_input_sequence: Vec<RangeEntry>,
 }
 
@@ -344,7 +357,7 @@ struct OraclePlan {
     partition_spec_id: i32,
     planned_files: Vec<String>,
     projected_columns: Vec<String>,
-    query_parameters: serde_json::Value,
+    query_parameters: ::serde_json::Value,
     expected_storage_input_sequence: Vec<RangeEntry>,
 }
 
@@ -395,15 +408,15 @@ enum PreparedAction {
         task_context: Arc<TaskContext>,
     },
     Offload {
-        client: reqwest::Client,
+        client: ::reqwest::Client,
         url: String,
     },
 }
 
 enum RawActionResult {
-    DataFusion(Vec<datafusion::arrow::record_batch::RecordBatch>),
+    DataFusion(Vec<::datafusion::arrow::record_batch::RecordBatch>),
     Offload {
-        status: reqwest::StatusCode,
+        status: ::reqwest::StatusCode,
         content_type: Option<String>,
         record_id_header: Option<String>,
         peer_ip: String,
@@ -525,7 +538,7 @@ struct FlowGuardState {
 
 struct FlowGuardMonitor {
     join: Option<thread::JoinHandle<()>>,
-    control_fd: libc::c_int,
+    control_fd: ::libc::c_int,
     ifindex: u32,
     stop: Arc<AtomicBool>,
     window: Arc<Mutex<Option<CaptureWindow>>>,
@@ -548,27 +561,28 @@ impl FlowGuardMonitor {
         if self.control_fd < 0 {
             bail!("AF_PACKET flow capture is already sealed");
         }
-        let mut reject_all = libc::sock_filter {
-            code: u16::try_from(libc::BPF_RET | libc::BPF_K).unwrap_or(0x06),
+        let mut reject_all = ::libc::sock_filter {
+            code: u16::try_from(::libc::BPF_RET | ::libc::BPF_K)
+                .unwrap_or(0x06),
             jt: 0,
             jf: 0,
             k: 0,
         };
-        let reject_program = libc::sock_fprog {
+        let reject_program = ::libc::sock_fprog {
             len: 1,
             filter: &raw mut reject_all,
         };
         let status = unsafe {
-            libc::setsockopt(
+            ::libc::setsockopt(
                 self.control_fd,
-                libc::SOL_SOCKET,
-                libc::SO_ATTACH_FILTER,
+                ::libc::SOL_SOCKET,
+                ::libc::SO_ATTACH_FILTER,
                 (&raw const reject_program).cast(),
-                libc::socklen_t::try_from(size_of::<libc::sock_fprog>())?,
+                ::libc::socklen_t::try_from(size_of::<::libc::sock_fprog>())?,
             )
         };
         if status != 0 {
-            return Err(std::io::Error::last_os_error())
+            return Err(::std::io::Error::last_os_error())
                 .context("attach reject-all AF_PACKET flow filter");
         }
 
@@ -576,9 +590,9 @@ impl FlowGuardMonitor {
         // through synchronize_net in AF_PACKET.  That is the userspace-visible
         // barrier which completes packet_rcv invocations that could have read
         // the old filter before the reject-all replacement.
-        let sealed_address = libc::sockaddr_ll {
-            sll_family: libc::AF_PACKET as u16,
-            sll_protocol: (libc::ETH_P_IP as u16).to_be(),
+        let sealed_address = ::libc::sockaddr_ll {
+            sll_family: ::libc::AF_PACKET as u16,
+            sll_protocol: (::libc::ETH_P_IP as u16).to_be(),
             sll_ifindex: i32::try_from(self.ifindex)?,
             sll_hatype: 0,
             sll_pkttype: 0,
@@ -586,17 +600,17 @@ impl FlowGuardMonitor {
             sll_addr: [0; 8],
         };
         let bind_status = unsafe {
-            libc::bind(
+            ::libc::bind(
                 self.control_fd,
-                (&raw const sealed_address).cast::<libc::sockaddr>(),
-                libc::socklen_t::try_from(size_of::<libc::sockaddr_ll>())?,
+                (&raw const sealed_address).cast::<::libc::sockaddr>(),
+                ::libc::socklen_t::try_from(size_of::<::libc::sockaddr_ll>())?,
             )
         };
         if bind_status != 0 {
-            return Err(std::io::Error::last_os_error())
+            return Err(::std::io::Error::last_os_error())
                 .context("rebind sealed AF_PACKET flow capture");
         }
-        unsafe { libc::close(self.control_fd) };
+        unsafe { ::libc::close(self.control_fd) };
         self.control_fd = -1;
         Ok(())
     }
@@ -631,7 +645,7 @@ impl Drop for FlowGuardMonitor {
             let _ = join.join();
         }
         if self.control_fd >= 0 {
-            unsafe { libc::close(self.control_fd) };
+            unsafe { ::libc::close(self.control_fd) };
             self.control_fd = -1;
         }
     }
@@ -653,7 +667,7 @@ impl PartitionStream for FrozenIcebergPartition {
     fn execute(
         &self,
         _context: Arc<TaskContext>,
-    ) -> datafusion::execution::SendableRecordBatchStream {
+    ) -> ::datafusion::execution::SendableRecordBatchStream {
         let task_stream = stream::iter(self.tasks.clone().into_iter().map(Ok));
         let task_stream = task_stream.boxed();
         let result =
@@ -679,19 +693,19 @@ impl PartitionStream for FrozenIcebergPartition {
 }
 
 fn monotonic_ns() -> io::Result<u64> {
-    clock_ns(libc::CLOCK_MONOTONIC)
+    clock_ns(::libc::CLOCK_MONOTONIC)
 }
 
 fn realtime_ns() -> io::Result<u64> {
-    clock_ns(libc::CLOCK_REALTIME)
+    clock_ns(::libc::CLOCK_REALTIME)
 }
 
-fn clock_ns(clock: libc::clockid_t) -> io::Result<u64> {
-    let mut value = libc::timespec {
+fn clock_ns(clock: ::libc::clockid_t) -> io::Result<u64> {
+    let mut value = ::libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
-    let status = unsafe { libc::clock_gettime(clock, &mut value) };
+    let status = unsafe { ::libc::clock_gettime(clock, &mut value) };
     if status != 0 {
         return Err(io::Error::last_os_error());
     }
@@ -874,7 +888,7 @@ fn s3_properties(args: &Args) -> HashMap<String, String> {
     ])
 }
 
-fn q6_predicate() -> Result<iceberg::expr::Predicate> {
+fn q6_predicate() -> Result<::iceberg::expr::Predicate> {
     Ok(Reference::new("l_shipdate")
         .greater_than_or_equal_to(Datum::date(8_766))
         .and(Reference::new("l_shipdate").less_than(Datum::date(9_131)))
@@ -910,8 +924,8 @@ fn expected_files(path: &Path) -> Result<Vec<String>> {
     Ok(files)
 }
 
-fn fixed_query_parameters() -> serde_json::Value {
-    serde_json::json!({
+fn fixed_query_parameters() -> ::serde_json::Value {
+    ::serde_json::json!({
         "shipdate_lower_inclusive": "1994-01-01",
         "shipdate_upper_exclusive": "1995-01-01",
         "discount_lower_inclusive": "0.05",
@@ -941,7 +955,7 @@ fn load_evidence_config(args: &Args) -> Result<EvidenceConfig> {
     let file = File::open(path)
         .with_context(|| format!("open evidence config {}", path.display()))?;
     let config: EvidenceConfig =
-        serde_json::from_reader(file).context("parse evidence config")?;
+        ::serde_json::from_reader(file).context("parse evidence config")?;
     if config.schema_version != "indis26.evidence-config.v1" {
         bail!("unsupported evidence config schema");
     }
@@ -1072,7 +1086,7 @@ fn end_server_observation(
     let trace = if fields[5] == "-" {
         None
     } else {
-        let trace: TraceArtifact = serde_json::from_str(fields[5])
+        let trace: TraceArtifact = ::serde_json::from_str(fields[5])
             .context("parse out-of-bound Result Return trace")?;
         if trace.schema_version != "indis26.result-return-trace.v1"
             || trace.record_id != args.record_id
@@ -1138,7 +1152,7 @@ fn proc_address(value: &str) -> Result<SocketAddr> {
         u16::from_str_radix(port, 16).context("invalid proc socket port")?;
     let mut bytes = Vec::with_capacity(address.len() / 2);
     for pair in address.as_bytes().chunks_exact(2) {
-        let pair = std::str::from_utf8(pair)?;
+        let pair = ::std::str::from_utf8(pair)?;
         bytes.push(
             u8::from_str_radix(pair, 16)
                 .context("invalid proc socket address byte")?,
@@ -1251,7 +1265,7 @@ enum TimestampFailure {
 
 #[derive(Debug)]
 struct CapturedPacket {
-    timestamp: std::result::Result<u64, TimestampFailure>,
+    timestamp: ::std::result::Result<u64, TimestampFailure>,
     disposition: PacketDisposition,
 }
 
@@ -1460,29 +1474,29 @@ fn classify_captured_window(
 }
 
 fn parse_timestamp(
-    message: &libc::msghdr,
-) -> std::result::Result<u64, TimestampFailure> {
-    if message.msg_flags & libc::MSG_CTRUNC != 0 {
+    message: &::libc::msghdr,
+) -> ::std::result::Result<u64, TimestampFailure> {
+    if message.msg_flags & ::libc::MSG_CTRUNC != 0 {
         return Err(TimestampFailure::ControlTruncated);
     }
     let control_start = message.msg_control as usize;
     let control_end = control_start
         .checked_add(message.msg_controllen)
         .ok_or(TimestampFailure::Malformed)?;
-    let mut cursor = unsafe { libc::CMSG_FIRSTHDR(message) };
+    let mut cursor = unsafe { ::libc::CMSG_FIRSTHDR(message) };
     let mut timestamp = None;
     while !cursor.is_null() {
         let header_start = cursor as usize;
         if header_start < control_start
             || header_start
-                .checked_add(size_of::<libc::cmsghdr>())
+                .checked_add(size_of::<::libc::cmsghdr>())
                 .is_none_or(|end| end > control_end)
         {
             return Err(TimestampFailure::Malformed);
         }
         let header = unsafe { &*cursor };
         let header_len = header.cmsg_len;
-        let minimum_len = unsafe { libc::CMSG_LEN(0) } as usize;
+        let minimum_len = unsafe { ::libc::CMSG_LEN(0) } as usize;
         if header_len < minimum_len
             || header_start
                 .checked_add(header_len)
@@ -1490,12 +1504,12 @@ fn parse_timestamp(
         {
             return Err(TimestampFailure::Malformed);
         }
-        if header.cmsg_level == libc::SOL_SOCKET
-            && header.cmsg_type == libc::SO_TIMESTAMPNS_NEW
+        if header.cmsg_level == ::libc::SOL_SOCKET
+            && header.cmsg_type == ::libc::SO_TIMESTAMPNS_NEW
         {
             let expected_len = unsafe {
-                libc::CMSG_LEN(
-                    u32::try_from(size_of::<libc::timespec>()).unwrap_or(0),
+                ::libc::CMSG_LEN(
+                    u32::try_from(size_of::<::libc::timespec>()).unwrap_or(0),
                 )
             } as usize;
             if header_len != expected_len {
@@ -1505,8 +1519,8 @@ fn parse_timestamp(
                 return Err(TimestampFailure::Duplicate);
             }
             let value = unsafe {
-                std::ptr::read_unaligned(
-                    libc::CMSG_DATA(cursor).cast::<libc::timespec>(),
+                ::std::ptr::read_unaligned(
+                    ::libc::CMSG_DATA(cursor).cast::<::libc::timespec>(),
                 )
             };
             let seconds = u64::try_from(value.tv_sec)
@@ -1531,41 +1545,41 @@ fn parse_timestamp(
             .checked_add(aligned)
             .ok_or(TimestampFailure::Malformed)?;
         if next
-            .checked_add(size_of::<libc::cmsghdr>())
+            .checked_add(size_of::<::libc::cmsghdr>())
             .is_none_or(|end| end > control_end)
         {
             break;
         }
-        cursor = next as *mut libc::cmsghdr;
+        cursor = next as *mut ::libc::cmsghdr;
     }
     timestamp.ok_or(TimestampFailure::Missing)
 }
 
 fn receive_captured_packet(
-    fd: libc::c_int,
+    fd: ::libc::c_int,
     packet: &mut [u8],
     client_ip: IpAddr,
     allowed: &[AllowedEndpoint],
-    flags: libc::c_int,
+    flags: ::libc::c_int,
 ) -> io::Result<Option<CapturedPacket>> {
-    let mut iovec = libc::iovec {
+    let mut iovec = ::libc::iovec {
         iov_base: packet.as_mut_ptr().cast(),
         iov_len: packet.len(),
     };
-    let mut control: [libc::cmsghdr; 4] = unsafe { mem::zeroed() };
-    let mut message: libc::msghdr = unsafe { mem::zeroed() };
+    let mut control: [::libc::cmsghdr; 4] = unsafe { mem::zeroed() };
+    let mut message: ::libc::msghdr = unsafe { mem::zeroed() };
     message.msg_iov = &raw mut iovec;
     message.msg_iovlen = 1;
     message.msg_control = control.as_mut_ptr().cast();
-    message.msg_controllen = size_of::<[libc::cmsghdr; 4]>();
-    let received = unsafe { libc::recvmsg(fd, &raw mut message, flags) };
+    message.msg_controllen = size_of::<[::libc::cmsghdr; 4]>();
+    let received = unsafe { ::libc::recvmsg(fd, &raw mut message, flags) };
     if received < 0 {
         return Err(io::Error::last_os_error());
     }
     if received == 0 {
         return Ok(None);
     }
-    if message.msg_flags & libc::MSG_TRUNC != 0 {
+    if message.msg_flags & ::libc::MSG_TRUNC != 0 {
         return Err(io::Error::other("truncated AF_PACKET frame"));
     }
     let received = usize::try_from(received)
@@ -1586,48 +1600,52 @@ fn start_flow_guard(
     // A zero protocol leaves the socket inactive until all options are set and
     // the explicit ETH_P_ALL bind establishes the capture start.
     let fd = unsafe {
-        libc::socket(libc::AF_PACKET, libc::SOCK_RAW | libc::SOCK_CLOEXEC, 0)
+        ::libc::socket(
+            ::libc::AF_PACKET,
+            ::libc::SOCK_RAW | ::libc::SOCK_CLOEXEC,
+            0,
+        )
     };
     if fd < 0 {
-        return Err(std::io::Error::last_os_error())
+        return Err(::std::io::Error::last_os_error())
             .context("open AF_PACKET flow capture");
     }
-    let timeout = libc::timeval {
+    let timeout = ::libc::timeval {
         tv_sec: 0,
         tv_usec: 10_000,
     };
     let timeout_status = unsafe {
-        libc::setsockopt(
+        ::libc::setsockopt(
             fd,
-            libc::SOL_SOCKET,
-            libc::SO_RCVTIMEO,
+            ::libc::SOL_SOCKET,
+            ::libc::SO_RCVTIMEO,
             (&raw const timeout).cast(),
-            libc::socklen_t::try_from(size_of::<libc::timeval>())?,
+            ::libc::socklen_t::try_from(size_of::<::libc::timeval>())?,
         )
     };
-    let receive_buffer: libc::c_int = 1024 * 1024 * 1024;
+    let receive_buffer: ::libc::c_int = 1024 * 1024 * 1024;
     let buffer_status = unsafe {
-        libc::setsockopt(
+        ::libc::setsockopt(
             fd,
-            libc::SOL_SOCKET,
-            libc::SO_RCVBUF,
+            ::libc::SOL_SOCKET,
+            ::libc::SO_RCVBUF,
             (&raw const receive_buffer).cast(),
-            libc::socklen_t::try_from(size_of::<libc::c_int>())?,
+            ::libc::socklen_t::try_from(size_of::<::libc::c_int>())?,
         )
     };
-    let timestamp_enabled: libc::c_int = 1;
+    let timestamp_enabled: ::libc::c_int = 1;
     let timestamp_status = unsafe {
-        libc::setsockopt(
+        ::libc::setsockopt(
             fd,
-            libc::SOL_SOCKET,
-            libc::SO_TIMESTAMPNS_NEW,
+            ::libc::SOL_SOCKET,
+            ::libc::SO_TIMESTAMPNS_NEW,
             (&raw const timestamp_enabled).cast(),
-            libc::socklen_t::try_from(size_of::<libc::c_int>())?,
+            ::libc::socklen_t::try_from(size_of::<::libc::c_int>())?,
         )
     };
-    let address = libc::sockaddr_ll {
-        sll_family: libc::AF_PACKET as u16,
-        sll_protocol: (libc::ETH_P_ALL as u16).to_be(),
+    let address = ::libc::sockaddr_ll {
+        sll_family: ::libc::AF_PACKET as u16,
+        sll_protocol: (::libc::ETH_P_ALL as u16).to_be(),
         sll_ifindex: i32::try_from(ifindex)?,
         sll_hatype: 0,
         sll_pkttype: 0,
@@ -1635,10 +1653,10 @@ fn start_flow_guard(
         sll_addr: [0; 8],
     };
     let bind_status = unsafe {
-        libc::bind(
+        ::libc::bind(
             fd,
-            (&raw const address).cast::<libc::sockaddr>(),
-            libc::socklen_t::try_from(size_of::<libc::sockaddr_ll>())?,
+            (&raw const address).cast::<::libc::sockaddr>(),
+            ::libc::socklen_t::try_from(size_of::<::libc::sockaddr_ll>())?,
         )
     };
     if timeout_status != 0
@@ -1646,14 +1664,14 @@ fn start_flow_guard(
         || timestamp_status != 0
         || bind_status != 0
     {
-        let error = std::io::Error::last_os_error();
-        unsafe { libc::close(fd) };
+        let error = ::std::io::Error::last_os_error();
+        unsafe { ::libc::close(fd) };
         return Err(error).context("configure AF_PACKET flow capture");
     }
-    let control_fd = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+    let control_fd = unsafe { ::libc::fcntl(fd, ::libc::F_DUPFD_CLOEXEC, 0) };
     if control_fd < 0 {
-        let error = std::io::Error::last_os_error();
-        unsafe { libc::close(fd) };
+        let error = ::std::io::Error::last_os_error();
+        unsafe { ::libc::close(fd) };
         return Err(error).context("duplicate AF_PACKET flow control handle");
     }
     let stop = Arc::new(AtomicBool::new(false));
@@ -1668,11 +1686,11 @@ fn start_flow_guard(
         // scheduler starvation while the measured workload saturates every
         // processor; capture correctness may cost the workload, never the
         // reverse. Best-effort: without cap_sys_nice the sched call is a no-op.
-        let realtime = libc::sched_param { sched_priority: 1 };
+        let realtime = ::libc::sched_param { sched_priority: 1 };
         unsafe {
-            libc::pthread_setschedparam(
-                libc::pthread_self(),
-                libc::SCHED_FIFO,
+            ::libc::pthread_setschedparam(
+                ::libc::pthread_self(),
+                ::libc::SCHED_FIFO,
                 &raw const realtime,
             );
         }
@@ -1691,9 +1709,9 @@ fn start_flow_guard(
                 Ok(None) => {}
                 Err(error) => {
                     let retryable = error.raw_os_error().is_some_and(|code| {
-                        code == libc::EAGAIN
-                            || code == libc::EWOULDBLOCK
-                            || code == libc::EINTR
+                        code == ::libc::EAGAIN
+                            || code == ::libc::EWOULDBLOCK
+                            || code == ::libc::EINTR
                     });
                     if !retryable {
                         local_state.capture_drops =
@@ -1710,15 +1728,16 @@ fn start_flow_guard(
         let drain_deadline = Instant::now() + Duration::from_secs(15);
         let mut consecutive_zero_snapshots = 0_u8;
         while consecutive_zero_snapshots < 2 {
-            let mut statistics: libc::tpacket_stats = unsafe { mem::zeroed() };
+            let mut statistics: ::libc::tpacket_stats =
+                unsafe { mem::zeroed() };
             let mut statistics_length =
-                libc::socklen_t::try_from(size_of::<libc::tpacket_stats>())
+                ::libc::socklen_t::try_from(size_of::<::libc::tpacket_stats>())
                     .unwrap_or(0);
             let statistics_status = unsafe {
-                libc::getsockopt(
+                ::libc::getsockopt(
                     fd,
-                    libc::SOL_PACKET,
-                    libc::PACKET_STATISTICS,
+                    ::libc::SOL_PACKET,
+                    ::libc::PACKET_STATISTICS,
                     (&raw mut statistics).cast(),
                     &raw mut statistics_length,
                 )
@@ -1727,7 +1746,7 @@ fn start_flow_guard(
                 local_state.packet_statistics_snapshots.saturating_add(1);
             if statistics_status != 0
                 || usize::try_from(statistics_length).ok()
-                    != Some(size_of::<libc::tpacket_stats>())
+                    != Some(size_of::<::libc::tpacket_stats>())
             {
                 local_state.capture_drops =
                     local_state.capture_drops.saturating_add(1);
@@ -1748,7 +1767,7 @@ fn start_flow_guard(
                     &mut packet,
                     client_ip,
                     &allowed,
-                    libc::MSG_DONTWAIT,
+                    ::libc::MSG_DONTWAIT,
                 ) {
                     Ok(Some(observation)) => captured.push(observation),
                     Ok(None) => {
@@ -1758,9 +1777,9 @@ fn start_flow_guard(
                     }
                     Err(error)
                         if error.raw_os_error().is_some_and(|code| {
-                            code == libc::EAGAIN
-                                || code == libc::EWOULDBLOCK
-                                || code == libc::EINTR
+                            code == ::libc::EAGAIN
+                                || code == ::libc::EWOULDBLOCK
+                                || code == ::libc::EINTR
                         }) && Instant::now() < drain_deadline =>
                     {
                         thread::sleep(Duration::from_millis(1));
@@ -1795,7 +1814,7 @@ fn start_flow_guard(
         }
         let capture_window = thread_window.lock().ok().and_then(|value| *value);
         classify_captured_window(captured, capture_window, &mut local_state);
-        unsafe { libc::close(fd) };
+        unsafe { ::libc::close(fd) };
         if let Ok(mut published) = state.lock() {
             *published = local_state;
         }
@@ -2243,7 +2262,7 @@ async fn validate_plan(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let request_body = serde_json::to_vec(&ResultReturnRequest {
+    let request_body = ::serde_json::to_vec(&ResultReturnRequest {
         schema_version: "indis26.result-return-request.v1",
         record_id: args.record_id.clone(),
         files: request_files,
@@ -2316,7 +2335,7 @@ async fn prepare_action(
                 .sync_dir
                 .as_ref()
                 .context("--sync-dir is required for D-sync-query")?;
-            std::fs::create_dir_all(sync_dir)?;
+            ::std::fs::create_dir_all(sync_dir)?;
             let file_io = table.file_io().clone();
             let written: Vec<u64> =
                 stream::iter(validated.files.iter().cloned().map(|uri| {
@@ -2330,8 +2349,8 @@ async fn prepare_action(
                             .to_owned();
                         let bytes = file_io.new_input(&uri)?.read().await?;
                         let len = bytes.len() as u64;
-                        std::fs::write(sync_dir.join(name), &bytes)?;
-                        Ok::<u64, anyhow::Error>(len)
+                        ::std::fs::write(sync_dir.join(name), &bytes)?;
+                        Ok::<u64, ::anyhow::Error>(len)
                     }
                 }))
                 .buffer_unordered(args.partitions.max(1))
@@ -2348,7 +2367,7 @@ async fn prepare_action(
                     sync_dir
                         .to_str()
                         .context("sync directory path is not valid text")?,
-                    datafusion::execution::options::ParquetReadOptions::default(
+                    ::datafusion::execution::options::ParquetReadOptions::default(
                     ),
                 )
                 .await?;
@@ -2368,7 +2387,7 @@ async fn prepare_action(
                 "{}/q6?depth={depth}",
                 args.offload_endpoint.trim_end_matches('/')
             );
-            let client = reqwest::Client::builder().build()?;
+            let client = ::reqwest::Client::builder().build()?;
             Ok((PreparedAction::Offload { client, url }, None, None))
         }
     }
@@ -2393,7 +2412,7 @@ async fn validate_plan_and_prepare(
 }
 
 fn datafusion_scalar(
-    batches: &[datafusion::arrow::record_batch::RecordBatch],
+    batches: &[::datafusion::arrow::record_batch::RecordBatch],
 ) -> Result<i64> {
     if batches.len() != 1 {
         bail!("Q6 did not return exactly one record batch");
@@ -2439,10 +2458,8 @@ fn scalar_at_arrival(
             {
                 bail!("Result Return status or identity headers are invalid");
             }
-            let response: ResultReturnResponse = serde_json::from_slice(body)
-                .context(
-                "parse Result Return response at scalar arrival",
-            )?;
+            let response: ResultReturnResponse = ::serde_json::from_slice(body)
+                .context("parse Result Return response at scalar arrival")?;
             if response.schema_version != "indis26.result-return.v1"
                 || response.record_id != args.record_id
             {
@@ -2466,6 +2483,7 @@ async fn run_action(
     request_body: Vec<u8>,
     record_id: &str,
     phase: &str,
+    trace_root: &str,
 ) -> Result<CompletedAction> {
     let result = match &action {
         PreparedAction::DataFusion { plan, task_context } => {
@@ -2479,6 +2497,7 @@ async fn run_action(
                 .header("content-type", "application/json")
                 .header("x-indis26-record-id", record_id)
                 .header("x-indis26-phase", phase)
+                .header("x-indis26-trace-root", trace_root)
                 .body(request_body)
                 .send()
                 .await
@@ -2486,7 +2505,7 @@ async fn run_action(
             let status = response.status();
             let content_type = response
                 .headers()
-                .get(reqwest::header::CONTENT_TYPE)
+                .get(::reqwest::header::CONTENT_TYPE)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
             let record_id_header = response
@@ -2564,8 +2583,9 @@ fn interpret_action(
             {
                 bail!("Result Return status or identity headers are invalid");
             }
-            let response: ResultReturnResponse = serde_json::from_slice(&body)
-                .context("parse Result Return response")?;
+            let response: ResultReturnResponse =
+                ::serde_json::from_slice(&body)
+                    .context("parse Result Return response")?;
             if response.schema_version != "indis26.result-return.v1"
                 || response.record_id != args.record_id
             {
@@ -2580,12 +2600,12 @@ fn interpret_action(
             {
                 bail!("Result Return trace changed the registered operation");
             }
-            let submitted: std::collections::BTreeSet<_> = trace
+            let submitted: ::std::collections::BTreeSet<_> = trace
                 .submission_sequence
                 .iter()
                 .map(|entry| entry.ordinal)
                 .collect();
-            let completed: std::collections::BTreeSet<_> =
+            let completed: ::std::collections::BTreeSet<_> =
                 trace.completion_order.iter().copied().collect();
             if submitted.len() != trace.submission_sequence.len()
                 || completed.len() != trace.completion_order.len()
@@ -2721,7 +2741,7 @@ async fn build_oracle_plan(
             })
         })
         .collect::<Result<Vec<_>>>()?;
-    let request_body = serde_json::to_vec(&ResultReturnRequest {
+    let request_body = ::serde_json::to_vec(&ResultReturnRequest {
         schema_version: "indis26.result-return-request.v1",
         record_id: args.record_id.clone(),
         files: request_files,
@@ -2776,10 +2796,17 @@ async fn run_oracle_result_return(
         args.offload_endpoint.trim_end_matches('/')
     );
     let action = PreparedAction::Offload {
-        client: reqwest::Client::builder().build()?,
+        client: ::reqwest::Client::builder().build()?,
         url,
     };
-    run_action(action, request_body, &args.record_id, "oracle").await
+    run_action(
+        action,
+        request_body,
+        &args.record_id,
+        "oracle",
+        &args.trace_root,
+    )
+    .await
 }
 
 fn validate_oracle_result_return(
@@ -2816,7 +2843,7 @@ fn validate_oracle_result_return(
             "oracle Result Return status, identity, or direct peer is invalid"
         );
     }
-    let response: ResultReturnResponse = serde_json::from_slice(&body)
+    let response: ResultReturnResponse = ::serde_json::from_slice(&body)
         .context("parse oracle Result Return response")?;
     if response.schema_version != "indis26.result-return.v1"
         || response.record_id != args.record_id
@@ -2842,11 +2869,11 @@ async fn execute_oracle(args: &Args) -> Result<OracleRecord> {
             "oracle identity, execution controls, or storage mapping is invalid"
         );
     }
-    let client_node = std::env::var("NODE_NAME")
+    let client_node = ::std::env::var("NODE_NAME")
         .context("NODE_NAME is required in oracle mode")?;
-    let client_pod_name = std::env::var("HOSTNAME")
+    let client_pod_name = ::std::env::var("HOSTNAME")
         .context("HOSTNAME is required in oracle mode")?;
-    let client_pod_uid = std::env::var("POD_UID")
+    let client_pod_uid = ::std::env::var("POD_UID")
         .context("POD_UID is required in oracle mode")?;
     if client_node.trim().is_empty()
         || client_pod_name.trim().is_empty()
@@ -2917,7 +2944,7 @@ async fn execute_oracle(args: &Args) -> Result<OracleRecord> {
         drop(table);
         let result_return =
             run_oracle_result_return(args, request_body).await?;
-        Ok::<_, anyhow::Error>((plan, datafusion_scalar, result_return))
+        Ok::<_, ::anyhow::Error>((plan, datafusion_scalar, result_return))
     }
     .await;
 
@@ -3037,7 +3064,7 @@ async fn execute(args: Args) -> Result<Record> {
     };
     let counter_ifindex = read_ifindex(&args.interface)?;
     let phase =
-        std::env::var("INDIS26_PHASE").context("INDIS26_PHASE is unset")?;
+        ::std::env::var("INDIS26_PHASE").context("INDIS26_PHASE is unset")?;
     if !matches!(phase.as_str(), "warmup" | "timed") {
         bail!("INDIS26_PHASE must be warmup or timed");
     }
@@ -3100,8 +3127,14 @@ async fn execute(args: Args) -> Result<Record> {
         bail!("planning and action timestamps are not strictly ordered");
     }
 
-    let completed_action =
-        run_action(action, plan.request_body, &args.record_id, &phase).await;
+    let completed_action = run_action(
+        action,
+        plan.request_body,
+        &args.record_id,
+        &phase,
+        &args.trace_root,
+    )
+    .await;
     let scalar_at_measured_arrival = completed_action
         .as_ref()
         .map_err(|error| anyhow!("{error:#}"))
@@ -3188,7 +3221,7 @@ async fn execute(args: Args) -> Result<Record> {
         max_in_flight_depth: args.path.depth(),
         process_instance_id: format!(
             "pid-{}-client-start-monotonic-{process_started_monotonic_ns}",
-            std::process::id()
+            ::std::process::id()
         ),
         planning_started_monotonic_ns,
         plan_verification_completed_monotonic_ns,
@@ -3229,7 +3262,7 @@ async fn execute(args: Args) -> Result<Record> {
 
 fn publish_json<T: Serialize>(output: &Path, value: &T) -> Result<()> {
     if output == Path::new("-") {
-        serde_json::to_writer(io::stdout().lock(), value)?;
+        ::serde_json::to_writer(io::stdout().lock(), value)?;
         println!();
     } else {
         if output.exists() {
@@ -3247,7 +3280,7 @@ fn publish_json<T: Serialize>(output: &Path, value: &T) -> Result<()> {
             .with_context(|| {
                 format!("create partial observation {}", partial.display())
             })?;
-        serde_json::to_writer(&mut file, value)?;
+        ::serde_json::to_writer(&mut file, value)?;
         file.write_all(b"\n")?;
         file.flush()?;
         file.sync_all()?;
@@ -3276,12 +3309,12 @@ fn rename_noreplace(source: &Path, destination: &Path) -> Result<()> {
     // SAFETY: both path pointers reference live NUL-terminated byte strings;
     // RENAME_NOREPLACE makes an existing final name a hard failure.
     let result = unsafe {
-        libc::renameat2(
-            libc::AT_FDCWD,
+        ::libc::renameat2(
+            ::libc::AT_FDCWD,
             source.as_ptr(),
-            libc::AT_FDCWD,
+            ::libc::AT_FDCWD,
             destination.as_ptr(),
-            libc::RENAME_NOREPLACE,
+            ::libc::RENAME_NOREPLACE,
         )
     };
     if result != 0 {
@@ -3297,7 +3330,7 @@ fn rename_noreplace(source: &Path, destination: &Path) -> Result<()> {
     Ok(())
 }
 
-#[tokio::main]
+#[::tokio::main]
 async fn main() -> Result<()> {
     let args = Args::parse();
     let output = args.output.clone();
@@ -3316,28 +3349,28 @@ mod tests {
 
     #[test]
     fn atomic_publication_cannot_replace_a_final_name() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let partial = directory.path().join("record.json.partial");
         let final_path = directory.path().join("record.json");
-        std::fs::write(&partial, b"new\n").unwrap();
-        std::fs::write(&final_path, b"old\n").unwrap();
+        ::std::fs::write(&partial, b"new\n").unwrap();
+        ::std::fs::write(&final_path, b"old\n").unwrap();
 
         assert!(rename_noreplace(&partial, &final_path).is_err());
-        assert_eq!(std::fs::read(&final_path).unwrap(), b"old\n");
-        assert_eq!(std::fs::read(&partial).unwrap(), b"new\n");
+        assert_eq!(::std::fs::read(&final_path).unwrap(), b"old\n");
+        assert_eq!(::std::fs::read(&partial).unwrap(), b"new\n");
     }
 
     #[test]
     fn json_publication_is_complete_and_immutable() {
-        let directory = tempfile::tempdir().unwrap();
+        let directory = ::tempfile::tempdir().unwrap();
         let output = directory.path().join("record.json");
-        publish_json(&output, &serde_json::json!({"record": 1})).unwrap();
-        let first = std::fs::read(&output).unwrap();
+        publish_json(&output, &::serde_json::json!({"record": 1})).unwrap();
+        let first = ::std::fs::read(&output).unwrap();
 
         assert!(
-            publish_json(&output, &serde_json::json!({"record": 2})).is_err()
+            publish_json(&output, &::serde_json::json!({"record": 2})).is_err()
         );
-        assert_eq!(std::fs::read(&output).unwrap(), first);
+        assert_eq!(::std::fs::read(&output).unwrap(), first);
         assert!(!directory.path().join("record.json.partial").exists());
     }
 

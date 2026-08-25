@@ -5,7 +5,7 @@ use crate::error::{Error, ErrorKind, Result};
 
 use super::{
     AdditiveCost, BuiltinCost, Cost, CostBreakdown, CostEquation,
-    PaperIndis2026, SharedActivationCost, SteadyState, TargetCost, Workload,
+    PaperIndis2026, SteadyState, TargetCost, Workload,
 };
 
 impl AdditiveCost {
@@ -50,37 +50,6 @@ impl Cost for SteadyState {
         Some(CostEquation {
             name: Self::NAME,
             version: 1,
-        })
-    }
-}
-
-impl SharedActivationCost {
-    pub const NAME: &str = "shared-activation";
-    pub const VERSION: u32 = 1;
-}
-
-impl Cost for SharedActivationCost {
-    fn evaluate(
-        &self,
-        target: &TargetCost,
-        workload: Workload,
-    ) -> Result<CostBreakdown> {
-        target.evaluate_components(workload, true)
-    }
-
-    fn additive(
-        &self,
-        target: &TargetCost,
-        workload: Workload,
-    ) -> Result<Option<AdditiveCost>> {
-        target.additive(workload).map(Some)
-    }
-
-    #[inline]
-    fn equation(&self) -> Option<CostEquation> {
-        Some(CostEquation {
-            name: Self::NAME,
-            version: Self::VERSION,
         })
     }
 }

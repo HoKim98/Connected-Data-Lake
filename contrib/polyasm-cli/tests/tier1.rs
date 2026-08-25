@@ -13,10 +13,10 @@ use polyasm_compiler::{
     },
     lower_module,
 };
-polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
     use polyasm_runtime::LinearMemory as Tier1Memory;
 }
-polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
     use polyasm_runtime::PinnedMemory as Tier1Memory;
 }
 use polyasm_runtime::{Limits, Value, WasmArtifact};
@@ -67,8 +67,8 @@ fn emits_validates_and_executes_every_tier1_target() {
         "2\n"
     );
 
-    let module = polyasm::decode(&fs::read(&bytecode).unwrap()).unwrap();
-    polyasm::verify(&module).unwrap();
+    let module = ::polyasm::decode(&fs::read(&bytecode).unwrap()).unwrap();
+    ::polyasm::verify(&module).unwrap();
     let graph = lower_module(&module).unwrap();
     let entry = graph.entry.unwrap() as usize;
     let function = &graph.functions[entry];
@@ -174,7 +174,7 @@ fn strict_kernel_and_user_space_ebpf_are_disjoint() {
     let kernel_object = directory.path().join("hello.o");
 
     success(polytime(&["hello", "-o", hello.to_str().unwrap()]));
-    let module = polyasm::decode(&fs::read(&hello).unwrap()).unwrap();
+    let module = ::polyasm::decode(&fs::read(&hello).unwrap()).unwrap();
     let graph = lower_module(&module).unwrap();
     let function = &graph.functions[graph.entry.unwrap() as usize];
 
@@ -676,7 +676,7 @@ struct ElfSection<'a> {
 fn c_string(bytes: &[u8], offset: usize) -> &str {
     let tail = bytes.get(offset..).unwrap();
     let end = tail.iter().position(|&byte| byte == 0).unwrap();
-    std::str::from_utf8(&tail[..end]).unwrap()
+    ::std::str::from_utf8(&tail[..end]).unwrap()
 }
 
 fn u16_at(bytes: &[u8], offset: usize) -> u16 {
@@ -697,15 +697,15 @@ impl TemporaryDirectory {
     fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         loop {
-            let path = std::env::temp_dir().join(format!(
+            let path = ::std::env::temp_dir().join(format!(
                 "polyasm-tier1-{}-{}",
-                std::process::id(),
+                ::std::process::id(),
                 NEXT.fetch_add(1, Ordering::Relaxed)
             ));
             match fs::create_dir(&path) {
                 Ok(()) => return Self(path),
                 Err(error)
-                    if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                    if error.kind() == ::std::io::ErrorKind::AlreadyExists => {}
                 Err(error) => {
                     panic!("failed to create temporary directory: {error}")
                 }

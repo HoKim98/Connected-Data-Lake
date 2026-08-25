@@ -88,6 +88,6 @@ mod tests {
             bits |= capability.bit();
         }
         assert_eq!(bits.count_ones(), Capability::ALL.len() as u32);
-        assert_eq!(bits, polyasm::ALWAYS_CAPABILITY_MASK);
+        assert_eq!(bits, ::polyasm::ALWAYS_CAPABILITY_MASK);
     }
 }

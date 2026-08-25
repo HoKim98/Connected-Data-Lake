@@ -44,12 +44,12 @@ const PAPER_SYNC_SETUP_NS: u64 = 81_570_000_000;
 pub const AUTO_FPGA_TARGET: &str = FPGA_TARGET_NAMES[0];
 /// Opaque inventory identity reserved for the in-process Verilog emulator.
 pub const AUTO_VERILOG_EMULATOR_DEVICE: &str =
-    polyasm_compiler::environment::INTERNAL_VERILOG_EMULATOR_DEVICE;
+    ::polyasm_compiler::environment::INTERNAL_VERILOG_EMULATOR_DEVICE;
 
 /// One actual target invocation made by the automatic region executor.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BackendExecution {
-    pub activation: polyasm_compiler::ActivationIdentity,
+    pub activation: ::polyasm_compiler::ActivationIdentity,
     pub block: u32,
     pub completed: bool,
     pub cycles: Option<u64>,

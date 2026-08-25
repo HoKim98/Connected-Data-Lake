@@ -1,4 +1,4 @@
-polyasm_format::polyasm_supported_host! { all()
+::polyasm_format::polyasm_supported_host! { all()
     use alloc::string::String;
 
     use polyasm_compiler::target::NativeArchitecture;
@@ -28,7 +28,7 @@ use super::{
 impl AutoPlacement {
     /// Builds the deterministic local configuration used by `polytime auto`.
     pub fn local(workload: Workload) -> Result<Self> {
-        let board = polyasm_compiler::emit::FpgaBoard::from_target(
+        let board = ::polyasm_compiler::emit::FpgaBoard::from_target(
             super::AUTO_FPGA_TARGET,
         )
         .ok_or_else(invalid_module)?;
@@ -37,7 +37,7 @@ impl AutoPlacement {
 
     /// Builds one configuration around an explicit board clock contract.
     pub fn new(
-        board: polyasm_compiler::emit::FpgaBoard,
+        board: ::polyasm_compiler::emit::FpgaBoard,
         workload: Workload,
     ) -> Result<Self> {
         let target = Target::Verilog(board.target().into());
@@ -199,7 +199,7 @@ impl AutoPlacement {
         }
         #[cfg(feature = "jit")]
         if let Some(architecture) =
-            polyasm_compiler::target::NativeArchitecture::current()
+            ::polyasm_compiler::target::NativeArchitecture::current()
         {
             let native = Target::Native(architecture);
             model.insert(local_target_cost(native.clone(), 0));
@@ -233,7 +233,7 @@ impl AutoPlacement {
 
     /// Returns the FPGA board whose proof and emulator are active.
     #[inline]
-    pub const fn board(&self) -> &polyasm_compiler::emit::FpgaBoard {
+    pub const fn board(&self) -> &::polyasm_compiler::emit::FpgaBoard {
         &self.board
     }
 
@@ -269,15 +269,15 @@ impl AutoPlacement {
     /// ready set.
     pub fn plan<C>(
         &self,
-        module: &polyasm::Module,
+        module: &::polyasm::Module,
         cost: &C,
-    ) -> polyasm_compiler::Result<GuestPlacement>
+    ) -> ::polyasm_compiler::Result<GuestPlacement>
     where
         C: Cost + ?Sized,
     {
-        let artifact = polyasm_compiler::module_artifact_id(module).ok_or(
-            polyasm_compiler::Error::new(
-                polyasm_compiler::ErrorKind::InvalidControlFlow,
+        let artifact = ::polyasm_compiler::module_artifact_id(module).ok_or(
+            ::polyasm_compiler::Error::new(
+                ::polyasm_compiler::ErrorKind::InvalidControlFlow,
             ),
         )?;
         let graph = specialize_closed_calls(&lower_module(module)?)?;
@@ -292,12 +292,6 @@ impl AutoPlacement {
         )
     }
 
-    /// Returns the workload used by every region cost comparison.
-    #[inline]
-    pub const fn workload(&self) -> Workload {
-        self.workload
-    }
-
     /// Replaces the exact workload used by subsequent placement decisions.
     pub fn set_workload(&mut self, workload: Workload) -> Result<()> {
         if workload.queries == 0 {
@@ -305,6 +299,12 @@ impl AutoPlacement {
         }
         self.workload = workload;
         Ok(())
+    }
+
+    /// Returns the workload used by every region cost comparison.
+    #[inline]
+    pub const fn workload(&self) -> Workload {
+        self.workload
     }
 }
 
@@ -316,14 +316,14 @@ impl AutoPlacement {
 /// generation-2 optimum when any stable component cannot be read or does not
 /// fit one identity field.
 pub fn local_host_identity() -> Option<ModuleId> {
-    polyasm_format::polyasm_supported_host! { all()
+    ::polyasm_format::polyasm_supported_host! { all()
         {
             let machine = crate::linux::read("/etc/machine-id").ok()?;
             let kernel = crate::linux::read("/proc/sys/kernel/osrelease").ok()?;
             let mut identity = String::from("polyasm-host-v4.");
             identity.push_str(NativeArchitecture::current()?.cranelift_name());
             for field in [machine.as_slice(), kernel.as_slice()] {
-                let field = core::str::from_utf8(field).ok()?.trim();
+                let field = ::core::str::from_utf8(field).ok()?.trim();
                 if field.is_empty() {
                     return None;
                 }
@@ -342,7 +342,7 @@ pub fn local_host_identity() -> Option<ModuleId> {
             ModuleId::new(&identity)
         }
     }
-    polyasm_format::polyasm_supported_host! { not() { None } }
+    ::polyasm_format::polyasm_supported_host! { not() { None } }
 }
 
 /// Creates the local production inventory bound to this exact executable.

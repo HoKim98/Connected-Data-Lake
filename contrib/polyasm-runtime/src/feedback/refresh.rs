@@ -28,7 +28,7 @@ impl RuntimeOptimizer {
         environment: &mut PlacementEnvironment,
         hints: AnalysisHints,
         cost: &C,
-    ) -> core::result::Result<Option<AdaptiveUpdate>, AdaptiveError<S::Error>>
+    ) -> ::core::result::Result<Option<AdaptiveUpdate>, AdaptiveError<S::Error>>
     where
         S: MetricStream,
         C: Cost + ?Sized,

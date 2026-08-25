@@ -26,7 +26,7 @@ fn fnv1a32(bytes: &[u8]) -> u32 {
 }
 
 fn main() {
-    let mut args = std::env::args().skip(1);
+    let mut args = ::std::env::args().skip(1);
     let payload: usize =
         args.next().and_then(|s| s.parse().ok()).unwrap_or(256);
     let count: u64 = args.next().and_then(|s| s.parse().ok()).unwrap_or(2000);
@@ -44,7 +44,7 @@ fn main() {
                 break;
             }
             let verified = fnv1a32(&buf);
-            let stamped = fnv1a32(std::hint::black_box(&buf));
+            let stamped = fnv1a32(::std::hint::black_box(&buf));
             assert_eq!(verified, stamped, "echo buffer changed underfoot");
             if b.write_all(&buf).is_err() {
                 break;

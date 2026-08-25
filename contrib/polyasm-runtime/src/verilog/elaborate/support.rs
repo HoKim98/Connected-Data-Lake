@@ -18,7 +18,7 @@ use super::super::{
 pub(super) struct ExpectedPort {
     direction: Direction,
     kind: NetKind,
-    name: alloc::string::String,
+    name: ::alloc::string::String,
     width: Option<u8>,
 }
 
@@ -31,7 +31,7 @@ pub(super) fn port(
     ExpectedPort {
         direction,
         kind,
-        name: alloc::string::String::from(name),
+        name: ::alloc::string::String::from(name),
         width,
     }
 }

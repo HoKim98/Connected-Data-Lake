@@ -79,6 +79,12 @@ impl Value {
         Self { bits, ty }
     }
 
+    /// Creates the zero value of `ty`.
+    #[inline]
+    pub const fn zero(ty: ValueType) -> Self {
+        Self { bits: 0, ty }
+    }
+
     /// Returns the canonical bit representation.
     #[inline]
     pub const fn bits(self) -> u64 {
@@ -89,11 +95,5 @@ impl Value {
     #[inline]
     pub const fn ty(self) -> ValueType {
         self.ty
-    }
-
-    /// Creates the zero value of `ty`.
-    #[inline]
-    pub const fn zero(ty: ValueType) -> Self {
-        Self { bits: 0, ty }
     }
 }

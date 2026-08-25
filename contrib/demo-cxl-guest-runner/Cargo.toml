@@ -26,13 +26,20 @@ required-features = ["runner"]
 
 [features]
 default = ["runner"]
+# `std` gates no item and is never enabled by default: this host runner
+# draws on `wasm-direct-core` through the per-functionality features
+# below, and `clap` and `serde` are pinned to their own `std` outright.
+# The `wasm-direct-core` `std` suite is never forwarded.
+std = []
+# Named per functionality, never as the `std` suite: `edma-blocking` and
+# `mmap` are the two host facilities this provider needs, and each already
+# carries whatever wasm-direct-core requires to offer them.
 epipe-provider = [
     "wasm-direct-core/builtins-epipe",
     "wasm-direct-core/edma-blocking",
     "wasm-direct-core/epipe-parser",
     "wasm-direct-core/macros",
     "wasm-direct-core/mmap",
-    "wasm-direct-core/std",
 ]
 runner = [
     "dep:clap",

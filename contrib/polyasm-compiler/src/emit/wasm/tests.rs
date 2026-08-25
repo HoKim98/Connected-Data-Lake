@@ -49,7 +49,7 @@ fn emits_all_wasm_typed_reinterpret_opcodes_for_both_orders() {
         (ValueType::U32, ValueType::F32, 0xbe),
         (ValueType::U64, ValueType::F64, 0xbf),
     ];
-    for order in [polyasm::ByteOrder::Little, polyasm::ByteOrder::Big] {
+    for order in [::polyasm::ByteOrder::Little, ::polyasm::ByteOrder::Big] {
         for (source, destination, opcode) in pairs {
             let mut function = Function::new(
                 "reinterpret",
@@ -94,13 +94,13 @@ fn big_endian_load_and_store_emit_each_width_byte() {
     function.blocks.push(BasicBlock::new(
         vec![
             Instruction::Store {
-                order: polyasm::ByteOrder::Big,
+                order: ::polyasm::ByteOrder::Big,
                 width: MemoryWidth::U32,
                 address: MemoryAddress::Fixed(0),
                 src: 0,
             },
             Instruction::Load {
-                order: polyasm::ByteOrder::Big,
+                order: ::polyasm::ByteOrder::Big,
                 ty: ValueType::U32,
                 width: MemoryWidth::U32,
                 dst: 1,
@@ -135,7 +135,7 @@ fn emitted_bytes_remain_bound_to_the_normalized_memory_graph() {
     function.registers.push(ValueType::U32);
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Load {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             ty: ValueType::U32,
             width: MemoryWidth::U32,
             dst: 0,
@@ -332,7 +332,7 @@ fn guards_register_address_overflow_before_i32_narrowing() {
     function.registers.push(ValueType::U32);
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Load {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             ty: ValueType::U32,
             width: MemoryWidth::U32,
             dst: 1,
@@ -417,7 +417,7 @@ fn emits_import_free_internal_atomic_metadata() {
     function.registers.push(ValueType::U32);
     function.blocks.push(BasicBlock::new(
         vec![Instruction::Atomic {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             operator: AtomicOperator::Add,
             width: MemoryWidth::U32,
             dst: 1,

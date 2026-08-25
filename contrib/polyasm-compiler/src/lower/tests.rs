@@ -30,10 +30,10 @@ fn absent_wire_entry_lowers_to_no_graph_entry() {
 }
 
 fn lower(
-    function: polyasm::Function,
+    function: ::polyasm::Function,
     memory_pages: u32,
 ) -> crate::graph::Function {
-    let mut module = polyasm::Module::new(memory_pages);
+    let mut module = ::polyasm::Module::new(memory_pages);
     module.push_function(function);
     lower_module(&module).unwrap().functions.remove(0)
 }
@@ -50,47 +50,51 @@ fn load_address(function: &crate::graph::Function) -> MemoryAddress {
         .unwrap()
 }
 
-fn ranged_load() -> polyasm::Function {
+fn ranged_load() -> ::polyasm::Function {
     explicit_function(
         "ranged",
-        vec![polyasm::ValueType::U64],
-        Some(polyasm::ValueType::U32),
+        vec![::polyasm::ValueType::U64],
+        Some(::polyasm::ValueType::U32),
         vec![
-            polyasm::ValueType::U64,
-            polyasm::ValueType::U64,
-            polyasm::ValueType::U64,
-            polyasm::ValueType::U32,
+            ::polyasm::ValueType::U64,
+            ::polyasm::ValueType::U64,
+            ::polyasm::ValueType::U64,
+            ::polyasm::ValueType::U32,
         ],
         vec![
-            polyasm::Instruction::constant(polyasm::ValueType::U64, 1, 65_532),
-            polyasm::Instruction::binary(
-                polyasm::Opcode::And,
-                polyasm::ValueType::U64,
+            ::polyasm::Instruction::constant(
+                ::polyasm::ValueType::U64,
+                1,
+                65_532,
+            ),
+            ::polyasm::Instruction::binary(
+                ::polyasm::Opcode::And,
+                ::polyasm::ValueType::U64,
                 2,
                 0,
                 1,
             ),
-            polyasm::Instruction::load(
-                polyasm::ByteOrder::Little,
-                polyasm::ValueType::U32,
+            ::polyasm::Instruction::load(
+                ::polyasm::ByteOrder::Little,
+                ::polyasm::ValueType::U32,
                 3,
                 2,
                 0,
             ),
-            polyasm::Instruction::return_(polyasm::ValueType::U32, 3),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::U32, 3),
         ],
     )
 }
 
 #[test]
 fn splits_linear_bytecode_at_branches() {
-    let mut module = polyasm::Module::new(1);
+    let mut module = ::polyasm::Module::new(1);
     let function = explicit_function(
         "entry",
         vec![],
         None,
         vec![],
-        vec![polyasm::Instruction::branch(0)],
+        vec![::polyasm::Instruction::branch(0)],
     );
     module.push_function(function);
     let lowered = lower_module(&module).unwrap();
@@ -105,19 +109,19 @@ fn splits_linear_bytecode_at_branches() {
 fn proven_constant_divisor_lowers_to_an_immediate_operand() {
     let function = explicit_function(
         "division",
-        vec![polyasm::ValueType::I32],
-        Some(polyasm::ValueType::I32),
-        vec![polyasm::ValueType::I32; 3],
+        vec![::polyasm::ValueType::I32],
+        Some(::polyasm::ValueType::I32),
+        vec![::polyasm::ValueType::I32; 3],
         vec![
-            polyasm::Instruction::constant(polyasm::ValueType::I32, 1, 2),
-            polyasm::Instruction::binary(
-                polyasm::Opcode::Div,
-                polyasm::ValueType::I32,
+            ::polyasm::Instruction::constant(::polyasm::ValueType::I32, 1, 2),
+            ::polyasm::Instruction::binary(
+                ::polyasm::Opcode::Div,
+                ::polyasm::ValueType::I32,
                 2,
                 0,
                 1,
             ),
-            polyasm::Instruction::return_(polyasm::ValueType::I32, 2),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::I32, 2),
         ],
     );
     let lowered = lower(function, 1);
@@ -256,7 +260,7 @@ fn folds_raw_pointer_guards_into_a_kernel_ebpf_function() {
 fn compiler_negative_scope_is_a_fail_closed_target_ceiling() {
     use polyasm::{AlwaysScope, AlwaysScopeKind, Instruction, ValueType};
 
-    let mut function = polyasm::Function::new(
+    let mut function = ::polyasm::Function::new(
         "ebpf-only",
         vec![],
         Some(ValueType::U32),
@@ -270,13 +274,13 @@ fn compiler_negative_scope_is_a_fail_closed_target_ceiling() {
         AlwaysScopeKind::Function,
         u32::MAX,
         u32::MAX,
-        polyasm::ALWAYS_CAPABILITY_MASK & !Capability::Verilog.bit(),
+        ::polyasm::ALWAYS_CAPABILITY_MASK & !Capability::Verilog.bit(),
     ));
     function.push_always_scope(AlwaysScope::new(
         AlwaysScopeKind::Statement,
         0,
         0,
-        polyasm::ALWAYS_CAPABILITY_MASK,
+        ::polyasm::ALWAYS_CAPABILITY_MASK,
     ));
 
     let lowered = lower(function, 1);
@@ -310,7 +314,7 @@ fn verified_callable_kind_survives_raw_symbol_lowering() {
     use polyasm::{AlwaysScope, AlwaysScopeKind, Instruction};
 
     let scoped = |name: &str, kind| {
-        let mut function = polyasm::Function::new(
+        let mut function = ::polyasm::Function::new(
             name,
             vec![],
             None,
@@ -321,7 +325,7 @@ fn verified_callable_kind_survives_raw_symbol_lowering() {
             kind,
             u32::MAX,
             u32::MAX,
-            polyasm::ALWAYS_CAPABILITY_MASK,
+            ::polyasm::ALWAYS_CAPABILITY_MASK,
         ));
         lower(function, 1)
     };
@@ -350,13 +354,13 @@ fn verified_callable_kind_survives_raw_symbol_lowering() {
 fn retains_a_branch_when_its_condition_is_not_statically_known() {
     let function = explicit_function(
         "unknown",
-        vec![polyasm::ValueType::U32],
+        vec![::polyasm::ValueType::U32],
         None,
-        vec![polyasm::ValueType::U32],
+        vec![::polyasm::ValueType::U32],
         vec![
-            polyasm::Instruction::branch_if(0, 2),
-            polyasm::Instruction::return_void(),
-            polyasm::Instruction::return_void(),
+            ::polyasm::Instruction::branch_if(0, 2),
+            ::polyasm::Instruction::return_void(),
+            ::polyasm::Instruction::return_void(),
         ],
     );
 
@@ -377,12 +381,12 @@ fn retains_a_branch_when_its_condition_is_not_statically_known() {
 fn lowers_portable_fallback_as_an_opaque_terminal() {
     use polyasm::{AlwaysScope, AlwaysScopeKind};
 
-    let mut function = polyasm::Function::new(
+    let mut function = ::polyasm::Function::new(
         "portable",
         vec![],
         None,
         vec![],
-        vec![polyasm::Instruction::portable_fallback(17)],
+        vec![::polyasm::Instruction::portable_fallback(17)],
     );
     function.push_always_scope(AlwaysScope::new(
         AlwaysScopeKind::Function,
@@ -410,12 +414,12 @@ fn lowers_portable_fallback_as_an_opaque_terminal() {
 fn callable_kind_defaults_absent_and_rejects_ambiguous_roots() {
     use polyasm::{AlwaysScope, AlwaysScopeKind};
 
-    let absent = polyasm::Function::new(
+    let absent = ::polyasm::Function::new(
         "absent",
         vec![],
         None,
         vec![],
-        vec![polyasm::Instruction::return_void()],
+        vec![::polyasm::Instruction::return_void()],
     );
     assert_eq!(
         source_callable_kind(&absent).unwrap(),
@@ -423,12 +427,12 @@ fn callable_kind_defaults_absent_and_rejects_ambiguous_roots() {
     );
 
     let fallback = || {
-        polyasm::Function::new(
+        ::polyasm::Function::new(
             "portable",
             vec![],
             None,
             vec![],
-            vec![polyasm::Instruction::portable_fallback(0)],
+            vec![::polyasm::Instruction::portable_fallback(0)],
         )
     };
     assert_eq!(
@@ -465,27 +469,32 @@ fn callable_kind_defaults_absent_and_rejects_ambiguous_roots() {
 
 #[test]
 fn lowers_all_hint_kinds() {
-    let mut module = polyasm::Module::new(1);
+    let mut module = ::polyasm::Module::new(1);
     let mut function = explicit_function(
         "hinted",
         vec![],
         None,
-        vec![polyasm::ValueType::I32],
+        vec![::polyasm::ValueType::I32],
         vec![
-            polyasm::Instruction::constant(polyasm::ValueType::I32, 0, 1),
-            polyasm::Instruction::branch_if(0, 1),
-            polyasm::Instruction::return_void(),
+            ::polyasm::Instruction::constant(::polyasm::ValueType::I32, 0, 1),
+            ::polyasm::Instruction::branch_if(0, 1),
+            ::polyasm::Instruction::return_void(),
         ],
     );
-    function.push_hint(polyasm::Hint::new(polyasm::HintKind::Machine, 1, 2, 4));
-    function.push_hint(polyasm::Hint::new(
-        polyasm::HintKind::Compiler,
+    function.push_hint(::polyasm::Hint::new(
+        ::polyasm::HintKind::Machine,
+        1,
+        2,
+        4,
+    ));
+    function.push_hint(::polyasm::Hint::new(
+        ::polyasm::HintKind::Compiler,
         1,
         2,
         1,
     ));
-    function.push_hint(polyasm::Hint::new(
-        polyasm::HintKind::Runtime,
+    function.push_hint(::polyasm::Hint::new(
+        ::polyasm::HintKind::Runtime,
         0,
         2,
         77,
@@ -503,25 +512,35 @@ fn lowers_all_hint_kinds() {
 fn maps_bytecode_pcs_to_exact_rust_source_offsets() {
     let source =
         b"\xef\xbb\xbffn prelude() {}\r\nfn answer() -> i32 { 42 }".to_vec();
-    let mut module = polyasm::Module::new(1);
-    let source_index = module.push_source(polyasm::Source::new(
-        polyasm::SourceLanguage::Rust,
+    let mut module = ::polyasm::Module::new(1);
+    let source_index = module.push_source(::polyasm::Source::new(
+        ::polyasm::SourceLanguage::Rust,
         "answer.rs",
         source.clone(),
     ));
     let mut function = explicit_function(
         "answer",
         vec![],
-        Some(polyasm::ValueType::I32),
-        vec![polyasm::ValueType::I32],
+        Some(::polyasm::ValueType::I32),
+        vec![::polyasm::ValueType::I32],
         vec![
-            polyasm::Instruction::constant(polyasm::ValueType::I32, 0, 42),
-            polyasm::Instruction::return_(polyasm::ValueType::I32, 0),
+            ::polyasm::Instruction::constant(::polyasm::ValueType::I32, 0, 42),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::I32, 0),
         ],
     );
     function.set_source(Some(source_index));
-    function.push_location(polyasm::DebugLocation::new(0, source_index, 2, 22));
-    function.push_location(polyasm::DebugLocation::new(1, source_index, 2, 25));
+    function.push_location(::polyasm::DebugLocation::new(
+        0,
+        source_index,
+        2,
+        22,
+    ));
+    function.push_location(::polyasm::DebugLocation::new(
+        1,
+        source_index,
+        2,
+        25,
+    ));
     let entry = module.push_function(function);
     module.set_entry(entry);
 
@@ -549,39 +568,39 @@ fn lowers_typed_debug_scope_place_and_live_range_without_source_tokens() {
     let mut function = explicit_function(
         "answer",
         vec![],
-        Some(polyasm::ValueType::I32),
-        vec![polyasm::ValueType::I32],
+        Some(::polyasm::ValueType::I32),
+        vec![::polyasm::ValueType::I32],
         vec![
-            polyasm::Instruction::constant(polyasm::ValueType::I32, 0, 42),
-            polyasm::Instruction::return_(polyasm::ValueType::I32, 0),
+            ::polyasm::Instruction::constant(::polyasm::ValueType::I32, 0, 42),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::I32, 0),
         ],
     );
-    function.push_debug_scope(polyasm::DebugScope::new(None));
-    function.push_debug_scope(polyasm::DebugScope::new(Some(0)));
-    function.push_debug_variable(polyasm::DebugVariable::new(
+    function.push_debug_scope(::polyasm::DebugScope::new(None));
+    function.push_debug_scope(::polyasm::DebugScope::new(Some(0)));
+    function.push_debug_variable(::polyasm::DebugVariable::new(
         "answer",
         1,
         2,
         Some(0),
         vec![
-            polyasm::DebugProjection::Deref,
-            polyasm::DebugProjection::Field(3),
-            polyasm::DebugProjection::Index(2),
-            polyasm::DebugProjection::ConstantIndex {
+            ::polyasm::DebugProjection::Deref,
+            ::polyasm::DebugProjection::Field(3),
+            ::polyasm::DebugProjection::Index(2),
+            ::polyasm::DebugProjection::ConstantIndex {
                 offset: 1,
                 min_length: 4,
                 from_end: true,
             },
-            polyasm::DebugProjection::Subslice {
+            ::polyasm::DebugProjection::Subslice {
                 from: 1,
                 to: 2,
                 from_end: false,
             },
-            polyasm::DebugProjection::Downcast(5),
-            polyasm::DebugProjection::OpaqueCast,
-            polyasm::DebugProjection::UnwrapUnsafeBinder,
+            ::polyasm::DebugProjection::Downcast(5),
+            ::polyasm::DebugProjection::OpaqueCast,
+            ::polyasm::DebugProjection::UnwrapUnsafeBinder,
         ],
-        vec![polyasm::DebugRange::new(0, 2)],
+        vec![::polyasm::DebugRange::new(0, 2)],
     ));
 
     let lowered = lower(function, 1);
@@ -626,38 +645,39 @@ fn lowers_typed_debug_scope_place_and_live_range_without_source_tokens() {
 
 #[test]
 fn remaps_debug_locations_after_impossible_blocks_are_removed() {
-    let mut module = polyasm::Module::new(1);
-    let source = module.push_source(polyasm::Source::new(
-        polyasm::SourceLanguage::Rust,
+    let mut module = ::polyasm::Module::new(1);
+    let source = module.push_source(::polyasm::Source::new(
+        ::polyasm::SourceLanguage::Rust,
         "guard.rs",
         b"abc".to_vec(),
     ));
     let mut function = explicit_function(
         "guard",
         vec![],
-        Some(polyasm::ValueType::U32),
-        vec![polyasm::ValueType::U32; 2],
+        Some(::polyasm::ValueType::U32),
+        vec![::polyasm::ValueType::U32; 2],
         vec![
-            polyasm::Instruction::constant(polyasm::ValueType::U32, 0, 1),
-            polyasm::Instruction::branch_if(0, 3),
-            polyasm::Instruction::trap(),
-            polyasm::Instruction::constant(polyasm::ValueType::U32, 1, 42),
-            polyasm::Instruction::return_(polyasm::ValueType::U32, 1),
+            ::polyasm::Instruction::constant(::polyasm::ValueType::U32, 0, 1),
+            ::polyasm::Instruction::branch_if(0, 3),
+            ::polyasm::Instruction::trap(),
+            ::polyasm::Instruction::constant(::polyasm::ValueType::U32, 1, 42),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::U32, 1),
         ],
     );
     function.set_source(Some(source));
-    function.push_debug_scope(polyasm::DebugScope::new(None));
-    function.push_debug_variable(polyasm::DebugVariable::new(
+    function.push_debug_scope(::polyasm::DebugScope::new(None));
+    function.push_debug_variable(::polyasm::DebugVariable::new(
         "answer",
         0,
         1,
         Some(1),
         vec![],
-        vec![polyasm::DebugRange::new(0, 5)],
+        vec![::polyasm::DebugRange::new(0, 5)],
     ));
     for (pc, column) in [(0, 1), (2, 2), (3, 3)] {
-        function
-            .push_location(polyasm::DebugLocation::new(pc, source, 1, column));
+        function.push_location(::polyasm::DebugLocation::new(
+            pc, source, 1, column,
+        ));
     }
     module.push_function(function);
 
@@ -685,22 +705,22 @@ fn folds_only_in_bounds_constant_addresses() {
         explicit_function(
             "load",
             vec![],
-            Some(polyasm::ValueType::U32),
-            vec![polyasm::ValueType::U64, polyasm::ValueType::U32],
+            Some(::polyasm::ValueType::U32),
+            vec![::polyasm::ValueType::U64, ::polyasm::ValueType::U32],
             vec![
-                polyasm::Instruction::constant(
-                    polyasm::ValueType::U64,
+                ::polyasm::Instruction::constant(
+                    ::polyasm::ValueType::U64,
                     0,
                     address,
                 ),
-                polyasm::Instruction::load(
-                    polyasm::ByteOrder::Little,
-                    polyasm::ValueType::U32,
+                ::polyasm::Instruction::load(
+                    ::polyasm::ByteOrder::Little,
+                    ::polyasm::ValueType::U32,
                     1,
                     0,
                     offset,
                 ),
-                polyasm::Instruction::return_(polyasm::ValueType::U32, 1),
+                ::polyasm::Instruction::return_(::polyasm::ValueType::U32, 1),
             ],
         )
     };
@@ -757,19 +777,23 @@ fn proves_masked_ranges_and_fails_closed_after_redefinition() {
     let redefined = explicit_function(
         "redefined",
         vec![],
-        Some(polyasm::ValueType::U32),
-        vec![polyasm::ValueType::U64, polyasm::ValueType::U32],
+        Some(::polyasm::ValueType::U32),
+        vec![::polyasm::ValueType::U64, ::polyasm::ValueType::U32],
         vec![
-            polyasm::Instruction::constant(polyasm::ValueType::U64, 0, 4),
-            polyasm::Instruction::constant(polyasm::ValueType::U64, 0, 65_534),
-            polyasm::Instruction::load(
-                polyasm::ByteOrder::Little,
-                polyasm::ValueType::U32,
+            ::polyasm::Instruction::constant(::polyasm::ValueType::U64, 0, 4),
+            ::polyasm::Instruction::constant(
+                ::polyasm::ValueType::U64,
+                0,
+                65_534,
+            ),
+            ::polyasm::Instruction::load(
+                ::polyasm::ByteOrder::Little,
+                ::polyasm::ValueType::U32,
                 1,
                 0,
                 0,
             ),
-            polyasm::Instruction::return_(polyasm::ValueType::U32, 1),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::U32, 1),
         ],
     );
     assert!(matches!(
@@ -785,27 +809,27 @@ fn proves_masked_ranges_and_fails_closed_after_redefinition() {
 fn joins_cfg_ranges_and_widens_loops() {
     let joined = explicit_function(
         "joined",
-        vec![polyasm::ValueType::I32],
-        Some(polyasm::ValueType::U32),
+        vec![::polyasm::ValueType::I32],
+        Some(::polyasm::ValueType::U32),
         vec![
-            polyasm::ValueType::I32,
-            polyasm::ValueType::U64,
-            polyasm::ValueType::U32,
+            ::polyasm::ValueType::I32,
+            ::polyasm::ValueType::U64,
+            ::polyasm::ValueType::U32,
         ],
         vec![
-            polyasm::Instruction::constant(polyasm::ValueType::U64, 1, 4),
-            polyasm::Instruction::branch_if(0, 4),
-            polyasm::Instruction::constant(polyasm::ValueType::U64, 1, 8),
-            polyasm::Instruction::branch(5),
-            polyasm::Instruction::constant(polyasm::ValueType::U64, 1, 12),
-            polyasm::Instruction::load(
-                polyasm::ByteOrder::Little,
-                polyasm::ValueType::U32,
+            ::polyasm::Instruction::constant(::polyasm::ValueType::U64, 1, 4),
+            ::polyasm::Instruction::branch_if(0, 4),
+            ::polyasm::Instruction::constant(::polyasm::ValueType::U64, 1, 8),
+            ::polyasm::Instruction::branch(5),
+            ::polyasm::Instruction::constant(::polyasm::ValueType::U64, 1, 12),
+            ::polyasm::Instruction::load(
+                ::polyasm::ByteOrder::Little,
+                ::polyasm::ValueType::U32,
                 2,
                 1,
                 0,
             ),
-            polyasm::Instruction::return_(polyasm::ValueType::U32, 2),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::U32, 2),
         ],
     );
     assert_eq!(
@@ -819,33 +843,33 @@ fn joins_cfg_ranges_and_widens_loops() {
 
     let looped = explicit_function(
         "looped",
-        vec![polyasm::ValueType::I32],
-        Some(polyasm::ValueType::U32),
+        vec![::polyasm::ValueType::I32],
+        Some(::polyasm::ValueType::U32),
         vec![
-            polyasm::ValueType::I32,
-            polyasm::ValueType::U64,
-            polyasm::ValueType::U64,
-            polyasm::ValueType::U32,
+            ::polyasm::ValueType::I32,
+            ::polyasm::ValueType::U64,
+            ::polyasm::ValueType::U64,
+            ::polyasm::ValueType::U32,
         ],
         vec![
-            polyasm::Instruction::constant(polyasm::ValueType::U64, 1, 0),
-            polyasm::Instruction::constant(polyasm::ValueType::U64, 2, 1),
-            polyasm::Instruction::binary(
-                polyasm::Opcode::Add,
-                polyasm::ValueType::U64,
+            ::polyasm::Instruction::constant(::polyasm::ValueType::U64, 1, 0),
+            ::polyasm::Instruction::constant(::polyasm::ValueType::U64, 2, 1),
+            ::polyasm::Instruction::binary(
+                ::polyasm::Opcode::Add,
+                ::polyasm::ValueType::U64,
                 1,
                 1,
                 2,
             ),
-            polyasm::Instruction::load(
-                polyasm::ByteOrder::Little,
-                polyasm::ValueType::U32,
+            ::polyasm::Instruction::load(
+                ::polyasm::ByteOrder::Little,
+                ::polyasm::ValueType::U32,
                 3,
                 1,
                 0,
             ),
-            polyasm::Instruction::branch_if(0, 2),
-            polyasm::Instruction::return_(polyasm::ValueType::U32, 3),
+            ::polyasm::Instruction::branch_if(0, 2),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::U32, 3),
         ],
     );
     assert!(matches!(
@@ -883,7 +907,7 @@ fn binds_memory_proofs_to_the_verified_graph() {
     replayed.registers.push(ValueType::U32);
     replayed.blocks.push(BasicBlock::new(
         vec![GraphInstruction::Load {
-            order: polyasm::ByteOrder::Little,
+            order: ::polyasm::ByteOrder::Little,
             ty: ValueType::U32,
             width: MemoryWidth::U32,
             dst: 3,
@@ -903,11 +927,17 @@ fn seals_verified_call_contracts_for_portable_backends() {
         explicit_function(
             "caller",
             vec![],
-            Some(polyasm::ValueType::I32),
-            vec![polyasm::ValueType::I32],
+            Some(::polyasm::ValueType::I32),
+            vec![::polyasm::ValueType::I32],
             vec![
-                polyasm::Instruction::call(polyasm::ValueType::I32, 0, 0, 0, 0),
-                polyasm::Instruction::return_(polyasm::ValueType::I32, 0),
+                ::polyasm::Instruction::call(
+                    ::polyasm::ValueType::I32,
+                    0,
+                    0,
+                    0,
+                    0,
+                ),
+                ::polyasm::Instruction::return_(::polyasm::ValueType::I32, 0),
             ],
         )
     };
@@ -919,15 +949,15 @@ fn seals_verified_call_contracts_for_portable_backends() {
     assert!(!report.proves(Capability::Rust));
     assert!(!report.proves(Capability::Wasm));
 
-    let mut module = polyasm::Module::new(1);
+    let mut module = ::polyasm::Module::new(1);
     module.push_function(explicit_function(
         "callee",
         vec![],
-        Some(polyasm::ValueType::I32),
-        vec![polyasm::ValueType::I32],
+        Some(::polyasm::ValueType::I32),
+        vec![::polyasm::ValueType::I32],
         vec![
-            polyasm::Instruction::constant(polyasm::ValueType::I32, 0, 7),
-            polyasm::Instruction::return_(polyasm::ValueType::I32, 0),
+            ::polyasm::Instruction::constant(::polyasm::ValueType::I32, 0, 7),
+            ::polyasm::Instruction::return_(::polyasm::ValueType::I32, 0),
         ],
     ));
     let entry = module.push_function(caller());

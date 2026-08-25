@@ -1,0 +1,2 @@
+EPIPE_PERF_REGION v=1 engine=polyasm function=3393 block=0 route=Backend lane=Wasm target=Wasm prepared=true offload_attempted=false offload_completed=false fallback_completed=true fallback_engine=Some(PolyasmMachine)
+EPIPE_PERF_CANDIDATE v=1 engine=polyasm function=0 block=0 lane=Wasm target=Wasm transfer_ns=0 execute_ns=0 total_ns=0 reference_only=false environment_available=true region_telemetry_available=false visits=0

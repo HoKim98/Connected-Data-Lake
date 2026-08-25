@@ -1,9 +1,9 @@
 //! Exact preparation, route, backend, and global-plan evidence joins.
 
-use super::*;
-
 #[cfg(feature = "compiler")]
 use crate::ExecutionIdentity;
+
+use super::*;
 
 /// Actual target activity accumulated by one work lifecycle.
 #[cfg(feature = "compiler")]
@@ -20,14 +20,14 @@ pub struct WorkExecutionEvidence {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkInvocationEvidence {
     pub(super) backend: Vec<BackendExecution>,
-    pub(super) candidate_availability: Vec<CandidateAvailability>,
+    pub(super) candidate_availability: Arc<[CandidateAvailability]>,
     pub(super) demand_roots: Vec<DemandRoot>,
     pub(super) executions: Vec<RegionExecution>,
     pub(super) function: u32,
     pub(super) module_id: ModuleId,
     pub(super) placement: Option<GlobalPlacementEvidence>,
     pub(super) plan_epoch: u64,
-    pub(super) preparations: Vec<RegionPreparation>,
+    pub(super) preparations: Arc<[RegionPreparation]>,
 }
 
 /// Actual selected-plan completion counts accumulated by one work lifecycle.
@@ -137,14 +137,14 @@ impl Default for WorkInvocationEvidence {
     fn default() -> Self {
         Self {
             backend: Vec::new(),
-            candidate_availability: Vec::new(),
+            candidate_availability: Arc::from([]),
             demand_roots: Vec::new(),
             executions: Vec::new(),
             function: 0,
             module_id: ModuleId::NONE,
             placement: None,
             plan_epoch: 0,
-            preparations: Vec::new(),
+            preparations: Arc::from([]),
         }
     }
 }
@@ -214,15 +214,15 @@ impl WorkOutputIdentity {
         }
     }
 
+    #[inline]
+    pub const fn kind(self) -> WorkOutputKind {
+        self.kind
+    }
+
     /// Returns the exact little-endian result bytes this identity carries.
     #[inline]
     pub fn value(&self) -> &[u8] {
         &self.value[..self.length as usize]
-    }
-
-    #[inline]
-    pub const fn kind(self) -> WorkOutputKind {
-        self.kind
     }
 }
 
@@ -322,16 +322,16 @@ impl WorkSelectedExecutionReceipt {
         self.engine
     }
 
-    /// Returns the coordinator identity; loop visits may repeat it.
-    #[inline]
-    pub const fn identity(&self) -> ExecutionIdentity {
-        self.event.identity
-    }
-
     /// Returns the completed backend event with unchanged provenance.
     #[inline]
     pub const fn event(&self) -> &BackendExecution {
         &self.event
+    }
+
+    /// Returns the coordinator identity; loop visits may repeat it.
+    #[inline]
+    pub const fn identity(&self) -> ExecutionIdentity {
+        self.event.identity
     }
 }
 
@@ -359,90 +359,6 @@ impl WorkExecutionEvidence {
     #[inline]
     pub fn region_executions(&self) -> &[RegionExecution] {
         &self.executions
-    }
-
-    /// Joins independently derived actual and oracle results to exact lanes.
-    pub fn verify_output_oracle(
-        &self,
-        output: WorkOutputIdentity,
-        oracle: WorkOutputIdentity,
-    ) -> Result<WorkOutputReceipt> {
-        if output != oracle {
-            return Err(invalid());
-        }
-        let summary = self.verify()?;
-        let lanes = self
-            .backend
-            .iter()
-            .filter_map(completed_lane_receipt)
-            .collect::<Vec<_>>();
-        let counts = [
-            ExecutionLane::EbpfKernel,
-            ExecutionLane::EbpfUser,
-            ExecutionLane::VerilogEmulator,
-            ExecutionLane::Wasm,
-        ]
-        .map(|lane| {
-            lanes.iter().filter(|receipt| receipt.lane == lane).count()
-        });
-        if counts
-            != [
-                summary.ebpf_kernel,
-                summary.ebpf_user,
-                summary.verilog,
-                summary.wasm,
-            ]
-            || lanes.iter().enumerate().any(|(index, receipt)| {
-                lanes[..index]
-                    .iter()
-                    .any(|prior| prior.identity == receipt.identity)
-            })
-        {
-            return Err(invalid());
-        }
-        Ok(WorkOutputReceipt {
-            lanes,
-            module_id: self.module_id,
-            oracle,
-            output,
-            summary,
-        })
-    }
-
-    /// Joins a typed output and oracle to every completed backend event from
-    /// one integrity-verified selected production plan.
-    pub fn verify_selected_output_oracle(
-        &self,
-        output: WorkOutputIdentity,
-        oracle: WorkOutputIdentity,
-    ) -> Result<WorkSelectedOutputReceipt> {
-        if output != oracle {
-            return Err(invalid());
-        }
-        self.verify_integrity()?;
-        self.verify_selected_plan()?;
-        let executions = selected_execution_receipts(&self.backend)?;
-        Ok(WorkSelectedOutputReceipt {
-            executions,
-            module_id: self.module_id,
-            oracle,
-            output,
-        })
-    }
-
-    fn verify_selected_plan(&self) -> Result<()> {
-        let first = self.invocations.first().ok_or_else(invalid)?;
-        let placement = first.placement.as_ref().ok_or_else(invalid)?;
-        if !placement.optimal
-            || placement.proof != GlobalPlacementProof::ExhaustiveFixedCharge
-            || self.invocations.iter().any(|invocation| {
-                invocation.plan_epoch != first.plan_epoch
-                    || invocation.placement.as_ref() != Some(placement)
-            })
-        {
-            return Err(invalid());
-        }
-        Ok(())
     }
 
     pub(super) fn verify(&self) -> Result<WorkExecutionSummary> {
@@ -550,6 +466,90 @@ impl WorkExecutionEvidence {
             wasm,
         };
         Ok(summary)
+    }
+
+    /// Joins independently derived actual and oracle results to exact lanes.
+    pub fn verify_output_oracle(
+        &self,
+        output: WorkOutputIdentity,
+        oracle: WorkOutputIdentity,
+    ) -> Result<WorkOutputReceipt> {
+        if output != oracle {
+            return Err(invalid());
+        }
+        let summary = self.verify()?;
+        let lanes = self
+            .backend
+            .iter()
+            .filter_map(completed_lane_receipt)
+            .collect::<Vec<_>>();
+        let counts = [
+            ExecutionLane::EbpfKernel,
+            ExecutionLane::EbpfUser,
+            ExecutionLane::VerilogEmulator,
+            ExecutionLane::Wasm,
+        ]
+        .map(|lane| {
+            lanes.iter().filter(|receipt| receipt.lane == lane).count()
+        });
+        if counts
+            != [
+                summary.ebpf_kernel,
+                summary.ebpf_user,
+                summary.verilog,
+                summary.wasm,
+            ]
+            || lanes.iter().enumerate().any(|(index, receipt)| {
+                lanes[..index]
+                    .iter()
+                    .any(|prior| prior.identity == receipt.identity)
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(WorkOutputReceipt {
+            lanes,
+            module_id: self.module_id,
+            oracle,
+            output,
+            summary,
+        })
+    }
+
+    /// Joins a typed output and oracle to every completed backend event from
+    /// one integrity-verified selected production plan.
+    pub fn verify_selected_output_oracle(
+        &self,
+        output: WorkOutputIdentity,
+        oracle: WorkOutputIdentity,
+    ) -> Result<WorkSelectedOutputReceipt> {
+        if output != oracle {
+            return Err(invalid());
+        }
+        self.verify_integrity()?;
+        self.verify_selected_plan()?;
+        let executions = selected_execution_receipts(&self.backend)?;
+        Ok(WorkSelectedOutputReceipt {
+            executions,
+            module_id: self.module_id,
+            oracle,
+            output,
+        })
+    }
+
+    fn verify_selected_plan(&self) -> Result<()> {
+        let first = self.invocations.first().ok_or_else(invalid)?;
+        let placement = first.placement.as_ref().ok_or_else(invalid)?;
+        if !placement.optimal
+            || placement.proof != GlobalPlacementProof::ExhaustiveFixedCharge
+            || self.invocations.iter().any(|invocation| {
+                invocation.plan_epoch != first.plan_epoch
+                    || invocation.placement.as_ref() != Some(placement)
+            })
+        {
+            return Err(invalid());
+        }
+        Ok(())
     }
 }
 
@@ -690,7 +690,7 @@ impl WorkInvocationEvidence {
             return Err(invalid());
         }
         let mut availability = BTreeMap::new();
-        for available in &self.candidate_availability {
+        for available in self.candidate_availability.iter() {
             if availability
                 .insert(
                     (
@@ -708,7 +708,7 @@ impl WorkInvocationEvidence {
         let mut selected_portable_references =
             Vec::with_capacity(self.preparations.len());
         let mut incomplete_telemetry_bootstrap = false;
-        for prepared in &self.preparations {
+        for prepared in self.preparations.iter() {
             let selected_portable_reference = prepared
                 .candidates
                 .iter()
@@ -749,8 +749,11 @@ impl WorkInvocationEvidence {
                             ))
                             .is_some_and(|available| {
                                 !available.available
-                                    && available.reason
-                                        == CandidateAvailabilityReason::BootstrapDeferred
+                                    && matches!(
+                                        available.reason,
+                                        CandidateAvailabilityReason::BootstrapDeferred
+                                            | CandidateAvailabilityReason::MissingTelemetry
+                                    )
                             })
                 });
             selected_portable_references.push(selected_portable_reference);
@@ -905,7 +908,7 @@ impl WorkInvocationEvidence {
         {
             return Err(invalid());
         }
-        let mut reached = alloc::vec![0_u64; self.preparations.len()];
+        let mut reached = ::alloc::vec![0_u64; self.preparations.len()];
         for execution in &self.executions {
             let mut matching_preparations = self
                 .preparations

@@ -685,6 +685,89 @@ cargo test --locked \
     -- --nocapture
 ```
 
+### Keep portability and performance at once
+
+Portability may not be bought with performance, and performance may not be
+bought with portability. The Tier 1 route above already shows one module
+reaching every target; the gate additionally proves the two properties hold
+*simultaneously*, on one module, in two runs of the same bytes. Reproduce that
+with one more single-function unit, in the directory the Tier 1 route created:
+
+```bash
+printf '%b' 'uint32_t w3(void) { return 2; }' > target/polyasm-tier1/w3.c
+./target/debug/polytime compile-c target/polyasm-tier1/w3.c \
+    -o target/polyasm-tier1/w3.poly
+
+for POLYASM_TARGET in \
+    ebpf xdp wasm rust \
+    native:x86_64 native:aarch64 native:riscv64 \
+    verilog:xilinx-zynq-7000-100mhz \
+    verilog:xilinx-alveo-u250-250mhz \
+    verilog:intel-agilex-300mhz
+do
+    ./target/debug/polytime emit target/polyasm-tier1/w3.poly \
+        --target "$POLYASM_TARGET" \
+        -o "target/polyasm-tier1/emit.${POLYASM_TARGET/:/-}"
+done
+
+./target/debug/polytime run target/polyasm-tier1/w3.poly --engine wasm
+./target/debug/polytime run target/polyasm-tier1/w3.poly --show-placement
+```
+
+All ten emissions succeed, so portability is not narrowed: the five Tier 1
+artifacts, the three supported architectures, and all three FPGA boards come
+from one bytecode file. The first `run` then pins those same bytes to the
+portable Wasm lane and prints `2`, so that lane is not merely listed as
+reachable — it is exercised. The second reports what those bytes keep at run
+time: a proof that the route taken is the cost minimum, the three
+`candidate:` rows that stayed `available=true`, each carrying its own
+*measured* cost rather than a configured estimate, and the route itself:
+
+```text
+placement: equation=paper-indis-2026 version=1 proof=ExhaustiveFixedCharge optimal=true ...
+candidate: ... available=true reason=Ready target=Ebpf lane=EbpfUser ... configured-total-ns=18317 ...
+candidate: ... available=true reason=InternalWasm target=Wasm lane=Wasm ... configured-total-ns=34113 ...
+candidate: ... available=true reason=Ready target=Verilog("xilinx-zynq-7000-100mhz") lane=VerilogEmulator ... configured-total-ns=340716 ...
+routed: ... route=Backend outcome=offload target=Ebpf ... lane=EbpfUser ...
+stats: regions=1 ... offload_attempts=1 offloaded_regions=1 fallback_regions=0 ...
+2
+```
+
+The portable Wasm fallback is still available *and still answers*, so nothing
+was specialized away for speed. The module nevertheless ran on a lane measured
+strictly cheaper than that fallback — `18,317 ns` against `34,113 ns`, with
+the retained Verilog emulator at `340,716 ns` — and `optimal=true` under an
+exhaustive fixed-charge proof says that lane is the minimum over every lane
+kept, not merely the first entry of a sorted list. `fallback_regions=0` says
+no region needed the fallback, and the answer is the same `2` every other
+route in the Tier 1 section returns. Keeping the slower lanes reachable cost
+the fast lane nothing, which is the claim.
+
+The gate runs exactly this. It emits one `measured` record per run of the
+module — the pinned portable run first, the automatically placed run second —
+and one `portable` record that joins both wall clocks to the lane set:
+
+```text
+measured	w3.poly	2403080
+measured	w3.poly	3525597
+portable	w3.poly	2403080	3525597	3	18317 EbpfUser 34113 Wasm 340716 VerilogEmulator
+```
+
+The `portable` fields are the module, the wall clock of the run pinned to the
+portable lane, the wall clock of the automatically placed run, the number of
+lanes it kept available, and every kept lane with its measured nanoseconds,
+cheapest first. Those two wall clocks are per-process totals for two different
+jobs, not a before/after: the placed run additionally times every lane and
+solves the fixed-charge plan before it executes anything, so it is expected to
+be the longer process. The performance claim is the lane column, where the
+routed lane is measured against the portable one inside a single run. The gate
+fails if an emission is lost, if the pinned portable run stops answering, if
+the pinned lane count changes, if the portable lane stops being one of the
+kept lanes, if the placed route is not the proven minimum, if the routed lane
+is not strictly cheaper than the portable one, if any region completes on a
+fallback, or if the answer changes — each of those is one of the two
+properties collapsing into the other.
+
 ### Reproduce every Tier 2 and Tier 3 route
 
 Tier 2 is CUDA and DPA, Tier 3 is PTX and P4. Each of the four requires the

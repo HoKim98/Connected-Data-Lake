@@ -332,7 +332,7 @@ mod tests {
                     value: Immediate::U64(42),
                 },
                 Instruction::Load {
-                    order: polyasm::ByteOrder::Little,
+                    order: ::polyasm::ByteOrder::Little,
                     ty: ValueType::U64,
                     width: MemoryWidth::U64,
                     dst: 1,

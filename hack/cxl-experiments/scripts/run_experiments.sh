@@ -15,7 +15,7 @@
 #    one iteration) to control for time-varying system load.
 set -u
 REPO="${EXP_REPO:-$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)}"
-RUN="${RUN:-$REPO/target/production/cxl-guest-runner}"   # production = release + fat LTO
+RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"   # bench = release + fat LTO, opt-level 3, debug symbols kept, unstripped
 OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"
 mkdir -p "$OUT" "$TMP"
@@ -47,7 +47,7 @@ cat "$BIG" "$SCL" > /dev/null   # warm page cache
 ###########################################################################
 echo "== Exp B: throughput, K=$K_THR interleaved trials, stream=$THR_STREAM region=$THR_REGION =="
 echo "trial,warmup,condition,seconds,bytes" > "$OUT/throughput.csv"
-FOLDPIPE="$REPO/target/production/exp-foldpipe"
+FOLDPIPE="$REPO/target/release/exp-foldpipe"
 [ -x "$FOLDPIPE" ] || { echo "FATAL: exp-foldpipe missing — build cxl-experiments first" >&2; exit 1; }
 sock_port=34611
 for ((t=1; t<=K_THR+WARMUP; t++)); do
