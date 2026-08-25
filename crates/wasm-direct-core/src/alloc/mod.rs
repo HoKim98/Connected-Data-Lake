@@ -43,6 +43,7 @@ cfg_select! {
             _private: (),
         }
 
+        #[cfg_attr(feature = "foreign-lang-items", allow(dead_code))]
         #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
         pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
 
@@ -71,6 +72,7 @@ cfg_select! {
     ) => {
         pub use self::linux::LinuxAllocator as GlobalAlloc;
 
+        #[cfg_attr(feature = "foreign-lang-items", allow(dead_code))]
         #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
         pub(crate) static GLOBAL_ALLOC: GlobalAlloc = GlobalAlloc::new();
     }
@@ -82,6 +84,7 @@ cfg_select! {
         /// A default host memory allocator.
         pub struct GlobalAlloc(UnsafeCell<Allocator>);
 
+        #[cfg_attr(feature = "foreign-lang-items", allow(dead_code))]
         #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
         pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
 
@@ -166,6 +169,7 @@ cfg_select! {
             _private: (),
         }
 
+        #[cfg_attr(feature = "foreign-lang-items", allow(dead_code))]
         #[cfg_attr(not(feature = "foreign-lang-items"), global_allocator)]
         pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
 
