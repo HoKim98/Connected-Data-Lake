@@ -56,6 +56,9 @@ impl PolytimeWorkModule {
                 .with_host(CorePortableHost::new()?),
         )?;
         let template = map_result(module.get(id))?;
+
+        #[cfg(feature = "tracing")]
+        ::tracing::debug!("Resolved a Polytime work: {id:#010x}");
         Ok(PolytimeWorkTemplate {
             engine: self.engine,
             template,
@@ -73,10 +76,15 @@ impl PolytimeWorkTemplate {
     /// Creates one work over a newly allocated, permanently fixed memory.
     #[inline]
     pub fn instantiate(&self) -> Result<PolytimeWork> {
-        map_result(
-            self.template
-                .instantiate_with_workload(self.engine.workload()),
-        )
+        let workload = self.engine.workload();
+
+        #[cfg(feature = "tracing-debug")]
+        ::tracing::trace!(
+            "Instantiating a Polytime work: queries={}",
+            workload.queries,
+        );
+
+        map_result(self.template.instantiate_with_workload(workload))
     }
 }
 

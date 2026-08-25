@@ -343,17 +343,17 @@ impl EngineSet {
             // WasmRuntimeType::Wamr => self.bench_wasm_wamr(filename),
             #[cfg(feature = "wasmer-compiler-cranelift")]
             WasmRuntimeType::WasmerCranelift => {
-                let backend = WasmerBackend::Cranelift;
+                let backend = dylib::wasmer::WasmerBackend::Cranelift;
                 self.bench_wasm_wasmer(filename, backend)
             }
             #[cfg(feature = "wasmer-compiler-llvm")]
             WasmRuntimeType::WasmerLLVM => {
-                let backend = WasmerBackend::LLVM;
+                let backend = dylib::wasmer::WasmerBackend::LLVM;
                 self.bench_wasm_wasmer(filename, backend)
             }
             #[cfg(feature = "wasmer-runtime-wamr")]
             WasmRuntimeType::WasmerWamr => {
-                let backend = WasmerBackend::Wamr;
+                let backend = dylib::wasmer::WasmerBackend::Wamr;
                 self.bench_wasm_wasmer(filename, backend)
             }
             #[cfg(feature = "dylib-wasm-wasmtime")]
@@ -400,9 +400,9 @@ impl EngineSet {
     fn bench_wasm_wasmer(
         &mut self,
         filename: ::std::path::PathBuf,
-        backend: WasmerBackend,
+        backend: dylib::wasmer::WasmerBackend,
     ) -> Result<()> {
-        let engine = WasmerEngine::new(backend);
+        let engine = dylib::wasmer::WasmerEngine::new(backend);
         let path = filename.to_string_lossy();
         let module = engine.load::<u32>(&path)?;
 

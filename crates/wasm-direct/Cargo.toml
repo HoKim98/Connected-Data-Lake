@@ -89,11 +89,15 @@ tracing = [
     "dep:tracing",
     "wasm-direct-core/opentelemetry-all",
     "wasm-direct-core/tracing",
+    "wasm-direct-dylib-polytime?/tracing",
     "wasm-direct-http/tracing",
 ]
 
 # severe performance regression!
-tracing-debug = ["wasm-direct-core/tracing-debug"]
+tracing-debug = [
+    "wasm-direct-core/tracing-debug",
+    "wasm-direct-dylib-polytime?/tracing-debug",
+]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = [

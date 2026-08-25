@@ -21,14 +21,16 @@ workspace = true
 
 [features]
 default = ["std"]
-std = [
-    "polytime-host/std",
-    "polytime-runtime/std",
-    "wasm-direct-core/std",
-]
+std = ["polytime-host/std", "polytime-runtime/std", "wasm-direct-core/std"]
 
 # Clap
 clap = ["dep:clap", "std", "wasm-direct-core/clap"]
+
+# Tracing
+tracing = ["dep:tracing", "std", "wasm-direct-core/tracing"]
+
+# severe performance regression!
+tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 
 [dependencies]
 wasm-direct-core = { workspace = true, features = ["alloc"] }
@@ -40,3 +42,4 @@ polytime-runtime = { workspace = true, features = [
     "jit",
     "portable",
 ] }
+tracing = { workspace = true, optional = true, features = ["std"] }
