@@ -1,6 +1,14 @@
 #![allow(incomplete_features)]
 #![allow(internal_features)]
 #![cfg_attr(all(feature = "alloc", feature = "runtime"), feature(fn_traits))]
+#![cfg_attr(
+    all(
+        any(feature = "std", not(target_os = "none")),
+        feature = "alloc",
+        not(feature = "foreign-lang-items"),
+    ),
+    feature(try_trait_v2)
+)]
 #![cfg_attr(all(feature = "nvme", unix), feature(int_roundings))]
 #![cfg_attr(all(feature = "nvme", unix), feature(ptr_cast_array))]
 #![cfg_attr(all(feature = "pci", unix), feature(int_from_ascii))]
