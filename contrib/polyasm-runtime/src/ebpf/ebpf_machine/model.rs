@@ -28,7 +28,7 @@ pub(in crate::ebpf) struct Machine<'code, 'context> {
 }
 
 #[derive(Copy, Clone)]
-pub(super) struct CallFrame {
+pub(in crate::ebpf) struct CallFrame {
     pub(crate) initialized: [bool; 4],
     pub(crate) registers: [u64; 4],
     pub(crate) return_pc: usize,

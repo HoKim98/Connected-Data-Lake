@@ -28,6 +28,10 @@ cfg_select! {
 cfg_select! {
     feature = "std" => {
         extern crate std;
+        #[cfg(all(
+            not(feature = "foreign-lang-items"),
+            not(target_os = "none"),
+        ))]
         const GLOBAL_ALLOC: std::alloc::System = std::alloc::System;
     },
     target_arch = "nvptx64" => {

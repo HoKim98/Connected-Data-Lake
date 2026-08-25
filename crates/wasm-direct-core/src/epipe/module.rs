@@ -1,6 +1,6 @@
 extern crate alloc;
 
-use alloc::{boxed::Box, collections::VecDeque, rc::Rc, vec::Vec};
+use alloc::{boxed::Box, collections::VecDeque, rc::Rc, vec};
 use core::{
     cell::UnsafeCell,
     pin::Pin,
@@ -32,7 +32,7 @@ use super::{
         AsGraph, ElementGraph, ElementSink, ElementSrc, LazyGraph, LazyNode,
         RawLazyGraph,
     },
-    runtime::{DynEPipe, EPipeInterpreter, EPipeState},
+    runtime::{EPipeInterpreter, EPipeState},
 };
 
 type EPipe<'a> = super::runtime::EPipe<
@@ -374,33 +374,6 @@ impl Future for EPipeWorkHandle<'_> {
 
 impl WorkHandle for EPipeWorkHandle<'_> {}
 
-/// A host-carried graph submitted by a guest.  Unlike [`EPipeWorkHandle`],
-/// this handle has no guest-side graph, queue pair, or per-buffer callback.
-#[pin_project]
-struct HostEPipeWorkHandle {
-    ret: &'static IntoReturn<Result<()>>,
-    #[pin]
-    epipe: DynEPipe<EPipeSize>,
-}
-
-impl Future for HostEPipeWorkHandle {
-    type Output = ();
-
-    #[inline]
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.project();
-        match this.epipe.poll(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(result) => {
-                this.ret.write(result);
-                Poll::Ready(())
-            }
-        }
-    }
-}
-
-impl WorkHandle for HostEPipeWorkHandle {}
-
 /// A standalone [`EPipe`] module.
 #[derive(::wasm_direct_bindgen::TryDefault)]
 pub struct EPipeModule {
@@ -420,22 +393,6 @@ impl Future for EPipeModule {
 impl WorkHandle for EPipeModule {}
 
 impl crate::builtins::epipe::EPipeModule for EPipeModule {
-    #[inline]
-    unsafe fn __run_host_raw(
-        &self,
-        ret: &'static IntoReturn<Result<()>>,
-        command_ptr: *const u8,
-        command_len: EPipeSize,
-    ) -> crate::runtime::WorkId {
-        match unsafe { self.try_run_host_raw(ret, command_ptr, command_len) } {
-            Ok(id) => id,
-            Err(error) => {
-                ret.write(Err(error));
-                crate::runtime::WorkId::NIL
-            }
-        }
-    }
-
     #[inline]
     unsafe fn __spawn_raw(
         &self,
@@ -480,30 +437,6 @@ impl EPipeModule {
             interpreter,
             guard: None,
         }
-    }
-
-    /// Validates guest command bytes, builds the graph with the injected
-    /// interpreter, and schedules the resulting host-only graph.
-    #[inline]
-    unsafe fn try_run_host_raw(
-        &self,
-        ret: &'static IntoReturn<Result<()>>,
-        command_ptr: *const u8,
-        command_len: EPipeSize,
-    ) -> Result<crate::runtime::WorkId> {
-        // SAFETY: the caller promises a guest-memory range.  Parsing and graph
-        // construction finish before this function returns; the host graph
-        // retains no reference to the command bytes.
-        let bytes = unsafe {
-            CURRENT_GUEST.map_slice_with_ptr(command_ptr, command_len)?
-        };
-        let command = match str::from_utf8(bytes) {
-            Ok(command) => command,
-            Err(_) => bail!(InvalidData, "command is not valid UTF-8"),
-        };
-        let epipe = self.interpreter.eval(command)?;
-        let work = HostEPipeWorkHandle { ret, epipe };
-        Ok(crate::runtime::spawn_local_work(work))
     }
 
     #[inline]
@@ -574,24 +507,14 @@ impl EPipeModule {
         let cq = unsafe { GuestRing::from_guest(cq_ptr)? };
         let sq = unsafe { GuestRing::from_guest(sq_ptr)? };
 
-        let mut pending = VecDeque::new();
-        if pending.try_reserve_exact(num_handlers).is_err() {
-            bail!(OutOfMemory, "cannot allocate ePipe pending queue")
-        }
-        let mut handler_elements = Vec::new();
-        if handler_elements.try_reserve_exact(num_handlers).is_err() {
-            bail!(OutOfMemory, "cannot allocate ePipe handler table")
-        }
-        handler_elements.resize(num_handlers, 0);
-
         // Build work table
         let table = CallTable(Rc::new(UnsafeCell::new(CallTableInner {
             parent: WorkId::current(),
             cq: GuestWorkQueue::new(cq),
             sq: GuestWorkQueue::new(sq),
             graph,
-            pending,
-            elements: handler_elements.into(),
+            pending: VecDeque::with_capacity(num_handlers),
+            elements: vec![0; num_handlers].into(),
             is_submitted: false,
         })));
 
@@ -666,55 +589,6 @@ mod tests {
 
         runtime
             .block_on(async { Ok::<_, crate::error::Error>(()) })
-            .unwrap();
-    }
-
-    #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
-    #[test]
-    fn eval_host_completes_without_a_guest_mirror_graph() {
-        const COMMAND: &str = "noop";
-
-        let mut host = EPipeInterpreter::<EPipeSize>::try_empty().unwrap();
-        host.register(super::super::builtins::NoopBuilder::default());
-        let runtime = crate::RuntimeBuilder::try_default()
-            .unwrap()
-            .build_local_with_epipe(host)
-            .unwrap();
-
-        runtime
-            .block_on(async move {
-                super::super::handle::EPipeCommand::new()?
-                    .eval_host(COMMAND)
-                    .await
-                    .expect("host-carried graph must complete");
-                Ok::<_, crate::error::Error>(())
-            })
-            .unwrap();
-    }
-
-    #[cfg_attr(not(miri), ::serial_test::file_serial(block_on))]
-    #[test]
-    fn eval_host_does_not_fall_back_to_default_element_builders() {
-        let host = EPipeInterpreter::<EPipeSize>::try_empty().unwrap();
-        let runtime = crate::RuntimeBuilder::try_default()
-            .unwrap()
-            .build_local_with_epipe(host)
-            .unwrap();
-
-        runtime
-            .block_on(async move {
-                let error = match super::super::handle::EPipeCommand::new()?
-                    .eval_host("noop")
-                    .await
-                {
-                    Ok(()) => {
-                        panic!("unregistered host element unexpectedly ran")
-                    }
-                    Err(error) => error,
-                };
-                assert_eq!(error.kind(), &ErrorKind::NotFound);
-                Ok::<_, crate::error::Error>(())
-            })
             .unwrap();
     }
 

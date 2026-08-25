@@ -729,11 +729,6 @@ where
     }
 
     #[inline]
-    fn trap_reason(&mut self) -> Option<::wasm_direct_core::error::Error> {
-        self.trap.map(Into::into)
-    }
-
-    #[inline]
     fn manifest_ptr(&mut self) -> *const u8 {
         if self.manifest.is_empty() {
             ptr::null()

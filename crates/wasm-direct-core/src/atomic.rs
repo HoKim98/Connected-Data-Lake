@@ -25,6 +25,15 @@ where
     /// Target [`atomic::Atomic`]-compatible type.
     type Atomic;
 
+    /// Adds to the current value, returning the previous value.
+    /// This operation wraps around on overflow.
+    /// More documents on [`atomic::AtomicI32::fetch_add`].
+    fn fetch_add(
+        this: &Self::Atomic,
+        val: Self,
+        order: atomic::Ordering,
+    ) -> Self;
+
     /// Fetches the value, applies `f`, and stores the result, retrying on
     /// contention. More documents on [`atomic::AtomicI32::fetch_update`].
     fn fetch_update<F>(
@@ -58,6 +67,15 @@ macro_rules! impl_atomic_primitives {
 
             impl AtomicPrimitive for $ty {
                 type Atomic = $atomic;
+
+                #[inline]
+                fn fetch_add(
+                    this: &Self::Atomic,
+                    val: Self,
+                    order: atomic::Ordering,
+                ) -> Self {
+                    <$atomic>::fetch_add(this, val, order)
+                }
 
                 #[inline]
                 fn fetch_update<F>(

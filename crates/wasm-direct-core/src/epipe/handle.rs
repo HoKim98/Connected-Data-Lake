@@ -46,27 +46,6 @@ pub struct EPipeHandle<'a, T = &'a mut [Pin<&'a mut dyn Element<EPipeSize>>]> {
     pending: Option<EPipeEntry>,
 }
 
-/// Completion handle for a graph whose elements and scheduler are all carried
-/// by the linked host ePipe runtime.
-#[pin_project]
-pub struct HostEPipeHandle {
-    #[pin]
-    stream: WorkStream<()>,
-}
-
-impl Future for HostEPipeHandle {
-    type Output = Result<()>;
-
-    #[inline]
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        match self.project().stream.poll_next(cx) {
-            Poll::Pending => Poll::Pending,
-            Poll::Ready(Some(result)) => Poll::Ready(result),
-            Poll::Ready(None) => Poll::Ready(Ok(())),
-        }
-    }
-}
-
 impl<'a, T> Future for EPipeHandle<'a, T>
 where
     T: ElementList<EPipeSize> + Unpin + 'a,

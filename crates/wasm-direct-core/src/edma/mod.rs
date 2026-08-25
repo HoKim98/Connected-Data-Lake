@@ -7,9 +7,6 @@ pub mod result;
 #[cfg(feature = "alloc")]
 pub mod stream;
 
-#[cfg(all(feature = "mmap", feature = "runtime", feature = "std", unix))]
-pub mod mmap;
-
 #[cfg(all(feature = "edma-blocking", unix))]
 pub mod blocking;
 #[cfg(all(feature = "edma-io-uring", target_os = "linux"))]
@@ -20,9 +17,6 @@ pub mod tokio;
 #[cfg(feature = "clap")]
 use alloc::string::String;
 use core::fmt;
-
-#[cfg(feature = "runtime")]
-use wasm_direct_bindgen::TryDefault;
 
 use crate::{
     default::TryDefault,
@@ -98,7 +92,7 @@ impl EDMAKind {
 #[cfg(feature = "runtime")]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
-#[derive(Clone, Debug, TryDefault)]
+#[derive(Clone, Debug, ::wasm_direct_bindgen::TryDefault)]
 pub struct EDMABuilder {
     /// An eDMA kind.
     #[cfg_attr(feature = "clap", arg(

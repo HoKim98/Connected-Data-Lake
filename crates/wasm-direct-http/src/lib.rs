@@ -233,8 +233,10 @@ where
 {
     #[inline]
     fn default() -> Self {
-        // SAFETY: `Primitive: FromBytes`, so zero is valid for `T`.
-        unsafe { mem::MaybeUninit::<Self>::zeroed().assume_init() }
+        Self {
+            slice: [0; CHUNK_SIZE],
+            len: T::ZERO,
+        }
     }
 }
 

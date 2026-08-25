@@ -151,8 +151,6 @@ pub mod runtime;
 
 #[cfg(feature = "runtime")]
 use self::default::TryDefault;
-#[cfg(feature = "runtime")]
-use wasm_direct_bindgen::TryDefault;
 
 /// Initializes global variables and runs the main function. Returns a proper
 /// return code of this program.
@@ -199,7 +197,7 @@ where
 #[cfg(feature = "runtime")]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
 #[cfg_attr(feature = "clap", group(skip))]
-#[derive(Clone, Debug, TryDefault)]
+#[derive(Clone, Debug, ::wasm_direct_bindgen::TryDefault)]
 pub struct RuntimeBuilder {
     #[cfg_attr(feature = "clap", command(flatten))]
     pub edma: self::edma::EDMABuilder,

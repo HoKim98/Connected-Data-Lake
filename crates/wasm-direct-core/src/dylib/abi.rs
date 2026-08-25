@@ -1,6 +1,3 @@
-#[cfg(feature = "runtime")]
-extern crate alloc;
-
 use core::{
     alloc::{Layout, LayoutError},
     ffi::c_void,
@@ -8,9 +5,6 @@ use core::{
     marker::PhantomData,
     ptr,
 };
-
-#[cfg(feature = "runtime")]
-use alloc::vec::Vec;
 
 use zerocopy::{Immutable, KnownLayout};
 
@@ -518,42 +512,7 @@ impl<T> GuestFutureLayout<T> {
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct GuestModuleLayout {
     base: *const u8,
-    borrows: *mut GuestBorrowTracker,
     layout: GuestLayout,
-}
-
-#[cfg(feature = "runtime")]
-#[derive(Debug)]
-struct GuestBorrowTracker {
-    ranges: Vec<(usize, usize)>,
-}
-
-#[cfg(feature = "runtime")]
-impl GuestBorrowTracker {
-    #[inline]
-    const fn new() -> Self {
-        Self { ranges: Vec::new() }
-    }
-
-    fn insert(&mut self, start: usize, len: usize) -> Result<(), Error> {
-        if len == 0 {
-            return Ok(());
-        }
-        let end = match start.checked_add(len) {
-            Some(end) => end,
-            None => bail!(OutOfMemory, "guest slice length overflow"),
-        };
-        if self.ranges.iter().any(|&(other_start, other_end)| {
-            start < other_end && other_start < end
-        }) {
-            bail!(InvalidInput, "guest memory ranges overlap")
-        }
-        if self.ranges.try_reserve(1).is_err() {
-            bail!(OutOfMemory, "cannot track guest memory range")
-        }
-        self.ranges.push((start, end));
-        Ok(())
-    }
 }
 
 #[cfg(feature = "runtime")]
@@ -562,7 +521,6 @@ impl GuestModuleLayout {
     const fn null() -> Self {
         Self {
             base: ::core::ptr::null(),
-            borrows: ::core::ptr::null_mut(),
             layout: GuestLayout { size: 0, align: 1 },
         }
     }
@@ -570,20 +528,6 @@ impl GuestModuleLayout {
     #[inline]
     const unsafe fn end(&self) -> *const u8 {
         unsafe { self.base.byte_add(self.layout.size) }
-    }
-
-    #[inline]
-    fn track(&self, data: *const u8, byte_len: usize) -> Result<(), Error> {
-        if self.borrows.is_null() || byte_len == 0 {
-            return Ok(());
-        }
-        // SAFETY: the exclusive scope owns this tracker on the current thread
-        // until the installed guest-memory guard is dropped.
-        unsafe {
-            self.borrows
-                .as_mut_unchecked()
-                .insert(data.expose_provenance(), byte_len)
-        }
     }
 
     /// Validates the given memory slice.
@@ -649,7 +593,6 @@ impl GuestModuleLayout {
             {
                 bail!(OutOfMemory, "guest slice went out of memory")
             }
-            self.track(data.cast(), byte_len)?;
 
             Ok(data.as_ref_unchecked())
         }
@@ -733,7 +676,6 @@ impl GuestModuleLayout {
             {
                 bail!(OutOfMemory, "guest slice went out of memory")
             }
-            self.track(data.cast(), byte_len)?;
 
             // Cast
             Ok(::core::slice::from_raw_parts(data, len.to_usize()))
@@ -748,165 +690,12 @@ pub struct GuestModuleContext {
 }
 
 #[cfg(feature = "runtime")]
-struct GuestModuleContextGuard<'a> {
-    inner: &'a GuestModuleContext,
-}
-
-#[cfg(feature = "runtime")]
-impl Drop for GuestModuleContextGuard<'_> {
-    #[inline]
-    fn drop(&mut self) {
-        // SAFETY: The guard exclusively owns the installed thread-local
-        // context until it is dropped.
-        unsafe {
-            *self.inner.memory.as_mut_unchecked() = GuestModuleLayout::null()
-        }
-    }
-}
-
-#[cfg(feature = "runtime")]
 impl GuestModuleContext {
     #[inline]
     const fn null() -> Self {
         Self {
             memory: ::core::cell::UnsafeCell::new(GuestModuleLayout::null()),
         }
-    }
-
-    unsafe fn with_memory_inner<F, R>(
-        &self,
-        base: *const u8,
-        layout: GuestLayout,
-        borrows: *mut GuestBorrowTracker,
-        f: F,
-    ) -> Result<R, Error>
-    where
-        F: FnOnce() -> R,
-    {
-        let allocation = layout.get()?;
-        if base.is_null() {
-            bail!(InvalidInput, "guest memory base is null")
-        }
-        if allocation.size() == 0 {
-            bail!(InvalidInput, "guest memory is empty")
-        }
-        if !base.expose_provenance().is_multiple_of(allocation.align()) {
-            bail!(InvalidInput, "guest memory base is unaligned")
-        }
-
-        // SAFETY: The caller owns this execution context exclusively.
-        let memory = unsafe { self.memory.as_mut_unchecked() };
-        if !memory.base.is_null() {
-            bail!(AlreadyExists, "another guest memory scope is active")
-        }
-        *memory = GuestModuleLayout {
-            base,
-            borrows,
-            layout,
-        };
-        let guard = GuestModuleContextGuard { inner: self };
-
-        let result = f();
-        drop(guard);
-        Ok(result)
-    }
-
-    /// Calls a closure with the given fixed guest memory boundary.
-    ///
-    /// The boundary is removed before this method returns or unwinds. Nested
-    /// boundaries are rejected so two guest allocations can never be active
-    /// in the same execution context.
-    ///
-    /// # Safety
-    ///
-    /// - `base` must point to the allocation described by `layout`.
-    /// - The allocation must remain fixed and exclusively owned for the whole
-    ///   closure call.
-    /// - References and pointers mapped through this context must not escape
-    ///   the closure.
-    /// - Without thread-local storage, the caller must also exclude concurrent
-    ///   access to this context.
-    pub unsafe fn with_memory<F, R>(
-        &self,
-        base: *const u8,
-        layout: GuestLayout,
-        f: F,
-    ) -> Result<R, Error>
-    where
-        F: FnOnce() -> R,
-    {
-        unsafe {
-            self.with_memory_inner(base, layout, ::core::ptr::null_mut(), f)
-        }
-    }
-
-    /// Calls a closure whose mapped pointers may outlive the context boundary.
-    ///
-    /// The boundary itself is still removed before this method returns or
-    /// unwinds. This variant exists only for a host work owner that can retain
-    /// the complete fixed allocation until every spawned child is drained.
-    ///
-    /// # Safety
-    ///
-    /// - `base` must point to the allocation described by `layout`.
-    /// - The allocation must remain fixed and exclusively owned until every
-    ///   pointer mapped by `f` is unreachable, including after `f` returns.
-    /// - The caller must abort and drain all spawned work before deallocating
-    ///   or dropping the allocation.
-    /// - Without thread-local storage, the caller must also exclude concurrent
-    ///   access to this context.
-    pub unsafe fn with_escaping_memory<F, R>(
-        &self,
-        base: *const u8,
-        layout: GuestLayout,
-        f: F,
-    ) -> Result<R, Error>
-    where
-        F: FnOnce() -> R,
-    {
-        unsafe {
-            self.with_memory_inner(base, layout, ::core::ptr::null_mut(), f)
-        }
-    }
-
-    /// Calls a closure whose mapped ranges must be mutually disjoint.
-    ///
-    /// `reserved_offset..reserved_offset + reserved_len` is registered before
-    /// the closure runs. Every later [`GuestModuleContext::map`] or
-    /// [`GuestModuleContext::map_slice`] rejects a range that overlaps it or a
-    /// previously mapped range. This is intended for generated interfaces that
-    /// retain several mutable nested guest-memory regions asynchronously.
-    ///
-    /// # Safety
-    ///
-    /// The requirements of [`GuestModuleContext::with_escaping_memory`] apply.
-    /// In addition, every retained range must be obtained through this context;
-    /// the closure must not construct an unchecked guest pointer.
-    pub unsafe fn with_exclusive_escaping_memory<F, R>(
-        &self,
-        base: *const u8,
-        layout: GuestLayout,
-        reserved_offset: usize,
-        reserved_len: usize,
-        f: F,
-    ) -> Result<R, Error>
-    where
-        F: FnOnce() -> R,
-    {
-        let allocation = layout.get()?;
-        let reserved_end = match reserved_offset.checked_add(reserved_len) {
-            Some(end) if end <= allocation.size() => end,
-            _ => bail!(OutOfMemory, "reserved guest range is out of memory"),
-        };
-        if base.is_null() {
-            bail!(InvalidInput, "guest memory base is null")
-        }
-        let mut borrows = GuestBorrowTracker::new();
-        borrows.insert(
-            base.wrapping_add(reserved_offset).expose_provenance(),
-            reserved_end - reserved_offset,
-        )?;
-        unsafe { self.with_memory_inner(base, layout, &raw mut borrows, f) }
     }
 
     /// Validates the given memory slice.
@@ -1018,13 +807,32 @@ cfg_select! {
             ) -> GuestModuleContextBuilder<'a, impl FnOnce() -> R, R> {
                 let Self { inner, f } = self;
 
-                let f = move || {
-                    // SAFETY: Wasm engines pin and exclusively borrow their
-                    // linear memory for this call.
-                    match unsafe { inner.with_memory(base, layout, f) } {
-                        Ok(result) => result,
-                        Err(error) => panic!("{error}"),
-                    }
+                // Validate
+                // SAFETY: This method is thread-local.
+                unsafe {
+                    let memory = inner.memory.as_ref_unchecked();
+                    debug_assert!(
+                        memory.base.is_null(),
+                        "cannot call over another `guest` module"
+                    );
+                }
+
+                // SAFETY: There is no another guest module running.
+                let f = move || unsafe {
+                    let memory = inner.memory.as_mut_unchecked();
+
+                    // set
+                    memory.base = base;
+                    memory.layout = layout;
+
+                    // handle
+                    let ret = f();
+
+                    // free
+                    memory.base = ::core::ptr::null();
+
+                    // return
+                    ret
                 };
 
                 GuestModuleContextBuilder { inner, f }

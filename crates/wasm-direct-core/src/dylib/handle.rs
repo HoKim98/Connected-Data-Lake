@@ -65,18 +65,6 @@ pub trait GuestWorkHandle {
     fn manifest_len(&mut self) -> usize {
         0
     }
-
-    /// Reports why the last [`Self::start`] or [`Self::poll`] answered
-    /// [`GuestPoll::Trap`].
-    ///
-    /// `Trap` is a bare state carrying no cause, so an engine that discards
-    /// the failure producing it leaves the caller nothing to report. An
-    /// engine that keeps that failure returns it here and the trapped call
-    /// resolves to it instead of aborting the process.
-    #[inline]
-    fn trap_reason(&mut self) -> Option<crate::error::Error> {
-        None
-    }
 }
 
 impl<T: GuestWorkHandle> GuestWorkHandle for &mut T {
@@ -118,11 +106,6 @@ impl<T: GuestWorkHandle> GuestWorkHandle for &mut T {
     #[inline]
     fn manifest_len(&mut self) -> usize {
         <T as GuestWorkHandle>::manifest_len(*self)
-    }
-
-    #[inline]
-    fn trap_reason(&mut self) -> Option<crate::error::Error> {
-        <T as GuestWorkHandle>::trap_reason(*self)
     }
 }
 
@@ -227,10 +210,7 @@ where
                 };
                 Poll::Ready(output)
             }
-            GuestPoll::Trap => match this.handle.trap_reason() {
-                Some(error) => Poll::Ready(Err(error)),
-                None => panic!("guest work has been trapped"),
-            },
+            GuestPoll::Trap => panic!("guest work has been trapped"),
         }
     }
 }

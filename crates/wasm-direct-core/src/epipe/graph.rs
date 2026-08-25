@@ -362,48 +362,6 @@ where
     Ok(())
 }
 
-#[cfg(all(test, feature = "runtime"))]
-mod validation_tests {
-    use crate::error::ErrorKind;
-
-    use super::{NodeRef, validate_node_ranges};
-
-    #[test]
-    fn graph_range_boundary_and_huge_metadata_are_typed() {
-        validate_node_ranges(
-            &[NodeRef {
-                offset: 0usize,
-                src: 2,
-                sink: 4,
-            }],
-            4,
-        )
-        .unwrap();
-
-        let error = validate_node_ranges(
-            &[NodeRef {
-                offset: 0usize,
-                src: 2,
-                sink: 5,
-            }],
-            4,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), &ErrorKind::InvalidInput);
-
-        let error = validate_node_ranges(
-            &[NodeRef {
-                offset: 0usize,
-                src: 0,
-                sink: usize::MAX,
-            }],
-            4,
-        )
-        .unwrap_err();
-        assert_eq!(error.kind(), &ErrorKind::InvalidInput);
-    }
-}
-
 impl<Src, Sink, U> Graph<Src, Sink, U>
 where
     U: Primitive,
@@ -675,5 +633,47 @@ where
         let srcs = &data[offset..src];
         let sinks = &data[src..sink];
         Node { srcs, sinks }
+    }
+}
+
+#[cfg(all(test, feature = "runtime"))]
+mod validation_tests {
+    use crate::error::ErrorKind;
+
+    use super::{NodeRef, validate_node_ranges};
+
+    #[test]
+    fn graph_range_boundary_and_huge_metadata_are_typed() {
+        validate_node_ranges(
+            &[NodeRef {
+                offset: 0usize,
+                src: 2,
+                sink: 4,
+            }],
+            4,
+        )
+        .unwrap();
+
+        let error = validate_node_ranges(
+            &[NodeRef {
+                offset: 0usize,
+                src: 2,
+                sink: 5,
+            }],
+            4,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::InvalidInput);
+
+        let error = validate_node_ranges(
+            &[NodeRef {
+                offset: 0usize,
+                src: 0,
+                sink: usize::MAX,
+            }],
+            4,
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), &ErrorKind::InvalidInput);
     }
 }

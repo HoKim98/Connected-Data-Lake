@@ -1,10 +1,7 @@
 use core::{cell::LazyCell, ffi::c_void, ptr};
 
 use crate::{
-    dylib::abi::CURRENT_GUEST,
-    fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd},
-    pipe::Pipe2,
-    primitive::U64Primitive,
+    dylib::abi::CURRENT_GUEST, fd::RawFd, pipe::Pipe2, primitive::U64Primitive,
     result::Result,
 };
 
@@ -67,8 +64,6 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         // Create a pipe pair
         let chunk_size = *MAX_PIPE_SIZE;
         let Pipe2 { rx, tx } = self::pipe2_raw(chunk_size).await?;
-        let rx = unsafe { OwnedFd::from_raw_fd(rx)? };
-        let tx = unsafe { OwnedFd::from_raw_fd(tx)? };
 
         // Splice
         let mut total_read: u64 = 0;
@@ -81,7 +76,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
                         -1 => -1,
                         offset => offset.saturating_add_unsigned(total_read),
                     };
-                    let dst = tx.as_raw_fd();
+                    let dst = tx;
                     let dst_offset = -1;
                     let count = count
                         .saturating_sub(total_read)
@@ -102,7 +97,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
 
             // Send
             match {
-                let src = rx.as_raw_fd();
+                let src = rx;
                 let src_offset = -1;
                 let dst_offset = match dst_offset {
                     -1 => -1,
@@ -129,8 +124,8 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
         };
 
         // Close
-        let closed_tx = tx.close().await;
-        let closed_rx = rx.close().await;
+        let closed_tx = crate::builtins::pipe::close(tx).await;
+        let closed_rx = crate::builtins::pipe::close(rx).await;
 
         // Return
         result?;
@@ -189,9 +184,6 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
             .repeat(handle)
             .return_ok()
             .block_once()?;
-        let [rx, tx] = pair;
-        let rx = unsafe { OwnedFd::from_raw_fd(rx)? };
-        let tx = unsafe { OwnedFd::from_raw_fd(tx)? };
 
         cfg_select! {
             not(miri) => {
@@ -209,7 +201,7 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
                     size.to_unsigned().next_power_of_two().to_signed()
                 };
 
-                let fd = rx.as_raw_fd();
+                let fd = pair[0]; // rx
                 let handle = move || unsafe {
                     ::libc::fcntl(fd, ::libc::F_SETPIPE_SZ, size)
                 };
@@ -228,10 +220,8 @@ impl crate::builtins::pipe::Pipe for super::Blocking {
             }
         }
 
-        Ok(Pipe2 {
-            rx: rx.into_raw_fd(),
-            tx: tx.into_raw_fd(),
-        })
+        let [rx, tx] = pair;
+        Ok(Pipe2 { rx, tx })
     }
 
     #[allow(clippy::not_unsafe_ptr_arg_deref)]

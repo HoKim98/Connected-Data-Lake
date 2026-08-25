@@ -19,7 +19,7 @@ use core::fmt;
 use core::{
     alloc::Layout,
     ffi::{CStr, c_void},
-    mem::{align_of, size_of},
+    mem::size_of,
     ptr,
 };
 

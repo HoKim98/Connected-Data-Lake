@@ -16,85 +16,11 @@ use super::{
     register::ContextRegisterBar, work_handle::WorkHandle, work_id::WorkId,
 };
 
-#[derive(Copy, Debug, PartialEq, Eq)]
-#[derive_const(Clone)]
+#[derive(Debug)]
 pub(super) enum WorkState {
     Pending,
     Yield,
     Ready,
-}
-
-#[derive(Copy)]
-#[derive_const(Clone)]
-pub(super) struct WorkCall {
-    context: ContextRegisterBar,
-    handle: *mut dyn WorkHandle,
-}
-
-impl WorkCall {
-    #[inline]
-    pub(super) const fn context(self) -> ContextRegisterBar {
-        self.context
-    }
-
-    /// Polls the stable handle without retaining a reference into the work
-    /// table across user code.
-    ///
-    /// # Safety
-    ///
-    /// The owning work must remain present and marked as polling until this
-    /// call returns.
-    #[inline]
-    pub(super) unsafe fn poll(
-        self,
-        cx: &mut Context<'_>,
-        blocking: bool,
-    ) -> WorkState {
-        if self.context.is_terminated() {
-            return WorkState::Ready;
-        }
-
-        // SAFETY: The handle allocation is owned by the live work slot.
-        let handle =
-            unsafe { Pin::new_unchecked(self.handle.as_mut_unchecked()) };
-        let poll = if blocking {
-            handle.block(cx)
-        } else {
-            handle.poll(cx)
-        };
-        if poll.is_ready()
-            || self.context.is_spawned() && super::abi::will_abort()
-        {
-            WorkState::Ready
-        } else if super::abi::will_wake() {
-            WorkState::Yield
-        } else {
-            WorkState::Pending
-        }
-    }
-
-    /// Starts the stable module handle.
-    ///
-    /// # Safety
-    ///
-    /// The handle's concrete type must match `F`, and the owning work must
-    /// remain present until this call returns.
-    #[cfg(feature = "runtime")]
-    #[inline]
-    pub(super) unsafe fn start<F>(self) -> Result<()>
-    where
-        F: super::work_module::WorkModule + 'static,
-    {
-        // SAFETY: The caller proves the concrete handle type.
-        let handle = unsafe { (self.handle as *mut F).as_mut_unchecked() };
-        handle.start(self.context.work_id())
-    }
-
-    #[inline]
-    pub(super) fn terminate(self) -> Poll<()> {
-        // SAFETY: The owning work keeps the handle allocation alive.
-        unsafe { self.handle.as_mut_unchecked() }.terminate()
-    }
 }
 
 pub(super) struct WorkBuilder {
@@ -147,29 +73,6 @@ impl Work {
         }
     }
 
-    #[inline]
-    pub(super) fn call(&self) -> WorkCall {
-        WorkCall {
-            // SAFETY: This short borrow cannot move the work.
-            context: unsafe { Pin::new_unchecked(self) }.context(),
-            handle: self.handle,
-        }
-    }
-
-    #[inline]
-    pub(super) fn prepare_poll(&self) -> WorkCall {
-        let context = self.with_bar(|bar| {
-            if !bar.is_terminated() {
-                bar.forget()
-            }
-            *bar
-        });
-        WorkCall {
-            context,
-            handle: self.handle,
-        }
-    }
-
     /// Aborts the work.
     #[inline]
     pub(super) fn abort(self: Pin<&Self>) {
@@ -213,7 +116,33 @@ impl Work {
         cx: &mut Context<'_>,
         blocking: bool,
     ) -> WorkState {
-        unsafe { self.prepare_poll().poll(cx, blocking) }
+        // Do nothing if the work was already completed.
+        if self.with_bar(|bar| bar.is_terminated()) {
+            return WorkState::Ready;
+        }
+
+        // Release the `wake` state
+        self.with_bar(|bar| bar.forget());
+
+        // SAFETY: The handle is thread-local.
+        let handle =
+            unsafe { Pin::new_unchecked(self.handle.as_mut_unchecked()) };
+
+        // Poll once
+        let poll = if !blocking {
+            handle.poll(cx)
+        } else {
+            handle.block(cx)
+        };
+
+        // Handle state
+        if poll.is_ready() || self.is_spawned() && super::abi::will_abort() {
+            WorkState::Ready
+        } else if super::abi::will_wake() {
+            WorkState::Yield
+        } else {
+            WorkState::Pending
+        }
     }
 
     /// Resets the registers.
@@ -238,13 +167,17 @@ impl Work {
     where
         F: super::work_module::WorkModule + 'static,
     {
-        unsafe { self.call().start::<F>() }
+        // SAFETY: The handle is thread-local.
+        let handle = unsafe { (self.handle as *mut F).as_mut_unchecked() };
+        handle.start(self.work_id())
     }
 
     /// Terminates the work.
     #[inline]
     pub(super) fn terminate(&self) -> Poll<()> {
-        self.call().terminate()
+        // SAFETY: The handle is thread-local.
+        let handle = unsafe { self.handle.as_mut_unchecked() };
+        handle.terminate()
     }
 
     /// Wakes the work.
