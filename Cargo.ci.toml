@@ -1,5 +1,4 @@
 [patch.crates-io]
-aws-sign-v4 = { git = "https://github.com/ulagbulag/aws-sign-v4", rev = "516ed8bb7c4cb51eb2cd22502c057414f35598c9" }
 aya = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 aya-build = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 aya-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }

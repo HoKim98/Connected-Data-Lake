@@ -1,7 +1,3 @@
-[submodule "3rd/aws-sign-v4"]
-path = 3rd/aws-sign-v4
-url = git@github.com:ulagbulag/aws-sign-v4.git
-
 [submodule "3rd/fio"]
 path = 3rd/fio
 url = git@github.com:axboe/fio.git

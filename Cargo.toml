@@ -2,6 +2,10 @@
 default-members = ["crates/wasm-direct"]
 exclude = [
     "3rd",
+    # A vendored, cargo-normalized copy of the published
+    # `iceberg-storage-opendal` crate.  It belongs to the nested workspace at
+    # `contrib/indis26-lakehouse-q6`, which patches it in by path.
+    "contrib/indis26-lakehouse-q6/vendor-iceberg-storage-opendal",
     "services/python/__pycache__",
     "services/python/*",
     "services/python-s3/__pycache__",
@@ -23,6 +27,8 @@ members = [
     "contrib/epipe-wasm-guest",
     "contrib/fio-ioengine",
     "contrib/fio-sys",
+    "contrib/gstreamer-derive",
+    "contrib/gstreamer-plugins",
     "contrib/indis26-lakehouse-q6/guest",
     "contrib/indis26-lakehouse-q6/runner",
     "contrib/jit",
@@ -110,16 +116,17 @@ polyasm-host = { path = "contrib/polyasm-host" }
 polyasm-runtime = { path = "contrib/polyasm-runtime" }
 wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
 wasm-direct-core = { path = "crates/wasm-direct-core" }
+wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
 wasm-direct-http = { path = "crates/wasm-direct-http" }
 wasm-direct-http-bindgen = { path = "crates/wasm-direct-http-bindgen" }
 wasm-direct-kernel = { path = "crates/wasm-direct-kernel" }
 wasm-direct-s3v4 = { path = "crates/wasm-direct-s3v4" }
+wasm-direct-transcriber-rt = { path = "contrib/transcriber-rt" }
 wasm-direct-utils = { path = "crates/wasm-direct-utils" }
 
 openark-core = { path = "3rd/contrib/openark/crates/openark-core", default-features = false }
 string-combiner = { path = "3rd/contrib/string-combiner", default-features = false }
 
-aws-sign-v4 = { version = "=0.3", default-features = false }
 base64 = { version = "=0.22", default-features = false }
 bitflags = { version = "=2.13", default-features = false }
 byte-unit = { version = "=5.2", default-features = false }
