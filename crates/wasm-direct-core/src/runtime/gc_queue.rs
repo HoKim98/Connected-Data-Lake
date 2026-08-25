@@ -6,7 +6,7 @@ use alloc::collections::VecDeque;
 
 use super::work_id::WorkId;
 
-/// An universal runtime state.
+/// A universal runtime state.
 #[derive(Default)]
 pub struct GarbageQueue(VecDeque<WorkId>);
 

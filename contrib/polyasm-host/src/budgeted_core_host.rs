@@ -169,7 +169,7 @@ where
     portable_host_override!();
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct IoByteLimits {
     max_input: u64,
     max_output: u64,
@@ -196,13 +196,13 @@ impl IoByteLimits {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum ChargeError {
     LimitExceeded,
     Overflow,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct RequestBudget {
     input_used: u64,
     limits: IoByteLimits,
@@ -413,7 +413,7 @@ fn requested_bytes(
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum CoreCallBudget {
     Fixed,
     Input(usize),

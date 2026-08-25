@@ -8,7 +8,7 @@ use crate::{
 use crate::wasm::model::MemoryGuard;
 
 /// Wasm memory-protection policy used while compiling a PolyASM module.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub enum WasmMemoryProtection {
     /// Elides a guard only after `Always<StaticMemory, Wasm32>` verification.
     #[default]
@@ -18,7 +18,7 @@ pub enum WasmMemoryProtection {
 }
 
 /// Deterministic work observed during one internal Wasm invocation.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct WasmExecutionProfile {
     checked_range_calls: u64,
     elided_memory_guards: u64,
@@ -26,7 +26,7 @@ pub struct WasmExecutionProfile {
 }
 
 /// Bounds-check paths retained or elided in one runtime plan.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct WasmProtectionPlan {
     elided: u64,
     guarded: u64,

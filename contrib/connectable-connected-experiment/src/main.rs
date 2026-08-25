@@ -162,7 +162,7 @@ fn parse_nonnegative_usize(value: &str, name: &str) -> AppResult<usize> {
 /// the three options below carry them, the `DEFAULT_*` constants above are
 /// only this program's declared defaults, and `environment.txt` records the
 /// values the run actually used.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Timeouts {
     socket_seconds: u64,
     connect_seconds: u64,
@@ -193,7 +193,7 @@ fn parse_chunk_bytes(options: &mut Options) -> AppResult<usize> {
     Ok(value)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Placement {
     CoLocated,
     Remote,
@@ -233,7 +233,7 @@ impl Placement {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Operation {
     ClientExecution,
     GatewayExecution,
@@ -277,7 +277,7 @@ fn condition_name(operation: Operation, placement: Placement) -> String {
     format!("{}--{}", operation.as_str(), placement.as_str())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Predicate {
     True,
     False,
@@ -322,7 +322,7 @@ fn evaluate_in_storage_node_predicate(
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct NodeIdentity {
     label: String,
     fingerprint: [u8; 32],
@@ -347,7 +347,7 @@ impl NodeIdentity {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct DatasetIdentity {
     bytes: u64,
     sha256: [u8; 32],
@@ -777,7 +777,7 @@ fn read_dataset(stream: &mut MeteredTcp) -> AppResult<DatasetIdentity> {
     })
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 struct StreamCounters {
     payload_bytes: u64,
     wire_bytes: u64,
@@ -3292,15 +3292,13 @@ mod tests {
         }
         .validate()
         .unwrap();
-        assert!(
-            StreamCounters {
-                payload_bytes: 10,
-                wire_bytes: 21,
-                frames: 2,
-            }
-            .validate()
-            .is_err()
-        );
+        assert!(StreamCounters {
+            payload_bytes: 10,
+            wire_bytes: 21,
+            frames: 2,
+        }
+        .validate()
+        .is_err());
     }
 
     #[test]

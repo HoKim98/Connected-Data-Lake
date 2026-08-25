@@ -48,7 +48,7 @@ const unsafe fn host_len(value: HashKey) -> usize {
 }
 
 /// The reason a pooled insertion could not claim its slot.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum InsertError {
     /// A live entry with a different key already owns the slot.
     HashCollision,

@@ -10,7 +10,7 @@ use crate::property::{
 };
 
 /// A runtime observation of `ticks / clock_hz` seconds.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TickSample {
     clock_hz: u64,
     ticks: u64,

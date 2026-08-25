@@ -7,14 +7,14 @@ use polyasm_compiler::{ModuleId, Region, target::Target};
 use crate::{RegionContext, RegionFailurePolicy, Result, Value};
 
 /// Result returned by one prepared heterogeneous device invocation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceExecution {
     cycles: Option<u64>,
     outputs: Vec<Value>,
 }
 
 /// Candidate-specific outcome of a transactional device preparation.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DevicePreparation {
     /// The exact selected activation is staged and ready to commit.
     Ready,

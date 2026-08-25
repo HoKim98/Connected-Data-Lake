@@ -112,7 +112,7 @@ struct Args {
     timeout_ms: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct Outcome {
     backend_regions: usize,
     backend_verified: bool,

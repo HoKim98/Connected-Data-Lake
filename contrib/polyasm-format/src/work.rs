@@ -14,43 +14,9 @@ use crate::{
 /// The work-lifecycle section-local format version.
 pub const VERSION: u16 = 1;
 
-const COMPILER_ID_DOMAIN: &[u8] = b"polyasm-work-v1";
-const FNV_OFFSET: u32 = 2_166_136_261;
-const FNV_PRIME: u32 = 16_777_619;
-const HASHED_ID: u32 = 1 << 31;
-
 const HEADER_SIZE: usize = 12;
 const WORK_HEADER_SIZE: usize = 28;
 const NO_FUNCTION: u32 = u32::MAX;
-
-/// Resolves one canonical compiler symbol to a stable numeric work identity.
-///
-/// This function is for compilers and audit tooling only. Executable loaders
-/// must dispatch the numeric ID serialized in [`Work`] and never resolve a
-/// namespace or name. Producers must reject a collision between distinct
-/// canonical symbols in the same artifact.
-pub const fn compiler_id(namespace: &str, name: &str) -> u32 {
-    let mut hash = hash_bytes(FNV_OFFSET, COMPILER_ID_DOMAIN);
-    hash = hash_byte(hash, 0xff);
-    hash = hash_bytes(hash, namespace.as_bytes());
-    hash = hash_byte(hash, 0xff);
-    hash = hash_bytes(hash, name.as_bytes());
-    HASHED_ID | (hash & !HASHED_ID)
-}
-
-#[inline]
-const fn hash_byte(hash: u32, byte: u8) -> u32 {
-    (hash ^ byte as u32).wrapping_mul(FNV_PRIME)
-}
-
-const fn hash_bytes(mut hash: u32, bytes: &[u8]) -> u32 {
-    let mut index = 0;
-    while index < bytes.len() {
-        hash = hash_byte(hash, bytes[index]);
-        index += 1;
-    }
-    hash
-}
 
 stable_enum! {
     /// A required function in the guest-work lifecycle.
@@ -415,24 +381,10 @@ mod tests {
         );
     }
 
-    #[test]
-    fn compiler_symbols_have_stable_disjoint_numeric_identities() {
-        assert_eq!(compiler_id("alpha", "first"), 0x94bd_2364);
-        assert_eq!(compiler_id("alpha", "second"), 0xb179_4392);
-        assert_eq!(compiler_id("beta", "first"), 0x8eec_54c0);
-        assert_ne!(compiler_id("alpha", "first"), compiler_id("beta", "first"));
-        assert_ne!(compiler_id("a", "bc"), compiler_id("ab", "c"));
-        assert!(compiler_id("alpha", "first") & HASHED_ID != 0);
-    }
 
     #[test]
     fn arbitrary_works_round_trip_and_select_independently() {
-        let mut ids = vec![
-            compiler_id("alpha", "first"),
-            compiler_id("alpha", "second"),
-            compiler_id("beta", "first"),
-            compiler_id("storage", "object"),
-        ];
+        let mut ids = vec![0x0000_0001, 0x0000_0002, 0x0000_0003, 0x8000_0001];
         ids.sort_unstable();
         let mut table = Table::new(0, 1);
         for (index, id) in ids.iter().copied().enumerate() {

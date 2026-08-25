@@ -7,7 +7,7 @@ use polyasm_compiler::graph::{
     UnaryOperator, ValueType,
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct EmittedDesign {
     pub(crate) atomic_cycles: u64,
     pub(crate) clock_hz: u64,
@@ -18,7 +18,7 @@ pub(super) struct EmittedDesign {
     pub(crate) static_cycles: u64,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum EmittedInstruction {
     /// An atomic unit request.
     ///
@@ -71,7 +71,7 @@ pub(super) enum EmittedInstruction {
     },
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum EmittedOperand {
     Immediate { bits: u64, width: u8 },
     Register(u16),

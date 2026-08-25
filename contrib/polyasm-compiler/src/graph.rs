@@ -14,7 +14,7 @@ macro_rules! scalar_types {
     ($($variant:ident($native:ty): $width:literal, $signed:literal,
         $float:literal),+ $(,)?) => {
         /// A PolyASM scalar value type used by compiler analyses.
-        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         pub enum ValueType {
             $($variant),+
         }
@@ -58,7 +58,7 @@ macro_rules! scalar_types {
         }
 
         /// A typed immediate value.
-        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         pub enum Immediate {
             $($variant($native)),+
         }
@@ -106,14 +106,14 @@ scalar_types! {
 }
 
 /// An instruction operand.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Operand {
     Register(Register),
     Immediate(Immediate),
 }
 
 /// A unary operation.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum UnaryOperator {
     Not,
     Neg,
@@ -121,7 +121,7 @@ pub enum UnaryOperator {
 }
 
 /// A binary operation.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BinaryOperator {
     Add,
     Sub,
@@ -159,7 +159,7 @@ macro_rules! signed_integer_division_operators {
 pub(crate) use signed_integer_division_operators;
 
 /// A comparison operation.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CompareOperator {
     Equal,
     NotEqual,
@@ -189,7 +189,7 @@ impl CompareOperator {
 }
 
 /// A memory access width.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MemoryWidth {
     U8,
     U16,
@@ -220,7 +220,7 @@ impl MemoryWidth {
 ///
 /// let _forged = MemoryUpperBound::new(65_535);
 /// ```
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct MemoryUpperBound(u32);
 
 impl MemoryUpperBound {
@@ -237,7 +237,7 @@ impl MemoryUpperBound {
 }
 
 /// A statically classifiable memory address.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MemoryAddress {
     /// An offset in the eBPF frame rooted at register 10.
     Stack(i16),
@@ -275,7 +275,7 @@ impl MemoryAddress {
 macro_rules! atomic_operators {
     ($($variant:ident = $marker:literal),+ $(,)?) => {
         /// An atomic memory operation.
-        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         pub enum AtomicOperator {
             $($variant),+
         }
@@ -339,7 +339,7 @@ macro_rules! for_each_atomic_rmw_operator {
 pub(crate) use for_each_atomic_rmw_operator;
 
 /// A normalized compiler instruction.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Instruction {
     Nop,
     Const {
@@ -704,7 +704,7 @@ where
 }
 
 /// A basic-block terminator.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Terminator {
     Return(Vec<Register>),
     Jump(BlockId),
@@ -762,7 +762,7 @@ impl Terminator {
 }
 
 /// A normalized function basic block.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BasicBlock {
     /// The successor predicted by a compiler hint, when this block branches.
     pub branch_likelihood: Option<BranchLikelihood>,
@@ -806,7 +806,7 @@ impl BasicBlock {
 }
 
 /// The successor predicted by a compiler branch hint.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BranchLikelihood {
     False,
     True,
@@ -827,20 +827,20 @@ impl BranchLikelihood {
 }
 
 /// A function signature.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Signature {
     pub params: Vec<ValueType>,
     pub returns: Vec<ValueType>,
 }
 
 /// One lexical source scope retained by the compiler debug profile.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct DebugScope {
     pub parent: Option<u32>,
 }
 
 /// One typed projection in a compiler-retained MIR place.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum DebugProjection {
     Deref,
     Field(u32),
@@ -861,14 +861,14 @@ pub enum DebugProjection {
 }
 
 /// One nonempty half-open executable range for a lexical binding.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct DebugRange {
     pub start: u32,
     pub end: u32,
 }
 
 /// A compiler-authored variable binding, independent of embedded source text.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DebugVariable {
     pub name: String,
     pub scope: u32,
@@ -879,7 +879,7 @@ pub struct DebugVariable {
 }
 
 /// A normalized function graph.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     pub name: String,
     pub signature: Signature,
@@ -898,13 +898,13 @@ pub struct Function {
 }
 
 /// Compiler-preserved source callable identity.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum CallableKind {
     Closure,
     Function,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct FunctionProofShape {
     signature: Signature,
     registers: Vec<ValueType>,
@@ -1076,7 +1076,7 @@ impl Function {
 }
 
 /// A source-PC association retained in an exact debug profile.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SourceMapping {
     pub function: u32,
     pub block: BlockId,
@@ -1086,14 +1086,14 @@ pub struct SourceMapping {
 }
 
 /// Exact source information used by the reverse Rust emitter.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DebugSource {
     pub rust: Vec<u8>,
     pub mappings: Vec<SourceMapping>,
 }
 
 /// A normalized PolyASM module.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
     pub functions: Vec<Function>,
     /// A no-argument/no-result function used as the Wasm start function.

@@ -488,7 +488,7 @@ impl PreparedDeviceRuntime for PreparedEbpfRuntime {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct TransactionState {
     committed: Vec<u32>,
     staged: Option<Vec<u32>>,
@@ -623,7 +623,7 @@ impl PreparedDeviceRuntime for CountingRuntime {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct BeginFailureState {
     rollback_count: u32,
     staged: bool,
@@ -678,7 +678,7 @@ impl PreparedDeviceRuntime for BeginFailureRuntime {
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct TrackingState {
     begin_count: u32,
     committed_regions: usize,

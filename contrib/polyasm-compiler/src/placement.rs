@@ -261,7 +261,7 @@ pub enum ExecutionLane {
     OtherDevice,
 }
 /// One source-located region assignment in a complete guest plan.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionAssignment {
     pub block: u32,
     pub function: u32,
@@ -351,7 +351,7 @@ pub enum DemandRootProvenance {
 }
 
 /// Constraints intentionally rejected by the exact global optimizer.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct GlobalPlacementConstraints {
     /// Nonzero capacity couples otherwise independent region assignments.
     pub capacity_constraints: u32,
@@ -360,7 +360,7 @@ pub struct GlobalPlacementConstraints {
 }
 
 /// Evidence proving what exact objective and search domain produced a plan.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GlobalPlacementEvidence {
     pub activation_cost_ns: u128,
     pub activation_setup_ns: u128,
@@ -392,7 +392,7 @@ pub struct GlobalPlacementEvidence {
 }
 
 /// Machine-checkable proof method used to establish the global optimum.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum GlobalPlacementProof {
     /// Portable-only profiling before any heterogeneous optimum is claimed.
     PortableBootstrap,
@@ -528,7 +528,7 @@ impl GlobalPlacementEvidence {
 }
 
 /// Provenance of the visit demand charged by the global objective.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DemandEvidence {
     /// A portable-only representative query used to acquire complete demand.
     Bootstrap {
@@ -565,7 +565,7 @@ impl DemandEvidence {
 }
 
 /// One candidate availability observation made by the actual executor.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CandidateAvailability {
     pub activation: ActivationIdentity,
     pub available: bool,
@@ -575,7 +575,7 @@ pub struct CandidateAvailability {
 }
 
 /// Executor-authoritative reason a retained candidate is or is not usable.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum CandidateAvailabilityReason {
     BootstrapDeferred,
     EnvironmentUnavailable,
@@ -630,7 +630,7 @@ impl CandidateAvailabilityReason {
 
 /// Exact objective components returned when existing graph plans are
 /// reselected against executor-authoritative candidate availability.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct GlobalSelection {
     pub activation_cost_ns: u128,
     pub activation_setup_ns: u128,
@@ -648,7 +648,7 @@ pub struct GlobalSelection {
 }
 
 /// One function's closed-region graph plan.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionPlacement {
     function: u32,
     graph: GraphPlan,
@@ -669,7 +669,7 @@ impl FunctionPlacement {
 }
 
 /// A deterministic heterogeneous placement for one `.poly` guest process.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuestPlacement {
     assignments: Vec<RegionAssignment>,
     entry: u32,
@@ -725,7 +725,7 @@ impl GuestPlacement {
 /// [`GuestPlacementPlanner::reselect_graphs_with_demand`]. This boundary
 /// prevents an unregistered DRA device from consuming search
 /// states or producing provisional optimal evidence.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GuestCandidateGraphs {
     demand: DemandEvidence,
     demand_roots: Vec<DemandRoot>,

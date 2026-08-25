@@ -1,7 +1,7 @@
 use crate::graph::BlockId;
 
 /// A statically provable function capability.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum Capability {
     Wasm = 0,
@@ -50,7 +50,7 @@ impl Capability {
 }
 
 /// A reason why a capability was not proven.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RejectionReason {
     Call,
     CompilerEvidence,
@@ -68,7 +68,7 @@ pub enum RejectionReason {
 }
 
 /// A source-located failed proof obligation.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Rejection {
     pub capability: Capability,
     pub reason: RejectionReason,

@@ -128,6 +128,12 @@ enum LocalWorkState {
     Suspended,
 }
 
+/// Returns the requested state-table allocation for `capacity` entries.
+#[inline]
+pub const fn get_local_work_table_size(capacity: usize) -> Option<usize> {
+    capacity.checked_mul(mem::size_of::<LocalWorkState>())
+}
+
 #[pin_project]
 struct LocalWorkTableInner<T> {
     #[pin]
@@ -221,13 +227,6 @@ impl<T> LocalWorkTable<T> {
         let this = unsafe { Pin::new_unchecked(self.0.as_mut_unchecked()) };
         f(this)
     }
-}
-
-/// Returns the requested state-table allocation for `capacity` entries.
-#[cfg(feature = "epipe-parser")]
-#[inline]
-pub(crate) const fn local_work_table_bytes(capacity: usize) -> Option<usize> {
-    capacity.checked_mul(mem::size_of::<LocalWorkState>())
 }
 
 impl<T, U> LocalWorkTable<GuestWorkQueue<'_, T, U>> {

@@ -2,7 +2,7 @@ use crate::mixed_artifact::{
     embedded_graph::OperationAnchor, report::report_field,
 };
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum ExpectedTarget {
     Ebpf,
     Verilog,
@@ -19,7 +19,7 @@ impl ExpectedTarget {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) struct LaneEvidence {
     fingerprint: OperationAnchor,
     pub(crate) function: &'static str,

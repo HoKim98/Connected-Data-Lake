@@ -14,7 +14,7 @@ use crate::capability::{
 };
 
 /// A complete set of conservative function proofs.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CapabilityReport {
     capabilities: u32,
     cfg: FunctionCfg,
@@ -398,7 +398,7 @@ pub mod marker {
     macro_rules! marker {
         ($($name:ident => $property:ident),+ $(,)?) => {
             $(
-                #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+                #[derive(Copy, Clone, Debug, PartialEq, Eq)]
                 pub struct $name;
 
                 impl CapabilityMarker for $name {

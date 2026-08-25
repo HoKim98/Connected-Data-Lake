@@ -683,7 +683,7 @@ struct PrefreezeOracle {
     plan: FrozenPlan,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct PrimitiveCounter {
     #[serde(default)]
     sequence: Option<u64>,
@@ -922,7 +922,7 @@ struct WarmupEvidence {
     admission_failures: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 struct Sample {
     sequence: u64,
     monotonic_ns: u64,
@@ -1493,7 +1493,7 @@ fn validate_run_sheet_r09(rows: &[RunRow]) -> Result<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum CampaignProfile {
     LegacyR09,
     NetworkR10,

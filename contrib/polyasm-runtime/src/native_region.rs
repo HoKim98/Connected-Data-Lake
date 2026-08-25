@@ -38,7 +38,7 @@ pub struct NativeRegionExecutor {
     transaction: Option<NativeCacheCheckpoint>,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NativeCacheCheckpoint {
     compile_count: u64,
     regions: usize,
@@ -52,7 +52,7 @@ struct CachedRegion {
 }
 
 #[cfg(test)]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NativeCacheSnapshot {
     clif: String,
     code: Vec<u8>,
@@ -60,7 +60,7 @@ pub(crate) struct NativeCacheSnapshot {
     key: CacheKey,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct CacheKey {
     activation: ActivationIdentity,
     architecture: NativeArchitecture,

@@ -5,7 +5,7 @@ use crate::performance::feriver::{
 };
 
 /// Dependency-free RTL-style RV32I fetch/decode/execute state machine.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct RtlMachine {
     cycles: u64,
     decoded: Decoded,
@@ -239,7 +239,7 @@ impl RtlMachine {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Phase {
     Decode,
     Execute,
@@ -249,7 +249,7 @@ enum Phase {
     Writeback,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Decoded {
     control: Control,
     immediate: u32,
@@ -270,7 +270,7 @@ impl Decoded {
     };
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Control {
     Alu(Alu),
     Auipc,
@@ -283,7 +283,7 @@ enum Control {
     Store(Width),
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Alu {
     Add,
     And,
@@ -326,7 +326,7 @@ impl Alu {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Branch {
     Equal,
     GreaterOrEqualSigned,
@@ -350,13 +350,13 @@ impl Branch {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Load {
     signed: bool,
     width: Width,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Width {
     Byte,
     Half,

@@ -87,7 +87,7 @@ where
 pub use FixedMemory as GuestMemory;
 
 /// Captured page count and allocation identity for one executable instance.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct MemoryLayout {
     address: usize,
     bytes: usize,

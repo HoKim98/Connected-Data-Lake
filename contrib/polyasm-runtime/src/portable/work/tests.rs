@@ -25,7 +25,7 @@ use polyasm_format::{
         ScalarType as AbiType,
     },
     syscall::Id,
-    work::{self, Table, compiler_id},
+    work::{self, Table},
 };
 use wasm_direct_core::{
     dylib::handle::GuestWorkHandleExt, edma::result::Return,
@@ -676,12 +676,8 @@ fn pending_hybrid_counting_artifact() -> Vec<u8> {
 }
 
 fn multiple_work_artifact() -> (Vec<u8>, Vec<(u32, u8)>) {
-    let mut identities = [
-        compiler_id("alpha", "first"),
-        compiler_id("alpha", "second"),
-        compiler_id("beta", "first"),
-        compiler_id("storage", "object"),
-    ];
+    let mut identities =
+        [0x0000_0001, 0x0000_0002, 0x0000_0003, 0x8000_0001];
     identities.sort_unstable();
 
     let mut image = Image::new(u32::MAX);

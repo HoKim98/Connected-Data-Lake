@@ -30,7 +30,7 @@ pub const SUMMARY_HEADER: &str = concat!(
     "native_mean_rank_higher,bonferroni_alpha,mann_whitney_alpha,decision"
 );
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ExecutionForm {
     NativeRust,
     WebAssembly,
@@ -53,7 +53,7 @@ impl ExecutionForm {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum ObjectSize {
     KiB4,
     MiB1,
@@ -91,7 +91,7 @@ impl ObjectSize {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ScheduledCell {
     pub block: u8,
     pub position: u8,
@@ -421,7 +421,7 @@ pub fn parse_raw_csv(input: &str) -> Result<Vec<RawRecord>, String> {
     Ok(records)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct WarpAggregate {
     pub get_rows: usize,
     pub analysis_duration_s: f64,
@@ -716,7 +716,7 @@ pub fn student_t_ci95(values: &[f64]) -> (f64, f64) {
     (center - margin, center + margin)
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct WelchResult {
     pub t: f64,
     pub degrees_of_freedom: f64,
@@ -763,7 +763,7 @@ pub fn pooled_cohen_d(first: &[f64], second: &[f64]) -> f64 {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 pub struct MannWhitneyResult {
     pub u_first: f64,
     pub u_second: f64,

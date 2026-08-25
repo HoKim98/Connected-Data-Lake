@@ -43,7 +43,7 @@ macro_rules! verilog_returns {
 }
 
 /// One registered board-specific timing and atomic contract.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FpgaBoard {
     abi: &'static BoardAbi,
 }
@@ -81,7 +81,7 @@ impl FpgaBoard {
 }
 
 /// Emits a pure straight-line function and a board atomic unit as Verilog.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerilogEmitter {
     board: FpgaBoard,
 }

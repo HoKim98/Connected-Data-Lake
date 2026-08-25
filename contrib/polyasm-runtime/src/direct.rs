@@ -4,7 +4,7 @@ use crate::{
 };
 
 /// Direction of one direct eDMA/ePipe transfer.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum TransferDirection {
     /// A device or pipe writes directly into guest memory.
     GuestWrite,
@@ -13,7 +13,7 @@ pub enum TransferDirection {
 }
 
 /// Stable metadata for a validated, directly borrowed guest buffer.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TransferDescriptor {
     pub address: usize,
     pub direction: TransferDirection,

@@ -352,7 +352,7 @@ impl<T: Property, Arch: Architecture> Proof<T, Arch> {
 }
 
 /// An exact static execution schedule measured in clock cycles.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ClockSchedule {
     cycles: u64,
     clock_hz: u64,
@@ -401,7 +401,7 @@ impl ClockSchedule {
 ///
 /// Construction consumes an existing graph proof, so a schedule cannot become
 /// `Always<StaticClock, Arch>` evidence on timing data alone.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct StaticClockProof<Arch: Architecture = Current> {
     proof: Proof<StaticClock, Arch>,
     schedule: ClockSchedule,
@@ -445,7 +445,7 @@ impl<Arch: Architecture> StaticClockProof<Arch> {
 ///
 /// The elapsed-time difference is `numerator / denominator` seconds. Values
 /// are reduced to their lowest terms without floating-point conversion.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ClockDelta {
     numerator: u128,
     denominator: u128,
@@ -502,7 +502,7 @@ where
 }
 
 /// The faster side selected from two verified static schedules.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ClockChoice {
     /// The left schedule has lower elapsed time.
     Left,
@@ -513,7 +513,7 @@ pub enum ClockChoice {
 }
 
 /// A compile-time clock-wise optimization decision.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ClockSelection {
     choice: ClockChoice,
     delta: ClockDelta,

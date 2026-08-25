@@ -19,7 +19,7 @@ pub const USER_EBPF_RESULT_REGISTER: u8 = 0;
 /// scalar result leaves through `r0`. Rust `bool` and narrow integer arguments
 /// are already extended to `I32` or `U32` by the compiler-owned domain ABI, so
 /// the bytecode needs no separate Boolean wire type.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct UserEbpfAbi {
     parameter_count: u8,
     parameters: [Option<ValueType>; USER_EBPF_MAX_PARAMETERS],

@@ -40,20 +40,20 @@ struct Header {
 }
 
 #[repr(C)]
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct Descriptor {
     ordinal: u64,
     length: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Layout {
     descriptor_offset: usize,
     payload_offset: usize,
     end: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Fold {
     Fnv,
     Crc32c,
@@ -123,7 +123,7 @@ pub struct ConsumerArgs {
     pub guest: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Outcome {
     pub run_tag: u64,
     pub bytes: u64,

@@ -16,7 +16,7 @@ use super::{
     register::ContextRegisterBar, work_handle::WorkHandle, work_id::WorkId,
 };
 
-#[derive(Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Debug, PartialEq, Eq)]
 #[derive_const(Clone)]
 pub(super) enum WorkState {
     Pending,

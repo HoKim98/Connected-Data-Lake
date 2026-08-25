@@ -1196,7 +1196,7 @@ impl Drop for ClosingBatch {
 }
 
 /// An error returned while acquiring or finishing a [`ChildLease`].
-#[derive(Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Debug, PartialEq, Eq)]
 #[derive_const(Clone)]
 #[non_exhaustive]
 pub enum ChildLeaseError {
@@ -1835,7 +1835,8 @@ pub(super) fn capture_wake_token() -> WakeTokenRef {
 }
 
 pub(super) fn wake_token(token: &WakeTokenRef) -> bool {
-    let Some(context) = LOCAL_RUNTIME.try_with(::core::convert::identity) else {
+    let Some(context) = LOCAL_RUNTIME.try_with(::core::convert::identity)
+    else {
         return false;
     };
     if !context.with_work_tree(|tree| {
@@ -2007,7 +2008,7 @@ mod tests {
     assert_not_impl!(ChildLease: Send);
     assert_not_impl!(ChildLease: Sync);
 
-    #[derive(Clone, Debug, Eq, PartialEq)]
+    #[derive(Clone, Debug, PartialEq, Eq)]
     struct Event(&'static str, &'static str);
 
     struct Probe {

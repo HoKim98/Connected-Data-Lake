@@ -44,7 +44,7 @@ pub(super) const BPF_XCHG: i32 = 0xe1;
 pub(super) const BPF_XOR: u8 = 0xa0;
 pub(super) const INSTRUCTION_BYTES: usize = 8;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) struct Instruction {
     pub(crate) code: u8,
     pub(crate) dst: u8,

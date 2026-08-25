@@ -33,7 +33,7 @@ fn crc32c_hw_available() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse4.2")]
 unsafe fn crc32c_hw(h: u64, bytes: &[u8]) -> u64 {
-    use std::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
+    use std::arch::x86_64::{_mm_crc32_u64, _mm_crc32_u8};
     let mut crc = h;
     let mut chunks = bytes.chunks_exact(8);
     for c in &mut chunks {
@@ -65,7 +65,7 @@ fn crc32c(h: u64, bytes: &[u8]) -> u64 {
     crc32c_sw(h, bytes)
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 enum Fold {
     Fnv,
     Crc32c,
@@ -92,7 +92,7 @@ impl Fold {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct StreamResult {
     bytes: u64,
     fold: u64,

@@ -5,7 +5,7 @@
 
 use alloc::{string::String, vec::Vec};
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum AssemblyError {
     ImmediateOutOfRange,
     InvalidLabel,
@@ -17,7 +17,7 @@ pub(super) enum AssemblyError {
     UnknownDirective,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum ExpectedOutcome {
     AssemblerReject(AssemblyError),
     DataReject(AssemblyError),

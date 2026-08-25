@@ -194,7 +194,7 @@ fn run_as_root(test_name: &str) -> bool {
     false
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct ExhaustiveMinimum {
     candidate_evaluations: u64,
     objective_ns: u128,

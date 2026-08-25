@@ -41,7 +41,7 @@ pub type MonotonicClock = fn() -> Result<u64>;
 ///
 /// Every field is measured by executing that region on that lane. None of
 /// them is configured, scaled, or derived from a published equation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaneMeasurement {
     /// Lane activation outside this region's own preparation.
     pub activation_setup_ns: u64,
@@ -54,7 +54,7 @@ pub struct LaneMeasurement {
 }
 
 /// Everything one measurement guest observed about its own lanes.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct LaneMeasurements {
     /// One record per region and lane the guest really prepared and ran.
     pub measurements: Vec<LaneMeasurement>,

@@ -552,7 +552,7 @@ fn activate_bytes(
     )
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct MatrixSpec {
     name: &'static str,
     guest: GuestCase,

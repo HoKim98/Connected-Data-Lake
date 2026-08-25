@@ -76,7 +76,7 @@ fn validate_shape(function: &Function, cfg: &FunctionCfg) -> Result<()> {
 
 macro_rules! memory_flavors {
     ($($variant:ident => $error:ident),+ $(,)?) => {
-        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         enum MemoryFlavor {
             $($variant),+
         }

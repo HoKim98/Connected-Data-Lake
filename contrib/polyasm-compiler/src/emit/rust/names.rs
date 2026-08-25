@@ -9,7 +9,7 @@ use crate::graph::{
 };
 
 /// One function's verified structural register identifiers.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(super) struct RegisterNames {
     names: Vec<Option<String>>,
 }

@@ -192,7 +192,7 @@ impl P4Emitter {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Backend {
     Cuda,
     Dpa,
@@ -256,7 +256,7 @@ fn emit_c(function: &Function) -> Result<String> {
     Ok(output)
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Flavor {
     C,
     P4,

@@ -176,7 +176,7 @@ pub(crate) fn memory_len(pages: u32) -> Option<usize> {
     (pages as usize).checked_mul(PAGE_SIZE)
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct AccessLocation {
     function: u32,
     pc: u32,
@@ -215,7 +215,7 @@ pub(crate) fn load(
     })
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AtomicOperation {
     Add,
     And,

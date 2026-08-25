@@ -529,7 +529,7 @@ fn rust_v0_path_matches(
         )
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct RustV0Component<'symbol> {
     name: &'symbol str,
     namespace: Option<u8>,

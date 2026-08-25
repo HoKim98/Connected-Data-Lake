@@ -47,9 +47,8 @@ use wasm_direct_core::{
     },
     edma::mmap::EdmaMmap,
     epipe::{
-        EPipeCommand, EPipeEntry, EPipeInterpreter, EPipeRejection,
-        EPipeResourcePolicy, EPipeSize, SeqParser, builtins::NoopBuilder,
-        clear_epipe_rejection, record_epipe_rejection, take_epipe_rejection,
+        EPipeCommand, EPipeEntry, EPipeInterpreter, EPipeRejection, EPipeSize,
+        SeqParser, builtins::NoopBuilder,
     },
     error::{bail, error},
     future::yield_now,
@@ -639,7 +638,6 @@ fn grant_guest_region(
             None => bail!(InvalidInput, "region offset + extent overflows"),
         };
         if end > metadata.len() {
-            record_epipe_rejection(EPipeRejection::BackingMapRejected);
             bail!(
                 InvalidInput,
                 "granted region [{offset}, {end}) exceeds backing-file length {}",
@@ -695,106 +693,7 @@ fn guest_region_consume_command(
     ))
 }
 
-impl EPipeResourceArgs {
-    fn apply(&self, mut policy: EPipeResourcePolicy) -> EPipeResourcePolicy {
-        if let Some(value) = self.max_command_bytes {
-            policy = policy.with_max_command_bytes(value);
-        }
-        if let Some(value) = self.max_parsed_nodes {
-            policy = policy.with_max_parsed_nodes(value);
-        }
-        if let Some(value) = self.max_graph_nodes {
-            policy = policy.with_max_graph_nodes(value);
-        }
-        if let Some(value) = self.max_graph_edges {
-            policy = policy.with_max_graph_edges(value);
-        }
-        if let Some(value) = self.max_buffer_pools {
-            policy = policy.with_max_buffer_pools(value);
-        }
-        if let Some(value) = self.max_queue_entries {
-            policy = policy.with_max_queue_entries(value);
-        }
-        if let Some(value) = self.max_queue_allocation_bytes {
-            policy = policy.with_max_queue_allocation_bytes(value);
-        }
-        policy
-    }
-}
-
-/// Derives a least-authority metadata budget from the graph this runner asks
-/// its fixed wasm32 guest to materialize. Every field remains independently
-/// overridable at invocation time for other admitted policies.
-fn guest_epipe_resource_policy(cli: &Cli) -> Result<EPipeResourcePolicy> {
-    let (command, overrides) = match &cli.cmd {
-        Command::GuestConsume(args) => {
-            let extent = normalized_region_extent(&args.epipe.size)?;
-            (
-                guest_region_consume_command(
-                    args.wasm.capability,
-                    &args.epipe,
-                    extent,
-                )?,
-                &args.wasm.resources,
-            )
-        }
-        Command::GuestPipe(args) => (args.cmd.clone(), &args.wasm.resources),
-        Command::HostDiagnostic(args) => (args.cmd.clone(), &args.resources),
-        _ => return Ok(EPipeResourcePolicy::compatibility()),
-    };
-
-    command_resource_policy(&command, overrides)
-}
-
-fn command_resource_policy(
-    command: &str,
-    overrides: &EPipeResourceArgs,
-) -> Result<EPipeResourcePolicy> {
-    // Invalid syntax must reach the guest/host parser boundary so it can be
-    // reported as a typed parse error. For that case, command length is a
-    // conservative upper bound on the number of parser tokens/nodes.
-    let parsed_nodes = match SeqParser::new().parse(command) {
-        Ok(plans) => plans.len(),
-        Err(_) => command.len().max(1),
-    };
-    let graph_nodes = parsed_nodes.max(1);
-    let graph_edges = match graph_nodes.checked_mul(2) {
-        Some(edges) => edges,
-        None => {
-            bail!(InvalidInput, "derived ePipe graph-edge budget overflows")
-        }
-    };
-    let queue_entries = match graph_nodes
-        .checked_add(1)
-        .and_then(usize::checked_next_power_of_two)
-    {
-        Some(entries) => entries,
-        None => {
-            bail!(InvalidInput, "derived ePipe queue-entry budget overflows")
-        }
-    };
-    let queue_bytes = match queue_entries
-        .checked_mul(size_of::<EPipeEntry>())
-        .and_then(|bytes| bytes.checked_mul(3))
-    {
-        Some(bytes) => bytes,
-        None => {
-            bail!(InvalidInput, "derived ePipe queue-byte budget overflows")
-        }
-    };
-
-    let policy = EPipeResourcePolicy::compatibility()
-        .with_max_command_bytes(command.len())
-        .with_max_parsed_nodes(parsed_nodes)
-        .with_max_graph_nodes(graph_nodes)
-        .with_max_graph_edges(graph_edges)
-        .with_max_buffer_pools(graph_nodes)
-        .with_max_queue_entries(queue_entries)
-        .with_max_queue_allocation_bytes(queue_bytes);
-    Ok(overrides.apply(policy))
-}
-
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Copy, Clone)]
 enum TerminalOrigin {
     Guest,
     Host,
@@ -1134,7 +1033,7 @@ fn try_main() -> Result<()> {
     // the default filesystem and descriptor elements are not registered, so a
     // guest graph cannot turn pipeline text into ambient host I/O authority.
     let mut guest_epipe = EPipeInterpreter::<EPipeSize>::try_empty()?;
-    guest_epipe.set_resource_policy(guest_epipe_resource_policy(&cli)?);
+    // TODO: host-side EPipeResourceArgs is not supported anymore.
     guest_epipe.register(RegionsrcBuilder::default());
     guest_epipe.register(NoopBuilder::default());
     let runtime =

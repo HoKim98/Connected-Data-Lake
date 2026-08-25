@@ -20,9 +20,6 @@ use crate::{
         WorkQueue, WorkTable,
     },
 };
-// Only the parser-gated `EPipeCommand::eval` sizes the scheduler table.
-#[cfg(feature = "epipe-parser")]
-use crate::work_queue::local_work_table_bytes;
 
 use super::{
     abi::{EPipeEntry, EPipeSize},
@@ -68,38 +65,6 @@ impl Future for HostEPipeHandle {
             Poll::Ready(None) => Poll::Ready(Ok(())),
         }
     }
-}
-
-/// Submits one command to the linked host interpreter without constructing a
-/// guest-side mirror graph.  The command is control metadata; payload-bearing
-/// elements remain in the host runtime.
-#[inline]
-pub fn run_host(command: &str) -> Result<HostEPipeHandle> {
-    let command_len = match EPipeSize::try_from(command.len()) {
-        Ok(len) => len,
-        Err(_) => crate::error::bail!(
-            InvalidInput,
-            "ePipe command length exceeds the guest ABI"
-        ),
-    };
-    let mut ret = crate::edma::stream::StreamReturn::<()>::uninit();
-    // SAFETY: `command` remains borrowed by the returned asynchronous call;
-    // the host copies no payload and parses these bytes before returning the
-    // work identifier.
-    let id = unsafe {
-        crate::builtins::epipe::__run_host_raw(
-            ret.as_ptr(),
-            command.as_ptr(),
-            command_len,
-        )
-    };
-    if id.is_nil() {
-        // SAFETY: a nil identifier means the linked module wrote an error.
-        return unsafe { ret.assume_init_error() };
-    }
-    Ok(HostEPipeHandle {
-        stream: WorkStream::new(id, ret),
-    })
 }
 
 impl<'a, T> Future for EPipeHandle<'a, T>
@@ -425,15 +390,8 @@ impl EPipeCommand {
     /// Creates a new [`EPipeCommand`].
     #[inline]
     pub fn new() -> Result<Self> {
-        Self::new_with_policy(Default::default())
-    }
-
-    /// Creates a new [`EPipeCommand`] with an explicit admission policy.
-    #[inline]
-    pub fn new_with_policy(policy: super::EPipeResourcePolicy) -> Result<Self> {
         let interpreter: super::runtime::EPipeInterpreter<EPipeSize> =
             crate::default::TryDefault::try_default()?;
-        let interpreter = interpreter.with_resource_policy(policy);
         Ok(Self {
             elements: Default::default(),
             graph: Default::default(),
@@ -462,34 +420,11 @@ impl EPipeCommand {
         self
     }
 
-    // // build guest elements
-    // let mut state = ElementState::default();
-    // let elements = [
-    //     interpreter.build_node("once", "", &mut state).unwrap(),
-    //     interpreter.build_node("count", "", &mut state).unwrap(),
-    // ];
-    // drop(interpreter);
-
-    // // build guest buffer graph
-    // let mut graph_host = LazyGraph::default();
-    // graph_host
-    //     .push_lazy(LazyNode {
-    //         srcs: &[],
-    //         sinks: &[0],
-    //     })
-    //     .unwrap();
-    // graph_host
-    //     .push_lazy(LazyNode {
-    //         srcs: &[0],
-    //         sinks: &[0],
-    //     })
-    //     .unwrap();
-
     /// Spawns an `ePipe` with given `command`.
     #[inline]
     pub async fn eval(self, command: &str) -> Result<()> {
         use alloc::{boxed::Box, vec::Vec};
-        use core::{cell::UnsafeCell, mem};
+        use core::cell::UnsafeCell;
 
         use crate::ring::{GuestRing, RawGuestRing};
 
@@ -500,22 +435,17 @@ impl EPipeCommand {
             interpreter,
             state,
         } = self;
-        let policy = *interpreter.resource_policy();
-        policy.admit_command(command.len())?;
 
-        // Size queues from the parsed command and the host graph. Parsing is
-        // intentional: a `!` inside a quoted argument is data, not a link.
-        let command_nodes = match super::parser::SeqParser::new().parse(command)
-        {
-            Ok(plans) => plans.len(),
-            Err(error) => {
-                crate::error::bail!(
-                    InvalidInput,
-                    "invalid ePipe command: {error}"
-                )
-            }
-        };
-        policy.admit_parsed_nodes(command_nodes)?;
+        let command_nodes =
+            match interpreter.calculate_links(command).checked_add(1) {
+                Some(capacity) => capacity,
+                None => {
+                    crate::error::bail!(
+                        OutOfMemory,
+                        "ePipe graph exceeds the host address space"
+                    )
+                }
+            };
         let graph_nodes = match graph_host.num_nodes().try_to_usize() {
             Some(capacity) => capacity,
             None => {
@@ -525,68 +455,48 @@ impl EPipeCommand {
                 )
             }
         };
-        let graph_edges = match graph_host.num_edges().try_to_usize() {
-            Some(edges) => edges,
-            None => {
-                crate::error::bail!(
-                    InvalidInput,
-                    "ePipe graph edge count exceeds the host address space"
-                )
-            }
+        let active_nodes = ::core::cmp::max(command_nodes, graph_nodes);
+        if active_nodes == 0 {
+            crate::error::bail!(
+                InvalidInput,
+                "ePipe queue requires at least one command or graph node"
+            )
+        }
+
+        let queue_capacity = match active_nodes
+            .checked_add(1)
+            .and_then(usize::checked_next_power_of_two)
+        {
+            Some(capacity) => capacity,
+            None => crate::error::bail!(
+                OutOfMemory,
+                "ePipe queue capacity overflow for {active_nodes} nodes"
+            ),
         };
-        policy.admit_graph(graph_nodes, graph_edges)?;
-        policy.admit_buffer_pools(state.num_buffer_pools())?;
-        let queue_capacity =
-            checked_queue_capacity(command_nodes, graph_nodes)?;
         let capacity = match EPipeSize::try_from(queue_capacity) {
             Ok(capacity) => capacity,
-            Err(_) => {
-                crate::error::bail!(
-                    OutOfMemory,
-                    "ePipe queue capacity exceeds the ABI size"
-                )
-            }
+            Err(_) => crate::error::bail!(
+                OutOfMemory,
+                "ePipe queue capacity exceeds the ABI size"
+            ),
         };
-
-        // Admit the aggregate queue and scheduler storage before making the
-        // first large allocation.
-        let table_bytes = match local_work_table_bytes(queue_capacity) {
-            Some(bytes) => bytes,
-            None => {
-                crate::error::bail!(
-                    OutOfMemory,
-                    "ePipe work-table allocation overflow"
-                )
-            }
-        };
-        policy.admit_queue_allocations(&[
-            (queue_capacity, mem::size_of::<EPipeEntry>()),
-            (queue_capacity, mem::size_of::<EPipeEntry>()),
-            (queue_capacity, mem::size_of::<EPipeSize>()),
-            (1, table_bytes),
-            (1, table_bytes),
-        ])?;
 
         // create a queue buffer
         let mut cq =
             match Box::<[EPipeEntry]>::try_new_zeroed_slice(queue_capacity) {
                 Ok(cq) => cq,
-                Err(_) => {
-                    crate::error::bail!(
-                        OutOfMemory,
-                        "cannot allocate ePipe completion queue"
-                    )
-                }
+                Err(_) => crate::error::bail!(
+                    OutOfMemory,
+                    "cannot allocate ePipe completion queue"
+                ),
             };
         let mut sq =
             match Box::<[EPipeEntry]>::try_new_zeroed_slice(queue_capacity) {
                 Ok(sq) => sq,
-                Err(_) => {
-                    crate::error::bail!(
-                        OutOfMemory,
-                        "cannot allocate ePipe submission queue"
-                    )
-                }
+                Err(_) => crate::error::bail!(
+                    OutOfMemory,
+                    "cannot allocate ePipe submission queue"
+                ),
             };
         let wq = FIFOWorkQueue::try_with_capacity(capacity)?;
 
@@ -594,24 +504,20 @@ impl EPipeCommand {
         let mut cq = unsafe {
             let raw = match RawGuestRing::from_raw_slice(&mut cq) {
                 Some(raw) => raw,
-                None => {
-                    crate::error::bail!(
-                        InvalidInput,
-                        "invalid ePipe completion queue"
-                    )
-                }
+                None => crate::error::bail!(
+                    InvalidInput,
+                    "invalid ePipe completion queue"
+                ),
             };
             UnsafeCell::new(raw)
         };
         let mut sq = unsafe {
             let raw = match RawGuestRing::from_raw_slice(&mut sq) {
                 Some(raw) => raw,
-                None => {
-                    crate::error::bail!(
-                        InvalidInput,
-                        "invalid ePipe submission queue"
-                    )
-                }
+                None => crate::error::bail!(
+                    InvalidInput,
+                    "invalid ePipe submission queue"
+                ),
             };
             UnsafeCell::new(raw)
         };
@@ -667,82 +573,5 @@ impl EPipeCommand {
 
         // wait
         epipe.await
-    }
-
-    /// Submits a guest-materialized command to the linked host interpreter.
-    ///
-    /// This path intentionally bypasses the guest mirror graph used by
-    /// [`Self::eval`].  It is appropriate when every admitted element is
-    /// host-carried and the guest's responsibility ends after policy
-    /// materialization.
-    #[inline]
-    pub async fn eval_host(self, command: &str) -> Result<()> {
-        let policy = *self.interpreter.resource_policy();
-        policy.admit_command(command.len())?;
-        run_host(command)?.await
-    }
-}
-
-/// Returns a power-of-two ring length that can hold every active command or
-/// graph node. Upper rings reserve one entry to distinguish full from empty.
-#[cfg(feature = "epipe-parser")]
-fn checked_queue_capacity(
-    command_nodes: usize,
-    graph_nodes: usize,
-) -> Result<usize> {
-    let active_nodes = ::core::cmp::max(command_nodes, graph_nodes);
-    if active_nodes == 0 {
-        crate::error::bail!(
-            InvalidInput,
-            "ePipe queue requires at least one command or graph node"
-        )
-    }
-
-    match active_nodes
-        .checked_add(1)
-        .and_then(usize::checked_next_power_of_two)
-    {
-        Some(capacity) => Ok(capacity),
-        None => crate::error::bail!(
-            OutOfMemory,
-            "ePipe queue capacity overflow for {active_nodes} nodes"
-        ),
-    }
-}
-
-#[cfg(all(test, feature = "epipe-parser"))]
-mod tests {
-    use crate::error::ErrorKind;
-
-    use super::{EPipeCommand, checked_queue_capacity};
-
-    #[test]
-    fn command_exposes_runtime_configured_policy() {
-        let policy = super::super::EPipeResourcePolicy::default()
-            .with_max_command_bytes(128)
-            .with_max_parsed_nodes(4)
-            .with_max_queue_entries(8);
-        let command = EPipeCommand::new_with_policy(policy).unwrap();
-        assert_eq!(command.resource_policy(), &policy);
-    }
-
-    #[test]
-    fn queue_capacity_reserves_the_full_empty_slot() {
-        assert_eq!(checked_queue_capacity(1, 0).unwrap(), 2);
-        assert_eq!(checked_queue_capacity(2, 0).unwrap(), 4);
-        assert_eq!(checked_queue_capacity(2, 5).unwrap(), 8);
-        assert_eq!(checked_queue_capacity(9, 5).unwrap(), 16);
-    }
-
-    #[test]
-    fn queue_capacity_rejects_zero_and_overflow() {
-        let error = checked_queue_capacity(0, 0).unwrap_err();
-        assert_eq!(error.kind(), &ErrorKind::InvalidInput);
-
-        let error = checked_queue_capacity(usize::MAX, 0).unwrap_err();
-        assert_eq!(error.kind(), &ErrorKind::OutOfMemory);
-
-        let error = checked_queue_capacity(usize::MAX / 2 + 1, 0).unwrap_err();
-        assert_eq!(error.kind(), &ErrorKind::OutOfMemory);
     }
 }

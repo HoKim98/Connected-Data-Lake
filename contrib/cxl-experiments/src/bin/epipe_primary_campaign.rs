@@ -80,7 +80,7 @@ const SCHEDULE_CSV_HEADER: &str =
 const MAX_OBSERVATION_DURATION: Duration = Duration::from_secs(1740);
 const MAX_OBSERVATION_WITH_CLEANUP: Duration = Duration::from_secs(1800);
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum Arm {
     Guest,
     Host,
@@ -107,7 +107,7 @@ impl fmt::Display for Arm {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 enum Fold {
     Fnv,
     Crc32c,
@@ -142,7 +142,7 @@ impl fmt::Display for Fold {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum EvidenceCriterion {
     TransportConfirmatory,
     IntegrityOnly,
@@ -1717,7 +1717,7 @@ fn resolve_source_path(
     Ok((relative.to_owned(), absolute))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum JsonValue {
     Null,
     String(String),
@@ -2285,7 +2285,7 @@ fn absolutize(root: &Path, path: PathBuf) -> PathBuf {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ScheduleRow {
     block: usize,
     outer_trial: usize,
@@ -4567,7 +4567,7 @@ struct SourceEvidence {
     watch_fallback_reason: Option<String>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SourceFileIdentity {
     device: u64,
     inode: u64,
@@ -4579,7 +4579,7 @@ struct SourceFileIdentity {
     changed_nanoseconds: i64,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SourceDirectoryIdentity {
     device: u64,
     inode: u64,
@@ -4789,7 +4789,7 @@ fn validate_source_identity_fallback(config: &Config) -> AppResult<()> {
     Ok(())
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum SourceWatchMode {
     Inotify,
     IdentityCtimeFallback,
@@ -6013,7 +6013,7 @@ fn exit_code(status: ExitStatus) -> i32 {
         .unwrap_or_else(|| 128 + status.signal().unwrap_or(0))
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum PeerRole {
     Producer,
     Consumer,
@@ -6280,7 +6280,7 @@ struct BufferEvidence {
     effective: Vec<u64>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct TerminalTransport {
     kind: String,
     endpoint: String,
@@ -6291,7 +6291,7 @@ struct TerminalTransport {
     nodelay: Option<bool>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct TerminalRecord {
     role: String,
     origin: String,
@@ -8307,7 +8307,7 @@ fn verify_exact_output(path: &Path, expected: &[u8]) -> AppResult<()> {
     Ok(())
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct CanonicalOutputEvidence {
     schedule_sha256: String,
     trials_sha256: String,

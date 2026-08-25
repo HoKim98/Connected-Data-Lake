@@ -8,7 +8,7 @@ const SSORT_ARRAY: usize = 64;
 const EBREAK: u32 = 0x0010_0073;
 
 /// One fixed-memory RV32I workload image consumed by both execution models.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeriverProgram {
     code: [u32; MAX_PROGRAM_WORDS],
     code_len: usize,
@@ -59,7 +59,7 @@ impl FeriverProgram {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Expected {
     Md5([u32; 4]),
     Qsort([u32; 8]),
@@ -76,7 +76,7 @@ impl Expected {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Assembler {
     code: [u32; MAX_PROGRAM_WORDS],
     len: usize,

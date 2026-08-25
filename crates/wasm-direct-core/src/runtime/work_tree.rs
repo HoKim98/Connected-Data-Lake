@@ -47,14 +47,14 @@ fn encode_external_id(slot: RawWorkId, leased: bool) -> WorkId {
     }
 }
 
-#[derive(Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Debug, PartialEq, Eq)]
 #[derive_const(Clone)]
 struct LeaseOwner {
     generation: u64,
     slot: WorkId,
 }
 
-#[derive(Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Debug, PartialEq, Eq)]
 #[derive_const(Clone)]
 pub(super) enum WorkPollAction {
     Garbage,
@@ -131,7 +131,7 @@ impl Drop for Entry {
     }
 }
 
-#[derive(Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Debug, PartialEq, Eq)]
 #[derive_const(Clone)]
 enum LeasePhase {
     Active,
@@ -152,7 +152,7 @@ struct LeaseRecord {
     state: Rc<LeaseGeneration>,
 }
 
-#[derive(Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Debug, PartialEq, Eq)]
 #[derive_const(Clone)]
 pub(super) enum WorkLeaseError {
     AlreadyLeased,

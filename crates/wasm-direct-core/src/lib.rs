@@ -15,6 +15,7 @@
 )]
 #![cfg_attr(feature = "alloc", feature(allocator_api))]
 #![cfg_attr(feature = "alloc", feature(slice_ptr_get))]
+#![cfg_attr(feature = "compiler", feature(sync_unsafe_cell))]
 #![cfg_attr(feature = "epipe-runtime", feature(type_alias_impl_trait))]
 #![cfg_attr(feature = "std", feature(raw_os_error_ty))]
 #![cfg_attr(target_arch = "nvptx64", feature(stdarch_nvptx))]

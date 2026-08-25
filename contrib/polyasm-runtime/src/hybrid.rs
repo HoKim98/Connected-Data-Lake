@@ -48,7 +48,7 @@ pub(crate) struct RuntimePlanReplacement {
 }
 
 /// The trust boundary selected for one offloaded graph region.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ExecutionScope {
     /// A DRA-managed accelerator or other external device.
     Device,
@@ -71,7 +71,7 @@ pub struct RegionContext<'context> {
 }
 
 /// Exact coordinator identity assigned before one backend/fallback attempt.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionIdentity {
     pub invocation_id: u64,
     pub plan_epoch: u64,
@@ -83,7 +83,7 @@ pub struct ExecutionIdentity {
 /// The policy covers both executor errors and invalid output shapes. It is
 /// selected before invocation, so the hybrid coordinator never guesses
 /// whether an external operation committed after an error was returned.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RegionFailurePolicy {
     /// Propagates the error without executing the region again in Wasm.
     ///
@@ -314,7 +314,7 @@ impl RegionExecutor for UnsupportedRegionExecutor {
 }
 
 /// Counters from the most recent hybrid invocation.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct ExecutionStats {
     /// Empty control-flow regions advanced without entering an engine.
     pub control_dispatches: u64,
@@ -335,7 +335,7 @@ pub struct ExecutionStats {
 /// A selected zero-demand region remains in the exact plan identity with
 /// `ready == false` and `scope == None`. It is neither prepared nor executable
 /// until a later demand-authoritative replan selects it with positive demand.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionPreparation {
     pub activation: ::polyasm_compiler::ActivationIdentity,
     pub block: u32,
@@ -363,7 +363,7 @@ pub struct RegionPreparation {
 /// record was ready. The remaining fields distinguish a completed offload
 /// from the exact fallback engine that received an invocation, including
 /// unavailable-target and post-failure fallback paths.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionExecution {
     pub activation: ::polyasm_compiler::ActivationIdentity,
     pub block: u32,
@@ -381,14 +381,14 @@ pub struct RegionExecution {
 }
 
 /// Engine that authoritatively received a fallback invocation.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FallbackEngine {
     InternalWasm,
     PolyasmMachine,
 }
 
 /// Coordinator action used for one reached graph region.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RegionRoute {
     Backend,
     Call,

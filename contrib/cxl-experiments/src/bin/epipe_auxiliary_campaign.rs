@@ -34,9 +34,9 @@ use primary_cli_schema::{
 };
 
 use dynstat::{
+    embedded_source_bytes as linked_dynstat_source_bytes,
     CLOCK_ID as PRIMARY_DYNSTAT_CLOCK_ID,
     TRIAL_SCHEMA as PRIMARY_DYNSTAT_TRIAL_SCHEMA,
-    embedded_source_bytes as linked_dynstat_source_bytes,
 };
 
 type AppResult<T> = Result<T, String>;
@@ -500,7 +500,7 @@ const PROCESS_TERM_GRACE: Duration = Duration::from_secs(1);
 const PROCESS_KILL_GRACE: Duration = Duration::from_secs(2);
 const PROCESS_CLEANUP_POLL: Duration = Duration::from_millis(10);
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Phase {
     Profile,
     Futex,
@@ -558,7 +558,7 @@ fn overall_evidence_class(
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Fold {
     Fnv,
     Crc32c,
@@ -581,7 +581,7 @@ impl Fold {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum Arm {
     Guest,
     Host,
@@ -1233,7 +1233,7 @@ fn final_contract_differences(config: &Config) -> AppResult<String> {
         .join(";"))
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct ScheduleRow {
     block: usize,
     fold: Fold,
@@ -1243,7 +1243,7 @@ struct ScheduleRow {
     stream_bytes: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct RegularFileIdentity {
     device: u64,
     inode: u64,
@@ -1389,7 +1389,7 @@ struct SourceMutationWatch {
     mode: &'static str,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SourceMutationStamp {
     device: u64,
     inode: u64,
@@ -1789,20 +1789,20 @@ struct TimeRecord {
     exit_status: i32,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 struct FutexCounts {
     waits: u64,
     successful_waits: u64,
     wakes: u64,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum FutexSyscall {
     Futex,
     FutexWaitv,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct PendingFutex {
     syscall: FutexSyscall,
     wait: bool,
@@ -2299,9 +2299,9 @@ impl<'a> JsonParser<'a> {
                         ::std::str::from_utf8(
                             &self.bytes[plain_start..self.offset],
                         )
-                        .map_err(
-                            |_| "Cargo metadata JSON string is not UTF-8",
-                        )?,
+                        .map_err(|_| {
+                            "Cargo metadata JSON string is not UTF-8"
+                        })?,
                     );
                     self.offset += 1;
                     return Ok(output);
@@ -2311,9 +2311,9 @@ impl<'a> JsonParser<'a> {
                         ::std::str::from_utf8(
                             &self.bytes[plain_start..self.offset],
                         )
-                        .map_err(
-                            |_| "Cargo metadata JSON string is not UTF-8",
-                        )?,
+                        .map_err(|_| {
+                            "Cargo metadata JSON string is not UTF-8"
+                        })?,
                     );
                     self.offset += 1;
                     let escaped = *self
@@ -3649,12 +3649,14 @@ fn parse_cli(args: Vec<String>) -> AppResult<Config> {
         size_controls: parse_list(
             "--size-controls",
             one("size-controls").unwrap_or("pipe,tcp"),
-            |value| match Arm::parse(value)? {
+            |value| {
+                match Arm::parse(value)? {
                 Arm::Pipe => Ok(Arm::Pipe),
                 Arm::Tcp => Ok(Arm::Tcp),
                 _ => Err(format!(
                     "size control {value:?} is not an assigned transport control"
                 )),
+            }
             },
         )?,
         size_max_host_abs_log_ratio: parse_positive_f64(
@@ -4297,7 +4299,7 @@ fn read_canonical_u64_file(path: &Path) -> AppResult<u64> {
     canonical_decimal_u64(&path.display().to_string(), trimmed)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct TransportCapacityState {
     required_bytes: u64,
     pipe_max_size: u64,
@@ -4619,7 +4621,7 @@ fn process_group_exists(pgid: i32) -> AppResult<bool> {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 struct ProcessGroupPopulation {
     non_zombie: usize,
     zombie: usize,
@@ -4631,7 +4633,7 @@ impl ProcessGroupPopulation {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ProcProcessIdentity {
     pid: i32,
     parent: i32,
@@ -5282,8 +5284,8 @@ fn active_process_groups() -> BTreeSet<i32> {
         .collect()
 }
 
-fn adopted_descendant_processes()
--> AppResult<BTreeMap<i32, ProcProcessIdentity>> {
+fn adopted_descendant_processes(
+) -> AppResult<BTreeMap<i32, ProcProcessIdentity>> {
     let _registration = PROCESS_REGISTRATION_LOCK
         .lock()
         .map_err(|_| "process registration lock poisoned".to_string())?;
@@ -13208,7 +13210,7 @@ fn diagnostic_fields(line: &str) -> AppResult<BTreeMap<&str, &str>> {
 }
 
 #[cfg(test)]
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 struct ControlTerminalRecord {
     role: String,
     origin: String,
@@ -15214,7 +15216,7 @@ fn validate_current_epipe_run(
     Ok(run_nonce)
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 struct TerminalRecord {
     role: String,
     origin: String,
@@ -15495,7 +15497,7 @@ fn audit_sources(scopes: &[PathBuf]) -> AppResult<SourceAudit> {
 }
 
 fn rust_identifiers(source: &str) -> Vec<String> {
-    #[derive(Clone, Copy)]
+    #[derive(Copy, Clone)]
     enum State {
         Code,
         LineComment,
@@ -16044,7 +16046,7 @@ struct HostConvergenceOutcome {
     failure_reason: String,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct HostConvergenceInput {
     minimum_ratio: f64,
     maximum_ratio: f64,
@@ -18698,10 +18700,10 @@ mod tests {
             let before = snapshot_sweep_proposition_artifacts(&config).unwrap();
             fs::write(config.out.join(principal), b"mutated").unwrap();
             let after = snapshot_sweep_proposition_artifacts(&config).unwrap();
-            assert!(
-                validate_sweep_proposition_snapshot_stable(&before, &after)
-                    .is_err()
-            );
+            assert!(validate_sweep_proposition_snapshot_stable(
+                &before, &after
+            )
+            .is_err());
             fs::remove_dir_all(out).unwrap();
         }
         assert!(sweep_proposition_artifact_contract(&[Phase::Futex]).is_err());
@@ -18727,14 +18729,10 @@ mod tests {
                     .collect();
                 observed.sort_unstable();
                 assert_eq!(observed, streams);
-                assert!(
-                    first
-                        .iter()
-                        .filter(|row| {
-                            row.block == block && row.fold == fold
-                        })
-                        .all(|row| row.arm == Arm::Guest)
-                );
+                assert!(first
+                    .iter()
+                    .filter(|row| { row.block == block && row.fold == fold })
+                    .all(|row| row.arm == Arm::Guest));
             }
         }
     }
@@ -18781,34 +18779,28 @@ mod tests {
                 ])
             })
             .collect::<Vec<_>>();
-        assert!(
-            validate_profile_schedule_identity(
-                &rows,
-                &config,
-                "resource_only_cgroup_v2_memory_peak",
-            )
-            .is_ok()
-        );
+        assert!(validate_profile_schedule_identity(
+            &rows,
+            &config,
+            "resource_only_cgroup_v2_memory_peak",
+        )
+        .is_ok());
         let mut missing = rows.clone();
         missing.pop();
-        assert!(
-            validate_profile_schedule_identity(
-                &missing,
-                &config,
-                "resource_only_cgroup_v2_memory_peak",
-            )
-            .is_err()
-        );
+        assert!(validate_profile_schedule_identity(
+            &missing,
+            &config,
+            "resource_only_cgroup_v2_memory_peak",
+        )
+        .is_err());
         let mut reordered = rows;
         reordered[0].insert("arm".into(), "invalid".into());
-        assert!(
-            validate_profile_schedule_identity(
-                &reordered,
-                &config,
-                "resource_only_cgroup_v2_memory_peak",
-            )
-            .is_err()
-        );
+        assert!(validate_profile_schedule_identity(
+            &reordered,
+            &config,
+            "resource_only_cgroup_v2_memory_peak",
+        )
+        .is_err());
     }
 
     #[test]
@@ -18852,9 +18844,7 @@ mod tests {
         for key in SIZE_CONTRACT_PROVENANCE_KEYS {
             let mut mutated = values.clone();
             mutated.insert((*key).into(), "__mutated__".into());
-            assert!(
-                expect_size_contract_provenance(&config, &mutated).is_err()
-            );
+            assert!(expect_size_contract_provenance(&config, &mutated).is_err());
         }
         fs::remove_dir_all(out).unwrap();
     }
@@ -19038,14 +19028,12 @@ mod tests {
             .zip(record)
             .map(|(key, value)| ((*key).to_string(), value))
             .collect::<BTreeMap<_, _>>();
-        assert!(
-            validate_profile_input_residency_rows(
-                &config,
-                ::std::slice::from_ref(&row),
-                &schedule,
-            )
-            .is_ok()
-        );
+        assert!(validate_profile_input_residency_rows(
+            &config,
+            ::std::slice::from_ref(&row),
+            &schedule,
+        )
+        .is_ok());
         for field_name in PROFILE_INPUT_RESIDENCY_HEADER {
             let mut mutated = row.clone();
             let original = mutated.get(field_name).unwrap();
@@ -19195,9 +19183,7 @@ mod tests {
             ("stdout".into(), path_arg(&stdout).unwrap()),
             ("stderr".into(), path_arg(&stderr).unwrap()),
         ]);
-        assert!(
-            validate_successful_sweep_run_row(&config, &cell, &row).is_ok()
-        );
+        assert!(validate_successful_sweep_run_row(&config, &cell, &row).is_ok());
         row.insert(
             "evidence_class".into(),
             "diagnostic_outside_fair_envelope".into(),
@@ -19318,10 +19304,8 @@ mod tests {
     fn cgroup_membership_requires_exact_bracketed_pid_and_start_tick_identity()
     {
         let stable = BTreeMap::from([(101, 1_001), (102, 1_002), (103, 1_003)]);
-        assert!(
-            exact_bracketed_cgroup_membership(&stable, &stable, &stable)
-                .unwrap()
-        );
+        assert!(exact_bracketed_cgroup_membership(&stable, &stable, &stable)
+            .unwrap());
 
         let mut churned = stable.clone();
         churned.insert(104, 1_004);
@@ -19333,14 +19317,12 @@ mod tests {
         let mut bracketed_transient = stable.clone();
         bracketed_transient.insert(104, 1_004);
         bracketed_transient.insert(105, 1_005);
-        assert!(
-            !exact_bracketed_cgroup_membership(
-                &stable,
-                &bracketed_transient,
-                &stable,
-            )
-            .unwrap()
-        );
+        assert!(!exact_bracketed_cgroup_membership(
+            &stable,
+            &bracketed_transient,
+            &stable,
+        )
+        .unwrap());
 
         let mut escaped = stable.clone();
         escaped.remove(&103);
@@ -19351,16 +19333,12 @@ mod tests {
 
         let mut reused = stable.clone();
         reused.insert(103, 9_999);
-        assert!(
-            exact_bracketed_cgroup_membership(&stable, &reused, &stable)
-                .is_err()
-        );
+        assert!(exact_bracketed_cgroup_membership(&stable, &reused, &stable)
+            .is_err());
 
         reused.insert(104, 1_004);
-        assert!(
-            exact_bracketed_cgroup_membership(&stable, &reused, &stable)
-                .is_err()
-        );
+        assert!(exact_bracketed_cgroup_membership(&stable, &reused, &stable)
+            .is_err());
     }
 
     #[test]
@@ -19584,11 +19562,9 @@ mod tests {
         assert!(!result.descendants_cleaned);
         validate_cgroup_memory_peak(result.memory_peak.as_ref()).unwrap();
         assert_eq!(fs::read_to_string(&probe).unwrap(), "allowed\n");
-        assert!(
-            fs::read_to_string(&stdout)
-                .unwrap()
-                .contains("EPIPE_TEST_LANDLOCK_SCOPE_CONTROL PASS")
-        );
+        assert!(fs::read_to_string(&stdout)
+            .unwrap()
+            .contains("EPIPE_TEST_LANDLOCK_SCOPE_CONTROL PASS"));
         assert!(fs::read(&stderr).unwrap().is_empty());
         fs::remove_dir_all(&directory).unwrap();
     }
@@ -19608,22 +19584,18 @@ mod tests {
         let parsed =
             parse_cgroup_events(memory, "memory.events", &required).unwrap();
         assert_eq!(parsed.len(), required.len());
-        assert!(
-            parse_cgroup_events(
-                memory.trim_end_matches("oom_group_kill 0\n"),
-                "memory.events",
-                &required,
-            )
-            .is_err()
-        );
-        assert!(
-            parse_cgroup_events(
-                &format!("{memory}oom 0\n"),
-                "memory.events",
-                &required,
-            )
-            .is_err()
-        );
+        assert!(parse_cgroup_events(
+            memory.trim_end_matches("oom_group_kill 0\n"),
+            "memory.events",
+            &required,
+        )
+        .is_err());
+        assert!(parse_cgroup_events(
+            &format!("{memory}oom 0\n"),
+            "memory.events",
+            &required,
+        )
+        .is_err());
         let swap = parse_cgroup_events(
             "high 0\nmax 0\nfail 0\n",
             "memory.swap.events",
@@ -19798,16 +19770,14 @@ mod tests {
         assert_eq!(evidence.vmlck_restored_bytes, baseline);
         assert_eq!(current_vm_lck_bytes().unwrap(), baseline);
 
-        assert!(
-            PinnedProfilePayload::acquire(
-                &path,
-                bytes,
-                &"0".repeat(64),
-                Fold::Fnv,
-                fold,
-            )
-            .is_err()
-        );
+        assert!(PinnedProfilePayload::acquire(
+            &path,
+            bytes,
+            &"0".repeat(64),
+            Fold::Fnv,
+            fold,
+        )
+        .is_err());
         assert_eq!(current_vm_lck_bytes().unwrap(), baseline);
 
         let guard = PinnedProfilePayload::acquire(
@@ -20046,39 +20016,33 @@ mod tests {
             "EPIPE_TERMINAL v=1 role=producer origin=host run_tag=77 observed_bytes=4096 fold=crc32c fold_value=123 terminal=success\n",
             "EPIPE_TERMINAL v=1 role=consumer origin=guest run_tag=77 observed_bytes=4096 fold=crc32c fold_value=123 terminal=success\n",
         );
-        assert!(
-            validate_terminal_records(
-                valid,
-                77,
-                4096,
-                Fold::Crc32c,
-                123,
-                Arm::Guest
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_terminal_records(
-                &format!("{valid}{}", valid.lines().next().unwrap()),
-                77,
-                4096,
-                Fold::Crc32c,
-                123,
-                Arm::Guest
-            )
-            .is_err()
-        );
-        assert!(
-            validate_terminal_records(
-                &valid.replace("run_tag=77", "run_tag=78"),
-                77,
-                4096,
-                Fold::Crc32c,
-                123,
-                Arm::Guest
-            )
-            .is_err()
-        );
+        assert!(validate_terminal_records(
+            valid,
+            77,
+            4096,
+            Fold::Crc32c,
+            123,
+            Arm::Guest
+        )
+        .is_ok());
+        assert!(validate_terminal_records(
+            &format!("{valid}{}", valid.lines().next().unwrap()),
+            77,
+            4096,
+            Fold::Crc32c,
+            123,
+            Arm::Guest
+        )
+        .is_err());
+        assert!(validate_terminal_records(
+            &valid.replace("run_tag=77", "run_tag=78"),
+            77,
+            4096,
+            Fold::Crc32c,
+            123,
+            Arm::Guest
+        )
+        .is_err());
         assert!(parse_terminal_record(
             "EPIPE_TERMINAL role=producer v=1 origin=host run_tag=77 observed_bytes=4096 fold=crc32c fold_value=123 terminal=success"
         )
@@ -20086,8 +20050,8 @@ mod tests {
     }
 
     #[test]
-    fn guest_terminal_union_rejects_opposite_channel_duplicate_and_malformed_marker()
-     {
+    fn guest_terminal_union_rejects_opposite_channel_duplicate_and_malformed_marker(
+    ) {
         let stdout = temp_path("guest-terminals.stdout");
         let stderr = temp_path("guest-terminals.stderr");
         let valid = concat!(
@@ -20097,30 +20061,26 @@ mod tests {
         fs::write(&stdout, valid).unwrap();
         fs::write(&stderr, valid.lines().next().unwrap()).unwrap();
         let union = read_terminal_union(&stdout, &stderr).unwrap();
-        assert!(
-            validate_terminal_records(
-                &union,
-                77,
-                4096,
-                Fold::Crc32c,
-                123,
-                Arm::Guest,
-            )
-            .is_err()
-        );
+        assert!(validate_terminal_records(
+            &union,
+            77,
+            4096,
+            Fold::Crc32c,
+            123,
+            Arm::Guest,
+        )
+        .is_err());
         fs::write(&stderr, "diagnostic EPIPE_TERMINAL forged\n").unwrap();
         let union = read_terminal_union(&stdout, &stderr).unwrap();
-        assert!(
-            validate_terminal_records(
-                &union,
-                77,
-                4096,
-                Fold::Crc32c,
-                123,
-                Arm::Guest,
-            )
-            .is_err()
-        );
+        assert!(validate_terminal_records(
+            &union,
+            77,
+            4096,
+            Fold::Crc32c,
+            123,
+            Arm::Guest,
+        )
+        .is_err());
         fs::remove_file(stdout).unwrap();
         fs::remove_file(stderr).unwrap();
     }
@@ -20149,31 +20109,27 @@ mod tests {
             (77, 2)
         );
         fs::write(&stdout, valid.lines().next().unwrap()).unwrap();
-        assert!(
-            validate_control_terminal_records(
-                (&stdout, &stderr),
-                Arm::Window,
-                77,
-                4096,
-                Fold::Fnv,
-                123,
-                65_536,
-            )
-            .is_err()
-        );
+        assert!(validate_control_terminal_records(
+            (&stdout, &stderr),
+            Arm::Window,
+            77,
+            4096,
+            Fold::Fnv,
+            123,
+            65_536,
+        )
+        .is_err());
         fs::write(&stdout, "prefix EPIPE_TERMINAL malformed\n").unwrap();
-        assert!(
-            validate_control_terminal_records(
-                (&stdout, &stderr),
-                Arm::Window,
-                77,
-                4096,
-                Fold::Fnv,
-                123,
-                65_536,
-            )
-            .is_err()
-        );
+        assert!(validate_control_terminal_records(
+            (&stdout, &stderr),
+            Arm::Window,
+            77,
+            4096,
+            Fold::Fnv,
+            123,
+            65_536,
+        )
+        .is_err());
         fs::remove_file(stdout).unwrap();
         fs::remove_file(stderr).unwrap();
     }
@@ -20252,8 +20208,8 @@ mod tests {
     }
 
     #[test]
-    fn size_proposition_requires_ci_and_holm_certified_sign_change_and_fast_tail()
-     {
+    fn size_proposition_requires_ci_and_holm_certified_sign_change_and_fast_tail(
+    ) {
         let cpus = two_allowed_cpus();
         if cpus.len() < 2 {
             return;
@@ -20423,10 +20379,12 @@ mod tests {
 
         let mut duplicate = passing_rows.clone();
         duplicate.push(duplicate[missing_index].clone());
-        assert!(
-            evaluate_size_crossover(&config, &duplicate, &size_host_blocks)
-                .is_err()
-        );
+        assert!(evaluate_size_crossover(
+            &config,
+            &duplicate,
+            &size_host_blocks
+        )
+        .is_err());
 
         for field in ["pointwise_95_lower", "pointwise_95_upper", "holm_p"] {
             for value in ["NaN", "inf"] {
@@ -20440,14 +20398,12 @@ mod tests {
                     })
                     .unwrap()
                     .insert(field.into(), value.into());
-                assert!(
-                    evaluate_size_crossover(
-                        &config,
-                        &nonfinite,
-                        &size_host_blocks,
-                    )
-                    .is_err()
-                );
+                assert!(evaluate_size_crossover(
+                    &config,
+                    &nonfinite,
+                    &size_host_blocks,
+                )
+                .is_err());
             }
         }
 
@@ -20876,20 +20832,16 @@ mod tests {
         let mut mismatch = config.clone();
         mismatch.profile_max_rss_slope = 0.2;
         assert!(!final_contract_configuration_match(&mismatch).unwrap());
-        assert!(
-            final_contract_differences(&mismatch)
-                .unwrap()
-                .contains("profile_max_rss_slope")
-        );
+        assert!(final_contract_differences(&mismatch)
+            .unwrap()
+            .contains("profile_max_rss_slope"));
         let mut incomplete_grid = config.clone();
         incomplete_grid.geometry_max_transport_bytes = 1 << 20;
         assert!(!final_contract_configuration_match(&incomplete_grid).unwrap());
         let grid_differences =
             final_contract_differences(&incomplete_grid).unwrap();
         assert!(grid_differences.contains("geometry_assigned_fair_cells"));
-        assert!(
-            grid_differences.contains("geometry_excluded_diagnostic_cells")
-        );
+        assert!(grid_differences.contains("geometry_excluded_diagnostic_cells"));
         assert!(parse_final_contract("key=value\nkey=duplicate\n").is_err());
         assert!(parse_final_contract(" key=value\n").is_err());
     }
@@ -20958,30 +20910,22 @@ mod tests {
             discover_workspace_root(&env::current_dir().unwrap()).unwrap();
         let toolchain = ToolchainIdentity::capture(&repo).unwrap();
         let closure = locked_metadata_closure(&repo, &toolchain).unwrap();
-        assert!(
-            closure
-                .packages
-                .iter()
-                .any(|package| package.contains("cxl-experiments"))
-        );
-        assert!(
-            closure
-                .packages
-                .iter()
-                .any(|package| package.contains("demo-cxl-guest-runner"))
-        );
-        assert!(
-            closure
-                .packages
-                .iter()
-                .any(|package| package.contains("demo-epipe-guest"))
-        );
-        assert!(
-            !closure
-                .scopes
-                .iter()
-                .any(|scope| scope == &repo.join("3rd/wasmtime"))
-        );
+        assert!(closure
+            .packages
+            .iter()
+            .any(|package| package.contains("cxl-experiments")));
+        assert!(closure
+            .packages
+            .iter()
+            .any(|package| package.contains("demo-cxl-guest-runner")));
+        assert!(closure
+            .packages
+            .iter()
+            .any(|package| package.contains("demo-epipe-guest")));
+        assert!(!closure
+            .scopes
+            .iter()
+            .any(|scope| scope == &repo.join("3rd/wasmtime")));
         assert!(!closure.scopes.iter().any(|scope| {
             !scope.starts_with(repo.join("3rd"))
                 && matches!(
@@ -21053,15 +20997,13 @@ mod tests {
             &dynstat_hash,
         )
         .unwrap();
-        assert!(
-            validate_primary_integrity_eligibility(
-                &result,
-                &provenance,
-                false,
-                &dynstat_hash,
-            )
-            .is_err()
-        );
+        assert!(validate_primary_integrity_eligibility(
+            &result,
+            &provenance,
+            false,
+            &dynstat_hash,
+        )
+        .is_err());
 
         let sentinel_path = result.join(PRIMARY_INTEGRITY_SENTINEL);
         let valid_sentinel = fs::read_to_string(&sentinel_path).unwrap();
@@ -21075,73 +21017,63 @@ mod tests {
             let path = result.join(name);
             let original = fs::read(&path).unwrap();
             fs::write(&path, b"mutated\n").unwrap();
-            assert!(
-                validate_primary_integrity_eligibility(
-                    &result,
-                    &provenance,
-                    true,
-                    &dynstat_hash,
-                )
-                .is_err()
-            );
+            assert!(validate_primary_integrity_eligibility(
+                &result,
+                &provenance,
+                true,
+                &dynstat_hash,
+            )
+            .is_err());
             fs::write(path, original).unwrap();
         }
 
         let missing = valid_sentinel
             .replace(&format!("tcp_readiness={PRIMARY_TCP_READINESS}\n"), "");
         fs::write(&sentinel_path, missing).unwrap();
-        assert!(
-            validate_primary_integrity_eligibility(
-                &result,
-                &provenance,
-                true,
-                &dynstat_hash,
-            )
-            .is_err()
-        );
+        assert!(validate_primary_integrity_eligibility(
+            &result,
+            &provenance,
+            true,
+            &dynstat_hash,
+        )
+        .is_err());
         let duplicate = valid_sentinel.replace(
             "artifact_mode=accept\n",
             "artifact_mode=accept\nartifact_mode=accept\n",
         );
         fs::write(&sentinel_path, duplicate).unwrap();
-        assert!(
-            validate_primary_integrity_eligibility(
-                &result,
-                &provenance,
-                true,
-                &dynstat_hash,
-            )
-            .is_err()
-        );
+        assert!(validate_primary_integrity_eligibility(
+            &result,
+            &provenance,
+            true,
+            &dynstat_hash,
+        )
+        .is_err());
         let forged = valid_sentinel
             .replace(PRIMARY_TCP_READINESS, "userspace-readiness-polling");
         fs::write(&sentinel_path, forged).unwrap();
-        assert!(
-            validate_primary_integrity_eligibility(
-                &result,
-                &provenance,
-                true,
-                &dynstat_hash,
-            )
-            .is_err()
-        );
+        assert!(validate_primary_integrity_eligibility(
+            &result,
+            &provenance,
+            true,
+            &dynstat_hash,
+        )
+        .is_err());
         fs::write(&sentinel_path, valid_sentinel).unwrap();
         fs::write(result.join("ELIGIBLE"), b"forged-final\n").unwrap();
-        assert!(
-            validate_primary_integrity_eligibility(
-                &result,
-                &provenance,
-                true,
-                &dynstat_hash,
-            )
-            .is_err()
-        );
+        assert!(validate_primary_integrity_eligibility(
+            &result,
+            &provenance,
+            true,
+            &dynstat_hash,
+        )
+        .is_err());
         fs::remove_dir_all(result).unwrap();
     }
 
     #[test]
-    fn primary_trial_timing_rejects_missing_duplicate_forged_and_mutated_fields()
-     {
+    fn primary_trial_timing_rejects_missing_duplicate_forged_and_mutated_fields(
+    ) {
         let row = valid_primary_timing_row();
         assert_eq!(validate_primary_trial_timing(&row).unwrap(), 1_500_000_000);
 
@@ -21224,17 +21156,15 @@ mod tests {
         let rejected_path = base.join("rejected.csv");
         let mut rejected =
             CsvWriter::create(&rejected_path, &PRIMARY_SUMMARY_HEADER).unwrap();
-        assert!(
-            append_primary_summary(
-                &mut rejected,
-                &cell,
-                &base,
-                &source,
-                "fair_assigned_auxiliary",
-                false,
-            )
-            .is_err()
-        );
+        assert!(append_primary_summary(
+            &mut rejected,
+            &cell,
+            &base,
+            &source,
+            "fair_assigned_auxiliary",
+            false,
+        )
+        .is_err());
         fs::remove_dir_all(base).unwrap();
     }
 
@@ -21359,28 +21289,24 @@ mod tests {
             .unwrap(),
             Some(identity)
         );
-        assert!(
-            capture_profile_leader_identity(identity.pid, true, |_| {
-                Ok(None)
-            })
-            .is_err()
-        );
-        assert!(
-            capture_profile_leader_identity(identity.pid, true, |_| {
-                Ok(Some(ProcProcessIdentity {
-                    group: identity.group + 1,
-                    ..identity
-                }))
-            })
-            .is_err()
-        );
+        assert!(capture_profile_leader_identity(identity.pid, true, |_| {
+            Ok(None)
+        })
+        .is_err());
+        assert!(capture_profile_leader_identity(identity.pid, true, |_| {
+            Ok(Some(ProcProcessIdentity {
+                group: identity.group + 1,
+                ..identity
+            }))
+        })
+        .is_err());
         for state in *b"ZXx" {
-            assert!(
-                capture_profile_leader_identity(identity.pid, true, |_| {
-                    Ok(Some(ProcProcessIdentity { state, ..identity }))
-                })
-                .is_err()
-            );
+            assert!(capture_profile_leader_identity(
+                identity.pid,
+                true,
+                |_| { Ok(Some(ProcProcessIdentity { state, ..identity })) }
+            )
+            .is_err());
         }
     }
 
@@ -21427,30 +21353,26 @@ mod tests {
                 .unwrap(),
             text
         );
-        assert!(
-            publish_auxiliary_eligibility(
-                &root,
-                &text,
-                manifest.len(),
-                &manifest_sha256,
-            )
-            .is_err()
-        );
+        assert!(publish_auxiliary_eligibility(
+            &root,
+            &text,
+            manifest.len(),
+            &manifest_sha256,
+        )
+        .is_err());
         assert_eq!(
             fs::read_to_string(root.join(AUXILIARY_ELIGIBILITY_SENTINEL))
                 .unwrap(),
             text
         );
         fs::write(root.join("alpha"), b"mutated\n").unwrap();
-        assert!(
-            verify_validated_file_manifest_binding(
-                &root,
-                &root.join("alpha"),
-                &validated_alpha_sha256,
-                &manifest,
-            )
-            .is_err()
-        );
+        assert!(verify_validated_file_manifest_binding(
+            &root,
+            &root.join("alpha"),
+            &validated_alpha_sha256,
+            &manifest,
+        )
+        .is_err());
         assert!(verify_evidence_manifest(&root).is_err());
         fs::remove_dir_all(root).unwrap();
     }
@@ -21462,21 +21384,17 @@ mod tests {
         fs::write(malformed_root.join("data"), b"data\n").unwrap();
         let (manifest, manifest_sha256) =
             seal_evidence_manifest(&malformed_root).unwrap();
-        assert!(
-            publish_auxiliary_eligibility(
-                &malformed_root,
-                "incomplete-sentinel\n",
-                manifest.len(),
-                &manifest_sha256,
-            )
-            .is_err()
-        );
-        assert!(
-            fs::symlink_metadata(
-                malformed_root.join(AUXILIARY_ELIGIBILITY_SENTINEL)
-            )
-            .is_err()
-        );
+        assert!(publish_auxiliary_eligibility(
+            &malformed_root,
+            "incomplete-sentinel\n",
+            manifest.len(),
+            &manifest_sha256,
+        )
+        .is_err());
+        assert!(fs::symlink_metadata(
+            malformed_root.join(AUXILIARY_ELIGIBILITY_SENTINEL)
+        )
+        .is_err());
         assert!(verify_evidence_manifest(&malformed_root).is_ok());
         fs::remove_dir_all(malformed_root).unwrap();
 
@@ -21486,21 +21404,17 @@ mod tests {
         let (manifest, manifest_sha256) =
             seal_evidence_manifest(&mutated_root).unwrap();
         fs::write(mutated_root.join("data"), b"mutated\n").unwrap();
-        assert!(
-            publish_auxiliary_eligibility(
-                &mutated_root,
-                "incomplete-sentinel\n",
-                manifest.len(),
-                &manifest_sha256,
-            )
-            .is_err()
-        );
-        assert!(
-            fs::symlink_metadata(
-                mutated_root.join(AUXILIARY_ELIGIBILITY_SENTINEL)
-            )
-            .is_err()
-        );
+        assert!(publish_auxiliary_eligibility(
+            &mutated_root,
+            "incomplete-sentinel\n",
+            manifest.len(),
+            &manifest_sha256,
+        )
+        .is_err());
+        assert!(fs::symlink_metadata(
+            mutated_root.join(AUXILIARY_ELIGIBILITY_SENTINEL)
+        )
+        .is_err());
         fs::remove_dir_all(mutated_root).unwrap();
     }
 

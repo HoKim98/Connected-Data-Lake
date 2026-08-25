@@ -271,7 +271,7 @@ fn crc32c(h: u64, bytes: &[u8]) -> u64 {
     crc32c_sw(h, bytes)
 }
 
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Copy, Clone, PartialEq)]
 enum Fold {
     Fnv,
     Crc32c,
@@ -299,7 +299,7 @@ impl Fold {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct StreamResult {
     bytes: u64,
     fold: u64,

@@ -29,7 +29,7 @@ const ACCELERATOR_TARGETS: [(Accelerator, &str, &str); 4] = [
     (Accelerator::Ptx, "ptx", "ptx"),
 ];
 
-#[derive(Copy, Clone, Eq, PartialEq)]
+#[derive(Copy, Clone, PartialEq, Eq)]
 enum Accelerator {
     Cuda,
     Dpa,

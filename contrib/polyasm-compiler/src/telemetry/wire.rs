@@ -156,7 +156,7 @@ scalar_lanes! {
 /// identity here, so the activation and region rules exist exactly once and a
 /// Prometheus document and a kprobe record can never disagree about what the
 /// planner is allowed to read back.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum ScopeRejection {
     Identity,
     Metric,

@@ -89,7 +89,7 @@ pub struct EbpfUserSpaceExecutor {
     transaction: Option<EbpfCacheCheckpoint>,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct EbpfCacheCheckpoint {
     emission_count: u64,
     kernel_programs: usize,
@@ -104,7 +104,7 @@ struct KernelCachedProgram {
     program: kernel::PreparedKernelProgram,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct CachedProgram {
     activation: ActivationIdentity,
     block: u32,

@@ -150,7 +150,7 @@ pub struct MeasuredRegionCounter {
 /// Scenario code names every path-shaping dimension that is not already
 /// represented by [`Workload`] (for example queue depth and input geometry).
 /// A measured profile is reusable only for an equal name and workload.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct WorkloadGeometry {
     dimensions: ModuleId,
     workload: Workload,
@@ -194,7 +194,7 @@ impl WorkloadGeometry {
 /// Consumers must validate the module name and epoch and must reject any
 /// missing, duplicate, or extra reachable-region counter before using these
 /// visits.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MeasuredDemandSnapshot {
     counters: Vec<MeasuredRegionCounter>,
     geometry: WorkloadGeometry,
@@ -346,7 +346,7 @@ pub const MAX_RUNTIME_SAMPLES_PER_EPOCH: usize = 256;
 pub const MAX_RUNTIME_PROFILES: usize = 256;
 
 /// One latest runtime profile selected by an opaque `wrap fn` hint key.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeProfile {
     pub device: Option<String>,
     pub key: u64,
@@ -356,7 +356,7 @@ pub struct RuntimeProfile {
 }
 
 /// A committed telemetry epoch that requires graph replanning.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RuntimeFeedbackUpdate {
     affected_functions: Vec<u32>,
     newest_sequence: u64,
@@ -377,14 +377,14 @@ impl RuntimeFeedbackUpdate {
 }
 
 /// A bounded-ingestion failure that never partially commits an epoch.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RuntimeFeedbackError<E> {
     LimitExceeded,
     Source(E),
 }
 
 /// Latest runtime profiles and their monotonic observation sequences.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct RuntimeHintFeedback {
     profiles: Vec<RuntimeProfile>,
 }

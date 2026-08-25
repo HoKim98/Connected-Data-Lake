@@ -8,10 +8,11 @@ pub use self::guest::GuestWorkQueue;
 
 #[cfg(feature = "alloc")]
 mod local;
-#[cfg(feature = "epipe-parser")]
-pub(crate) use self::local::local_work_table_bytes;
 #[cfg(feature = "alloc")]
-pub use self::local::{LocalWorkQueue, LocalWorkTable, LocalWorkTableContext};
+pub use self::local::{
+    LocalWorkQueue, LocalWorkTable, LocalWorkTableContext,
+    get_local_work_table_size,
+};
 
 use core::pin::Pin;
 

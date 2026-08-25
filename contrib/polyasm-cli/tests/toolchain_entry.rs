@@ -536,14 +536,14 @@ pub fn library_value() -> u32 {
     assert_eq!(String::from_utf8(output.stdout).unwrap(), "42\n");
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum PrivateCallableKind {
     Unknown,
     Function,
     Closure,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum PrivateLinkage {
     Import,
     Local,

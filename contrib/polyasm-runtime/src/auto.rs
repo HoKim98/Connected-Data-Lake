@@ -62,7 +62,7 @@ pub const AUTO_VERILOG_EMULATOR_DEVICE: &str =
     ::polyasm_compiler::environment::INTERNAL_VERILOG_EMULATOR_DEVICE;
 
 /// One actual target invocation made by the automatic region executor.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BackendExecution {
     pub activation: ::polyasm_compiler::ActivationIdentity,
     pub block: u32,
@@ -89,7 +89,7 @@ impl BackendExecution {
 }
 
 /// Proof, cost, telemetry, and DRA inputs shared by planning and execution.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AutoPlacement {
     board: FpgaBoard,
     environment: PlacementEnvironment,

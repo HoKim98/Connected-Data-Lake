@@ -13,7 +13,7 @@ use crate::{
 };
 
 /// A typed Kubernetes DRA `DeviceClass` projection.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceClass {
     pub driver: String,
     pub kind: DeviceKind,
@@ -22,13 +22,13 @@ pub struct DeviceClass {
 }
 
 /// One opaque device advertised by a DRA `ResourceSlice`.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Device {
     pub opaque_id: String,
 }
 
 /// A typed Kubernetes DRA `ResourceSlice` projection.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceSlice {
     pub class_name: String,
     pub devices: Vec<Device>,
@@ -39,7 +39,7 @@ pub struct ResourceSlice {
 }
 
 /// A typed Kubernetes DRA `ResourceClaim` projection.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResourceClaim {
     pub class_name: String,
     pub devices: Vec<String>,
@@ -47,7 +47,7 @@ pub struct ResourceClaim {
 }
 
 /// A rejected DRA object or lifecycle transition.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum DraError {
     ClaimNotFound,
     ClassBusy,
@@ -61,7 +61,7 @@ pub enum DraError {
     SliceBusy,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Binding {
     class_name: String,
     opaque_id: String,
@@ -74,7 +74,7 @@ struct Binding {
 /// makes only its allocated opaque identities available to placement;
 /// unpreparing disables them while retaining claim identity, and deleting the
 /// claim removes that identity.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct KubernetesDra {
     bindings: Vec<Binding>,
     classes: Vec<DeviceClass>,

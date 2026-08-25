@@ -34,7 +34,7 @@ const SCOPE_REGION: u8 = 2;
 const SCOPE_TARGET: u8 = 0;
 
 /// A rejected kernel telemetry record sequence.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct KernelRecordError {
     kind: KernelRecordErrorKind,
     offset: usize,
@@ -60,7 +60,7 @@ impl KernelRecordError {
 }
 
 /// A stable kernel telemetry record validation failure.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum KernelRecordErrorKind {
     InvalidDevice,
     InvalidFlags,

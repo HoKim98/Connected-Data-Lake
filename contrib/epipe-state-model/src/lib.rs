@@ -22,7 +22,7 @@ use core::fmt;
 
 /// Hard limits supplied by the experiment contract rather than compiled into
 /// the model.  A run fails closed when any limit is exhausted.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub max_states: usize,
     /// Complete terminal paths allowed in the positive depth-first traversal.
@@ -46,7 +46,7 @@ impl Limits {
 }
 
 /// The four bounded local obligations evaluated by the paper.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum ModelKind {
     Publication,
     GenerationAdoption,
@@ -79,7 +79,7 @@ impl fmt::Display for ModelKind {
 }
 
 /// Selects the complete protocol or the corresponding one-premise mutant.
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum Variant {
     Complete,
     WeakenedPremise,
@@ -96,7 +96,7 @@ impl Variant {
 
 /// Run-time model parameters.  `reuse_generations` controls how many
 /// publications reuse the descriptor in the identity model.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ModelConfig {
     pub reuse_generations: u32,
 }
@@ -130,7 +130,7 @@ enum State {
     Lifetime(LifetimeState),
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct PublicationState {
     producer_pc: u8,
     consumer_pc: u8,
@@ -147,7 +147,7 @@ struct PublicationState {
     observed_checksum: u8,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct GenerationState {
     publisher_pc: u8,
     recycler_pc: u8,
@@ -161,7 +161,7 @@ struct GenerationState {
     rejected: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct ReuseState {
     publisher_pc: u8,
     published_generations: u32,
@@ -175,7 +175,7 @@ struct ReuseState {
     rejected: bool,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 enum ReferenceOwner {
     Producer,
     Published,
@@ -184,7 +184,7 @@ enum ReferenceOwner {
     Recycled,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+#[derive(Copy, Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 struct LifetimeState {
     producer_pc: u8,
     consumer_pc: u8,
@@ -217,14 +217,14 @@ trait Relation {
 }
 
 /// A shortest safety counterexample.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Counterexample {
     pub reason: String,
     pub trace: Vec<Action>,
 }
 
 /// Complete positive-run statistics.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PositiveReport {
     pub model: ModelKind,
     pub reachable_states: usize,
@@ -233,13 +233,13 @@ pub struct PositiveReport {
 }
 
 /// Complete mutant-run statistics.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MutantReport {
     pub model: ModelKind,
     pub counterexample: Counterexample,
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ExploreError {
     InvalidConfiguration(String),
     StateLimit {

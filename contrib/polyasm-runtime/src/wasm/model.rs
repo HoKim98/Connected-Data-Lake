@@ -5,7 +5,7 @@ use alloc::vec::Vec;
 use polyasm::ByteOrder;
 use polyasm_compiler::graph::AtomicOperator;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ValueType {
     I32,
     I64,
@@ -25,20 +25,20 @@ impl ValueType {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Signature {
     pub params: Vec<ValueType>,
     pub returns: Vec<ValueType>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Function {
     pub body: Vec<Instruction>,
     pub locals: Vec<ValueType>,
     pub signature: u32,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
     pub entry: u32,
     pub functions: Vec<Function>,
@@ -46,13 +46,13 @@ pub struct Module {
     pub signatures: Vec<Signature>,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MemoryGuard {
     Elided,
     Guarded,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Instruction {
     Atomic {
         offset: u32,
@@ -96,7 +96,7 @@ pub enum Instruction {
     Unreachable(u32),
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Scalar {
     I32(u32),
     I64(u64),

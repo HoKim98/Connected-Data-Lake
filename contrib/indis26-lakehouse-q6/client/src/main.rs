@@ -56,7 +56,7 @@ const CANONICAL_SCALE: i8 = 4;
 const MAX_CLOCK_ALIGNMENT_SPAN_NS: u64 = 5_000_000;
 const ORACLE_RESULT_RETURN_DEPTH: u32 = 8;
 
-#[derive(Clone, Copy, Debug, Serialize, ValueEnum)]
+#[derive(Copy, Clone, Debug, Serialize, ValueEnum)]
 enum ExecutionPath {
     #[value(name = "A-compute-pulls-data")]
     #[serde(rename = "A-compute-pulls-data")]
@@ -176,7 +176,7 @@ struct Args {
     sync_dir: Option<PathBuf>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+#[derive(Copy, Clone, Debug, Serialize, Deserialize)]
 struct CounterTuple {
     sequence: u64,
     rx_bytes: u64,
@@ -184,7 +184,7 @@ struct CounterTuple {
     monotonic_ns: u64,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Copy, Clone, Debug, Serialize)]
 struct ClockBracket {
     monotonic_before_ns: u64,
     realtime_before_ns: u64,
@@ -193,7 +193,7 @@ struct ClockBracket {
     monotonic_after_ns: u64,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct CaptureWindow {
     start: ClockBracket,
     end: ClockBracket,

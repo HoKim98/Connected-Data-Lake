@@ -1,4 +1,4 @@
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct ReportIdentity {
     pub(crate) activation_device: String,
     pub(crate) activation_target: String,

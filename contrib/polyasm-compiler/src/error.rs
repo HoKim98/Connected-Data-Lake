@@ -1,7 +1,7 @@
 use core::fmt;
 
 /// A compiler error category.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ErrorKind {
     AlwaysViolation,
     ArithmeticOverflow,
@@ -29,7 +29,7 @@ pub enum ErrorKind {
 }
 
 /// A location-aware compiler error.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Error {
     kind: ErrorKind,
     function: Option<u32>,

@@ -435,13 +435,13 @@ struct ResolvedCargo {
     rustc_executable: Arc<File>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum Fold {
     Fnv,
     Crc32c,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum EvidenceClass {
     Smoke,
     Final,
@@ -4445,7 +4445,7 @@ fn verify_runner_surface(
     Ok(())
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 enum Backing {
     Full,
     Truncated,
@@ -4960,7 +4960,7 @@ impl PairOutcome {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Copy, Clone)]
 struct ProcessOutcome {
     code: Option<i32>,
     signal: Option<i32>,
@@ -5430,7 +5430,7 @@ impl Drop for ChildGroup {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Copy, Clone, Debug, Default)]
 struct ProcessGroupPopulation {
     non_zombie: usize,
     zombie: usize,
@@ -5573,7 +5573,7 @@ fn process_group_exists(pgid: i32) -> AnyResult<bool> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct AdoptedChild {
     pid: i32,
     state: u8,

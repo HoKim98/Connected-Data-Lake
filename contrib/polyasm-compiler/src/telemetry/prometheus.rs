@@ -16,7 +16,7 @@ use crate::{
 use crate::telemetry::{MetricStream, wire};
 
 /// A rejected Prometheus/OpenMetrics document.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PrometheusError {
     kind: PrometheusErrorKind,
     line: u32,
@@ -42,7 +42,7 @@ impl PrometheusError {
 }
 
 /// A Prometheus/OpenMetrics validation failure.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PrometheusErrorKind {
     DuplicateLabel,
     DuplicateSample,

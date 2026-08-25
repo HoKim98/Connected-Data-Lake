@@ -3,7 +3,7 @@ use core::fmt;
 use crate::{Error, ErrorKind};
 
 /// One lexical token consumed by the internal Verilog parser.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Token {
     Always,
     Ampersand,

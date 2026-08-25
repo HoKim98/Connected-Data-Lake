@@ -21,7 +21,7 @@ use self::{
 };
 
 /// Reverse Rust emission mode.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum RustEmitMode {
     /// Structurally reconstructs Rust with verified compiler debug bindings.
     ExactDebug,

@@ -218,7 +218,7 @@ fn decode_code(
     Ok(output)
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum Stop {
     Else,
     End,

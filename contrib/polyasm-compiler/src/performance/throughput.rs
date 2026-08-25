@@ -4,14 +4,14 @@
 pub const FERIVER_PEAK_INSTRUCTIONS_PER_SECOND: u64 = 5_310_000;
 
 /// A dual-model retired-instruction throughput measurement.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct VerificationThroughput {
     elapsed_nanoseconds: u64,
     instructions: u64,
 }
 
 /// One fixed-size campaign of independent wall-clock measurements.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct VerificationCampaign<const SAMPLES: usize> {
     samples: [VerificationThroughput; SAMPLES],
 }

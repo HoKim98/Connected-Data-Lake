@@ -5,7 +5,7 @@ use polyasm_compiler::RuntimeFeedbackError as CompilerFeedbackError;
 use crate::error::{Error, ErrorKind};
 
 /// A bounded telemetry, graph-planning, or plan-commit failure.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum AdaptiveError<E> {
     Planner(::polyasm_compiler::Error),
     Runtime(Error),
@@ -13,7 +13,7 @@ pub enum AdaptiveError<E> {
 }
 
 /// One atomically committed JIT-like graph replanning decision.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdaptiveUpdate {
     pub(crate) affected_functions: Vec<u32>,
     pub(crate) invalidated_regions: usize,

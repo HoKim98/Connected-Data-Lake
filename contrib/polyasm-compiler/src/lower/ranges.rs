@@ -9,7 +9,7 @@ use crate::{
 
 const MAX_RANGE_CELLS: usize = 4_194_304;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) struct ValueRange {
     bits: u8,
     min: u64,

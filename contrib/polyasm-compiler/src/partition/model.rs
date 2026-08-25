@@ -8,7 +8,7 @@ use crate::{
 };
 
 /// One independently executable basic-block subgraph.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Region {
     pub(crate) block: BlockId,
     pub(crate) candidates: Vec<PlacementCandidate>,
@@ -99,7 +99,7 @@ impl Region {
 }
 
 /// A complete graph-unit offload plan for one function.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GraphPlan {
     pub(crate) entry: BlockId,
     pub(crate) regions: Vec<Region>,

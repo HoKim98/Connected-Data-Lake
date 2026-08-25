@@ -27,7 +27,7 @@ macro_rules! matches_board_cycles {
 }
 
 /// A static, predictable target clock description.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct MachineClockHint {
     clock_hz: u64,
     cycles: [Option<u16>; INSTRUCTION_CLASS_COUNT],
@@ -103,7 +103,7 @@ impl MachineClockHint {
 }
 
 /// Inputs to static function analysis.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct AnalysisHints {
     pub machine_clock: Option<MachineClockHint>,
 }

@@ -11,21 +11,21 @@ pub const CHECKPOINT_CAPACITY: usize = 64;
 const MAX_RETIRED_INSTRUCTIONS: u64 = 1_000_000;
 
 /// Whether co-verification stops or repairs the DUT checkpoint and continues.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum MismatchPolicy {
     FailFast,
     FailThrough,
 }
 
 /// First architectural word that differs at an instruction boundary.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Rv32Difference {
     ProgramCounter,
     Register(u8),
 }
 
 /// One bounded instruction-level ISS/RTL mismatch checkpoint.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Rv32Checkpoint {
     difference: Rv32Difference,
     expected: Rv32State,
@@ -75,7 +75,7 @@ impl Rv32Checkpoint {
 }
 
 /// Summary of one actual dual-model RV32I verification pass.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Rv32Verification {
     compared_state_words: u64,
     complete: bool,
@@ -155,7 +155,7 @@ impl Rv32Verification {
 }
 
 /// Fixed-storage lockstep arbiter over independent ISS and RTL models.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DualModelVerifier<'program> {
     checkpoints: [Rv32Checkpoint; CHECKPOINT_CAPACITY],
     checkpoint_len: usize,

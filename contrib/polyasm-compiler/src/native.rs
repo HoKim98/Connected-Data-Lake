@@ -19,7 +19,7 @@ use crate::{
 };
 
 /// Relocation-free native code produced directly by Cranelift.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NativeArtifact {
     pub architecture: NativeArchitecture,
     pub code: Vec<u8>,
@@ -31,7 +31,7 @@ pub struct NativeArtifact {
 }
 
 /// Compiles a normalized graph to a selected native architecture.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct NativeAotCompiler {
     memory_pages: u32,
 }

@@ -27,7 +27,7 @@ const CLASS_SIZES: [usize; 12] = [
 ];
 const POOL_BYTES: usize = 65_536;
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 #[repr(C)]
 struct AllocationHeader {
     base: *mut u8,
@@ -476,6 +476,7 @@ unsafe extern "C" fn memcpy(
 ///
 /// Both ranges must be valid for `len` bytes. They must either be disjoint or
 /// have `destination <= source`, which makes forward copying overlap-safe.
+#[cfg(not(feature = "std"))]
 #[inline]
 unsafe fn copy_forward(
     destination: *mut u8,

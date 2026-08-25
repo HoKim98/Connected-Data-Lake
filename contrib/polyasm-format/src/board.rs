@@ -4,7 +4,7 @@
 pub const INSTRUCTION_CLASS_COUNT: usize = 8;
 
 /// A deterministic instruction class used by static board schedules.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum InstructionClass {
     Constant = 0,
@@ -22,7 +22,7 @@ pub enum InstructionClass {
 /// LANG rule 12 makes the atomic unit part of the board target, so each
 /// registered board names the exact primitive its own vendor toolchain
 /// infers; no two boards share one.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum AtomicImplementation {
     /// A single-clock, single-port serialized read-modify-write unit.
     Serialized,
@@ -33,7 +33,7 @@ pub enum AtomicImplementation {
 }
 
 /// One immutable FPGA board target ABI.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct FpgaBoard {
     atomic: AtomicImplementation,
     clock_hz: u64,

@@ -16,13 +16,13 @@ use crate::model::{
     FrozenOracle, MAX_SAMPLE_GAP_NS, RangeEntry, RunRow, STORAGE_NODE, Sample,
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum CaptureDesign {
     LegacyR09,
     OffloadR10,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Copy, Clone)]
 struct DesignSpec {
     namespace: &'static str,
     pvc: &'static str,

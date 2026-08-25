@@ -5,7 +5,7 @@ use crate::performance::feriver::{
 };
 
 /// Verification-path resources and required external stages.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct VerificationArchitecture {
     /// Direct instruction-boundary state-comparison properties.
     pub compared_state_words: u8,

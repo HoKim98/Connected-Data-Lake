@@ -6,7 +6,7 @@ use crate::test_support::{
 
 use crate::mixed_artifact::scope_contract::direct_source_function_index;
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum OperationAnchor {
     Binary {
         operator: BinaryOperator,
@@ -75,7 +75,7 @@ impl OperationAnchor {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) struct SourceBlockIdentity {
     pub(crate) entry_block: u32,
     pub(crate) source_block: u32,

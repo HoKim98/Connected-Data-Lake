@@ -79,7 +79,7 @@ pub(crate) fn assert_single_cfg_macro_free_lib(root: &Path) {
     );
 }
 
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 enum RustCodeToken {
     Identifier(String),
     Punctuation(char),

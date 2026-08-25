@@ -14,7 +14,7 @@ pub const ENTRY_SECTION: &[u8] = b"polyasm.entry";
 /// Custom-section name for import-free internal syscall markers.
 pub const SYSCALL_SECTION: &[u8] = b"polyasm.syscalls";
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) struct AtomicMarker {
     pub(crate) function: u32,
     pub(crate) offset: u32,
@@ -23,7 +23,7 @@ pub(super) struct AtomicMarker {
     pub(crate) order: ByteOrder,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) struct SyscallMarker {
     pub(crate) function: u32,
     pub(crate) number: u16,

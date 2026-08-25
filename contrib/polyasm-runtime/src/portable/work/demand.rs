@@ -14,7 +14,7 @@ use crate::portable::work::{
 /// versioned fixed ceiling that execution itself enforces. An unexplained
 /// numeric estimate can therefore never enter global placement.
 #[cfg(feature = "compiler")]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct WorkDemand {
     max_heap_alloc_calls_per_query: u64,
     max_heap_dealloc_calls_per_query: u64,
@@ -23,7 +23,7 @@ pub struct WorkDemand {
 
 /// Auditable authority for a guest-work Poll upper bound.
 #[cfg(feature = "compiler")]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WorkPollDemand {
     /// Start completes synchronously and Poll must never be dispatched.
     CompleteOnStart,

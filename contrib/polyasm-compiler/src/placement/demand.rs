@@ -15,7 +15,7 @@ use crate::{
 
 use crate::placement::{DemandRoot, DemandRootProvenance, FunctionPlacement};
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum RootMode {
     Measured,
     Static,

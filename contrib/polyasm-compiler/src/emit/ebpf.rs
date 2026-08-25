@@ -28,7 +28,7 @@ pub use crate::emit::ebpf_abi::{
 };
 
 /// Emits a verifier-oriented raw eBPF/XDP instruction stream.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct EbpfEmitter {
     kind: EbpfProgramKind,
 }
@@ -114,7 +114,7 @@ impl Default for EbpfEmitter {
 /// eBPF. It extends `BPF_CALL` with fixed guest-memory and canonical
 /// eDMA/ePipe helpers for [`polyasm_runtime`](https://docs.rs/polyasm-runtime)
 /// or another trusted user-space executor.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct UserEbpfEmitter;
 
 impl UserEbpfEmitter {

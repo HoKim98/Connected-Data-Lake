@@ -24,7 +24,7 @@ use crate::{
 };
 
 /// Result of one cycle-accounted execution of emitted Verilog semantics.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerilogExecution {
     cycles: u64,
     outputs: Vec<Value>,
@@ -64,7 +64,7 @@ impl VerilogExecution {
 /// This remains usable in `no_std` environments and uses no external Verilog
 /// simulator, process, or `libc` call. External simulators are test-only
 /// oracles.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VerilogEmulator {
     board: FpgaBoard,
 }

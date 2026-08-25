@@ -79,14 +79,14 @@ pub const USER_EBPF_LOAD_BIG_HELPER: i32 = -3;
 pub const USER_EBPF_STORE_BIG_HELPER: i32 = -4;
 
 /// The Linux program type represented by the raw instruction stream.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum EbpfProgramKind {
     Ebpf,
     Xdp,
 }
 
 /// A kernel `struct bpf_insn` in portable decoded form.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct EbpfInstruction {
     pub code: u8,
     pub dst: u8,

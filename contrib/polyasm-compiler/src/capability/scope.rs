@@ -10,7 +10,7 @@ use crate::capability::{
 };
 
 /// One compiler scope receiving automatic `Always` derivation.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum ScopeKind {
     /// A Rust closure lowered as its own MIR function.
     Closure,
@@ -21,7 +21,7 @@ pub enum ScopeKind {
 }
 
 /// Automatically derived `Always` metadata for one compiler scope.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScopeReport {
     capabilities: u32,
     kind: ScopeKind,

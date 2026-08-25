@@ -82,7 +82,7 @@ use wasm_direct_core::{
     edma::mmap::EdmaMmap,
     epipe::{
         EPipeBuf, EPipeBufQueue, EPipeRejection, ElementContext, ElementResult,
-        StaticElement, record_epipe_rejection, static_element,
+        StaticElement, static_element,
     },
     error::bail,
     fs,
@@ -166,7 +166,7 @@ struct Header {
     pool_min_chunks: Slot,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct RegionLayout {
     region_size: usize,
     chunk_size: usize,
@@ -487,7 +487,7 @@ fn crc32c_sw(h: u64, bytes: &[u8]) -> u64 {
 /// exactly like the slab geometry). Both fold a single pass over the payload
 /// read in place and copy nothing across the boundary. `Fnv` is a byte-wise
 /// software fold; `Crc32c` uses the hardware CRC32 instruction where available.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum FoldKind {
     Fnv,
     Crc32c,
@@ -541,7 +541,7 @@ impl FoldKind {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub enum EPipeTerminalRole {
     Producer,
     Consumer,
@@ -556,7 +556,7 @@ impl EPipeTerminalRole {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
 pub struct EPipeSuccessTerminal {
     pub role: EPipeTerminalRole,
     pub run_tag: u64,
@@ -685,7 +685,6 @@ fn parse_nonzero_usize(s: &str, what: &str) -> Result<usize> {
 fn normalize_region_size(s: &str) -> Result<usize> {
     let raw = parse_u64(s, "size")?;
     if raw == 0 {
-        record_epipe_rejection(EPipeRejection::ZeroExtent);
         bail!(InvalidInput, "size must be non-zero")
     }
     let size = match usize::try_from(raw) {
@@ -706,7 +705,7 @@ fn normalize_chunk(s: &str) -> Result<usize> {
     }
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Copy, Clone, Debug)]
 struct TransportConfig {
     region_size: usize,
     chunk_size: usize,
@@ -868,7 +867,6 @@ fn checked_capability_window(
     size: usize,
 ) -> Result<u64> {
     if size == 0 {
-        record_epipe_rejection(EPipeRejection::ZeroExtent);
         bail!(
             InvalidInput,
             "region capability request size must be non-zero"
@@ -878,7 +876,6 @@ fn checked_capability_window(
     let relative_end = match relative_offset.checked_add(size) {
         Some(v) => v,
         None => {
-            record_epipe_rejection(EPipeRejection::RelativeExtentOverflow);
             bail!(
                 InvalidInput,
                 "region capability relative offset + size overflows"
@@ -886,7 +883,6 @@ fn checked_capability_window(
         }
     };
     if relative_end > extent {
-        record_epipe_rejection(EPipeRejection::ExtentExceedsGrant);
         bail!(
             InvalidInput,
             "region capability request exceeds its granted extent"
@@ -918,7 +914,6 @@ fn take_region_capability(id: u64) -> Result<RegionCapability> {
     REGION_CAPABILITIES.with(|caps| match caps.borrow_mut().remove(&id) {
         Some(cap) => Ok(cap),
         None => {
-            record_epipe_rejection(EPipeRejection::CapabilityNotFound);
             bail!(
                 NotFound,
                 "region capability {id} was not granted or was already consumed"
@@ -972,10 +967,7 @@ fn map_registered_capability(
         .build()
     {
         Ok(overlay) => overlay,
-        Err(error) => {
-            record_epipe_rejection(EPipeRejection::BackingMapRejected);
-            return Err(error);
-        }
+        Err(error) => return Err(error),
     };
     mem::forget(overlay);
     Ok((
@@ -987,7 +979,6 @@ fn map_registered_capability(
 
 fn enforce_wait_budget(requested: Duration, granted: Duration) -> Result<()> {
     if requested.is_zero() || requested > granted {
-        record_epipe_rejection(EPipeRejection::WaitExceedsGrant);
         bail!(
             PermissionDenied,
             "requested wait {:?} exceeds capability grant {:?}",

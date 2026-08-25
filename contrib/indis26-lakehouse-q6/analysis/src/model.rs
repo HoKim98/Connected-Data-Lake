@@ -36,7 +36,7 @@ where
     }
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Copy, Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Sample {
     pub sequence: u64,
     pub monotonic_ns: u64,

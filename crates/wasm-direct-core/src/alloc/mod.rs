@@ -8,16 +8,22 @@ pub use self::slab::{
     RawSlabAlloc, SlabAlloc, SlabDMABuf, SlabGuard, get_capacity_for_slab_alloc,
 };
 
-#[cfg(all(
-    target_os = "linux",
-    target_pointer_width = "64",
-    any(
-        target_arch = "aarch64",
-        target_arch = "riscv64",
-        target_arch = "x86_64"
-    )
-))]
-mod linux;
+// linux allocator
+cfg_select! {
+    all(
+        target_os = "linux",
+        target_pointer_width = "64",
+        any(
+            target_arch = "aarch64",
+            target_arch = "riscv64",
+            target_arch = "x86_64"
+        )
+    ) => {
+        mod linux;
+        pub use self::linux::LinuxAllocator;
+    },
+    _ => {}
+}
 
 cfg_select! {
     feature = "std" => {

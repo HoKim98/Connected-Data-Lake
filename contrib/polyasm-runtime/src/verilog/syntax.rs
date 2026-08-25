@@ -4,12 +4,12 @@ use alloc::{boxed::Box, string::String, vec::Vec};
 
 use crate::{Error, ErrorKind, Result};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Design {
     pub(crate) modules: Vec<Module>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Module {
     pub(crate) items: Vec<Item>,
     pub(crate) name: String,
@@ -17,26 +17,26 @@ pub(super) struct Module {
     pub(crate) ports: Vec<Port>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Parameter {
     pub(crate) name: String,
     pub(crate) range: Option<Range>,
     pub(crate) value: Expression,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Direction {
     Input,
     Output,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum NetKind {
     Reg,
     Wire,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Port {
     pub(crate) direction: Direction,
     pub(crate) kind: NetKind,
@@ -44,7 +44,7 @@ pub(super) struct Port {
     pub(crate) range: Option<Range>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Item {
     Always(Always),
     Assignment(Assignment),
@@ -53,13 +53,13 @@ pub(super) enum Item {
     Parameter(Parameter),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Attribute {
     pub(crate) name: String,
     pub(crate) value: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Declaration {
     pub(crate) array: Option<Range>,
     pub(crate) attributes: Vec<Attribute>,
@@ -69,32 +69,32 @@ pub(super) struct Declaration {
     pub(crate) range: Option<Range>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Instance {
     pub(crate) connections: Vec<Connection>,
     pub(crate) module: String,
     pub(crate) name: String,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Connection {
     pub(crate) name: String,
     pub(crate) value: Expression,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Always {
     pub(crate) event: Event,
     pub(crate) statement: Statement,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Event {
     Any,
     Posedge(Expression),
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Statement {
     Assignment(Assignment),
     Block(Vec<Statement>),
@@ -109,26 +109,26 @@ pub(super) enum Statement {
     },
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Assignment {
     pub(crate) nonblocking: bool,
     pub(crate) target: Expression,
     pub(crate) value: Expression,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct CaseArm {
     pub(crate) label: Option<Number>,
     pub(crate) statement: Statement,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Range {
     pub(crate) lower: Expression,
     pub(crate) upper: Expression,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) enum Expression {
     Binary {
         lhs: Box<Expression>,
@@ -159,7 +159,7 @@ pub(super) enum Expression {
     },
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum BinaryOperator {
     Add,
     BitAnd,
@@ -182,21 +182,21 @@ pub(super) enum BinaryOperator {
     Subtract,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum UnaryOperator {
     BitNot,
     LogicalNot,
     Negate,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum Radix {
     Binary,
     Decimal,
     Hexadecimal,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) struct Number {
     pub(crate) radix: Radix,
     pub(crate) value: u64,

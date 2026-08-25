@@ -37,7 +37,7 @@ const ENGINE: &str = "polyasm";
 #[cfg(feature = "wasmtime")]
 const ENGINE: &str = "wasmtime";
 
-#[derive(Clone, Copy, Debug, ValueEnum)]
+#[derive(Copy, Clone, Debug, ValueEnum)]
 enum Work {
     BenchEmpty,
     Foo,

@@ -25,7 +25,7 @@ pub const RV32_REGISTER_COUNT: usize = 32;
 pub const RV32_STATE_WORDS: usize = RV32_REGISTER_COUNT + 1;
 
 /// One complete RV32I architectural state.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Rv32State {
     registers: [u32; RV32_REGISTER_COUNT],
     pc: u32,
@@ -69,7 +69,7 @@ impl Rv32State {
 }
 
 /// Workloads evaluated by FERIVer in section 4.2.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum FeriverWorkload {
     Md5,
     Qsort,
@@ -99,7 +99,7 @@ impl FeriverWorkload {
 macro_rules! feriver_error_rates {
     ($($variant:ident => $percent:literal),+ $(,)?) => {
         /// DUT mismatch rates evaluated in FERIVer's figure 7.
-        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         pub enum FeriverErrorRate {
             $($variant),+
         }

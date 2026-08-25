@@ -14,7 +14,7 @@ use crate::portable::work::{
 
 /// Actual target activity accumulated by one work lifecycle.
 #[cfg(feature = "compiler")]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkExecutionEvidence {
     pub(crate) backend: Vec<BackendExecution>,
     pub(crate) executions: Vec<RegionExecution>,
@@ -24,7 +24,7 @@ pub struct WorkExecutionEvidence {
 
 /// One immutable preparation/execution/backend epoch for a role invocation.
 #[cfg(feature = "compiler")]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkInvocationEvidence {
     pub(crate) backend: Vec<BackendExecution>,
     pub(crate) candidate_availability: Arc<[CandidateAvailability]>,
@@ -39,7 +39,7 @@ pub struct WorkInvocationEvidence {
 
 /// Actual selected-plan completion counts accumulated by one work lifecycle.
 #[cfg(feature = "compiler")]
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkExecutionSummary {
     /// Completed Linux-kernel eBPF/XDP regions.
     pub ebpf_kernel: usize,
@@ -60,7 +60,7 @@ pub const MAX_WORK_OUTPUT_BYTES: usize = 32;
 /// The result value itself is the identity: nothing is summarized, so two
 /// results join only when their type and every byte are equal.
 #[cfg(feature = "compiler")]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct WorkOutputIdentity {
     kind: WorkOutputKind,
     length: u8,
@@ -69,7 +69,7 @@ pub struct WorkOutputIdentity {
 
 /// Domain tag preventing equal bytes with different result types from joining.
 #[cfg(feature = "compiler")]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WorkOutputKind {
     Bytes,
     I64,
@@ -79,7 +79,7 @@ pub enum WorkOutputKind {
 
 /// One actual completed lane joined to its coordinator identity.
 #[cfg(feature = "compiler")]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct WorkLaneReceipt {
     identity: ExecutionIdentity,
     lane: ExecutionLane,
@@ -87,7 +87,7 @@ pub struct WorkLaneReceipt {
 
 /// Verified same-artifact, four-lane workload output/oracle join.
 #[cfg(feature = "compiler")]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkOutputReceipt {
     lanes: Vec<WorkLaneReceipt>,
     module_id: ModuleId,
@@ -98,7 +98,7 @@ pub struct WorkOutputReceipt {
 
 /// Verified same-artifact output/oracle join over one selected production plan.
 #[cfg(feature = "compiler")]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkSelectedOutputReceipt {
     executions: Vec<WorkSelectedExecutionReceipt>,
     module_id: ModuleId,
@@ -108,7 +108,7 @@ pub struct WorkSelectedOutputReceipt {
 
 /// Runtime-owned engine classification for one selected completion.
 #[cfg(feature = "compiler")]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WorkSelectedExecutionEngine {
     EbpfKernel,
     EbpfUser,
@@ -120,7 +120,7 @@ pub enum WorkSelectedExecutionEngine {
 
 /// One completed selected backend event in canonical receipt order.
 #[cfg(feature = "compiler")]
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkSelectedExecutionReceipt {
     pub(crate) completion_sequence: u64,
     pub(crate) engine: WorkSelectedExecutionEngine,

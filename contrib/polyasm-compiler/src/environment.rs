@@ -30,7 +30,7 @@ pub struct DraClaim {
 }
 
 /// One available heterogeneous device advertised by a DRA-aware inventory.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DeviceResource {
     authority: DeviceAuthority,
     pub id: String,
@@ -44,7 +44,7 @@ pub struct DeviceResource {
     runtime_fingerprint: Option<ModuleId>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum DeviceAuthority {
     External,
     InternalVerilogEmulator,
@@ -126,7 +126,7 @@ impl DeviceResource {
 }
 
 /// A deterministic inventory of devices available to one placement scope.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DeviceInventory {
     devices: Vec<DeviceResource>,
 }
@@ -229,7 +229,7 @@ pub enum MetricKind {
 }
 
 /// One ordered protocol-neutral telemetry observation.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TelemetrySample {
     pub sequence: u64,
     pub origin: MetricOrigin,
@@ -243,7 +243,7 @@ pub struct TelemetrySample {
 ///
 /// This distinguishes kernel/user eBPF and runtime generations even when
 /// their target ISA and device identity are otherwise equal.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ActivationTelemetrySample {
     pub activation: ActivationIdentity,
     /// Exact host identity that produced this activation cost.
@@ -260,7 +260,7 @@ pub struct ActivationTelemetrySample {
 }
 
 /// Exact identity of one measured closed-region execution.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionTelemetryIdentity {
     pub activation: ActivationIdentity,
     pub artifact: ModuleId,
@@ -271,7 +271,7 @@ pub struct RegionTelemetryIdentity {
 }
 
 /// One observation bound to exact code, placement, and workload identities.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RegionTelemetrySample {
     pub region: RegionTelemetryIdentity,
     pub kind: MetricKind,
@@ -281,7 +281,7 @@ pub struct RegionTelemetrySample {
 }
 
 /// Unified metrics from external collectors, kernel probes, and runtime data.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TelemetrySnapshot {
     activation_samples: Vec<ActivationTelemetrySample>,
     region_samples: Vec<RegionTelemetrySample>,
@@ -691,7 +691,7 @@ impl TelemetrySnapshot {
 }
 
 /// Device and telemetry inputs for one placement decision.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacementEnvironment {
     pub devices: DeviceInventory,
     pub telemetry: TelemetrySnapshot,

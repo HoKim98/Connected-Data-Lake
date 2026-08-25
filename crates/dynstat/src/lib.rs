@@ -23,7 +23,7 @@ pub fn embedded_source_bytes() -> &'static [u8] {
 }
 
 /// A completed integer-nanosecond trial observation.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TrialTiming {
     /// Raw-clock observation immediately before the declared trial boundary.
     pub start_ns: u64,

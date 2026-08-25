@@ -5,7 +5,7 @@ use crate::performance::feriver::{
 };
 
 /// Function-accurate RV32I reference model.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct FunctionalIss {
     halted: bool,
     memory: [u8; RV32_MEMORY_BYTES],

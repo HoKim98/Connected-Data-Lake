@@ -21,7 +21,7 @@ pub enum TransferMode {
 }
 
 /// A repeated-query workload.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Workload {
     pub queries: u64,
     pub input_bytes_per_query: u64,
@@ -48,7 +48,7 @@ impl Workload {
 }
 
 /// Transfer registration and bandwidth costs.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TransferCost {
     /// The physical movement contract used by this candidate.
     pub mode: TransferMode,
@@ -95,14 +95,14 @@ pub struct ActivationIdentity {
 }
 
 /// Auditable identity of a built-in cost equation.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct CostEquation {
     pub name: &'static str,
     pub version: u32,
 }
 
 /// Target execution costs.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct ExecutionCost {
     /// One-time compile/load/registration time.
     pub setup_ns: u64,
@@ -111,7 +111,7 @@ pub struct ExecutionCost {
 }
 
 /// A cost configuration for one target.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TargetCost {
     pub target: Target,
     pub transfer: TransferCost,
@@ -127,7 +127,7 @@ pub struct CostBreakdown {
 }
 
 /// Exact evidence for Equation (1) of the Connected Data Lake paper.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PaperEquationEvidence {
     pub equation_name: &'static str,
     pub equation_version: u32,
@@ -173,22 +173,22 @@ pub trait Cost {
 }
 
 /// The default `paper-indis-2026` end-to-end elapsed-time equation.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct PaperIndis2026;
 
 /// A warmed-up equation that excludes one-time setup from placement.
-#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct SteadyState;
 
 /// Cost equations selectable by `polytime` without constraining custom users.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum BuiltinCost {
     PaperIndis2026,
     SteadyState,
 }
 
 /// The paper's synchronous-versus-offload elapsed-time model.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct PaperCrossover {
     /// Synchronous one-time setup time, `S`.
     pub sync_setup_ns: u64,
@@ -199,14 +199,14 @@ pub struct PaperCrossover {
 }
 
 /// An exact, non-rounded crossover threshold.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct RationalThreshold {
     numerator: u64,
     denominator: u64,
 }
 
 /// The result of a direct paper-cost comparison.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum PaperDecision {
     Offload,
     Synchronous,
@@ -214,7 +214,7 @@ pub enum PaperDecision {
 }
 
 /// Measured costs available to the placement planner.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CostModel {
     costs: Vec<TargetCost>,
     lanes: Vec<LaneTargetCost>,
@@ -224,7 +224,7 @@ pub struct CostModel {
 ///
 /// This lets kernel eBPF, user-space eBPF, and multiple runtime generations
 /// remain independent candidates even when they emit the same target ISA.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LaneTargetCost {
     pub activation_execution: bool,
     pub abi_bytes_per_visit: u64,
@@ -240,7 +240,7 @@ pub struct LaneTargetCost {
 }
 
 /// A selected eligible target and its exact cost.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Placement {
     pub activation_execution: bool,
     pub additive: Option<AdditiveCost>,
@@ -259,7 +259,7 @@ pub struct Placement {
 }
 
 /// One statically eligible target/device cost actually compared by placement.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PlacementCandidate {
     pub activation_execution: bool,
     pub abi_bytes_per_visit: u64,

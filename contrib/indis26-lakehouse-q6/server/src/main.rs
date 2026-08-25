@@ -20,8 +20,8 @@ use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 use polyasm_runtime::WorkloadGeometry;
 #[cfg(feature = "polyasm")]
 use polyasm_runtime::{
-    MeasuredDemandSnapshot, PolyasmWork, PolyasmWorkModule, Workload,
-    polyasm::polyasm_format::work::compiler_id,
+    MeasuredDemandSnapshot, PolyasmWork, PolyasmWorkModule,
+    UnsupportedPortableHost, Workload,
 };
 #[cfg(feature = "wasmtime")]
 use wasm_direct_core::dylib::wasmtime::{WasmWork, WasmtimeEngineBuilder};
@@ -394,7 +394,7 @@ struct Q6Request {
 }
 
 /// The exact filesystem identity of one Q6 Parquet input.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct Q6SourceIdentity {
     ctime: i64,
     ctime_nsec: i64,
@@ -411,7 +411,7 @@ impl Q6SourceIdentity {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Q6SourceGeometry {
     bytes: u64,
     identity: Q6SourceIdentity,
@@ -936,7 +936,16 @@ async fn serve_polyasm(
     else {
         bail!(InvalidData, "Q6 PolyASM module has no identity")
     };
-    let id = compiler_id("rpc", "http");
+    // The work table is addressed by numeric identity alone, and this artifact
+    // publishes exactly one work, so the identity to serve is the one the
+    // artifact carries rather than a symbol resolved here.
+    let probe = map_result(
+        PolyasmWorkModule::<UnsupportedPortableHost>::decode(&bytes),
+    )?;
+    let mut ids = probe.ids();
+    let Some(id) = ids.next().filter(|_| ids.len() == 0) else {
+        bail!(InvalidData, "Q6 PolyASM module publishes no single work")
+    };
     let module_bytes = Arc::new(bytes);
     let profiles =
         Arc::new(Mutex::new(BTreeMap::<Vec<u8>, ExecutionProfile>::new()));

@@ -30,14 +30,14 @@ use crate::bridge::{
     },
 };
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GuestMemory {
     Hidden,
     #[cfg(feature = "cranelift")]
     Omitted,
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum MemoryEncoding {
     /// Preserve the source-visible order in canonical CLIF.
     Explicit,
@@ -59,13 +59,13 @@ impl MemoryEncoding {
     }
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum ImportKey {
     Function(u32),
     Syscall(u16),
 }
 
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 struct ImportedFunction {
     key: ImportKey,
     reference: FuncRef,

@@ -280,30 +280,19 @@ impl WorkTemplate {
         let module =
             staged("module-host-imports", map_result(module.with_host(host)))?
                 .with_limits(Q6_LIMITS);
-        // Export names are compiler input: `#[export]` canonicalises both
-        // halves of the symbol to kebab case before the compiler folds them
-        // into the numeric identity, and that conversion opens a word at every
-        // letter-to-digit boundary. The guest's `name = "q6"` is therefore
-        // published as `q-6`, so the canonical symbol resolved here is the one
-        // the artifact actually carries, not the attribute's spelling.
-        let id = ::polyasm_runtime::polyasm::polyasm_format::work::compiler_id(
-            "lakehouse",
-            "q-6",
-        );
-        let template = match map_result(module.get(id)) {
-            Ok(template) => template,
-            Err(error) => {
-                // The work table is addressed by numeric identity alone, so a
-                // miss must name both the identity asked for and the ones the
-                // artifact actually publishes.
-                eprintln!(
-                    "POLYASM_WORK_REJECT workload=q6 stage=module-work-table \
-                     wanted={id:#010x} published={:#010x?}",
-                    module.ids().collect::<Vec<_>>(),
-                );
-                return Err(error);
-            }
+        // The work table is addressed by numeric identity alone, and this
+        // artifact publishes exactly one work, so the identity to run is the
+        // one the artifact carries rather than a symbol resolved here.
+        let mut ids = module.ids();
+        let Some(id) = ids.next().filter(|_| ids.len() == 0) else {
+            eprintln!(
+                "POLYASM_WORK_REJECT workload=q6 stage=module-work-table \
+                 published={:#010x?}",
+                module.ids().collect::<Vec<_>>(),
+            );
+            return Err(invalid("work-table"));
         };
+        let template = staged("module-work-table", map_result(module.get(id)))?;
         Ok(Self {
             module_id,
             snapshot: RefCell::new(None),
@@ -504,7 +493,7 @@ const fn q6_workload(input_bytes: u64) -> Workload {
 }
 
 #[cfg(feature = "polyasm")]
-#[derive(Debug, Eq, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 struct Q6Geometry {
     dimensions: String,
     workload_input_bytes: u64,

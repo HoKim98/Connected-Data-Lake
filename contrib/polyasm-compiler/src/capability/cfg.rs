@@ -35,7 +35,7 @@ macro_rules! natural_loop_members {
 pub(crate) use natural_loop_members;
 
 /// Validated control-flow information for one function.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FunctionCfg {
     predecessors: Vec<Vec<BlockId>>,
     successors: Vec<Vec<BlockId>>,

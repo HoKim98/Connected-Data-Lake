@@ -46,14 +46,14 @@ enum Lifecycle {
 }
 
 #[cfg(feature = "compiler")]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum CompletionDemand {
     Conservative,
     Measured,
 }
 
 #[cfg(feature = "compiler")]
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum CompletionRequirement {
     ConservativeOrMeasured,
     Measured,

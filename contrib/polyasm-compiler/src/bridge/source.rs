@@ -7,7 +7,7 @@ use crate::{
 
 macro_rules! aot_source_kinds {
     ($($kind:ident = $tag:literal),+ $(,)?) => {
-        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
+        #[derive(Copy, Clone, Debug, PartialEq, Eq)]
         /// Internal canonical-AOT identity packed into Cranelift source locations.
         /// This is deliberately unrelated to the bytecode PC and debug-source map.
         pub(crate) enum AotSourceKind {
