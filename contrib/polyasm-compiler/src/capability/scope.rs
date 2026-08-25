@@ -4,7 +4,7 @@ use alloc::{vec, vec::Vec};
 
 use crate::graph::{BlockId, CallableKind, Function};
 
-use super::{
+use crate::capability::{
     Capability, MachineClockHint, Rejection, RejectionReason,
     facts::{BACKEND_NATIVE, BACKEND_RUST, BACKEND_WASM, InstructionFacts},
 };

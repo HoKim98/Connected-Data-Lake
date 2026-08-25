@@ -8,8 +8,8 @@ use polyasm_compiler::{
 
 use crate::{LinearMemory, UnsupportedHost, Value};
 
-use super::super::test_support::*;
 use super::super::*;
+use crate::hybrid::test_support::{costs, module};
 
 #[test]
 fn measured_bootstrap_is_portable_nonoptimal_and_geometry_bound() {

@@ -7,7 +7,7 @@ use crate::{
     graph::{Function, MemoryAddress, MemoryWidth, ValueType},
 };
 
-use super::value::{
+use crate::emit::wasm::value::{
     emit_i32_const, emit_i64_const, emit_local_get, emit_local_set,
     emit_local_tee, emit_memarg,
 };

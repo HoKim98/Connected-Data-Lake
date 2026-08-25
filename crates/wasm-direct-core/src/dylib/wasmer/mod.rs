@@ -1,7 +1,10 @@
 cfg_select! {
     feature = "dylib-wasm-wasmer" => {
         mod wasm;
-        pub use self::wasm::*;
+        pub use self::wasm::{
+            WasmWork, WasmWorkInstance, WasmWorkModule, WasmWorkPool,
+            WasmWorkTemplate,
+        };
     },
     _ => {},
 }

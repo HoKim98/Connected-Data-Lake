@@ -13,7 +13,7 @@ use crate::{
     },
 };
 
-use super::{MetricStream, wire};
+use crate::telemetry::{MetricStream, wire};
 
 /// A rejected Prometheus/OpenMetrics document.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -571,7 +571,9 @@ fn skip_spaces(input: &str, cursor: &mut usize) {
 mod tests {
     use alloc::string::String;
 
-    use super::{PrometheusErrorKind, PrometheusMetrics};
+    use crate::telemetry::prometheus::{
+        PrometheusErrorKind, PrometheusMetrics,
+    };
     use crate::{
         ExecutionLane, ModuleId, Workload,
         environment::{MetricKind, MetricOrigin, TelemetrySample},

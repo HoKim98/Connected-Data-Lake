@@ -382,7 +382,7 @@ fn validate_unique<'a>(
 mod tests {
     use alloc::{string::String, vec};
 
-    use super::{
+    use crate::telemetry::dra::{
         Device, DeviceClass, DraError, KubernetesDra, ResourceClaim,
         ResourceSlice,
     };

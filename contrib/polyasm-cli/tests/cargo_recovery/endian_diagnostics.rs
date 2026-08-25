@@ -1,4 +1,8 @@
-use crate::test_support::*;
+use crate::test_support::{
+    Command, ENDIAN_DIAGNOSTIC, Output, PathBuf, RUST_TARGET, RUST_TOOLCHAIN,
+    TemporaryDirectory, cargo_build_source, cargo_build_source_with_dependency,
+    cargo_build_source_with_polyasm, fs,
+};
 
 pub(super) fn target_json_cannot_claim_polyasm_abi() {
     let directory = TemporaryDirectory::new();

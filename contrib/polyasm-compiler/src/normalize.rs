@@ -317,11 +317,11 @@ fn union(output: &mut [bool], input: &[bool]) {
 mod tests {
     use alloc::vec;
 
-    use super::normalize;
     use crate::graph::{
         BasicBlock, BinaryOperator, Immediate, Instruction, Operand, Signature,
         Terminator, ValueType,
     };
+    use crate::normalize::normalize;
 
     #[test]
     fn removes_unreachable_traps_and_compacts_live_registers() {

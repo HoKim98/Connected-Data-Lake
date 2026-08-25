@@ -2950,7 +2950,8 @@ mod tests {
         path::PathBuf,
     };
 
-    use super::{
+    use crate::model::{CaptureInfo, CaptureRound, RunRow};
+    use crate::validate::{
         CaptureDesign, capture_admission_check_names, capture_round_coverage,
         confined_evidence_file, input_layout, invocation_round_filenames,
         ledger_status_is_closed, read_run_sheet, registered_schedule,
@@ -2961,7 +2962,6 @@ mod tests {
         validate_one_flow, validate_positive_sorted_kind_breakdown,
         validate_prefreeze_oracle_binding, validate_round_interval,
     };
-    use crate::model::{CaptureInfo, CaptureRound, RunRow};
     use serde_json::Value;
 
     #[test]

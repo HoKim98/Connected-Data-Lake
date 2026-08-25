@@ -217,7 +217,7 @@ impl BinaryOperator {
 
 #[cfg(test)]
 mod tests {
-    use super::{BinaryOperator, ScalarType};
+    use crate::ast::{BinaryOperator, ScalarType};
 
     #[test]
     fn scalar_and_operator_properties_are_stable() {

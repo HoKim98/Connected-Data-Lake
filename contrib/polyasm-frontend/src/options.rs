@@ -46,7 +46,7 @@ impl Default for CompileOptions {
 
 #[cfg(test)]
 mod tests {
-    use super::CompileOptions;
+    use crate::options::CompileOptions;
 
     #[test]
     fn explicit_profiles_control_source_preservation() {

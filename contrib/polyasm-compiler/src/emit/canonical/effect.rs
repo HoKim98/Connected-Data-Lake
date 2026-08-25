@@ -19,7 +19,7 @@ use crate::{
     },
 };
 
-use super::value::{decode_load, decode_store, register_ty};
+use crate::emit::canonical::value::{decode_load, decode_store, register_ty};
 
 macro_rules! claim_group_value {
     ($clif:expr, $value:expr, $group:expr, $used:expr, $error:ident) => {{

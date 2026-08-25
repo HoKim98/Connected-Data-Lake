@@ -12,7 +12,7 @@ use crate::{
     },
 };
 
-use super::CanonicalAotFunction;
+use crate::emit::canonical::CanonicalAotFunction;
 
 fn constant(value: i64) -> Function {
     let mut function = Function::new(

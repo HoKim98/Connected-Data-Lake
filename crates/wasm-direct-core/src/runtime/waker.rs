@@ -78,8 +78,8 @@ impl Clone for WakeTokenRef {
 }
 
 #[cfg(feature = "runtime")]
-impl core::fmt::Debug for WakeTokenRef {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl ::core::fmt::Debug for WakeTokenRef {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("WakeToken")
             .field("id", &self.0.id)
             .field("runtime_generation", &self.0.runtime_generation)
@@ -249,8 +249,8 @@ pub(super) struct WakeInboxOwner(Arc<WakeInbox>);
 pub(super) struct WakeInboxOwner(Rc<WakeInbox>);
 
 #[cfg(feature = "runtime")]
-impl core::fmt::Debug for WakeInboxOwner {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl ::core::fmt::Debug for WakeInboxOwner {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
         f.debug_struct("WakeInbox")
             .field("runtime_generation", &self.runtime_generation())
             .finish_non_exhaustive()
@@ -404,7 +404,7 @@ static GLOBAL_TASK_VTABLE: RawWakerVTable = {
     unsafe fn drop(data: *const ()) {
         #[cfg(feature = "runtime")]
         if !data.is_null() {
-            core::mem::drop(unsafe { WakeTokenRef::from_raw(data) })
+            ::core::mem::drop(unsafe { WakeTokenRef::from_raw(data) })
         }
         #[cfg(not(feature = "runtime"))]
         let _ = data;

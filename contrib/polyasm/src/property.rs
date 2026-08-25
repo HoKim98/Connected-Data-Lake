@@ -40,7 +40,7 @@ pub trait StaticClockArchitecture:
 
 /// Architecture parameters accepted by `Always<T, Arch>`.
 pub mod arch {
-    use super::Architecture;
+    use crate::property::Architecture;
 
     macro_rules! architecture {
         ($($name:ident => $diagnostic:literal),+ $(,)?) => {
@@ -673,7 +673,7 @@ const fn greatest_common_divisor(mut lhs: u128, mut rhs: u128) -> u128 {
 mod tests {
     use core::cmp::Ordering;
 
-    use super::{
+    use crate::property::{
         Always, ClockChoice, ClockEq, ClockOrd, ClockSchedule,
         CompilerNegativeEvidence, NotAlways, Proof, StaticClock,
         StaticClockArchitecture, StaticClockProof, StaticMemory, arch,

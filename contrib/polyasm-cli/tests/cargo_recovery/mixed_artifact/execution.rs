@@ -1,8 +1,12 @@
 use std::collections::BTreeSet;
 
-use crate::test_support::*;
+use crate::test_support::{
+    BTreeMap, BinaryOperator, ByteOrder, Command, GraphInstruction,
+    GraphValueType, Immediate, Path, TemporaryDirectory, fs, lower_module,
+    run_required, specialize_closed_calls,
+};
 
-use super::{
+use crate::mixed_artifact::{
     embedded_graph::{
         OperationAnchor, specialized_function_block,
         specialized_function_blocks,

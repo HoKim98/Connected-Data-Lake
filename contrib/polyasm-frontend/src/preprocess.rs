@@ -894,7 +894,7 @@ const fn is_name_byte(byte: u8) -> bool {
 mod tests {
     use alloc::{format, string::ToString, vec::Vec};
 
-    use super::{Include, IncludeResolver, NoIncludes, run};
+    use crate::preprocess::{Include, IncludeResolver, NoIncludes, run};
 
     /// Serves one fixed header, so a test needs no filesystem at all.
     struct OneHeader(&'static str, &'static str);

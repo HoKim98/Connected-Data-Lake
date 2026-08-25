@@ -15,7 +15,7 @@ mod tests {
     use polyasm_runtime::{Error, ErrorKind};
     use wasm_direct_core::error::ErrorKind as CoreErrorKind;
 
-    use super::map_result;
+    use crate::error::map_result;
 
     #[test]
     fn maps_every_public_boundary_category_fail_closed() {

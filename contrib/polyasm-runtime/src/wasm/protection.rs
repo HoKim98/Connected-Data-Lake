@@ -5,7 +5,7 @@ use crate::{
     memory::GuestMemory,
 };
 
-use super::model::MemoryGuard;
+use crate::wasm::model::MemoryGuard;
 
 /// Wasm memory-protection policy used while compiling a PolyASM module.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]

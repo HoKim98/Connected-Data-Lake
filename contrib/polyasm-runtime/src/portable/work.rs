@@ -51,7 +51,7 @@ use crate::{
     syscall::Host,
 };
 
-use super::{
+use crate::portable::{
     PortableArtifact, PortableGuestMemory, PortableHost, PortableInstance,
     UnsupportedPortableHost,
 };

@@ -1,6 +1,6 @@
 use crate::error::{Error, ErrorKind, Result};
 
-use super::{
+use crate::performance::feriver::{
     FeriverErrorRate, FeriverProgram, FunctionalIss, RV32_STATE_WORDS,
     RtlMachine, Rv32State,
 };
@@ -320,7 +320,7 @@ fn compare(expected: Rv32State, observed: Rv32State) -> Option<Rv32Difference> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
+    use crate::performance::feriver::verify::{
         CHECKPOINT_CAPACITY, DualModelVerifier, MismatchPolicy, compare,
     };
     use crate::performance::{

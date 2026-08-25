@@ -5,7 +5,10 @@ extern crate std;
 cfg_select! {
     feature = "dylib-wasm-wasmtime" => {
         mod wasm;
-        pub use self::wasm::*;
+        pub use self::wasm::{
+            WasmWork, WasmWorkInstance, WasmWorkModule, WasmWorkPool,
+            WasmWorkTemplate,
+        };
     },
     _ => {},
 }

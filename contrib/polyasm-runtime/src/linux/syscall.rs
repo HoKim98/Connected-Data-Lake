@@ -1,6 +1,6 @@
 use wasm_direct_core::error::{Error, ErrorKind};
 
-use super::Result;
+use crate::linux::Result;
 
 #[cfg(target_arch = "x86_64")]
 pub(super) const CLOCK_GET_TIME: usize = 228;

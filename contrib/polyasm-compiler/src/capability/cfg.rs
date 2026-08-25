@@ -138,7 +138,7 @@ fn find_back_edges(
 mod tests {
     use alloc::vec;
 
-    use super::build;
+    use crate::capability::cfg::build;
     use crate::graph::{BasicBlock, Function, Signature, Terminator};
 
     #[test]

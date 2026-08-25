@@ -589,8 +589,8 @@ fn bin_record(record: &AdmittedRecord, bin_count: usize) -> Result<Vec<f64>> {
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{analyze, estimate, sign_flip, trace_bin_count};
     use crate::model::{AdmittedRecord, BIN_NS, CaptureInfo, RunRow, Sample};
+    use crate::stats::{analyze, estimate, sign_flip, trace_bin_count};
 
     #[test]
     fn exact_sign_flip_includes_ties() {

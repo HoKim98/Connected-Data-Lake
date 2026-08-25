@@ -4,7 +4,7 @@ use alloc::vec;
 
 use crate::ErrorKind;
 
-use super::{
+use crate::pulley::{
     ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiExtension, AbiParam,
     AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
     AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,

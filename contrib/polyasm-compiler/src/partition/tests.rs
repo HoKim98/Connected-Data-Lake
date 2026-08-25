@@ -15,7 +15,7 @@ use crate::{
     target::{NativeArchitecture, Target},
 };
 
-use super::{
+use crate::partition::{
     GraphPartitioner, Region, apply_measured_region_counters, close_region,
 };
 

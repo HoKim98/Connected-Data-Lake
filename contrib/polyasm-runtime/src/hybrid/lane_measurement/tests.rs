@@ -10,8 +10,8 @@ use crate::{
     AutoPlacement, LinearMemory, Tier1RegionExecutor, UnsupportedHost, Value,
 };
 
-use super::super::test_support::*;
 use super::super::*;
+use crate::hybrid::test_support::module;
 
 static TICKS: AtomicU64 = AtomicU64::new(0);
 

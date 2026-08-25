@@ -1,4 +1,4 @@
-use super::{
+use crate::portable::machine::{
     ErrorKind, FixedMemory, Instruction, PORTABLE_STACK_BASE,
     PORTABLE_STACK_BYTES, PortableHost, Result,
     state::{Machine, POINTER_BYTES, STACK_POINTER, failure},

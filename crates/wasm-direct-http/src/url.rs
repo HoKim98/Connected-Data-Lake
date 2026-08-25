@@ -132,7 +132,7 @@ impl<'a> Url<'a> {
     /// Materializes the complete URL string.
     #[inline]
     pub fn to_url_string(&self) -> String {
-        alloc::format!("{self}")
+        ::alloc::format!("{self}")
     }
 }
 
@@ -163,7 +163,7 @@ fn is_double_dot_segment(segment: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Url;
+    use crate::url::Url;
 
     #[test]
     fn preserves_every_request_component_without_normalization() {

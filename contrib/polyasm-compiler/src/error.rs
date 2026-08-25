@@ -124,7 +124,7 @@ pub type Result<T> = ::core::result::Result<T, Error>;
 mod tests {
     use alloc::string::ToString;
 
-    use super::{Error, ErrorKind};
+    use crate::error::{Error, ErrorKind};
 
     #[test]
     fn preserves_location() {

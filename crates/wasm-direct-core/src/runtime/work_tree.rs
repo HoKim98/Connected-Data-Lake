@@ -1254,7 +1254,7 @@ impl WorkTree {
             entry.prev,
             entry.next,
         );
-        core::mem::forget(entry);
+        ::core::mem::forget(entry);
     }
 
     pub(super) fn finish_closing_leaf(&mut self, id: WorkId) -> Option<WorkId> {

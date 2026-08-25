@@ -18,22 +18,22 @@ const NULL_DATA_BYTES: u32 = 1;
 
 #[derive(Clone, Debug)]
 pub(super) struct RawFunction {
-    pub(super) code: Vec<u8>,
-    pub(super) code_size: u32,
-    pub(super) params: Vec<AbiParam>,
-    pub(super) record: u32,
-    pub(super) returns: Vec<AbiParam>,
-    pub(super) start: u32,
+    pub(crate) code: Vec<u8>,
+    pub(crate) code_size: u32,
+    pub(crate) params: Vec<AbiParam>,
+    pub(crate) record: u32,
+    pub(crate) returns: Vec<AbiParam>,
+    pub(crate) start: u32,
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct LinkedImage {
-    pub(super) data: Vec<u8>,
-    pub(super) entry: Option<u32>,
-    pub(super) functions: Vec<RawFunction>,
-    pub(super) imports: Vec<Id>,
-    pub(super) lifecycle: Option<Table>,
-    pub(super) read_only: Vec<Range<usize>>,
+    pub(crate) data: Vec<u8>,
+    pub(crate) entry: Option<u32>,
+    pub(crate) functions: Vec<RawFunction>,
+    pub(crate) imports: Vec<Id>,
+    pub(crate) lifecycle: Option<Table>,
+    pub(crate) read_only: Vec<Range<usize>>,
 }
 
 pub(super) fn link(

@@ -561,3 +561,40 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod probe {
+    #[test]
+    fn decodes_a_named_artifact() {
+        extern crate std;
+        let Ok(path) = std::env::var("POLY_PROBE") else {
+            return;
+        };
+        let bytes = std::fs::read(&path).unwrap();
+        match super::PortableArtifact::decode(&bytes) {
+            Ok(_) => std::println!("PROBE decode ok {path}"),
+            Err(error) => {
+                std::println!("PROBE decode err {path} {error:?}");
+                return;
+            }
+        }
+        let module = super::PolyasmWorkModule::decode(&bytes).unwrap();
+        let ids: alloc::vec::Vec<u32> = module.ids().collect();
+        std::println!("PROBE ids {ids:?}");
+        for id in ids {
+            let template = match module.get(id) {
+                Ok(template) => template,
+                Err(error) => {
+                    std::println!("PROBE get {id} err {error:?}");
+                    continue;
+                }
+            };
+            match template.instantiate() {
+                Ok(_) => std::println!("PROBE instantiate {id} ok"),
+                Err(error) => {
+                    std::println!("PROBE instantiate {id} err {error:?}")
+                }
+            }
+        }
+    }
+}

@@ -10,7 +10,7 @@ use crate::{
     },
 };
 
-use super::model::WASM_MAX_PAGES;
+use crate::emit::wasm::model::WASM_MAX_PAGES;
 
 pub(super) fn validate_module(module: &Module) -> Result<()> {
     if module.functions.is_empty() {

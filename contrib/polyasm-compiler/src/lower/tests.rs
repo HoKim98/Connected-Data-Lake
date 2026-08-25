@@ -18,7 +18,7 @@ use crate::{
     target::Target,
 };
 
-use super::{
+use crate::lower::{
     explicit_function, lower_function, lower_module, lowered_module_entry,
     source_callable_kind,
 };

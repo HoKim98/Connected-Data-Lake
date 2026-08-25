@@ -16,7 +16,7 @@ use polyasm_compiler::{
 
 use crate::Result;
 
-use super::{
+use crate::verilog::{
     model::EmittedDesign,
     parser::parse_design,
     syntax::{Design, Module},

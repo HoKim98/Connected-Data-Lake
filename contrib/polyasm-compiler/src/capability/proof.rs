@@ -9,7 +9,7 @@ use crate::{
     target::Target,
 };
 
-use super::{
+use crate::capability::{
     Capability, FunctionCfg, MachineClockHint, Rejection, ScopeReport,
 };
 
@@ -393,7 +393,7 @@ macro_rules! fpga_architecture_eligibility {
 
 /// Capability marker types.
 pub mod marker {
-    use super::{Capability, CapabilityMarker};
+    use crate::capability::proof::{Capability, CapabilityMarker};
 
     macro_rules! marker {
         ($($name:ident => $property:ident),+ $(,)?) => {
@@ -581,7 +581,7 @@ where
 mod tests {
     use alloc::vec;
 
-    use super::{
+    use crate::capability::proof::{
         ArchitectureEligibility, Verified, VerifiedScope, arch, marker,
     };
     use crate::{

@@ -12,7 +12,7 @@ use alloc::string::String;
 
 use crate::{error::Result, graph::Module};
 
-use super::canonicalize_aot;
+use crate::emit::canonicalize_aot;
 
 use self::{
     names::RegisterNames,

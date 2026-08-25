@@ -516,7 +516,7 @@ mod tests {
         GuestMemory, HybridExecutor, LinearMemory, UnsupportedHost, Value,
     };
 
-    use super::{NativeRegionExecutor, native_arguments};
+    use crate::native_region::{NativeRegionExecutor, native_arguments};
 
     fn explicit_function(
         name: &str,

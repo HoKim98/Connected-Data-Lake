@@ -13,7 +13,7 @@ use crate::{
     target::Target,
 };
 
-use super::{ExecutionCost, TargetCost, TransferCost};
+use crate::cost::{ExecutionCost, TargetCost, TransferCost};
 
 pub(super) fn empty_report() -> CapabilityReport {
     let mut function = Function::new("empty", Signature::default());

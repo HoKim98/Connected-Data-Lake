@@ -43,7 +43,7 @@ mod enabled {
         types,
     };
 
-    use super::*;
+    use crate::emit::llvm::{Error, ErrorKind, Function, Module, Result};
     use crate::{
         bridge::{CraneliftBridge, ValidatedClif},
         capability::{AnalysisHints, Capability, FunctionAnalyzer},
@@ -896,7 +896,7 @@ mod tests {
         string::String,
     };
 
-    use super::LlvmBridgeEmitter;
+    use crate::emit::llvm::LlvmBridgeEmitter;
     use crate::graph::{
         BasicBlock, BinaryOperator, Function, Instruction, MemoryAddress,
         MemoryWidth, Module, Operand, Signature, Terminator, UnaryOperator,

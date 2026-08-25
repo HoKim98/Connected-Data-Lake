@@ -13,9 +13,12 @@ use crate::{
     target::Target,
 };
 
-use super::super::test_support::*;
 use super::super::*;
 use super::*;
+use crate::placement::test_support::{
+    FPGA, Opaque, hints, one_region_guest, rooted_call_guest, target_cost,
+    two_region_guest,
+};
 
 fn single_wasm_region_plan() -> GraphPlan {
     GraphPartitioner

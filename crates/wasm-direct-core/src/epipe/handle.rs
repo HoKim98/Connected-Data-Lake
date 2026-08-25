@@ -690,7 +690,7 @@ fn checked_queue_capacity(
     command_nodes: usize,
     graph_nodes: usize,
 ) -> Result<usize> {
-    let active_nodes = core::cmp::max(command_nodes, graph_nodes);
+    let active_nodes = ::core::cmp::max(command_nodes, graph_nodes);
     if active_nodes == 0 {
         crate::error::bail!(
             InvalidInput,

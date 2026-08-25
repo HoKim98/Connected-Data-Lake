@@ -1,6 +1,6 @@
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
-use super::{
+use crate::portable::machine::{
     ErrorKind, FixedMemory, Instruction, PortableHost, Result, secondary_index,
     state::{Machine, failure},
 };

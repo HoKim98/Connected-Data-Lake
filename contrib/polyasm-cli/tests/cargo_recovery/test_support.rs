@@ -211,7 +211,7 @@ pub(super) fn cargo_build_source_with_dependency(
 
 pub(super) struct DependencyBuild {
     _directory: TemporaryDirectory,
-    pub(super) output: Output,
+    pub(crate) output: Output,
 }
 
 fn cargo_build_source_with_manifest(

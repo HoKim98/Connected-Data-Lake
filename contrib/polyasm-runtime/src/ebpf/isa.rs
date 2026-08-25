@@ -46,11 +46,11 @@ pub(super) const INSTRUCTION_BYTES: usize = 8;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) struct Instruction {
-    pub(super) code: u8,
-    pub(super) dst: u8,
-    pub(super) immediate: i32,
-    pub(super) offset: i16,
-    pub(super) src: u8,
+    pub(crate) code: u8,
+    pub(crate) dst: u8,
+    pub(crate) immediate: i32,
+    pub(crate) offset: i16,
+    pub(crate) src: u8,
 }
 
 pub(super) fn alu(instruction: Instruction, lhs: u64, rhs: u64) -> Option<u64> {
@@ -258,7 +258,7 @@ fn signed_mod(lhs: u64, rhs: u64, bits: u8) -> u64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{
+    use crate::ebpf::isa::{
         BPF_ALU, BPF_ALU64, BPF_DIV, BPF_MOD, BPF_MOV, Instruction, alu, jump,
     };
 

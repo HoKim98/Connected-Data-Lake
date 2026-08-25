@@ -10,8 +10,8 @@ use crate::{
     },
 };
 
-use super::super::binary::push_u32_leb;
-use super::{
+use crate::emit::binary::push_u32_leb;
+use crate::emit::wasm::{
     memory::{emit_address, emit_big_load, emit_big_store},
     model::FunctionMarkers,
     value::{

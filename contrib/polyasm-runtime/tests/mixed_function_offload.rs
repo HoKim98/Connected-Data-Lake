@@ -257,7 +257,7 @@ fn exhaustive_minimum(
         let mut feasible = true;
         for prepared in preparations {
             let mut selected: Option<&PlacementCandidate> = None;
-            for candidate in &prepared.candidates {
+            for candidate in prepared.candidates.iter() {
                 if !available(prepared, candidate) {
                     continue;
                 }
@@ -334,7 +334,7 @@ fn exhaustive_minimum(
             .map(|(index, _)| {
                 let additive = preparations
                     .iter()
-                    .flat_map(|prepared| &prepared.candidates)
+                    .flat_map(|prepared| prepared.candidates.iter())
                     .find(|candidate| {
                         candidate.activation == activations[index]
                     })

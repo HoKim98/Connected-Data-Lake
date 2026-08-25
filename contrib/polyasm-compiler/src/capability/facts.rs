@@ -11,7 +11,7 @@ use crate::{
     },
 };
 
-use super::{InstructionClass, validate::call_types};
+use crate::capability::{InstructionClass, validate::call_types};
 
 pub(super) const BACKEND_NATIVE: u8 = 1 << 0;
 pub(super) const BACKEND_RUST: u8 = 1 << 1;
@@ -47,18 +47,18 @@ macro_rules! memory_address_class {
 
 #[derive(Copy, Clone, Debug)]
 pub(super) struct InstructionFacts {
-    pub(super) accelerator: bool,
+    pub(crate) accelerator: bool,
     backends: u8,
-    pub(super) call: bool,
-    pub(super) class: InstructionClass,
-    pub(super) dynamic_memory: bool,
-    pub(super) ebpf: bool,
-    pub(super) float: bool,
-    pub(super) heap: bool,
-    pub(super) memory_effect: bool,
-    pub(super) nonstatic_memory: bool,
-    pub(super) syscall: bool,
-    pub(super) verilog: bool,
+    pub(crate) call: bool,
+    pub(crate) class: InstructionClass,
+    pub(crate) dynamic_memory: bool,
+    pub(crate) ebpf: bool,
+    pub(crate) float: bool,
+    pub(crate) heap: bool,
+    pub(crate) memory_effect: bool,
+    pub(crate) nonstatic_memory: bool,
+    pub(crate) syscall: bool,
+    pub(crate) verilog: bool,
 }
 
 impl InstructionFacts {
@@ -398,7 +398,7 @@ pub(super) fn validate_static_memory_upper(
 
 #[cfg(test)]
 mod tests {
-    use super::{
+    use crate::capability::facts::{
         BACKEND_NATIVE, BACKEND_RUST, BACKEND_WASM, InstructionFacts,
         memory_backends,
     };

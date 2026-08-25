@@ -17,7 +17,7 @@ use crate::{
     GuestMemory, Interpreter, Limits, LinearMemory, UnsupportedHost, Value,
 };
 
-use super::{
+use crate::wasm::{
     WasmArtifact, WasmMemoryProtection, derive_static_memory, model,
     protection_plan,
 };

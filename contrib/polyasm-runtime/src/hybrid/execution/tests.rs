@@ -13,9 +13,12 @@ use crate::{
     UnsupportedHost, Value,
 };
 
-use super::super::test_support::*;
 use super::super::*;
-use super::{GraphInstruction, record_visit, scope_for};
+use crate::hybrid::execution::{GraphInstruction, record_visit, scope_for};
+use crate::hybrid::test_support::{
+    EffectAwareFailingExecutor, ReceiveHost, RecordingExecutor, cost, costs,
+    executor, explicit_function,
+};
 
 #[test]
 fn visit_counter_overflow_fails_closed() {

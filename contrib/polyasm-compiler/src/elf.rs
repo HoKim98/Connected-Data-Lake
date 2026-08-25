@@ -184,7 +184,7 @@ pub(crate) use elf64_sections;
 
 #[cfg(all(test, feature = "cranelift"))]
 mod tests {
-    use super::object;
+    use crate::elf::object;
     use crate::target::NativeArchitecture;
 
     #[test]

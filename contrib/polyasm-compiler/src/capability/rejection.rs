@@ -4,7 +4,7 @@ use alloc::vec::Vec;
 
 use crate::graph::BlockId;
 
-use super::{Capability, Rejection, RejectionReason};
+use crate::capability::{Capability, Rejection, RejectionReason};
 
 #[derive(Default)]
 pub(super) struct RejectionCollector {
@@ -44,7 +44,7 @@ impl RejectionCollector {
 
 #[cfg(test)]
 mod tests {
-    use super::RejectionCollector;
+    use crate::capability::rejection::RejectionCollector;
     use crate::capability::{Capability, RejectionReason};
 
     #[test]

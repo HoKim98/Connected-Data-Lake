@@ -408,9 +408,7 @@ benchmark or a paper-scenario performance result.
 
 The equivalent convenience recipes are `just polyasm-target-build`,
 `just polyasm-target-run`, and `just polyasm-target-test`; they do not install a
-runner or wrapper. `just validate-polyasm` is the repository's broader gate,
-but its existence is not evidence of a successful current run. The current
-validation status and immutable scenario blockers are recorded below.
+runner or wrapper. `just validate-polyasm` is the repository's broader gate.
 The [eligible](docs/ebpf-eligible.md) and
 [ineligible](docs/ebpf-ineligible.md) eBPF tutorials independently cover
 accepted panic-free examples, the working local raw-pointer proof and artifact,
@@ -1506,71 +1504,6 @@ order re-derive separate medians. Every qemu row is
 `emulated-comparative-only`: qemu wall-clock time is not native performance
 evidence, and matching native AArch64/RISC-V64 raw samples remain required.
 
-The command is the intended aggregate gate. Its presence does not establish a
-successful run, and no current result is credited unless the corresponding
-source, artifact, execution receipts, oracle, and timing rows were all checked
-independently. The latest independent audit, on 2026-08-16, established these
-lower-level results:
-
-- The fresh PolyASM compiler emitted the dedicated positive, negative, closure,
-  and statement diagnostics for the independently passing cases. The exact
-  local raw-pointer example passes its debug `Always` obligations with rustc's
-  null and alignment checks enabled. Its release artifact preserves the signed
-  `I32` call boundary without `PortableFallback`; the focused gate obtains `42`
-  from the internal user-space eBPF machine and joins the same source-anchored
-  block through the privileged kernel eBPF lane. Byte-order checks rejected
-  unspecified and native-endian casts, although one escaped-pointer diagnostic
-  is currently anchored to the return terminator rather than the original cast.
-- The internal user-space eBPF suite passed its 13 strict tests, all 313 pinned
-  upstream positive programs, and all 60 pinned negative outcomes at their
-  defined boundary. This is separate from privileged Linux loading.
-- The internal Verilog parser/emulator passed 18 unit tests and seven independent
-  Icarus differential tests. Icarus is a test oracle, not a production
-  dependency.
-- Fixed pinned memory, W^X JIT mappings, and JIT call arities zero through eight
-  passed their focused tests. The Wasm guard-removal A/B test preserved output
-  and observed fewer guards and lower time in both its full invocation and
-  microbenchmark. These internal benchmarks are not paper-scenario results.
-
-The aggregate gate and the three unchanged paper workloads are not currently
-green. Their exact blockers are deliberately reported instead of being replaced
-with fixtures, semantic reimplementations, or generated success records:
-
-- **Connected Data Lake Q6.** The pinned `ring` path now names the identical
-  isolated snapshot at `../../3rd/contrib/ring`; that supply-chain prerequisite
-  alone is not a build result. The guest manifest still hard-enables
-  `wasm-direct-core/std` and `wasm-direct-http`'s `serde-urlencoded` surface, so
-  the unchanged dependency graph is not a PolyASM `no_std` graph. A previously
-  produced Wasm artifact exported `lakehouse::q-6` while the runner requested
-  `lakehouse`/`q6`; a temporary export-name-only experiment returned the
-  deterministic oracle `170000`, but that adapter was not the unchanged artifact
-  and is not credited. No fresh unchanged Wasm or PolyASM Q6 execution is
-  established.
-- **ePipe.** The immutable scenario source first reaches an incorrect
-  `serde_core` endian rejection under the PolyASM target. Beyond that point it
-  refers to `AnonymousNodeInstance`, `Grep`, `Interpolate`, `FdSrc`, `FdSink`, and
-  `FileSrc` APIs that the current core does not expose in that form. Its current
-  Wasm build also fails the same source/API feature boundary. No unchanged
-  PolyASM/Wasm pair has therefore executed, and no PolyASM-versus-Wasmtime
-  throughput comparison has been made.
-- **S3.** All 11 unchanged guest packages were attempted independently with the
-  PolyASM target; none built. Six have hard-`std` chains: `bucket-get`
-  (`serde-urlencoded` plus XML), `object-delete` (XML), `object-post`
-  (`serde-urlencoded`), `object-put` (XML), `root-get` (XML), and `root-post`
-  (`serde-urlencoded` plus XML). The other five stop at the `yoke` generic-call
-  endian false positive. The current nightly `wasm32-unknown-unknown` baseline
-  also fails in the shared `cdl` graph because of `uuid` RNG/`std` configuration
-  and a duplicate panic implementation. There is no runnable baseline/candidate
-  pair, so neither the 10 reachable artifacts, `object-post`, the request matrix,
-  nor the Q6 50-path comparison is credited as executed.
-
-The immutable Q6, ePipe, and S3 sources and their scenario scripts were not
-modified. Consequently there is currently no correctness-parity conclusion and
-no equal-or-better performance conclusion for those paper scenarios. The
-gateway's conservative bounds and the campaign scripts remain implementation
-intent until the unchanged artifacts build and the full forward/reverse
-campaigns pass on the same host.
-
 ### The Wasmtime comparison path
 
 The ePipe comparison is defined by its artifacts, not by a script.
@@ -1620,8 +1553,8 @@ median. Around both campaigns the gate audits each binary's normal dependency
 closure and `ldd` output for an external WebAssembly or Tier 1 runtime and
 traces the PolyASM process for any `execve` that escapes the internal runtime.
 
-That is the path and its policy. It is not a result. No measurement from either
-campaign is recorded in this guide, and the blockers listed above still stand.
+That is the path and its policy. No measurement from either campaign is
+recorded in this guide.
 
 The individual crate commands are:
 

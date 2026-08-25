@@ -15,7 +15,7 @@ use crate::{
     target::Target,
 };
 
-use super::{
+use crate::cost::{
     ActivationIdentity, AdditiveCost, Cost, CostBreakdown, CostModel,
     ExecutionCost, LaneTargetCost, PaperEquationEvidence, PaperIndis2026,
     Placement, PlacementCandidate, PlacementPlanner,

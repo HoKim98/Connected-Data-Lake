@@ -135,17 +135,17 @@ impl StaticElement for NvmeSrc {
         let device = PciDevice::open(pci_addr).await?;
         let device = nvme::NvmeDevice::init(device).await?;
         #[cfg(feature = "tracing")]
-        tracing::info!("[OK] NvmeDevice::init");
+        ::tracing::info!("[OK] NvmeDevice::init");
 
         // identify the controller
         #[cfg(feature = "tracing")]
-        tracing::info!("[Ok] NVMeDevice::{:#?}", device.identify().await?);
+        ::tracing::info!("[Ok] NVMeDevice::{:#?}", device.identify().await?);
 
         // create a queue pair
         let mut queue = device.create_queue(queue_size).await?;
         let namespace = queue.alloc_namespace(nsid).await?.clone();
         #[cfg(feature = "tracing")]
-        tracing::info!("[OK] NvmeDevice::identify: {namespace:?}");
+        ::tracing::info!("[OK] NvmeDevice::identify: {namespace:?}");
 
         // link a buffer
         let buf = sink.to_dma_buf();

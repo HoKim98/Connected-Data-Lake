@@ -9,7 +9,7 @@ use crate::{
     graph::{BlockId, Function},
 };
 
-use super::{
+use crate::partition::{
     closing::close_region,
     demand::conservative_visits,
     liveness::{Liveness, registers},

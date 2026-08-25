@@ -11,7 +11,7 @@ use crate::{
     hybrid::RuntimePlanReplacement,
 };
 
-use super::{
+use crate::feedback::{
     replacement::global_replacements_with_roots,
     types::{AdaptiveError, AdaptiveUpdate, invalid_feedback},
 };
@@ -19,7 +19,7 @@ use super::{
 /// Connects normalized runtime profiles to a live hybrid executor.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RuntimeOptimizer {
-    pub(super) feedback: CompilerFeedback,
+    pub(crate) feedback: CompilerFeedback,
 }
 
 impl RuntimeOptimizer {

@@ -681,7 +681,7 @@ mod tests {
         SyscallBuffer, SyscallRequest, TransferDescriptor, UnsupportedHost,
     };
 
-    use super::{EbpfUserSpaceExecutor, Machine, candidate_rejection};
+    use crate::ebpf::{EbpfUserSpaceExecutor, Machine, candidate_rejection};
 
     const MESSAGE: &[u8; 8] = b"transfer";
 

@@ -162,7 +162,7 @@ const fn digit(byte: u8) -> Option<u8> {
 mod tests {
     use polyasm::SourceLanguage;
 
-    use super::{LiteralType, parse};
+    use crate::literal::{LiteralType, parse};
 
     #[test]
     fn language_bases_and_suffixes_are_normalized() {

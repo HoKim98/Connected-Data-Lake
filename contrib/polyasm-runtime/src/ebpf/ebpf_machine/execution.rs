@@ -1,10 +1,10 @@
 use crate::error::{ErrorKind, Result};
 
-use super::super::isa::{
+use crate::ebpf::ebpf_machine::{model::Machine, validation::decode};
+use crate::ebpf::isa::{
     BPF_ALU, BPF_ALU64, BPF_CLASS, BPF_DW, BPF_IMM, BPF_JMP, BPF_JMP32, BPF_LD,
     BPF_LDX, BPF_ST, BPF_STX,
 };
-use super::{model::Machine, validation::decode};
 
 impl<'code, 'context> Machine<'code, 'context> {
     pub(super) fn run_inner(&mut self) -> Result<(u64, usize)> {

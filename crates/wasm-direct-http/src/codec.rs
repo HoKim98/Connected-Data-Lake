@@ -81,7 +81,7 @@ impl fmt::Display for Error {
     }
 }
 
-impl core::error::Error for Error {}
+impl ::core::error::Error for Error {}
 
 impl ::serde::de::Error for Error {
     #[inline]

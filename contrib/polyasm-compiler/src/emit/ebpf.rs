@@ -15,14 +15,14 @@ use crate::{
 };
 
 use self::lowering::{lower_program, lower_user_program};
-use super::ebpf_elf as elf;
+use crate::emit::ebpf_elf as elf;
 
 pub use self::encoding::{
     EbpfInstruction, EbpfProgramKind, USER_EBPF_LOAD_BIG_HELPER,
     USER_EBPF_LOAD_HELPER, USER_EBPF_STORE_BIG_HELPER, USER_EBPF_STORE_HELPER,
 };
 pub(crate) use self::validation::{validate_program, validate_user_program};
-pub use super::ebpf_abi::{
+pub use crate::emit::ebpf_abi::{
     USER_EBPF_FIRST_PARAMETER_REGISTER, USER_EBPF_MAX_PARAMETERS,
     USER_EBPF_RESULT_REGISTER, UserEbpfAbi,
 };

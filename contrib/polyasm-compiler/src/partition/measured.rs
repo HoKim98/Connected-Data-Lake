@@ -3,7 +3,7 @@ use crate::{
     feedback::MeasuredRegionCounter,
 };
 
-use super::model::GraphPlan;
+use crate::partition::model::GraphPlan;
 
 pub fn apply_measured_region_counters(
     graphs: &mut [GraphPlan],

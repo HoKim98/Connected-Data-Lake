@@ -733,7 +733,7 @@ fn main() -> Result<()> {
 mod tests {
     use std::{str::FromStr, time::Duration};
 
-    use super::{ENGINE_LABEL, Kind, percentile};
+    use crate::{ENGINE_LABEL, Kind, percentile};
 
     #[cfg(feature = "polyasm")]
     #[test]

@@ -10,29 +10,29 @@ pub(super) const GUEST_BASE: u64 = 0x0000_0001_0000_0000;
 pub(super) const STACK_BASE: u64 = 0x4000_0000_0000_0000;
 
 pub(in crate::ebpf) struct Machine<'code, 'context> {
-    pub(super) block: u32,
-    pub(super) call_depth: usize,
-    pub(super) code: &'code [u8],
-    pub(super) conformance: bool,
-    pub(super) context: RegionContext<'context>,
-    pub(super) frames: [CallFrame; MAX_CALL_DEPTH],
-    pub(super) guest_guard_checks: usize,
-    pub(super) initialized: [bool; NUM_REGISTERS],
-    pub(super) input_len: usize,
-    pub(super) pc: usize,
-    pub(super) registers: [u64; NUM_REGISTERS],
-    pub(super) remaining: usize,
-    pub(super) stack: [u8; STACK_STORAGE_BYTES],
-    pub(super) stack_initialized: [bool; STACK_STORAGE_BYTES],
-    pub(super) static_guest_memory: bool,
+    pub(crate) block: u32,
+    pub(crate) call_depth: usize,
+    pub(crate) code: &'code [u8],
+    pub(crate) conformance: bool,
+    pub(crate) context: RegionContext<'context>,
+    pub(crate) frames: [CallFrame; MAX_CALL_DEPTH],
+    pub(crate) guest_guard_checks: usize,
+    pub(crate) initialized: [bool; NUM_REGISTERS],
+    pub(crate) input_len: usize,
+    pub(crate) pc: usize,
+    pub(crate) registers: [u64; NUM_REGISTERS],
+    pub(crate) remaining: usize,
+    pub(crate) stack: [u8; STACK_STORAGE_BYTES],
+    pub(crate) stack_initialized: [bool; STACK_STORAGE_BYTES],
+    pub(crate) static_guest_memory: bool,
 }
 
 #[derive(Copy, Clone)]
 pub(super) struct CallFrame {
-    pub(super) initialized: [bool; 4],
-    pub(super) registers: [u64; 4],
-    pub(super) return_pc: usize,
-    pub(super) stack_pointer: u64,
+    pub(crate) initialized: [bool; 4],
+    pub(crate) registers: [u64; 4],
+    pub(crate) return_pc: usize,
+    pub(crate) stack_pointer: u64,
 }
 
 impl CallFrame {

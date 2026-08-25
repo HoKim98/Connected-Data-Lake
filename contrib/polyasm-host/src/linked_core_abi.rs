@@ -48,14 +48,11 @@ where
     ///
     /// A guest names its return slot in either of the two regions a
     /// [`PortableGuestMemory`] serves: the fixed linear allocation, or the
-    /// private PolyASM stack the calling frame owns. Only the fixed
-    /// allocation was accepted here, so an ordinary stack-resident local --
-    /// what `pipe::close` passes on an early-error path -- failed with
-    /// `MemoryUnavailable` before its call was even attempted. Both are
-    /// resolved now, each re-proved against its own base, and which one served
-    /// the slot is reported in [`Self::stack`] so a caller whose result may be
-    /// stored after this dispatch returns can refuse the stack, which is
-    /// reused the moment the frame naming it leaves.
+    /// private PolyASM stack the calling frame owns. Both are resolved here,
+    /// each re-proved against its own base, and which one served the slot is
+    /// reported in [`Self::stack`] so a caller whose result may be stored
+    /// after this dispatch returns can refuse the stack, which is reused the
+    /// moment the frame naming it leaves.
     fn prepare(
         ret_offset: u64,
         guest_ranges: &[(usize, u64)],

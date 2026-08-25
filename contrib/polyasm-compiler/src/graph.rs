@@ -1118,7 +1118,7 @@ impl Default for Module {
 mod tests {
     use alloc::vec;
 
-    use super::{
+    use crate::graph::{
         BasicBlock, Function, Immediate, Instruction, Signature, Terminator,
         ValueType,
     };

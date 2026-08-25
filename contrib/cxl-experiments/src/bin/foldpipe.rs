@@ -235,7 +235,7 @@ fn crc32c_hw_available() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse4.2")]
 unsafe fn crc32c_hw(h: u64, bytes: &[u8]) -> u64 {
-    use std::arch::x86_64::{_mm_crc32_u64, _mm_crc32_u8};
+    use std::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
     let mut crc = (h as u32) as u64;
     let mut chunks = bytes.chunks_exact(8);
     for c in chunks.by_ref() {
@@ -842,9 +842,9 @@ fn main() {
 mod tests {
     use std::os::fd::AsRawFd;
 
-    use super::{
-        listener_from_inherited_fd, parse_inherited_listener_fd, parse_run_tag,
-        requested_buffer_bytes, BufferRequestError,
+    use crate::{
+        BufferRequestError, listener_from_inherited_fd,
+        parse_inherited_listener_fd, parse_run_tag, requested_buffer_bytes,
     };
 
     #[test]

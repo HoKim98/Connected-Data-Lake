@@ -7,9 +7,7 @@ use wasm_direct_core::{
     default::TryDefault, edma::tokio::LocalTokio, fd::AsRawFd,
     runtime::LocalRuntime,
 };
-use wasm_direct_http::{
-    HttpClient, HttpHandle, HttpRoutePattern, StatelessHttpServer,
-};
+use wasm_direct_http::{HttpClient, HttpHandle, HttpRoutePattern, HttpServer};
 
 #[inline(always)]
 fn block_on_rt(f: impl FnOnce()) {
@@ -39,7 +37,7 @@ fn bench_ping_pong(c: &mut Criterion) {
                 LocalRuntime::block_on_over_guard(async move {
                     // bind
                     let mut server =
-                        StatelessHttpServer::bind(addr, backlog).await.unwrap();
+                        HttpServer::bind(addr, backlog).await.unwrap();
 
                     // register
                     let route = HttpRoutePattern::from_static(path);

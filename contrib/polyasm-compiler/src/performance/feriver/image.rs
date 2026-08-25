@@ -1,4 +1,4 @@
-use super::{FeriverWorkload, RV32_MEMORY_BYTES};
+use crate::performance::feriver::{FeriverWorkload, RV32_MEMORY_BYTES};
 
 const MAX_PROGRAM_WORDS: usize = 192;
 const MD5_OUTPUT: usize = 768;
@@ -657,7 +657,7 @@ const MD5_SHIFTS: [u8; 64] = [
 
 #[cfg(test)]
 mod tests {
-    use super::{FeriverWorkload, MD5_OUTPUT};
+    use crate::performance::feriver::image::{FeriverWorkload, MD5_OUTPUT};
 
     #[test]
     fn images_are_real_rv32i_words_with_a_halt_instruction() {

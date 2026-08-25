@@ -78,7 +78,7 @@ pub struct Rejection {
 
 #[cfg(test)]
 mod tests {
-    use super::Capability;
+    use crate::capability::model::Capability;
 
     #[test]
     fn assigns_one_bit_to_each_capability() {

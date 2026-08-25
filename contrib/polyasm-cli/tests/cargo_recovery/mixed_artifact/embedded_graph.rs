@@ -1,6 +1,10 @@
-use crate::test_support::*;
+use crate::test_support::{
+    BTreeMap, BinaryOperator, ByteOrder, GraphInstruction, GraphTerminator,
+    GraphValueType, Immediate, MemoryAddress, MemoryWidth, Operand,
+    UnaryOperator,
+};
 
-use super::scope_contract::direct_source_function_index;
+use crate::mixed_artifact::scope_contract::direct_source_function_index;
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) enum OperationAnchor {
@@ -73,9 +77,9 @@ impl OperationAnchor {
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) struct SourceBlockIdentity {
-    pub(super) entry_block: u32,
-    pub(super) source_block: u32,
-    pub(super) source_function: u32,
+    pub(crate) entry_block: u32,
+    pub(crate) source_block: u32,
+    pub(crate) source_function: u32,
 }
 
 struct EmbeddedFunctionMatcher<'graph> {

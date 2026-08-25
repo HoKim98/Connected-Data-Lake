@@ -1,6 +1,6 @@
 use core::mem::size_of;
 
-use super::feriver::{
+use crate::performance::feriver::{
     CHECKPOINT_CAPACITY, DualModelVerifier, RV32_STATE_WORDS,
 };
 
@@ -121,7 +121,7 @@ pub const FERIVER_ARCHITECTURE: VerificationArchitecture =
 
 #[cfg(test)]
 mod tests {
-    use super::{
+    use crate::performance::architecture::{
         DualModelVerifier, FERIVER_ARCHITECTURE,
         POLYASM_VERIFICATION_ARCHITECTURE,
     };

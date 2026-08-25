@@ -25,7 +25,7 @@ use crate::{
     wasm::{self, WasmArtifact},
 };
 
-use super::{
+use crate::hybrid::{
     HybridExecutor, RegionContext, RegionExecutor, execution::snapshot,
     execution_scope, invalid_module, plan_transaction::region_fallback,
     validate_outputs,

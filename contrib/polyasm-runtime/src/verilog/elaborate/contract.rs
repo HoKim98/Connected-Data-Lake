@@ -6,15 +6,13 @@ use polyasm_compiler::graph::{Function, ValueType};
 
 use crate::Result;
 
-use super::{
-    super::{
-        model::EmittedDesign,
-        syntax::{Direction, Item, Module, NetKind},
-    },
-    support::{
+use crate::verilog::{
+    elaborate::support::{
         identifier, indexed_name, indexed_register, invalid, port,
         port_matches, range_width, register,
     },
+    model::EmittedDesign,
+    syntax::{Direction, Item, Module, NetKind},
 };
 
 pub(super) fn verify_design(

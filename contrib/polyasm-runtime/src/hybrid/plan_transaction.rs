@@ -32,7 +32,7 @@ use crate::{
     wasm::WasmArtifact,
 };
 
-use super::{
+use crate::hybrid::{
     ExecutionIdentity, ExecutionStats, FunctionPlan, HybridExecutor,
     RegionExecutor, RegionPreparation, RuntimePlanReplacement,
     UnsupportedRegionExecutor, execution_scope, invalid_module,
@@ -463,7 +463,9 @@ where
                     preparations.push(RegionPreparation {
                         activation: region.placement().activation.clone(),
                         block: region.block(),
-                        candidates: region.candidates().to_vec(),
+                        candidates: ::alloc::sync::Arc::from(
+                            region.candidates(),
+                        ),
                         device: region.placement().device.clone(),
                         function: function as u32,
                         identity: ExecutionIdentity {
@@ -704,7 +706,9 @@ where
                     preparations.push(RegionPreparation {
                         activation: region.placement().activation.clone(),
                         block: region.block(),
-                        candidates: region.candidates().to_vec(),
+                        candidates: ::alloc::sync::Arc::from(
+                            region.candidates(),
+                        ),
                         device: region.placement().device.clone(),
                         function: function as u32,
                         identity: ExecutionIdentity {

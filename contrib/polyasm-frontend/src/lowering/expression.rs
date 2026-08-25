@@ -13,7 +13,7 @@ use crate::{
     ir::{Instruction, Register},
 };
 
-use super::{FunctionLowerer, Value};
+use crate::lowering::{FunctionLowerer, Value};
 
 impl FunctionLowerer<'_> {
     pub(super) fn lower_expression_statement(

@@ -10,7 +10,7 @@ use crate::{
     hybrid::RuntimePlanReplacement,
 };
 
-use super::{
+use crate::feedback::{
     optimizer::RuntimeOptimizer,
     replacement::global_replacements,
     types::{AdaptiveError, AdaptiveUpdate, invalid_feedback},

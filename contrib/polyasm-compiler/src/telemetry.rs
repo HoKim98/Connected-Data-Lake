@@ -200,7 +200,7 @@ mod tests {
     use alloc::{format, string::String, vec, vec::Vec};
     use core::convert::Infallible;
 
-    use super::{
+    use crate::telemetry::{
         DeviceStream, ExternalMetrics, KernelProbeMetrics, MetricStream,
         OpenTelemetryRelay, collect_devices, collect_metrics,
         dra::{

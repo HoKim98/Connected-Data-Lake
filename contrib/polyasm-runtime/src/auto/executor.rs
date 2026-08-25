@@ -17,7 +17,7 @@ use crate::{
     hybrid::{ExecutionIdentity, validate_outputs},
 };
 
-use super::{
+use crate::auto::{
     AUTO_VERILOG_EMULATOR_DEVICE, BackendExecution, Tier1RegionExecutor,
     invalid_module, unsupported,
 };

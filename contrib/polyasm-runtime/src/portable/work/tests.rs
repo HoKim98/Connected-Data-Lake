@@ -1116,7 +1116,7 @@ fn a_supplied_placement_environment_publishes_exact_region_identities() {
     assert_eq!(work.start(), GuestPoll::Ready);
     let mut observable = 0_usize;
     for prepared in work.region_preparations() {
-        for candidate in &prepared.candidates {
+        for candidate in prepared.candidates.iter() {
             // A reference-only lane prices a complete guest path, never this
             // closed region, so it stays unobservable by construction.
             if candidate.reference_only {
@@ -1566,7 +1566,7 @@ fn actual_non_wasm_work_lifecycle_joins_coordinator_and_backend_receipts() {
     let mut activations = Vec::new();
     let mut observations = Vec::new();
     for prepared in discovered.region_preparations() {
-        for candidate in &prepared.candidates {
+        for candidate in prepared.candidates.iter() {
             let Some(region) = candidate.region_telemetry.clone() else {
                 continue;
             };
@@ -2509,14 +2509,14 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         assert!(forged_reference.verify().is_err());
     }
     let mut selected_nonreference = invocation.clone();
-    Arc::make_mut(&mut selected_nonreference.preparations)
+    let forged = Arc::make_mut(&mut selected_nonreference.preparations)
         .iter_mut()
         .find(|prepared| {
             prepared.function == selected_reference.0
                 && prepared.block == selected_reference.1
         })
-        .unwrap()
-        .candidates
+        .unwrap();
+    Arc::make_mut(&mut forged.candidates)
         .iter_mut()
         .find(|candidate| candidate.activation == selected_reference.2)
         .unwrap()
@@ -2561,13 +2561,13 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
             })
             .unwrap();
         let mut forged_available = invocation.clone();
-        Arc::make_mut(&mut forged_available.preparations)
+        let forged = Arc::make_mut(&mut forged_available.preparations)
             .iter_mut()
             .find(|prepared| {
                 prepared.function == *function && prepared.block == *block
             })
-            .unwrap()
-            .candidates
+            .unwrap();
+        Arc::make_mut(&mut forged.candidates)
             .iter_mut()
             .find(|candidate| candidate.activation == *activation)
             .unwrap()
@@ -2604,14 +2604,14 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         .next()
         .unwrap();
     let mut unavailable_wasm = invocation.clone();
-    Arc::make_mut(&mut unavailable_wasm.preparations)
+    let forged = Arc::make_mut(&mut unavailable_wasm.preparations)
         .iter_mut()
         .find(|prepared| {
             prepared.function == wasm_environment_candidate.0
                 && prepared.block == wasm_environment_candidate.1
         })
-        .unwrap()
-        .candidates
+        .unwrap();
+    Arc::make_mut(&mut forged.candidates)
         .iter_mut()
         .find(|candidate| candidate.activation == wasm_environment_candidate.2)
         .unwrap()
@@ -2638,14 +2638,14 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
             })
             .unwrap();
     let mut non_wasm_reference = invocation.clone();
-    Arc::make_mut(&mut non_wasm_reference.preparations)
+    let forged = Arc::make_mut(&mut non_wasm_reference.preparations)
         .iter_mut()
         .find(|prepared| {
             prepared.function == *telemetry_function
                 && prepared.block == *telemetry_block
         })
-        .unwrap()
-        .candidates
+        .unwrap();
+    Arc::make_mut(&mut forged.candidates)
         .iter_mut()
         .find(|candidate| candidate.activation == *telemetry_activation)
         .unwrap()

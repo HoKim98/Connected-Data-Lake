@@ -98,7 +98,7 @@ impl<const SAMPLES: usize> VerificationCampaign<SAMPLES> {
 
 #[cfg(test)]
 mod tests {
-    use super::{
+    use crate::performance::throughput::{
         FERIVER_PEAK_INSTRUCTIONS_PER_SECOND, VerificationCampaign,
         VerificationThroughput,
     };

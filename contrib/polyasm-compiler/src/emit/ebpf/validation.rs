@@ -11,7 +11,7 @@ use crate::{
     },
 };
 
-use super::{
+use crate::emit::ebpf::{
     UserEbpfAbi,
     encoding::{EbpfProgramKind, STACK_BYTES},
     lowering::{lower_program, lower_user_program},

@@ -1,14 +1,14 @@
 use crate::error::{ErrorKind, Result};
 
-use super::super::isa::{
-    self, BPF_ADD, BPF_AND, BPF_ATOMIC, BPF_CMPXCHG, BPF_FETCH, BPF_LDX,
-    BPF_MEM, BPF_MEMSX, BPF_ST, BPF_STX, BPF_XCHG, BPF_XOR, Instruction,
-};
-use super::{
+use crate::ebpf::ebpf_machine::{
     model::{
         GUEST_BASE, Machine, STACK_BASE, STACK_BYTES, STACK_STORAGE_BYTES,
     },
     validation::decode,
+};
+use crate::ebpf::isa::{
+    self, BPF_ADD, BPF_AND, BPF_ATOMIC, BPF_CMPXCHG, BPF_FETCH, BPF_LDX,
+    BPF_MEM, BPF_MEMSX, BPF_ST, BPF_STX, BPF_XCHG, BPF_XOR, Instruction,
 };
 
 #[derive(Clone)]

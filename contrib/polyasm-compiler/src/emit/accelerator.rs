@@ -950,7 +950,9 @@ mod tests {
         string::String,
     };
 
-    use super::{CudaEmitter, DpaEmitter, P4Emitter, PtxEmitter};
+    use crate::emit::accelerator::{
+        CudaEmitter, DpaEmitter, P4Emitter, PtxEmitter,
+    };
     use crate::{
         capability::{AnalysisHints, Capability, FunctionAnalyzer},
         graph::{

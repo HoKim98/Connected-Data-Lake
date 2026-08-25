@@ -201,7 +201,7 @@ mod tests {
         Value, WasmArtifact,
     };
 
-    use super::{FixedMemory, MemoryLayout};
+    use crate::fixed::{FixedMemory, MemoryLayout};
 
     struct RelocatingMemory {
         active: usize,

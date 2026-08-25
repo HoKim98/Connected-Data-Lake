@@ -7,7 +7,7 @@ use crate::{
     graph::{BinaryOperator, Instruction, UnaryOperator, ValueType},
 };
 
-use super::{
+use crate::emit::canonical::{
     effect::byte_order,
     value::{
         decode_load, decode_operand_as, decode_store, float_comparison,

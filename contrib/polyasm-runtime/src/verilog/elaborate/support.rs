@@ -6,7 +6,7 @@ use polyasm_compiler::graph::ValueType;
 
 use crate::{ErrorKind, Result};
 
-use super::super::{
+use crate::verilog::{
     failure,
     parser::parse_expression as parse_expected_expression,
     syntax::{

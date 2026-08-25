@@ -14,7 +14,7 @@ use polyasm_compiler::{
 
 use crate::{ErrorKind, GuestMemory, LinearMemory, Value};
 
-use super::{VerilogEmulator, elaborate, lexer::Lexer};
+use crate::verilog::{VerilogEmulator, elaborate, lexer::Lexer};
 
 #[test]
 fn executes_the_complete_combinational_subset_with_static_cycles() {

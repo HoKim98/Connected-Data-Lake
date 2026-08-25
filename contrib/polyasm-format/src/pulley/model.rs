@@ -241,15 +241,15 @@ impl Relocation {
 /// production build compiles this block.
 #[cfg(test)]
 impl Relocation {
-    pub(super) fn set_name(&mut self, name: &str) {
+    pub(crate) fn set_name(&mut self, name: &str) {
         self.name = String::from(name);
     }
 
-    pub(super) const fn set_offset(&mut self, offset: u32) {
+    pub(crate) const fn set_offset(&mut self, offset: u32) {
         self.offset = offset;
     }
 
-    pub(super) const fn set_target(&mut self, target: RelocationTarget) {
+    pub(crate) const fn set_target(&mut self, target: RelocationTarget) {
         self.target = target;
     }
 }
@@ -301,7 +301,7 @@ impl Function {
     /// without losing an encoded alignment. `verify` still rejects a record
     /// whose fields disagree.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn decoded(
+    pub(crate) fn decoded(
         name: String,
         linkage: Linkage,
         call_conv: CallConv,
@@ -410,23 +410,23 @@ impl Function {
 /// Test-only mutators that malform one function record at a time.
 #[cfg(test)]
 impl Function {
-    pub(super) fn push_param(&mut self, param: AbiParam) {
+    pub(crate) fn push_param(&mut self, param: AbiParam) {
         self.params.push(param);
     }
 
-    pub(super) fn relocation_mut(&mut self, index: usize) -> &mut Relocation {
+    pub(crate) fn relocation_mut(&mut self, index: usize) -> &mut Relocation {
         &mut self.relocations[index]
     }
 
-    pub(super) fn set_code(&mut self, code: Vec<u8>) {
+    pub(crate) fn set_code(&mut self, code: Vec<u8>) {
         self.code = code;
     }
 
-    pub(super) fn set_param(&mut self, index: usize, param: AbiParam) {
+    pub(crate) fn set_param(&mut self, index: usize, param: AbiParam) {
         self.params[index] = param;
     }
 
-    pub(super) fn set_relocations(&mut self, relocations: Vec<Relocation>) {
+    pub(crate) fn set_relocations(&mut self, relocations: Vec<Relocation>) {
         self.relocations = relocations;
     }
 }
@@ -512,15 +512,15 @@ impl Data {
 /// Test-only mutators that malform one data record at a time.
 #[cfg(test)]
 impl Data {
-    pub(super) fn relocation_mut(&mut self, index: usize) -> &mut Relocation {
+    pub(crate) fn relocation_mut(&mut self, index: usize) -> &mut Relocation {
         &mut self.relocations[index]
     }
 
-    pub(super) fn set_bytes(&mut self, bytes: Vec<u8>) {
+    pub(crate) fn set_bytes(&mut self, bytes: Vec<u8>) {
         self.bytes = bytes;
     }
 
-    pub(super) fn set_relocations(&mut self, relocations: Vec<Relocation>) {
+    pub(crate) fn set_relocations(&mut self, relocations: Vec<Relocation>) {
         self.relocations = relocations;
     }
 }
@@ -578,11 +578,11 @@ impl Image {
 /// Test-only borrows that reach one record of a malformed image.
 #[cfg(test)]
 impl Image {
-    pub(super) fn data_mut(&mut self, index: usize) -> &mut Data {
+    pub(crate) fn data_mut(&mut self, index: usize) -> &mut Data {
         &mut self.data[index]
     }
 
-    pub(super) fn function_mut(&mut self, index: usize) -> &mut Function {
+    pub(crate) fn function_mut(&mut self, index: usize) -> &mut Function {
         &mut self.functions[index]
     }
 }

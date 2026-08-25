@@ -1,33 +1,47 @@
 #[cfg(feature = "compiler")]
 use alloc::{boxed::Box, vec};
 
-use super::*;
+#[cfg(feature = "compiler")]
+use crate::portable::work::{
+    AdaptiveError, AdaptiveUpdate, AutoPlacement, BackendExecution,
+    BuiltinCost, CandidateAvailability, DemandRoot, DemandRootProvenance,
+    GlobalPlacementEvidence, HybridExecutor, LaneMeasurements,
+    MeasuredDemandSnapshot, MeasuredWorkBudget, MetricStream, ModuleId,
+    MonotonicClock, PlacementEnvironment, RegionExecution, RegionPreparation,
+    RuntimeOptimizer, Tier1RegionExecutor, WorkDemandState, Workload,
+    WorkloadGeometry, adaptive_runtime_error, missing_demand_bounds,
+};
+use crate::portable::work::{
+    Arc, Limits, LinearMemory, PortableArtifact, PortableGuestMemory,
+    PortableInstance, Result, Role, Vec, Work, WorkHost, invalid,
+    numeric_overflow,
+};
 
 pub(super) struct WorkEngineInput<H>
 where
     H: WorkHost,
 {
-    pub(super) artifact: Arc<PortableArtifact>,
+    pub(crate) artifact: Arc<PortableArtifact>,
     #[cfg(feature = "compiler")]
-    pub(super) bootstrap_reachability: Vec<u32>,
+    pub(crate) bootstrap_reachability: Vec<u32>,
     #[cfg(feature = "compiler")]
-    pub(super) cost: BuiltinCost,
+    pub(crate) cost: BuiltinCost,
     #[cfg(feature = "compiler")]
-    pub(super) demand: Option<WorkDemandState>,
+    pub(crate) demand: Option<WorkDemandState>,
     #[cfg(feature = "compiler")]
-    pub(super) domain: Option<Arc<::polyasm::Module>>,
+    pub(crate) domain: Option<Arc<::polyasm::Module>>,
     #[cfg(feature = "compiler")]
-    pub(super) environment: Option<PlacementEnvironment>,
+    pub(crate) environment: Option<PlacementEnvironment>,
     #[cfg(feature = "compiler")]
-    pub(super) geometry: Option<WorkloadGeometry>,
-    pub(super) host: H,
+    pub(crate) geometry: Option<WorkloadGeometry>,
+    pub(crate) host: H,
     #[cfg(feature = "compiler")]
-    pub(super) measurement_clock: Option<MonotonicClock>,
-    pub(super) memory: LinearMemory,
+    pub(crate) measurement_clock: Option<MonotonicClock>,
+    pub(crate) memory: LinearMemory,
     #[cfg(feature = "compiler")]
-    pub(super) snapshot: Option<MeasuredDemandSnapshot>,
+    pub(crate) snapshot: Option<MeasuredDemandSnapshot>,
     #[cfg(feature = "compiler")]
-    pub(super) workload: Workload,
+    pub(crate) workload: Workload,
 }
 
 #[cfg(feature = "compiler")]
@@ -36,7 +50,7 @@ where
     H: WorkHost,
 {
     cost: BuiltinCost,
-    pub(super) demand: WorkDemandState,
+    pub(crate) demand: WorkDemandState,
     executor: HybridExecutor<H, LinearMemory, Tier1RegionExecutor>,
     optimizer: RuntimeOptimizer,
     placement: AutoPlacement,

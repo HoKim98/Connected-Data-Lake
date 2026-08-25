@@ -8,8 +8,8 @@ use crate::{
     graph::{Function, ValueType},
 };
 
-use super::super::binary::push_u32_leb;
-use super::{
+use crate::emit::binary::push_u32_leb;
+use crate::emit::wasm::{
     instruction::{emit_instruction, emit_terminator},
     model::FunctionMarkers,
     value::{

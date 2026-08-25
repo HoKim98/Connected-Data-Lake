@@ -15,9 +15,9 @@ pub enum AdaptiveError<E> {
 /// One atomically committed JIT-like graph replanning decision.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct AdaptiveUpdate {
-    pub(super) affected_functions: Vec<u32>,
-    pub(super) invalidated_regions: usize,
-    pub(super) newest_sequence: u64,
+    pub(crate) affected_functions: Vec<u32>,
+    pub(crate) invalidated_regions: usize,
+    pub(crate) newest_sequence: u64,
 }
 
 impl AdaptiveUpdate {

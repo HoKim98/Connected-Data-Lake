@@ -1235,7 +1235,7 @@ mod runner_tests {
     use clap::Parser;
     use wasm_direct_core::error::ErrorKind;
 
-    use super::{Cli, Command, resolve_path_offset};
+    use crate::{Cli, Command, resolve_path_offset};
 
     #[test]
     fn path_suffix_offset_is_checked() {

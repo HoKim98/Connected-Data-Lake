@@ -639,7 +639,7 @@ mod shared_mapping_tests {
         const MIN_CHUNKS: usize = 8;
         const PAYLOAD: &[u8] = b"position-independent ePipe handoff";
 
-        let file = tempfile::tempfile().unwrap();
+        let file = ::tempfile::tempfile().unwrap();
         file.set_len(REGION_LEN as u64).unwrap();
         let creator_map =
             Mapping::shared_at(file.as_raw_fd(), REGION_LEN, CREATOR_ADDR);
@@ -699,7 +699,7 @@ mod shared_mapping_tests {
 
         assert_eq!(CREATOR_ADDR % CHUNK_SIZE, 0);
         assert_ne!(ATTACHER_ADDR % CHUNK_SIZE, 0);
-        let file = tempfile::tempfile().unwrap();
+        let file = ::tempfile::tempfile().unwrap();
         file.set_len(REGION_LEN as u64).unwrap();
         let creator_map =
             Mapping::shared_at(file.as_raw_fd(), REGION_LEN, CREATOR_ADDR);

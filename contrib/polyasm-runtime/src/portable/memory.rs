@@ -98,6 +98,15 @@ pub(crate) struct Memory<M> {
     stack: Vec<u8>,
     stack_address: usize,
     stack_bytes: usize,
+    /// Lowest private-stack offset any guest write has reached.
+    ///
+    /// The stack is entered at its top and grows down, so every byte a guest
+    /// can still observe from an earlier entry lies at or above this offset,
+    /// and nothing below it has ever been written. Clearing the stack for the
+    /// next entry therefore has to clear exactly this suffix; clearing the
+    /// whole eight-megabyte extent restated the same guarantee at the cost of
+    /// one full-extent `memset` per guest entry.
+    stack_dirty: usize,
 }
 
 /// Folds one read-modify-write over the value one atomic access observed.
@@ -353,6 +362,7 @@ where
             layout,
             linear,
             read_only: read_only.to_vec(),
+            stack_dirty: stack.len(),
             stack,
             stack_address,
             stack_bytes,
@@ -404,7 +414,8 @@ where
 
     pub(super) fn reset_stack(&mut self, function: u32, pc: u32) -> Result<()> {
         self.check_identity(function, pc)?;
-        self.stack.fill(0);
+        self.stack[self.stack_dirty..].fill(0);
+        self.stack_dirty = self.stack.len();
         Ok(())
     }
 
@@ -531,7 +542,12 @@ where
                 }
                 self.linear.as_mut_slice()[range].as_mut_ptr()
             }
-            Region::Stack(range) => self.stack[range].as_mut_ptr(),
+            Region::Stack(range) => {
+                if write {
+                    self.stack_dirty = self.stack_dirty.min(range.start);
+                }
+                self.stack[range].as_mut_ptr()
+            }
         };
         Ok(slot)
     }
@@ -660,7 +676,10 @@ where
                 }
                 Ok(&mut self.linear.as_mut_slice()[range])
             }
-            Region::Stack(range) => Ok(&mut self.stack[range]),
+            Region::Stack(range) => {
+                self.stack_dirty = self.stack_dirty.min(range.start);
+                Ok(&mut self.stack[range])
+            }
         }
     }
 }

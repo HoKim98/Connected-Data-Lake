@@ -97,7 +97,7 @@ impl FeriverWorkload {
 }
 
 macro_rules! feriver_error_rates {
-    ($($variant:ident => ($percent:literal, $interval:expr)),+ $(,)?) => {
+    ($($variant:ident => $percent:literal),+ $(,)?) => {
         /// DUT mismatch rates evaluated in FERIVer's figure 7.
         #[derive(Copy, Clone, Debug, Eq, PartialEq)]
         pub enum FeriverErrorRate {
@@ -114,10 +114,16 @@ macro_rules! feriver_error_rates {
             }
 
             /// Returns the deterministic DUT-fault interval, when enabled.
+            ///
+            /// Injecting one mismatch every `100 / percent` retired
+            /// instructions is what makes the observed rate equal the named
+            /// rate, so the cadence is derived from the percentage instead of
+            /// being tabulated next to it.
             #[inline]
             pub const fn mismatch_interval(self) -> Option<u64> {
-                match self {
-                    $(Self::$variant => $interval),+
+                match self.percent() as u64 {
+                    0 => None,
+                    percent => Some(PERCENT / percent),
                 }
             }
         }
@@ -131,11 +137,14 @@ macro_rules! feriver_error_rates {
     };
 }
 
+/// One whole part, so a percentage divides it into the fault cadence.
+const PERCENT: u64 = 100;
+
 feriver_error_rates! {
-    None => (0, None),
-    TenPercent => (10, Some(10)),
-    TwentyPercent => (20, Some(5)),
-    FiftyPercent => (50, Some(2)),
+    None => 0,
+    TenPercent => 10,
+    TwentyPercent => 20,
+    FiftyPercent => 50,
 }
 
 impl FeriverErrorRate {
@@ -150,7 +159,7 @@ impl FeriverErrorRate {
 
 #[cfg(test)]
 mod tests {
-    use super::{FERIVER_SCENARIOS, FeriverErrorRate};
+    use crate::performance::feriver::{FERIVER_SCENARIOS, FeriverErrorRate};
 
     #[test]
     fn covers_every_workload_and_error_rate() {

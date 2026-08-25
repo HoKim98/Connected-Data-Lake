@@ -13,7 +13,7 @@ use crate::{
     value::Value,
 };
 
-use super::{
+use crate::verilog::{
     failure,
     model::{EmittedDesign, EmittedInstruction, EmittedOperand},
 };

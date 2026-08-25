@@ -1,7 +1,7 @@
-use super::{
+use crate::portable::machine::{
     ErrorKind, FixedMemory, Instruction, PortableHost, Result, primary_index,
     secondary_index,
-    state::{Machine, failure, target},
+    state::{Machine, address, failure},
 };
 
 impl<'a, M, H> Machine<'a, M, H>
@@ -264,7 +264,7 @@ where
             1 => self.host_call(instruction, function)?,
             2 => self.set64(
                 instruction.regs[0],
-                u64::from(target(instruction, function)?),
+                u64::from(address(instruction, function)?),
             ),
             3 => self.set64(instruction.regs[0], self.fp),
             4 => self.set64(instruction.regs[0], u64::from(self.lr)),

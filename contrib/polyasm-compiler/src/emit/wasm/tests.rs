@@ -15,7 +15,9 @@ use crate::graph::{
     Terminator, UnaryOperator, ValueType,
 };
 
-use super::{ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION, WasmEmitter};
+use crate::emit::wasm::{
+    ATOMIC_SECTION, ENTRY_SECTION, SYSCALL_SECTION, WasmEmitter,
+};
 
 #[test]
 fn emits_import_free_fixed_memory_module() {

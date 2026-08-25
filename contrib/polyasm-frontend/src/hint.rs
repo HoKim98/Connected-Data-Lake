@@ -86,7 +86,7 @@ fn runtime_key(name: &str) -> u64 {
 mod tests {
     use polyasm::HintKind;
 
-    use super::{BranchPrediction, LoweredHint, runtime_key};
+    use crate::hint::{BranchPrediction, LoweredHint, runtime_key};
 
     #[test]
     fn invalid_machine_ranges_fail_closed() {

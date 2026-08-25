@@ -15,8 +15,11 @@ use crate::{
     target::Target,
 };
 
-use super::super::test_support::*;
 use super::super::*;
+use crate::cost::test_support::{
+    empty_report, fpga_environment, runtime_report, static_clock_report,
+    target_cost, user_ebpf_report,
+};
 
 #[test]
 fn external_ebpf_inventory_never_impersonates_kernel_or_user_lane() {

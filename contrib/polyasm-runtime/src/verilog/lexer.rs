@@ -313,7 +313,7 @@ mod tests {
 
     use alloc::vec::Vec;
 
-    use super::{Lexer, Token};
+    use crate::verilog::lexer::{Lexer, Token};
 
     fn tokens(source: &str) -> Vec<Token> {
         Lexer::new(source).map(|token| token.unwrap().1).collect()

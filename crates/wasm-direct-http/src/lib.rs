@@ -233,10 +233,8 @@ where
 {
     #[inline]
     fn default() -> Self {
-        Self {
-            slice: [0; CHUNK_SIZE],
-            len: T::ZERO,
-        }
+        // SAFETY: `Primitive: FromBytes`, so zero is valid for `T`.
+        unsafe { mem::MaybeUninit::<Self>::zeroed().assume_init() }
     }
 }
 
@@ -540,7 +538,7 @@ struct HttpState<T = usize, S = Http1Spec<T>> {
     buf_u64: NumBuffer<u64>,
     // tracing
     #[cfg(all(feature = "std", feature = "tracing"))]
-    timestamp: std::time::Instant,
+    timestamp: ::std::time::Instant,
 }
 
 impl<T> Default for HttpState<T>
@@ -583,7 +581,7 @@ impl<T> HttpState<T> {
             buf_u64: NumBuffer::new(),
             // tracing
             #[cfg(all(feature = "std", feature = "tracing"))]
-            timestamp: std::time::Instant::now(),
+            timestamp: ::std::time::Instant::now(),
         }
     }
 
@@ -647,7 +645,7 @@ impl<T> HttpState<T> {
 
     #[cfg(all(feature = "std", feature = "tracing"))]
     #[inline]
-    const fn set_timestamp(&mut self, timestamp: std::time::Instant) {
+    const fn set_timestamp(&mut self, timestamp: ::std::time::Instant) {
         self.timestamp = timestamp
     }
 }
@@ -1082,6 +1080,7 @@ where
 
         // reset
         buf.clear();
+        *chunk_mode = Default::default();
         *content_length = 0;
         *host = HttpBufSlice::null();
         *payload_used = 0;
@@ -1270,6 +1269,7 @@ where
 
         // reset
         buf.clear();
+        *chunk_mode = Default::default();
         *content_length = 0;
         *payload_used = 0;
 

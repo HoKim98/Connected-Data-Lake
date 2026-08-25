@@ -14,7 +14,7 @@ use crate::{
     literal::{self, LiteralType},
 };
 
-use super::{Conditional, Parser};
+use crate::parser::{Conditional, Parser};
 
 /// One binary precedence level and whether its operators may chain.
 struct Precedence {

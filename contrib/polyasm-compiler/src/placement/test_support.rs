@@ -20,7 +20,7 @@ use crate::{
     target::Target,
 };
 
-use super::ExecutionLane;
+use crate::placement::ExecutionLane;
 
 pub(super) const FPGA: &str = "xilinx-alveo-u250-250mhz";
 

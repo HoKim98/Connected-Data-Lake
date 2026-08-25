@@ -1,9 +1,7 @@
 use crate::error::{ErrorKind, Result};
 
-use super::super::isa::{
-    self, BPF_ALU, BPF_CLASS, BPF_MOV, BPF_X, Instruction,
-};
-use super::model::{Machine, NUM_REGISTERS};
+use crate::ebpf::ebpf_machine::model::{Machine, NUM_REGISTERS};
+use crate::ebpf::isa::{self, BPF_ALU, BPF_CLASS, BPF_MOV, BPF_X, Instruction};
 
 impl<'code, 'context> Machine<'code, 'context> {
     pub(super) fn alu(

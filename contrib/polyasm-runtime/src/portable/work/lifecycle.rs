@@ -1,4 +1,17 @@
-use super::*;
+#[cfg(feature = "compiler")]
+use crate::portable::work::{
+    AdaptiveError, AdaptiveUpdate, BackendExecution, CandidateAvailability,
+    DemandRootProvenance, GlobalPlacementEvidence, LaneMeasurements,
+    MeasuredDemandSnapshot, MetricStream, ModuleId, RegionExecution,
+    RegionPreparation, WorkExecutionEvidence, WorkExecutionSummary,
+    WorkInvocationEvidence, Workload, missing_demand_bounds,
+};
+use crate::portable::work::{
+    Arc, Error, ErrorKind, GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES,
+    GuestFutureLayout, GuestPoll, GuestWorkHandle, Layout, Limits, NO_LOCATION,
+    Result, Role, Vec, Work, WorkEngine, WorkHost, c_void, invalid,
+    numeric_overflow, ptr,
+};
 
 /// One allocated fixed-memory guest work implementing `GuestWorkHandle`.
 pub struct PolyasmWork<H>
@@ -567,26 +580,39 @@ where
 
     #[cfg(feature = "compiler")]
     fn record_execution(&mut self, function: u32, backend_before: usize) {
-        // Availability and preparations are the same values for every
-        // invocation of one committed plan, and a poll loop records one
-        // invocation per `Poll`, so cloning them per invocation grew the host
-        // heap without bound. Each is instead shared with the preceding
-        // invocation whenever that one still holds exactly the current
-        // contents, so what every invocation reports is unchanged and a new
-        // allocation is made only when the recorded value actually differs.
-        let previous = self.evidence.invocations.last();
-        let candidate_availability = share_slice(
-            previous.map(|invocation| &invocation.candidate_availability),
-            self.instance.candidate_availability(),
-        );
-        let demand_roots = self.instance.demand_roots().to_vec();
-        let placement = self.instance.placement_evidence().cloned();
+        // Availability is the same value for every invocation of one
+        // committed plan, and a poll loop records one invocation per `Poll`,
+        // so materializing it per invocation grew the host heap without
+        // bound. It is instead shared with the preceding invocation whenever
+        // that one belongs to the same committed plan.
+        //
+        // The plan epoch is what makes that sharing exact rather than
+        // hopeful: `plan_transaction` assigns `candidate_availability` and
+        // `plan_epoch` together and in no other place, so two invocations
+        // naming one epoch name one availability. Restating that by comparing
+        // the slices element by element cost a deep equality over every
+        // record on every recorded invocation and answered nothing the epoch
+        // had not.
+        //
+        // Preparations cannot be shared the same way and were never in fact
+        // shared: `begin_invocation` restamps every preparation's
+        // `identity.invocation_id`, so the deep comparison that guarded the
+        // sharing walked each region's whole candidate vector only to reach a
+        // field that differs by construction on every invocation.
         let module_id = self.instance.module_id();
         let plan_epoch = self.instance.plan_epoch();
-        let preparations = share_slice(
-            previous.map(|invocation| &invocation.preparations),
-            self.instance.region_preparations(),
-        );
+        let candidate_availability = match self
+            .evidence
+            .invocations
+            .last()
+            .filter(|invocation| invocation.plan_epoch == plan_epoch)
+        {
+            Some(invocation) => Arc::clone(&invocation.candidate_availability),
+            None => Arc::from(self.instance.candidate_availability()),
+        };
+        let preparations = Arc::from(self.instance.region_preparations());
+        let demand_roots = self.instance.demand_roots().to_vec();
+        let placement = self.instance.placement_evidence().cloned();
         let backend = self.instance.backend_executions();
         let backend = if backend_before <= backend.len() {
             backend[backend_before..].to_vec()
@@ -753,17 +779,6 @@ where
 ///
 /// Equality is the whole test, so the returned value is always exactly
 /// `current`; sharing changes only how many allocations one lifecycle keeps.
-#[cfg(feature = "compiler")]
-fn share_slice<T>(previous: Option<&Arc<[T]>>, current: &[T]) -> Arc<[T]>
-where
-    T: Clone + PartialEq,
-{
-    match previous {
-        Some(previous) if previous.as_ref() == current => Arc::clone(previous),
-        _ => Arc::from(current),
-    }
-}
-
 fn allocate<H>(
     instance: &mut WorkEngine<H>,
     function: u32,

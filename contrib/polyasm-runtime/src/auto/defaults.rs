@@ -19,9 +19,8 @@ use polyasm_compiler::{
 
 use crate::Result;
 
-use super::{
-    AutoPlacement, KERNEL_PACKET_BYTES_PER_VISIT, KERNEL_PACKET_NS_PER_VISIT,
-    OFFLOAD_BANDWIDTH_BYTES_PER_SECOND, PAPER_OFFLOAD_ELAPSED_NS,
+use crate::auto::{
+    AutoPlacement, KERNEL_PACKET_BYTES_PER_VISIT, PAPER_OFFLOAD_ELAPSED_NS,
     PAPER_SYNC_LATENCY_NS, PAPER_SYNC_SETUP_NS, invalid_module,
 };
 
@@ -67,14 +66,11 @@ impl AutoPlacement {
             )
             .requiring_region_telemetry(),
         );
-        model.insert(offload_target_cost(
-            Target::Ebpf,
-            PAPER_OFFLOAD_ELAPSED_NS,
-        ));
+        model.insert(local_target_cost(Target::Ebpf, PAPER_OFFLOAD_ELAPSED_NS));
         model.insert_lane(
             LaneTargetCost::new(
                 ExecutionLane::EbpfKernel,
-                kernel_target_cost(),
+                local_target_cost(Target::Ebpf, PAPER_OFFLOAD_ELAPSED_NS),
                 1,
                 "linux-kernel-raw-bpf-v1",
             )
@@ -114,7 +110,7 @@ impl AutoPlacement {
         model.insert_lane(
             LaneTargetCost::new(
                 ExecutionLane::OtherDevice,
-                offload_target_cost(Target::Ebpf, PAPER_OFFLOAD_ELAPSED_NS),
+                local_target_cost(Target::Ebpf, PAPER_OFFLOAD_ELAPSED_NS),
                 1,
                 "remote-link",
             )
@@ -131,7 +127,7 @@ impl AutoPlacement {
             )
             .requiring_region_telemetry(),
         );
-        model.insert(offload_target_cost(
+        model.insert(local_target_cost(
             target.clone(),
             PAPER_OFFLOAD_ELAPSED_NS,
         ));
@@ -157,7 +153,7 @@ impl AutoPlacement {
         model.insert_lane(
             LaneTargetCost::new(
                 ExecutionLane::VerilogDevice,
-                offload_target_cost(target.clone(), PAPER_OFFLOAD_ELAPSED_NS),
+                local_target_cost(target.clone(), PAPER_OFFLOAD_ELAPSED_NS),
                 1,
                 "remote-link",
             )
@@ -355,36 +351,6 @@ pub fn local_host_bound_environment(
     Ok(placement.environment().clone())
 }
 
-fn offload_target_cost(target: Target, ns_per_query: u64) -> TargetCost {
-    TargetCost {
-        target,
-        transfer: TransferCost::remote(
-            0,
-            Some(OFFLOAD_BANDWIDTH_BYTES_PER_SECOND),
-            0,
-        ),
-        execute: ExecutionCost {
-            setup_ns: 0,
-            ns_per_query,
-        },
-    }
-}
-
-fn kernel_target_cost() -> TargetCost {
-    TargetCost {
-        target: Target::Ebpf,
-        transfer: TransferCost::remote(
-            0,
-            Some(OFFLOAD_BANDWIDTH_BYTES_PER_SECOND),
-            0,
-        ),
-        execute: ExecutionCost {
-            setup_ns: 0,
-            ns_per_query: PAPER_OFFLOAD_ELAPSED_NS - KERNEL_PACKET_NS_PER_VISIT,
-        },
-    }
-}
-
 pub(super) fn local_target_cost(
     target: Target,
     ns_per_query: u64,
@@ -403,8 +369,8 @@ pub(super) fn local_target_cost(
 ///
 /// `RegionExecutionNsPerVisit` is end-to-end for this lane: it includes link
 /// transport, dispatch, and device execution for the exact region/workload.
-/// Keeping the configured transfer local/zero prevents the reference-only
-/// paper bandwidth from being charged a second time in production search.
+/// The configured transfer is therefore left local/zero, exactly as it is for
+/// every other unmeasured boundary in this model.
 #[inline]
 fn exact_remote_region_target_cost(target: Target) -> TargetCost {
     local_target_cost(target, 0)

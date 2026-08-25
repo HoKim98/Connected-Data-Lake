@@ -9,13 +9,8 @@ use polyasm_compiler::{
 
 use crate::Result;
 
-use super::{
-    super::{
-        model::EmittedInstruction,
-        parser::parse_expression as parse_expected_expression,
-        syntax::{Assignment, Module, NetKind, Statement},
-    },
-    support::{
+use crate::verilog::{
+    elaborate::support::{
         EventKind, assignment_is, assignment_number, assignment_occurrences,
         assignment_value, atomic_module_ports, block_assignments, declaration,
         declaration_count, expected_if, identifier, if_branch, indexed_arms,
@@ -23,6 +18,9 @@ use super::{
         range_bounds, range_width, register, register_width,
         statement_assignment_is, unique_always, unique_case,
     },
+    model::EmittedInstruction,
+    parser::parse_expression as parse_expected_expression,
+    syntax::{Assignment, Module, NetKind, Statement},
 };
 
 pub(super) fn parse(

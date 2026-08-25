@@ -4,7 +4,7 @@ use alloc::{boxed::Box, string::ToString, vec::Vec};
 
 use crate::{Error, ErrorKind, Result};
 
-use super::{
+use crate::verilog::{
     lexer::{Lexer, Token},
     syntax::{
         Always, Assignment, Attribute, BinaryOperator, CaseArm, Connection,
@@ -733,7 +733,7 @@ fn multiplicative_operator(token: Token) -> Option<BinaryOperator> {
 mod tests {
     use crate::verilog::syntax::{BinaryOperator, Expression, Item};
 
-    use super::{parse_design, parse_expression};
+    use crate::verilog::parser::{parse_design, parse_expression};
 
     #[test]
     fn internal_parser_owns_module_statement_and_expression_reductions() {

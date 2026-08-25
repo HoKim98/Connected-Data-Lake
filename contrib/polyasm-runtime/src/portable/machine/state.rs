@@ -1,6 +1,6 @@
-use super::{
-    AbiType, Error, ErrorKind, FixedMemory, Instruction, Memory, PortableHost,
-    Program, Result,
+use crate::portable::machine::{
+    AbiType, Error, ErrorKind, FixedMemory, Instruction, Memory, NO_INDEX,
+    PortableHost, Program, Result,
 };
 
 pub(super) const LINK_REGISTER_SENTINEL: u32 = u32::MAX;
@@ -15,18 +15,19 @@ pub(super) enum ResultRegister {
 }
 
 pub(super) struct Machine<'a, M, H> {
-    pub(super) call_depth: u32,
-    pub(super) call_limit: u32,
-    pub(super) floating: [u64; 32],
-    pub(super) fp: u64,
-    pub(super) fuel: u64,
-    pub(super) host: &'a mut H,
-    pub(super) lr: u32,
-    pub(super) memory: &'a mut Memory<M>,
-    pub(super) pc: u32,
-    pub(super) program: &'a Program,
-    pub(super) registers: [u64; 32],
-    pub(super) result_register: ResultRegister,
+    pub(crate) call_depth: u32,
+    pub(crate) call_limit: u32,
+    pub(crate) floating: [u64; 32],
+    pub(crate) fp: u64,
+    pub(crate) fuel: u64,
+    pub(crate) host: &'a mut H,
+    pub(crate) lr: u32,
+    pub(crate) memory: &'a mut Memory<M>,
+    /// Program-wide index of the instruction to retire next.
+    pub(crate) ip: u32,
+    pub(crate) program: &'a Program,
+    pub(crate) registers: [u64; 32],
+    pub(crate) result_register: ResultRegister,
 }
 
 impl<'a, M, H> Machine<'a, M, H>
@@ -110,7 +111,29 @@ where
     }
 }
 
+/// Returns the resolved destination of one control transfer.
+///
+/// [`crate::portable::decode`] proved this index names a decoded instruction
+/// before the machine ever ran, so a transfer costs one field read.
+#[inline]
 pub(super) fn target(instruction: &Instruction, function: u32) -> Result<u32> {
+    if instruction.target_index == NO_INDEX {
+        return Err(failure(
+            ErrorKind::InvalidModule,
+            function,
+            instruction.pc,
+        ));
+    }
+    Ok(instruction.target_index)
+}
+
+/// Returns the address one instruction names as a value.
+///
+/// A materialized address is a guest-visible number -- a function pointer or
+/// a linear-memory datum -- and never the fetch index a transfer uses, so it
+/// stays the linked address the relocation wrote.
+#[inline]
+pub(super) fn address(instruction: &Instruction, function: u32) -> Result<u32> {
     u32::try_from(instruction.immediate).map_err(|_| {
         failure(ErrorKind::InvalidModule, function, instruction.pc)
     })

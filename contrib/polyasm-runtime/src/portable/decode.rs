@@ -12,48 +12,78 @@ use crate::{
     portable::link::RawFunction,
 };
 
+/// The absent slot in every resolved control-transfer index.
+///
+/// A transfer that names no decoded instruction keeps this value, and the
+/// fetch that consumes it fails exactly where the pre-resolution binary
+/// search returned `None`.
+pub(super) const NO_INDEX: u32 = u32::MAX;
+
 #[derive(Clone, Debug)]
 pub(super) struct Instruction {
-    pub(super) aux: u32,
-    pub(super) immediate: i64,
-    pub(super) next: u32,
-    pub(super) opcode: Opcode,
-    pub(super) pc: u32,
-    pub(super) regs: [u8; 6],
-    pub(super) targets: Vec<u32>,
+    pub(crate) aux: u32,
+    pub(crate) immediate: i64,
+    /// Record number of the function this instruction was decoded from.
+    ///
+    /// Every diagnostic the machine raises names it, and carrying it on the
+    /// instruction is what lets one fetch be a single indexed load.
+    pub(crate) function: u32,
+    pub(crate) next: u32,
+    /// Program-wide index of the instruction at `next`, or [`NO_INDEX`].
+    pub(crate) next_index: u32,
+    pub(crate) opcode: Opcode,
+    pub(crate) pc: u32,
+    pub(crate) regs: [u8; 6],
+    /// Program-wide index of the instruction at `immediate`, or [`NO_INDEX`].
+    ///
+    /// Only a control transfer that reads `immediate` as a target consults
+    /// this; every other opcode leaves it absent.
+    pub(crate) target_index: u32,
+    /// Program-wide indices of the jump-table arms, resolved in place.
+    pub(crate) targets: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct Function {
-    pub(super) end: u32,
-    pub(super) instructions: Vec<Instruction>,
-    pub(super) params: Vec<AbiParam>,
-    pub(super) record: u32,
-    pub(super) returns: Vec<AbiParam>,
-    pub(super) start: u32,
+    /// Program-wide index of this function's first decoded instruction.
+    pub(crate) first: u32,
+    /// Decoded instruction count, so `first..first + count` is this body.
+    pub(crate) count: u32,
+    pub(crate) params: Vec<AbiParam>,
+    pub(crate) record: u32,
+    pub(crate) returns: Vec<AbiParam>,
+    pub(crate) start: u32,
 }
 
-impl Function {
-    #[inline]
-    pub(super) fn instruction(&self, pc: u32) -> Option<&Instruction> {
-        self.instructions
-            .binary_search_by_key(&pc, |instruction| instruction.pc)
-            .ok()
-            .map(|index| &self.instructions[index])
-    }
-}
+/// One decoded program: every instruction in one program counter order, and
+/// the functions as ranges over it.
+///
+/// The flat instruction vector is what makes a fetch an indexed load. The
+/// decoded program counters ascend strictly across the whole vector -- proven
+/// once, in [`decode`] -- so one binary search over it answers exactly what
+/// the per-function search nested inside a per-function search answered, and
+/// every transfer whose target is known at decode time never performs it.
+/// Program counter bits one bucket of [`Program::buckets`] covers.
+///
+/// A PolyASM instruction occupies a handful of bytes, so a bucket this wide
+/// holds a few instructions: the index answers where to start reading and the
+/// flat vector answers the rest by walking forward over adjacent memory.
+const BUCKET_SHIFT: u32 = 5;
 
 #[derive(Clone, Debug)]
 pub(super) struct Program {
+    /// For each `pc >> BUCKET_SHIFT`, the first instruction index whose
+    /// program counter reaches that bucket.
+    buckets: Vec<u32>,
     functions: Vec<Function>,
+    instructions: Vec<Instruction>,
 }
 
 impl Program {
-    pub(super) fn function_by_pc(&self, pc: u32) -> Option<&Function> {
-        self.functions
-            .binary_search_by_key(&pc, |function| function.start)
-            .ok()
-            .map(|index| &self.functions[index])
+    /// Returns the instruction one resolved index names.
+    #[inline]
+    pub(super) fn at(&self, index: u32) -> Option<&Instruction> {
+        self.instructions.get(index as usize)
     }
 
     pub(super) fn function_by_record(&self, record: u32) -> Option<&Function> {
@@ -63,30 +93,44 @@ impl Program {
     }
 
     pub(super) fn host_calls(&self) -> impl Iterator<Item = Id> + '_ {
-        self.functions
-            .iter()
-            .flat_map(|function| &function.instructions)
-            .filter_map(|instruction| {
-                (instruction.opcode == Opcode::CallIndirectHost)
-                    .then(|| Id::from_byte(instruction.aux as u8))
-                    .flatten()
-            })
+        self.instructions.iter().filter_map(|instruction| {
+            (instruction.opcode == Opcode::CallIndirectHost)
+                .then(|| Id::from_byte(instruction.aux as u8))
+                .flatten()
+        })
     }
 
+    /// Returns the program-wide index of the instruction starting at `pc`.
+    ///
+    /// This is the one lookup the machine still performs, and only for a
+    /// transfer whose destination the guest computed: a return through the
+    /// link register, an indirect call, or an indirect jump. A binary search
+    /// over the whole flat vector answered it in a dozen probes that each
+    /// landed on a different cache line; the bucket index answers it in one
+    /// probe plus a short forward walk through adjacent instructions.
     #[inline]
-    pub(super) fn instruction(
-        &self,
-        pc: u32,
-    ) -> Option<(&Function, &Instruction)> {
-        let function = self.functions.get(
-            self.functions
-                .partition_point(|function| function.start <= pc)
-                .checked_sub(1)?,
-        )?;
-        if pc >= function.end {
-            return None;
+    pub(super) fn index_of(&self, pc: u32) -> Option<u32> {
+        let mut index = *self.buckets.get((pc >> BUCKET_SHIFT) as usize)?;
+        while let Some(instruction) = self.instructions.get(index as usize) {
+            if instruction.pc == pc {
+                return Some(index);
+            }
+            if instruction.pc > pc {
+                return None;
+            }
+            index += 1;
         }
-        Some((function, function.instruction(pc)?))
+        None
+    }
+
+    /// Returns this function's decoded body.
+    #[cfg(test)]
+    pub(super) fn body(&self, record: u32) -> &[Instruction] {
+        let function = self
+            .function_by_record(record)
+            .unwrap_or_else(|| unreachable!("no such record"));
+        let first = function.first as usize;
+        &self.instructions[first..first + function.count as usize]
     }
 }
 
@@ -119,16 +163,82 @@ pub(super) fn decode(functions: &[RawFunction]) -> Result<Program> {
     decoded
         .try_reserve_exact(functions.len())
         .map_err(|_| invalid(0, 0))?;
+    let mut instructions = Vec::new();
     for function in functions {
-        decoded.push(decode_function(function)?);
+        let first = u32::try_from(instructions.len())
+            .map_err(|_| invalid(function.record, function.start))?;
+        decode_function(function, &mut instructions)?;
+        let count = u32::try_from(instructions.len())
+            .map_err(|_| invalid(function.record, function.start))?
+            - first;
+        // The linked extent has to name a 32-bit code range even though the
+        // decoded body, not the range, is what the machine now fetches from.
+        function
+            .start
+            .checked_add(function.code_size)
+            .ok_or_else(|| invalid(function.record, function.start))?;
+        decoded.push(Function {
+            first,
+            count,
+            params: function.params.clone(),
+            record: function.record,
+            returns: function.returns.clone(),
+            start: function.start,
+        });
     }
-    let program = Program { functions: decoded };
-    validate_targets(&program)?;
+    // Every later step -- the flat binary search, the per-function range and
+    // the target resolution -- reads the flat vector as one strictly
+    // ascending program counter sequence. A linked image that is not one is
+    // rejected here rather than silently searched.
+    if instructions.windows(2).any(|pair| pair[0].pc >= pair[1].pc) {
+        let pc = instructions
+            .windows(2)
+            .find(|pair| pair[0].pc >= pair[1].pc)
+            .map_or(0, |pair| pair[1].pc);
+        return Err(invalid(u32::MAX, pc));
+    }
+    let mut program = Program {
+        buckets: buckets(&instructions)?,
+        functions: decoded,
+        instructions,
+    };
+    resolve_targets(&mut program)?;
     Ok(program)
 }
 
-fn decode_function(function: &RawFunction) -> Result<Function> {
-    let mut instructions = Vec::new();
+/// Builds the bucket index every guest-computed transfer starts its lookup at.
+///
+/// Entry `b` names the first instruction whose program counter reaches
+/// `b << BUCKET_SHIFT`, so a lookup for any counter inside that bucket starts
+/// at or before the instruction it wants and walks forward.
+fn buckets(instructions: &[Instruction]) -> Result<Vec<u32>> {
+    let last = match instructions.last() {
+        Some(instruction) => instruction.pc,
+        None => return Ok(Vec::new()),
+    };
+    let count = (last >> BUCKET_SHIFT) as usize + 2;
+    let mut buckets = Vec::new();
+    buckets
+        .try_reserve_exact(count)
+        .map_err(|_| invalid(u32::MAX, last))?;
+    let mut index = 0_u32;
+    for bucket in 0..count {
+        let base = (bucket as u32) << BUCKET_SHIFT;
+        while instructions
+            .get(index as usize)
+            .is_some_and(|instruction| instruction.pc < base)
+        {
+            index += 1;
+        }
+        buckets.push(index);
+    }
+    Ok(buckets)
+}
+
+fn decode_function(
+    function: &RawFunction,
+    instructions: &mut Vec<Instruction>,
+) -> Result<()> {
     let frames = executable::instructions(&function.code, function.code_size)
         .map_err(|_| invalid(function.record, function.start))?;
     let mut pc = function.start;
@@ -141,29 +251,19 @@ fn decode_function(function: &RawFunction) -> Result<Function> {
             .ok_or_else(|| invalid(function.record, pc))?;
         let mut cursor =
             Cursor::new(function.record, operands, frame.operands());
-        instructions.push(decode_instruction(
-            &mut cursor,
-            frame.opcode(),
-            pc,
-            next,
-        )?);
+        let mut decoded =
+            decode_instruction(&mut cursor, frame.opcode(), pc, next)?;
+        decoded.function = function.record;
+        instructions
+            .try_reserve(1)
+            .map_err(|_| invalid(function.record, pc))?;
+        instructions.push(decoded);
         if !cursor.is_empty() {
             return Err(invalid(function.record, pc));
         }
         pc = next;
     }
-    let end = function
-        .start
-        .checked_add(function.code_size)
-        .ok_or_else(|| invalid(function.record, function.start))?;
-    Ok(Function {
-        end,
-        instructions,
-        params: function.params.clone(),
-        record: function.record,
-        returns: function.returns.clone(),
-        start: function.start,
-    })
+    Ok(())
 }
 
 fn decode_instruction(
@@ -175,10 +275,13 @@ fn decode_instruction(
     let mut instruction = Instruction {
         aux: 0,
         immediate: 0,
+        function: 0,
         next,
+        next_index: NO_INDEX,
         opcode,
         pc,
         regs: [0; 6],
+        target_index: NO_INDEX,
         targets: Vec::new(),
     };
     match opcode.operand_layout() {
@@ -395,33 +498,81 @@ fn decode_atomic(
     Ok(())
 }
 
-fn validate_targets(program: &Program) -> Result<()> {
+/// Validates every control transfer and records where each one lands.
+///
+/// This states the same admission rule the per-instruction search used to
+/// restate on every fetch: a call names a function entry, a jump or branch
+/// names an instruction inside the function it leaves, and a jump table names
+/// one per arm. Resolving each accepted target to its program-wide index here
+/// is what lets the machine transfer control without searching for it.
+fn resolve_targets(program: &mut Program) -> Result<()> {
+    let pcs: Vec<u32> = program
+        .instructions
+        .iter()
+        .map(|instruction| instruction.pc)
+        .collect();
+    let index_of = |pc: u32| -> Option<u32> {
+        pcs.binary_search(&pc)
+            .ok()
+            .and_then(|index| u32::try_from(index).ok())
+    };
+    let entries: Vec<u32> = program
+        .functions
+        .iter()
+        .map(|function| function.start)
+        .collect();
     for function in &program.functions {
-        for instruction in &function.instructions {
+        let first = function.first as usize;
+        let last = first + function.count as usize;
+        for slot in first..last {
+            let instruction = &program.instructions[slot];
+            let record = function.record;
+            let pc = instruction.pc;
             let target = u32::try_from(instruction.immediate).ok();
-            let valid = match primary_index(instruction.opcode) {
-                Some(2..=6) => target.is_some_and(|target| {
-                    program.function_by_pc(target).is_some()
-                }),
-                Some(8 | 10..=63) => target.is_some_and(|target| {
-                    function.instruction(target).is_some()
-                }),
+            let resolved = match primary_index(instruction.opcode) {
+                Some(2..=6) => match target {
+                    Some(target) if entries.binary_search(&target).is_ok() => {
+                        index_of(target)
+                    }
+                    _ => return Err(invalid(record, pc)),
+                },
+                Some(8 | 10..=63) => match target.and_then(index_of) {
+                    Some(index)
+                        if (first..last).contains(&(index as usize)) =>
+                    {
+                        Some(index)
+                    }
+                    _ => return Err(invalid(record, pc)),
+                },
                 // xpcadd materializes either a code or a linear-memory data
                 // address. Its consumer, not the decoder, determines which
                 // address space must contain the value.
                 None if instruction.opcode == Opcode::Xpcadd => {
-                    target.is_some()
+                    if target.is_none() {
+                        return Err(invalid(record, pc));
+                    }
+                    None
                 }
-                _ => true,
+                _ => None,
             };
-            if !valid
-                || instruction
-                    .targets
-                    .iter()
-                    .any(|target| function.instruction(*target).is_none())
-            {
-                return Err(invalid(function.record, instruction.pc));
+            let mut arms = Vec::new();
+            arms.try_reserve_exact(instruction.targets.len())
+                .map_err(|_| invalid(record, pc))?;
+            for arm in &instruction.targets {
+                match index_of(*arm) {
+                    Some(index)
+                        if (first..last).contains(&(index as usize)) =>
+                    {
+                        arms.push(index)
+                    }
+                    _ => return Err(invalid(record, pc)),
+                }
             }
+            let next = index_of(instruction.next);
+            let instruction = &mut program.instructions[slot];
+            instruction.next_index = next.unwrap_or(NO_INDEX);
+            instruction.target_index = resolved.unwrap_or(NO_INDEX);
+            instruction.targets = arms;
         }
     }
     Ok(())
@@ -715,10 +866,10 @@ mod tests {
     fn decodes_integer_control_flow_before_execution() {
         let program =
             decode(&[function(&[66, 0, 10, 0, 7, 0, 0, 0, 1, 1])]).unwrap();
-        let function = program.function_by_record(7).unwrap();
+        let _ = program.function_by_record(7).unwrap();
 
-        assert_eq!(function.instructions.len(), 4);
-        assert_eq!(function.instructions[1].immediate, 25);
+        assert_eq!(program.body(7).len(), 4);
+        assert_eq!(program.body(7)[1].immediate, 25);
     }
 
     #[test]
@@ -741,7 +892,7 @@ mod tests {
     fn distinguishes_packed_registers_from_u6_immediates() {
         let program =
             decode(&[function(&[72, 0, 0x84, 108, 0, 0xfc, 1])]).unwrap();
-        let instructions = &program.function_by_record(7).unwrap().instructions;
+        let instructions = program.body(7);
 
         assert_eq!(instructions[0].regs, [0, 0, 1, 0, 0, 0]);
         assert_eq!(instructions[1].regs, [0, 0, 63, 0, 0, 0]);
@@ -762,8 +913,7 @@ mod tests {
 
         for (code, opcode, registers) in cases {
             let program = decode(&[function(&code)]).unwrap();
-            let instruction =
-                &program.function_by_record(7).unwrap().instructions[0];
+            let instruction = &program.body(7)[0];
 
             assert_eq!(
                 instruction.opcode,
@@ -789,7 +939,7 @@ mod tests {
         code.push(1);
 
         let program = decode(&[function(&code)]).unwrap();
-        let instructions = &program.function_by_record(7).unwrap().instructions;
+        let instructions = program.body(7);
 
         assert_eq!(instructions[0].opcode, Opcode::FConst32);
         assert_eq!(instructions[0].regs[0], 7);
@@ -831,8 +981,7 @@ mod tests {
             let immediate = if bitcast { 0 } else { -8 };
 
             let program = decode(&[function(&code)]).unwrap();
-            let instruction =
-                &program.function_by_record(7).unwrap().instructions[0];
+            let instruction = &program.body(7)[0];
 
             assert_eq!(
                 instruction.opcode,
@@ -888,8 +1037,7 @@ mod tests {
         for instruction in atomic_instructions() {
             let code = encode_atomic(instruction).unwrap();
             let program = decode(&[function(&code)]).unwrap();
-            let decoded =
-                &program.function_by_record(7).unwrap().instructions[0];
+            let decoded = &program.body(7)[0];
 
             assert_eq!(decoded.opcode, instruction.opcode(),);
             for end in 1..code.len() {
@@ -952,8 +1100,7 @@ mod tests {
         let program =
             decode(&[function(&[220, 2, 0, 4, 240, 255, 255, 255, 1])])
                 .unwrap();
-        let instruction =
-            &program.function_by_record(7).unwrap().instructions[0];
+        let instruction = &program.body(7)[0];
 
         assert_eq!(instruction.opcode, Opcode::Xpcadd);
         assert_eq!(instruction.immediate, 0);
@@ -1088,8 +1235,7 @@ mod tests {
             float_instructions()
         {
             let program = decode(&[function(&code)]).unwrap();
-            let decoded =
-                &program.function_by_record(7).unwrap().instructions[0];
+            let decoded = &program.body(7)[0];
 
             assert_eq!(
                 decoded.opcode,

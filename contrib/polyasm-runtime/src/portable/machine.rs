@@ -21,8 +21,8 @@ use crate::{
     limits::Limits,
 };
 
-use super::{
-    decode::{Instruction, Program, primary_index, secondary_index},
+use crate::portable::{
+    decode::{Instruction, NO_INDEX, Program, primary_index, secondary_index},
     hostcall::PortableHost,
     memory::{Memory, PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES},
 };

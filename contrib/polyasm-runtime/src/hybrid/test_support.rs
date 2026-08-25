@@ -16,7 +16,7 @@ use crate::{
     SyscallRequest, UnsupportedHost, Value,
 };
 
-use super::{
+use crate::hybrid::{
     ExecutionScope, FallbackEngine, HybridExecutor, RegionContext,
     RegionExecutor, RegionFailurePolicy,
 };
@@ -53,8 +53,8 @@ pub(super) fn explicit_function_with_capabilities(
 
 #[derive(Default)]
 pub(super) struct ReceiveHost {
-    pub(super) overreport: bool,
-    pub(super) request: Option<SyscallRequest>,
+    pub(crate) overreport: bool,
+    pub(crate) request: Option<SyscallRequest>,
 }
 
 impl Host for ReceiveHost {
@@ -76,9 +76,9 @@ impl Host for ReceiveHost {
 }
 
 pub(super) struct RecordingExecutor {
-    pub(super) fail: bool,
-    pub(super) scopes: Vec<ExecutionScope>,
-    pub(super) wasm: Vec<(String, u32, bool)>,
+    pub(crate) fail: bool,
+    pub(crate) scopes: Vec<ExecutionScope>,
+    pub(crate) wasm: Vec<(String, u32, bool)>,
 }
 
 pub(super) struct EffectAwareFailingExecutor;
@@ -89,7 +89,7 @@ pub(super) struct SilentExecutor;
 
 #[derive(Default)]
 pub(super) struct UnavailableExecutor {
-    pub(super) invocations: usize,
+    pub(crate) invocations: usize,
 }
 
 impl RegionExecutor for UnavailableExecutor {
@@ -180,8 +180,8 @@ impl RegionExecutor for BeginOnlyExecutor {
 }
 
 pub(super) struct BeginMutatingFailExecutor {
-    pub(super) rollback_count: Rc<Cell<u32>>,
-    pub(super) staged: Rc<Cell<bool>>,
+    pub(crate) rollback_count: Rc<Cell<u32>>,
+    pub(crate) staged: Rc<Cell<bool>>,
 }
 
 impl RegionExecutor for BeginMutatingFailExecutor {

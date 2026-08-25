@@ -585,7 +585,7 @@ mod tests {
 
     use crate::ErrorKind;
 
-    use super::decode;
+    use crate::wasm::decode::decode;
 
     #[test]
     fn rejects_imports_before_execution() {

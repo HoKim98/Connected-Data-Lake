@@ -1,4 +1,4 @@
-use super::{
+use crate::portable::machine::{
     AbiType, ErrorKind, FixedMemory, Instruction, Limits, Memory, PortableHost,
     Program, Result,
     abi::{canonical_argument, initialize_arguments, normal_scalar},
@@ -22,9 +22,21 @@ where
         args: &[u64],
         limits: Limits,
     ) -> Result<Self> {
-        let function = program.function_by_pc(entry).ok_or_else(|| {
+        let ip = program.index_of(entry).ok_or_else(|| {
             failure(ErrorKind::InvalidArgument, u32::MAX, entry)
         })?;
+        let function = program
+            .function_by_record(
+                program
+                    .at(ip)
+                    .ok_or_else(|| {
+                        failure(ErrorKind::InvalidArgument, u32::MAX, entry)
+                    })?
+                    .function,
+            )
+            .ok_or_else(|| {
+                failure(ErrorKind::InvalidArgument, u32::MAX, entry)
+            })?;
         let result_register = match function.returns.as_slice() {
             [] => ResultRegister::None,
             [result] if normal_scalar(*result) => match result.ty() {
@@ -71,7 +83,7 @@ where
             host,
             lr: LINK_REGISTER_SENTINEL,
             memory,
-            pc: entry,
+            ip,
             program,
             registers,
             result_register,
@@ -87,20 +99,19 @@ where
         // guest retires.
         let program: &'a Program = self.program;
         loop {
-            let (function, instruction) =
-                program.instruction(self.pc).ok_or_else(|| {
-                    failure(ErrorKind::InvalidModule, u32::MAX, self.pc)
-                })?;
-            let function = function.record;
+            let instruction = program.at(self.ip).ok_or_else(|| {
+                failure(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
+            })?;
+            let function = instruction.function;
             if self.fuel == 0 {
                 return Err(failure(
                     ErrorKind::FuelExhausted,
                     function,
-                    self.pc,
+                    instruction.pc,
                 ));
             }
             self.fuel -= 1;
-            self.pc = instruction.next;
+            self.ip = instruction.next_index;
             if self.execute(function, instruction)? {
                 self.memory.check_identity(function, instruction.pc)?;
                 let result = match self.result_register {
@@ -132,16 +143,18 @@ where
                 if self.lr == LINK_REGISTER_SENTINEL {
                     return Ok(true);
                 }
-                self.pc = self.lr;
+                self.ip = self.program.index_of(self.lr).ok_or_else(|| {
+                    failure(ErrorKind::InvalidModule, function, instruction.pc)
+                })?;
                 self.call_depth = self.call_depth.saturating_sub(1);
             }
             2..=6 => self.call(instruction, function)?,
             7 => {
                 self.call_indirect(instruction.regs[0], instruction, function)?
             }
-            8 => self.pc = target(instruction, function)?,
+            8 => self.ip = target(instruction, function)?,
             9 => {
-                self.pc = self.register_pc(
+                self.ip = self.register_pc(
                     instruction.regs[0],
                     instruction,
                     function,
@@ -149,17 +162,17 @@ where
             }
             10 => {
                 if self.get32(instruction.regs[0]) != 0 {
-                    self.pc = target(instruction, function)?;
+                    self.ip = target(instruction, function)?;
                 }
             }
             11 => {
                 if self.get32(instruction.regs[0]) == 0 {
-                    self.pc = target(instruction, function)?;
+                    self.ip = target(instruction, function)?;
                 }
             }
             12..=23 => {
                 if self.branch_register(opcode, instruction.regs) {
-                    self.pc = target(instruction, function)?;
+                    self.ip = target(instruction, function)?;
                 }
             }
             24..=63 => {
@@ -168,13 +181,13 @@ where
                     instruction.regs[0],
                     instruction.aux,
                 ) {
-                    self.pc = target(instruction, function)?;
+                    self.ip = target(instruction, function)?;
                 }
             }
             64 => {
                 let index = (self.get32(instruction.regs[0]) as usize)
                     .min(instruction.targets.len() - 1);
-                self.pc = instruction.targets[index];
+                self.ip = instruction.targets[index];
             }
             65 => {
                 self.set64(instruction.regs[0], self.get64(instruction.regs[1]))
@@ -222,7 +235,7 @@ where
                 })?;
         self.registers[..arity].copy_from_slice(&values[..arity]);
         self.lr = instruction.next;
-        self.pc = target(instruction, function)?;
+        self.ip = target(instruction, function)?;
         Ok(())
     }
 
@@ -234,7 +247,7 @@ where
     ) -> Result<()> {
         self.enter_call(function, instruction.pc)?;
         self.lr = instruction.next;
-        self.pc = self.register_pc(register, instruction, function)?;
+        self.ip = self.register_pc(register, instruction, function)?;
         Ok(())
     }
 
@@ -321,14 +334,17 @@ where
         }
     }
 
+    /// Resolves a guest-computed program counter to a fetch index.
+    ///
+    /// An indirect transfer names its destination in a register, so this is
+    /// the only place besides a return where the machine searches for one.
     fn register_pc(
         &self,
         register: u8,
         instruction: &Instruction,
         function: u32,
     ) -> Result<u32> {
-        let pc = self.get32(register);
-        self.program.instruction(pc).map(|_| pc).ok_or_else(|| {
+        self.program.index_of(self.get32(register)).ok_or_else(|| {
             failure(ErrorKind::InvalidModule, function, instruction.pc)
         })
     }

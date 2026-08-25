@@ -11,23 +11,23 @@ cd -- "${ROOT}"
 # `.env` is local operator configuration, not caller input: every name below
 # holds its literal default, so the gate runs with no argument and no `.env`.
 if [ -f "${ROOT}/.env" ]; then . "${ROOT}/.env"; fi
-export CARGO_INCREMENTAL="${POLYASM_VALIDATE_CARGO_INCREMENTAL:-0}"
-TARGET="${POLYASM_VALIDATE_TARGET:-polyasm-unknown-unknown}"
-TOOLCHAIN="${POLYASM_VALIDATE_TOOLCHAIN:-polyasm-stage1}"
-SCRATCH="${POLYASM_VALIDATE_SCRATCH:-/tmp}"; STALE_GLOB="${POLYASM_VALIDATE_STALE_GLOB:-polyasm-validation.*}"
-ROUTER_GLOB="${POLYASM_VALIDATE_ROUTER_GLOB:-s3-router-*}"
-RUN_MODE="${POLYASM_VALIDATE_RUN_MODE:-700}"
+export CARGO_INCREMENTAL="0"
+TARGET="polyasm-unknown-unknown"
+TOOLCHAIN="polyasm-stage1"
+SCRATCH="${POLYASM_VALIDATE_SCRATCH:-/tmp}"; STALE_GLOB="polyasm-validation.*"
+ROUTER_GLOB="s3-router-*"
+RUN_MODE="700"
 # A sweep glob with no literal prefix would match every sibling it is run on.
 for GLOB in "${STALE_GLOB}" "${ROUTER_GLOB}"; do case "${GLOB}" in [!A-Za-z0-9]*) exit 70 ;; esac; done
-MODULE_COUNT="${POLYASM_VALIDATE_MODULE_COUNT:-19}"
-ENGINES="${POLYASM_VALIDATE_ENGINES:-ebpf interpreter wasm}"
-HOST="${POLYASM_VALIDATE_HOST:-127.0.0.1}"; WORK_KINDS="${POLYASM_VALIDATE_WORK_KINDS:-bench-empty foo}"
-EDMA_KIND="${POLYASM_VALIDATE_EDMA_KIND:-io-uring}"; STEP_TIMEOUT="${POLYASM_VALIDATE_STEP_TIMEOUT:-300s}"
-EXPERIMENT_TIMEOUT="${POLYASM_VALIDATE_EXPERIMENT_TIMEOUT:-24h}"
-STATUS_OK="${POLYASM_VALIDATE_STATUS_OK:-200}"; STATUS_NONE="${POLYASM_VALIDATE_STATUS_NO_CONTENT:-204}"
-BENCH=(--warmup "${POLYASM_VALIDATE_HTTP_WARMUP:-1}" --samples "${POLYASM_VALIDATE_HTTP_SAMPLES:-3}")
-ONCE=(--samples "${POLYASM_VALIDATE_ONE_SAMPLE:-1}")
-LOG_PATTERN="${POLYASM_VALIDATE_LOG_PATTERN:-%5Ekeep%20}"
+MODULE_COUNT=19
+ENGINES="ebpf interpreter wasm"
+HOST="127.0.0.1"; WORK_KINDS="bench-empty foo"
+EDMA_KIND="io-uring"; STEP_TIMEOUT="300s"; STEP_BOUND=""
+EXPERIMENT_TIMEOUT="24h"
+STATUS_OK=200; STATUS_NONE=204
+BENCH=(--warmup "1" --samples "3")
+ONCE=(--samples "1")
+LOG_PATTERN="%5Ekeep%20"
 
 # Validation owns one tree: `run` is this run's scratch and never survives,
 # `native` and `guest` are warm Cargo caches, and every earlier artifact goes.
@@ -133,11 +133,11 @@ function wait_gateway() {
     local READY=0
     # A failed `exec` redirection exits a non-interactive shell outright under
     # POSIX mode, so the probe subshells: a refused connect costs a poll, not the gate.
-    for _ in $(seq 1 "${POLYASM_VALIDATE_READY_TRIES:-120}"); do
+    for _ in $(seq 1 "120"); do
         if (exec 3<>"/dev/tcp/${HOST}/${PORT}") 2>/dev/null; then
             READY=1; break
         fi
-        sleep "${POLYASM_VALIDATE_READY_SLEEP:-1}"
+        sleep "1"
     done
     [ "${READY}" -eq 1 ]
 }
@@ -169,33 +169,33 @@ done
 # W3 is one measurement, not a trade: one C unit emits every Tier-1 artifact,
 # architecture and board, then the same bytes run pinned to the portable lane and
 # placed. An emission lost, a mute pinned run or a non-minimal route all fail it.
-W3_TARGETS="${POLYASM_VALIDATE_W3_TARGETS:-ebpf xdp wasm rust native:x86_64 \
+W3_TARGETS="ebpf xdp wasm rust native:x86_64 \
 native:aarch64 native:riscv64 verilog:xilinx-zynq-7000-100mhz \
-verilog:xilinx-alveo-u250-250mhz verilog:intel-agilex-300mhz}"
+verilog:xilinx-alveo-u250-250mhz verilog:intel-agilex-300mhz"
 W3_LANE='^candidate: .*available=true .*lane=\([A-Za-z]*\) .*-total-ns=\([0-9]*\) .*'
 W3="${RUN}/w3.poly"; PLACE="${RUN}/w3.placement"; PINNED="${RUN}/w3.pinned"
 # One name pins the run and names the fallback placement has to keep.
-W3_RESULT="${POLYASM_VALIDATE_W3_RESULT:-2}"; PORTABLE="${POLYASM_VALIDATE_W3_PORTABLE:-Wasm}"
+W3_RESULT="2"; PORTABLE="Wasm"
 # Bash ends `${NAME:-...}` at the first bare `}`, so the default spells C's
 # braces as the `%b` octal escapes an overriding literal never needs.
-printf '%b' "${POLYASM_VALIDATE_W3_SOURCE:-uint32_t w3(void) \173 return 2; \175}" >"${RUN}/w3.c"
+printf '%b' "uint32_t w3(void) \173 return 2; \175" >"${RUN}/w3.c"
 "${POLYTIME}" compile-c "${RUN}/w3.c" -o "${W3}"
 built "${W3}"
 for EMIT in ${W3_TARGETS}; do
     "${POLYTIME}" emit "${W3}" --target "${EMIT}" -o "${RUN}/emit.${EMIT//:/-}"
 done
-[ "$(find "${RUN}" -name 'emit.*' -size +0c | wc -l)" -eq "${POLYASM_VALIDATE_W3_ARTIFACTS:-10}" ]
+[ "$(find "${RUN}" -name 'emit.*' -size +0c | wc -l)" -eq 10 ]
 function pin() { bounded "${POLYTIME}" run "$1" --engine "${PORTABLE,,}" >"${PINNED}"; }
 function place() { bounded "${POLYTIME}" run "$1" --show-placement >"${PLACE}"; }
 measured "${W3}" pin "${W3}"; [ "$(cat -- "${PINNED}")" = "${W3_RESULT}" ]
 PINNED_NS="${MEASURED_NS}"
 measured "${W3}" place "${W3}"
 mapfile -t LANES < <(sed -n "s/${W3_LANE}/\2 \1/p" "${PLACE}" | sort -n)
-[ "${#LANES[@]}" -eq "${POLYASM_VALIDATE_W3_LANES:-4}" ]
+[ "${#LANES[@]}" -eq 4 ]
 [ "${LANES[0]%% *}" -lt "$(printf '%s\n' "${LANES[@]}" | sed -n "s/ ${PORTABLE}\$//p")" ]
 grep -q -- '^placement: .*proof=ExhaustiveFixedCharge optimal=true ' "${PLACE}"
 grep -q -- "^routed: .*outcome=offload .*lane=${LANES[0]#* } " "${PLACE}"
-grep -q -- " fallback_regions=${POLYASM_VALIDATE_W3_FALLBACKS:-0} " "${PLACE}"
+grep -q -- " fallback_regions=0 " "${PLACE}"
 [ "$(tail -1 -- "${PLACE}")" = "${W3_RESULT}" ]
 printf 'portable\t%s\t%s\t%s\t%s\t%s\n' "${W3##*/}" "${PINNED_NS}" "${MEASURED_NS}" "${#LANES[@]}" "${LANES[*]}"
 
@@ -247,18 +247,18 @@ cargo build --locked --profile bench \
 PRODUCER="${NATIVE}/cxl-guest-runner"
 CONSUMER="${NATIVE}/polyasm-epipe-perf-runner"
 EPIPE_GUEST="${GUEST}/demo_epipe_guest.poly"
-EPIPE_SIZE="${POLYASM_VALIDATE_EPIPE_SIZE:-1048576}"
-EPIPE_CHUNK_SIZE="${POLYASM_VALIDATE_EPIPE_CHUNK_SIZE:-512}"
-EPIPE_CHUNK_BYTES="${POLYASM_VALIDATE_EPIPE_CHUNK_BYTES:-512}"
-EPIPE_RING="${POLYASM_VALIDATE_EPIPE_RING_CAPACITY:-8}"
-EPIPE_POOL="${POLYASM_VALIDATE_EPIPE_POOL_MIN_CHUNKS:-8}"
-EPIPE_TIMEOUT="${POLYASM_VALIDATE_EPIPE_TIMEOUT_MS:-10000}"
-EPIPE_FOLD="${POLYASM_VALIDATE_EPIPE_FOLD:-fnv}"
-EPIPE_FOLD_VALUE="${POLYASM_VALIDATE_EPIPE_FOLD_VALUE:-11831194018420276491}"
-EPIPE_EXPECTED="${POLYASM_VALIDATE_EPIPE_EXPECTED_BYTES:-5}"
-EPIPE_CAPABILITY="${POLYASM_VALIDATE_EPIPE_CAPABILITY:-23}"
+EPIPE_SIZE="1048576"
+EPIPE_CHUNK_SIZE="512"
+EPIPE_CHUNK_BYTES="512"
+EPIPE_RING="8"
+EPIPE_POOL="8"
+EPIPE_TIMEOUT="10000"
+EPIPE_FOLD=fnv
+EPIPE_FOLD_VALUE=11831194018420276491
+EPIPE_EXPECTED=5
+EPIPE_CAPABILITY=23
 EPIPE_OUT="${RUN}/epipe.consumer"
-printf '%b' "${POLYASM_VALIDATE_EPIPE_INPUT:-hello}" >"${RUN}/epipe.input"
+printf '%b' hello >"${RUN}/epipe.input"
 function epipe_produce() {
     "${PRODUCER}" produce --input "${RUN}/epipe.input" \
         --path "${RUN}/epipe.region" --size "${EPIPE_SIZE}" \
@@ -298,23 +298,23 @@ cargo build --locked --profile bench \
 Q6_RUNNER="${NATIVE}/indis26-lakehouse-q6-runner"; Q6_GUEST="${GUEST}/indis26_lakehouse_q6_guest.poly"
 Q6_ROOT="${POLYASM_VALIDATE_Q6_ROOT:-/opt/datasets/indis26/data/lineitem}"
 # A transient mount fault shortens the listing, so it is retried; count is exact.
-Q6_COUNT="${POLYASM_VALIDATE_Q6_FILE_COUNT:-50}"
-for _ in $(seq 1 "${POLYASM_VALIDATE_Q6_LIST_TRIES:-5}"); do
+Q6_COUNT="50"
+for _ in $(seq 1 "5"); do
     mapfile -t Q6_FILES < <(find "${Q6_ROOT}" -maxdepth 1 -type f \
-        -name "${POLYASM_VALIDATE_Q6_GLOB:-*.parquet}" | sort)
+        -name "*.parquet" | sort)
     [ "${#Q6_FILES[@]}" -ne "${Q6_COUNT}" ] || break
-    sleep "${POLYASM_VALIDATE_Q6_LIST_SLEEP:-2}"
+    sleep "2"
 done
 [ "${#Q6_FILES[@]}" -eq "${Q6_COUNT}" ]
 Q6_PATHS="$(printf '%s\n' "${Q6_FILES[@]}")"
 STEP_BOUND="${EXPERIMENT_TIMEOUT}" measured "${Q6_GUEST}" "${Q6_RUNNER}" --kind polyasm \
     --module "${Q6_GUEST}" --path "${Q6_PATHS}" \
-    --depth "${POLYASM_VALIDATE_Q6_DEPTH:-8}" \
-    --warmup "${POLYASM_VALIDATE_Q6_WARMUP:-2}" \
-    --samples "${POLYASM_VALIDATE_Q6_SAMPLES:-5}" \
-    --expected-result "${POLYASM_VALIDATE_Q6_EXPECTED:-123304268884637}" \
+    --depth "8" \
+    --warmup "2" \
+    --samples "5" \
+    --expected-result 123304268884637 \
     --edma-kind "${EDMA_KIND}" \
-    --io-uring-capacity "${POLYASM_VALIDATE_Q6_URING_CAPACITY:-1024}"
+    --io-uring-capacity "1024"
 
 GATEWAY="${RUN}/gateway"; CLIENT="${RUN}/client"
 cargo build --locked --profile bench -p wasm-direct --bin wasm-direct \
@@ -325,38 +325,37 @@ cargo build --locked --profile bench -p wasm-direct --bin wasm-direct \
 ln -- "${NATIVE}/wasm-direct" "${CLIENT}"
 MODULES="${RUN}/modules"
 WORKDIR="${RUN}/work"
-S3_KEY="${POLYASM_VALIDATE_S3_ACCESS_KEY:-username}"
+S3_KEY="username"
 SECRET="${WORKDIR}/data/kms/${S3_KEY}"
 mkdir -p "${MODULES}" "${WORKDIR}/data/buckets/${S3_KEY}" \
     "${WORKDIR}/data/kms" "${WORKDIR}/data/objects"
 for NAME in "${MODULE_NAMES[@]:1:2}" "${MODULE_NAMES[@]:4:12}"; do
     ln "${GUEST}/${NAME}.poly" "${MODULES}/"
 done
-printf '%b' "${POLYASM_VALIDATE_S3_SECRET_KEY:-password}" >"${SECRET}"
-printf '%b' "${POLYASM_VALIDATE_LOG_INPUT:-keep one\ndrop\nkeep two\n}" >"${RUN}/log.input"
-printf '%b' "${POLYASM_VALIDATE_LOG_OUTPUT:-keep one\nkeep two\n}" >"${RUN}/log.output"
-printf '%b' "${POLYASM_VALIDATE_OBJECT_BODY:-object payload\n}" >"${RUN}/object"
-printf '%b' "${POLYASM_VALIDATE_DELETE_XML:-<Delete><Object><Key>second</Key></Object></Delete>}" \
+printf '%b' "password" >"${SECRET}"
+printf '%b' "keep one\ndrop\nkeep two\n" >"${RUN}/log.input"
+printf '%b' "keep one\nkeep two\n" >"${RUN}/log.output"
+printf '%b' "object payload\n" >"${RUN}/object"
+printf '%b' "<Delete><Object><Key>second</Key></Object></Delete>" \
     >"${RUN}/delete.xml"
-PORT="$(( ${POLYASM_VALIDATE_PORT_BASE:-39000} + $$ % ${POLYASM_VALIDATE_PORT_SPAN:-1000} ))"
+PORT="$(( 39000 + $$ % 1000 ))"
 (cd "${WORKDIR}" && exec setsid sudo -n "${GATEWAY}" gateway --addr "${HOST}:${PORT}" \
-    --max-local-threads "${POLYASM_VALIDATE_MAX_LOCAL_THREADS:-1}" \
+    --max-local-threads "1" \
     --watcher-dir "${MODULES}" --edma-kind "${EDMA_KIND}" \
-    --polyasm-max-instructions-per-invocation "${POLYASM_VALIDATE_MAX_INSTRUCTIONS:-100000000}" \
-    --polyasm-max-call-depth-per-invocation "${POLYASM_VALIDATE_MAX_CALL_DEPTH:-512}" \
-    --polyasm-max-poll-calls-per-request "${POLYASM_VALIDATE_MAX_POLL_CALLS:-1000000}" \
-    --polyasm-max-heap-alloc-calls-per-request "${POLYASM_VALIDATE_MAX_HEAP_ALLOC:-1000000}" \
-    --polyasm-max-heap-dealloc-calls-per-request "${POLYASM_VALIDATE_MAX_HEAP_DEALLOC:-1000000}" \
-    --polyasm-max-input-bytes-per-request "${POLYASM_VALIDATE_MAX_INPUT_BYTES:-67108864}" \
-    --polyasm-max-output-bytes-per-request "${POLYASM_VALIDATE_MAX_OUTPUT_BYTES:-67108864}" \
-    --polyasm-object-root "${POLYASM_VALIDATE_OBJECT_ROOT:-./data/objects}") \
+    --polyasm-max-instructions-per-invocation "100000000" \
+    --polyasm-max-call-depth-per-invocation "512" \
+    --polyasm-max-poll-calls-per-request "1000000" \
+    --polyasm-max-heap-alloc-calls-per-request "1000000" \
+    --polyasm-max-heap-dealloc-calls-per-request "1000000" \
+    --polyasm-max-input-bytes-per-request "67108864" \
+    --polyasm-max-output-bytes-per-request "67108864") \
     >"${RUN}/gateway.log" 2>&1 &
 GATEWAY_PID=$!
 wait_gateway
 COMMON=(--addr "${HOST}:${PORT}" --s3-access-key "${S3_KEY}" \
     --s3-secret-key-file "${SECRET}" \
-    --s3-datetime "${POLYASM_VALIDATE_S3_DATETIME:-20260824T000000Z}" \
-    --timeout-ms "${POLYASM_VALIDATE_S3_TIMEOUT_MS:-30000}")
+    --s3-datetime "20260824T000000Z" \
+    --timeout-ms "30000")
 function request() {
     local MODULE="$1"
     shift

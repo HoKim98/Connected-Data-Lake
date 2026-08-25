@@ -302,7 +302,9 @@ fn requires_runtime_fingerprint(activation: &ActivationIdentity) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{decode_metric, decode_target, encode_metric, encode_target};
+    use crate::telemetry::wire::{
+        decode_metric, decode_target, encode_metric, encode_target,
+    };
     use crate::{
         environment::MetricKind,
         target::{NativeArchitecture, Target},
@@ -336,8 +338,8 @@ mod tests {
 
     #[test]
     fn lane_mappings_are_bidirectional() {
-        use super::{decode_lane, encode_lane, parse_lane};
         use crate::ExecutionLane;
+        use crate::telemetry::wire::{decode_lane, encode_lane, parse_lane};
 
         for (name, lane) in [
             ("ebpf-kernel", ExecutionLane::EbpfKernel),

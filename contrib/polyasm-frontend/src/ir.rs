@@ -140,7 +140,7 @@ pub(crate) struct Register(pub(crate) u32);
 mod tests {
     use crate::ast::ScalarType;
 
-    use super::{Instruction, Register};
+    use crate::ir::{Instruction, Register};
 
     #[test]
     fn instruction_offsets_are_uniform() {

@@ -1,7 +1,7 @@
 use crate::target::Target;
 
-use super::super::test_support::*;
 use super::super::*;
+use crate::cost::test_support::target_cost;
 
 #[test]
 fn reproduces_paper_crossover_without_rounding() {

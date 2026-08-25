@@ -8,8 +8,8 @@ use crate::{
     target::Target,
 };
 
-use super::proof::AnalysisMetadata;
-use super::{
+use crate::capability::proof::AnalysisMetadata;
+use crate::capability::{
     AnalysisHints, ArchitectureEligibility, Capability, CapabilityMarker,
     CapabilityReport, InstructionClass, RejectionCollector, RejectionReason,
     Verified, arch, cfg, clock,

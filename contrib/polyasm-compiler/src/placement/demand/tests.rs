@@ -9,9 +9,9 @@ use crate::{
     target::Target,
 };
 
-use super::super::test_support::*;
 use super::super::*;
 use super::*;
+use crate::placement::test_support::{rooted_call_guest, target_cost};
 
 #[test]
 fn roots_charge_two_calls_and_leave_unused_variable_demand_zero() {

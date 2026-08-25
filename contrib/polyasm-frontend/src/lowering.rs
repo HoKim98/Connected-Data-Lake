@@ -935,7 +935,7 @@ mod tests {
 
     use crate::ir::Instruction;
 
-    use super::lower;
+    use crate::lowering::lower;
 
     #[test]
     fn calls_branches_and_finite_loops_form_register_graphs() {

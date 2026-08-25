@@ -18,7 +18,7 @@ use crate::{
     },
 };
 
-use super::{
+use crate::emit::canonical::{
     effect::decode_effect,
     scalar::{
         decode_binary, decode_compare, decode_const, decode_memory_size,

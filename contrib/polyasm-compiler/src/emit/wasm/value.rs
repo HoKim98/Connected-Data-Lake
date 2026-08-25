@@ -10,7 +10,7 @@ use crate::{
     },
 };
 
-use super::super::binary::{push_i32_leb, push_i64_leb, push_u32_leb};
+use crate::emit::binary::{push_i32_leb, push_i64_leb, push_u32_leb};
 
 macro_rules! wasm_storage_type {
     ($ty:expr) => {

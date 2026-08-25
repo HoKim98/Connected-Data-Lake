@@ -2,7 +2,10 @@
 
 use alloc::vec;
 
-use super::*;
+use crate::portable::work::{
+    DemandRoot, MeasuredDemandSnapshot, Result, Role, Vec, Work, Workload,
+    invalid, missing_demand_bounds, numeric_overflow,
+};
 
 /// Conservative, runtime-enforced invocation bounds for one guest-work query.
 ///
@@ -324,10 +327,10 @@ pub(super) struct WorkDemandBudget {
 #[derive(Clone)]
 pub(super) struct MeasuredWorkBudget {
     calls: Vec<u64>,
-    pub(super) expected: MeasuredDemandSnapshot,
+    pub(crate) expected: MeasuredDemandSnapshot,
     limits: Vec<u64>,
     roots: Vec<DemandRoot>,
-    pub(super) snapshots: Vec<MeasuredDemandSnapshot>,
+    pub(crate) snapshots: Vec<MeasuredDemandSnapshot>,
 }
 
 #[cfg(feature = "compiler")]

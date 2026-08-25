@@ -23,7 +23,7 @@ use crate::{
     RegionExecutor, RegionFailurePolicy, Result, UnsupportedHost, Value,
 };
 
-use super::RuntimeOptimizer;
+use crate::feedback::RuntimeOptimizer;
 
 fn explicit_function(
     name: &str,

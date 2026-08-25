@@ -8,7 +8,7 @@ use crate::{
     syscall::{Host, SyscallBuffer, SyscallRequest},
 };
 
-use super::memory::PortableGuestMemory;
+use crate::portable::memory::PortableGuestMemory;
 
 /// A closed, numeric PolyASM-machine host-operation provider.
 pub trait PortableHost {

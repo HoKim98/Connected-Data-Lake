@@ -1,6 +1,9 @@
-use crate::test_support::*;
+use crate::test_support::{
+    ByteOrder, Capability, GraphInstruction, GraphTerminator, GraphValueType,
+    Path, UnaryOperator, fs, lower_module, specialize_closed_calls,
+};
 
-use super::scope_contract::{
+use crate::mixed_artifact::scope_contract::{
     assert_automatic_scopes_exact, assert_compiler_markers_erased,
     assert_root_scope, decode_pulley, direct_source_function, immediate_bits,
     is_direct_source_function,

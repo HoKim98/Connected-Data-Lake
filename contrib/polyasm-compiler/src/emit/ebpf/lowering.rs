@@ -10,7 +10,7 @@ use crate::{
     },
 };
 
-use super::{
+use crate::emit::ebpf::{
     USER_EBPF_RESULT_REGISTER,
     encoding::{
         BPF_CALL, BPF_JMP, BPF_K, BPF_LDX, BPF_MEM, BPF_NEG, BPF_STX, BPF_XOR,

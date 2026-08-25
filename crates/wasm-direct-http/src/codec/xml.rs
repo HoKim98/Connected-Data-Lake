@@ -20,7 +20,7 @@ use serde::{
     },
 };
 
-use super::Error;
+use crate::codec::Error;
 
 const TEXT_KEY: &str = "$text";
 const VALUE_KEY: &str = "$value";
@@ -2404,7 +2404,7 @@ fn push_element(
     {
         match value {
             Value::Element(previous) => {
-                let previous = core::mem::replace(
+                let previous = ::core::mem::replace(
                     previous,
                     Element {
                         name: String::new(),
@@ -2412,7 +2412,7 @@ fn push_element(
                         children: Vec::new(),
                     },
                 );
-                *value = Value::Elements(alloc::vec![previous, element]);
+                *value = Value::Elements(::alloc::vec![previous, element]);
             }
             Value::Elements(elements) => elements.push(element),
             _ => entries.push((key, Value::Element(element))),
@@ -2428,7 +2428,7 @@ fn push_content(entries: &mut Vec<(String, Value)>, key: String, node: Node) {
     {
         nodes.push(node);
     } else {
-        entries.push((key, Value::Content(alloc::vec![node])));
+        entries.push((key, Value::Content(::alloc::vec![node])));
     }
 }
 
@@ -2491,7 +2491,7 @@ impl Value {
                 })
                 .collect()),
             Self::Element(value) | Self::Root(value) => {
-                Ok(alloc::vec![Self::Element(value)])
+                Ok(::alloc::vec![Self::Element(value)])
             }
             Self::Text(value) => Ok(value
                 .split(' ')
@@ -2827,7 +2827,7 @@ impl<'de> de::Deserializer<'de> for Value {
 }
 
 struct ElementMap {
-    entries: alloc::vec::IntoIter<(String, Value)>,
+    entries: ::alloc::vec::IntoIter<(String, Value)>,
     value: Option<Value>,
 }
 
@@ -2855,7 +2855,7 @@ impl<'de> MapAccess<'de> for ElementMap {
             Some((key, value)) => {
                 self.value = Some(value);
                 let key =
-                    serde::de::value::StringDeserializer::<Error>::new(key);
+                    ::serde::de::value::StringDeserializer::<Error>::new(key);
                 seed.deserialize(key).map(Some)
             }
             None => Ok(None),
@@ -2875,7 +2875,7 @@ impl<'de> MapAccess<'de> for ElementMap {
 }
 
 struct ValueSequence {
-    values: alloc::vec::IntoIter<Value>,
+    values: ::alloc::vec::IntoIter<Value>,
 }
 
 impl ValueSequence {
@@ -2921,7 +2921,7 @@ impl<'de> de::EnumAccess<'de> for XmlEnumAccess {
         V: DeserializeSeed<'de>,
     {
         let variant =
-            serde::de::value::StringDeserializer::<Error>::new(self.variant);
+            ::serde::de::value::StringDeserializer::<Error>::new(self.variant);
         let variant = seed.deserialize(variant)?;
         Ok((variant, XmlVariantAccess { value: self.value }))
     }
@@ -3028,7 +3028,7 @@ mod tests {
     where
         T: Serialize + ?Sized,
     {
-        let ours = super::to_string(value).unwrap();
+        let ours = crate::codec::xml::to_string(value).unwrap();
         let oracle = ::quick_xml::se::to_string(value).unwrap();
         assert_eq!(ours, oracle);
     }
@@ -3038,7 +3038,7 @@ mod tests {
     where
         T: Serialize + ?Sized,
     {
-        let ours = super::to_string(value);
+        let ours = crate::codec::xml::to_string(value);
         let oracle = ::quick_xml::se::to_string(value);
         match (ours, oracle) {
             (Ok(ours), Ok(oracle)) => assert_eq!(ours, oracle),
@@ -3081,7 +3081,7 @@ mod tests {
     impl Serialize for SpecialMap {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
-            S: serde::Serializer,
+            S: ::serde::Serializer,
         {
             let mut map = serializer.serialize_map(Some(4))?;
             map.serialize_entry("@kind", "a\"&<>")?;
@@ -3198,7 +3198,7 @@ mod tests {
     impl Serialize for Bytes {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
-            S: serde::Serializer,
+            S: ::serde::Serializer,
         {
             serializer.serialize_bytes(self.0)
         }
@@ -3213,7 +3213,7 @@ mod tests {
     impl Serialize for MapProtocol {
         fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
         where
-            S: serde::Serializer,
+            S: ::serde::Serializer,
         {
             let mut map = serializer.serialize_map(Some(1))?;
             match self {
@@ -3434,9 +3434,9 @@ mod tests {
 
     fn assert_decode<T>(xml: &str)
     where
-        T: core::fmt::Debug + DeserializeOwned,
+        T: ::core::fmt::Debug + DeserializeOwned,
     {
-        let ours = super::from_slice::<T>(xml.as_bytes());
+        let ours = crate::codec::xml::from_slice::<T>(xml.as_bytes());
         let oracle = ::quick_xml::de::from_str::<T>(xml);
         match (ours, oracle) {
             (Ok(ours), Ok(oracle)) => assert_eq!(
@@ -3576,7 +3576,8 @@ mod tests {
         assert_encode(&disabled);
 
         let xml = ::quick_xml::se::to_string(&value).unwrap();
-        let ours: Nested = super::from_slice(xml.as_bytes()).unwrap();
+        let ours: Nested =
+            crate::codec::xml::from_slice(xml.as_bytes()).unwrap();
         let oracle: Nested = ::quick_xml::de::from_str(&xml).unwrap();
         assert_eq!(ours, oracle);
 
@@ -3584,7 +3585,8 @@ mod tests {
             let value = TextRoot { text: value };
             assert_encode(&value);
             let xml = ::quick_xml::se::to_string(&value).unwrap();
-            let ours: TextRoot = super::from_slice(xml.as_bytes()).unwrap();
+            let ours: TextRoot =
+                crate::codec::xml::from_slice(xml.as_bytes()).unwrap();
             let oracle: TextRoot = ::quick_xml::de::from_str(&xml).unwrap();
             assert_eq!(ours, oracle);
         }
@@ -3699,7 +3701,8 @@ mod tests {
             "<Delete><Object><Key>a&amp;b</Key></Object><Quiet>true</Quiet><Object><Key>c&lt;d</Key></Object></Delete>",
             "<?xml version=\"1.0\"?><Delete>\n<Object><Key><![CDATA[a&<b>]]></Key></Object>\n</Delete>",
         ] {
-            let ours: Delete = super::from_slice(xml.as_bytes()).unwrap();
+            let ours: Delete =
+                crate::codec::xml::from_slice(xml.as_bytes()).unwrap();
             let oracle: Delete = ::quick_xml::de::from_str(xml).unwrap();
             assert_eq!(format!("{ours:?}"), format!("{oracle:?}"), "{xml}");
             assert_encode(&ours);
@@ -3717,7 +3720,8 @@ mod tests {
             "<Scalar><value>&amp;&lt;&gt;&quot;&apos;&#65;&#x1F980;</value></Scalar>",
             "<Scalar><value>line1\r\nline2</value></Scalar>",
         ] {
-            let ours: Scalar = super::from_slice(xml.as_bytes()).unwrap();
+            let ours: Scalar =
+                crate::codec::xml::from_slice(xml.as_bytes()).unwrap();
             let oracle: Scalar = ::quick_xml::de::from_str(xml).unwrap();
             assert_eq!(ours, oracle, "{xml}");
         }
@@ -3732,7 +3736,8 @@ mod tests {
             "<Scalar/><Other/>",
         ] {
             assert_eq!(
-                super::from_slice::<Scalar>(xml.as_bytes()).is_err(),
+                crate::codec::xml::from_slice::<Scalar>(xml.as_bytes())
+                    .is_err(),
                 ::quick_xml::de::from_str::<Scalar>(xml).is_err(),
                 "{xml}",
             );
@@ -3747,7 +3752,7 @@ mod tests {
 
     #[track_caller]
     fn assert_decode_bytes(input: &[u8], expected: Option<&str>) {
-        let ours = super::from_slice::<EncodedRoot>(input);
+        let ours = crate::codec::xml::from_slice::<EncodedRoot>(input);
         let oracle = ::quick_xml::de::from_reader::<_, EncodedRoot>(input);
         assert_eq!(ours.is_ok(), oracle.is_ok(), "input={input:?}");
         match (ours, oracle, expected) {
@@ -3815,10 +3820,14 @@ mod tests {
             xml
         }
 
-        let accepted = nested(super::MAX_XML_DEPTH);
-        assert!(super::Parser::new(accepted.as_bytes()).document().is_ok());
-        let rejected = nested(super::MAX_XML_DEPTH + 1);
-        let error = super::Parser::new(rejected.as_bytes())
+        let accepted = nested(crate::codec::xml::MAX_XML_DEPTH);
+        assert!(
+            crate::codec::xml::Parser::new(accepted.as_bytes())
+                .document()
+                .is_ok()
+        );
+        let rejected = nested(crate::codec::xml::MAX_XML_DEPTH + 1);
+        let error = crate::codec::xml::Parser::new(rejected.as_bytes())
             .document()
             .unwrap_err();
         assert_eq!(error.kind, ErrorKind::Unsupported);
@@ -3845,10 +3854,10 @@ mod tests {
         large.push_str("</LargeDocument>");
 
         let mut deep = String::from("<DeepDocument>");
-        for _ in 1..super::MAX_XML_DEPTH {
+        for _ in 1..crate::codec::xml::MAX_XML_DEPTH {
             deep.push_str("<n>");
         }
-        for _ in 1..super::MAX_XML_DEPTH {
+        for _ in 1..crate::codec::xml::MAX_XML_DEPTH {
             deep.push_str("</n>");
         }
         deep.push_str("</DeepDocument>");
@@ -3862,9 +3871,11 @@ mod tests {
     ) -> u128 {
         let started = Instant::now();
         for _ in 0..iterations {
-            let large: LargeDocument = super::from_slice(large).unwrap();
+            let large: LargeDocument =
+                crate::codec::xml::from_slice(large).unwrap();
             black_box(large.item.len());
-            let deep: DeepDocument = super::from_slice(deep).unwrap();
+            let deep: DeepDocument =
+                crate::codec::xml::from_slice(deep).unwrap();
             black_box(deep.n);
         }
         started.elapsed().as_nanos()
@@ -3950,8 +3961,8 @@ mod tests {
     ) -> u128 {
         let started = Instant::now();
         for _ in 0..iterations {
-            black_box(super::to_string(response).unwrap());
-            let delete: Delete = super::from_slice(delete).unwrap();
+            black_box(crate::codec::xml::to_string(response).unwrap());
+            let delete: Delete = crate::codec::xml::from_slice(delete).unwrap();
             black_box(delete);
             let query: BenchQuery =
                 crate::codec::form::from_str("prefix=a%2Fb&list-type=2")

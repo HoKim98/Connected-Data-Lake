@@ -1,6 +1,6 @@
-use crate::test_support::*;
+use crate::test_support::{GraphInstruction, GraphTerminator};
 
-use super::report::{
+use crate::mixed_artifact::report::{
     ReportIdentity, parse_report_field, report_field, required_report_field,
 };
 

@@ -3,7 +3,7 @@ mod tests;
 
 use crate::error::{Error, ErrorKind, Result};
 
-use super::{
+use crate::cost::{
     AdditiveCost, Cost, CostBreakdown, CostEquation, PaperCrossover,
     PaperDecision, PaperEquationEvidence, PaperIndis2026, RationalThreshold,
     TargetCost, Workload,

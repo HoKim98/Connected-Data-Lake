@@ -8,7 +8,7 @@ use crate::{
     },
 };
 
-use super::liveness::registers;
+use crate::partition::liveness::registers;
 
 struct RegisterMap<'a> {
     source: &'a [ValueType],

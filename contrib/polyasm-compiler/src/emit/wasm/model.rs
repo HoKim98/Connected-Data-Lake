@@ -16,28 +16,28 @@ pub const SYSCALL_SECTION: &[u8] = b"polyasm.syscalls";
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) struct AtomicMarker {
-    pub(super) function: u32,
-    pub(super) offset: u32,
-    pub(super) operator: AtomicOperator,
-    pub(super) width: MemoryWidth,
-    pub(super) order: ByteOrder,
+    pub(crate) function: u32,
+    pub(crate) offset: u32,
+    pub(crate) operator: AtomicOperator,
+    pub(crate) width: MemoryWidth,
+    pub(crate) order: ByteOrder,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) struct SyscallMarker {
-    pub(super) function: u32,
-    pub(super) number: u16,
-    pub(super) offset: u32,
+    pub(crate) function: u32,
+    pub(crate) number: u16,
+    pub(crate) offset: u32,
 }
 
 #[derive(Default)]
 pub(super) struct CodeMarkers {
-    pub(super) atomics: Vec<AtomicMarker>,
-    pub(super) syscalls: Vec<SyscallMarker>,
+    pub(crate) atomics: Vec<AtomicMarker>,
+    pub(crate) syscalls: Vec<SyscallMarker>,
 }
 
 #[derive(Default)]
 pub(super) struct FunctionMarkers {
-    pub(super) atomics: Vec<(u32, AtomicOperator, MemoryWidth, ByteOrder)>,
-    pub(super) syscalls: Vec<(u32, u16)>,
+    pub(crate) atomics: Vec<(u32, AtomicOperator, MemoryWidth, ByteOrder)>,
+    pub(crate) syscalls: Vec<(u32, u16)>,
 }

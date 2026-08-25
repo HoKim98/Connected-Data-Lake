@@ -118,7 +118,7 @@ pub(super) fn execute(
 
 #[cfg(test)]
 mod build_contract_tests {
-    use super::loader_compiled;
+    use crate::ebpf::kernel::loader_compiled;
 
     #[test]
     fn compiled_loader_matches_the_exact_feature_platform_predicate() {
@@ -370,7 +370,7 @@ mod build_contract_tests {
         mod tests {
             use polyasm_compiler::emit::EbpfProgramKind;
 
-            use super::{LOADER_ID, program_type};
+            use crate::ebpf::kernel::platform::{LOADER_ID, program_type};
 
             #[test]
             fn raw_loader_generation_is_explicit() {
@@ -398,7 +398,7 @@ mod build_contract_tests {
 
         use crate::ErrorKind;
 
-        use super::prepare_loaded;
+        use crate::ebpf::kernel::prepare_loaded;
 
         #[test]
         fn unavailable_kernel_execution_fails_closed() {

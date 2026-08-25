@@ -9,13 +9,13 @@ use polyasm_compiler::graph::{
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct EmittedDesign {
-    pub(super) atomic_cycles: u64,
-    pub(super) clock_hz: u64,
-    pub(super) instructions: Vec<EmittedInstruction>,
-    pub(super) params: Vec<ValueType>,
-    pub(super) registers: Vec<ValueType>,
-    pub(super) returns: Vec<u16>,
-    pub(super) static_cycles: u64,
+    pub(crate) atomic_cycles: u64,
+    pub(crate) clock_hz: u64,
+    pub(crate) instructions: Vec<EmittedInstruction>,
+    pub(crate) params: Vec<ValueType>,
+    pub(crate) registers: Vec<ValueType>,
+    pub(crate) returns: Vec<u16>,
+    pub(crate) static_cycles: u64,
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]

@@ -11,7 +11,8 @@ use crate::{
     result::Result,
 };
 
-use super::super::{
+use crate::pulley::codec::{ABI_PARAM_SIZE, RELOCATION_HEADER_SIZE};
+use crate::pulley::{
     model::{
         ATOMIC_FENCE_OPCODE, AbiExtension, AbiParam, AbiPurpose, AbiType,
         AtomicAccess, AtomicInstruction, AtomicOperation, AtomicSpelling,
@@ -20,7 +21,6 @@ use super::super::{
     },
     validation::{verify, verify_atomic},
 };
-use super::{ABI_PARAM_SIZE, RELOCATION_HEADER_SIZE};
 
 /// Decodes a canonical Pulley32 executable section.
 pub fn decode(section: &Section) -> Result<Image> {

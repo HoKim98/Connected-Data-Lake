@@ -66,7 +66,7 @@ impl EPipeRejection {
 }
 
 #[cfg(feature = "std")]
-std::thread_local! {
+::std::thread_local! {
     static LAST_REJECTION: Cell<Option<EPipeRejection>> = const { Cell::new(None) };
 }
 

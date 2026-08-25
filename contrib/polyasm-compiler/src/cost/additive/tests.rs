@@ -1,7 +1,7 @@
 use crate::{ExecutionLane, environment::PlacementEnvironment, target::Target};
 
-use super::super::test_support::*;
 use super::super::*;
+use crate::cost::test_support::{empty_report, target_cost};
 
 #[test]
 fn zero_visit_region_defers_nonshared_setup() {

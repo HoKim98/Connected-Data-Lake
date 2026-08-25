@@ -1,16 +1,13 @@
 pub(crate) trait Worker<R, S> {
     /// Abort the running task.
-    ///
     fn abort(&self);
 
     /// Initialized the worker with given context.
-    ///
     fn init(&self, ctx: S);
 
     /// Spawn a task if no other tasks are running.
     ///
     /// Skip spawning a task if the function's output is [None].
-    ///
     fn spawn_lock<FI, FT, FutI, FutW>(&self, init: FI, task: FT) -> Option<R>
     where
         FI: FnOnce(S) -> FutI,

@@ -22,7 +22,7 @@ use crate::{
     wasm,
 };
 
-use super::{
+use crate::hybrid::{
     ExecutionIdentity, ExecutionScope, ExecutionStats, FallbackEngine,
     HybridExecutor, RegionContext, RegionExecution, RegionExecutor,
     RegionFailurePolicy, RegionRoute, execution_scope, invalid_module,

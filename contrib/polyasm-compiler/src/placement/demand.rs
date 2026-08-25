@@ -13,7 +13,7 @@ use crate::{
     partition::GraphPlan,
 };
 
-use super::{DemandRoot, DemandRootProvenance, FunctionPlacement};
+use crate::placement::{DemandRoot, DemandRootProvenance, FunctionPlacement};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) enum RootMode {

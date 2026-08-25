@@ -745,7 +745,7 @@ mod tests {
         BinaryOperator, ExpressionKind, ScalarType, StatementKind,
     };
 
-    use super::parse;
+    use crate::parser::parse;
 
     #[test]
     fn multiple_functions_statements_and_calls_are_parsed() {

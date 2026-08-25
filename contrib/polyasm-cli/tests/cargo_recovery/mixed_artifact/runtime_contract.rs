@@ -1,6 +1,10 @@
-use crate::test_support::*;
+use crate::test_support::{
+    Command, GraphInstruction, GraphTerminator, GraphValueType,
+    TemporaryDirectory, fs, lower_module, run_required,
+    specialize_closed_calls,
+};
 
-use super::{
+use crate::mixed_artifact::{
     report::{ReportIdentity, report_field},
     scope_contract::{
         decode_pulley, direct_source_function, direct_source_function_index,

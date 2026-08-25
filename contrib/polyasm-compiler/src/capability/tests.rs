@@ -6,7 +6,7 @@ use crate::graph::{
     Terminator, UnaryOperator, ValueType,
 };
 
-use super::{
+use crate::capability::{
     AnalysisHints, Capability, FunctionAnalyzer, InstructionClass,
     MachineClockHint, RejectionReason, ScopeKind, arch, marker,
 };

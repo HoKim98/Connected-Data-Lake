@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-use super::value::{
+use crate::emit::rust::value::{
     rust_address, rust_binary, rust_compare, rust_immediate, rust_load,
     rust_register_bits, rust_type,
 };

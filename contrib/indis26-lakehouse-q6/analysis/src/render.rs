@@ -580,11 +580,11 @@ fn coordinates_with_digits(
 mod tests {
     use std::collections::BTreeMap;
 
-    use super::{bandwidth_csv, fixed, latex};
     use crate::model::{
         Analysis, BIN_NS, Condition, Estimate, ExactSignFlip, GIB, Gates,
         NSEC_PER_SEC, PairedContrast, Reductions, Trace, TracePoint,
     };
+    use crate::render::{bandwidth_csv, fixed, latex};
 
     #[test]
     fn publication_formatting_uses_ties_to_even() {

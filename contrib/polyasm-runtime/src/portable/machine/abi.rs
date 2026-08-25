@@ -1,5 +1,7 @@
-use super::super::decode::Function;
-use super::{AbiParam, AbiPurpose, AbiType, ErrorKind, Result, state::failure};
+use crate::portable::decode::Function;
+use crate::portable::machine::{
+    AbiParam, AbiPurpose, AbiType, ErrorKind, Result, state::failure,
+};
 
 pub(super) const FLOAT_ARGUMENT_REGISTERS: usize = 16;
 pub(super) const INTEGER_ARGUMENT_REGISTERS: usize = 15;

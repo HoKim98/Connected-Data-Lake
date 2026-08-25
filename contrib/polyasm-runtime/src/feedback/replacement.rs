@@ -155,7 +155,7 @@ mod tests {
         BasicBlock, Function, Module, Signature, Terminator,
     };
 
-    use super::replan_entry;
+    use crate::feedback::replacement::replan_entry;
 
     #[test]
     fn replan_entry_preserves_the_sentinel_and_rejects_an_invalid_ordinary_entry()

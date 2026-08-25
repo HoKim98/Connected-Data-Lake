@@ -11,7 +11,7 @@ use crate::{
     value::Value,
 };
 
-use super::{
+use crate::wasm::{
     decode, execute, model,
     protection::{
         WasmExecutionProfile, WasmExecutionState, WasmMemoryProtection,

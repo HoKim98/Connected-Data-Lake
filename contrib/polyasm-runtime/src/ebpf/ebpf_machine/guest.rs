@@ -2,7 +2,7 @@ use polyasm::ByteOrder;
 
 use crate::error::{Error, ErrorKind, Result};
 
-use super::model::Machine;
+use crate::ebpf::ebpf_machine::model::Machine;
 
 impl<'code, 'context> Machine<'code, 'context> {
     pub(super) fn guest_load(

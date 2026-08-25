@@ -12,7 +12,7 @@ use polyasm_compiler::{
 
 use crate::error::{Error, ErrorKind, Result};
 
-use super::{model, protection::WasmProtectionPlan};
+use crate::wasm::{model, protection::WasmProtectionPlan};
 
 pub(super) fn derive_static_memory(
     source: &graph::Module,

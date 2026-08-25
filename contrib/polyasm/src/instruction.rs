@@ -523,7 +523,9 @@ impl Opcode {
 
 #[cfg(test)]
 mod tests {
-    use super::{ByteOrder, Instruction, Opcode, UNUSED_REGISTER, ValueType};
+    use crate::instruction::{
+        ByteOrder, Instruction, Opcode, UNUSED_REGISTER, ValueType,
+    };
 
     #[test]
     fn atomic_memory_instructions_carry_explicit_byte_order() {

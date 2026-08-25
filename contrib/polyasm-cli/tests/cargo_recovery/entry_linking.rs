@@ -1,4 +1,7 @@
-use crate::test_support::*;
+use crate::test_support::{
+    Command, PathBuf, RUST_TARGET, RUST_TOOLCHAIN, TemporaryDirectory,
+    cargo_build_source_with_dependency, fs, run_required,
+};
 
 pub(super) fn final_entry_is_owned_only_by_the_root_crate() {
     let directory = TemporaryDirectory::new();

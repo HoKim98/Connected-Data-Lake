@@ -339,7 +339,14 @@ pub struct ExecutionStats {
 pub struct RegionPreparation {
     pub activation: ::polyasm_compiler::ActivationIdentity,
     pub block: u32,
-    pub candidates: Vec<PlacementCandidate>,
+    /// Every candidate the optimizer priced for this region.
+    ///
+    /// Shared rather than owned: the candidates belong to the committed plan
+    /// and never change inside one epoch, while a preparation is cloned once
+    /// per invocation because `begin_invocation` restamps its identity. An
+    /// owned vector made that restamping deep-copy every priced candidate of
+    /// every region on every guest invocation.
+    pub candidates: ::alloc::sync::Arc<[PlacementCandidate]>,
     pub device: Option<String>,
     pub function: u32,
     pub identity: ExecutionIdentity,

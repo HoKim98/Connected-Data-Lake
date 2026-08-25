@@ -117,7 +117,7 @@ fn build_isa(architecture: NativeArchitecture) -> Result<Arc<dyn TargetIsa>> {
 mod tests {
     use alloc::{string::ToString, vec};
 
-    use super::NativeAotCompiler;
+    use crate::native::NativeAotCompiler;
     use crate::{
         error::ErrorKind,
         graph::{

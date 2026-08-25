@@ -1,4 +1,6 @@
-use super::{embedded_graph::OperationAnchor, report::report_field};
+use crate::mixed_artifact::{
+    embedded_graph::OperationAnchor, report::report_field,
+};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) enum ExpectedTarget {
@@ -20,7 +22,7 @@ impl ExpectedTarget {
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub(super) struct LaneEvidence {
     fingerprint: OperationAnchor,
-    pub(super) function: &'static str,
+    pub(crate) function: &'static str,
     retained_lane: &'static str,
     retained_target: ExpectedTarget,
 }

@@ -703,7 +703,7 @@ mod tests {
     use alloc::{string::String, vec, vec::Vec};
     use core::convert::Infallible;
 
-    use super::{
+    use crate::feedback::{
         MAX_RUNTIME_PROFILES, MAX_RUNTIME_SAMPLES_PER_EPOCH,
         MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleId,
         RuntimeFeedbackError, RuntimeHintFeedback, WorkloadGeometry,

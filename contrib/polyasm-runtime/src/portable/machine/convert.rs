@@ -1,4 +1,6 @@
-use super::{FixedMemory, Instruction, PortableHost, state::Machine};
+use crate::portable::machine::{
+    FixedMemory, Instruction, PortableHost, state::Machine,
+};
 
 impl<M, H> Machine<'_, M, H>
 where

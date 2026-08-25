@@ -164,4 +164,6 @@ Three feature-explicit `cargo test` calls open the run, ahead of guest work: `po
   compile on the host and the proof guest compiles only on its compiler-owned
   target; each sorted normal-edge feature fingerprint rejects active `std`.
 
+- **Build driver and measurement client.** Pre-Cargo: CARGO_INCREMENTAL=0; a GUEST_TARGET change switches the retained dir. Roles reuse crates. Exact `sudo -n` binds engine UID/capability/kernel+BPF fingerprints and probes routes/responses; runners bind numeric foo/bench-empty, 42 and bytes. s3v4 owns signing; HTTP owns methods/body prefetch/URL serde/core paths. Content-Length streams exact raw bytes, only chunked transfer parses chunks, and artifact inference excludes pacing. Readiness/warmup/measured calls use monotonic()+30s with readiness=min(call,route); client and gateway sessions/PGIDs stay separate, cleanup TERM→KILL→communicate→group-gone.
+
 Finally `inventory` must find every built module executed and timed, and no other.

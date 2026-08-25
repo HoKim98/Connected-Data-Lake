@@ -98,12 +98,15 @@ pub fn clock_resolution_ns() -> io::Result<u64> {
 
 #[cfg(any(target_os = "android", target_os = "linux"))]
 fn read_clock_ns() -> io::Result<u64> {
-    let mut observation = MaybeUninit::<libc::timespec>::uninit();
+    let mut observation = MaybeUninit::<::libc::timespec>::uninit();
 
     // SAFETY: `clock_gettime` initializes the pointed-to `timespec` when it
     // returns zero. The value is assumed initialized only on that success path.
     let result = unsafe {
-        libc::clock_gettime(libc::CLOCK_MONOTONIC_RAW, observation.as_mut_ptr())
+        ::libc::clock_gettime(
+            ::libc::CLOCK_MONOTONIC_RAW,
+            observation.as_mut_ptr(),
+        )
     };
     if result != 0 {
         return Err(io::Error::last_os_error());
@@ -119,13 +122,16 @@ fn read_clock_ns() -> io::Result<u64> {
 }
 
 #[cfg(any(target_os = "android", target_os = "linux"))]
-fn read_clock_resolution() -> io::Result<libc::timespec> {
-    let mut resolution = MaybeUninit::<libc::timespec>::uninit();
+fn read_clock_resolution() -> io::Result<::libc::timespec> {
+    let mut resolution = MaybeUninit::<::libc::timespec>::uninit();
 
     // SAFETY: `clock_getres` initializes the pointed-to `timespec` when it
     // returns zero. The value is assumed initialized only on that success path.
     let result = unsafe {
-        libc::clock_getres(libc::CLOCK_MONOTONIC_RAW, resolution.as_mut_ptr())
+        ::libc::clock_getres(
+            ::libc::CLOCK_MONOTONIC_RAW,
+            resolution.as_mut_ptr(),
+        )
     };
     if result != 0 {
         return Err(io::Error::last_os_error());
@@ -136,7 +142,7 @@ fn read_clock_resolution() -> io::Result<libc::timespec> {
 }
 
 #[cfg(not(any(target_os = "android", target_os = "linux")))]
-fn read_clock_resolution() -> io::Result<libc::timespec> {
+fn read_clock_resolution() -> io::Result<::libc::timespec> {
     Err(unsupported_clock_error())
 }
 
@@ -148,7 +154,7 @@ fn unsupported_clock_error() -> io::Error {
     )
 }
 
-fn timespec_to_ns(value: libc::timespec) -> io::Result<u64> {
+fn timespec_to_ns(value: ::libc::timespec) -> io::Result<u64> {
     let seconds = u64::try_from(value.tv_sec).map_err(|_| {
         io::Error::new(
             io::ErrorKind::InvalidData,
@@ -229,7 +235,7 @@ mod tests {
 
     #[test]
     fn timespec_conversion_accepts_the_largest_subsecond_value() {
-        let value = libc::timespec {
+        let value = ::libc::timespec {
             tv_sec: 7,
             tv_nsec: 999_999_999,
         };
@@ -239,11 +245,11 @@ mod tests {
 
     #[test]
     fn timespec_conversion_rejects_negative_components() {
-        let negative_seconds = libc::timespec {
+        let negative_seconds = ::libc::timespec {
             tv_sec: -1,
             tv_nsec: 0,
         };
-        let negative_nanoseconds = libc::timespec {
+        let negative_nanoseconds = ::libc::timespec {
             tv_sec: 0,
             tv_nsec: -1,
         };
@@ -260,7 +266,7 @@ mod tests {
 
     #[test]
     fn timespec_conversion_rejects_out_of_range_nanoseconds() {
-        let value = libc::timespec {
+        let value = ::libc::timespec {
             tv_sec: 0,
             tv_nsec: 1_000_000_000,
         };
@@ -273,8 +279,8 @@ mod tests {
 
     #[test]
     fn timespec_conversion_rejects_u64_nanosecond_overflow() {
-        let value = libc::timespec {
-            tv_sec: libc::time_t::MAX,
+        let value = ::libc::timespec {
+            tv_sec: ::libc::time_t::MAX,
             tv_nsec: 999_999_999,
         };
 

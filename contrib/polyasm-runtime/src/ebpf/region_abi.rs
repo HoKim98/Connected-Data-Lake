@@ -151,7 +151,7 @@ mod tests {
 
     use crate::{ErrorKind, Value};
 
-    use super::UserRegionAbi;
+    use crate::ebpf::region_abi::UserRegionAbi;
 
     #[test]
     fn binds_integer_and_canonical_boolean_values_in_signature_order() {

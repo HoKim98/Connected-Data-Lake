@@ -12,7 +12,7 @@ use crate::{
     target::Target,
 };
 
-use super::{
+use crate::placement::{
     CandidateAvailability, CandidateAvailabilityIndex,
     CandidateAvailabilityReason, ExecutionLane, MAX_ACTIVATIONS,
     MAX_STATE_CANDIDATES, SemanticCandidateKey, candidate_available,
@@ -23,14 +23,14 @@ const MAX_CANDIDATES_PER_REGION: usize = 16;
 const MAX_REGIONS: usize = 65_536;
 
 pub(super) struct FixedChargeSolution {
-    pub(super) activation_cost_ns: u128,
-    pub(super) activation_setup_ns: u128,
-    pub(super) activation_variable_ns: u128,
-    pub(super) candidate_evaluations: u64,
-    pub(super) choices: Vec<usize>,
-    pub(super) objective_ns: u128,
-    pub(super) region_cost_ns: u128,
-    pub(super) states_examined: u64,
+    pub(crate) activation_cost_ns: u128,
+    pub(crate) activation_setup_ns: u128,
+    pub(crate) activation_variable_ns: u128,
+    pub(crate) candidate_evaluations: u64,
+    pub(crate) choices: Vec<usize>,
+    pub(crate) objective_ns: u128,
+    pub(crate) region_cost_ns: u128,
+    pub(crate) states_examined: u64,
 }
 
 struct BestSolution {

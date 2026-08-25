@@ -1,19 +1,19 @@
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct ReportIdentity {
-    pub(super) activation_device: String,
-    pub(super) activation_target: String,
-    pub(super) block: u32,
-    pub(super) device: String,
-    pub(super) epoch: u64,
-    pub(super) function: u32,
-    pub(super) generation: u64,
-    pub(super) invocation: u64,
-    pub(super) lane: String,
-    pub(super) runtime_fingerprint: String,
-    pub(super) scope: String,
-    pub(super) sequence: u64,
-    pub(super) target: String,
-    pub(super) transport: String,
+    pub(crate) activation_device: String,
+    pub(crate) activation_target: String,
+    pub(crate) block: u32,
+    pub(crate) device: String,
+    pub(crate) epoch: u64,
+    pub(crate) function: u32,
+    pub(crate) generation: u64,
+    pub(crate) invocation: u64,
+    pub(crate) lane: String,
+    pub(crate) runtime_fingerprint: String,
+    pub(crate) scope: String,
+    pub(crate) sequence: u64,
+    pub(crate) target: String,
+    pub(crate) transport: String,
 }
 
 impl ReportIdentity {

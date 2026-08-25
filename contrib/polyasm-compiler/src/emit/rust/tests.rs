@@ -9,7 +9,7 @@ use crate::graph::{
     ValueType,
 };
 
-use super::{
+use crate::emit::rust::{
     CanonicalModule, RegisterNames, RustEmitMode, RustEmitter, emit_structural,
 };
 

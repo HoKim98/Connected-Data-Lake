@@ -10,7 +10,7 @@ use crate::{
     graph::{BlockId, Function},
 };
 
-use super::{FunctionCfg, natural_loop_members};
+use crate::capability::{FunctionCfg, natural_loop_members};
 
 macro_rules! matches_board_cycles {
     ($hint:expr, $board:expr; $first:ident $(, $rest:ident)* $(,)?) => {
@@ -172,7 +172,9 @@ pub(super) fn static_bound(
 mod tests {
     use alloc::vec;
 
-    use super::{InstructionClass, MachineClockHint, charge, static_bound};
+    use crate::capability::clock::{
+        InstructionClass, MachineClockHint, charge, static_bound,
+    };
     use crate::{
         capability::cfg,
         graph::{BasicBlock, Function, Instruction, Signature, Terminator},

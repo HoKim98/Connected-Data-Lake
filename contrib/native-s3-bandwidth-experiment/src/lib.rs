@@ -13,8 +13,7 @@ pub const WARP_ANALYSIS_HEADER: &str = concat!(
     "start_time,end_time"
 );
 
-pub const RUNSHEET_HEADER: &str =
-    "cell_index,block,block_position,size_label,size_bytes,execution_form,prime_seconds,record_seconds,concurrency";
+pub const RUNSHEET_HEADER: &str = "cell_index,block,block_position,size_label,size_bytes,execution_form,prime_seconds,record_seconds,concurrency";
 pub const RAW_HEADER: &str = concat!(
     "cell_index,block,block_position,size_label,size_bytes,execution_form,prime_ok,",
     "configured_duration_s,configured_concurrency,analysis_duration_s,completed_gets,",

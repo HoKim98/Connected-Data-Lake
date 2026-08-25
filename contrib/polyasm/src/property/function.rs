@@ -1,4 +1,4 @@
-use super::{
+use crate::property::{
     Always, Architecture, CompilerStaticClockEvidence, NotAlways, Property,
     StaticCallable, StaticClock, StaticClockArchitecture,
 };

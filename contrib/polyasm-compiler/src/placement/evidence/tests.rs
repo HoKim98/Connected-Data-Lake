@@ -11,9 +11,12 @@ use crate::{
     target::Target,
 };
 
-use super::super::test_support::*;
 use super::super::*;
 use super::*;
+use crate::placement::test_support::{
+    mixed_guest, one_region_guest, target_cost, two_region_guest,
+    whole_path_paper_model,
+};
 
 #[test]
 fn paper_whole_path_is_invariant_to_adjacent_region_splitting() {

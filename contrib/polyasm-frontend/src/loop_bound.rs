@@ -267,7 +267,7 @@ mod tests {
         parser::parse,
     };
 
-    use super::{Counter, prove};
+    use crate::loop_bound::{Counter, prove};
 
     #[test]
     fn monotonic_counter_has_an_exact_bound() {

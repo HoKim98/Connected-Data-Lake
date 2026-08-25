@@ -12,7 +12,7 @@ use polyasm_compiler::{
 
 use crate::{error::Result, memory::GuestMemory, syscall::Host};
 
-use super::{HybridExecutor, RegionExecutor, invalid_module};
+use crate::hybrid::{HybridExecutor, RegionExecutor, invalid_module};
 
 impl<H, M, R> HybridExecutor<H, M, R>
 where

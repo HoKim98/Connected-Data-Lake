@@ -11,7 +11,7 @@ use crate::{
     graph::{Function, Instruction, Module, ValueType},
 };
 
-use super::{
+use crate::emit::rust::{
     instruction::{emit_instruction, emit_terminator},
     names::RegisterNames,
     value::{rust_type, rust_zero},

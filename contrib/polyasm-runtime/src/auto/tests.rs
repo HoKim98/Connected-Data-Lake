@@ -802,7 +802,7 @@ fn one_guest_selects_wasm_and_retains_every_auto_lane() {
             executor
                 .preparations()
                 .iter()
-                .flat_map(|region| &region.candidates)
+                .flat_map(|region| region.candidates.iter())
                 .any(|candidate| candidate.lane == lane),
             "missing retained {lane:?} candidate",
         );
@@ -885,7 +885,7 @@ fn kernel_fixed_packet_cost_is_independent_of_guest_payload_bytes() {
             .additive
             .unwrap()
             .activation_variable_ns_per_query,
-        u128::from(PAPER_OFFLOAD_ELAPSED_NS - KERNEL_PACKET_NS_PER_VISIT),
+        u128::from(PAPER_OFFLOAD_ELAPSED_NS),
     );
 }
 
@@ -998,7 +998,7 @@ fn local_and_remote_lane_transfer_costs_match_actual_boundaries() {
     );
     assert_eq!(emulator.additive.unwrap().variable_ns_per_visit, 0,);
     assert_eq!(kernel.abi_bytes_per_visit, 64);
-    assert_eq!(kernel.cost.transfer_ns, KERNEL_PACKET_NS_PER_VISIT as u128);
+    assert_eq!(kernel.cost.transfer_ns, 0);
     let zero_user = zero
         .iter()
         .find(|candidate| {

@@ -8,7 +8,7 @@ use crate::{
     },
 };
 
-use super::{
+use crate::emit::ebpf::{
     EbpfEmitter, EbpfProgramKind, USER_EBPF_MAX_PARAMETERS, UserEbpfEmitter,
 };
 

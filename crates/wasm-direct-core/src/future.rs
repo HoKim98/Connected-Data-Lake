@@ -352,7 +352,7 @@ cfg_select! {
                 LocalJoinHandle { id, state }
             }
         }
-        pub use self::spawn_local::*;
+        pub use self::spawn_local::{LocalJoinHandle, spawn_local};
     },
     _ => {},
 }

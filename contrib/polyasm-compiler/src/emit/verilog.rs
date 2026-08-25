@@ -1021,7 +1021,7 @@ mod tests {
         string::String,
     };
 
-    use super::{
+    use crate::emit::verilog::{
         AtomicImplementation, FPGA_TARGET_NAMES, FpgaBoard, VerilogEmitter,
     };
     use crate::{

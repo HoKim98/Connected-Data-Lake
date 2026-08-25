@@ -9,7 +9,7 @@ use crate::{
     target::Target,
 };
 
-use super::CraneliftBridge;
+use crate::bridge::CraneliftBridge;
 
 #[test]
 fn portable_clif_has_hidden_memory_and_is_deterministic() {

@@ -7,7 +7,7 @@ use std::{
 };
 
 use clap::Parser;
-use dynstat::{CLOCK_ID, TRIAL_SCHEMA, TrialTimer};
+use dynstat::TrialTimer;
 use jiff::Timestamp;
 use wasm_direct_core::{
     RuntimeBuilder, builtins,
@@ -18,16 +18,20 @@ use wasm_direct_core::{
 use wasm_direct_http::{HttpMethod, Url};
 use wasm_direct_s3v4::{Signer, payload_hash};
 
+/// The trailing bytes one chunk of any chunked encoding ends with.
+const TRAILING: &[u8; 2] = b"\r\n";
+
 /// The chunk extension every streaming payload chunk carries.
 const CHUNK_SIGNATURE: &str = ";chunk-signature=";
 
 /// The number of hexadecimal digits one `HMAC-SHA256` signature is written
-/// with.
-const SIGNATURE_LENGTH: usize = 64;
+/// with: two per digest byte.
+const SIGNATURE_LENGTH: usize = 2 * ::core::mem::size_of::<[u8; 32]>();
 
 /// The bytes one streaming payload chunk adds around its own data: the
 /// signature extension, the two `CRLF`s, and never the length itself.
-const CHUNK_OVERHEAD: usize = CHUNK_SIGNATURE.len() + SIGNATURE_LENGTH + 4;
+const CHUNK_OVERHEAD: usize =
+    CHUNK_SIGNATURE.len() + SIGNATURE_LENGTH + 2 * TRAILING.len();
 
 /// The maximum number of headers one response may carry.
 const MAX_HEADERS: usize = 64;
@@ -40,9 +44,6 @@ const READ_SIZE: u64 = 1 << 16;
 /// The unchanged `services/s3` object routes accept no other payload
 /// declaration on a write, so an object write carrying a body defaults to it.
 const STREAMING_PAYLOAD: &str = "STREAMING-AWS4-HMAC-SHA256-PAYLOAD";
-
-/// The trailing bytes one chunk of any chunked encoding ends with.
-const TRAILING: &[u8; 2] = b"\r\n";
 
 /// Decodes one complete chunked body, if the buffer already holds it.
 ///
@@ -366,7 +367,7 @@ impl Connection {
                         Ok(()) => (),
                         Err(error)
                             if *error.kind()
-                                == wasm_direct_core::error::ErrorKind::UnexpectedEof =>
+                                == ::wasm_direct_core::error::ErrorKind::UnexpectedEof =>
                         {
                             break;
                         }
@@ -485,14 +486,6 @@ pub(super) struct Builder {
     #[arg(long)]
     expected_response_bytes: Option<u64>,
 
-    /// Canonical request identity published with measured PolyASM evidence.
-    #[arg(long)]
-    evidence_cell: Option<String>,
-
-    /// Closed workload identity shared by both replacement gateways.
-    #[arg(long)]
-    evidence_workload: Option<String>,
-
     /// The status code every response must carry.
     #[arg(long)]
     expected_status: Option<u16>,
@@ -563,10 +556,6 @@ impl Builder {
         host: &str,
         body: &[u8],
         hash: &str,
-        evidence_cell: Option<&str>,
-        expected_status: Option<u16>,
-        expected_response_bytes: Option<u64>,
-        evidence_workload: Option<&str>,
     ) -> Request {
         // declare the payload
         let streaming = hash == STREAMING_PAYLOAD;
@@ -576,9 +565,6 @@ impl Builder {
         };
         let content_length = content_length.to_string();
         let decoded_length = body.len().to_string();
-        let expected_status = expected_status.map(|status| status.to_string());
-        let expected_response_bytes =
-            expected_response_bytes.map(|bytes| bytes.to_string());
         let mut headers = vec![
             ("content-length", content_length.as_str()),
             ("host", host),
@@ -589,18 +575,6 @@ impl Builder {
             headers.push(("content-encoding", "aws-chunked"));
             headers
                 .push(("x-amz-decoded-content-length", decoded_length.as_str()))
-        }
-        if let Some(cell) = evidence_cell {
-            headers.push(("x-polyasm-evidence-cell", cell))
-        }
-        if let Some(workload) = evidence_workload {
-            headers.push(("x-polyasm-evidence-workload", workload))
-        }
-        if let Some(status) = expected_status.as_deref() {
-            headers.push(("x-polyasm-expected-status", status))
-        }
-        if let Some(bytes) = expected_response_bytes.as_deref() {
-            headers.push(("x-polyasm-expected-response-bytes", bytes))
         }
         headers.sort_unstable();
 
@@ -650,18 +624,6 @@ impl Builder {
         if self.samples == 0 {
             bail!(InvalidInput, "cannot measure zero samples")
         }
-        if self
-            .evidence_cell
-            .as_deref()
-            .is_some_and(|cell| !canonical_evidence_cell(cell))
-        {
-            bail!(InvalidInput, "invalid PolyASM evidence cell")
-        }
-        if self.evidence_workload.as_deref().is_some_and(|workload| {
-            !matches!(workload, "get-http" | "log-filter-http" | "s3")
-        }) {
-            bail!(InvalidInput, "invalid replacement workload")
-        }
         // load the fixed inputs
         let body = match self.body.as_ref() {
             Some(path) => fs::read(path)?,
@@ -704,26 +666,7 @@ impl Builder {
             }
             None => payload_hash(&body),
         };
-        let warmup_request = self.build(
-            &signer,
-            &host,
-            &body,
-            &hash,
-            None,
-            self.expected_status,
-            self.expected_response_bytes,
-            self.evidence_workload.as_deref(),
-        );
-        let measured_request = self.build(
-            &signer,
-            &host,
-            &body,
-            &hash,
-            self.evidence_cell.as_deref(),
-            self.expected_status,
-            self.expected_response_bytes,
-            self.evidence_workload.as_deref(),
-        );
+        let request = self.build(&signer, &host, &body, &hash);
 
         // measure
         let addr = self.addr;
@@ -738,10 +681,6 @@ impl Builder {
             let mut timings = Vec::with_capacity(samples);
             for sample in 0..warmup + samples {
                 let deadline = Deadline::start(timeout);
-                let request = match sample < warmup {
-                    true => &warmup_request,
-                    false => &measured_request,
-                };
                 let timer = match sample >= warmup {
                     true => Some(TrialTimer::start()?),
                     false => None,
@@ -764,16 +703,6 @@ impl Builder {
         })?;
 
         // report
-        let intervals = elapsed
-            .iter()
-            .map(|timing| {
-                format!(
-                    "{}:{}:{}",
-                    timing.start_ns, timing.stop_ns, timing.elapsed_ns,
-                )
-            })
-            .collect::<Vec<_>>()
-            .join(",");
         let mut elapsed = elapsed
             .iter()
             .map(|timing| timing.elapsed_ns)
@@ -785,7 +714,7 @@ impl Builder {
             .join(",");
         elapsed.sort_unstable();
         println!(
-            "evidence_cell={evidence_cell} method={method} path={path} body_bytes={body_bytes} \
+            "method={method} path={path} body_bytes={body_bytes} \
              body_chunk_bytes={body_chunk_bytes} \
              chunk_header_byte_delay_ms={delay} warmup={warmup} \
              samples={samples} status={status} \
@@ -793,7 +722,6 @@ impl Builder {
              raw_ns={raw} median_ns={median} \
              min_ns={min} max_ns={max}",
             method = self.method,
-            evidence_cell = self.evidence_cell.as_deref().unwrap_or("-"),
             path = self.path,
             body_bytes = body.len(),
             body_chunk_bytes = self.body_chunk_size,
@@ -805,28 +733,6 @@ impl Builder {
             min = elapsed[0],
             max = elapsed[elapsed.len() - 1],
         );
-        if let Some(workload) = self.evidence_workload.as_deref() {
-            println!(
-                "WASM_REPLACEMENT_TIMING schema=wasm-replacement-timing-v1 \
-                 integrity=verified workload={workload} engine_client=shared \
-                 evidence_cell={} timing_schema={TRIAL_SCHEMA} clock={CLOCK_ID} \
-                 raw_intervals={intervals}",
-                self.evidence_cell.as_deref().unwrap_or("-"),
-            )
-        }
         Ok(())
     }
-}
-
-fn canonical_evidence_cell(cell: &str) -> bool {
-    cell.as_bytes()
-        .first()
-        .is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        && cell.as_bytes().last().is_some_and(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit()
-        })
-        && cell.len() <= 96
-        && cell.bytes().all(|byte| {
-            byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-'
-        })
 }

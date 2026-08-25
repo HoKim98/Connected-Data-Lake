@@ -10,7 +10,7 @@ use crate::{
     syscall,
 };
 
-use super::model::{
+use crate::pulley::model::{
     AbiExtension, AbiParam, AbiPurpose, AbiType, AtomicInstruction, Data,
     Function, Image, Linkage, REGISTER_COUNT, Relocation, RelocationKind,
     RelocationTarget,

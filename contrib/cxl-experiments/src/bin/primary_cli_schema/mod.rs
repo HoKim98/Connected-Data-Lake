@@ -51,8 +51,7 @@ pub const PRIMARY_FLAG_OPTIONS: &[&str] =
 
 pub const PRIMARY_DELEGATED_PROVENANCE_SCHEMA_KEY: &str =
     "delegated_runtime_provenance_schema";
-pub const PRIMARY_DELEGATED_PROVENANCE_SCHEMA: &str =
-    "epipe-primary-delegated-runtime-v1:arm_timeout_ms,peer_timeout_ms,poll_ms,kill_grace_ms";
+pub const PRIMARY_DELEGATED_PROVENANCE_SCHEMA: &str = "epipe-primary-delegated-runtime-v1:arm_timeout_ms,peer_timeout_ms,poll_ms,kill_grace_ms";
 pub const PRIMARY_DELEGATED_RUNTIME_PROVENANCE_KEYS: &[&str] = &[
     "arm_timeout_ms",
     "peer_timeout_ms",

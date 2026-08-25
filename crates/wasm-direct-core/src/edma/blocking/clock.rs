@@ -128,7 +128,7 @@ pub(crate) unsafe fn fill_random_raw(
 
 #[inline]
 pub(crate) fn wall_clock_now_raw() -> Result<Duration> {
-    let clock_id = libc::CLOCK_REALTIME;
+    let clock_id = ::libc::CLOCK_REALTIME;
     let mut timespec = mem::MaybeUninit::uninit();
     let tp = timespec.as_mut_ptr();
     let handle = move || unsafe {
@@ -194,6 +194,6 @@ mod tests {
 
     #[test]
     fn zero_length_raw_fill_skips_pointer_validation() {
-        unsafe { fill_random_raw(core::ptr::null_mut(), 0) }.unwrap();
+        unsafe { fill_random_raw(::core::ptr::null_mut(), 0) }.unwrap();
     }
 }

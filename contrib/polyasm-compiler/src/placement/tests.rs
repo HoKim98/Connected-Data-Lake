@@ -18,8 +18,10 @@ use crate::{
     target::Target,
 };
 
-use super::test_support::*;
 use super::*;
+use crate::placement::test_support::{
+    FPGA, environment, hints, mixed_guest, model, target_cost, two_region_guest,
+};
 
 fn panic_loop(loop_bound: Option<u64>) -> GraphFunction {
     let mut function = GraphFunction::new("panic_loop", Signature::default());

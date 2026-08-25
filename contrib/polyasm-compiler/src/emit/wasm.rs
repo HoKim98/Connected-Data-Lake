@@ -14,7 +14,7 @@ use alloc::vec::Vec;
 
 use crate::{error::Result, graph::Module};
 
-use super::binary::push_u32_leb;
+use crate::emit::binary::push_u32_leb;
 
 use self::{
     model::{WASM_MAGIC, WASM_VERSION},

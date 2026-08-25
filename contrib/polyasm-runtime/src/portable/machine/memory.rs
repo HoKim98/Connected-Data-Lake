@@ -4,7 +4,7 @@ use polyasm_format::executable::{
     AtomicOperation, AtomicSpelling, ByteOrder, Opcode,
 };
 
-use super::{
+use crate::portable::machine::{
     ErrorKind, FixedMemory, Instruction, PortableHost, Result, primary_index,
     secondary_index,
     state::{Machine, POINTER_BYTES, failure},

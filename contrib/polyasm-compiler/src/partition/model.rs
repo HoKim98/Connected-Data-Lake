@@ -10,15 +10,15 @@ use crate::{
 /// One independently executable basic-block subgraph.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Region {
-    pub(super) block: BlockId,
-    pub(super) candidates: Vec<PlacementCandidate>,
-    pub(super) inputs: Vec<Register>,
-    pub(super) outputs: Vec<Register>,
-    pub(super) function: Function,
-    pub(super) report: CapabilityReport,
-    pub(super) placement: Placement,
-    pub(super) terminator: Terminator,
-    pub(super) visits: u128,
+    pub(crate) block: BlockId,
+    pub(crate) candidates: Vec<PlacementCandidate>,
+    pub(crate) inputs: Vec<Register>,
+    pub(crate) outputs: Vec<Register>,
+    pub(crate) function: Function,
+    pub(crate) report: CapabilityReport,
+    pub(crate) placement: Placement,
+    pub(crate) terminator: Terminator,
+    pub(crate) visits: u128,
 }
 
 impl Region {
@@ -101,8 +101,8 @@ impl Region {
 /// A complete graph-unit offload plan for one function.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct GraphPlan {
-    pub(super) entry: BlockId,
-    pub(super) regions: Vec<Region>,
+    pub(crate) entry: BlockId,
+    pub(crate) regions: Vec<Region>,
 }
 
 impl GraphPlan {

@@ -12,8 +12,8 @@ use crate::{
     value::Value,
 };
 
-use super::super::isa::Instruction;
-use super::model::Machine;
+use crate::ebpf::ebpf_machine::model::Machine;
+use crate::ebpf::isa::Instruction;
 
 impl<'code, 'context> Machine<'code, 'context> {
     pub(super) fn helper(

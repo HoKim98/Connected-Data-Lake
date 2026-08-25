@@ -1,6 +1,8 @@
 use crate::error::{Error, ErrorKind, Result};
 
-use super::{FeriverProgram, RV32_MEMORY_BYTES, Rv32State};
+use crate::performance::feriver::{
+    FeriverProgram, RV32_MEMORY_BYTES, Rv32State,
+};
 
 /// Function-accurate RV32I reference model.
 #[derive(Clone, Debug, Eq, PartialEq)]

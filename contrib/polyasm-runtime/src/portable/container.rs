@@ -9,8 +9,8 @@ use crate::error::{Error, ErrorKind, Result};
 /// One verified v6 envelope with an unambiguous section-table boundary.
 #[derive(Debug)]
 pub(super) struct ExecutableContainer {
-    pub(super) header: Header,
-    pub(super) sections: Vec<Section>,
+    pub(crate) header: Header,
+    pub(crate) sections: Vec<Section>,
 }
 
 /// Decodes both supported v6 payload layouts without scanning for byte magic.

@@ -380,7 +380,7 @@ mod tests {
 
     use crate::{lowering::lower, options::CompileOptions, parser::parse};
 
-    use super::emit;
+    use crate::emitter::emit;
 
     #[test]
     fn linked_functions_debug_locations_and_hints_are_emitted() {

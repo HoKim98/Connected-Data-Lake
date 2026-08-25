@@ -1,4 +1,4 @@
-use crate::test_support::*;
+use crate::test_support::{Path, PathBuf, files_below, fs};
 
 pub(crate) fn assert_no_wrapper_sidecar(artifact: &Path) {
     assert!(

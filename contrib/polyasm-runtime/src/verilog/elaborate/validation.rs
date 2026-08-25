@@ -6,17 +6,15 @@ use polyasm_compiler::graph::ValueType;
 
 use crate::Result;
 
-use super::{
-    super::{
-        model::EmittedInstruction,
-        syntax::{Item, Module, NetKind, Statement},
-    },
-    support::{
+use crate::verilog::{
+    elaborate::support::{
         EventKind, assignment_is, block_assignments, declaration,
         declaration_count, expected_if, identifier, indexed_name,
         indexed_register, invalid, plain_declaration, statement_assignment_is,
         unique_always,
     },
+    model::EmittedInstruction,
+    syntax::{Item, Module, NetKind, Statement},
 };
 
 pub(super) fn validate_combinational_main(

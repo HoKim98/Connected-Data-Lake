@@ -1,6 +1,8 @@
 #![cfg(all(feature = "builtins-fs", feature = "runtime", feature = "std"))]
 #![cfg(not(miri))]
 
+extern crate std;
+
 use std::{
     alloc::Layout,
     io::{self, Seek, Write},

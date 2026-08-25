@@ -33,9 +33,24 @@ use crate::{NativeRegionExecutor, native_region::NativeCacheCheckpoint};
 use self::defaults::local_target_cost;
 pub use self::defaults::{local_host_bound_environment, local_host_identity};
 
+/// The kernel eBPF lane's fixed ABI payload for one region visit.
+///
+/// `ebpf::kernel` hands the loaded program one fixed-length input buffer per
+/// visit through `BPF_PROG_TEST_RUN`, so this length is the lane's own ABI
+/// fact and never a property of the guest workload. Declaring it keeps the
+/// lane's cost independent of guest payload size. No rate is charged against
+/// it: this runtime has never measured the boundary it crosses, and inventing
+/// one would make the lane's cost a function of a number nobody observed.
 const KERNEL_PACKET_BYTES_PER_VISIT: u64 = 64;
-const KERNEL_PACKET_NS_PER_VISIT: u64 = 6_400_000;
-const OFFLOAD_BANDWIDTH_BYTES_PER_SECOND: u64 = 10_000;
+
+/// The paper's measured offload interval `Eoffload`, synchronous per-query
+/// latency `L`, and one-time synchronization setup `S`.
+///
+/// LANG rule 15 fixes `paper-indis-2026` as the default equation; these are
+/// the published terms that equation was reported with, and they are seeded
+/// only onto generation-1 reference lanes. Every production candidate is
+/// generation-2 and telemetry-bound, so no measurement of another machine can
+/// reach an executed placement.
 const PAPER_OFFLOAD_ELAPSED_NS: u64 = 18_935_000_000;
 const PAPER_SYNC_LATENCY_NS: u64 = 6_148_000_000;
 const PAPER_SYNC_SETUP_NS: u64 = 81_570_000_000;

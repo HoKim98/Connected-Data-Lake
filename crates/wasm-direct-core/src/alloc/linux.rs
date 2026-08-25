@@ -392,7 +392,7 @@ unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
     let result: isize;
     // SAFETY: Register assignment follows the Linux x86_64 syscall ABI.
     unsafe {
-        core::arch::asm!(
+        ::core::arch::asm!(
             "syscall",
             inlateout("rax") number as isize => result,
             in("rdi") arg0,
@@ -415,7 +415,7 @@ unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
     let result: isize;
     // SAFETY: Register assignment follows the Linux AArch64 syscall ABI.
     unsafe {
-        core::arch::asm!(
+        ::core::arch::asm!(
             "svc 0",
             in("x8") number,
             inlateout("x0") arg0 as isize => result,
@@ -436,7 +436,7 @@ unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
     let result: isize;
     // SAFETY: Register assignment follows the Linux RISC-V syscall ABI.
     unsafe {
-        core::arch::asm!(
+        ::core::arch::asm!(
             "ecall",
             in("a7") number,
             inlateout("a0") arg0 as isize => result,
@@ -460,10 +460,10 @@ unsafe fn syscall(number: usize, arguments: [usize; 6]) -> isize {
 #[cfg(not(feature = "std"))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn memcpy(
-    destination: *mut core::ffi::c_void,
-    source: *const core::ffi::c_void,
+    destination: *mut ::core::ffi::c_void,
+    source: *const ::core::ffi::c_void,
     len: usize,
-) -> *mut core::ffi::c_void {
+) -> *mut ::core::ffi::c_void {
     let output = destination;
     // SAFETY: The C `memcpy` contract guarantees disjoint valid ranges.
     unsafe { copy_forward(destination.cast(), source.cast(), len) };
@@ -486,7 +486,7 @@ unsafe fn copy_forward(
         target_arch = "x86_64" => unsafe {
             // SAFETY: The caller provides disjoint ranges and `rep movsb`
             // copies exactly `remaining` bytes.
-            core::arch::asm!(
+            ::core::arch::asm!(
                 "rep movsb",
                 inout("rdi") destination => _,
                 inout("rsi") source => _,
@@ -497,7 +497,7 @@ unsafe fn copy_forward(
         target_arch = "aarch64" => unsafe {
             // SAFETY: The loop reads and writes one byte in the supplied ranges
             // per iteration.
-            core::arch::asm!(
+            ::core::arch::asm!(
                 "cbz {remaining}, 3f",
                 "2:",
                 "ldrb w9, [{source}], #1",
@@ -515,7 +515,7 @@ unsafe fn copy_forward(
         target_arch = "riscv64" => unsafe {
             // SAFETY: The loop reads and writes one byte in the supplied ranges
             // per iteration.
-            core::arch::asm!(
+            ::core::arch::asm!(
                 "beqz {remaining}, 3f",
                 "2:",
                 "lbu t0, 0({source})",
@@ -543,10 +543,10 @@ unsafe fn copy_forward(
 #[cfg(not(feature = "std"))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn memmove(
-    destination: *mut core::ffi::c_void,
-    source: *const core::ffi::c_void,
+    destination: *mut ::core::ffi::c_void,
+    source: *const ::core::ffi::c_void,
     len: usize,
-) -> *mut core::ffi::c_void {
+) -> *mut ::core::ffi::c_void {
     let destination = destination.cast::<u8>();
     let source = source.cast::<u8>();
     if (destination as usize) <= (source as usize)
@@ -579,10 +579,10 @@ unsafe extern "C" fn memmove(
 #[cfg(not(feature = "std"))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn memset(
-    destination: *mut core::ffi::c_void,
-    value: core::ffi::c_int,
+    destination: *mut ::core::ffi::c_void,
+    value: ::core::ffi::c_int,
     len: usize,
-) -> *mut core::ffi::c_void {
+) -> *mut ::core::ffi::c_void {
     let output = destination;
     let destination = destination.cast::<u8>();
     let value = value as u8;
@@ -591,7 +591,7 @@ unsafe extern "C" fn memset(
         target_arch = "x86_64" => unsafe {
             // SAFETY: The caller provides the writable range and `rep stosb`
             // writes exactly `remaining` bytes.
-            core::arch::asm!(
+            ::core::arch::asm!(
                 "rep stosb",
                 inout("rdi") destination => _,
                 in("al") value,
@@ -602,7 +602,7 @@ unsafe extern "C" fn memset(
         target_arch = "aarch64" => unsafe {
             // SAFETY: The loop writes one byte in the supplied range per
             // iteration.
-            core::arch::asm!(
+            ::core::arch::asm!(
                 "cbz {remaining}, 3f",
                 "2:",
                 "strb {value:w}, [{destination}], #1",
@@ -618,7 +618,7 @@ unsafe extern "C" fn memset(
         target_arch = "riscv64" => unsafe {
             // SAFETY: The loop writes one byte in the supplied range per
             // iteration.
-            core::arch::asm!(
+            ::core::arch::asm!(
                 "beqz {remaining}, 3f",
                 "2:",
                 "sb {value}, 0({destination})",
@@ -644,10 +644,10 @@ unsafe extern "C" fn memset(
 #[cfg(not(feature = "std"))]
 #[unsafe(no_mangle)]
 unsafe extern "C" fn memcmp(
-    lhs: *const core::ffi::c_void,
-    rhs: *const core::ffi::c_void,
+    lhs: *const ::core::ffi::c_void,
+    rhs: *const ::core::ffi::c_void,
     len: usize,
-) -> core::ffi::c_int {
+) -> ::core::ffi::c_int {
     let lhs = lhs.cast::<u8>();
     let rhs = rhs.cast::<u8>();
     for index in 0..len {
@@ -657,7 +657,8 @@ unsafe extern "C" fn memcmp(
         // SAFETY: Same as above for the right-hand range.
         let rhs = unsafe { rhs.add(index).read_volatile() };
         if lhs != rhs {
-            return core::ffi::c_int::from(lhs) - core::ffi::c_int::from(rhs);
+            return ::core::ffi::c_int::from(lhs)
+                - ::core::ffi::c_int::from(rhs);
         }
     }
     0
@@ -714,7 +715,7 @@ mod tests {
         assert!(!pointer.is_null());
         // SAFETY: The allocation covers the entire layout.
         let bytes =
-            unsafe { core::slice::from_raw_parts(pointer, layout.size()) };
+            unsafe { ::core::slice::from_raw_parts(pointer, layout.size()) };
         assert!(bytes.iter().all(|&byte| byte == 0));
         // SAFETY: `pointer` remains live.
         unsafe { ALLOCATOR.dealloc(pointer, layout) }
@@ -771,7 +772,7 @@ mod tests {
         assert!(failed.is_null());
         // SAFETY: Failed realloc preserves the original allocation and prefix.
         let bytes = unsafe {
-            core::slice::from_raw_parts(shrunk, shrunk_layout.size())
+            ::core::slice::from_raw_parts(shrunk, shrunk_layout.size())
         };
         assert!(bytes.iter().all(|&byte| byte == 0x5a));
         // SAFETY: `shrunk` remains owned with `shrunk_layout`.

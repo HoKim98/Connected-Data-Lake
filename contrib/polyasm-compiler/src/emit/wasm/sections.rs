@@ -7,8 +7,8 @@ use crate::{
     graph::Module,
 };
 
-use super::super::binary::push_u32_leb;
-use super::{
+use crate::emit::binary::push_u32_leb;
+use crate::emit::wasm::{
     function::emit_function,
     model::{AtomicMarker, CodeMarkers, ENTRY_SECTION, SyscallMarker},
     value::{push_len, wasm_type},

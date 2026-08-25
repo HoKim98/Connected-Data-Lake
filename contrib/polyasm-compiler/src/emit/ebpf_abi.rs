@@ -91,7 +91,7 @@ impl UserEbpfAbi {
 mod tests {
     use alloc::vec;
 
-    use super::{USER_EBPF_MAX_PARAMETERS, UserEbpfAbi};
+    use crate::emit::ebpf_abi::{USER_EBPF_MAX_PARAMETERS, UserEbpfAbi};
     use crate::{
         ErrorKind,
         graph::{Function, Signature, ValueType},

@@ -20,8 +20,12 @@ use polyasm_compiler::{
 
 use crate::{Error, ErrorKind, LinearMemory, Result, UnsupportedHost, Value};
 
-use super::super::test_support::*;
 use super::super::*;
+use crate::hybrid::test_support::{
+    BeginMutatingFailExecutor, BeginOnlyExecutor, SilentExecutor,
+    UnavailableExecutor, cost, costs, explicit_function,
+    explicit_function_with_capabilities, module,
+};
 
 struct DemandTrackingExecutor {
     begun_kernel_regions: Rc<Cell<usize>>,

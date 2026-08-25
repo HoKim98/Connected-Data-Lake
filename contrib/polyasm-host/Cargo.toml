@@ -52,8 +52,5 @@ wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = 
 
 [dev-dependencies]
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
-    "builtins-epipe",
     "edma-blocking",
-    "epipe-parser",
-    "mmap",
 ] }

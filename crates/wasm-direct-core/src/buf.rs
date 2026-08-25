@@ -1672,7 +1672,7 @@ cfg_select! {
                 }
             }
         }
-        pub use self::mmap::*;
+        pub use self::mmap::{MmapDMABuf, TypedMmapDMABuf};
     },
     _ => {},
 }

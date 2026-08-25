@@ -22,6 +22,6 @@ use polyasm_compiler::emit::ebpf::{
 };
 
 #[cfg(test)]
-use super::isa::{BPF_CALL, BPF_JMP, Instruction};
+use crate::ebpf::isa::{BPF_CALL, BPF_JMP, Instruction};
 
 pub(super) use self::{model::Machine, validation::validate_code};

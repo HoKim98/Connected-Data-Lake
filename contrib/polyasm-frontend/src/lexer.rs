@@ -374,7 +374,7 @@ mod tests {
 
     use wasm_direct_core::{error::ErrorKind, result::Result};
 
-    use super::{Lexer, Token};
+    use crate::lexer::{Lexer, Token};
 
     fn tokens(source: &str) -> Result<Vec<Token>> {
         Lexer::new(source)

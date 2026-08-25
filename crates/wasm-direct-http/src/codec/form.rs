@@ -9,7 +9,7 @@ use serde::{
     forward_to_deserialize_any,
 };
 
-use super::Error;
+use crate::codec::Error;
 
 pub(crate) fn from_str<T>(input: &str) -> Result<T, Error>
 where
@@ -331,7 +331,7 @@ mod tests {
     #[test]
     fn decodes_form_pairs() {
         let input = "flag&name=a+b%2Fc%ZZ&number=42";
-        let value: Query = super::from_str(input).unwrap();
+        let value: Query = crate::codec::form::from_str(input).unwrap();
         assert_eq!(
             value,
             Query {
@@ -347,7 +347,8 @@ mod tests {
         for byte in 0u8..=u8::MAX {
             let input = format!("value=%{byte:02X}");
             let ours =
-                super::from_str::<Vec<(String, String)>>(&input).unwrap();
+                crate::codec::form::from_str::<Vec<(String, String)>>(&input)
+                    .unwrap();
             let oracle =
                 ::serde_urlencoded::from_str::<Vec<(String, String)>>(&input)
                     .unwrap();
@@ -375,7 +376,9 @@ mod tests {
             "a=%F0%9F%A6%80",
             "a=%C3%28",
         ] {
-            let ours = super::from_str::<Vec<(String, String)>>(input).unwrap();
+            let ours =
+                crate::codec::form::from_str::<Vec<(String, String)>>(input)
+                    .unwrap();
             let oracle =
                 ::serde_urlencoded::from_str::<Vec<(String, String)>>(input)
                     .unwrap();
@@ -402,7 +405,7 @@ mod tests {
         }
 
         for input in ["", "delete", "delete=&prefix=a+b", "prefix=%2Fkey"] {
-            let ours = super::from_str::<S3Query>(input);
+            let ours = crate::codec::form::from_str::<S3Query>(input);
             let oracle = ::serde_urlencoded::from_str::<S3Query>(input);
             assert_eq!(ours.as_ref().ok(), oracle.as_ref().ok());
             assert_eq!(ours.is_err(), oracle.is_err());
@@ -415,7 +418,7 @@ mod tests {
         }
 
         assert_eq!(
-            super::from_str::<One>("value=1&value=2").is_err(),
+            crate::codec::form::from_str::<One>("value=1&value=2").is_err(),
             ::serde_urlencoded::from_str::<One>("value=1&value=2").is_err(),
         );
     }
@@ -491,9 +494,9 @@ mod tests {
 
     fn assert_query<T>(input: &str)
     where
-        T: core::fmt::Debug + serde::de::DeserializeOwned,
+        T: ::core::fmt::Debug + ::serde::de::DeserializeOwned,
     {
-        let ours = super::from_str::<T>(input);
+        let ours = crate::codec::form::from_str::<T>(input);
         let oracle = ::serde_urlencoded::from_str::<T>(input);
         assert_eq!(ours.is_ok(), oracle.is_ok(), "input {input:?}");
         if let (Ok(ours), Ok(oracle)) = (ours, oracle) {

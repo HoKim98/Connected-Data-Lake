@@ -11,16 +11,16 @@ use crate::{
     result::Result,
 };
 
-use super::super::{
+use crate::pulley::codec::{
+    ABI_PARAM_SIZE, DATA_HEADER_SIZE, FUNCTION_HEADER_SIZE, HEADER_SIZE,
+    RELOCATION_HEADER_SIZE,
+};
+use crate::pulley::{
     model::{
         AbiParam, AtomicInstruction, Data, EXTENDED_OPCODE_ESCAPE, Function,
         Image, NO_SYSCALL_ID, Relocation, VERSION,
     },
     validation::{verify, verify_atomic, verify_name_or_empty},
-};
-use super::{
-    ABI_PARAM_SIZE, DATA_HEADER_SIZE, FUNCTION_HEADER_SIZE, HEADER_SIZE,
-    RELOCATION_HEADER_SIZE,
 };
 
 /// Encodes a canonical Pulley32 executable section.

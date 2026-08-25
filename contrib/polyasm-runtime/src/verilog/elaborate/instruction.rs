@@ -9,15 +9,13 @@ use polyasm_compiler::graph::{
 
 use crate::Result;
 
-use super::{
-    super::{
-        model::{EmittedInstruction, EmittedOperand},
-        syntax::{BinaryOperator, Expression, Item, Module, Radix},
-    },
-    support::{
+use crate::verilog::{
+    elaborate::support::{
         identifier, indexed_register, invalid, number, register,
         register_width, require_register_width,
     },
+    model::{EmittedInstruction, EmittedOperand},
+    syntax::{BinaryOperator, Expression, Item, Module, Radix},
 };
 
 pub(super) fn assignments(

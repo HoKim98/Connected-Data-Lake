@@ -831,7 +831,7 @@ pub(crate) fn target_device_class(target: &Target) -> DeviceClass {
 mod tests {
     use alloc::{string::String, vec, vec::Vec};
 
-    use super::{
+    use crate::environment::{
         ActivationTelemetrySample, DeviceClass, DeviceInventory,
         DeviceResource, DraClaim, MetricKind, MetricOrigin,
         PlacementEnvironment, RegionTelemetryIdentity, RegionTelemetrySample,

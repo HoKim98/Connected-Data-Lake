@@ -22,7 +22,7 @@ use crate::{
     },
 };
 
-use super::{
+use crate::bridge::{
     source::{AotSourceKind, aot_instruction_kind, aot_source_loc},
     value::{
         binary, clif_type, float_condition, immediate, int_condition, load,

@@ -3,7 +3,7 @@ use core::{
     marker::{Destruct, PhantomData},
 };
 
-use super::{
+use crate::property::{
     Always, Architecture, ClockDelta, ClockEq, ClockOrd, ClockSchedule,
     CompilerEvidence, CompilerStaticClockEvidence, Proof, StaticClock,
     StaticClockArchitecture, StaticClockProof, compare_schedules,

@@ -421,7 +421,7 @@ impl RuntimeContext {
         lease: &WorkLease,
         cancelled: bool,
         validate_parent: bool,
-    ) -> core::result::Result<(), ChildLeaseError> {
+    ) -> ::core::result::Result<(), ChildLeaseError> {
         if lease.is_finished() {
             return Ok(());
         }
@@ -540,7 +540,7 @@ impl RuntimeContext {
             if !cancelled {
                 return Poll::Pending;
             }
-            core::hint::spin_loop()
+            ::core::hint::spin_loop()
         }
     }
 
@@ -1248,7 +1248,7 @@ impl fmt::Display for ChildLeaseError {
     }
 }
 
-impl core::error::Error for ChildLeaseError {}
+impl ::core::error::Error for ChildLeaseError {}
 
 impl From<WorkLeaseError> for ChildLeaseError {
     fn from(error: WorkLeaseError) -> Self {
@@ -1294,7 +1294,7 @@ impl ChildLease {
     /// succeeds. Only this negative-namespace ID may be given to the owning
     /// provider and guest allocation.
     #[inline]
-    pub fn id(&self) -> core::result::Result<WorkId, ChildLeaseError> {
+    pub fn id(&self) -> ::core::result::Result<WorkId, ChildLeaseError> {
         if self.work.is_active() {
             Ok(self.work.id)
         } else {
@@ -1310,12 +1310,12 @@ impl ChildLease {
     pub fn finish(
         &mut self,
         cancelled: bool,
-    ) -> core::result::Result<(), ChildLeaseError> {
+    ) -> ::core::result::Result<(), ChildLeaseError> {
         if self.work.is_finished() {
             return Ok(());
         }
         let current = LOCAL_RUNTIME
-            .try_with(core::convert::identity)
+            .try_with(::core::convert::identity)
             .ok_or(ChildLeaseError::RuntimeNotRunning)?;
         if !current.is_same_runtime(self.origin) {
             return Err(ChildLeaseError::RuntimeMismatch);
@@ -1335,7 +1335,7 @@ impl Drop for ChildLease {
             .finish_child_lease(&self.work, true, false)
             .is_err()
         {
-            core::hint::spin_loop()
+            ::core::hint::spin_loop()
         }
     }
 }
@@ -1779,7 +1779,7 @@ pub fn is_running() -> bool {
 #[inline]
 pub unsafe fn lease_child(
     id: WorkId,
-) -> core::result::Result<ChildLease, ChildLeaseError> {
+) -> ::core::result::Result<ChildLease, ChildLeaseError> {
     match LOCAL_RUNTIME.try_with(|context| {
         let parent = context.current_work_id();
         let parent_context = context.with_bar(|bar| bar.context);
@@ -1835,7 +1835,7 @@ pub(super) fn capture_wake_token() -> WakeTokenRef {
 }
 
 pub(super) fn wake_token(token: &WakeTokenRef) -> bool {
-    let Some(context) = LOCAL_RUNTIME.try_with(core::convert::identity) else {
+    let Some(context) = LOCAL_RUNTIME.try_with(::core::convert::identity) else {
         return false;
     };
     if !context.with_work_tree(|tree| {

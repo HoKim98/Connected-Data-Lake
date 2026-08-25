@@ -3,31 +3,38 @@
 #[cfg(feature = "compiler")]
 use crate::ExecutionIdentity;
 
-use super::*;
+use crate::portable::work::{
+    Arc, BTreeMap, BackendExecution, BuiltinCost, CandidateAvailability,
+    CandidateAvailabilityReason, Cost, DemandEvidence, DemandRoot,
+    DemandRootProvenance, ExecutionLane, ExecutionScope,
+    GlobalPlacementEvidence, GlobalPlacementProof, ModuleId, RegionAssignment,
+    RegionExecution, RegionPreparation, RegionRoute, Result, Target, Vec, fmt,
+    invalid,
+};
 
 /// Actual target activity accumulated by one work lifecycle.
 #[cfg(feature = "compiler")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkExecutionEvidence {
-    pub(super) backend: Vec<BackendExecution>,
-    pub(super) executions: Vec<RegionExecution>,
-    pub(super) invocations: Vec<WorkInvocationEvidence>,
-    pub(super) module_id: ModuleId,
+    pub(crate) backend: Vec<BackendExecution>,
+    pub(crate) executions: Vec<RegionExecution>,
+    pub(crate) invocations: Vec<WorkInvocationEvidence>,
+    pub(crate) module_id: ModuleId,
 }
 
 /// One immutable preparation/execution/backend epoch for a role invocation.
 #[cfg(feature = "compiler")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkInvocationEvidence {
-    pub(super) backend: Vec<BackendExecution>,
-    pub(super) candidate_availability: Arc<[CandidateAvailability]>,
-    pub(super) demand_roots: Vec<DemandRoot>,
-    pub(super) executions: Vec<RegionExecution>,
-    pub(super) function: u32,
-    pub(super) module_id: ModuleId,
-    pub(super) placement: Option<GlobalPlacementEvidence>,
-    pub(super) plan_epoch: u64,
-    pub(super) preparations: Arc<[RegionPreparation]>,
+    pub(crate) backend: Vec<BackendExecution>,
+    pub(crate) candidate_availability: Arc<[CandidateAvailability]>,
+    pub(crate) demand_roots: Vec<DemandRoot>,
+    pub(crate) executions: Vec<RegionExecution>,
+    pub(crate) function: u32,
+    pub(crate) module_id: ModuleId,
+    pub(crate) placement: Option<GlobalPlacementEvidence>,
+    pub(crate) plan_epoch: u64,
+    pub(crate) preparations: Arc<[RegionPreparation]>,
 }
 
 /// Actual selected-plan completion counts accumulated by one work lifecycle.
@@ -115,9 +122,9 @@ pub enum WorkSelectedExecutionEngine {
 #[cfg(feature = "compiler")]
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct WorkSelectedExecutionReceipt {
-    pub(super) completion_sequence: u64,
-    pub(super) engine: WorkSelectedExecutionEngine,
-    pub(super) event: BackendExecution,
+    pub(crate) completion_sequence: u64,
+    pub(crate) engine: WorkSelectedExecutionEngine,
+    pub(crate) event: BackendExecution,
 }
 
 #[cfg(feature = "compiler")]
@@ -763,7 +770,7 @@ impl WorkInvocationEvidence {
             self.preparations.iter().zip(selected_portable_references)
         {
             let mut selected = None;
-            for candidate in &prepared.candidates {
+            for candidate in prepared.candidates.iter() {
                 let Some(available) = availability.remove(&(
                     prepared.function,
                     prepared.block,

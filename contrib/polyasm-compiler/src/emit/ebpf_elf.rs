@@ -7,7 +7,7 @@ use crate::elf::{
     write_function_symbol, write_header,
 };
 
-use super::ebpf::EbpfProgramKind;
+use crate::emit::ebpf::EbpfProgramKind;
 
 /// Wraps a relocation-free eBPF stream in a loader-compatible ELF64 object.
 pub(super) fn object(kind: EbpfProgramKind, code: &[u8]) -> Vec<u8> {
@@ -120,7 +120,7 @@ mod tests {
     use alloc::format;
     use std::{fs, process::Command, string::String};
 
-    use super::{EbpfProgramKind, object};
+    use crate::emit::ebpf_elf::{EbpfProgramKind, object};
 
     #[test]
     fn emits_btf_elf_for_both_program_kinds() {

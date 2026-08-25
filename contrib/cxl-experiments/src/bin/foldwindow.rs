@@ -33,7 +33,7 @@ fn crc32c_hw_available() -> bool {
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "sse4.2")]
 unsafe fn crc32c_hw(h: u64, bytes: &[u8]) -> u64 {
-    use std::arch::x86_64::{_mm_crc32_u64, _mm_crc32_u8};
+    use std::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
     let mut crc = h;
     let mut chunks = bytes.chunks_exact(8);
     for c in &mut chunks {
@@ -333,7 +333,7 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
-    use super::parse_run_tag;
+    use crate::parse_run_tag;
 
     #[test]
     fn run_tag_is_canonical_and_nonzero() {

@@ -16,7 +16,7 @@ use crate::{
     target::{NativeArchitecture, Target},
 };
 
-use super::{
+use crate::placement::{
     CandidateAvailability, CandidateAvailabilityIndex, DemandEvidence,
     MAX_ACTIVATIONS, MAX_STATE_CANDIDATES, RegionAssignment,
     SemanticCandidateKey, candidate_available, compare_activations,
