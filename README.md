@@ -1071,7 +1071,7 @@ cargo +polyasm-stage1 build --locked --profile production \
 cargo run --locked --profile production \
     -p wasm-direct \
     --no-default-features \
-    --features engine-polytime \
+    --features dylib-polytime \
     --bin wasm-direct -- \
     gateway \
     --watcher-dir ./target/polyasm-unknown-unknown/production \

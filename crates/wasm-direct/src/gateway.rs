@@ -1,31 +1,19 @@
 use std::{mem, pin::Pin};
 
 use clap::Parser;
-#[cfg(feature = "engine-polytime")]
-use polyasm_host::{
-    CorePortableHost, LinkedWorkCoreAbi, map_result as polyasm_map_result,
-};
-#[cfg(feature = "engine-polytime")]
-use polyasm_runtime::{
-    PolyasmWorkModule, Workload, local_host_bound_environment,
-};
-#[cfg(feature = "engine-wasmtime")]
-use wasm_direct_core::dylib::wasmtime::{
-    WasmtimeEngine, WasmtimeEngineBuilder,
-};
-use wasm_direct_core::error::bail;
 use wasm_direct_core::{
     RuntimeBuilder,
     dylib::{
+        self,
         handle::{GuestWorkHandleExt, TypedGuestWork, TypedGuestWorkCall},
-        native::NativeWorkModule,
     },
+    error::bail,
     futures::{FutureExt, select},
     path::PathBuf,
     result::Result,
     signal::SignalFd,
 };
-#[cfg(any(feature = "engine-polytime", feature = "engine-wasmtime"))]
+#[cfg(any(feature = "dylib-polytime", feature = "dylib-wasm-wasmtime"))]
 use wasm_direct_http::LazyHttpHandle;
 use wasm_direct_http::{
     HttpHandle, HttpRoutePatternOwned, HttpServerPool, HttpServerPoolBuilder,
@@ -54,28 +42,29 @@ const unsafe fn erase_lifetime<'a, Params, Results, H>(
 #[derive(Debug, Parser)]
 #[group(skip)]
 struct EngineSetBuilder {
-    #[cfg(feature = "engine-wasmtime")]
+    #[cfg(feature = "dylib-wasm-wasmtime")]
     #[command(flatten)]
-    wasmtime: WasmtimeEngineBuilder,
+    wasmtime: dylib::wasmtime::WasmtimeEngineBuilder,
 }
 
 impl EngineSetBuilder {
     /// Creates an [`EngineSet`].
     fn build(self) -> Result<EngineSet> {
         let Self {
-            #[cfg(feature = "engine-wasmtime")]
+            #[cfg(feature = "dylib-wasm-wasmtime")]
             wasmtime,
         } = self;
+
         Ok(EngineSet {
-            #[cfg(feature = "engine-wasmtime")]
+            #[cfg(feature = "dylib-wasm-wasmtime")]
             wasmtime: wasmtime.build()?,
         })
     }
 }
 
 struct EngineSet {
-    #[cfg(feature = "engine-wasmtime")]
-    wasmtime: WasmtimeEngine,
+    #[cfg(feature = "dylib-wasm-wasmtime")]
+    wasmtime: dylib::wasmtime::WasmtimeEngine,
 }
 
 impl EngineSet {
@@ -85,7 +74,8 @@ impl EngineSet {
         filename: PathBuf,
     ) -> Result<()> {
         // load
-        let module = unsafe { NativeWorkModule::new(&filename)? };
+        let module =
+            unsafe { dylib::native::NativeWorkModule::new(&filename)? };
 
         // get a module
         let namespace = NAMESPACE.into(); // static
@@ -131,7 +121,98 @@ impl EngineSet {
         Ok(())
     }
 
-    #[cfg(feature = "engine-wasmtime")]
+    #[cfg(feature = "dylib-polytime")]
+    async fn build_http_handle_polytime(
+        &self,
+        server: &HttpServerPool<HttpRouter>,
+        filename: PathBuf,
+    ) -> Result<()> {
+        type Arch = u32;
+
+        // load
+        let bytes = ::std::fs::read(filename.to_std())?;
+        let module = polyasm_map_result(PolytimeWorkModule::decode(&bytes))?;
+        let environment = polyasm_map_result(local_host_bound_environment(
+            Workload::queries(1),
+        ))?;
+
+        // The host provider is fail-closed: PolyASM carries its own runtime,
+        // so the guest reaches the core ABI only through the link stage, and
+        // never through this gateway's asynchronous runtime.
+        let module = polyasm_map_result(
+            module
+                .with_placement_environment(environment)
+                .with_host(CorePortableHost::new()?),
+        )?;
+
+        // get a module
+        //
+        // The work table is addressed by numeric identity alone, and a gateway
+        // artifact publishes exactly one work, so the identity to serve is the
+        // one the artifact carries rather than a symbol resolved here.
+        let template = {
+            let mut ids = module.ids();
+            match ids.next().filter(|_| ids.len() == 0) {
+                Some(id) => polyasm_map_result(module.get(id))?,
+                None => bail!(
+                    InvalidData,
+                    "PolyASM module publishes no single work"
+                ),
+            }
+        };
+
+        // parse the manifest
+        let mut work = polyasm_map_result(
+            template.instantiate_with_workload(Workload::queries(1)),
+        )?;
+        let route: HttpRoutePatternOwned = work.manifest()?;
+
+        // create a handler
+        #[cfg(feature = "tracing")]
+        let key = filename.to_string();
+        let handler = move || {
+            // cast
+            let mut work: TypedGuestWork<(Arch,), (), _> = template
+                .instantiate_with_workload(Workload::queries(1))
+                .ok()?
+                .typed()
+                .ok()?;
+
+            // allocate
+            let (virt, phy) =
+                work.alloc_uninit::<LazyHttpHandle<Arch>>().ok()?;
+
+            #[cfg(feature = "tracing")]
+            ::tracing::debug!("Created a new handler instance: {key}");
+
+            // delegate
+            Some(move |mut handle: HttpHandle| {
+                // Clone
+                unsafe { phy.as_mut_unchecked().clone_from(&mut handle) };
+
+                // SAFETY: The work must be captured in this closure.
+                unsafe { erase_lifetime(work(virt)) }
+            })
+        };
+
+        // register
+        let key = filename.clone();
+        if let Err(error) = server.register(key, route, handler).await {
+            #[cfg(feature = "tracing")]
+            ::tracing::error!("Failed to register an HTTP handler: {error}");
+            let _ = error;
+        }
+
+        // complete
+        #[cfg(feature = "tracing")]
+        ::tracing::info!(
+            "Loaded an HTTP handler: {}",
+            filename.to_std().display()
+        );
+        Ok(())
+    }
+
+    #[cfg(feature = "dylib-wasm-wasmtime")]
     async fn build_http_handle_wasmtime(
         &self,
         server: &HttpServerPool<HttpRouter>,
@@ -193,99 +274,6 @@ impl EngineSet {
         Ok(())
     }
 
-    #[cfg(feature = "engine-polytime")]
-    async fn build_http_handle_polytime(
-        &self,
-        server: &HttpServerPool<HttpRouter>,
-        filename: PathBuf,
-    ) -> Result<()> {
-        type Arch = u32;
-
-        // load
-        let bytes = ::std::fs::read(filename.to_std())?;
-        let module = polyasm_map_result(PolyasmWorkModule::decode(&bytes))?;
-        let environment = polyasm_map_result(local_host_bound_environment(
-            Workload::queries(1),
-        ))?;
-
-        // SAFETY: This provider is a factory for the fixed-memory work the
-        // returned template instantiates. Every call and finalization it
-        // performs belongs to that work, inside this active runtime.
-        let abi = unsafe { LinkedWorkCoreAbi::new_for_work() };
-        let module = polyasm_map_result(
-            module
-                .with_placement_environment(environment)
-                .with_host(CorePortableHost::with_abi(abi)?),
-        )?;
-
-        // get a module
-        //
-        // The work table is addressed by numeric identity alone, and a gateway
-        // artifact publishes exactly one work, so the identity to serve is the
-        // one the artifact carries rather than a symbol resolved here.
-        let template = {
-            let mut ids = module.ids();
-            match ids.next().filter(|_| ids.len() == 0) {
-                Some(id) => polyasm_map_result(module.get(id))?,
-                None => bail!(
-                    InvalidData,
-                    "PolyASM module publishes no single work"
-                ),
-            }
-        };
-
-        // parse the manifest
-        let mut work =
-            polyasm_map_result(template.instantiate_with_workload(
-                Workload::queries(1),
-            ))?;
-        let route: HttpRoutePatternOwned = work.manifest()?;
-
-        // create a handler
-        #[cfg(feature = "tracing")]
-        let key = filename.to_string();
-        let handler = move || {
-            // cast
-            let mut work: TypedGuestWork<(Arch,), (), _> = template
-                .instantiate_with_workload(Workload::queries(1))
-                .ok()?
-                .typed()
-                .ok()?;
-
-            // allocate
-            let (virt, phy) =
-                work.alloc_uninit::<LazyHttpHandle<Arch>>().ok()?;
-
-            #[cfg(feature = "tracing")]
-            ::tracing::debug!("Created a new handler instance: {key}");
-
-            // delegate
-            Some(move |mut handle: HttpHandle| {
-                // Clone
-                unsafe { phy.as_mut_unchecked().clone_from(&mut handle) };
-
-                // SAFETY: The work must be captured in this closure.
-                unsafe { erase_lifetime(work(virt)) }
-            })
-        };
-
-        // register
-        let key = filename.clone();
-        if let Err(error) = server.register(key, route, handler).await {
-            #[cfg(feature = "tracing")]
-            ::tracing::error!("Failed to register an HTTP handler: {error}");
-            let _ = error;
-        }
-
-        // complete
-        #[cfg(feature = "tracing")]
-        ::tracing::info!(
-            "Loaded an HTTP handler: {}",
-            filename.to_std().display()
-        );
-        Ok(())
-    }
-
     #[inline]
     async fn build_http_handle(
         &self,
@@ -297,24 +285,24 @@ impl EngineSet {
             ModuleType::Native => {
                 self.build_http_handle_native(server, filename).await
             }
-            #[cfg(feature = "engine-polytime")]
-            ModuleType::Polyasm => {
-                self.build_http_handle_polytime(server, filename).await
-            }
-            #[cfg(not(feature = "engine-polytime"))]
-            ModuleType::Polyasm => unsupported(&filename),
-            #[cfg(feature = "engine-wasmtime")]
-            ModuleType::Wasm => {
-                self.build_http_handle_wasmtime(server, filename).await
-            }
-            #[cfg(not(feature = "engine-wasmtime"))]
-            ModuleType::Wasm => unsupported(&filename),
+            ModuleType::Polyasm => cfg_select! {
+                feature = "dylib-polytime" => {
+                    self.build_http_handle_polytime(server, filename).await
+                },
+                _ => unsupported(&filename),
+            },
+            ModuleType::Wasm => cfg_select! {
+                feature = "dylib-wasm-wasmtime" => {
+                    self.build_http_handle_wasmtime(server, filename).await
+                },
+                _ => unsupported(&filename),
+            },
         }
     }
 }
 
 /// Refuses a module kind this build carries no execution engine for.
-#[cfg(not(all(feature = "engine-wasmtime", feature = "engine-polytime")))]
+#[cfg(not(all(feature = "dylib-wasm-wasmtime", feature = "dylib-polytime")))]
 fn unsupported(filename: &PathBuf) -> Result<()> {
     bail!(
         Unsupported,

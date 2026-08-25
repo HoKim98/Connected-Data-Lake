@@ -15,11 +15,8 @@ use tempfile::TempDir;
 use wasm_direct_core::{
     RuntimeBuilder,
     dylib::{
-        Symbol,
+        self, Symbol,
         handle::{GuestWorkHandle, GuestWorkHandleExt, TypedGuestWork},
-        native::NativeWorkModule,
-        wasmer::{WasmerBackend, WasmerEngine},
-        wasmtime::{WasmtimeEngine, WasmtimeEngineBuilder},
     },
     error::{Error, bail},
     path::PathBuf,
@@ -28,19 +25,7 @@ use wasm_direct_core::{
     runtime::LocalRuntime,
 };
 
-use polyasm_host::map_result as polyasm_map_result;
-use polyasm_runtime::local_host_bound_environment;
-
-use crate::{
-    gateway::{
-        NAME, NAMESPACE,
-        polyasm::{
-            Engine as PolytimeEngine, EngineBuilder as PolytimeEngineBuilder,
-            WORK as POLYASM_WORK,
-        },
-    },
-    watcher::{ModuleType, validate_filename},
-};
+use crate::watcher::{ModuleType, validate_filename};
 
 fn cleanup() -> Result<()> {
     // execute a command
@@ -177,11 +162,9 @@ struct EngineSetBuilder {
     #[arg(long)]
     oneshot: bool,
 
+    #[cfg(feature = "dylib-wasm-wasmtime")]
     #[command(flatten)]
-    polytime: PolytimeEngineBuilder,
-
-    #[command(flatten)]
-    wasmtime: WasmtimeEngineBuilder,
+    wasmtime: dylib::wasmtime::WasmtimeEngineBuilder,
 }
 
 impl EngineSetBuilder {
@@ -196,7 +179,6 @@ impl EngineSetBuilder {
             name,
             namespace,
             oneshot,
-            polytime,
             wasmtime,
         } = self;
 
@@ -212,7 +194,6 @@ impl EngineSetBuilder {
             name: name.map(|ref re| Regex::new(re)).transpose()?,
             namespace: namespace.map(|ref re| Regex::new(re)).transpose()?,
             oneshot,
-            polytime: polytime.build()?,
             profile,
             rt: rt.build_local()?,
             wasmtime: wasmtime.build()?,
@@ -225,10 +206,10 @@ struct EngineSet {
     name: Option<Regex>,
     namespace: Option<Regex>,
     oneshot: bool,
-    polytime: PolytimeEngine,
     profile: String,
     rt: LocalRuntime,
-    wasmtime: WasmtimeEngine,
+    #[cfg(feature = "dylib-wasm-wasmtime")]
+    wasmtime: dylib::wasmtime::WasmtimeEngine,
 }
 
 impl EngineSet {
@@ -274,7 +255,7 @@ impl EngineSet {
     fn bench_native(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
         // load
         let path: PathBuf = filename.clone().try_into()?;
-        let module = unsafe { NativeWorkModule::new(&path)? };
+        let module = unsafe { dylib::native::NativeWorkModule::new(&path)? };
 
         // get symbols
         let mut symbols = self.rt.block_on(module.symbols())?;
@@ -308,23 +289,49 @@ impl EngineSet {
         Ok(())
     }
 
-    /// Benchmarks one `.poly` guest on the PolyASM engine.
+    /// Benchmarks one `.poly` guest on the Polytime engine.
     ///
     /// The template is built and instantiated before the timed closure runs,
     /// so what criterion measures is a guest that is already compiled, loaded
     /// and instantiated -- the same starting state `bench_wasm` gives the
     /// wasmtime side.
-    fn bench_polyasm(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
+    #[cfg(feature = "dylib-polytime")]
+    fn bench_polytime(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
         // load
-        let path: PathBuf = filename.clone().try_into()?;
-        let module = self.polytime.load(&path)?;
+        let bytes = ::std::fs::read(&filename)?;
+        let module = polyasm_map_result(PolytimeWorkModule::decode(&bytes))?;
         let environment = polyasm_map_result(local_host_bound_environment(
-            self.polytime.workload(),
+            Workload::queries(1),
         ))?;
 
+        // The host provider is fail-closed: Polytime carries its own runtime,
+        // so the guest reaches the core ABI only through the link stage, and
+        // never through this benchmarker's asynchronous runtime.
+        let module = polyasm_map_result(
+            module
+                .with_placement_environment(environment)
+                .with_host(CorePortableHost::new()?),
+        )?;
+
         // instantiate ahead of the measurement
-        let template = module.get(POLYASM_WORK, &environment)?;
-        let instance = template.instantiate()?.typed()?;
+        //
+        // The work table is addressed by numeric identity alone, and a guest
+        // artifact publishes exactly one work, so the identity to run is the
+        // one the artifact carries rather than a symbol resolved here.
+        let template = {
+            let mut ids = module.ids();
+            match ids.next().filter(|_| ids.len() == 0) {
+                Some(id) => polyasm_map_result(module.get(id))?,
+                None => bail!(
+                    InvalidData,
+                    "PolyASM module publishes no single work"
+                ),
+            }
+        };
+        let instance = polyasm_map_result(
+            template.instantiate_with_workload(Workload::queries(1)),
+        )?
+        .typed()?;
 
         // call
         let id = filename.file_name().unwrap().to_string_lossy();
@@ -339,18 +346,22 @@ impl EngineSet {
     ) -> Result<()> {
         match rt {
             // WasmRuntimeType::Wamr => self.bench_wasm_wamr(filename),
+            #[cfg(feature = "wasmer-compiler-cranelift")]
             WasmRuntimeType::WasmerCranelift => {
                 let backend = WasmerBackend::Cranelift;
                 self.bench_wasm_wasmer(filename, backend)
             }
+            #[cfg(feature = "wasmer-compiler-llvm")]
             WasmRuntimeType::WasmerLLVM => {
                 let backend = WasmerBackend::LLVM;
                 self.bench_wasm_wasmer(filename, backend)
             }
+            #[cfg(feature = "wasmer-runtime-wamr")]
             WasmRuntimeType::WasmerWamr => {
                 let backend = WasmerBackend::Wamr;
                 self.bench_wasm_wasmer(filename, backend)
             }
+            #[cfg(feature = "dylib-wasm-wasmtime")]
             WasmRuntimeType::Wasmtime => self.bench_wasm_wasmtime(filename),
         }
     }
@@ -390,6 +401,7 @@ impl EngineSet {
     //     Ok(())
     // }
 
+    #[cfg(feature = "dylib-wasm-wasmer")]
     fn bench_wasm_wasmer(
         &mut self,
         filename: ::std::path::PathBuf,
@@ -433,6 +445,7 @@ impl EngineSet {
         Ok(())
     }
 
+    #[cfg(feature = "dylib-wasm-wasmtime")]
     fn bench_wasm_wasmtime(
         &mut self,
         filename: ::std::path::PathBuf,
@@ -478,9 +491,13 @@ impl EngineSet {
 #[derive(Copy, Clone, Debug, Parser)]
 enum WasmRuntimeType {
     // Wamr,
+    #[cfg(feature = "wasmer-compiler-cranelift")]
     WasmerCranelift,
+    #[cfg(feature = "wasmer-compiler-llvm")]
     WasmerLLVM,
+    #[cfg(feature = "wasmer-runtime-wamr")]
     WasmerWamr,
+    #[cfg(feature = "dylib-wasm-wasmtime")]
     Wasmtime,
 }
 
@@ -490,9 +507,13 @@ impl FromStr for WasmRuntimeType {
     fn from_str(s: &str) -> Result<Self> {
         match s {
             // "wamr" => Ok(Self::Wamr),
+            #[cfg(feature = "wasmer-compiler-cranelift")]
             "wasmer-cranelift" => Ok(Self::WasmerCranelift),
+            #[cfg(feature = "wasmer-compiler-llvm")]
             "wasmer-llvm" => Ok(Self::WasmerLLVM),
+            #[cfg(feature = "wasmer-runtime-wamr")]
             "wasmer-wamr" => Ok(Self::WasmerWamr),
+            #[cfg(feature = "dylib-wasm-wasmtime")]
             "wasmtime" => Ok(Self::Wasmtime),
             other => bail!(InvalidInput, "unknown wasm runtime: {other}"),
         }
@@ -605,15 +626,22 @@ impl Builder {
         for filename in files {
             match validate_filename(&filename) {
                 Some(ModuleType::Native) => engine.bench_native(filename)?,
-                Some(ModuleType::Polyasm) => engine.bench_polyasm(filename)?,
-                Some(ModuleType::Wasm) => engine.bench_wasm(filename, wasm)?,
-                None => {
-                    bail!(
+                Some(ModuleType::Polyasm) => cfg_select! {
+                    feature = "dylib-polytime" => {
+                        engine.bench_polytime(filename)?
+                    },
+                    _ => bail!(
                         InvalidData,
-                        "unsupported path: {}",
-                        filename.display()
-                    )
-                }
+                        "this build has no engine for the module: {}",
+                        "polyasm",
+                    ),
+                },
+                Some(ModuleType::Wasm) => engine.bench_wasm(filename, wasm)?,
+                None => bail!(
+                    InvalidData,
+                    "unsupported path: {}",
+                    filename.display()
+                ),
             }
         }
         Ok(())

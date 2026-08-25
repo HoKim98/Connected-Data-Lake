@@ -130,7 +130,7 @@ owning no engine, placement or format knowledge beyond the syscall descriptors a
 
 ## 6. Host gateways, comparison runners and the core beneath
 
-`src/gateway/polyasm.rs` (`engine-polytime`) is disjoint from `engine-wasmtime`.
+`src/gateway/polyasm.rs` (`dylib-polytime`) is disjoint from `dylib-wasm-wasmtime`.
 `gateway/evidence.rs` takes only `s3`, `get-http` or `log-filter-http` tags and, lacking
 basename authority, joins loaded bytes, request cell, completion and response oracle.
 Only `watcher.rs` picks `.poly`/`.so`/`.wasm`; unchanged S3/HTTP guests share one gateway.

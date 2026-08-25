@@ -20,8 +20,8 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["bench", "engine-full", "tracing"]
-full = ["bench", "builtins-extra", "engine-full", "opentelemetry-otlp"]
+default = ["bench", "dylib-full", "tracing", "wasmer-full"]
+full = ["bench", "builtins-extra", "dylib-full", "opentelemetry-otlp"]
 
 # Benchmarks
 #
@@ -34,45 +34,41 @@ bench = [
     "dep:pprof",
     "dep:regex",
     "dep:tempfile",
-    "engine-full",
     "wasm-direct-core/criterion",
-    "wasm-direct-core/dylib-wasm-wasmer",
     "wasm-direct-core/object",
-    "wasmer-full",
 ]
-
-# The signed S3 measurement path instantiates no execution engine: the
-# compared gateways are separate one-engine binaries, and one identical client
-# measures both.
-#
-# So this feature enables no engine, and it deliberately does not imply
-# `bench`: a client that linked `criterion`, `pprof`, the `wasmer` compilers
-# and both engines would carry an execution stack it never enters, and the
-# binary the two gateways are compared with must be exactly one binary that
-# does nothing but sign, send, and time.
 bench-http = ["dep:dynstat", "dep:httparse", "dep:jiff", "dep:wasm-direct-s3v4"]
 
 # Builtin extra rings
 builtins-extra = ["wasm-direct-core/builtins-extra"]
 
 # Compatibility / Wasmer
-# FIXME: Integrate with `engine-` prefix
 wasmer-full = [
     "wasmer-compiler-cranelift",
     "wasmer-compiler-llvm",
     "wasmer-runtime-wamr",
 ]
-wasmer-compiler-cranelift = ["wasm-direct-core/wasmer-compiler-cranelift"]
-wasmer-compiler-llvm = ["wasm-direct-core/wasmer-compiler-llvm"]
-wasmer-runtime-wamr = ["wasm-direct-core/wasmer-runtime-wamr"]
+wasmer-compiler-cranelift = [
+    "dylib-wasm-wasmer",
+    "wasm-direct-core/wasmer-compiler-cranelift",
+]
+wasmer-compiler-llvm = [
+    "dylib-wasm-wasmer",
+    "wasm-direct-core/wasmer-compiler-llvm",
+]
+wasmer-runtime-wamr = [
+    "dylib-wasm-wasmer",
+    "wasm-direct-core/wasmer-runtime-wamr",
+]
 
 # Debugging
 debug-counter = ["wasm-direct-core/debug-counter"]
 
 # Engines
-engine-full = ["engine-polytime", "engine-wasmtime"]
-engine-polytime = ["dep:libc", "dep:polyasm-host", "dep:polyasm-runtime"]
-engine-wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
+dylib-full = ["dylib-polytime", "dylib-wasm-wasmtime"]
+dylib-polytime = ["dep:libc", "dep:polyasm-host", "dep:polyasm-runtime"]
+dylib-wasm-wasmer = ["wasm-direct-core/dylib-wasm-wasmer"]
+dylib-wasm-wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 # OpenTelemetry
 opentelemetry-otlp = ["tracing", "wasm-direct-core/opentelemetry-otlp"]
