@@ -442,7 +442,7 @@ impl Expectation {
         }
         if self
             .bytes
-            .is_some_and(|expected| expected != body.len() as u64)
+            .is_some_and(|expected| expected != body.len().to_u64())
         {
             bail!(InvalidData, "unexpected HTTP response length")
         }
@@ -544,6 +544,11 @@ pub(super) struct Builder {
     transfer_encoding_chunked: bool,
 
     /// The number of unmeasured requests run first.
+    ///
+    /// The default is none, because a request that changes what the gateway
+    /// holds cannot be replayed: one `PUT` or `DELETE` warmup would make the
+    /// measured request meet a state its expectation was written against.
+    /// Idempotent routes ask for a warmup explicitly.
     #[arg(long, default_value_t = 0)]
     warmup: usize,
 }
@@ -687,13 +692,20 @@ impl Builder {
                 };
                 request.send(&mut connection, delay, &deadline).await?;
                 deadline.assert_alive()?;
-                let (status, body) =
-                    connection.recv(&expectation.method, &deadline)?;
+                let received = connection.recv(&expectation.method, &deadline);
+
+                // The trial ends where the gateway's work ends. Verifying the
+                // response walks the whole body, so leaving it inside the
+                // trial would charge every sample a comparison that grows
+                // with `--expected-body` and shrinks the reported gap between
+                // two gateways that return the identical bytes.
+                let timing = timer.map(TrialTimer::stop).transpose()?;
+
+                let (status, body) = received?;
                 deadline.assert_alive()?;
                 expectation.assert_matched(status, &body)?;
-
-                if let Some(timer) = timer {
-                    timings.push(timer.stop()?)
+                if let Some(timing) = timing {
+                    timings.push(timing)
                 }
                 observed = status;
                 response = body

@@ -42,11 +42,7 @@ macros = ["dep:wasm-direct-http-bindgen"]
 
 # Serde
 serde = ["dep:serde", "wasm-direct-core/serde"]
-serde-full = [
-    "serde-json",
-    "serde-urlencoded",
-    "serde-xml",
-]
+serde-full = ["serde-json", "serde-urlencoded", "serde-xml"]
 serde-json = ["dep:serde-json", "serde", "wasm-direct-core/serde-json"]
 serde-urlencoded = ["serde"]
 serde-xml = ["serde"]
@@ -91,7 +87,10 @@ tracing = { workspace = true, optional = true }
 
 [dev-dependencies]
 cdl-model-s3 = { workspace = true, features = ["serde"] }
-wasm-direct-core = { path = "../wasm-direct-core", features = ["std"] }
+wasm-direct-core = { path = "../wasm-direct-core", features = [
+    "edma-tokio",
+    "std",
+] }
 
 criterion = { workspace = true }
 jiff = { workspace = true, features = ["alloc", "serde"] }

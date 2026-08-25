@@ -181,7 +181,7 @@ bench-s3:
 
 build-benchmark-artifacts: install-dev
     # Build an HTTP gateway
-    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct --no-default-features --features gateway-wasmtime
+    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct --no-default-features --features bench
 
     # Build `dynstat`
     just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package dynstat

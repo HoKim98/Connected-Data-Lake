@@ -318,7 +318,7 @@ STEP_BOUND="${EXPERIMENT_TIMEOUT}" measured "${Q6_GUEST}" "${Q6_RUNNER}" --kind 
 
 GATEWAY="${RUN}/gateway"; CLIENT="${RUN}/client"
 cargo build --locked --profile bench -p wasm-direct --bin wasm-direct \
-    --no-default-features --features polyasm-engine
+    --no-default-features --features bench
 ln -- "${NATIVE}/wasm-direct" "${GATEWAY}"
 cargo build --locked --profile bench -p wasm-direct --bin wasm-direct \
     --no-default-features --features bench-http

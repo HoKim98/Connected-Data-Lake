@@ -648,7 +648,7 @@ cargo test --locked \
 Portability may not be bought with performance, and performance may not be
 bought with portability. The Tier 1 route above already shows one module
 reaching every target; the gate additionally proves the two properties hold
-*simultaneously*, on one module, in two runs of the same bytes. Reproduce that
+_simultaneously_, on one module, in two runs of the same bytes. Reproduce that
 with one more single-function unit, in the directory the Tier 1 route created:
 
 ```bash
@@ -679,7 +679,7 @@ portable Wasm lane and prints `2`, so that lane is not merely listed as
 reachable — it is exercised. The second reports what those bytes keep at run
 time: a proof that the route taken is the cost minimum, the three
 `candidate:` rows that stayed `available=true`, each carrying its own
-*measured* cost rather than a configured estimate, and the route itself:
+_measured_ cost rather than a configured estimate, and the route itself:
 
 ```text
 placement: equation=paper-indis-2026 version=1 proof=ExhaustiveFixedCharge optimal=true ...
@@ -691,7 +691,7 @@ stats: regions=1 ... offload_attempts=1 offloaded_regions=1 fallback_regions=0 .
 2
 ```
 
-The portable Wasm fallback is still available *and still answers*, so nothing
+The portable Wasm fallback is still available _and still answers_, so nothing
 was specialized away for speed. The module nevertheless ran on a lane measured
 strictly cheaper than that fallback — `18,317 ns` against `34,113 ns`, with
 the retained Verilog emulator at `340,716 ns` — and `optimal=true` under an
@@ -1071,7 +1071,7 @@ cargo +polyasm-stage1 build --locked --profile production \
 cargo run --locked --profile production \
     -p wasm-direct \
     --no-default-features \
-    --features polyasm-engine \
+    --features engine-polytime \
     --bin wasm-direct -- \
     gateway \
     --watcher-dir ./target/polyasm-unknown-unknown/production \

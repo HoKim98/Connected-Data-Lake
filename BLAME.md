@@ -62,7 +62,7 @@ In-workspace, so the sparse-offline gate resolves it here: 25 `[patch.crates-io]
 - `wasm-direct-{s3v4/src/lib,http/src/{lib,server},bindgen/src/interface}.rs` — `s3v4` gained a `Signer`; HTTP owns method
   parsing, framing, body prefetch, routes, accepts, error termination; the interface, the ABI.
 - `wasm-direct/Cargo.toml`, `Cargo.toml`, `Cargo.lock`, `Justfile:187` — granular engine, client, host/runtime, parser, timer,
-  signing deps, so one-engine builds share none; the benchmark gateway is `--features gateway-wasmtime`.
+  signing deps, so one-engine builds share none; the benchmark gateway is `--features engine-wasmtime`.
 - `cdl/src/lib.rs`, `contrib/polyasm-host`, `wasm-direct-core`'s `src/builtins/fs.rs` and
   `src/edma/{blocking,io_uring,tokio}/fs.rs` — empty-bucket deletion calls the reserved `filesystem::rmdir-raw` ABI; core
   `Filesystem` owns `rmdir_raw` on every backend, bounding the path before POSIX `rmdir`, so the provider drops `libc`.
@@ -74,7 +74,7 @@ In-workspace, so the sparse-offline gate resolves it here: 25 `[patch.crates-io]
   `runtime` build asked `Sync` of an unsynchronised `UnsafeCell`, skipping both `polyasm-host` test roots; now
   unconditional under `feature(thread_local)`.
 
-## What is *not* untouched
+## What is _not_ untouched
 
 Named agent edits: the four rule-18 files; `epipe/anonymous.rs` (user-ordered `Stream`, one static element per node);
 `epipe/builtins/mod.rs` (`link_builtins!` re-exports `StaticElement`); `epipe/handle.rs:24`; `dylib/wasmer/mod.rs`

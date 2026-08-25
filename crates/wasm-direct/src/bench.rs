@@ -28,7 +28,19 @@ use wasm_direct_core::{
     runtime::LocalRuntime,
 };
 
-use crate::watcher::{ModuleType, validate_filename};
+use polyasm_host::map_result as polyasm_map_result;
+use polyasm_runtime::local_host_bound_environment;
+
+use crate::{
+    gateway::{
+        NAME, NAMESPACE,
+        polyasm::{
+            Engine as PolytimeEngine, EngineBuilder as PolytimeEngineBuilder,
+            WORK as POLYASM_WORK,
+        },
+    },
+    watcher::{ModuleType, validate_filename},
+};
 
 fn cleanup() -> Result<()> {
     // execute a command
@@ -102,7 +114,7 @@ struct CriterionBuilder {
     #[arg(long, default_value_t = 0.05)]
     significance_level: f64,
 
-    /// The size of the sample for benchmarks run.
+    /// The warm-up time for benchmarks run.
     #[arg(long, default_value = "3s")]
     warmup_time: SignedDuration,
 }
@@ -166,6 +178,9 @@ struct EngineSetBuilder {
     oneshot: bool,
 
     #[command(flatten)]
+    polytime: PolytimeEngineBuilder,
+
+    #[command(flatten)]
     wasmtime: WasmtimeEngineBuilder,
 }
 
@@ -181,6 +196,7 @@ impl EngineSetBuilder {
             name,
             namespace,
             oneshot,
+            polytime,
             wasmtime,
         } = self;
 
@@ -196,6 +212,7 @@ impl EngineSetBuilder {
             name: name.map(|ref re| Regex::new(re)).transpose()?,
             namespace: namespace.map(|ref re| Regex::new(re)).transpose()?,
             oneshot,
+            polytime: polytime.build()?,
             profile,
             rt: rt.build_local()?,
             wasmtime: wasmtime.build()?,
@@ -208,6 +225,7 @@ struct EngineSet {
     name: Option<Regex>,
     namespace: Option<Regex>,
     oneshot: bool,
+    polytime: PolytimeEngine,
     profile: String,
     rt: LocalRuntime,
     wasmtime: WasmtimeEngine,
@@ -287,6 +305,30 @@ impl EngineSet {
             let id = filename.file_name().unwrap().to_string_lossy();
             self.bench_with(&id, &namespace, &name, instance)
         }
+        Ok(())
+    }
+
+    /// Benchmarks one `.poly` guest on the PolyASM engine.
+    ///
+    /// The template is built and instantiated before the timed closure runs,
+    /// so what criterion measures is a guest that is already compiled, loaded
+    /// and instantiated -- the same starting state `bench_wasm` gives the
+    /// wasmtime side.
+    fn bench_polyasm(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
+        // load
+        let path: PathBuf = filename.clone().try_into()?;
+        let module = self.polytime.load(&path)?;
+        let environment = polyasm_map_result(local_host_bound_environment(
+            self.polytime.workload(),
+        ))?;
+
+        // instantiate ahead of the measurement
+        let template = module.get(POLYASM_WORK, &environment)?;
+        let instance = template.instantiate()?.typed()?;
+
+        // call
+        let id = filename.file_name().unwrap().to_string_lossy();
+        self.bench_with(&id, NAMESPACE, NAME, instance);
         Ok(())
     }
 
@@ -484,6 +526,10 @@ pub(super) struct Builder {
     #[arg(long, value_name = "TARGET")]
     target: Vec<String>,
 
+    /// Target toolchain
+    #[arg(long, value_name = "TOOLCHAIN")]
+    toolchain: Option<String>,
+
     /// Target wasm module runtime
     #[arg(long, value_name = "RUNTIME", default_value = "wasmtime")]
     wasm: WasmRuntimeType,
@@ -498,6 +544,7 @@ impl Builder {
             package,
             profile,
             target,
+            toolchain,
             wasm,
         } = self;
 
@@ -509,6 +556,9 @@ impl Builder {
 
             // build a command
             let mut command = Command::new("cargo");
+            if let Some(toolchain) = &toolchain {
+                command.arg(format!("+{toolchain}"));
+            }
             command
                 .arg("-Z")
                 .arg("unstable-options")
@@ -555,13 +605,7 @@ impl Builder {
         for filename in files {
             match validate_filename(&filename) {
                 Some(ModuleType::Native) => engine.bench_native(filename)?,
-                Some(ModuleType::Polyasm) => {
-                    bail!(
-                        Unsupported,
-                        "the criterion driver has no PolyASM engine: {}",
-                        filename.display()
-                    )
-                }
+                Some(ModuleType::Polyasm) => engine.bench_polyasm(filename)?,
                 Some(ModuleType::Wasm) => engine.bench_wasm(filename, wasm)?,
                 None => {
                     bail!(

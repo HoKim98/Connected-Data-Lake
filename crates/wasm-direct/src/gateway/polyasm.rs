@@ -53,7 +53,7 @@ const BUDGET_VERSION: u32 = 1;
 ///
 /// The canonical symbol is resolved here, at compile time; the loader itself
 /// dispatches this number and never resolves a namespace or a name.
-const WORK: u32 = work::compiler_id(NAMESPACE, NAME);
+pub(crate) const WORK: u32 = work::compiler_id(NAMESPACE, NAME);
 
 /// A global PolyASM work engine builder.
 ///
@@ -61,7 +61,7 @@ const WORK: u32 = work::compiler_id(NAMESPACE, NAME);
 /// a service that cannot name its envelope cannot be admitted.
 #[derive(Debug, Parser)]
 #[group(skip)]
-pub(super) struct EngineBuilder {
+pub(crate) struct EngineBuilder {
     /// Maximum guest heap allocations for one request.
     #[arg(
         long = "polyasm-max-heap-alloc-calls-per-request",
@@ -126,7 +126,7 @@ pub(super) struct EngineBuilder {
 
 impl EngineBuilder {
     /// Creates an [`Engine`].
-    pub(super) fn build(self) -> Result<Engine> {
+    pub(crate) fn build(self) -> Result<Engine> {
         let Self {
             max_call_depth_per_invocation,
             max_heap_alloc_calls,
@@ -174,10 +174,17 @@ impl EngineBuilder {
 
 /// A global PolyASM work engine.
 #[derive(Copy, Clone, Debug)]
-pub(super) struct Engine {
+pub(crate) struct Engine {
     demand: WorkDemand,
     limits: Limits,
     workload: Workload,
+}
+
+impl Engine {
+    /// The workload this engine bounds every instantiated work by.
+    pub(crate) const fn workload(&self) -> Workload {
+        self.workload
+    }
 }
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -307,7 +314,7 @@ async fn placement_for_request(
 
 impl Engine {
     /// Creates a new [`WorkModule`] with given file.
-    fn load(&self, filename: &PathBuf) -> Result<WorkModule> {
+    pub(crate) fn load(&self, filename: &PathBuf) -> Result<WorkModule> {
         let bytes = fs::read(filename.to_std())?;
         let module = map_result(PolyasmWorkModule::decode(&bytes))?
             .with_limits(self.limits);
@@ -386,14 +393,14 @@ impl Engine {
 
 /// A decoded PolyASM work module shared by every gateway worker.
 #[derive(Clone)]
-struct WorkModule {
+pub(crate) struct WorkModule {
     engine: Engine,
     module: PolyasmWorkModule<UnsupportedPortableHost>,
 }
 
 impl WorkModule {
     /// Creates a new [`WorkTemplate`] with its own numeric host provider.
-    fn get(
+    pub(crate) fn get(
         &self,
         id: u32,
         environment: &PlacementEnvironment,
@@ -421,14 +428,14 @@ impl WorkModule {
 }
 
 /// A reusable PolyASM guest-work template.
-struct WorkTemplate {
+pub(crate) struct WorkTemplate {
     engine: Engine,
     template: PolyasmWorkTemplate<WorkHost>,
 }
 
 impl WorkTemplate {
     /// Creates one work over a newly allocated, permanently fixed memory.
-    fn instantiate(&self) -> Result<PolyasmWork<WorkHost>> {
+    pub(crate) fn instantiate(&self) -> Result<PolyasmWork<WorkHost>> {
         map_result(self.template.instantiate_with_workload_and_demand(
             self.engine.workload,
             self.engine.demand,

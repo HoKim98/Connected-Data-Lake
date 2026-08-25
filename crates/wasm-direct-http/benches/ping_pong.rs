@@ -1,10 +1,10 @@
 #![feature(unsafe_cell_access)]
 
-use std::{cell::UnsafeCell, net::SocketAddr, rc::Rc};
+use std::{cell::UnsafeCell, hint::black_box, net::SocketAddr, rc::Rc};
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use wasm_direct_core::{
-    default::TryDefault, edma::tokio::LocalTokio, fd::AsRawFd,
+    default::TryDefault, edma::tokio::LocalTokioBuilder, fd::AsRawFd,
     runtime::LocalRuntime,
 };
 use wasm_direct_http::{HttpClient, HttpHandle, HttpRoutePattern, HttpServer};
@@ -14,7 +14,7 @@ fn block_on_rt(f: impl FnOnce()) {
     let mut rt = LocalRuntime::try_default().unwrap();
 
     // Start a `tokio` module
-    let module = LocalTokio::try_default().unwrap();
+    let module = LocalTokioBuilder::default().build().unwrap();
     rt.spawn_local_module(module).unwrap();
 
     let guard = rt.enter();
@@ -22,6 +22,9 @@ fn block_on_rt(f: impl FnOnce()) {
     drop(guard);
     drop(rt);
 }
+
+/// The router key the one benchmarked route is registered under.
+const ROUTE: u64 = 0;
 
 fn bench_ping_pong(c: &mut Criterion) {
     // parse arguments
@@ -42,15 +45,15 @@ fn bench_ping_pong(c: &mut Criterion) {
                     // register
                     let route = HttpRoutePattern::from_static(path);
                     let handler = move || {
-                        move |mut handle: HttpHandle| async move {
+                        Some(move |mut handle: HttpHandle| async move {
                             // take
-                            let body = handle.body().await?.to_vec();
+                            let body = handle.body().await?;
 
                             // receive
-                            handle.ok().body(body).await
-                        }
+                            handle.ok().await?.body(body).await
+                        })
                     };
-                    server.register(route, handler);
+                    server.register(ROUTE, route, handler).unwrap();
 
                     // connect
                     let client = HttpClient::connect(addr).await.unwrap();
@@ -85,7 +88,7 @@ fn bench_ping_pong(c: &mut Criterion) {
                         server.handle_raw_once(handle).await;
 
                         // receive
-                        let body = request.body().await.unwrap();
+                        black_box(request.body().await.unwrap());
                     })
                 });
             }
