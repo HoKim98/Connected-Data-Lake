@@ -1500,7 +1500,7 @@ replaced by a fixture.
 The gate uses nightly plus `rust-src` and GNU cross linkers to link the no-std
 Cranelift CLI for `aarch64-unknown-linux-gnu` and
 `riscv64gc-unknown-linux-gnu`. Native x86-64 and both qemu-user runners execute
-the same unchanged `.poly`/`ModuleDigest` and oracle through `polyasm-user-ebpf` and the
+the same unchanged `.poly` and oracle through `polyasm-user-ebpf` and the
 `polyasm-interpreter` portable baseline. Five raw monotonic pairs in each
 order re-derive separate medians. Every qemu row is
 `emulated-comparative-only`: qemu wall-clock time is not native performance

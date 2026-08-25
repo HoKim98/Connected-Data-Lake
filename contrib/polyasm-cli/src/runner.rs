@@ -799,8 +799,7 @@ mod tests {
             ::polyasm_compiler::ModuleId::new("cli-linked-device-test-host")
                 .unwrap();
         placement.environment_mut().host_identity = Some(host);
-        let artifact =
-            ::polyasm_compiler::module_artifact_id(&module).unwrap();
+        let artifact = ::polyasm_compiler::module_artifact_id(&module).unwrap();
         let graph = ::polyasm_compiler::specialize_closed_calls(
             &::polyasm_compiler::lower_module(&module).unwrap(),
         )

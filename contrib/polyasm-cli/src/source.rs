@@ -1,9 +1,4 @@
-use alloc::{
-    borrow::ToOwned,
-    format,
-    string::String,
-    vec::Vec,
-};
+use alloc::{borrow::ToOwned, format, string::String, vec::Vec};
 use core::fmt::Write;
 
 use polyasm::Module;
@@ -474,11 +469,10 @@ mod tests {
                 "#include <stdint.h>\nconstexpr uint32_t answer() noexcept { return 42; }\n",
             ),
         ] {
-            let module =
-                ::polyasm::decode(
-                    &compile(source, language, false, &NoIncludes).unwrap(),
-                )
-                .unwrap();
+            let module = ::polyasm::decode(
+                &compile(source, language, false, &NoIncludes).unwrap(),
+            )
+            .unwrap();
             let units = recover_units(&module).unwrap();
             assert_eq!(units.len(), 1);
             assert_eq!(units[0].1, source);
@@ -530,13 +524,9 @@ mod tests {
         // The include guard kept the second `#include "lane.h"` from
         // redefining anything, and every location names a retained unit.
         assert_eq!(module.functions().len(), 1);
-        assert!(
-            function
-                .locations()
-                .iter()
-                .all(|location| (location.source as usize)
-                    < module.sources().len())
-        );
+        assert!(function.locations().iter().all(|location| (location.source
+            as usize)
+            < module.sources().len()));
     }
 
     #[test]

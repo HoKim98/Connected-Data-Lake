@@ -372,8 +372,7 @@ fn recovers_c_and_cpp_includes_from_debug_bytecode() {
 /// `-I` opens a real header, and `-o` restores the whole tree byte-exactly.
 #[test]
 fn include_directories_compile_and_the_whole_tree_recovers() {
-    const LANE: &str =
-        "#ifndef LANE_H\n#define LANE_H\n\n#define LANES 3\n#define SCALE(v) ((v) * LANES)\n\n#endif\n";
+    const LANE: &str = "#ifndef LANE_H\n#define LANE_H\n\n#define LANES 3\n#define SCALE(v) ((v) * LANES)\n\n#endif\n";
     const BLEND: &str = "#include <stdint.h>\n#include \"lane.h\"\n#include \"lane.h\"\n\n/* Both directives above survive the round trip. */\nuint64_t blend(uint64_t a, uint64_t b) {\n#if LANES > 2\n    return (SCALE(a) + (b << 2)) ^ 23130;\n#else\n    return 0;\n#endif\n}\n";
 
     let directory = temporary_directory();
@@ -467,7 +466,9 @@ fn include_directories_compile_and_the_whole_tree_recovers() {
     );
     // Rust names no preprocessor, so it takes no search path.
     assert!(
-        !polytime(&["compile-rust", "x.rs", "-I", "."]).status.success()
+        !polytime(&["compile-rust", "x.rs", "-I", "."])
+            .status
+            .success()
     );
 
     fs::remove_dir_all(directory).unwrap();

@@ -38,6 +38,9 @@ pub struct DeviceResource {
     pub claim: Option<DraClaim>,
     pub targets: Vec<Target>,
     pub available: bool,
+    /// Despite the name this is the declared runtime generation name this
+    /// device advertises, never a digest - nothing here is ever computed
+    /// from content.
     runtime_fingerprint: Option<ModuleId>,
 }
 
@@ -89,7 +92,7 @@ impl DeviceResource {
     }
 
     /// Binds an external resource to one immutable executable, firmware, and
-    /// driver generation. A zero digest is the legacy sentinel and is never
+    /// driver generation. The empty name is the legacy sentinel and is never
     /// accepted as measurement authority.
     pub fn with_runtime_fingerprint(
         mut self,
@@ -697,6 +700,9 @@ pub struct PlacementEnvironment {
     /// Exact raw-loader implementation generation used by the Linux-kernel
     /// lane. `None` makes that lane statically unavailable without
     /// affecting other host-executed lanes.
+    ///
+    /// Despite the name this is a declared runtime generation name, never a
+    /// digest - nothing here is ever computed from content.
     pub kernel_runtime_fingerprint: Option<ModuleId>,
 }
 
@@ -832,8 +838,7 @@ mod tests {
         TelemetrySample, TelemetrySnapshot,
     };
     use crate::{
-        ActivationIdentity, ExecutionLane, ModuleId, Workload,
-        target::Target,
+        ActivationIdentity, ExecutionLane, ModuleId, Workload, target::Target,
     };
 
     #[test]

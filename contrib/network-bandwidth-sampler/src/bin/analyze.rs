@@ -179,12 +179,20 @@ fn main() -> io::Result<()> {
             fail(format!("invalid adjacent sample gap: {elapsed_ns} ns"));
         }
         max_gap_ns = max_gap_ns.max(elapsed_ns);
-        let rx_bytes = checked_delta(current.rx_bytes, previous.rx_bytes, "rx_bytes");
-        let tx_bytes = checked_delta(current.tx_bytes, previous.tx_bytes, "tx_bytes");
-        let rx_packets =
-            checked_delta(current.rx_packets, previous.rx_packets, "rx_packets");
-        let tx_packets =
-            checked_delta(current.tx_packets, previous.tx_packets, "tx_packets");
+        let rx_bytes =
+            checked_delta(current.rx_bytes, previous.rx_bytes, "rx_bytes");
+        let tx_bytes =
+            checked_delta(current.tx_bytes, previous.tx_bytes, "tx_bytes");
+        let rx_packets = checked_delta(
+            current.rx_packets,
+            previous.rx_packets,
+            "rx_packets",
+        );
+        let tx_packets = checked_delta(
+            current.tx_packets,
+            previous.tx_packets,
+            "tx_packets",
+        );
         for (name, current_value, previous_value) in [
             ("rx_errors", current.rx_errors, previous.rx_errors),
             ("tx_errors", current.tx_errors, previous.tx_errors),
@@ -223,7 +231,8 @@ fn main() -> io::Result<()> {
     )?;
     for (name, record) in phases {
         let mean_rx = 8.0 * record.rx_bytes as f64 / record.elapsed_ns as f64;
-        let mean_tx = 8_000.0 * record.tx_bytes as f64 / record.elapsed_ns as f64;
+        let mean_tx =
+            8_000.0 * record.tx_bytes as f64 / record.elapsed_ns as f64;
         writeln!(
             summary,
             "{name},{},{:.9},{},{},{mean_rx:.9},{mean_tx:.9},{:.9},{:.9}",

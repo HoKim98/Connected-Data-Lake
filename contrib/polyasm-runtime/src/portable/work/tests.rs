@@ -1495,7 +1495,8 @@ fn disposable_lane_measurement_includes_real_dealloc_and_replans_fresh() {
     for execution in &mut mixed_epoch.invocations[0].executions {
         execution.identity.plan_epoch = first_epoch;
     }
-    for prepared in Arc::make_mut(&mut mixed_epoch.invocations[0].preparations) {
+    for prepared in Arc::make_mut(&mut mixed_epoch.invocations[0].preparations)
+    {
         prepared.identity.plan_epoch = first_epoch;
     }
     rebuild(&mut mixed_epoch);
@@ -2382,9 +2383,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         WorkExecutionEvidence {
             invocations: vec![WorkInvocationEvidence {
                 backend: backend.clone(),
-                candidate_availability: candidate_availability
-                    .clone()
-                    .into(),
+                candidate_availability: candidate_availability.clone().into(),
                 demand_roots: demand_roots.clone(),
                 executions: executions.clone(),
                 function: executions
@@ -2496,14 +2495,15 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         (CandidateAvailabilityReason::PrepareRejected, false),
     ] {
         let mut forged_reference = invocation.clone();
-        let record = Arc::make_mut(&mut forged_reference.candidate_availability)
-            .iter_mut()
-            .find(|record| {
-                record.function == selected_reference.0
-                    && record.block == selected_reference.1
-                    && record.activation == selected_reference.2
-            })
-            .unwrap();
+        let record =
+            Arc::make_mut(&mut forged_reference.candidate_availability)
+                .iter_mut()
+                .find(|record| {
+                    record.function == selected_reference.0
+                        && record.block == selected_reference.1
+                        && record.activation == selected_reference.2
+                })
+                .unwrap();
         record.available = available;
         record.reason = reason;
         assert!(forged_reference.verify().is_err());
@@ -2572,14 +2572,15 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
             .find(|candidate| candidate.activation == *activation)
             .unwrap()
             .region_telemetry_available = true;
-        let record = Arc::make_mut(&mut forged_available.candidate_availability)
-            .iter_mut()
-            .find(|record| {
-                record.function == *function
-                    && record.block == *block
-                    && record.activation == *activation
-            })
-            .unwrap();
+        let record =
+            Arc::make_mut(&mut forged_available.candidate_availability)
+                .iter_mut()
+                .find(|record| {
+                    record.function == *function
+                        && record.block == *block
+                        && record.activation == *activation
+                })
+                .unwrap();
         record.available = true;
         record.reason = reason;
         assert!(forged_available.verify().is_err());
@@ -2615,14 +2616,15 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         .find(|candidate| candidate.activation == wasm_environment_candidate.2)
         .unwrap()
         .environment_available = false;
-    let unavailable_wasm_record = Arc::make_mut(&mut unavailable_wasm.candidate_availability)
-        .iter_mut()
-        .find(|record| {
-            record.function == wasm_environment_candidate.0
-                && record.block == wasm_environment_candidate.1
-                && record.activation == wasm_environment_candidate.2
-        })
-        .unwrap();
+    let unavailable_wasm_record =
+        Arc::make_mut(&mut unavailable_wasm.candidate_availability)
+            .iter_mut()
+            .find(|record| {
+                record.function == wasm_environment_candidate.0
+                    && record.block == wasm_environment_candidate.1
+                    && record.activation == wasm_environment_candidate.2
+            })
+            .unwrap();
     unavailable_wasm_record.available = false;
     unavailable_wasm_record.reason =
         CandidateAvailabilityReason::EnvironmentUnavailable;
@@ -2656,14 +2658,15 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
         (CandidateAvailabilityReason::PrepareRejected, false),
     ] {
         let mut forged_reference = non_wasm_reference.clone();
-        let record = Arc::make_mut(&mut forged_reference.candidate_availability)
-            .iter_mut()
-            .find(|record| {
-                record.function == *telemetry_function
-                    && record.block == *telemetry_block
-                    && record.activation == *telemetry_activation
-            })
-            .unwrap();
+        let record =
+            Arc::make_mut(&mut forged_reference.candidate_availability)
+                .iter_mut()
+                .find(|record| {
+                    record.function == *telemetry_function
+                        && record.block == *telemetry_block
+                        && record.activation == *telemetry_activation
+                })
+                .unwrap();
         record.available = available;
         record.reason = reason;
         assert!(forged_reference.verify().is_err());
@@ -2910,8 +2913,8 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     assert!(reached_deferred.verify().is_err());
 
     let mut malformed_deferred = deferred.clone();
-    Arc::make_mut(&mut malformed_deferred.preparations)[deferred_index]
-        .scope = Some(crate::ExecutionScope::UserSpace);
+    Arc::make_mut(&mut malformed_deferred.preparations)[deferred_index].scope =
+        Some(crate::ExecutionScope::UserSpace);
     assert!(malformed_deferred.verify().is_err());
 
     let mut forged_deferred = deferred.clone();
@@ -2955,8 +2958,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     record.available = false;
     record.reason = CandidateAvailabilityReason::PrepareRejected;
     let mut wrong_selected = evidence.invocations[0].clone();
-    wrong_selected.candidate_availability =
-        wrong_selected_availability.into();
+    wrong_selected.candidate_availability = wrong_selected_availability.into();
     assert!(wrong_selected.verify().is_err());
 
     let mut wrong_reason = evidence.invocations[0].clone();
@@ -3042,7 +3044,9 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     assert!(zero_invocation.verify().is_err());
 
     let mut maximum_invocation = evidence.clone();
-    for prepared in Arc::make_mut(&mut maximum_invocation.invocations[0].preparations) {
+    for prepared in
+        Arc::make_mut(&mut maximum_invocation.invocations[0].preparations)
+    {
         prepared.identity.invocation_id = u64::MAX;
     }
     for execution in &mut maximum_invocation.invocations[0].executions {

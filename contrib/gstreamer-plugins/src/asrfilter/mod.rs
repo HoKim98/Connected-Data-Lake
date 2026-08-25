@@ -20,7 +20,8 @@ mod metadata {
 
     // Fixed values
     pub(super) const CHANNEL: u32 = 1;
-    pub(super) const SAMPLE_RATE: u64 = AutomaticSpeechRecognitionOptions::default_sample_rate();
+    pub(super) const SAMPLE_RATE: u64 =
+        AutomaticSpeechRecognitionOptions::default_sample_rate();
 }
 
 // The public Rust wrapper type for our element

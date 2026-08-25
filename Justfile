@@ -176,9 +176,6 @@ bench-module *ARGS: install-dev
         --target 'x86_64-unknown-linux-gnu' --target 'wasm32-unknown-unknown' \
         {{ ARGS }}
 
-bench-module-polyasm *ARGS:
-    @./hack/polyasm/bench-module-replacement.sh 'production' {{ ARGS }}
-
 bench-s3:
     @./hack/benchmark.sh
 

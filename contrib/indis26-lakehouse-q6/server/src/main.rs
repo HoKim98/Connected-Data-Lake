@@ -519,11 +519,7 @@ impl GuestHttpWork for PolyasmWork<CorePortableHost<RecordingCoreAbi>> {
             WorkOutputIdentity::i64(actual),
             WorkOutputIdentity::i64(expected),
         ))?;
-        require_loaded_id(
-            receipt.module_id(),
-            loaded_id,
-            self.module_id(),
-        )?;
+        require_loaded_id(receipt.module_id(), loaded_id, self.module_id())?;
         let selected = selected_plan_evidence(&module_name, work_id, &receipt)?;
         eprintln!("POLYASM_WORK_EXECUTION workload=q6-production {selected}");
         Ok(None)
@@ -838,7 +834,10 @@ fn source_geometry(path: &str) -> Result<Q6SourceGeometry> {
     let metadata = file.metadata()?;
     let identity = identity_of(&metadata);
     if !metadata.is_file() || identity != identity_of(&path_metadata) {
-        bail!(InvalidData, "Q6 input identity changed before it was opened")
+        bail!(
+            InvalidData,
+            "Q6 input identity changed before it was opened"
+        )
     }
     Ok(Q6SourceGeometry {
         bytes: identity.len,
@@ -1659,10 +1658,7 @@ mod tests {
             WorkloadGeometry::new(workload, &right.dimensions).unwrap();
         let changed_geometry =
             WorkloadGeometry::new(workload, &changed.dimensions).unwrap();
-        assert_ne!(
-            body_geometry.dimensions(),
-            changed_geometry.dimensions()
-        );
+        assert_ne!(body_geometry.dimensions(), changed_geometry.dimensions());
         assert!(
             request_geometry(
                 "/query",

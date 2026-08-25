@@ -1,8 +1,8 @@
 use std::{collections::VecDeque, fmt, io, str::FromStr};
 
 use whisper_rs::{
-    DtwParameters, FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters,
-    WhisperState,
+    DtwParameters, FullParams, SamplingStrategy, WhisperContext,
+    WhisperContextParameters, WhisperState,
 };
 
 use crate::segment::{Segment, SpecialTokenIds};
@@ -225,7 +225,9 @@ impl AutomaticSpeechRecognitionBuilder {
             let error = "Minimum segment duration cannot be negative";
             return Err(io::Error::new(kind, error));
         }
-        if sample_rate != AutomaticSpeechRecognitionOptions::default_sample_rate() {
+        if sample_rate
+            != AutomaticSpeechRecognitionOptions::default_sample_rate()
+        {
             let kind = io::ErrorKind::InvalidInput;
             let error = "Invalid sample rate";
             return Err(io::Error::new(kind, error));
@@ -255,11 +257,12 @@ impl AutomaticSpeechRecognitionBuilder {
 
         // Load a whisper context
         let ctx =
-            WhisperContext::new_with_params(&whisper_model_path, parameters).map_err(|error| {
-                let kind = io::ErrorKind::InvalidFilename;
-                let error = format!("failed to load an ASR model: {error}");
-                io::Error::new(kind, error)
-            })?;
+            WhisperContext::new_with_params(&whisper_model_path, parameters)
+                .map_err(|error| {
+                    let kind = io::ErrorKind::InvalidFilename;
+                    let error = format!("failed to load an ASR model: {error}");
+                    io::Error::new(kind, error)
+                })?;
 
         // Parse the special tokens
         let special_token_ids = SpecialTokenIds {
@@ -278,7 +281,10 @@ impl AutomaticSpeechRecognitionBuilder {
         let chunk_size = chunk_size as usize;
 
         Ok(AutomaticSpeechRecognition {
-            buf_ring: VecDeque::from_iter(vec![Vec::with_capacity(chunk_size); buf_size]),
+            buf_ring: VecDeque::from_iter(vec![
+                Vec::with_capacity(chunk_size);
+                buf_size
+            ]),
             buf_samples: Vec::with_capacity(buf_size * chunk_size),
             offset: 0,
             options,
@@ -362,8 +368,8 @@ impl AutomaticSpeechRecognition {
 
         //     let params = WhisperVadParams::new();
 
-        //     let vad_samples = &samples[num_samples - num_vad_samples..num_samples];
-        //     let segments = vad
+        //     let vad_samples = &samples[num_samples -
+        // num_vad_samples..num_samples];     let segments = vad
         //         .segments_from_samples(params, samples)
         //         .expect("failed to detach speech");
 
@@ -408,7 +414,8 @@ impl AutomaticSpeechRecognition {
         let t1 = ((*offset + samples.len()) / sample_ms) as i64;
 
         let params = {
-            let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 0 });
+            let mut params =
+                FullParams::new(SamplingStrategy::Greedy { best_of: 0 });
             // let mut params = FullParams::new(SamplingStrategy::BeamSearch {
             //     beam_size: 5,
             //     patience: -1.0,
@@ -462,9 +469,11 @@ impl AutomaticSpeechRecognition {
         // Split each segment by words
         let mut segments = Vec::with_capacity(state.full_n_segments() as _);
         for segment in state.as_iter() {
-            if let Some(segment) =
-                crate::segment::parse_whisper_segment(special_token_ids, segment, t0)
-            {
+            if let Some(segment) = crate::segment::parse_whisper_segment(
+                special_token_ids,
+                segment,
+                t0,
+            ) {
                 segments.push(segment)
             }
         }

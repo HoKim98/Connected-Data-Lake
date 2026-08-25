@@ -108,14 +108,13 @@ where
                         pc,
                     )
                 })?;
-            let stack_offset =
-                usize::try_from(stack_offset).map_err(|_| {
-                    failure(
-                        ::polyasm_runtime::ErrorKind::NumericOverflow,
-                        function,
-                        pc,
-                    )
-                })?;
+            let stack_offset = usize::try_from(stack_offset).map_err(|_| {
+                failure(
+                    ::polyasm_runtime::ErrorKind::NumericOverflow,
+                    function,
+                    pc,
+                )
+            })?;
             let stack_base = memory
                 .write(PORTABLE_STACK_BASE, 1, function, pc)?
                 .as_mut_ptr();

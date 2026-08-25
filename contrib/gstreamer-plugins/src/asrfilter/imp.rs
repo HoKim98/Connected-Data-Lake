@@ -5,8 +5,9 @@ use std::{
 };
 
 use gst::{
-    Buffer, BufferMap, BufferRef, Caps, CapsIntersectMode, ErrorMessage, FlowError, FlowSuccess,
-    LibraryError, PadDirection, PadPresence, PadTemplate, debug, error_msg,
+    Buffer, BufferMap, BufferRef, Caps, CapsIntersectMode, ErrorMessage,
+    FlowError, FlowSuccess, LibraryError, PadDirection, PadPresence,
+    PadTemplate, debug, error_msg,
     glib::{
         self,
         subclass::{object::ObjectImpl, types::ObjectSubclass},
@@ -86,7 +87,12 @@ impl ObjectImpl for Plugin {
     }
 
     #[inline]
-    fn set_property(&self, id: usize, value: &glib::Value, pspec: &glib::ParamSpec) {
+    fn set_property(
+        &self,
+        id: usize,
+        value: &glib::Value,
+        pspec: &glib::ParamSpec,
+    ) {
         self.store
             .set_property(&*super::CAT, self, id, value, pspec)
     }
@@ -115,26 +121,44 @@ impl ElementImpl for Plugin {
     fn pad_templates() -> &'static [PadTemplate] {
         #[inline]
         fn sink() -> PadTemplate {
-            // let formats = [::gst_audio::AUDIO_FORMAT_S16, ::gst_audio::AUDIO_FORMAT_F32];
+            // let formats = [::gst_audio::AUDIO_FORMAT_S16,
+            // ::gst_audio::AUDIO_FORMAT_F32];
             let formats = [::gst_audio::AUDIO_FORMAT_F32];
             let caps = AudioCapsBuilder::new()
                 .channels(super::metadata::CHANNEL as _)
                 .format_list(formats)
-                .layout_list([AudioLayout::Interleaved, AudioLayout::NonInterleaved])
+                .layout_list([
+                    AudioLayout::Interleaved,
+                    AudioLayout::NonInterleaved,
+                ])
                 .rate(super::metadata::SAMPLE_RATE as _)
                 .build();
 
-            PadTemplate::new("sink", PadDirection::Sink, PadPresence::Always, &caps).unwrap()
+            PadTemplate::new(
+                "sink",
+                PadDirection::Sink,
+                PadPresence::Always,
+                &caps,
+            )
+            .unwrap()
         }
 
         #[inline]
         fn src() -> PadTemplate {
-            let caps = Caps::builder("text/x-raw").field("format", "json").build();
+            let caps =
+                Caps::builder("text/x-raw").field("format", "json").build();
 
-            PadTemplate::new("src", PadDirection::Src, PadPresence::Always, &caps).unwrap()
+            PadTemplate::new(
+                "src",
+                PadDirection::Src,
+                PadPresence::Always,
+                &caps,
+            )
+            .unwrap()
         }
 
-        static ONCE: LazyLock<Vec<PadTemplate>> = LazyLock::new(|| vec![sink(), src()]);
+        static ONCE: LazyLock<Vec<PadTemplate>> =
+            LazyLock::new(|| vec![sink(), src()]);
         &*ONCE
     }
 }
@@ -182,7 +206,10 @@ impl BaseTransformImpl for Plugin {
             .build()
             .map_err(|error| {
                 let kind = LibraryError::Init;
-                error_msg!(kind, ("failed to instantiate an ASR model: {error}"))
+                error_msg!(
+                    kind,
+                    ("failed to instantiate an ASR model: {error}")
+                )
             })?;
         debug!(&*super::CAT, imp = self, "start: instantiated");
 
@@ -234,7 +261,8 @@ impl BaseTransformImpl for Plugin {
         size: usize,
         othercaps: &Caps,
     ) -> Option<usize> {
-        let size = self.parent_transform_size(direction, caps, size, othercaps)?;
+        let size =
+            self.parent_transform_size(direction, caps, size, othercaps)?;
         let min = {
             let mut state = self.svc.lock().ok()?;
             let state = state.as_mut()?;
@@ -252,10 +280,16 @@ impl BaseTransformImpl for Plugin {
         Some(1)
     }
 
-    fn transform(&self, inbuf: &Buffer, outbuf: &mut BufferRef) -> Result<FlowSuccess, FlowError> {
+    fn transform(
+        &self,
+        inbuf: &Buffer,
+        outbuf: &mut BufferRef,
+    ) -> Result<FlowSuccess, FlowError> {
         debug!(&*super::CAT, imp = self, "transform: invoked");
 
-        fn convert_buffer_reader<'a, M, T>(reader: BufferMap<'a, M>) -> &'a [T] {
+        fn convert_buffer_reader<'a, M, T>(
+            reader: BufferMap<'a, M>,
+        ) -> &'a [T] {
             unsafe {
                 let data = reader.as_ptr().cast();
                 let len = reader.size() / size_of::<T>();
@@ -348,7 +382,8 @@ impl BaseTransformImpl for Plugin {
         // Encode to JSON
         {
             let mut writer = BufferWriter::new(outbuf);
-            ::serde_json::to_writer(&mut writer, &output).map_err(|_| FlowError::Error)?;
+            ::serde_json::to_writer(&mut writer, &output)
+                .map_err(|_| FlowError::Error)?;
             let _ = writer.write(b"\n");
         }
         debug!(&*super::CAT, imp = self, "transform: sent");

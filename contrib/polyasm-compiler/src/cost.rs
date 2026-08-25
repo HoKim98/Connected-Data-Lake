@@ -83,8 +83,11 @@ pub struct ActivationIdentity {
     pub lane: crate::placement::ExecutionLane,
     /// Exact executable, firmware, or driver generation implementing this
     /// activation. Generation-2 exact regional Linux-kernel eBPF and external
-    /// devices carry a nonzero digest; host-only in-process and legacy
+    /// devices carry a declared name; host-only in-process and legacy
     /// reference candidates use `None`.
+    ///
+    /// Despite the name this is a declared runtime generation name, never a
+    /// digest - nothing here is ever computed from content.
     pub runtime_fingerprint: Option<ModuleId>,
     pub runtime_generation: u64,
     pub target: Target,

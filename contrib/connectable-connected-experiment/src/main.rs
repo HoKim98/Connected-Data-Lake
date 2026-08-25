@@ -171,10 +171,9 @@ struct Timeouts {
 
 fn parse_timeouts(options: &mut Options) -> AppResult<Timeouts> {
     Ok(Timeouts {
-        socket_seconds: options.usize(
-            "--socket-timeout-seconds",
-            DEFAULT_SOCKET_TIMEOUT_SECONDS,
-        )? as u64,
+        socket_seconds: options
+            .usize("--socket-timeout-seconds", DEFAULT_SOCKET_TIMEOUT_SECONDS)?
+            as u64,
         connect_seconds: options.usize(
             "--connect-timeout-seconds",
             DEFAULT_CONNECT_TIMEOUT_SECONDS,
@@ -1725,8 +1724,7 @@ fn run_client(config: ClientConfig) -> AppResult<ClientOutcome> {
         .map_err(|error| format!("system clock precedes epoch: {error}"))?
         .as_nanos();
     let start = Instant::now();
-    let mut stream =
-        connect_metered(gateway_addr, "gateway", config.timeouts)?;
+    let mut stream = connect_metered(gateway_addr, "gateway", config.timeouts)?;
     let client_local = stream.local_addr()?;
     let client_peer = stream.peer_addr()?;
     write_magic(&mut stream, CLIENT_MAGIC)?;
@@ -3004,12 +3002,8 @@ fn write_environment(
     )
     .map_err(|e| e.to_string())?;
     writeln!(writer, "tcp_nodelay=true").map_err(|e| e.to_string())?;
-    writeln!(
-        writer,
-        "socket_timeout_seconds={}",
-        timeouts.socket_seconds
-    )
-    .map_err(|e| e.to_string())?;
+    writeln!(writer, "socket_timeout_seconds={}", timeouts.socket_seconds)
+        .map_err(|e| e.to_string())?;
     writeln!(
         writer,
         "connect_timeout_seconds={}",

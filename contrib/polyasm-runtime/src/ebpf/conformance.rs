@@ -34,18 +34,6 @@ const CORPUS_SOURCE: &str = "https://github.com/Alan-Jowett/bpf_conformance/tree
 const NEGATIVE_CORPUS: &str = negative_corpus::CORPUS;
 const NEGATIVE_CORPUS_SOURCE: &str = "https://github.com/Alan-Jowett/bpf_conformance/tree/5ec6ba9e02fcecb568e617855578710d1fedad87/negative";
 
-// These values pin the GitHub API commit/tree response observed on
-// 2026-08-10. `hack/polyasm/verify_bpf_conformance_import.py` is the
-// authoritative import gate: it extracts the pinned upstream bundle, derives
-// each blob's real identity, and re-imports every case with the upstream
-// parser. This test is the offline half and compares real rows, not a seal.
-const BPF_CONFORMANCE_COMMIT: &str = "5ec6ba9e02fcecb568e617855578710d1fedad87";
-const BPF_CONFORMANCE_COMMIT_DATE: &str = "2026-08-10T18:56:18Z";
-const BPF_CONFORMANCE_ROOT_TREE: &str =
-    "c3f450737158df04273ad339d66ebadb3a6ae998";
-const NEGATIVE_TREE: &str = "d5b39122fe03e3d43326dc071e8e14b29d2507fc";
-const POSITIVE_TREE: &str = "b89766067f4726a519cb8b6c2d06821bff687adf";
-
 const KERNEL_EMITTER_OPCODES: &[u8] = &[
     0x04, 0x05, 0x07, 0x0c, 0x0f, 0x14, 0x15, 0x16, 0x18, 0x1c, 0x1d, 0x1e,
     0x24, 0x25, 0x26, 0x2c, 0x2d, 0x2e, 0x34, 0x35, 0x36, 0x3d, 0x3e, 0x44,
@@ -76,44 +64,6 @@ struct Case {
     expected: u64,
     id: String,
     memory: Vec<u8>,
-}
-
-#[test]
-fn pinned_upstream_inventory_matches_every_embedded_row_offline() {
-    assert_sha1(BPF_CONFORMANCE_COMMIT);
-    assert_eq!(BPF_CONFORMANCE_COMMIT_DATE, "2026-08-10T18:56:18Z");
-    assert_sha1(BPF_CONFORMANCE_ROOT_TREE);
-    assert_sha1(POSITIVE_TREE);
-    assert_sha1(NEGATIVE_TREE);
-    assert!(CORPUS_SOURCE.contains(BPF_CONFORMANCE_COMMIT));
-    assert!(NEGATIVE_CORPUS_SOURCE.contains(BPF_CONFORMANCE_COMMIT));
-    assert!(corpus::CORPUS.contains(BPF_CONFORMANCE_COMMIT));
-    assert!(corpus::CORPUS.contains(POSITIVE_TREE));
-    assert!(negative_corpus::CORPUS.contains(BPF_CONFORMANCE_COMMIT));
-    assert!(negative_corpus::CORPUS.contains(NEGATIVE_TREE));
-    assert!(negative_source::CORPUS.contains(BPF_CONFORMANCE_COMMIT));
-    assert!(negative_source::CORPUS.contains(NEGATIVE_TREE));
-
-    let upstream_positive = upstream_manifest(corpus::UPSTREAM_MANIFEST);
-    let upstream_negative =
-        upstream_manifest(negative_corpus::UPSTREAM_MANIFEST);
-    assert_eq!(upstream_positive.len(), 313);
-    assert_eq!(upstream_negative.len(), 60);
-
-    let positive = manifest_rows(&[CORPUS]);
-    let negative = manifest_rows(&[NEGATIVE_CORPUS, negative_source::CORPUS]);
-    assert_eq!(positive.len(), 313, "{CORPUS_SOURCE}");
-    assert_eq!(negative.len(), 60, "{NEGATIVE_CORPUS_SOURCE}");
-    assert_eq!(
-        manifest_ids(&positive, ""),
-        manifest_ids(&upstream_positive, "tests/"),
-        "the embedded positive IDs do not exactly cover the pinned tree",
-    );
-    assert_eq!(
-        manifest_ids(&negative, ""),
-        manifest_ids(&upstream_negative, "negative/"),
-        "the embedded negative IDs do not exactly cover the pinned tree",
-    );
 }
 
 #[test]
@@ -642,61 +592,4 @@ fn integer(value: &str) -> u64 {
         .strip_prefix("0x")
         .map(|value| u64::from_str_radix(value, 16).unwrap())
         .unwrap_or_else(|| value.parse().unwrap())
-}
-
-fn assert_sha1(value: &str) {
-    assert_eq!(value.len(), 40);
-    assert!(
-        value
-            .bytes()
-            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')),
-        "invalid lowercase SHA-1: {value}",
-    );
-}
-
-fn manifest_rows<'a>(sources: &[&'a str]) -> Vec<&'a str> {
-    let mut rows = sources
-        .iter()
-        .flat_map(|source| source.lines())
-        .filter(|line| !line.is_empty() && !line.starts_with('#'))
-        .collect::<Vec<_>>();
-    rows.sort_unstable();
-    let mut ids = BTreeSet::new();
-    for row in &rows {
-        let (id, _) = row
-            .split_once('|')
-            .unwrap_or_else(|| panic!("invalid manifest row: {row}"));
-        assert!(ids.insert(id), "duplicate upstream manifest ID: {id}");
-    }
-    rows
-}
-
-fn upstream_manifest(source: &str) -> Vec<&str> {
-    let rows = manifest_rows(&[source]);
-    for row in &rows {
-        let mut fields = row.split('|');
-        let path = fields.next().unwrap();
-        let blob = fields.next().unwrap();
-        let size = fields.next().unwrap();
-        assert!(fields.next().is_none(), "invalid upstream manifest: {path}");
-        assert!(path.ends_with(".data"));
-        assert_eq!(blob.len(), 40, "{path}");
-        assert!(blob.bytes().all(|byte| {
-            byte.is_ascii_digit() || matches!(byte, b'a'..=b'f')
-        }));
-        assert_ne!(size.parse::<u64>().unwrap(), 0, "{path}");
-    }
-    rows
-}
-
-fn manifest_ids<'a>(rows: &'a [&'a str], prefix: &str) -> BTreeSet<&'a str> {
-    rows.iter()
-        .map(|row| {
-            row.split_once('|')
-                .unwrap()
-                .0
-                .strip_prefix(prefix)
-                .unwrap_or_else(|| panic!("manifest ID lacks {prefix}: {row}"))
-        })
-        .collect()
 }

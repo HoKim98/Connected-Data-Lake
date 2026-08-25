@@ -258,9 +258,9 @@ impl<'source> Parser<'source> {
                 }
             },
             Some(Token::Identifier)
-                if self
-                    .peek_at(1)
-                    .is_some_and(|token| compound_operator(token).is_some()) =>
+                if self.peek_at(1).is_some_and(|token| {
+                    compound_operator(token).is_some()
+                }) =>
             {
                 self.parse_assignment()?
             }
@@ -486,9 +486,9 @@ impl<'source> Parser<'source> {
                 }
             }
             Some(Token::Identifier)
-                if self
-                    .peek_at(1)
-                    .is_some_and(|token| compound_operator(token).is_some()) =>
+                if self.peek_at(1).is_some_and(|token| {
+                    compound_operator(token).is_some()
+                }) =>
             {
                 self.parse_assignment()?
             }

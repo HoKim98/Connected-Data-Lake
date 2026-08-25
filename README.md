@@ -127,8 +127,8 @@ host copies into owned endpoint and pipe buffers, so this first example proves
 the ABI and engine parity; it is not the zero-copy result described below.
 
 The complete gate also links `polytime` for AArch64 and RISC-V64 and executes
-those binaries with qemu-user against the same `target/hello.poly` bytes and
-`ModuleDigest` used by the native x86-64 binary. Install the distribution tools and the
+those binaries with qemu-user against the same `target/hello.poly` bytes
+used by the native x86-64 binary. Install the distribution tools and the
 nightly standard-library source used by the gate:
 
 ```bash
@@ -154,41 +154,12 @@ rustup run nightly cargo rustc --offline --locked \
     --no-default-features --features hosted,jit,pinned-memory \
     --bin polytime -Zbuild-std=core,alloc -- \
     -C linker=riscv64-linux-gnu-gcc -C panic=abort
-
-CROSS_ISA_REPORTS="$(mktemp -d)"
-python3 hack/polyasm/cross_isa_matrix.py run \
-    --artifact target/hello.poly --environment native --isa x86_64 \
-    --report "${CROSS_ISA_REPORTS}/x86_64.json" \
-    --runner target/debug/polytime
-python3 hack/polyasm/cross_isa_matrix.py run \
-    --artifact target/hello.poly --environment qemu-user --isa aarch64 \
-    --qemu /usr/bin/qemu-aarch64 \
-    --report "${CROSS_ISA_REPORTS}/aarch64.json" \
-    --runner target/polyasm-cross/aarch64-unknown-linux-gnu/debug/polytime \
-    --sysroot /usr/aarch64-linux-gnu
-python3 hack/polyasm/cross_isa_matrix.py run \
-    --artifact target/hello.poly --environment qemu-user --isa riscv64 \
-    --qemu /usr/bin/qemu-riscv64 \
-    --report "${CROSS_ISA_REPORTS}/riscv64.json" \
-    --runner target/polyasm-cross/riscv64gc-unknown-linux-gnu/debug/polytime \
-    --sysroot /usr/riscv64-linux-gnu
-python3 hack/polyasm/cross_isa_matrix.py verify \
-    --artifact target/hello.poly --negative-controls \
-    --report "${CROSS_ISA_REPORTS}/x86_64.json" \
-    --report "${CROSS_ISA_REPORTS}/aarch64.json" \
-    --report "${CROSS_ISA_REPORTS}/riscv64.json"
 ```
 
 Every command must print the same `Hello, PolyASM!` oracle from the same
-unchanged artifact; every ISA report recomputes and binds its `ModuleDigest`.
-The gate runs five raw monotonic pairs in each order
-(`ebpf→interpreter` and `interpreter→ebpf`) on native x86-64 and both
-qemu-user runners, binds the exact `polyasm-user-ebpf` high-performance and
-`polyasm-interpreter` portable-baseline identities, and re-derives each
-order's median from its raw start/end intervals. The qemu rows are explicitly
-`emulated-comparative-only`: qemu wall-clock time is not native performance
-evidence. A cross-ISA high-performance claim still requires this same timed
-body and raw paired sampling on real AArch64 and RISC-V64 hardware.
+unchanged artifact. A cross-ISA high-performance claim still requires raw
+paired sampling on real AArch64 and RISC-V64 hardware: qemu wall-clock time
+is not native performance evidence.
 
 ### Add, build, run, and test the actual Rust target
 
@@ -329,22 +300,9 @@ POLYASM_MODULE='target/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly'
 debugger view of retained source records, source locations, signatures, and
 fixed-memory metadata from that same Cargo-produced `.poly`.
 
-Run the repository-wide replacement campaign with the exact closed workload
-set. It builds unchanged guests for both targets, alternates the one-engine
-runners/gateways, verifies scalar or body/status/hash oracles, and accepts only
-raw-derived PolyASM medians no slower than Wasmtime:
-
-```bash
-./hack/polyasm/bench-module-replacement.sh production \
-    hello-world \
-    wasm-direct-scenario-get-http-server \
-    wasm-direct-scenario-log-filter-http-server
-```
-
-The one-run entry checks each workload against its own exact value and or-s
-the differences, so it returns `0` only when all fourteen are bit-exact. One
-cfg- and macro-free library contains 14 workloads with full CFG provenance. Its regression compares the
-canonical bytes with `debug/deps/polyasm_cargo_example.poly`, rejects a hashed
+One cfg- and macro-free library contains 14 workloads with full CFG
+provenance. Its regression compares the canonical bytes with
+`debug/deps/polyasm_cargo_example.poly`, rejects a hashed
 substitute, and verifies the exact preparation/route/backend identity multiset.
 The identical runtime artifact also executes function, zero-capture closure,
 and capturing-closure APIs with tick pairs `(2,5)` and `(5,2)`; each opposite

@@ -6,7 +6,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
         BinaryOperator, Function, Instruction, MemoryAddress, Operand,
-        UnaryOperator, integer_division_operators,
+        UnaryOperator, ValueType, integer_division_operators,
         signed_integer_division_operators,
     },
 };
@@ -16,6 +16,8 @@ use super::{InstructionClass, validate::call_types};
 pub(super) const BACKEND_NATIVE: u8 = 1 << 0;
 pub(super) const BACKEND_RUST: u8 = 1 << 1;
 pub(super) const BACKEND_WASM: u8 = 1 << 2;
+/// Machine words the native lane's fixed argument table carries.
+const NATIVE_ARGUMENT_WORDS: usize = 8;
 const PORTABLE_BACKENDS: u8 = BACKEND_NATIVE | BACKEND_RUST | BACKEND_WASM;
 
 enum MemoryAddressClass {
@@ -274,6 +276,42 @@ fn memory_backends(address: MemoryAddress, native_width: bool) -> u8 {
     } else {
         backends & !BACKEND_NATIVE
     }
+}
+
+/// Returns whether the native lane's fixed platform ABI can enter this
+/// function.
+///
+/// A native region is entered through one immutable argument table: at most
+/// eight machine words in, at most one out, every one of them a 64-bit
+/// integer, and a memory-bearing region spends its first word on the hidden
+/// guest-memory base. A region outside that shape can never complete
+/// natively, and a lane offered for a region it cannot enter is compared as
+/// an optimum that only ever falls back.
+pub fn native_abi_admits(function: &Function) -> bool {
+    function.signature.params.len()
+        + usize::from(uses_native_guest_memory(function))
+        <= NATIVE_ARGUMENT_WORDS
+        && function.signature.returns.len() <= 1
+        && function
+            .signature
+            .params
+            .iter()
+            .chain(&function.signature.returns)
+            .all(|ty| matches!(ty, ValueType::I64 | ValueType::U64))
+}
+
+/// Returns whether the native ABI spends its first word on the guest base.
+fn uses_native_guest_memory(function: &Function) -> bool {
+    function.blocks.iter().any(|block| {
+        block.instructions.iter().any(|instruction| {
+            matches!(
+                instruction,
+                Instruction::Atomic { .. }
+                    | Instruction::Load { .. }
+                    | Instruction::Store { .. }
+            )
+        })
+    })
 }
 
 pub(super) fn validate_native_memory(

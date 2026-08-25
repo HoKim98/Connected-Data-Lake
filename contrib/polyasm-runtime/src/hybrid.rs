@@ -511,7 +511,7 @@ where
         self.memory.linear_mut()
     }
 
-    /// Returns the exact digest of the serialized module held by this guest.
+    /// Returns the exact declared name of the module held by this guest.
     #[inline]
     pub const fn module_id(&self) -> ModuleId {
         self.module_id

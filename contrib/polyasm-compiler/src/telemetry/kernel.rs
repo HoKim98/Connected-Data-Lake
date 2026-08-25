@@ -291,7 +291,7 @@ enum KprobeSample {
 
 /// Reads one fixed-width little-endian field and advances the cursor.
 macro_rules! take {
-    (digest, $input:expr, $cursor:expr) => {{
+    (id, $input:expr, $cursor:expr) => {{
         let start = $cursor;
         $cursor += ID_LENGTH;
         decode_id(&$input[start..$cursor])
@@ -391,8 +391,8 @@ fn decode_record(
     let trailer = &input[transport_end..length];
     let mut cursor = 0;
     let runtime_generation = take!(u64, trailer, cursor);
-    let runtime_fingerprint = (flags & FINGERPRINT_PRESENT != 0)
-        .then(|| take!(digest, trailer, cursor));
+    let runtime_fingerprint =
+        (flags & FINGERPRINT_PRESENT != 0).then(|| take!(id, trailer, cursor));
     let activation = ActivationIdentity {
         device,
         lane,
@@ -404,7 +404,7 @@ fn decode_record(
     wire::admit_activation(&activation, kind).map_err(scoped)?;
     if scope == SCOPE_ACTIVATION {
         let host =
-            (flags & HOST_PRESENT != 0).then(|| take!(digest, trailer, cursor));
+            (flags & HOST_PRESENT != 0).then(|| take!(id, trailer, cursor));
         wire::admit_activation_scope(kind, host, value).map_err(scoped)?;
         let sample = ActivationTelemetrySample {
             activation,
@@ -417,8 +417,8 @@ fn decode_record(
         return Ok((KprobeSample::Activation(sample), length));
     }
     wire::admit_region_scope(kind, value).map_err(scoped)?;
-    let host = take!(digest, trailer, cursor);
-    let artifact = take!(digest, trailer, cursor);
+    let host = take!(id, trailer, cursor);
+    let artifact = take!(id, trailer, cursor);
     let function = take!(u32, trailer, cursor);
     let block = take!(u32, trailer, cursor);
     let region = RegionTelemetryIdentity {
@@ -510,8 +510,7 @@ fn encode_record(record: &Record<'_>) -> Result<Vec<u8>, KernelRecordError> {
 }
 
 fn extension_length(scope: u8, flags: u8) -> Option<usize> {
-    let fingerprint =
-        usize::from(flags & FINGERPRINT_PRESENT != 0) * ID_LENGTH;
+    let fingerprint = usize::from(flags & FINGERPRINT_PRESENT != 0) * ID_LENGTH;
     let host = usize::from(flags & HOST_PRESENT != 0) * ID_LENGTH;
     match scope {
         SCOPE_TARGET => (fingerprint == 0 && host == 0).then_some(0),
@@ -585,7 +584,9 @@ mod tests {
         ActivationIdentity {
             device: Some(String::from("fpga0")),
             lane: ExecutionLane::VerilogDevice,
-            runtime_fingerprint: Some(ModuleId::new("kernel-runtime-generation").unwrap()),
+            runtime_fingerprint: Some(
+                ModuleId::new("kernel-runtime-generation").unwrap(),
+            ),
             runtime_generation: 2,
             target: Target::Verilog(String::from("board-a")),
             transport: String::from("dra"),

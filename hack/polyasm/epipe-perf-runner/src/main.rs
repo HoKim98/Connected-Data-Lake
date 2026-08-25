@@ -1,14 +1,20 @@
 #![feature(const_trait_impl)]
 
-use std::{fs, fs::File, os::fd::AsRawFd, path::PathBuf};
+use std::{
+    fs,
+    fs::File,
+    os::fd::{AsRawFd, RawFd},
+    path::PathBuf,
+};
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]
 use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(feature = "polyasm")]
 use polyasm_runtime::{
-    Limits, PolyasmWorkModule, WorkDemand, WorkExecutionEvidence, Workload,
-    polyasm_compiler::ExecutionLane,
+    Limits, PolyasmWorkModule, UnsupportedPortableHost, WorkDemand,
+    WorkExecutionEvidence, Workload, local_host_bound_environment,
+    polyasm_compiler::ExecutionLane, publish_lane_measurements,
 };
 #[cfg(feature = "wasmtime")]
 use wasm_direct_core::dylib::wasmtime::WasmtimeEngineBuilder;
@@ -148,7 +154,7 @@ fn try_main() -> Result<()> {
     interpreter.register(NoopBuilder::default());
     let runtime =
         RuntimeBuilder::try_default()?.build_local_with_epipe(interpreter)?;
-    let outcome = runtime.block_on(run(&args));
+    let outcome = runtime.block_on(run(&args, region.as_raw_fd()));
     clear_region_capabilities();
     let outcome = outcome?;
     if outcome.observed_bytes != args.expected_bytes
@@ -183,6 +189,22 @@ fn try_main() -> Result<()> {
         u8::from(outcome.backend_verified),
     );
     Ok(())
+}
+
+/// Grants this consumer's one-shot region authority for exactly one stream.
+///
+/// `take_region_capability` removes a grant the moment it is used, so one
+/// graph can never open two consumers over the same SPSC region. Each pass
+/// here consumes one complete producer stream and is therefore granted its
+/// own authority over the same region extent.
+fn grant(args: &Args, region: RawFd) -> Result<()> {
+    register_region_capability(
+        args.capability,
+        region,
+        0,
+        args.region_bytes,
+        args.timeout_ms,
+    )
 }
 
 fn validate(args: &Args) -> Result<()> {
@@ -236,65 +258,162 @@ fn fold_kind(fold: &str) -> Result<u64> {
     }
 }
 
+/// Runs one complete declared consumer query on an instantiated guest.
+///
+/// Both passes enter the guest through the identical eight-word ePipe
+/// contract, and a typed guest work is an anonymous `FnMut`, so the shared
+/// call is spelled once here instead of being named as a type twice.
 #[cfg(all(feature = "polyasm", not(feature = "wasmtime")))]
-async fn run(args: &Args) -> Result<Outcome> {
+macro_rules! consume {
+    ($work:expr, $args:expr, $stage:literal) => {{
+        let executed = $work(
+            $args.capability,
+            0,
+            $args.region_bytes,
+            $args.chunk_bytes,
+            $args.ring_capacity,
+            $args.pool_min_chunks,
+            $args.timeout_ms,
+            fold_kind(&$args.fold)?,
+        )
+        .await;
+        if let Err(failure) = executed {
+            // The common error carries only a category, so the PolyASM
+            // function and instruction that trapped are reported from the
+            // work itself. A failure that names no trap is a host-side
+            // rejection, and the stage that produced it still has to be
+            // named, so the record is printed either way.
+            match $work.trap() {
+                Some(trap) => eprintln!(
+                    "EPIPE_PERF_TRAP v=1 engine={ENGINE_LABEL} \
+                     stage={} trap={trap}",
+                    $stage,
+                ),
+                None => eprintln!(
+                    "EPIPE_PERF_TRAP v=1 engine={ENGINE_LABEL} \
+                     stage={} trap=none",
+                    $stage,
+                ),
+            }
+            report_placement(&$work.execution_evidence());
+            return Err(failure);
+        }
+    }};
+}
+
+/// Decodes one independent module handle carrying this runner's call bounds.
+///
+/// Each pass owns its own decoded handle: the measurement guest is disposable
+/// and is dropped before the reported guest exists, so neither pass observes
+/// the other's artifact state.
+#[cfg(all(feature = "polyasm", not(feature = "wasmtime")))]
+fn decoded(bytes: &[u8]) -> Result<PolyasmWorkModule<UnsupportedPortableHost>> {
+    let module =
+        map_result(PolyasmWorkModule::decode(bytes))?.with_limits(EPIPE_LIMITS);
+    if module.ids().collect::<Vec<_>>() != [EPIPE_CONSUME_WORK_ID] {
+        return Err(reject("module-work-table"));
+    }
+    Ok(module)
+}
+
+#[cfg(all(feature = "polyasm", not(feature = "wasmtime")))]
+async fn run(args: &Args, region: RawFd) -> Result<Outcome> {
     if EPIPE_CONSUME_WORK_ID != 0xfa6c_ae43 {
         return Err(reject("work-identity"));
     }
     let bytes = fs::read(&args.module)?;
-    let module =
-        map_result(PolyasmWorkModule::decode(&bytes))?.with_limits(EPIPE_LIMITS);
-    if module.ids().collect::<Vec<_>>() != [EPIPE_CONSUME_WORK_ID] {
-        return Err(reject("module-work-table"));
-    }
+    let workload = Workload {
+        queries: 1,
+        input_bytes_per_query: args.expected_bytes,
+        output_bytes_per_query: ::core::mem::size_of::<u32>() as u64,
+    };
+    let demand = WorkDemand::input_chunks(
+        "epipe-perf-chunk-poll-budget",
+        1,
+        args.chunk_bytes,
+        8,
+        1024,
+        1,
+        1,
+    );
+    // A generation-2 lane is priced only against an exact regional
+    // observation of this host, and this runtime issues no clock of its own,
+    // so the first stream is consumed by a disposable guest that times every
+    // lane it genuinely prepares. Without it every region keeps only the
+    // reference-only portable candidate and no backend region can complete.
+    let mut environment = local_host_bound_environment(workload)
+        .map_err(|_| reject("measurement-host-identity"))?;
+    let measured = {
+        // SAFETY: the disposable fixed-memory work owns this ABI through
+        // finalization and is dropped before the reported work is created.
+        let abi = unsafe { LinkedWorkCoreAbi::new_for_work() };
+        let host = CorePortableHost::with_abi(abi)?;
+        let measurement = map_result(
+            decoded(&bytes)?
+                .with_placement_environment(environment.clone())
+                .with_host(host),
+        )?;
+        let template = map_result(measurement.get(EPIPE_CONSUME_WORK_ID))?;
+        // There is one instantiation here and no way to select another. A
+        // clock-less work cannot answer `complete_lane_measurement`, so a run
+        // that took that path would report `backend_regions=0` while looking
+        // identical on the wire to a run that measured nothing because there
+        // was nothing to measure. The success line carries no field that
+        // would tell the two apart, so the choice must not exist.
+        let work = template
+            .instantiate_for_lane_measurement(workload, demand, monotonic_ns)
+            .map_err(|_| reject("measurement-instantiate"))?;
+        if !work.is_hybrid() {
+            return Err(reject("measurement-is-hybrid"));
+        }
+        let mut work =
+            work.typed::<(u64, u64, u64, u64, u64, u64, u64, u64), ()>()?;
+        consume!(work, args, "lane-measurement");
+        // Timing a region on an alternative lane replays it, and an ePipe
+        // effect is never undone, so this disposable guest may declare its
+        // terminal more than once. The reported pass owns the single terminal
+        // the oracle reads, so every record this pass left is discarded.
+        clear_epipe_success_terminal();
+        work.complete_lane_measurement()
+            .map_err(|_| reject("measurement-epoch"))?
+    };
+    publish_lane_measurements(&mut environment, &measured)
+        .map_err(|_| reject("measurement-publish"))?;
+    grant(args, region)?;
+    // The disposable guest and the producer that fed it are both finished
+    // here, and the shared region is initialised by whichever producer opens
+    // it, so the reported stream must not be started before this line is
+    // observed. It also names the epoch that was published: a run whose
+    // `backend_regions` is zero because nothing could be measured says so
+    // here instead of leaving the success line silent about why.
+    println!(
+        "EPIPE_PERF_MEASURED v=1 engine={ENGINE_LABEL} measurements={} \
+         unavailable={}",
+        measured.measurements.len(),
+        measured.unavailable.len(),
+    );
+
     // SAFETY: this provider is created inside the active parent work, remains
     // owned by that fixed-memory work, and is finalized before guest memory is
     // released.
     let abi = unsafe { LinkedWorkCoreAbi::new_for_work() };
     let host = CorePortableHost::with_abi(abi)?;
-    let module = map_result(module.with_host(host))?;
+    let module = map_result(
+        decoded(&bytes)?
+            .with_placement_environment(environment)
+            .with_host(host),
+    )?;
     let template = map_result(module.get(EPIPE_CONSUME_WORK_ID))?;
-    let work = map_result(template.instantiate_with_workload_and_demand(
-        Workload {
-            queries: 1,
-            input_bytes_per_query: args.expected_bytes,
-            output_bytes_per_query: ::core::mem::size_of::<u32>() as u64,
-        },
-        WorkDemand::input_chunks(
-            "epipe-perf-chunk-poll-budget",
-            1,
-            args.chunk_bytes,
-            8,
-            1024,
-            1,
-            1,
-        ),
-    ))?;
+    let work = map_result(
+        template.instantiate_with_workload_and_demand(workload, demand),
+    )?;
     if !work.is_hybrid() {
         return Err(reject("work-is-hybrid"));
     }
     let mut work =
         work.typed::<(u64, u64, u64, u64, u64, u64, u64, u64), ()>()?;
     let timer = ::dynstat::TrialTimer::start()?;
-    let executed = work(
-        args.capability,
-        0,
-        args.region_bytes,
-        args.chunk_bytes,
-        args.ring_capacity,
-        args.pool_min_chunks,
-        args.timeout_ms,
-        fold_kind(&args.fold)?,
-    )
-    .await;
-    if let Err(failure) = executed {
-        // The common error carries only a category, so the PolyASM function
-        // and instruction that trapped are reported from the work itself.
-        if let Some(trap) = work.trap() {
-            eprintln!("EPIPE_PERF_TRAP v=1 engine={ENGINE_LABEL} trap={trap}");
-        }
-        return Err(failure);
-    }
+    consume!(work, args, "selected-plan");
     let terminal =
         take_epipe_success_terminal(EPipeTerminalRole::Consumer, true)?
             .ok_or_else(|| reject("consumer-terminal-present"))?;
@@ -350,6 +469,18 @@ async fn run(args: &Args) -> Result<Outcome> {
     })
 }
 
+/// Reads the one monotonic clock every measured elapsed time comes from.
+#[cfg(all(feature = "polyasm", not(feature = "wasmtime")))]
+fn monotonic_ns() -> ::polyasm_runtime::Result<u64> {
+    ::polyasm_runtime::linux::monotonic_ns().map_err(|_| {
+        ::polyasm_runtime::Error::new(
+            ::polyasm_runtime::ErrorKind::MemoryUnavailable,
+            u32::MAX,
+            u32::MAX,
+        )
+    })
+}
+
 /// Names every reached region, its route, and every candidate compared for it.
 ///
 /// `backend_regions` counts completions and nothing else, so a zero there is
@@ -361,17 +492,37 @@ async fn run(args: &Args) -> Result<Outcome> {
 #[cfg(all(feature = "polyasm", not(feature = "wasmtime")))]
 fn report_placement(evidence: &WorkExecutionEvidence) {
     for invocation in evidence.invocations() {
+        // A lane name alone cannot say whether a region ran on the measured
+        // generation-2 region lane or on the reference-only portable one:
+        // both are `lane=Wasm target=Wasm`. The generation, the transport and
+        // the plan below are what separate them, so a zero `backend_regions`
+        // names its own reason instead of staying silent.
+        if let Some(placement) = invocation.placement_evidence() {
+            eprintln!(
+                "EPIPE_PERF_PLAN v=1 engine={ENGINE_LABEL} function={} \
+                 epoch={} optimal={} proof={:?} regions={} objective_ns={}",
+                invocation.function(),
+                invocation.plan_epoch(),
+                placement.optimal,
+                placement.proof,
+                placement.regions,
+                placement.objective_ns,
+            );
+        }
         for execution in invocation.region_executions() {
             eprintln!(
                 "EPIPE_PERF_REGION v=1 engine={ENGINE_LABEL} function={} \
-                 block={} route={:?} lane={:?} target={:?} prepared={} \
-                 offload_attempted={} offload_completed={} \
-                 fallback_completed={} fallback_engine={:?}",
+                 block={} route={:?} lane={:?} target={:?} generation={} \
+                 transport={} prepared={} offload_attempted={} \
+                 offload_completed={} fallback_completed={} \
+                 fallback_engine={:?}",
                 execution.function,
                 execution.block,
                 execution.route,
                 execution.activation.lane,
                 execution.target,
+                execution.activation.runtime_generation,
+                execution.activation.transport,
                 execution.prepared,
                 execution.offload_attempted,
                 execution.offload_completed,
@@ -405,7 +556,7 @@ fn report_placement(evidence: &WorkExecutionEvidence) {
 }
 
 #[cfg(all(feature = "wasmtime", not(feature = "polyasm")))]
-async fn run(args: &Args) -> Result<Outcome> {
+async fn run(args: &Args, _region: RawFd) -> Result<Outcome> {
     let engine = WasmtimeEngineBuilder::default().build()?;
     // SAFETY: validation builds this artifact with this exact engine, records
     // both identities, and passes the AOT path explicitly to this runner.
@@ -450,6 +601,6 @@ async fn run(args: &Args) -> Result<Outcome> {
     all(feature = "polyasm", feature = "wasmtime"),
     not(any(feature = "polyasm", feature = "wasmtime")),
 ))]
-async fn run(_args: &Args) -> Result<Outcome> {
+async fn run(_args: &Args, _region: RawFd) -> Result<Outcome> {
     unreachable!("invalid engine feature combination")
 }

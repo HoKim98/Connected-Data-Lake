@@ -237,7 +237,10 @@ whisper-rs = { version = "=0.16", default-features = false }
 
 [patch.crates-io]
 aho-corasick = { path = "./3rd/contrib/aho-corasick" }
-aws-sign-v4 = { path = "./3rd/contrib/aws-sign-v4" }
+arrow-array = { path = "./3rd/contrib/arrow-array" }
+arrow-buffer = { path = "./3rd/contrib/arrow-buffer" }
+arrow-data = { path = "./3rd/contrib/arrow-data" }
+arrow-schema = { path = "./3rd/contrib/arrow-schema" }
 # aya = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-build = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
@@ -251,12 +254,15 @@ httparse = { path = "./3rd/contrib/httparse" }
 # io-uring = { path = "./3rd/io-uring" }
 jiff = { path = "./3rd/contrib/jiff" }
 memchr = { path = "./3rd/contrib/memchr" }
+num-bigint = { path = "./3rd/contrib/num-bigint" }
 num-traits = { path = "./3rd/contrib/num-traits" }
+parquet = { path = "./3rd/contrib/parquet" }
 portable-atomic = { path = "./3rd/contrib/portable-atomic" }
 pprof = { path = "./3rd/contrib/pprof" }
 regex-automata = { path = "./3rd/contrib/regex-automata" }
 regex-syntax = { path = "./3rd/contrib/regex-syntax" }
 ring = { path = "./3rd/contrib/ring" }
+snap = { path = "./3rd/contrib/snap" }
 wamr-rust-sdk = { path = "./3rd/contrib/wamr-rust-sdk" }
 wasmtime = { path = "./3rd/contrib/wasmtime/crates/wasmtime" }
 zerocopy = { path = "./3rd/contrib/zerocopy" }

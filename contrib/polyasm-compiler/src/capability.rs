@@ -22,6 +22,7 @@ pub use self::{
     analyzer::FunctionAnalyzer,
     cfg::FunctionCfg,
     clock::{AnalysisHints, InstructionClass, MachineClockHint},
+    facts::native_abi_admits,
     model::{Capability, Rejection, RejectionReason},
     proof::{
         ArchitectureEligibility, ArchitectureMarker, CapabilityMarker,

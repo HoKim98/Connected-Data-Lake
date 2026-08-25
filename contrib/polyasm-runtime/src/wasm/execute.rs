@@ -55,7 +55,7 @@ struct Machine<'module, 'state, M, H: ?Sized> {
     profile: &'state mut WasmExecutionProfile,
 }
 
-impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
+impl<'module, M: GuestMemory, H: Host + ?Sized> Machine<'module, '_, M, H> {
     fn call(
         &mut self,
         function_index: u32,
@@ -65,25 +65,21 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
         if depth >= self.limits.call_depth {
             return Err(error(ErrorKind::CallDepthExceeded, function_index));
         }
-        let (body, local_types, signature) = {
-            let function = self
-                .module
-                .functions
-                .get(function_index as usize)
-                .ok_or_else(|| {
-                error(ErrorKind::InvalidWasm, function_index)
-            })?;
-            let signature = self
-                .module
-                .signatures
-                .get(function.signature as usize)
-                .ok_or_else(|| error(ErrorKind::InvalidWasm, function_index))?;
-            (
-                function.body.clone(),
-                function.locals.clone(),
-                signature.clone(),
-            )
-        };
+        // The decoded module outlives this machine, so the callee's body,
+        // local types and signature are borrowed out of it directly. The
+        // per-call clone this replaces deep-copied the whole instruction
+        // tree -- `Block` and `If` own nested `Vec<Instruction>` -- once for
+        // every call, which a region-placed guest performs once per visited
+        // basic block rather than once per guest function.
+        let module: &'module Module = self.module;
+        let function = module
+            .functions
+            .get(function_index as usize)
+            .ok_or_else(|| error(ErrorKind::InvalidWasm, function_index))?;
+        let signature = module
+            .signatures
+            .get(function.signature as usize)
+            .ok_or_else(|| error(ErrorKind::InvalidWasm, function_index))?;
         if args.len() != signature.params.len()
             || args
                 .iter()
@@ -93,14 +89,14 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
             return Err(error(ErrorKind::InvalidArgument, function_index));
         }
         let mut locals = args.to_vec();
-        locals.extend(local_types.into_iter().map(Scalar::zero));
+        locals.extend(function.locals.iter().copied().map(Scalar::zero));
         let mut frame = Frame {
             function: function_index,
             locals,
-            returns: signature.returns,
+            returns: signature.returns.clone(),
             stack: Vec::new(),
         };
-        match self.execute(&body, &mut frame, depth)? {
+        match self.execute(&function.body, &mut frame, depth)? {
             Flow::Continue => frame.results(),
             Flow::Return(values) => Ok(values),
             Flow::Branch(_) => {
@@ -136,7 +132,7 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
                 }
                 Instruction::Branch(label) => return Ok(Flow::Branch(*label)),
                 Instruction::Call(function) => {
-                    let signature = self.signature(*function)?.clone();
+                    let signature = self.signature(*function)?;
                     let args = frame.pop_many(&signature.params)?;
                     let results = self.call(*function, &args, depth + 1)?;
                     frame.stack.extend(results);
@@ -408,16 +404,21 @@ impl<M: GuestMemory, H: Host + ?Sized> Machine<'_, '_, M, H> {
         Ok(())
     }
 
+    /// Borrows a callee signature out of the decoded module.
+    ///
+    /// The returned reference is bound to the module rather than to this
+    /// machine, so a caller may keep it while dispatching the call it
+    /// describes instead of cloning both of its type vectors first.
     fn signature(
         &self,
         function: u32,
-    ) -> Result<&crate::wasm::model::Signature> {
-        let function = self
-            .module
+    ) -> Result<&'module crate::wasm::model::Signature> {
+        let module: &'module Module = self.module;
+        let function = module
             .functions
             .get(function as usize)
             .ok_or_else(|| error(ErrorKind::InvalidWasm, function))?;
-        self.module
+        module
             .signatures
             .get(function.signature as usize)
             .ok_or_else(|| error(ErrorKind::InvalidWasm, u32::MAX))
@@ -525,7 +526,9 @@ impl Frame {
     }
 
     fn results(&mut self) -> Result<Vec<Scalar>> {
-        let returns = self.returns.clone();
+        // The frame is consumed by its own return, so the declared result
+        // types are moved out rather than copied into a second allocation.
+        let returns = mem::take(&mut self.returns);
         let output = self.pop_many(&returns)?;
         if self.stack.is_empty() {
             Ok(output)

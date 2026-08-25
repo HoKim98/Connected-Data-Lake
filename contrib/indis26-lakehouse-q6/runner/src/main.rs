@@ -15,9 +15,8 @@ use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(feature = "polyasm")]
 use polyasm_runtime::{
     ExecutionIdentity, Limits, MeasuredDemandSnapshot, ModuleId,
-    PolyasmWorkModule,
-    PolyasmWorkTemplate, WorkExecutionSummary, WorkOutputIdentity,
-    WorkOutputReceipt, Workload, WorkloadGeometry,
+    PolyasmWorkModule, PolyasmWorkTemplate, WorkExecutionSummary,
+    WorkOutputIdentity, WorkOutputReceipt, Workload, WorkloadGeometry,
     polyasm_compiler::ExecutionLane,
 };
 #[cfg(feature = "wasmtime")]
@@ -270,10 +269,10 @@ impl WorkTemplate {
         else {
             return staged("module-identity", Err(invalid("identity")));
         };
-        let module =
-            staged("module-decode", map_result(PolyasmWorkModule::decode(
-                &bytes,
-            )))?;
+        let module = staged(
+            "module-decode",
+            map_result(PolyasmWorkModule::decode(&bytes)),
+        )?;
         // SAFETY: every instance owns this provider and its fixed guest
         // memory through finalization inside one active runtime parent.
         let abi = unsafe { LinkedWorkCoreAbi::new_for_work() };
@@ -332,9 +331,12 @@ impl WorkTemplate {
             }),
         )?;
         if placement.optimal {
-            staged::<()>("bootstrap-not-optimal", Err(Error::InvalidData(
-                format_args!("Q6 bootstrap claimed an optimum"),
-            )))?;
+            staged::<()>(
+                "bootstrap-not-optimal",
+                Err(Error::InvalidData(format_args!(
+                    "Q6 bootstrap claimed an optimum"
+                ))),
+            )?;
         }
         eprintln!(
             "POLYASM_WORK_BOOTSTRAP workload=q6 queries=1 \
@@ -623,8 +625,7 @@ async fn run(
         )));
     }
     let template = staged("module-load", WorkTemplate::load(kind, module))?;
-    let bootstrap =
-        staged("bootstrap", template.calibrate(path, depth).await)?;
+    let bootstrap = staged("bootstrap", template.calibrate(path, depth).await)?;
     if let Some(result) = bootstrap {
         match oracle {
             Some(expected) if result != expected => {

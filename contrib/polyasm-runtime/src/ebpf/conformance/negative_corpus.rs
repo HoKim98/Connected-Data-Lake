@@ -3,69 +3,6 @@
 // Copyright (c) the bpf_conformance contributors.
 // SPDX-License-Identifier: MIT
 
-pub(super) const UPSTREAM_MANIFEST: &str = r#"
-negative/empty.data|3493380bebd2046023ae54c2c16c26674e122ec3|69
-negative/empty_instructions.data|0314545a94e17326c3f1b3944556d6e548e9097f|125
-negative/error.data|7d719ca2f5afd51167df4c8223b52eea7a1a3b03|110
-negative/incorrect_return_value_high_bits.data|e95181a2cbd9c3368301058a92220564cebdeb40|182
-negative/invalid_imm32_dec_range.data|a6e8832440bc432dce36474d1d5d73f26e7e5d14|170
-negative/invalid_imm32_hex_range.data|d9c6225501d822acc0e57cb01c5bbbaf55508abf|160
-negative/invalid_label.data|5eb8bc6e6a0f6ee9c0eafe0b6d652b2783e4f5fd|111
-negative/invalid_lock.data|bbe79ba14b1e1e7c05cac09875a10fb39be5f165|142
-negative/invalid_lock2.data|911442da61bf4916b4e02e11faaf939de569448e|130
-negative/invalid_mnemonic.data|28b4fbf5a2484842d6e371ed66bd4d6e00f8b935|129
-negative/invalid_offset.data|ea269b710d2a0fb43dcce411534855d424784ff4|110
-negative/invalid_offset_range.data|66de1d047ef4f5b59434d294306305028c12a422|158
-negative/invalid_operand_count.data|5c475110badb9f384b1e5887538237a82778a56c|105
-negative/invalid_register.data|93c08cf62703e043508a8e58184bf433a611f7ab|119
-negative/invalid_unknown_directive.data|b5fdec6093f973769e959fe831ac9cb5881f30b6|122
-negative/unused-add64_imm-offset.data|f824c4da160901dc417ede0f0438b95faebcef17|199
-negative/unused-add64_imm-src.data|078a9b16c7982165513b555c14275feb36eb7221|196
-negative/unused-add64_reg-imm.data|eccbacba2dd4d0a34300d5d036a08cfe18b9ac1d|196
-negative/unused-add64_reg-offset.data|00a0588ad648210078491a81b5dde8bb573a9d87|199
-negative/unused-add_imm-offset.data|d16d137d6a85ca5da35f8e798012b1b22d529031|197
-negative/unused-add_imm-src.data|378acd7f8afd43fe1c5c0c57c918513d87a91f0f|194
-negative/unused-add_reg-imm.data|fd3dc383a0341df99d34da66a98b6cc530fe5d90|194
-negative/unused-add_reg-offset.data|fc25dc12c89588d7ba17f95eaaf0387563f52952|197
-negative/unused-be16-offset.data|08d57bed817ac513c71912f366bd25947681a176|194
-negative/unused-be16-src.data|4e571603e3e8b30f98aa9fb1271aadf1c7239db7|191
-negative/unused-call-dst.data|7596b72e4eafb04d9d2274147171b181c5b6bbaf|191
-negative/unused-call-offset.data|14ecac4699fb6e72c15c4c398431780268d99464|194
-negative/unused-exit-dst.data|6313597ec22b14db928aec6231312753586c24ff|191
-negative/unused-exit-imm.data|e815a163c26685e5e1b057ecb49c43f51f7c1939|191
-negative/unused-exit-offset.data|ff19438a51174a8a9997333058fa8705855d087d|194
-negative/unused-exit-src.data|d66b446d669ff6c1db2791c6468bdd24c3495b98|191
-negative/unused-ja-dst.data|9445de607329aa07c0c10235d2c0ad2739cd926a|189
-negative/unused-ja-imm.data|9dbd9991cbbb7a63963bdc66332ef4b6d66660e4|189
-negative/unused-ja-src.data|a27baa25431e2e47806f4c4546f1b9cedb9d7de1|189
-negative/unused-jeq_imm-src.data|d0df6431ffa2c3232b34bb1e845b8cb58901a04b|194
-negative/unused-jeq_reg-imm.data|b84e35ba94d745916b073c4a526607d873937be8|194
-negative/unused-jgt_imm-src.data|30e373be0b19525785ee9f12570e7e0e21ac0989|194
-negative/unused-jgt_reg-imm.data|e5b5fa7ecf8923bc1a0db7ab97c628940f8d6c80|194
-negative/unused-ldxdw-imm.data|2b473d7e3a7c4689c7a96e46b2f2541c113e56b0|192
-negative/unused-ldxw-imm.data|36e96bd2368a4acc49a85fba6066a3975b3a5122|191
-negative/unused-le16-offset.data|068b48d3edfe6ea5a01dfa78b7e491afda8acd78|194
-negative/unused-le16-src.data|2028a5e5ae10a6c350b191a8c0316caa935692e4|191
-negative/unused-mov64_imm-offset.data|d8b32b882dfd379f7ee9b6ea1ae25e2c9b4673c2|199
-negative/unused-mov64_imm-src.data|8ee1b30a49e6915911be792df1908e8c1f2695b6|196
-negative/unused-mov64_reg-imm.data|37a120315de456f01faf9dc7b902c3d4583cec48|196
-negative/unused-mov64_reg-offset.data|cf9bfbd9cf31fd413d591b8619ae99e777fdabbc|199
-negative/unused-mov_imm-offset.data|e74b79461031d48fe0e6756b7f1095ace426c41c|197
-negative/unused-mov_imm-src.data|72696b1cb25970f469cc5f036a011c468138027f|194
-negative/unused-mov_reg-imm.data|e06783af893352d38a1e82c857cfdc148b3a68a1|194
-negative/unused-mov_reg-offset.data|9e0d80cfb1fa1f58ff852ec03dd988f972463f14|197
-negative/unused-neg-imm.data|baf263920a6404e4ed53cb1d2cea74cbe07fd594|190
-negative/unused-neg-offset.data|5455ec0cec713772d7cac9327a50d1dc76d9941e|193
-negative/unused-neg-src.data|e78bcf1ce4b02290b69d12ea3fab10a059713b09|190
-negative/unused-neg64-imm.data|98d35876e034e3dd389ba49bfe99951271a3f70c|192
-negative/unused-neg64-offset.data|3979894e4136a5d23d82959f80644ed542d36fff|195
-negative/unused-neg64-src.data|3f4550db7a2b4100cda64094d0b37b6eb9c24b31|192
-negative/unused-stdw-src.data|cb7c4dc147e6c2a95b5123092b2d6cb526f42124|191
-negative/unused-stw-src.data|21c582c131e2e775581d41ebead42790c76ec390|190
-negative/unused-stxdw-imm.data|78d51f20dbf7e9874d327e960cc2b361446c7f6a|192
-negative/unused-stxw-imm.data|88439ec979dccbdaf40d65b1c3bee165d253aca7|191
-"#;
-
 pub(super) const CORPUS: &str = r#"
 # Normalized from the complete Alan-Jowett/bpf_conformance
 # negative/unused-*.data inventory at commit

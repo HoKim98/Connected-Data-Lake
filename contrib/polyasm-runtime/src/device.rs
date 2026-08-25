@@ -64,9 +64,9 @@ pub trait PreparedDeviceRuntime {
     /// Returns the opaque DRA device identity.
     fn device_id(&self) -> &str;
 
-    /// Returns a nonzero digest of the executable, firmware, and driver
-    /// generation represented by this runtime. Placement telemetry and the
-    /// prepared runtime must carry the same digest.
+    /// Returns the nonempty declared name of the executable, firmware, and
+    /// driver generation represented by this runtime. Placement telemetry and
+    /// the prepared runtime must carry the same name.
     fn runtime_fingerprint(&self) -> ModuleId;
 
     /// Returns whether this runtime can execute the selected compiler target.

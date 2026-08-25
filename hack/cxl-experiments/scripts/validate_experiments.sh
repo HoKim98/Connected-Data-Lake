@@ -21,6 +21,13 @@ OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"
 mkdir -p "$OUT" "$TMP"
 . "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"
+CHUNK_BYTES="${CHUNK_BYTES:-65536}"
+# The runner rejects a geometry whose data pool cannot hold two chunks
+# per descriptor-ring entry, so its 1024-entry default is invalid for the
+# region sizes this script uses. Derive the ring the region can carry.
+ring_for() { echo $(( $(numfmt --from=iec "$1") / (2 * CHUNK_BYTES) )); }
+RING_16M="${RING_16M:-$(ring_for 16M)}"
+RING_64M="${RING_64M:-$(ring_for 64M)}"
 now() { date +%s.%N; }
 elapsed() { awk -v a="$1" -v b="$2" 'BEGIN{printf "%.6f", b-a}'; }
 [ -x "$RUN" ] || { echo "FATAL: $RUN missing" >&2; exit 1; }
@@ -54,10 +61,10 @@ sum_bytes() {  # $1=tracefile  $2=comma-list-of-syscalls -> sum payload bytes
 }
 # (a) CONSUME path — the zero-copy claim
 C=$(region v1 16M)
-"$RUN" produce --path "$C" --input "$D" --size 16M >/dev/null 2>&1 &
+"$RUN" produce --path "$C" --input "$D" --size 16M --ring-capacity "$RING_16M" >/dev/null 2>&1 &
 P=$!
 strace -f -qq -e signal=none -e "trace=${RTRACE},${WTRACE}" -o "$TMP/tr_consume" \
-  "$RUN" consume --path "$C" --size 16M >/dev/null 2>&1
+  "$RUN" consume --path "$C" --size 16M --ring-capacity "$RING_16M" >/dev/null 2>&1
 wait $P
 rb=$(sum_bytes "$TMP/tr_consume" "$RTRACE"); wb=$(sum_bytes "$TMP/tr_consume" "$WTRACE")
 echo "consume_zerocopy,$rb,$wb,$V1N" >> "$OUT/validate_v1_syscalls.csv"
@@ -65,9 +72,9 @@ rm -f "$C"
 # (b) PRODUCE path — should show ~1 ingest copy (reads the input file)
 C=$(region v1 16M)
 strace -f -qq -e signal=none -e "trace=${RTRACE},${WTRACE}" -o "$TMP/tr_produce" \
-  "$RUN" produce --path "$C" --input "$D" --size 16M >/dev/null 2>&1 &
+  "$RUN" produce --path "$C" --input "$D" --size 16M --ring-capacity "$RING_16M" >/dev/null 2>&1 &
 P=$!
-"$RUN" consume --path "$C" --size 16M >/dev/null 2>&1
+"$RUN" consume --path "$C" --size 16M --ring-capacity "$RING_16M" >/dev/null 2>&1
 wait $P
 rb=$(sum_bytes "$TMP/tr_produce" "$RTRACE"); wb=$(sum_bytes "$TMP/tr_produce" "$WTRACE")
 echo "produce_ingest,$rb,$wb,$V1N" >> "$OUT/validate_v1_syscalls.csv"
@@ -105,8 +112,8 @@ FULL=268435456; OVH=65536
 head -c "$FULL" /dev/urandom > "$BIG"; head -c "$OVH" /dev/urandom > "$TINY"
 cat "$BIG" "$TINY" >/dev/null
 zc_run() { local in="$1"; local c; c=$(region v2 16M)
-  "$RUN" produce --path "$c" --input "$in" --size 16M >/dev/null 2>&1 & local p=$!
-  "$RUN" consume --path "$c" --size 16M >/dev/null 2>&1; wait $p; rm -f "$c"; }
+  "$RUN" produce --path "$c" --input "$in" --size 16M --ring-capacity "$RING_16M" >/dev/null 2>&1 & local p=$!
+  "$RUN" consume --path "$c" --size 16M --ring-capacity "$RING_16M" >/dev/null 2>&1; wait $p; rm -f "$c"; }
 pipe_run() { cat "$1" | cat >/dev/null; }
 sock_run() { local in="$1"; local pt=$((35800 + RANDOM%80))
   socat -u TCP-LISTEN:$pt,reuseaddr - >/dev/null 2>&1 & local sl=$!
@@ -149,11 +156,11 @@ for f in "${RC0[@]}"; do
   for ((t=1; t<=K_V4; t++)); do
     d="$TMP/v4.$name.$t.bin"; c="$TMP/v4.$name.$t.raw"
     head -c 1048576 /dev/urandom > "$d"; c=$(region "v4.$name.$t" 64M)
-    "$RUN" produce --path "$c" --input "$d" --size 64M >/dev/null 2>&1
+    "$RUN" produce --path "$c" --input "$d" --size 64M --ring-capacity "$RING_64M" >/dev/null 2>&1
     # corrupt the (previously harmless) rc0 offset AND a live data byte
     printf '\xde\xad\xbe\xef\xde\xad\xbe\xef' | poke "$c" "$off"
     printf '\xde\xad\xbe\xef\xde\xad\xbe\xef' | poke "$c" "$DATA_SLOT_OFF"
-    timeout 30 "$RUN" consume --path "$c" --size 64M >/dev/null 2>&1; rc=$?
+    timeout 30 "$RUN" consume --path "$c" --size 64M --ring-capacity "$RING_64M" >/dev/null 2>&1; rc=$?
     echo "$name,$off,$t,$rc,$(classify $rc)" >> "$OUT/validate_v4_rc0_integrity.csv"
     region_free "$c"; rm -f "$d" "$c"
   done
@@ -168,13 +175,13 @@ echo "== running bounded-state + va_guard tests (captured) =="
 {
   echo "### epipe_state_model"
   state_test_log="$TMP/state-model-test.txt"
-  if ! timeout 600 cargo test -p epipe-state-model --release --locked --offline -- --nocapture --test-threads=1 > "$state_test_log" 2>&1; then
+  if ! timeout 600 cargo test -p epipe-state-model --locked --offline -- --nocapture --test-threads=1 > "$state_test_log" 2>&1; then
     cat "$state_test_log"
     exit 1
   fi
   tail -45 "$state_test_log"
   state_run_log="$TMP/state-model-run.txt"
-  if ! timeout 60 cargo run -p epipe-state-model --release --locked --offline -- \
+  if ! timeout 60 cargo run -p epipe-state-model --locked --offline -- \
       --model all --mutants --reuse-generations 2 --max-states 100000 \
       --max-terminal-paths 10000000 --max-depth 128 > "$state_run_log" 2>&1; then
     cat "$state_run_log"
@@ -183,7 +190,7 @@ echo "== running bounded-state + va_guard tests (captured) =="
   cat "$state_run_log"
   echo "### va_guard"
   va_guard_log="$TMP/va-guard-test.txt"
-  if ! timeout 300 cargo test -p demo-cxl-guest-runner --release --test va_guard -- --nocapture > "$va_guard_log" 2>&1; then
+  if ! timeout 300 cargo test -p demo-cxl-guest-runner --test va_guard -- --nocapture > "$va_guard_log" 2>&1; then
     cat "$va_guard_log"
     exit 1
   fi

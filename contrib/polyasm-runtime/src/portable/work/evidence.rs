@@ -788,12 +788,7 @@ impl WorkInvocationEvidence {
                     == Some(CandidateAvailabilityReason::MissingTelemetry)
                     && prepared.visits != 0
                     && !available.available
-                    && matches!(
-                        available.reason,
-                        CandidateAvailabilityReason::MissingRuntime
-                            | CandidateAvailabilityReason::NonTransactionalRuntime
-                            | CandidateAvailabilityReason::PrepareRejected
-                    );
+                    && available.reason.is_capability_gap();
                 let bootstrap_deferred = !candidate.reference_only
                     && candidate.environment_available
                     && !available.available

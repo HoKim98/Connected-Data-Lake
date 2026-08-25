@@ -43,9 +43,9 @@ pub use self::{
     },
     error::{Error, ErrorKind, Result},
     feedback::{
-        MAX_RUNTIME_PROFILES, MAX_RUNTIME_SAMPLES_PER_EPOCH,
-        MODULE_ID_BYTES, MeasuredDemandSnapshot, MeasuredRegionCounter,
-        ModuleId, RuntimeFeedbackError, RuntimeFeedbackUpdate, RuntimeHintFeedback,
+        MAX_RUNTIME_PROFILES, MAX_RUNTIME_SAMPLES_PER_EPOCH, MODULE_ID_BYTES,
+        MeasuredDemandSnapshot, MeasuredRegionCounter, ModuleId,
+        RuntimeFeedbackError, RuntimeFeedbackUpdate, RuntimeHintFeedback,
         RuntimeProfile, WorkloadGeometry, module_artifact_id,
     },
     graph::{Function, Module},

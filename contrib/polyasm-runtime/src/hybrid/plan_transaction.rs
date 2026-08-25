@@ -951,8 +951,12 @@ fn enable_incomplete_telemetry_bootstrap(
                 let (_, record) = records.take(function, region, candidate)?;
                 // An attested runtime generation was claimed for this process
                 // from above, so an exact optimum may not silently drop it:
-                // the snapshot stays incomplete until that claim is priced,
-                // however the executor probed the lane underneath it.
+                // the snapshot stays incomplete until that claim is priced.
+                // A runtime the executor reached and which then refused this
+                // exact region is the one exception: that refusal is the
+                // claim's own final answer, so no probe of this process will
+                // ever price the region on that lane. An absent or
+                // non-transactional runtime leaves the claim unanswered.
                 incomplete |= region.visits() != 0
                     && !candidate.reference_only
                     && candidate.environment_available
@@ -961,10 +965,12 @@ fn enable_incomplete_telemetry_bootstrap(
                         record.reason,
                         CandidateAvailabilityReason::InternalWasm
                             | CandidateAvailabilityReason::Ready
-                    ) || candidate
+                    ) || (candidate
                         .activation
                         .runtime_fingerprint
-                        .is_some());
+                        .is_some()
+                        && record.reason
+                            != CandidateAvailabilityReason::PrepareRejected));
             }
         }
     }
@@ -984,10 +990,13 @@ fn enable_incomplete_telemetry_bootstrap(
                     && candidate.environment_available
                     && !candidate.region_telemetry_available
                     && candidate.activation.runtime_fingerprint.is_some()
+                    && availability[record].reason
+                        != CandidateAvailabilityReason::PrepareRejected
                 {
                     // An attested runtime this process cannot measure is
                     // never priced by any probe, so its deferred record keeps
-                    // the first fail-closed static reason. Every other lane
+                    // the first fail-closed static reason. Every other lane,
+                    // a runtime that refused this exact region included,
                     // still reports the outcome the executor observed.
                     availability[record].reason =
                         CandidateAvailabilityReason::MissingTelemetry;

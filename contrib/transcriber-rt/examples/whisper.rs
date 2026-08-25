@@ -120,11 +120,7 @@ fn main() {
             }
 
             let score = |a: &AlignedToken<Word>, b: &AlignedToken<Word>| {
-                if a == b {
-                    2i32
-                } else {
-                    -3i32
-                }
+                if a == b { 2i32 } else { -3i32 }
             };
             let scoring = Scoring::new(-5, -1, score);
 

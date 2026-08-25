@@ -38,7 +38,11 @@ fn chunk_count(size: u64, chunk_size: u64) -> u64 {
 /// the remainder, and it is never zero.
 fn tail_bytes(size: u64, chunk_size: u64) -> u64 {
     let remainder = size % chunk_size;
-    if remainder == 0 { chunk_size } else { remainder }
+    if remainder == 0 {
+        chunk_size
+    } else {
+        remainder
+    }
 }
 
 /// Returns the chunks the consumer may hold before the ring blocks.

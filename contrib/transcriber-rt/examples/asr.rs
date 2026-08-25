@@ -43,7 +43,8 @@ fn main() {
         .unwrap();
 
     // Open an audio file
-    let mut reader = WavReader::open(&audio).expect("Failed to open a wav file");
+    let mut reader =
+        WavReader::open(&audio).expect("Failed to open a wav file");
 
     // Execute ASR
     for samples in reader

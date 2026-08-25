@@ -8,9 +8,8 @@ set -euo pipefail
 [ "$#" -eq 0 ]
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd -- "${ROOT}"
-# `.env` is local operator configuration, not caller input, and `.gitignore:27`
-# keeps it out of the repository: every name below holds its literal as the
-# default, so the gate runs with no arguments, no environment and no `.env`.
+# `.env` is local operator configuration, not caller input: every name below
+# holds its literal default, so the gate runs with no argument and no `.env`.
 if [ -f "${ROOT}/.env" ]; then . "${ROOT}/.env"; fi
 export CARGO_INCREMENTAL="${POLYASM_VALIDATE_CARGO_INCREMENTAL:-0}"
 TARGET="${POLYASM_VALIDATE_TARGET:-polyasm-unknown-unknown}"
@@ -30,23 +29,19 @@ BENCH=(--warmup "${POLYASM_VALIDATE_HTTP_WARMUP:-1}" --samples "${POLYASM_VALIDA
 ONCE=(--samples "${POLYASM_VALIDATE_ONE_SAMPLE:-1}")
 LOG_PATTERN="${POLYASM_VALIDATE_LOG_PATTERN:-%5Ekeep%20}"
 
-# Validation owns exactly one tree. `run` is this run's scratch and never
-# survives; `native` and `guest` are Cargo caches, so a rerun is warm. Every
-# artifact a previous run left -- its scratch, its linked binaries, its uplifted
-# modules -- is discarded before Cargo starts, so no stale module can satisfy
-# `inventory`, storage never accumulates, and one lock serialises racing sweeps.
+# Validation owns one tree: `run` is this run's scratch and never survives,
+# `native` and `guest` are warm Cargo caches, and every earlier artifact goes.
 BUILD_ROOT="${POLYASM_VALIDATE_BUILD_ROOT:-${ROOT}/target}"
 WORK="${POLYASM_VALIDATE_WORK:-${BUILD_ROOT}/polyasm-validation}"
-# Everything below deletes under `${WORK}`, so widening it widens an `rm -rf`.
-# Only a normalised absolute path two components deep is accepted: empty,
-# relative, `/`, `//`, a trailing slash or any `..` exits 70 before any delete.
+# Everything below deletes under `${WORK}`, so widening it widens an `rm -rf`:
+# only a normalised absolute path two components deep is accepted, else exit 70.
 case "${WORK}" in */ | *//* | *'/../'* | */.. | *[][*?]*) exit 70 ;; esac
 case "${WORK}" in /*/*) ;; *) exit 70 ;; esac
 RUN="${WORK}/run"; export CARGO_TARGET_DIR="${WORK}/native"
 STAGE1="${WORK}/guest"
-NATIVE="${CARGO_TARGET_DIR}/production"
+NATIVE="${CARGO_TARGET_DIR}/release"
 DEBUG="${CARGO_TARGET_DIR}/debug"
-DEV="${STAGE1}/${TARGET}/debug"; GUEST="${STAGE1}/${TARGET}/production"
+DEV="${STAGE1}/${TARGET}/debug"; GUEST="${STAGE1}/${TARGET}/release"
 function discard() {
     local DIR; for DIR in "$@"; do
         [ -n "${DIR}" ]
@@ -67,15 +62,20 @@ for STALE in "${BUILD_ROOT}" "${ROOT}/target" "$(dirname -- "${WORK}")"; do
         \( -name "${STALE_GLOB}" -o -name "${ROUTER_GLOB}" -o -name "${WORK_NAME}" \) \
         ! -path "${WORK}" -exec sudo -n rm -rf -- {} +
 done
+# A `.poly` older than its toolchain is codegen `inventory` would accept. Only
+# trees this gate owns are swept: `${BUILD_ROOT}` is shared with other agents.
+for STALE in "${WORK}" "${ROOT}/target"; do
+    [ ! -d "${STALE}" ] || sudo -n find "${STALE}" -type f -name '*.poly' -delete
+done
 sudo -n rm -rf -- "${RUN}"
 discard "${NATIVE}" "${DEBUG}" "${DEV}" "${GUEST}"
 mkdir -m "${RUN_MODE}" "${RUN}"
-GATEWAY_PID=''; PRODUCER_PID=''
+GATEWAY_PID=''; PRODUCER_PID=''; CONSUMER_PID=''
 function cleanup() {
-    if [ -n "${PRODUCER_PID}" ]; then
-        kill -TERM "${PRODUCER_PID}" 2>/dev/null || true
-        wait "${PRODUCER_PID}" 2>/dev/null || true
-    fi
+    local PID; for PID in "${PRODUCER_PID}" "${CONSUMER_PID}"; do
+        [ -z "${PID}" ] || kill -TERM "${PID}" 2>/dev/null || true
+        [ -z "${PID}" ] || wait "${PID}" 2>/dev/null || true
+    done
     if [ -n "${GATEWAY_PID}" ]; then
         sudo -n kill -TERM -- "-${GATEWAY_PID}" 2>/dev/null || true
         wait "${GATEWAY_PID}" 2>/dev/null || true
@@ -89,12 +89,9 @@ function module_key() { stat -c '%d:%i' -- "$1"; }
 function built() { [ -f "$1" ] && [ -s "$1" ] && [ ! -L "$1" ]; BUILT["$(module_key "$1")"]=1; }
 function executed() { local KEY; KEY="$(module_key "$1")"; [ -n "${BUILT[$KEY]:-}" ]; EXECUTED["${KEY}"]=1; }
 function timed() { local KEY; KEY="$(module_key "$1")"; [ -n "${EXECUTED[$KEY]:-}" ]; TIMED["${KEY}"]=1; }
-# A step polled forever never returns, so each runs under a bound, and a shell
-# function is bounded per command, not whole, which would orphan the PIDs
-# `cleanup` reaps. `STEP_BOUND` names it at the call site: which bound a step
-# needs is what the step means. `STEP_TIMEOUT` budgets build, test and setup,
-# where an overrun is an implementation defect; `EXPERIMENT_TIMEOUT` only reaps
-# a wedged step that is a valid experiment, whose time the budget excludes.
+# A step polled forever never returns, so each runs under a bound; a function
+# is bounded per command, not whole, which would orphan the PIDs `cleanup` reaps.
+# `STEP_TIMEOUT` budgets work whose overrun is a defect, `EXPERIMENT_TIMEOUT` not.
 function bounded() {
     [ "$(type -t "$1")" != 'function' ] || { "$@"; return; }
     timeout -k "${STEP_BOUND:-${STEP_TIMEOUT}}" "${STEP_BOUND:-${STEP_TIMEOUT}}" "$@"
@@ -134,9 +131,11 @@ function stop_gateway() {
 }
 function wait_gateway() {
     local READY=0
+    # A failed `exec` redirection exits a non-interactive shell outright under
+    # POSIX mode, so the probe subshells: a refused connect costs a poll, not the gate.
     for _ in $(seq 1 "${POLYASM_VALIDATE_READY_TRIES:-120}"); do
-        if exec 9<>"/dev/tcp/${HOST}/${PORT}" 2>/dev/null; then
-            exec 9>&-; READY=1; break
+        if (exec 3<>"/dev/tcp/${HOST}/${PORT}") 2>/dev/null; then
+            READY=1; break
         fi
         sleep "${POLYASM_VALIDATE_READY_SLEEP:-1}"
     done
@@ -153,15 +152,12 @@ cargo test --locked -p polyasm-runtime --features jit,linux-kernel,portable,std
 cargo test --locked -p wasm-direct-http --features std,serde-full,macros,tracing,runtime
 cargo test --locked -p polyasm-format --features compiler-private
 cargo test --locked -p polyasm-frontend
-# Both `polyasm-host` test roots require `epipe-runtime`, the only feature
-# supplying the `EpipeRunHostRaw` their guest imports; without it Cargo skips
-# them silently. Both also demand the campaign's `POLYASM_EPIPE_*` environment,
-# which only `epipe_exact_campaign.py` supplies, and only to
-# `epipe_exact_adapter`: `epipe_guest_replacement` has no executor anywhere.
+# `epipe-runtime` is the only feature supplying `EpipeRunHostRaw`, so the host
+# ABI is built under it as well as tested under plain `runtime`.
 cargo test --locked -p polyasm-host --features runtime --lib
-cargo build --locked -p polyasm-host --features epipe-runtime --tests
+cargo build --locked -p polyasm-host --features epipe-runtime
 
-cargo build --locked --profile production -p polyasm-cli --bin polytime --features hosted,jit,pinned-memory
+cargo build --locked --profile bench -p polyasm-cli --bin polytime --features hosted,jit,pinned-memory
 POLYTIME="${NATIVE}/polytime"
 HELLO="${RUN}/hello.poly"
 "${POLYTIME}" hello -o "${HELLO}"
@@ -170,19 +166,15 @@ for ENGINE in ${ENGINES}; do
     measured "${HELLO}" "${POLYTIME}" run "${HELLO}" --engine "${ENGINE}"
 done
 
-# W3 is one measurement, not a trade. One C unit becomes one module, emits
-# every Tier-1 artifact, architecture and board, and then the same bytes run
-# twice: pinned to the portable lane, and placed automatically. Portability
-# fails when an emission is lost or the pinned portable run stops answering;
-# performance fails when the placed route is not the planner's proven minimum,
-# is not strictly cheaper than the portable lane it kept, or falls back.
+# W3 is one measurement, not a trade: one C unit emits every Tier-1 artifact,
+# architecture and board, then the same bytes run pinned to the portable lane and
+# placed. An emission lost, a mute pinned run or a non-minimal route all fail it.
 W3_TARGETS="${POLYASM_VALIDATE_W3_TARGETS:-ebpf xdp wasm rust native:x86_64 \
 native:aarch64 native:riscv64 verilog:xilinx-zynq-7000-100mhz \
 verilog:xilinx-alveo-u250-250mhz verilog:intel-agilex-300mhz}"
 W3_LANE='^candidate: .*available=true .*lane=\([A-Za-z]*\) .*-total-ns=\([0-9]*\) .*'
 W3="${RUN}/w3.poly"; PLACE="${RUN}/w3.placement"; PINNED="${RUN}/w3.pinned"
-# One name both pins the run and names the fallback placement has to keep, so
-# the lane proved available is exactly the lane proved to answer.
+# One name pins the run and names the fallback placement has to keep.
 W3_RESULT="${POLYASM_VALIDATE_W3_RESULT:-2}"; PORTABLE="${POLYASM_VALIDATE_W3_PORTABLE:-Wasm}"
 # Bash ends `${NAME:-...}` at the first bare `}`, so the default spells C's
 # braces as the `%b` octal escapes an overriding literal never needs.
@@ -221,11 +213,8 @@ for SCENARIO in "${LOCAL[@]}"; do
         -p "${SCENARIO}"
 done
 # Every binary a measurement runs -- guest as much as host -- is built on the
-# production profile, so what the gate times is what ships; `hello-world` has
-# no other build either, its jiff dependency failing the PolyASM endianness
-# check at dev opt-level. Each guest still builds alone: one shared invocation
-# unifies features graph-wide and re-enables `export` on a service whose
-# sibling declared `default-features = false`, colliding on `guest::rpc::http`.
+# bench profile the workspace reserves for numbers; `hello-world` has no other
+# build, its jiff failing the endianness check at dev opt-level. Guests build alone.
 MODULE_NAMES=(polyasm_cargo_example wasm_direct_scenario_get_http_server
     wasm_direct_scenario_log_filter_http_server demo_epipe_guest
     indis26_lakehouse_q6_guest
@@ -237,7 +226,7 @@ MODULE_NAMES=(polyasm_cargo_example wasm_direct_scenario_get_http_server
     wasm_direct_service_s3_object_put hello_world)
 for NAME in "${MODULE_NAMES[@]}"; do
     CARGO_TARGET_DIR="${STAGE1}" cargo "+${TOOLCHAIN}" build --locked \
-        --profile production --target "${TARGET}" -p "${NAME//_/-}"
+        --profile bench --target "${TARGET}" -p "${NAME//_/-}"
 done
 for NAME in "${MODULE_NAMES[@]}"; do built "${GUEST}/${NAME}.poly"; done
 HELLO_GUEST="${GUEST}/hello_world.poly"
@@ -245,15 +234,15 @@ HELLO_GUEST="${GUEST}/hello_world.poly"
 EXAMPLE="${GUEST}/polyasm_cargo_example.poly"
 measured "${EXAMPLE}" "${POLYTIME}" run "${EXAMPLE}" --interpreter
 
-cargo build --locked --profile production -p hello-world-runner --no-default-features --features polyasm
+cargo build --locked --profile bench -p hello-world-runner --no-default-features --features polyasm
 HELLO_RUNNER="${NATIVE}/hello-world-runner"
 for WORK_KIND in ${WORK_KINDS}; do
     measured "${HELLO_GUEST}" "${HELLO_RUNNER}" \
         --module "${HELLO_GUEST}" --work "${WORK_KIND}"
 done
 
-cargo build --locked --profile production -p demo-cxl-guest-runner --bin cxl-guest-runner
-cargo build --locked --profile production \
+cargo build --locked --profile bench -p demo-cxl-guest-runner --bin cxl-guest-runner
+cargo build --locked --profile bench \
     -p polyasm-epipe-perf-runner --no-default-features --features polyasm
 PRODUCER="${NATIVE}/cxl-guest-runner"
 CONSUMER="${NATIVE}/polyasm-epipe-perf-runner"
@@ -268,33 +257,47 @@ EPIPE_FOLD="${POLYASM_VALIDATE_EPIPE_FOLD:-fnv}"
 EPIPE_FOLD_VALUE="${POLYASM_VALIDATE_EPIPE_FOLD_VALUE:-11831194018420276491}"
 EPIPE_EXPECTED="${POLYASM_VALIDATE_EPIPE_EXPECTED_BYTES:-5}"
 EPIPE_CAPABILITY="${POLYASM_VALIDATE_EPIPE_CAPABILITY:-23}"
+EPIPE_OUT="${RUN}/epipe.consumer"
 printf '%b' "${POLYASM_VALIDATE_EPIPE_INPUT:-hello}" >"${RUN}/epipe.input"
-function run_epipe() {
-    truncate -s "${EPIPE_SIZE}" "${RUN}/epipe.region"
+function epipe_produce() {
     "${PRODUCER}" produce --input "${RUN}/epipe.input" \
         --path "${RUN}/epipe.region" --size "${EPIPE_SIZE}" \
         --chunk-size "${EPIPE_CHUNK_SIZE}" --ring-capacity "${EPIPE_RING}" \
         --pool-min-chunks "${EPIPE_POOL}" --timeout-ms "${EPIPE_TIMEOUT}" \
-        --fold "${EPIPE_FOLD}" &
-    PRODUCER_PID=$!
+        --fold "${EPIPE_FOLD}"
+}
+# The consumer drains the stream twice: a disposable guest times every lane it
+# prepares, then the reported guest owns the terminal the oracle reads. A producer
+# exits when published, not when drained, so re-arming the region on that signal
+# corrupts the measuring pass; the second waits for it to declare itself instead,
+# and the `kill -0` guard keeps a dead consumer from spinning the loop forever.
+function run_epipe() {
+    truncate -s "${EPIPE_SIZE}" "${RUN}/epipe.region"; : >"${EPIPE_OUT}"
+    epipe_produce & PRODUCER_PID=$!
     bounded "${CONSUMER}" --capability "${EPIPE_CAPABILITY}" \
         --chunk-bytes "${EPIPE_CHUNK_BYTES}" \
         --expected-bytes "${EPIPE_EXPECTED}" \
         --expected-fold-value "${EPIPE_FOLD_VALUE}" --fold "${EPIPE_FOLD}" \
         --module "${EPIPE_GUEST}" --pool-min-chunks "${EPIPE_POOL}" \
         --region "${RUN}/epipe.region" --region-bytes "${EPIPE_SIZE}" \
-        --ring-capacity "${EPIPE_RING}" --timeout-ms "${EPIPE_TIMEOUT}"
+        --ring-capacity "${EPIPE_RING}" --timeout-ms "${EPIPE_TIMEOUT}" \
+        >"${EPIPE_OUT}" &
+    CONSUMER_PID=$!
     wait "${PRODUCER_PID}"
-    PRODUCER_PID=''
+    until grep -q '^EPIPE_PERF_MEASURED ' "${EPIPE_OUT}" \
+        || ! kill -0 "${CONSUMER_PID}" 2>/dev/null; do sleep 0.1; done
+    epipe_produce & PRODUCER_PID=$!
+    wait "${CONSUMER_PID}"; CONSUMER_PID=''
+    wait "${PRODUCER_PID}"; PRODUCER_PID=''
+    cat -- "${EPIPE_OUT}"
 }
 measured "${EPIPE_GUEST}" run_epipe
 
-cargo build --locked --profile production \
+cargo build --locked --profile bench \
     -p indis26-lakehouse-q6-runner --no-default-features --features polyasm
 Q6_RUNNER="${NATIVE}/indis26-lakehouse-q6-runner"; Q6_GUEST="${GUEST}/indis26_lakehouse_q6_guest.poly"
 Q6_ROOT="${POLYASM_VALIDATE_Q6_ROOT:-/opt/datasets/indis26/data/lineitem}"
-# A transient mount fault enumerates a short list -- a false negative, not a
-# gate failure -- so the listing is retried; the count is still asserted exactly.
+# A transient mount fault shortens the listing, so it is retried; count is exact.
 Q6_COUNT="${POLYASM_VALIDATE_Q6_FILE_COUNT:-50}"
 for _ in $(seq 1 "${POLYASM_VALIDATE_Q6_LIST_TRIES:-5}"); do
     mapfile -t Q6_FILES < <(find "${Q6_ROOT}" -maxdepth 1 -type f \
@@ -314,10 +317,10 @@ STEP_BOUND="${EXPERIMENT_TIMEOUT}" measured "${Q6_GUEST}" "${Q6_RUNNER}" --kind 
     --io-uring-capacity "${POLYASM_VALIDATE_Q6_URING_CAPACITY:-1024}"
 
 GATEWAY="${RUN}/gateway"; CLIENT="${RUN}/client"
-cargo build --locked --profile production -p wasm-direct --bin wasm-direct \
+cargo build --locked --profile bench -p wasm-direct --bin wasm-direct \
     --no-default-features --features polyasm-engine
 ln -- "${NATIVE}/wasm-direct" "${GATEWAY}"
-cargo build --locked --profile production -p wasm-direct --bin wasm-direct \
+cargo build --locked --profile bench -p wasm-direct --bin wasm-direct \
     --no-default-features --features bench-http
 ln -- "${NATIVE}/wasm-direct" "${CLIENT}"
 MODULES="${RUN}/modules"

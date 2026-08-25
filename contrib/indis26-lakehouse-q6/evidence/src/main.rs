@@ -27,8 +27,37 @@ const MASTER_LINK_SPEED_BPS: u64 = 100_000_000_000;
 const RESOURCE_FINAL_FILE: &str = "resource-final.json";
 const ENVIRONMENT_FINAL_FILE: &str = "environment-final.json";
 const CAPTURE_ADMISSION_FILE: &str = "CAPTURE-ADMISSION.json";
-const REQUIRED_KUBECONFIG: &str = "/home/h/.kube/config";
-const REQUIRED_KUBE_CONTEXT: &str = "mobilex";
+const DEFAULT_KUBE_CONTEXT: &str = "mobilex";
+
+/// Returns the kubeconfig every controller observation is made through.
+///
+/// `KUBECONFIG` selects it, so the multi-node schedule is reproducible on any
+/// operator's cluster instead of one workstation. The fallback is kubectl's
+/// own default, `$HOME/.kube/config`.
+fn required_kubeconfig() -> String {
+    ::std::env::var("KUBECONFIG")
+        .ok()
+        .filter(|kubeconfig| !kubeconfig.is_empty())
+        .unwrap_or_else(|| {
+            format!(
+                "{}/.kube/config",
+                ::std::env::var("HOME").unwrap_or_default()
+            )
+        })
+}
+
+/// Returns the kubectl context every controller observation is made through.
+///
+/// `KUBE_CONTEXT` selects it for the same reason `KUBECONFIG` selects the
+/// configuration: the multi-node schedule names its compute nodes with
+/// `kubectl get nodes -l node-role.kubernetes.io/kiss=Compute`, so pinning one
+/// cluster's context would hold the schedule to one cluster.
+fn required_kube_context() -> String {
+    ::std::env::var("KUBE_CONTEXT")
+        .ok()
+        .filter(|context| !context.is_empty())
+        .unwrap_or_else(|| String::from(DEFAULT_KUBE_CONTEXT))
+}
 
 #[derive(Debug, Parser)]
 #[command(about = "Fail-closed INDIS26 Q6 evidence runner and validator")]
@@ -2216,9 +2245,11 @@ fn validate_measurement_round_ledger(
     {
         bail!("measurement invocation ledger is not the active exact round");
     }
+    let kubeconfig = required_kubeconfig();
+    let kube_context = required_kube_context();
     for required in [
-        REQUIRED_KUBECONFIG,
-        REQUIRED_KUBE_CONTEXT,
+        kubeconfig.as_str(),
+        kube_context.as_str(),
         config.placement.client_node.as_str(),
         config.placement.storage_node.as_str(),
     ] {
@@ -4939,12 +4970,14 @@ fn controller_observations_from_snapshots(
 }
 
 fn kubectl_json(arguments: &[&str]) -> Result<::serde_json::Value> {
+    let kubeconfig = required_kubeconfig();
+    let kube_context = required_kube_context();
     let output = Command::new("kubectl")
         .args([
             "--kubeconfig",
-            REQUIRED_KUBECONFIG,
+            kubeconfig.as_str(),
             "--context",
-            REQUIRED_KUBE_CONTEXT,
+            kube_context.as_str(),
         ])
         .args(arguments)
         .output()
@@ -8758,10 +8791,12 @@ mod tests {
         let directory = ::tempfile::tempdir().unwrap();
         let config = config();
         let path = directory.path().join("TIME-LEDGER-ROUND-23.md");
+        let kubeconfig = required_kubeconfig();
+        let kube_context = required_kube_context();
         let ledger = format!(
             "- Status: Round 23 active; invocation not yet published\n\
-             - Active Kubernetes configuration: `{REQUIRED_KUBECONFIG}`\n\
-             - Active Kubernetes context: `{REQUIRED_KUBE_CONTEXT}`\n\
+             - Active Kubernetes configuration: `{kubeconfig}`\n\
+             - Active Kubernetes context: `{kube_context}`\n\
              - Client node: `{}`\n\
              - Storage node: `{}`\n",
             config.placement.client_node, config.placement.storage_node,

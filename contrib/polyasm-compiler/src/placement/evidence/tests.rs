@@ -311,7 +311,9 @@ fn fingerprint_includes_full_target_identity() {
         let activation = ActivationIdentity {
             device: Some(String::from("same-device")),
             lane: ExecutionLane::OtherDevice,
-            runtime_fingerprint: Some(ModuleId::new("same-device-runtime").unwrap()),
+            runtime_fingerprint: Some(
+                ModuleId::new("same-device-runtime").unwrap(),
+            ),
             runtime_generation: 7,
             target: target.clone(),
             transport: String::from("same-transport"),

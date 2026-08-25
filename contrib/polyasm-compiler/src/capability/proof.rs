@@ -20,6 +20,7 @@ pub struct CapabilityReport {
     cfg: FunctionCfg,
     machine_clock: Option<MachineClockHint>,
     memory_pages: Option<u32>,
+    native_abi: bool,
     rejections: Vec<Rejection>,
     runtime_hints: Vec<u64>,
     scopes: Vec<ScopeReport>,
@@ -59,6 +60,7 @@ impl CapabilityReport {
         cfg: FunctionCfg,
         machine_clock: Option<MachineClockHint>,
         memory_pages: Option<u32>,
+        native_abi: bool,
         rejections: Vec<Rejection>,
         metadata: AnalysisMetadata,
         static_cycles: Option<u64>,
@@ -68,6 +70,7 @@ impl CapabilityReport {
             cfg,
             machine_clock,
             memory_pages,
+            native_abi,
             rejections,
             runtime_hints: metadata.runtime_hints,
             scopes: metadata.scopes,
@@ -204,12 +207,25 @@ impl CapabilityReport {
         self.memory_pages
     }
 
+    /// Returns whether the native lane's fixed argument table admits this
+    /// function.
+    #[inline]
+    pub const fn native_abi(&self) -> bool {
+        self.native_abi
+    }
+
     /// Returns whether a concrete target is eligible.
     pub fn supports_target(&self, target: &Target) -> bool {
         match target {
             Target::Wasm => self.proves(Capability::Wasm),
             Target::Rust => self.proves(Capability::Rust),
-            Target::Native(_) => self.proves(Capability::Native),
+            // A native placement is entered through one fixed argument
+            // table, so a function that table cannot carry is ineligible
+            // even though it compiles: offering it would rank a lane that
+            // only ever falls back.
+            Target::Native(_) => {
+                self.native_abi && self.proves(Capability::Native)
+            }
             Target::Ebpf => self.proves(Capability::Ebpf),
             Target::Xdp => self.proves(Capability::Xdp),
             Target::Verilog(name) => {

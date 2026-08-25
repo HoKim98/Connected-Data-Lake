@@ -55,7 +55,7 @@ stage v14_rss         bash "$SCRIPTS/validate_v14_rss.sh"
 stage localbw         bash "$SCRIPTS/measure_localbw.sh"
 stage p_fanout        bash "$SCRIPTS/validate_p_fanout.sh"
 stage p_practicality  bash "$SCRIPTS/validate_p_practicality.sh"
-stage early_contain   cargo test -p demo-cxl-guest-runner --release early_contain -- --nocapture
+stage early_contain   cargo test -p demo-cxl-guest-runner --profile bench early_contain -- --nocapture
 stage v19_lockfree    bash "$SCRIPTS/validate_v19_lockfree.sh"
 stage v16_fuzz        bash "$SCRIPTS/validate_v16_fuzz.sh"
 stage v17_forgery     env N_V17=1000 bash "$SCRIPTS/validate_v17_geometry_forgery.sh"

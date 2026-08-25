@@ -41,8 +41,13 @@ struct Args {
     grid_csv: PathBuf,
 }
 
-const CELLS: [(&str, usize); 5] =
-    [("fabric", 15), ("loaded", 12), ("1g", 15), ("250m", 15), ("100m", 15)];
+const CELLS: [(&str, usize); 5] = [
+    ("fabric", 15),
+    ("loaded", 12),
+    ("1g", 15),
+    ("250m", 15),
+    ("100m", 15),
+];
 const EXPECTED_SCALAR: &str = "123304268884637";
 const CEILING_BPS: f64 = 6_300_000_000.0;
 const FABRIC_GATE_BPS: f64 = CEILING_BPS * 0.80;
@@ -76,11 +81,11 @@ fn main() -> Result<()> {
         m.insert("schema_version".into(), json!("indis26.r11-analysis.v1"));
         m.insert("core_scenario".into(), core);
         let analysis = Value::Object(m);
-        publish(
-            &args.analysis_json,
-            canonical_json(&analysis).as_bytes(),
-        )?;
-        println!("core-only analysis written to {}", args.analysis_json.display());
+        publish(&args.analysis_json, canonical_json(&analysis).as_bytes())?;
+        println!(
+            "core-only analysis written to {}",
+            args.analysis_json.display()
+        );
         return Ok(());
     }
     let mut cells: BTreeMap<String, Vec<Rec>> = BTreeMap::new();
@@ -120,13 +125,24 @@ fn main() -> Result<()> {
             if code == 'D' {
                 let sync: Vec<u64> = subset
                     .iter()
-                    .map(|r| r.sync_boundary_ns.ok_or_else(|| anyhow!("D record without sync boundary")))
+                    .map(|r| {
+                        r.sync_boundary_ns.ok_or_else(|| {
+                            anyhow!("D record without sync boundary")
+                        })
+                    })
                     .collect::<Result<_>>()?;
                 let local: Vec<u64> = subset
                     .iter()
-                    .map(|r| r.action_to_scalar_ns.ok_or_else(|| anyhow!("D record without action boundary")))
+                    .map(|r| {
+                        r.action_to_scalar_ns.ok_or_else(|| {
+                            anyhow!("D record without action boundary")
+                        })
+                    })
                     .collect::<Result<_>>()?;
-                entry.insert("median_sync_ns_x2".into(), json!(median_x2(&sync)));
+                entry.insert(
+                    "median_sync_ns_x2".into(),
+                    json!(median_x2(&sync)),
+                );
                 entry.insert(
                     "median_local_query_ns_x2".into(),
                     json!(median_x2(&local)),
@@ -214,9 +230,15 @@ fn main() -> Result<()> {
     let invariance = c_max / c_min;
     let a_100m = med("100m", 'A', "median_elapsed_ns_x2")?;
     let collapse = a_100m / fab_a;
-    q3.insert("c_rate_invariance_max_over_min".into(), json!(fixed4(invariance)));
+    q3.insert(
+        "c_rate_invariance_max_over_min".into(),
+        json!(fixed4(invariance)),
+    );
     q3.insert("c_rate_invariance_holds".into(), json!(invariance <= 1.10));
-    q3.insert("a_collapse_100m_over_fabric".into(), json!(fixed4(collapse)));
+    q3.insert(
+        "a_collapse_100m_over_fabric".into(),
+        json!(fixed4(collapse)),
+    );
     q3.insert("a_collapse_holds".into(), json!(collapse >= 5.0));
 
     // Q4 crossover N*(R) between synchronization and offloading.
@@ -248,10 +270,8 @@ fn main() -> Result<()> {
     };
 
     let mut analysis_map = Map::new();
-    analysis_map.insert(
-        "schema_version".into(),
-        json!("indis26.r11-analysis.v1"),
-    );
+    analysis_map
+        .insert("schema_version".into(), json!("indis26.r11-analysis.v1"));
     analysis_map.insert(
         "expected_canonical_scaled_integer".into(),
         json!(EXPECTED_SCALAR),
@@ -300,7 +320,9 @@ fn median_log_bps(
     let prefix = format!("{field}=");
     let mut values = Vec::new();
     for line in text.lines() {
-        let Some(rest) = line.strip_prefix("utc=") else { continue };
+        let Some(rest) = line.strip_prefix("utc=") else {
+            continue;
+        };
         let mut parts = rest.split_whitespace();
         let Some(stamp) = parts.next() else { continue };
         let Some(value) = parts
@@ -309,7 +331,9 @@ fn median_log_bps(
         else {
             continue;
         };
-        let Ok(epoch) = parse_rfc3339_ns(stamp) else { continue };
+        let Ok(epoch) = parse_rfc3339_ns(stamp) else {
+            continue;
+        };
         if epoch >= window.0 && epoch <= window.1 {
             values.push(value.parse::<u64>()?);
         }
@@ -389,8 +413,7 @@ fn core_scenario_analysis(root: &Path) -> Result<Value> {
     // The load host's aggregate receive counter carries both the gateway
     // pulls and the filler; the service-path share is the difference of the
     // two window medians.
-    let service_share =
-        total_rx_median.saturating_sub(filler_rx_median) as f64;
+    let service_share = total_rx_median.saturating_sub(filler_rx_median) as f64;
     let storage_pod_cpu = median_log_bps(
         &host_dir.join("pain-a100.log"),
         "pod_cpu_cores_x1000",
@@ -541,13 +564,18 @@ fn pain_summary(path: &Path, window: (u128, u128)) -> Result<(u64, f64, f64)> {
         .with_context(|| format!("read pain log {}", path.display()))?;
     let mut txs = Vec::new();
     for line in text.lines() {
-        let Some(rest) = line.strip_prefix("utc=") else { continue };
-        let mut parts = rest.split_whitespace();
-        let Some(stamp) = parts.next() else { continue };
-        let Some(tx) = parts.next().and_then(|f| f.strip_prefix("tx_bps=")) else {
+        let Some(rest) = line.strip_prefix("utc=") else {
             continue;
         };
-        let Ok(epoch) = parse_rfc3339_ns(stamp) else { continue };
+        let mut parts = rest.split_whitespace();
+        let Some(stamp) = parts.next() else { continue };
+        let Some(tx) = parts.next().and_then(|f| f.strip_prefix("tx_bps="))
+        else {
+            continue;
+        };
+        let Ok(epoch) = parse_rfc3339_ns(stamp) else {
+            continue;
+        };
         if epoch >= window.0 && epoch <= window.1 {
             txs.push(tx.parse::<u64>()?);
         }
@@ -627,12 +655,13 @@ fn render_tex(analysis: &Value) -> Result<String> {
             .ok_or_else(|| anyhow!("missing numeric binding {pointer}"))
     };
     let med_seconds = |tier: &str, code: &str| -> Result<f64> {
-        Ok(num(&format!("/grids/{tier}/{code}/median_elapsed_ns_x2"))?
-            / 2e9)
+        Ok(num(&format!("/grids/{tier}/{code}/median_elapsed_ns_x2"))? / 2e9)
     };
     let med_traffic = |tier: &str, code: &str| -> Result<f64> {
-        Ok(num(&format!("/grids/{tier}/{code}/median_traffic_bytes_x2"))?
-            / 2.0)
+        Ok(
+            num(&format!("/grids/{tier}/{code}/median_traffic_bytes_x2"))?
+                / 2.0,
+        )
     };
     let human_traffic = |bytes: f64| -> String {
         if bytes >= 1e9 {
@@ -661,28 +690,55 @@ fn render_tex(analysis: &Value) -> Result<String> {
         tex.push_str(&format!("\\newcommand{{\\{name}}}{{{value}}}\n"));
     };
 
-    bind("rElevenIdleRatio", ratio1("/q1_idle_fabric/idle_elapsed_ratio_a_over_c")?);
+    bind(
+        "rElevenIdleRatio",
+        ratio1("/q1_idle_fabric/idle_elapsed_ratio_a_over_c")?,
+    );
     bind(
         "rElevenIdleDemandWords",
         grouped(num("/q1_idle_fabric/idle_demand_ratio_a_over_c")?),
     );
-    bind("rElevenPullFabricSeconds", seconds1(med_seconds("fabric", "A")?));
-    bind("rElevenOffloadFabricSeconds", seconds1(med_seconds("fabric", "C")?));
-    bind("rElevenPullFabricTraffic", human_traffic(med_traffic("fabric", "A")?));
+    bind(
+        "rElevenPullFabricSeconds",
+        seconds1(med_seconds("fabric", "A")?),
+    );
+    bind(
+        "rElevenOffloadFabricSeconds",
+        seconds1(med_seconds("fabric", "C")?),
+    );
+    bind(
+        "rElevenPullFabricTraffic",
+        human_traffic(med_traffic("fabric", "A")?),
+    );
     bind(
         "rElevenOffloadFabricTraffic",
         human_traffic(med_traffic("fabric", "C")?),
     );
-    bind("rElevenLoadedRatio", ratio1("/q2_loaded/loaded_elapsed_ratio_a_over_c")?);
-    bind("rElevenPullLoadedSeconds", seconds1(med_seconds("loaded", "A")?));
-    bind("rElevenOffloadLoadedSeconds", seconds1(med_seconds("loaded", "C")?));
+    bind(
+        "rElevenLoadedRatio",
+        ratio1("/q2_loaded/loaded_elapsed_ratio_a_over_c")?,
+    );
+    bind(
+        "rElevenPullLoadedSeconds",
+        seconds1(med_seconds("loaded", "A")?),
+    );
+    bind(
+        "rElevenOffloadLoadedSeconds",
+        seconds1(med_seconds("loaded", "C")?),
+    );
     let pain_bps = num("/q2_loaded/pain_median_tx_bps")?;
-    bind("rElevenLoadedPainGbits", format!("{:.1}", pain_bps * 8.0 / 1e9));
+    bind(
+        "rElevenLoadedPainGbits",
+        format!("{:.1}", pain_bps * 8.0 / 1e9),
+    );
     bind(
         "rElevenLoadedPainPercent",
         format!("{:.0}", pain_bps / CEILING_BPS * 100.0),
     );
-    bind("rElevenFloorOneG", ratio1("/q3_wide_area/floor_1g/ratio_a_over_c")?);
+    bind(
+        "rElevenFloorOneG",
+        ratio1("/q3_wide_area/floor_1g/ratio_a_over_c")?,
+    );
     bind(
         "rElevenFloorTwoFifty",
         ratio1("/q3_wide_area/floor_250m/ratio_a_over_c")?,
@@ -699,7 +755,10 @@ fn render_tex(analysis: &Value) -> Result<String> {
                 * 100.0
         ),
     );
-    bind("rElevenCollapse", ratio1("/q3_wide_area/a_collapse_100m_over_fabric")?);
+    bind(
+        "rElevenCollapse",
+        ratio1("/q3_wide_area/a_collapse_100m_over_fabric")?,
+    );
     bind(
         "rElevenLocalFabricSeconds",
         seconds1(num("/q4_crossover/fabric/median_local_query_seconds")?),
@@ -734,18 +793,11 @@ fn render_tex(analysis: &Value) -> Result<String> {
     let mut offload_coords = String::new();
     let mut sync_coords = String::new();
     for (tier, label) in cells {
-        pull_coords.push_str(&format!(
-            "({label},{:.2}) ",
-            med_seconds(tier, "A")?
-        ));
-        offload_coords.push_str(&format!(
-            "({label},{:.2}) ",
-            med_seconds(tier, "C")?
-        ));
-        if analysis
-            .pointer(&format!("/grids/{tier}/D"))
-            .is_some()
-        {
+        pull_coords
+            .push_str(&format!("({label},{:.2}) ", med_seconds(tier, "A")?));
+        offload_coords
+            .push_str(&format!("({label},{:.2}) ", med_seconds(tier, "C")?));
+        if analysis.pointer(&format!("/grids/{tier}/D")).is_some() {
             sync_coords.push_str(&format!(
                 "({label},{:.2}) ",
                 med_seconds(tier, "D")?
@@ -753,12 +805,18 @@ fn render_tex(analysis: &Value) -> Result<String> {
         }
     }
     bind("rElevenPullGridCoords", pull_coords.trim_end().to_owned());
-    bind("rElevenOffloadGridCoords", offload_coords.trim_end().to_owned());
+    bind(
+        "rElevenOffloadGridCoords",
+        offload_coords.trim_end().to_owned(),
+    );
     bind("rElevenSyncGridCoords", sync_coords.trim_end().to_owned());
     let mut n_star_coords = String::new();
-    for (tier, label) in
-        [("fabric", "100G"), ("1g", "1G"), ("250m", "250M"), ("100m", "100M")]
-    {
+    for (tier, label) in [
+        ("fabric", "100G"),
+        ("1g", "1G"),
+        ("250m", "250M"),
+        ("100m", "100M"),
+    ] {
         if let Some(value) = analysis
             .pointer(&format!("/q4_crossover/{tier}/n_star"))
             .and_then(Value::as_f64)
@@ -790,8 +848,14 @@ fn render_tex(analysis: &Value) -> Result<String> {
             "loaded",
             format!("2-of-3: {loaded_ratio:.1}$\\times$ under held load"),
         ),
-        ("1g", format!("floor 2.5$\\times$ $\\to$ {floor_1g:.1}$\\times$")),
-        ("250m", format!("floor 6$\\times$ $\\to$ {floor_250m:.1}$\\times$")),
+        (
+            "1g",
+            format!("floor 2.5$\\times$ $\\to$ {floor_1g:.1}$\\times$"),
+        ),
+        (
+            "250m",
+            format!("floor 6$\\times$ $\\to$ {floor_250m:.1}$\\times$"),
+        ),
         (
             "100m",
             format!(
@@ -801,23 +865,21 @@ fn render_tex(analysis: &Value) -> Result<String> {
     ];
     let mut rows = String::new();
     for ((tier, label), (_, note)) in cells.iter().zip(gate_notes.iter()) {
-        let sync_cell = if analysis
-            .pointer(&format!("/grids/{tier}/D"))
-            .is_some()
-        {
-            format!(
-                "{} ({} + {})",
-                seconds1(med_seconds(tier, "D")?),
-                seconds1(
-                    num(&format!("/q4_crossover/{tier}/median_sync_seconds"))?
-                ),
-                seconds1(num(&format!(
-                    "/q4_crossover/{tier}/median_local_query_seconds"
-                ))?),
-            )
-        } else {
-            "---".to_owned()
-        };
+        let sync_cell =
+            if analysis.pointer(&format!("/grids/{tier}/D")).is_some() {
+                format!(
+                    "{} ({} + {})",
+                    seconds1(med_seconds(tier, "D")?),
+                    seconds1(num(&format!(
+                        "/q4_crossover/{tier}/median_sync_seconds"
+                    ))?),
+                    seconds1(num(&format!(
+                        "/q4_crossover/{tier}/median_local_query_seconds"
+                    ))?),
+                )
+            } else {
+                "---".to_owned()
+            };
         rows.push_str(&format!(
             "{label} & {} / {} & {} / {} & {sync_cell} & {note} \\\\\n",
             seconds1(med_seconds(tier, "A")?),
@@ -870,10 +932,7 @@ fn render_tex(analysis: &Value) -> Result<String> {
         );
         bind(
             "rTwelveLatencyRatio",
-            format!(
-                "{:.1}",
-                core("/responses/latency_ns/pull_over_offload")?
-            ),
+            format!("{:.1}", core("/responses/latency_ns/pull_over_offload")?),
         );
         bind(
             "rTwelveStorageCores",
@@ -908,8 +967,9 @@ fn render_csv(analysis: &Value) -> Result<String> {
         .pointer("/grids")
         .and_then(Value::as_object)
         .ok_or_else(|| anyhow!("missing grids"))?;
-    let mut csv =
-        String::from("tier,path,n,median_elapsed_seconds,median_traffic_bytes_x2\n");
+    let mut csv = String::from(
+        "tier,path,n,median_elapsed_seconds,median_traffic_bytes_x2\n",
+    );
     for (tier, by_path) in grids {
         let by_path = by_path
             .as_object()
@@ -961,10 +1021,7 @@ mod tests {
 
     #[test]
     fn rfc3339_parser_matches_known_epoch() {
-        assert_eq!(
-            parse_rfc3339_ns("1970-01-01T00:00:00Z").unwrap(),
-            0
-        );
+        assert_eq!(parse_rfc3339_ns("1970-01-01T00:00:00Z").unwrap(), 0);
         assert_eq!(
             parse_rfc3339_ns("2026-07-26T08:07:28.429721136Z").unwrap(),
             1_785_053_248_429_721_136

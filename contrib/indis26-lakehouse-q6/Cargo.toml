@@ -26,6 +26,18 @@ edition = "2024"
 rust-version = "1.98"
 version = "0.1.0"
 
+[profile.bench]
+# Matches the repository-root `[profile.bench]`: fully optimised and fully
+# profileable at once. `debug = true` and `strip = false` keep the symbols and
+# line tables a flamegraph needs; `lto = "fat"` and `opt-level = 3` keep the
+# optimisation. Without this table these crates would fall back to Cargo's
+# built-in `bench`, which inherits `[profile.release]` below and would strip
+# them.
+debug = true
+lto = "fat"
+opt-level = 3
+strip = false
+
 [profile.release]
 codegen-units = 1
 lto = "thin"

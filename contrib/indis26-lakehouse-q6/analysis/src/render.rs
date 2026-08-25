@@ -332,10 +332,8 @@ fn latex_r10(analysis: &Analysis) -> Result<String> {
         "empty bandwidth plot"
     );
     let y_max = (max_rate * 1.10 * 100.0).ceil() / 100.0;
-    let traffic_reduction = fixed(
-        analysis.reductions.complete_traffic_fraction * 100.0,
-        3,
-    );
+    let traffic_reduction =
+        fixed(analysis.reductions.complete_traffic_fraction * 100.0, 3);
     let elapsed_reduction =
         percent(analysis.reductions.complete_elapsed_fraction);
 
@@ -697,7 +695,9 @@ mod tests {
         assert!(rows[0].starts_with("Compute-pulls-data &"));
         assert!(rows[1].starts_with("Wasm+eDMA &"));
         assert!(rows[1].contains("KiB [95\\% Student interval"));
-        assert!(command_body(&output, "OffloadMeanTraffic").ends_with("\\,KiB"));
+        assert!(
+            command_body(&output, "OffloadMeanTraffic").ends_with("\\,KiB")
+        );
         assert_eq!(rows[2].matches("one-sided probability").count(), 2);
         assert!(
             !command_body(&output, "AbstractResultSentence")

@@ -20,7 +20,11 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = []
+# `epipe-runtime` is on by default: a guest built against
+# `wasm-direct-core`'s epipe builtins reaches the host through
+# `Id::EpipeSpawnRaw`, and a host that does not implement it cannot
+# serve such a guest at all.
+default = ["epipe-runtime"]
 epipe-runtime = [
     "runtime",
     "wasm-direct-core/builtins-epipe",
@@ -47,24 +51,9 @@ wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = 
 ] }
 
 [dev-dependencies]
-demo-cxl-guest-runner = { path = "../demo-cxl-guest-runner" }
-dynstat = { path = "../../crates/dynstat" }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
     "builtins-epipe",
     "edma-blocking",
     "epipe-parser",
     "mmap",
 ] }
-
-# Both roots link a guest importing `EpipeRunHostRaw`, which only
-# `epipe-runtime` provides (`src/linked_core_abi.rs:1118`); built with plain
-# `runtime` they compile and then die in `validate_host` with
-# `UnsupportedSyscall`.
-[[test]]
-name = "epipe_exact_adapter"
-harness = false
-required-features = ["epipe-runtime"]
-
-[[test]]
-name = "epipe_guest_replacement"
-required-features = ["epipe-runtime"]

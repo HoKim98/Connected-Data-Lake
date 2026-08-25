@@ -133,9 +133,11 @@ where
     /// # Safety
     ///
     /// The partition should be aligned.
-    ///
     #[inline]
-    const unsafe fn partition<T>(&self, partition: Partition<T>) -> &[mem::MaybeUninit<T>] {
+    const unsafe fn partition<T>(
+        &self,
+        partition: Partition<T>,
+    ) -> &[mem::MaybeUninit<T>] {
         // SAFETY: Valid partition
         let data = unsafe { self.as_ptr().byte_add(partition.offset).cast() };
         let len = partition.len;
@@ -146,11 +148,14 @@ where
     /// # Safety
     ///
     /// The partition should be aligned.
-    ///
     #[inline]
-    const unsafe fn partition_mut<T>(&self, partition: Partition<T>) -> &mut [mem::MaybeUninit<T>] {
+    const unsafe fn partition_mut<T>(
+        &self,
+        partition: Partition<T>,
+    ) -> &mut [mem::MaybeUninit<T>] {
         // SAFETY: Valid partition
-        let data = unsafe { self.as_mut_ptr().byte_add(partition.offset).cast() };
+        let data =
+            unsafe { self.as_mut_ptr().byte_add(partition.offset).cast() };
         let len = partition.len;
         // SAFETY: Aligned partition
         unsafe { slice::from_raw_parts_mut(data, len) }
@@ -159,9 +164,11 @@ where
     /// # Safety
     ///
     /// The partition should be aligned and initialized.
-    ///
     #[inline]
-    const unsafe fn partition_unchecked<T>(&self, partition: Partition<T>) -> &[T] {
+    const unsafe fn partition_unchecked<T>(
+        &self,
+        partition: Partition<T>,
+    ) -> &[T] {
         // SAFETY: Valid partition
         let data = unsafe { self.as_ptr().byte_add(partition.offset).cast() };
         let len = partition.len;
@@ -172,11 +179,14 @@ where
     /// # Safety
     ///
     /// The partition should be aligned and initialized.
-    ///
     #[inline]
-    const unsafe fn partition_unchecked_mut<T>(&self, partition: Partition<T>) -> &mut [T] {
+    const unsafe fn partition_unchecked_mut<T>(
+        &self,
+        partition: Partition<T>,
+    ) -> &mut [T] {
         // SAFETY: Valid partition
-        let data = unsafe { self.as_mut_ptr().byte_add(partition.offset).cast() };
+        let data =
+            unsafe { self.as_mut_ptr().byte_add(partition.offset).cast() };
         let len = partition.len;
         // SAFETY: Aligned partition
         unsafe { slice::from_raw_parts_mut(data, len) }
@@ -280,7 +290,8 @@ where
 
         // Fill the hash partition with zero
         // SAFETY: Valid partition
-        let partition = unsafe { bdev.partition_unchecked_mut(partitions.hash) };
+        let partition =
+            unsafe { bdev.partition_unchecked_mut(partitions.hash) };
         partition.fill(Default::default());
 
         // The capacity should be a power of 2 for masking
@@ -297,7 +308,11 @@ where
     }
 
     #[inline]
-    pub fn with_capacity_and_hasher_in(capacity: usize, alloc: A, hasher: S) -> Self {
+    pub fn with_capacity_and_hasher_in(
+        capacity: usize,
+        alloc: A,
+        hasher: S,
+    ) -> Self {
         let capacity = capacity.next_power_of_two().max(2 * NEIGHBORHOOD_SIZE);
 
         // Calculate the capacity
@@ -306,10 +321,12 @@ where
         let unit_total = unit_hash + unit_data;
         let num_partitions = 2;
         let bdev_capacity = capacity * unit_total;
-        let bdev_capacity_paged = bdev_capacity.next_multiple_of(num_partitions * PAGE_SIZE);
+        let bdev_capacity_paged =
+            bdev_capacity.next_multiple_of(num_partitions * PAGE_SIZE);
 
         // Create a new linear memory
-        let bdev = MemoryBlockDevice::with_capacity_in(bdev_capacity_paged, alloc);
+        let bdev =
+            MemoryBlockDevice::with_capacity_in(bdev_capacity_paged, alloc);
         Self::with_bdev_and_hasher(bdev, hasher)
     }
 
@@ -321,7 +338,6 @@ where
     /// # Safety
     ///
     /// The entry should be set ahead.
-    ///
     #[inline]
     const unsafe fn entry(&self, index: usize) -> &Entry<K, V> {
         let entry = self.entry_uninit(index);
@@ -332,7 +348,6 @@ where
     /// # Safety
     ///
     /// The entry should be set ahead.
-    ///
     #[inline]
     const unsafe fn entry_mut(&mut self, index: usize) -> &mut Entry<K, V> {
         let entry = self.entry_uninit_mut(index);
@@ -347,19 +362,27 @@ where
     }
 
     #[inline]
-    const fn entry_slice_mut(&mut self) -> &mut [mem::MaybeUninit<Entry<K, V>>] {
+    const fn entry_slice_mut(
+        &mut self,
+    ) -> &mut [mem::MaybeUninit<Entry<K, V>>] {
         // SAFETY: Valid partition
         unsafe { self.bdev.partition_mut(self.partitions.data) }
     }
 
     #[inline]
-    const fn entry_uninit(&self, index: usize) -> &mem::MaybeUninit<Entry<K, V>> {
+    const fn entry_uninit(
+        &self,
+        index: usize,
+    ) -> &mem::MaybeUninit<Entry<K, V>> {
         let partition = self.entry_slice();
         &partition[index]
     }
 
     #[inline]
-    const fn entry_uninit_mut(&mut self, index: usize) -> &mut mem::MaybeUninit<Entry<K, V>> {
+    const fn entry_uninit_mut(
+        &mut self,
+        index: usize,
+    ) -> &mut mem::MaybeUninit<Entry<K, V>> {
         let partition = self.entry_slice_mut();
         &mut partition[index]
     }
@@ -420,7 +443,6 @@ where
     }
 
     /// Try to move the space into the neighborhood.
-    ///
     fn move_in(&mut self, home: usize, mut dist: usize) -> usize {
         let capacity = self.capacity();
         let mask = self.mask();
@@ -506,7 +528,6 @@ where
     S: BuildHasher,
 {
     /// Calculate the masked hash value of given key.
-    ///
     #[inline]
     fn hash_index<Q>(&self, key: &Q) -> usize
     where
@@ -524,7 +545,6 @@ where
     S: BuildHasher,
 {
     /// Find the distance in the neighborhood.
-    ///
     fn find_in_neighborhood<Q>(&self, home: usize, key: &Q) -> Option<usize>
     where
         K: Borrow<Q>,
@@ -668,19 +688,20 @@ where
     /// Recreate a double-sized table and insert all data.
     ///
     /// **It's very expensive task.**
-    ///
     fn resize(&mut self) {
         let new_cap = self.capacity() << 1;
         let alloc = self.bdev.allocator().clone();
         let hasher = self.hasher.clone();
-        let mut new_map = Self::with_capacity_and_hasher_in(new_cap, alloc, hasher);
+        let mut new_map =
+            Self::with_capacity_and_hasher_in(new_cap, alloc, hasher);
 
         for index in 0..self.capacity() {
             if self.hash_entry(index).is_empty() {
                 continue;
             }
             // SAFETY: Valid entry
-            let Entry { key, value } = unsafe { self.entry_uninit(index).assume_init_read() };
+            let Entry { key, value } =
+                unsafe { self.entry_uninit(index).assume_init_read() };
             new_map.insert(key, value);
         }
         *self = new_map;
@@ -742,10 +763,14 @@ fn test_hopscotch_hash_map() {
 fn bench_hopscotch_hash_map(c: &mut Criterion) {
     let size = BENCHMARK_BATCH_SIZE;
     let mut map = HopscotchHashMap::with_capacity(size);
-    // TODO: block storage, multiple devices, heterogeneous devices, caching, tiering, peering, paging(4K) 고려가능한 해시 테이블!
-    // TODO: - 한 페이지 안에 '후보군'들을 군집화 (HopscotchHashMap 의 '집 지키기' 방식을 참고)
-    // TODO: - 스토리지 백엔드 없이 인메모리에서 atomic 없이 사용 시 hashbrown 과 비등해야 함
-    // TODO: - 스토리지는 atomic 연산이 안 되므로 LSM-Tree 의 append 구조를 본따 `move_in` 함수를 개량해야 할 듯 (상수 시간 탐색 기능은 유지, linear probing 에서 페이징을 고려해야 함)
+    // TODO: block storage, multiple devices, heterogeneous devices, caching,
+    // tiering, peering, paging(4K) 고려가능한 해시 테이블!
+    // TODO: - 한 페이지 안에 '후보군'들을 군집화 (HopscotchHashMap 의 '집
+    // 지키기' 방식을 참고) TODO: - 스토리지 백엔드 없이 인메모리에서 atomic
+    // 없이 사용 시 hashbrown 과 비등해야 함 TODO: - 스토리지는 atomic
+    // 연산이 안 되므로 LSM-Tree 의 append 구조를 본따 `move_in` 함수를 개량해야
+    // 할 듯 (상수 시간 탐색 기능은 유지, linear probing 에서 페이징을 고려해야
+    // 함)
 
     // Create
     c.bench_function("bench_hopscotch_hash_map_create", |b| {

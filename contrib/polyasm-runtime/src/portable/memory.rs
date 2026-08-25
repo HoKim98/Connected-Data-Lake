@@ -543,8 +543,9 @@ where
     // alone, so the one item that can overlap is the last starting before
     // `range` ends: any earlier overlap implies that one overlaps too.
     fn is_read_only(&self, range: &Range<usize>) -> bool {
-        let index =
-            self.read_only.partition_point(|item| item.start < range.end);
+        let index = self
+            .read_only
+            .partition_point(|item| item.start < range.end);
         index > 0 && self.read_only[index - 1].end > range.start
     }
 

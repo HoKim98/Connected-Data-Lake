@@ -114,7 +114,9 @@ pub fn module_artifact_id(module: &::polyasm::Module) -> Option<ModuleId> {
     {
         return Some(id);
     }
-    functions.iter().find_map(|function| ModuleId::new(function.name()))
+    functions
+        .iter()
+        .find_map(|function| ModuleId::new(function.name()))
 }
 
 impl ::core::fmt::Debug for ModuleId {
@@ -648,8 +650,7 @@ fn measuring_host(
         // Target-wide availability and compatibility carry no host authority.
         None => true,
         Some(host) => {
-            host != ModuleId::NONE
-                && environment.host_identity == Some(host)
+            host != ModuleId::NONE && environment.host_identity == Some(host)
         }
     }
 }
@@ -711,11 +712,14 @@ mod tests {
 
     #[test]
     fn measured_snapshot_preserves_exact_identity_epoch_and_zero_counters() {
-        let digest = ModuleId::new("poly-module").unwrap();
-        let geometry = WorkloadGeometry::new(Workload::queries(1), "feedback-unit-geometry")
+        let module_id = ModuleId::new("poly-module").unwrap();
+        let geometry = WorkloadGeometry::new(
+            Workload::queries(1),
+            "feedback-unit-geometry",
+        )
         .unwrap();
         let snapshot = MeasuredDemandSnapshot::new(
-            digest,
+            module_id,
             7,
             geometry,
             vec![DemandRoot::measured(2, 1)],
@@ -725,7 +729,7 @@ mod tests {
                 visits: 0,
             }],
         );
-        assert_eq!(snapshot.module_id(), digest);
+        assert_eq!(snapshot.module_id(), module_id);
         assert_eq!(snapshot.plan_epoch(), 7);
         assert_eq!(snapshot.roots(), &[DemandRoot::measured(2, 1)]);
         assert_eq!(snapshot.counters()[0].visits, 0);
@@ -733,7 +737,7 @@ mod tests {
         assert_eq!(
             snapshot,
             MeasuredDemandSnapshot::new(
-                digest,
+                module_id,
                 7,
                 geometry,
                 vec![DemandRoot::measured(2, 1)],
@@ -744,18 +748,21 @@ mod tests {
                 }],
             ),
         );
-        assert_eq!(digest, ModuleId::new("poly-module").unwrap());
-        assert_ne!(digest, ModuleId::new("poly-modulf").unwrap());
+        assert_eq!(module_id, ModuleId::new("poly-module").unwrap());
+        assert_ne!(module_id, ModuleId::new("poly-modulf").unwrap());
     }
 
     #[test]
     fn measured_snapshot_merge_preserves_multi_root_complete_multiset() {
-        let digest = ModuleId::new("poly-work").unwrap();
-        let geometry = WorkloadGeometry::new(Workload::queries(1), "work-lifecycle-geometry")
+        let module_id = ModuleId::new("poly-work").unwrap();
+        let geometry = WorkloadGeometry::new(
+            Workload::queries(1),
+            "work-lifecycle-geometry",
+        )
         .unwrap();
         let snapshot = |root, first, second| {
             MeasuredDemandSnapshot::new(
-                digest,
+                module_id,
                 9,
                 geometry,
                 vec![DemandRoot::measured(root, 1)],
@@ -786,7 +793,7 @@ mod tests {
         assert_eq!(merged.counters()[0].visits, 1);
         assert_eq!(merged.counters()[1].visits, 5);
         let incomplete = MeasuredDemandSnapshot::new(
-            digest,
+            module_id,
             9,
             geometry,
             vec![DemandRoot::measured(1, 1)],
@@ -801,7 +808,7 @@ mod tests {
                 .is_err()
         );
         let unmeasured = MeasuredDemandSnapshot::new(
-            digest,
+            module_id,
             9,
             geometry,
             vec![DemandRoot::entry(0)],

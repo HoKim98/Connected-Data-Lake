@@ -458,8 +458,13 @@ const fn core_call_budget(id: Id) -> Option<CoreCallBudget> {
         | Id::FilesystemRmdirRaw
         | Id::FilesystemStreamListdirRaw => Some(CoreCallBudget::Output(2)),
         Id::ClockFillRandomRaw => Some(CoreCallBudget::Input(2)),
+        // Both raw ePipe entries carry the guest-authored command at the
+        // same argument index, so they charge it the way every other
+        // guest-authored payload is charged. `epipe_run_host` takes
+        // `[ret, command, command_len]` and `epipe_spawn` takes
+        // `[ret, command, command_len, bufs, bufs_len, graph, cq, sq]`.
         Id::EpipeRunHostRaw | Id::EpipeSpawnRaw => {
-            Some(CoreCallBudget::Rejected)
+            Some(CoreCallBudget::Input(2))
         }
     }
 }
@@ -685,8 +690,8 @@ mod tests {
             (Id::FilesystemStreamListdirRaw, CoreCallBudget::Output(2)),
             (Id::ClockWallClockNowRaw, CoreCallBudget::Fixed),
             (Id::ClockFillRandomRaw, CoreCallBudget::Input(2)),
-            (Id::EpipeRunHostRaw, CoreCallBudget::Rejected),
-            (Id::EpipeSpawnRaw, CoreCallBudget::Rejected),
+            (Id::EpipeRunHostRaw, CoreCallBudget::Input(2)),
+            (Id::EpipeSpawnRaw, CoreCallBudget::Input(2)),
         ];
 
         let inner =
@@ -818,26 +823,36 @@ mod tests {
     }
 
     #[test]
-    fn unbounded_epipe_calls_are_unsupported_before_dispatch() {
-        let limits = IoByteLimits::try_new(u64::MAX, u64::MAX).unwrap();
+    fn epipe_calls_charge_their_command_and_are_bounded_like_any_other() {
+        let limits = IoByteLimits::try_new(8, 8).unwrap();
         let mut host =
             BudgetedPortableHost::new(RecordingHost::default(), limits);
         let mut memory = TestMemory([0; 8]);
 
+        // `command_len` sits at argument index 2 for both entries, so the
+        // request is charged before dispatch exactly as every other
+        // guest-authored payload is.
         for id in [Id::EpipeRunHostRaw, Id::EpipeSpawnRaw] {
             let descriptor = syscall::by_id(id as u8).unwrap();
-            let args = vec![0; descriptor.params().len()];
-            assert!(!host.supports(id));
+            let mut args = vec![0; descriptor.params().len()];
+            assert!(host.supports(id));
 
-            let error = host.call(id, &args, &mut memory, 2, 3).unwrap_err();
-            assert_eq!(
-                error.kind(),
-                ::polyasm_runtime::ErrorKind::UnsupportedSyscall
-            );
-            assert_eq!(host.budget.input_used, 0);
-            assert_eq!(host.budget.output_used, 0);
-            assert_eq!(host.host.calls, 0);
+            args[2] = 4;
+            host.call(id, &args, &mut memory, 2, 3).unwrap();
         }
+        assert_eq!(host.budget.input_used, 8);
+        assert_eq!(host.budget.output_used, 0);
+        assert_eq!(host.host.calls, 2);
+
+        // The ninth byte exceeds the same limit these calls now share.
+        let id = Id::EpipeSpawnRaw;
+        let descriptor = syscall::by_id(id as u8).unwrap();
+        let mut args = vec![0; descriptor.params().len()];
+        args[2] = 1;
+        let error = host.call(id, &args, &mut memory, 2, 4).unwrap_err();
+        assert_eq!(error.kind(), ::polyasm_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(host.budget.input_used, 8);
+        assert_eq!(host.host.calls, 2);
     }
 
     #[test]

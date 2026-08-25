@@ -269,7 +269,7 @@ impl EbpfUserSpaceExecutor {
         kernel::loader_compiled()
     }
 
-    /// Returns the implementation-generation digest of the active kernel
+    /// Returns the implementation-generation name of the active kernel
     /// loader, or `None` when no verified loader is available. Exact regional
     /// authority additionally binds the linked executable through its host
     /// identity.
@@ -281,7 +281,7 @@ impl EbpfUserSpaceExecutor {
             .map(|(_, fingerprint)| fingerprint)
     }
 
-    /// Returns the raw-syscall ABI name and implementation-generation digest
+    /// Returns the raw-syscall ABI name and implementation-generation name
     /// used by kernel program load and test-run operations. The host identity
     /// independently binds the linked executable containing this loader.
     #[inline]

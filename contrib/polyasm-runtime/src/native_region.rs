@@ -5,14 +5,13 @@ use core::{fmt, ptr};
 
 use polyasm_compiler::{
     ActivationIdentity, AnalysisHints, CandidateAvailabilityReason,
+    capability::native_abi_admits,
     cost::{
         Cost, CostModel, ExecutionCost, PaperIndis2026, TargetCost,
         TransferCost, Workload,
     },
     environment::PlacementEnvironment,
-    graph::{
-        Function, Instruction as GraphInstruction, ValueType as GraphValueType,
-    },
+    graph::Function,
     native::NativeAotCompiler,
     target::{NativeArchitecture, Target},
 };
@@ -347,7 +346,7 @@ impl RegionExecutor for NativeRegionExecutor {
             Target::Native(architecture)
                 if scope == ExecutionScope::Native
                     && NativeArchitecture::current() == Some(architecture)
-                    && abi_admits(region.function()) =>
+                    && native_abi_admits(region.function()) =>
             {
                 CandidateAvailabilityReason::Ready
             }
@@ -367,7 +366,7 @@ impl RegionExecutor for NativeRegionExecutor {
         };
         if scope != ExecutionScope::Native
             || NativeArchitecture::current() != Some(architecture)
-            || !abi_admits(region.function())
+            || !native_abi_admits(region.function())
         {
             return Ok(false);
         }
@@ -410,7 +409,7 @@ impl RegionExecutor for NativeRegionExecutor {
             return unsupported(region.block());
         }
         let function = region.function();
-        if !abi_admits(function)
+        if !native_abi_admits(function)
             || inputs.len() != function.signature.params.len()
         {
             return unsupported(region.block());
@@ -444,37 +443,6 @@ impl RegionExecutor for NativeRegionExecutor {
             _ => unsupported(region.block()),
         }
     }
-}
-
-/// Admits all-`u64` parameters and either no result or one `u64` result.
-///
-/// `invoke` passes every operand through one fixed arity table, so a region
-/// outside that shape can never complete natively. Availability answers with
-/// the same predicate, because a lane offered for a region it cannot enter is
-/// selected as an exhaustive optimum that only ever falls back.
-fn abi_admits(function: &Function) -> bool {
-    function.signature.params.len() + usize::from(uses_guest_memory(function))
-        <= 8
-        && function.signature.returns.len() <= 1
-        && function
-            .signature
-            .params
-            .iter()
-            .chain(&function.signature.returns)
-            .all(|ty| matches!(ty, GraphValueType::I64 | GraphValueType::U64))
-}
-
-fn uses_guest_memory(function: &Function) -> bool {
-    function.blocks.iter().any(|block| {
-        block.instructions.iter().any(|instruction| {
-            matches!(
-                instruction,
-                GraphInstruction::Atomic { .. }
-                    | GraphInstruction::Load { .. }
-                    | GraphInstruction::Store { .. }
-            )
-        })
-    })
 }
 
 fn unsupported(block: u32) -> Result<Vec<Value>> {
@@ -534,6 +502,7 @@ mod tests {
     };
     use polyasm_compiler::{
         AnalysisHints, GlobalPlacementProof,
+        capability::native_abi_admits,
         cost::{
             CostModel, ExecutionCost, SteadyState, TargetCost, TransferCost,
             Workload,
@@ -547,7 +516,7 @@ mod tests {
         GuestMemory, HybridExecutor, LinearMemory, UnsupportedHost, Value,
     };
 
-    use super::{NativeRegionExecutor, abi_admits, native_arguments};
+    use super::{NativeRegionExecutor, native_arguments};
 
     fn explicit_function(
         name: &str,
@@ -794,7 +763,7 @@ mod tests {
         ));
         let graph = lower_module(&module).unwrap();
 
-        assert!(!abi_admits(&graph.functions[0]));
+        assert!(!native_abi_admits(&graph.functions[0]));
     }
 
     fn cost(target: Target, ns_per_query: u64) -> TargetCost {

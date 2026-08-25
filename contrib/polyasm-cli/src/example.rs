@@ -2,9 +2,7 @@ extern crate alloc;
 
 use alloc::vec;
 
-use polyasm::{
-    ByteOrder, Function, Instruction, Module, Syscall, ValueType,
-};
+use polyasm::{ByteOrder, Function, Instruction, Module, Syscall, ValueType};
 
 use crate::{always, error::Result};
 

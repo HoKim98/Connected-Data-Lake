@@ -12,6 +12,13 @@ RUN="${RUN:-$REPO/target/release/cxl-guest-runner}"
 OUT="$REPO/target/experiments/raw"
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$TMP" "$OUT"
 . "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"
+CHUNK_BYTES="${CHUNK_BYTES:-65536}"
+# The runner rejects a geometry whose data pool cannot hold two chunks
+# per descriptor-ring entry, so its 1024-entry default is invalid for the
+# region sizes this script uses. Derive the ring the region can carry.
+ring_for() { echo $(( $(numfmt --from=iec "$1") / (2 * CHUNK_BYTES) )); }
+RING_16M="${RING_16M:-$(ring_for 16M)}"
+RING_64M="${RING_64M:-$(ring_for 64M)}"
 K="${K_V3B:-30}"; SS=67108864   # 64 MiB stream/pair, 16M region (matches Exp C)
 SCL="$TMP/in"; head -c "$SS" /dev/urandom > "$SCL"; cat "$SCL" >/dev/null
 echo "N,trial,wall_s,cpu_user_s,cpu_sys_s,total_bytes,ok_pairs" > "$OUT/validate_v3b_cpuscaling.csv"
@@ -20,8 +27,8 @@ batch() {  # $1 = N ; spawns N isolated pairs, prints ok to $TMP/ok
   local N="$1"; declare -a P=() C=()
   for ((i=1;i<=N;i++)); do
     local c; c=$(region "r$i" 16M); C+=("$c")
-    ( "$RUN" produce --path "$c" --input "$SCL" --size 16M >/dev/null 2>&1 & local pp=$!
-      "$RUN" consume --path "$c" --size 16M >/dev/null 2>&1; local cc=$?
+    ( "$RUN" produce --path "$c" --input "$SCL" --size 16M --ring-capacity "$RING_16M" >/dev/null 2>&1 & local pp=$!
+      "$RUN" consume --path "$c" --size 16M --ring-capacity "$RING_16M" >/dev/null 2>&1; local cc=$?
       wait $pp; local pr=$?; [ "$cc" = 0 ] && [ "$pr" = 0 ] ) & P+=($!)
   done
   local ok=0; for p in "${P[@]}"; do wait $p && ok=$((ok+1)); done

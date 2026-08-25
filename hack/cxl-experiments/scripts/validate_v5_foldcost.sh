@@ -18,6 +18,13 @@ OUT="$REPO/target/experiments/raw"                       # result data only
 BIN="$REPO/target/release"                            # cargo-built exp-* bins
 TMP="${EXP_WORK:-$REPO/target/exp-build/work}"; mkdir -p "$TMP" "$OUT"
 . "$(dirname "${BASH_SOURCE[0]}")/regionlib.sh"
+CHUNK_BYTES="${CHUNK_BYTES:-65536}"
+# The runner rejects a geometry whose data pool cannot hold two chunks
+# per descriptor-ring entry, so its 1024-entry default is invalid for the
+# region sizes this script uses. Derive the ring the region can carry.
+ring_for() { echo $(( $(numfmt --from=iec "$1") / (2 * CHUNK_BYTES) )); }
+RING_16M="${RING_16M:-$(ring_for 16M)}"
+RING_64M="${RING_64M:-$(ring_for 64M)}"
 K="${K_V5:-30}"; STREAM="${STREAM:-268435456}"   # 256 MiB
 now(){ date +%s.%N; }; elapsed(){ awk -v a="$1" -v b="$2" 'BEGIN{printf "%.6f",b-a}'; }
 
@@ -28,8 +35,8 @@ cargo build -p cxl-experiments --profile bench --bin exp-fnvfold 2>&1 | tail -1
 BIG="$TMP/big.bin"; head -c "$STREAM" /dev/urandom > "$BIG"; cat "$BIG" >/dev/null
 echo "trial,condition,seconds,bytes" > "$OUT/validate_v5_foldcost.csv"
 zc(){ local c; c=$(region v5 16M)
-  "$RUN" produce --path "$c" --input "$BIG" --size 16M >/dev/null 2>&1 & local p=$!
-  "$RUN" consume --path "$c" --size 16M >/dev/null 2>&1; wait $p; rm -f "$c"; }
+  "$RUN" produce --path "$c" --input "$BIG" --size 16M --ring-capacity "$RING_16M" >/dev/null 2>&1 & local p=$!
+  "$RUN" consume --path "$c" --size 16M --ring-capacity "$RING_16M" >/dev/null 2>&1; wait $p; rm -f "$c"; }
 echo "== V5: K=$K trials, stream=$STREAM =="
 for ((t=1;t<=K;t++)); do
   a=$(now); "$BIN/exp-fnvfold" < "$BIG" >/dev/null; b=$(now); echo "$t,fold_ceiling,$(elapsed $a $b),$STREAM" >> "$OUT/validate_v5_foldcost.csv"

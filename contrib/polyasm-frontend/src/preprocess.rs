@@ -164,7 +164,10 @@ pub(crate) fn run(
     });
     state.unit(0, 0)?;
     if !state.conditionals.is_empty() {
-        bail!(InvalidInput, "unterminated `#if` at end of translation unit")
+        bail!(
+            InvalidInput,
+            "unterminated `#if` at end of translation unit"
+        )
     }
     Ok(Preprocessed {
         segments: state.segments,
@@ -285,11 +288,10 @@ impl Preprocessor<'_> {
             let Some(index) = self.lookup(name) else {
                 continue;
             };
-            let (expanded, consumed) =
-                match self.invoke(index, line, cursor)? {
-                    Some(pair) => pair,
-                    None => continue,
-                };
+            let (expanded, consumed) = match self.invoke(index, line, cursor)? {
+                Some(pair) => pair,
+                None => continue,
+            };
             self.copy(unit, offset + copied, &line[copied..start]);
             self.push(unit, offset + start, &expanded);
             cursor = consumed;
@@ -362,7 +364,10 @@ impl Preprocessor<'_> {
         let mut argument = cursor;
         loop {
             let Some(&byte) = bytes.get(cursor) else {
-                bail!(InvalidInput, "macro invocation is not closed on its line")
+                bail!(
+                    InvalidInput,
+                    "macro invocation is not closed on its line"
+                )
             };
             match byte {
                 b'(' => depth += 1,
@@ -455,12 +460,7 @@ impl Preprocessor<'_> {
     }
 
     /// Obeys one spliced directive line.
-    fn directive(
-        &mut self,
-        line: &str,
-        unit: u32,
-        depth: usize,
-    ) -> Result<()> {
+    fn directive(&mut self, line: &str, unit: u32, depth: usize) -> Result<()> {
         let Some((name, rest)) = directive_name(line) else {
             return Ok(());
         };
@@ -523,7 +523,9 @@ impl Preprocessor<'_> {
                 }
                 Ok(())
             }
-            _ => bail!(InvalidInput, "unknown preprocessing directive `#{name}`"),
+            _ => {
+                bail!(InvalidInput, "unknown preprocessing directive `#{name}`")
+            }
         }
     }
 
@@ -916,7 +918,10 @@ mod tests {
             run("#include <stdint.h>\nint f(void);", "module.c", &NoIncludes)
                 .unwrap();
         assert_eq!(unit.units().len(), 1);
-        assert_eq!(unit.units()[0].contents, "#include <stdint.h>\nint f(void);");
+        assert_eq!(
+            unit.units()[0].contents,
+            "#include <stdint.h>\nint f(void);"
+        );
         assert_eq!(unit.text().trim(), "int f(void);");
     }
 
@@ -937,11 +942,15 @@ mod tests {
 
     #[test]
     fn object_and_function_macros_expand_under_a_reentry_guard() {
-        assert!(expand("#define A B\n#define B A\nint f(void){return A;}")
-            .contains("return A;"));
         assert!(
-            expand("#define TWICE(v) ((v) + (v))\nint f(int x){return TWICE(x*2);}")
-                .contains("((x*2) + (x*2))")
+            expand("#define A B\n#define B A\nint f(void){return A;}")
+                .contains("return A;")
+        );
+        assert!(
+            expand(
+                "#define TWICE(v) ((v) + (v))\nint f(int x){return TWICE(x*2);}"
+            )
+            .contains("((x*2) + (x*2))")
         );
         assert!(
             expand("#define K 2\n#define S(v) ((v) << K)\nint f(int x){return S(x);}")
@@ -966,8 +975,10 @@ mod tests {
 
     #[test]
     fn a_commented_or_spliced_directive_is_read_exactly_once() {
-        assert!(expand("/*\n#define K 1\n*/\nint f(void){return 0;}")
-            .contains("return 0;"));
+        assert!(
+            expand("/*\n#define K 1\n*/\nint f(void){return 0;}")
+                .contains("return 0;")
+        );
         assert_eq!(
             expand("#define K \\\n  9\nint f(void){return K;}")
                 .contains("return 9;"),

@@ -76,12 +76,12 @@ macro_rules! define_candidate_graph_roots {
                 GlobalPlacementConstraints::default(),
                 roots,
                 RootMode::$mode,
-                define_candidate_graph_roots!(@digest $($artifact)?),
+                define_candidate_graph_roots!(@artifact $($artifact)?),
             )
         }
     )* };
-    (@digest) => { None };
-    (@digest $artifact:ident) => { Some($artifact) };
+    (@artifact) => { None };
+    (@artifact $artifact:ident) => { Some($artifact) };
 }
 
 const MAX_ACTIVATIONS: usize = 16;
@@ -589,6 +589,23 @@ pub enum CandidateAvailabilityReason {
 }
 
 impl CandidateAvailabilityReason {
+    /// Returns whether the executor answered a capability gap of its own.
+    ///
+    /// A missing, non-transactional, or rejecting executor names an offer it
+    /// cannot make for this exact region, so no probe this process performs
+    /// will ever price that lane. Such an answer is final, unlike an
+    /// environment observation or an unmeasured telemetry deferral, either of
+    /// which a later epoch can still resolve.
+    #[inline]
+    pub const fn is_capability_gap(self) -> bool {
+        matches!(
+            self,
+            Self::MissingRuntime
+                | Self::NonTransactionalRuntime
+                | Self::PrepareRejected
+        )
+    }
+
     /// Returns the first fail-closed static reason shared by planning,
     /// executor probing, and evidence verification.
     ///

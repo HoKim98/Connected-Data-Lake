@@ -1,5 +1,0 @@
-POLYASM_WORK_BOOTSTRAP workload=q6 queries=1 input_bytes_per_query=22987810715 output_bytes_per_query=8 epoch=1 fingerprint=5005582183618622366 optimal=0
-POLYASM_WORK_TRAP workload=q6 trap=PolyASM Trap in function 12830 at instruction 3538701
-POLYASM_WORK_REJECT workload=q6 stage=bootstrap-execute
-POLYASM_WORK_REJECT workload=q6 stage=bootstrap
-Error: Error { kind: InvalidData }

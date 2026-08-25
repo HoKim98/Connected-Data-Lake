@@ -174,12 +174,8 @@ pub(super) fn validate_availability<'a>(
                                 && candidate.activation.lane
                                     != ExecutionLane::Wasm
                                 && candidate.target != Target::Wasm
-                                && (matches!(
-                                    record.reason,
-                                    CandidateAvailabilityReason::MissingRuntime
-                                        | CandidateAvailabilityReason::NonTransactionalRuntime
-                                        | CandidateAvailabilityReason::PrepareRejected
-                                ) || incomplete_telemetry
+                                && (record.reason.is_capability_gap()
+                                    || incomplete_telemetry
                                     && portable_reference
                                     && candidate
                                         .activation

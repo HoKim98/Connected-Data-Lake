@@ -102,7 +102,8 @@ impl Args {
             total += self.invoke();
         }
         let unit = total / num_iter;
-        let usage = unit.total / (page_size.pow(depth_size as _) * pool_size) as f64;
+        let usage =
+            unit.total / (page_size.pow(depth_size as _) * pool_size) as f64;
         IterStat { unit, usage }
     }
 }

@@ -186,9 +186,7 @@ fn parse_dra_device(
         .rsplit_once('@')
         .filter(|(id, _)| !id.is_empty())
         .ok_or_else(|| {
-            Error::message(
-                "DRA device identity requires @<runtime-name>",
-            )
+            Error::message("DRA device identity requires @<runtime-name>")
         })?;
     let runtime_fingerprint = parse_module_id(runtime_fingerprint)
         .filter(|fingerprint| *fingerprint != ModuleId::NONE)

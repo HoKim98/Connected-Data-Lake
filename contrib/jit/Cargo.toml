@@ -18,7 +18,14 @@ version = { workspace = true }
 workspace = true
 
 [lib]
-crate-type = ["cdylib", "rlib"]
+# `rlib` only: a `cdylib` is a fully linked artifact, so it must resolve
+# `panic_impl` and the global allocator itself. `wasm-direct-core` withholds
+# both as soon as any other member of the build graph turns
+# `foreign-lang-items` on, and Cargo unifies that feature crate-wide, so the
+# `cdylib` breaks the default `std`-free configuration for reasons this
+# manifest cannot control. Dynamic linking is not wanted here either: `eDMA`
+# and `epipe` replace it.
+crate-type = ["rlib"]
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
@@ -35,6 +42,7 @@ std = [
     "cranelift-frontend/std",
     "dep:memmap2",
     "gimli?/std",
+    "object/write_std",
     "target-lexicon/std",
     "wasm-direct-core/foreign-lang-items",
     "wasm-direct-utils?/std",
@@ -57,7 +65,10 @@ cranelift-codegen = { workspace = true, features = ["core"] }
 cranelift-frontend = { workspace = true, features = ["core"] }
 gimli = { version = "=0.33", optional = true, default-features = false }
 memmap2 = { version = "=0.9", default-features = false, optional = true }
-object = { version = "=0.38", default-features = false, features = ["write"] }
+object = { version = "=0.38", default-features = false, features = [
+    "elf",
+    "write_core",
+] }
 target-lexicon = { version = "=0.13", default-features = false }
 
 pin-project = { workspace = true }

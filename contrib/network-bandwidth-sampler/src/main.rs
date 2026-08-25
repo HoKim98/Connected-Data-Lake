@@ -1,10 +1,8 @@
 use std::{
-    env,
-    fs,
+    env, fs,
     io::{self, BufWriter, Write},
     path::{Path, PathBuf},
-    process,
-    thread,
+    process, thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
@@ -45,10 +43,8 @@ fn main() -> io::Result<()> {
     });
     let interval_ms = parse_u64(args.next(), "INTERVAL_MS");
     let max_samples = parse_u64(args.next(), "MAX_SAMPLES");
-    let stop_path = PathBuf::from(
-        args.next()
-            .unwrap_or_else(|| fail("missing STOP_PATH")),
-    );
+    let stop_path =
+        PathBuf::from(args.next().unwrap_or_else(|| fail("missing STOP_PATH")));
     if args.next().is_some() || interval_ms == 0 || max_samples < 2 {
         fail("invalid sampler arguments");
     }

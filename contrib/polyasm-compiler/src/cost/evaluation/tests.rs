@@ -760,9 +760,7 @@ fn regional_execution_rejects_every_mismatched_identity_dimension() {
     for sequence in 0_u64..5 {
         let mut wrong = exact.clone();
         match sequence {
-            0 => {
-                wrong.artifact = crate::ModuleId::new("artifact-b").unwrap()
-            }
+            0 => wrong.artifact = crate::ModuleId::new("artifact-b").unwrap(),
             1 => wrong.function += 1,
             2 => wrong.block += 1,
             3 => wrong.workload.queries += 1,

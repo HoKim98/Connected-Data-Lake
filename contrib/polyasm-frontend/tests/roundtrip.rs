@@ -370,8 +370,7 @@ fn c_include_units_execute_and_recover_their_exact_bytes() {
 #[test]
 fn cpp_include_units_are_retained_and_unresolved_ones_stay_trivia() {
     const GUARD: &str = "#pragma once\n#define MASK 255UL\n";
-    let source =
-        "#include <cstdint>\n#include \"guard.hpp\"\nconstexpr unsigned long mix(unsigned long v) noexcept { return v & MASK; }\n";
+    let source = "#include <cstdint>\n#include \"guard.hpp\"\nconstexpr unsigned long mix(unsigned long v) noexcept { return v & MASK; }\n";
     let module = assert_roundtrip(
         compile_cpp_with_includes(
             source,
@@ -388,7 +387,10 @@ fn cpp_include_units_are_retained_and_unresolved_ones_stay_trivia() {
     assert_eq!(module.sources()[1].contents(), GUARD.as_bytes());
 
     let mut runtime = interpreter(&module);
-    let value = runtime.invoke_entry(&[Value::u64(0x1234)]).unwrap().unwrap();
+    let value = runtime
+        .invoke_entry(&[Value::u64(0x1234)])
+        .unwrap()
+        .unwrap();
     assert_eq!(value.as_u64(0, 0).unwrap(), 0x34);
 }
 
@@ -401,7 +403,8 @@ fn c_and_rust_compound_assignments_fold_into_one_assignment() {
         x <<= 2; x >>= 1; x &= 4095; x |= 16; x ^= 5;\n\
         return x;\n\
     }";
-    let module = assert_roundtrip(compile_c(c, CompileOptions::debug()).unwrap());
+    let module =
+        assert_roundtrip(compile_c(c, CompileOptions::debug()).unwrap());
     let mut runtime = interpreter(&module);
     let folded = runtime
         .invoke_entry(&[Value::u64(10), Value::u64(4)])

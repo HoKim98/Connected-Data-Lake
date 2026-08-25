@@ -15,7 +15,8 @@ use super::{
     Verified, arch, cfg, clock,
     facts::{
         BACKEND_NATIVE, BACKEND_RUST, BACKEND_WASM, InstructionFacts,
-        validate_native_memory, validate_static_memory_upper,
+        native_abi_admits, validate_native_memory,
+        validate_static_memory_upper,
     },
     scope, validate,
 };
@@ -246,6 +247,11 @@ impl FunctionAnalyzer {
 
         let native = native_instructions
             && validate_native_memory(function, memory_pages).is_ok();
+        // Emission and placement are separate questions: a function outside
+        // the native lane's fixed argument table is still compiled ahead of
+        // time for an object file, but the runtime can never enter it, so
+        // only the placement answer below is narrowed.
+        let native_abi = native && native_abi_admits(function);
         let llvm_bridge = native
             && crate::bridge::validate_llvm_eligibility(function).is_ok();
         let static_memory_errors = memory_pages
@@ -444,6 +450,7 @@ impl FunctionAnalyzer {
             cfg,
             machine_clock,
             memory_pages,
+            native_abi,
             rejections,
             AnalysisMetadata {
                 runtime_hints: function.runtime_hints.clone(),

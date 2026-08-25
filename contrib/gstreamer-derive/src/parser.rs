@@ -60,7 +60,8 @@ impl ToTokens for Struct {
             .iter()
             .map(|Attribute { ident: field, .. }| {
                 let field = field.as_ref().expect("Should be named");
-                let name = Ident::new(&format!("default_{field}"), ident.span());
+                let name =
+                    Ident::new(&format!("default_{field}"), ident.span());
                 quote! { #ident::#name() }
             })
             .collect::<Vec<_>>();

@@ -66,11 +66,6 @@ and assert only on-tree paths. Assertions protected `crates`, `scenarios` or
   unit byte-exactly too, an unresolved one opening none; every C and Rust `op=` is folded
   against Rust's own arithmetic. `wrap_hints.rs`: `wrap` hints reach each consumer, fabricating no
   static or branch fact; its key answers Prometheus and kprobe at one inlet.
-- **`polyasm-host/tests/`** — they and the symmetric performance runner naturally import their adapter and the
-  `demo-cxl-guest-runner` crate's feature-bounded public `epipe_cxl` provider. `epipe_guest_replacement.rs`
-  runs an unchanged ePipe guest through the runtime; `epipe_exact_adapter.rs`
-  is `harness = false`, dispatching seven `POLYASM_EPIPE_EXACT_MODE` values
-  onto `clock`, `diagnostic`, `futex`, `guest`, `profile` and `qualification`.
 - **`polyasm-runtime/tests/`** — all 13 `ebpf_userland_strict.rs` cases are
   identity/count-gated; the machine fails closed at exact instruction and execution limits, keeps
   call frames mutually unreadable, invalidates only caller-saved registers, and
@@ -96,9 +91,9 @@ and assert only on-tree paths. Assertions protected `crates`, `scenarios` or
 ## 4. eBPF conformance corpus
 
 `contrib/polyasm-runtime/src/ebpf/conformance/`, pinned to Alan-Jowett/bpf_conformance
-commit `5ec6ba9e02fcecb568e617855578710d1fedad87` with its subtree IDs.
+commit `5ec6ba9e02fcecb568e617855578710d1fedad87`.
 
-- **The counts and both boundaries.** Six offline tests are exact-count gated;
+- **The counts and both boundaries.** Five offline tests are exact-count gated;
   `corpus.rs` has 313 positives, `negative_corpus.rs` 45 raw and `negative_source.rs` 15 source-level
   negatives, the complete set. The 313 run on `EbpfFixedMemoryExecutor` over a
   real `LinearMemory`, returning the upstream value and writing nothing past
@@ -111,10 +106,6 @@ commit `5ec6ba9e02fcecb568e617855578710d1fedad87` with its subtree IDs.
   passed`, as `require_test_count` does gate-wide, a nonmatching filter exiting
   0: the verifier rejects the 45 raw plus 3 representable source negatives, and
   socket/XDP objects pass `BPF_PROG_TEST_RUN` under `CONFIG_BPF_JIT_ALWAYS_ON`.
-- **The import is re-derived.** Regular non-symlink archive and embedded tables
-  feed pinned upstream assembler/parser through `c++`; exact re-import demands
-  `bpf-conformance-source-import-pass positive=313 raw-negative=45
-  source-negative=15`.
 
 ## 5. Verilog differential
 
@@ -174,15 +165,3 @@ Three feature-explicit `cargo test` calls open the run, ahead of guest work: `po
   target; each sorted normal-edge feature fingerprint rejects active `std`.
 
 Finally `inventory` must find every built module executed and timed, and no other.
-
-## 8. The rest of `hack/polyasm/`
-
-- `epipe_exact_campaign.py` drives the scalar ePipe guest phase `validate.sh`
-  cannot inline; its generated lane module is capability evidence, never a
-  protected-guest scenario row. Its six adapter inputs are regular non-symlinks
-  with a symlink-negative control; it replays protected schedules, swaps in only
-  `epipe_exact_adapter`, then times three unchanged artifacts/runners; replay
-  pins sources, helpers, tools, exact schemas/terminals, one UTF-8 runner;
-  engine bodies pin timed order; single-link artifacts/input/report/provenance
-  and disjoint intervals form unique CPU/clock pairs rederiving signed deltas,
-  rational ratios, strict raw medians; pipe/TCP precedes significance.

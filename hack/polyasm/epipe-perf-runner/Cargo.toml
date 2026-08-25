@@ -46,7 +46,12 @@ dynstat = { path = "../../../crates/dynstat" }
 polyasm-host = { path = "../../../contrib/polyasm-host", optional = true, features = [
     "epipe-runtime",
 ] }
+# `compiler` is requested here, not inherited: this runner calls
+# `instantiate_for_lane_measurement`, which is gated behind that feature, and
+# leaving it to arrive through `polyasm-host/epipe-runtime -> runtime` makes
+# the call site depend on another crate's default set.
 polyasm-runtime = { path = "../../../contrib/polyasm-runtime", optional = true, features = [
+    "compiler",
     "jit",
     "portable",
 ] }

@@ -42,10 +42,6 @@ before calling anything done.
   first, so the trap is work-kind specific. This is C24's symptom, and it is
   now the gate's stop point -- the Q6 guest, every other guest and the whole
   W3 step run before it.
-- `epipe_guest_replacement` (`contrib/polyasm-host/Cargo.toml:65`) compiles in
-  the gate but has no executor anywhere: it needs the campaign's
-  `POLYASM_EPIPE_{RUNNER,INPUT,GUEST_MODULE,REGION}` and dynstat environment,
-  and `epipe_exact_campaign.py` supplies that only to `epipe_exact_adapter`.
 - `cargo check --locked --workspace` cannot pass here: `contrib/fio-sys`'s build
   script panics at `build.rs:27` because `/usr/src/fio` is absent and `FIO_SRC`
   is unset. `crates/wasm-direct-fio -> fio-ioengine -> fio-sys` drags it in, so
