@@ -602,7 +602,7 @@ pub async fn consume_epipe(
     let command = format!(
         "regionsrc capability={capability} offset={offset} size={size} chunk-size={chunk_size} ring-capacity={ring_capacity} pool-min-chunks={pool_min_chunks} timeout-ms={timeout_ms} fold={fold} ! noop"
     );
-    EPipeCommand::new()?.eval_host(&command).await
+    EPipeCommand::new()?.eval(&command).await
 }
 
 /// Runs an ePipe graph owned by an actual WebAssembly guest.
@@ -627,7 +627,7 @@ pub async fn run_epipe(
     // keeps the instance and allocation alive for the duration of the call.
     let bytes = unsafe { slice::from_raw_parts(command_ptr, command_len) };
     let command = str::from_utf8(bytes)?;
-    EPipeCommand::new()?.eval_host(command).await
+    EPipeCommand::new()?.eval(command).await
 }
 
 /// Host upcall the guest invokes to request sharing. The host remaps
