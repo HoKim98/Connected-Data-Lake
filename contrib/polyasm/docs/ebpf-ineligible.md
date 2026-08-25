@@ -14,7 +14,7 @@ compile in this repository.
 
 eBPF admits no floating-point instruction, so this can never be proved. It is
 the exact source compiled by the `cargo_recovery` regression
-[`endian_diagnostics.rs`](../../polyasm-cli/tests/cargo_recovery/endian_diagnostics.rs),
+[`endian_diagnostics.rs`](../../polytime-cli/tests/cargo_recovery/endian_diagnostics.rs),
 in `polyasm_target_reports_dedicated_always_diagnostic`:
 
 ```rust
@@ -72,14 +72,14 @@ note: PolyASM compiler proof rejected this callable: floating-point values are n
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: the trait `Always<EBPF, Ebpf>` is not implemented for fn item `fn(f32) -> f32 {scale}`
    = note: the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation
-note: required by a bound in `polyasm::property::__polyasm_compiler_require_always`
+note: required by a bound in `polyasm::property::__polytime_compiler_require_always`
   --> .../contrib/polyasm/src/property/function.rs:17:8
    |
-13 | pub fn __polyasm_compiler_require_always<P, Arch, F>(_function: F)
+13 | pub fn __polytime_compiler_require_always<P, Arch, F>(_function: F)
    |        --------------------------------- required by a bound in this function
 ...
 17 |     F: Always<P, Arch>,
-   |        ^^^^^^^^^^^^^^^ required by this bound in `__polyasm_compiler_require_always`
+   |        ^^^^^^^^^^^^^^^ required by this bound in `__polytime_compiler_require_always`
 
 For more information about this error, try `rustc --explain E0277`.
 error: could not compile `polyasm-target-case` (lib) due to 1 previous error
@@ -145,7 +145,7 @@ negative `impl !Always<..>` — is refused by coherence with *explicit downstrea
 impls for the compiler-derived PolyASM evidence traits are not permitted*.
 
 **The closing `required by a bound in` note** names
-`__polyasm_compiler_require_always`, not `require_always`. The marker you call
+`__polytime_compiler_require_always`, not `require_always`. The marker you call
 is a `pub use` alias of that item
 ([`property/function.rs`](../src/property/function.rs)) and rustc reports a
 bound where it is written, so the two names are the same function. Nothing is
@@ -550,7 +550,7 @@ capability/reason/block/instruction plus the debug source location. `emit
 --target ebpf` writes `path/to/module.bpf` unless `-o` says otherwise, and it
 is strict: it requires `EBPF` and then `LinuxSafe` for the module's *entry*
 function, and fails closed with its own dedicated block
-([`contrib/polyasm-cli/src/diagnostic.rs`](../../polyasm-cli/src/diagnostic.rs)):
+([`contrib/polytime-cli/src/diagnostic.rs`](../../polytime-cli/src/diagnostic.rs)):
 
 ```text
 polytime: error[E0277]: PolyASM cannot prove `Always<EBPF, arch::Ebpf>` for `<symbol>`

@@ -63,7 +63,7 @@ In-workspace, so the sparse-offline gate resolves it here: 25 `[patch.crates-io]
   parsing, framing, body prefetch, routes, accepts, error termination; the interface, the ABI.
 - `wasm-direct/Cargo.toml`, `Cargo.toml`, `Cargo.lock`, `Justfile:187` — granular engine, client, host/runtime, parser, timer,
   signing deps, so one-engine builds share none; the benchmark gateway is `--features dylib-wasm-wasmtime`.
-- `cdl/src/lib.rs`, `contrib/polyasm-host`, `wasm-direct-core`'s `src/builtins/fs.rs` and
+- `cdl/src/lib.rs`, `contrib/polytime-host`, `wasm-direct-core`'s `src/builtins/fs.rs` and
   `src/edma/{blocking,io_uring,tokio}/fs.rs` — empty-bucket deletion calls the reserved `filesystem::rmdir-raw` ABI; core
   `Filesystem` owns `rmdir_raw` on every backend, bounding the path before POSIX `rmdir`, so the provider drops `libc`.
 - `wasm-direct-core/src/dylib/handle.rs:77` — a defaulted `trap_reason`; `Trap` resolves to the kept failure (`:230`);
@@ -71,7 +71,7 @@ In-workspace, so the sparse-offline gate resolves it here: 25 `[patch.crates-io]
 - `wasm-direct-core/src/edma/blocking/socket.rs:374` — `connect_tcp_raw` pointed at an `async fn` local across its `.await`, so the
   moved future re-read `AF_UNSPEC` and reset the connection it made; the retried closure owns it. `:327` need not.
 - `wasm-direct-bindgen/src/interface.rs:304` — the emitted `__LINK` static was `#[thread_local]` only under `std`, so a
-  `runtime` build asked `Sync` of an unsynchronised `UnsafeCell`, skipping both `polyasm-host` test roots; now
+  `runtime` build asked `Sync` of an unsynchronised `UnsafeCell`, skipping both `polytime-host` test roots; now
   unconditional under `feature(thread_local)`.
 
 ## What is _not_ untouched

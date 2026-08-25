@@ -101,7 +101,7 @@ Build the binary-only CLI and generate one bytecode module:
 
 ```bash
 cargo build --locked \
-    -p polyasm-cli \
+    -p polytime-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory \
     --bin polytime
@@ -143,13 +143,13 @@ target directory and `-Zbuild-std=core,alloc`:
 
 ```bash
 rustup run nightly cargo rustc --offline --locked \
-    -p polyasm-cli --target aarch64-unknown-linux-gnu \
+    -p polytime-cli --target aarch64-unknown-linux-gnu \
     --target-dir target/polyasm-cross \
     --no-default-features --features hosted,jit,pinned-memory \
     --bin polytime -Zbuild-std=core,alloc -- \
     -C linker=aarch64-linux-gnu-gcc -C panic=abort
 rustup run nightly cargo rustc --offline --locked \
-    -p polyasm-cli --target riscv64gc-unknown-linux-gnu \
+    -p polytime-cli --target riscv64gc-unknown-linux-gnu \
     --target-dir target/polyasm-cross \
     --no-default-features --features hosted,jit,pinned-memory \
     --bin polytime -Zbuild-std=core,alloc -- \
@@ -329,7 +329,7 @@ function and placement, and checks exact debug-source recovery:
 
 ```bash
 cargo test --locked \
-    -p polyasm-cli \
+    -p polytime-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory \
     --test cargo_recovery \
@@ -466,7 +466,7 @@ one completed execution on every tier-1 lane from one guest:
 
 ```bash
 cargo test --locked \
-    -p polyasm-runtime \
+    -p polytime-runtime \
     --no-default-features \
     --features linux-kernel \
     --test mixed_function_offload \
@@ -636,7 +636,7 @@ binary owns both itself and stays freestanding.
 
 ```bash
 cargo test --locked \
-    -p polyasm-cli \
+    -p polytime-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory \
     --test tier1 \
@@ -858,7 +858,7 @@ declared operand width, and re-checks the P4 refusal above.
 
 ```bash
 cargo test --locked \
-    -p polyasm-cli \
+    -p polytime-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory \
     --test tier2 \

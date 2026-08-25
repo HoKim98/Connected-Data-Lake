@@ -709,7 +709,7 @@ pub fn encode(image: &Image) -> Result<Section> {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
     Ok(Section::standardized(
-        SectionKind::PolyasmExecutable,
+        SectionKind::PolytimeExecutable,
         VERSION,
         writer.0,
     ))
@@ -717,7 +717,7 @@ pub fn encode(image: &Image) -> Result<Section> {
 
 /// Decodes only a PolyASM-owned section and rejects legacy Pulley authority.
 pub fn decode(section: &Section) -> Result<Image> {
-    if section.standardized_kind() != Some(SectionKind::PolyasmExecutable)
+    if section.standardized_kind() != Some(SectionKind::PolytimeExecutable)
         || section.version() != VERSION
     {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
@@ -1365,7 +1365,7 @@ mod tests {
         let section = encode(&source).unwrap();
         assert_eq!(
             section.standardized_kind(),
-            Some(SectionKind::PolyasmExecutable)
+            Some(SectionKind::PolytimeExecutable)
         );
         let decoded = decode(&section).unwrap();
         assert_eq!(decoded, source);
@@ -1390,7 +1390,7 @@ mod tests {
             let mut contents = section.contents().to_vec();
             contents[offset] ^= 0x80;
             let damaged = Section::standardized(
-                SectionKind::PolyasmExecutable,
+                SectionKind::PolytimeExecutable,
                 VERSION,
                 contents,
             );

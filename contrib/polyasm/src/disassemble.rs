@@ -19,7 +19,7 @@ pub fn disassemble(module: &Module) -> String {
 
     for section in module.sections() {
         match section.standardized_kind() {
-            Some(SectionKind::PolyasmExecutable) => {
+            Some(SectionKind::PolytimeExecutable) => {
                 if let Ok(image) = crate::executable::decode(section) {
                     let _ = writeln!(
                         output,

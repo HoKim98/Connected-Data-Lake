@@ -1,0 +1,37 @@
+[package]
+name = "polytime-frontend"
+
+authors = { workspace = true }
+description = "Self-authored no_std Rust, C, and C++ frontend for PolyASM"
+documentation = { workspace = true }
+edition = { workspace = true }
+include = ["Cargo.toml", "src/**/*.rs"]
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+# `std` gates nothing: the frontend reads only `error` and `result` from
+# wasm-direct-core, and neither is gated there.
+std = []
+
+[dependencies]
+polyasm = { path = "../polyasm", default-features = false }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "alloc",
+    "foreign-lang-items",
+] }
+
+[dev-dependencies]
+polytime-compiler = { path = "../polytime-compiler", default-features = false }
+polytime-runtime = { path = "../polytime-runtime", default-features = false }

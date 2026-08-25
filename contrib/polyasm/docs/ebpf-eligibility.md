@@ -31,7 +31,7 @@ is in
 [`contrib/polyasm/src/property/function.rs`](../src/property/function.rs):
 
 ```rust
-pub fn __polyasm_compiler_require_always<P, Arch, F>(_function: F)
+pub fn __polytime_compiler_require_always<P, Arch, F>(_function: F)
 where
     P: Property,
     Arch: Architecture,
@@ -125,7 +125,7 @@ note: PolyASM compiler proof rejected this callable: floating-point values are n
    | ^^^^^^^^^^^^^^^^^^^
    = help: the trait `Always<EBPF, Ebpf>` is not implemented for fn item `fn() -> f32 {foo}`
    = note: the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation
-note: required by a bound in `polyasm::property::__polyasm_compiler_require_always`
+note: required by a bound in `polyasm::property::__polytime_compiler_require_always`
 ```
 
 Four parts, in the order that matters:
@@ -140,7 +140,7 @@ Four parts, in the order that matters:
    implementation by hand — even a negative one — is refused by coherence with
    *explicit downstream impls for the compiler-derived PolyASM evidence traits
    are not permitted*.
-4. **The closing bound note** names `__polyasm_compiler_require_always`, the
+4. **The closing bound note** names `__polytime_compiler_require_always`, the
    item `require_always` aliases. Nothing is wrong when you see the long name.
 
 The [ineligible-function tutorial](ebpf-ineligible.md) takes this diagnostic
@@ -247,10 +247,10 @@ memory guard. Guard removal is a separate, per-access
 
 The kernel lane keeps Linux's parameter-free program contract, and every
 access must stay inside the verifier-owned 512-byte stack frame
-(`contrib/polyasm-compiler/src/capability/analyzer.rs`).
+(`contrib/polytime-compiler/src/capability/analyzer.rs`).
 
 The user-space lane is PolyASM's own machine and has a closed scalar ABI
-(`contrib/polyasm-compiler/src/emit/ebpf_abi.rs`): zero to eight integer
+(`contrib/polytime-compiler/src/emit/ebpf_abi.rs`): zero to eight integer
 parameters in `r1..=r8`, `r9` reserved for emitter temporaries, `r10` the
 frame pointer, and zero or one integer result in `r0`. Rust `bool` and narrow
 integer arguments are already widened to `I32`/`U32` by the compiler-owned
@@ -304,7 +304,7 @@ become a kernel-loadable object:
 That writes `polyasm_foo_proof.bpf` beside the module unless `-o` says
 otherwise. `emit` is strict about the entry alone, and fails closed with its
 own dedicated block
-([`contrib/polyasm-cli/src/diagnostic.rs`](../../polyasm-cli/src/diagnostic.rs))
+([`contrib/polytime-cli/src/diagnostic.rs`](../../polytime-cli/src/diagnostic.rs))
 when the entry is not eligible, even if the module is full of functions that
 are.
 
@@ -322,8 +322,8 @@ files. Check the source before trusting a paraphrase, including this page.
 | The `note: PolyASM compiler proof rejected this callable:` line | `3rd/contrib/rust/compiler/rustc_trait_selection/src/error_reporting/traits/fulfillment_errors.rs` |
 | The rendered diagnostic, checked span by span | `3rd/contrib/rust/tests/ui/polyasm/` |
 | A whole file of proofs that must keep discharging | `3rd/contrib/rust/tests/ui/polyasm/always-direct-pass.rs` |
-| The same diagnostic through ordinary Cargo | `contrib/polyasm-cli/tests/cargo_recovery/endian_diagnostics.rs` |
-| The bytecode-level rejection printed by `polytime` | `contrib/polyasm-cli/src/diagnostic.rs` |
+| The same diagnostic through ordinary Cargo | `contrib/polytime-cli/tests/cargo_recovery/endian_diagnostics.rs` |
+| The bytecode-level rejection printed by `polytime` | `contrib/polytime-cli/src/diagnostic.rs` |
 
 ## 11. Independent conformance boundary
 
@@ -341,7 +341,7 @@ ID and byte length before comparing inventories by case ID and content digest.
 A second network-free regression compiles that commit's own `bpf_assembler`
 and `bpf_test_parser`, reconstructs every positive program, memory image, and
 expected result, and requires byte-for-byte equality across all 313 rows
-(`contrib/polyasm-runtime/src/ebpf/conformance.rs`).
+(`contrib/polytime-runtime/src/ebpf/conformance.rs`).
 
 Each negative case is reproduced at its actual boundary rather than being
 called a verifier failure: the production machine rejects the representable

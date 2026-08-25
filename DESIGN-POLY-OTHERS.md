@@ -1,7 +1,7 @@
 # PolyASM support-crate design
 
-Scope: `contrib/polyasm`, `contrib/polyasm-format`, `contrib/polyasm-frontend`,
-`contrib/polyasm-host`, `contrib/polyasm-cargo-example`, `contrib/demo-cxl-guest-runner` and
+Scope: `contrib/polyasm`, `contrib/polyasm-format`, `contrib/polytime-frontend`,
+`contrib/polytime-host`, `contrib/polyasm-cargo-example`, `contrib/demo-cxl-guest-runner` and
 the `crates/` polyasm/polytime files, each named in BLAME.md — the PolyASM Rust that is
 neither compiler, runtime nor `polytime` CLI. Anything not described here is removed.
 
@@ -68,7 +68,7 @@ markers, 12 virtual `Architecture` types and the boards from the shared board ma
   whose body is never walked, so collection roots the selected side alone; an ordinary host
   panics in `_on`. `invoke_runtime_faster` uses `TickSample`s.
 
-## 4. `polyasm-frontend` — Rust, C and C++ subsets
+## 4. `polytime-frontend` — Rust, C and C++ subsets
 
 `compile_rust`/`compile_c`/`compile_cpp` produce a verified `polyasm::Module` over `polyasm` and
 `wasm-direct-core` alone: target, device and telemetry decisions are downstream, and `Current` stands.
@@ -104,9 +104,9 @@ markers, 12 virtual `Architecture` types and the boards from the shared board ma
   a `Compiler` prediction on each lowered conditional branch and one function-wide `Runtime`
   key from the function name: a stable namespaced number, never a telemetry protocol.
 
-## 5. `polyasm-host` — the numeric core host ABI
+## 5. `polytime-host` — the numeric core host ABI
 
-Bridges `polyasm-runtime`'s `Host`/`PortableHost` onto the linked `wasm-direct-core` runtime,
+Bridges `polytime-runtime`'s `Host`/`PortableHost` onto the linked `wasm-direct-core` runtime,
 owning no engine, placement or format knowledge beyond the syscall descriptors and ABI types;
 `map_result` is its only error translation, an unmapped category becoming `InvalidData`. `lib.rs` declares the two repetitions once: `portable_host_override!`, `fixed_test_memory!`.
 
@@ -165,7 +165,7 @@ build --target polyasm-unknown-unknown` produces: no runner, target JSON, adapte
 
 ## 8. Boundaries and rules
 
-- Only the gateway runs a program; the compiler, `polyasm-runtime` and `polyasm-cli` are what
+- Only the gateway runs a program; the compiler, `polytime-runtime` and `polytime-cli` are what
   select a target and plan placement.
 - No digest or checksum: only `work::compiler_id` folds.
 - Portability and performance are one property, never traded. One compiled unit emits every
@@ -178,5 +178,5 @@ build --target polyasm-unknown-unknown` produces: no runner, target JSON, adapte
   answer each break the property alone; the gate's `portable` record carries both wall clocks
   and the lane set that prove none did.
 - No `libc`, external runtime, shell script or verification-only crate/code path:
-  `wasm-direct-core` is the only operating-system boundary, reached through a `polyasm-host`
+  `wasm-direct-core` is the only operating-system boundary, reached through a `polytime-host`
   provider whose features are named one by one, never a suite such as `std`.

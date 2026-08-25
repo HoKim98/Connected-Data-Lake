@@ -11,13 +11,13 @@ use std::{cell::RefCell, fs, mem::size_of, path::Path};
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]
-use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
+use polytime_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(feature = "polyasm")]
-use polyasm_runtime::{
+use polytime_runtime::{
     ExecutionIdentity, Limits, MeasuredDemandSnapshot, ModuleId,
-    PolyasmWorkModule, PolyasmWorkTemplate, WorkExecutionSummary,
+    PolytimeWorkModule, PolytimeWorkTemplate, WorkExecutionSummary,
     WorkOutputIdentity, WorkOutputReceipt, Workload, WorkloadGeometry,
-    polyasm_compiler::ExecutionLane,
+    polytime_compiler::ExecutionLane,
 };
 #[cfg(feature = "wasmtime")]
 use wasm_direct_core::dylib::wasmtime::{
@@ -238,7 +238,7 @@ struct Args {
 struct WorkTemplate {
     module_id: ModuleId,
     snapshot: RefCell<Option<MeasuredDemandSnapshot>>,
-    template: PolyasmWorkTemplate<CorePortableHost<LinkedWorkCoreAbi>>,
+    template: PolytimeWorkTemplate<CorePortableHost<LinkedWorkCoreAbi>>,
     work_id: u32,
 }
 
@@ -261,17 +261,17 @@ impl WorkTemplate {
         }
         // `polyasm::decode` reports the module crate's own error, which is
         // not the runtime error `map_result` converts.
-        let Ok(domain) = ::polyasm_runtime::polyasm::decode(&bytes) else {
+        let Ok(domain) = ::polytime_runtime::polyasm::decode(&bytes) else {
             return staged("module-domain-decode", Err(invalid("decode")));
         };
         let Some(module_id) =
-            ::polyasm_runtime::polyasm_compiler::module_artifact_id(&domain)
+            ::polytime_runtime::polytime_compiler::module_artifact_id(&domain)
         else {
             return staged("module-identity", Err(invalid("identity")));
         };
         let module = staged(
             "module-decode",
-            map_result(PolyasmWorkModule::decode(&bytes)),
+            map_result(PolytimeWorkModule::decode(&bytes)),
         )?;
         // SAFETY: every instance owns this provider and its fixed guest
         // memory through finalization inside one active runtime parent.
@@ -727,9 +727,9 @@ mod tests {
     #[cfg(feature = "polyasm")]
     #[test]
     fn selected_plan_schema_binds_digest_oracle_and_actual_lanes() {
-        use polyasm_runtime::{
+        use polytime_runtime::{
             ExecutionIdentity, ModuleId, WorkExecutionSummary,
-            WorkOutputIdentity, polyasm_compiler::ExecutionLane,
+            WorkOutputIdentity, polytime_compiler::ExecutionLane,
         };
 
         let module_id = ModuleId::new("q6-module").unwrap();

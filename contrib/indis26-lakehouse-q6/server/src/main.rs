@@ -15,12 +15,12 @@ use std::{collections::BTreeMap, mem::size_of, path::Path};
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]
-use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
+use polytime_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(all(feature = "polyasm", test))]
-use polyasm_runtime::WorkloadGeometry;
+use polytime_runtime::WorkloadGeometry;
 #[cfg(feature = "polyasm")]
-use polyasm_runtime::{
-    MeasuredDemandSnapshot, PolyasmWork, PolyasmWorkModule,
+use polytime_runtime::{
+    MeasuredDemandSnapshot, PolytimeWork, PolytimeWorkModule,
     UnsupportedPortableHost, Workload,
 };
 #[cfg(feature = "wasmtime")]
@@ -121,7 +121,7 @@ trait GuestHttpWork: GuestWorkHandle {
 }
 
 #[cfg(feature = "polyasm")]
-impl GuestHttpWork for PolyasmWork<CorePortableHost<LinkedWorkCoreAbi>> {
+impl GuestHttpWork for PolytimeWork<CorePortableHost<LinkedWorkCoreAbi>> {
     fn alloc_http(&mut self) -> Result<(Arch, *mut LazyHttpHandle<Arch>)> {
         map_result(self.alloc_uninit())
     }
@@ -930,8 +930,8 @@ async fn serve_polyasm(
         bail!(InvalidData, "Q6 PolyASM module changed while read")
     }
     let Some(loaded_id) =
-        ::polyasm_runtime::polyasm_compiler::module_artifact_id(&map_result(
-            ::polyasm_runtime::polyasm::decode(&bytes),
+        ::polytime_runtime::polytime_compiler::module_artifact_id(&map_result(
+            ::polytime_runtime::polyasm::decode(&bytes),
         )?)
     else {
         bail!(InvalidData, "Q6 PolyASM module has no identity")
@@ -940,7 +940,7 @@ async fn serve_polyasm(
     // publishes exactly one work, so the identity to serve is the one the
     // artifact carries rather than a symbol resolved here.
     let probe = map_result(
-        PolyasmWorkModule::<UnsupportedPortableHost>::decode(&bytes),
+        PolytimeWorkModule::<UnsupportedPortableHost>::decode(&bytes),
     )?;
     let mut ids = probe.ids();
     let Some(id) = ids.next().filter(|_| ids.len() == 0) else {
@@ -954,7 +954,7 @@ async fn serve_polyasm(
     let remember_profiles = Arc::clone(&profiles);
     serve_template(
         move |input_bytes, geometry| {
-            let module = map_result(PolyasmWorkModule::decode(
+            let module = map_result(PolytimeWorkModule::decode(
                 instantiate_bytes.as_slice(),
             ))?;
             // SAFETY: every request instance owns this provider and its fixed

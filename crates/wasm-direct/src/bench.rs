@@ -7,6 +7,8 @@ use std::{
 };
 
 use clap::Parser;
+#[cfg(feature = "dylib-polytime")]
+use wasm_direct_dylib_polytime as polytime;
 use criterion::{Bencher, Criterion};
 use jiff::SignedDuration;
 use pprof::criterion::{Output, PProfProfiler};
@@ -162,6 +164,10 @@ struct EngineSetBuilder {
     #[arg(long)]
     oneshot: bool,
 
+    #[cfg(feature = "dylib-polytime")]
+    #[command(flatten)]
+    polytime: polytime::PolytimeEngineBuilder,
+
     #[cfg(feature = "dylib-wasm-wasmtime")]
     #[command(flatten)]
     wasmtime: dylib::wasmtime::WasmtimeEngineBuilder,
@@ -179,6 +185,8 @@ impl EngineSetBuilder {
             name,
             namespace,
             oneshot,
+            #[cfg(feature = "dylib-polytime")]
+            polytime,
             wasmtime,
         } = self;
 
@@ -194,6 +202,8 @@ impl EngineSetBuilder {
             name: name.map(|ref re| Regex::new(re)).transpose()?,
             namespace: namespace.map(|ref re| Regex::new(re)).transpose()?,
             oneshot,
+            #[cfg(feature = "dylib-polytime")]
+            polytime: polytime.build()?,
             profile,
             rt: rt.build_local()?,
             wasmtime: wasmtime.build()?,
@@ -206,6 +216,8 @@ struct EngineSet {
     name: Option<Regex>,
     namespace: Option<Regex>,
     oneshot: bool,
+    #[cfg(feature = "dylib-polytime")]
+    polytime: polytime::PolytimeEngine,
     profile: String,
     rt: LocalRuntime,
     #[cfg(feature = "dylib-wasm-wasmtime")]
@@ -298,44 +310,27 @@ impl EngineSet {
     #[cfg(feature = "dylib-polytime")]
     fn bench_polytime(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
         // load
-        let bytes = ::std::fs::read(&filename)?;
-        let module = polyasm_map_result(PolytimeWorkModule::decode(&bytes))?;
-        let environment = polyasm_map_result(local_host_bound_environment(
-            Workload::queries(1),
-        ))?;
-
-        // The host provider is fail-closed: Polytime carries its own runtime,
-        // so the guest reaches the core ABI only through the link stage, and
-        // never through this benchmarker's asynchronous runtime.
-        let module = polyasm_map_result(
-            module
-                .with_placement_environment(environment)
-                .with_host(CorePortableHost::new()?),
-        )?;
+        let module = self.polytime.load(&filename)?;
 
         // instantiate ahead of the measurement
         //
         // The work table is addressed by numeric identity alone, and a guest
         // artifact publishes exactly one work, so the identity to run is the
         // one the artifact carries rather than a symbol resolved here.
-        let template = {
-            let mut ids = module.ids();
-            match ids.next().filter(|_| ids.len() == 0) {
-                Some(id) => polyasm_map_result(module.get(id))?,
-                None => bail!(
-                    InvalidData,
-                    "PolyASM module publishes no single work"
-                ),
-            }
+        let ids = module.ids();
+        let [id] = ids[..] else {
+            bail!(InvalidData, "PolyASM module publishes no single work")
         };
-        let instance = polyasm_map_result(
-            template.instantiate_with_workload(Workload::queries(1)),
-        )?
-        .typed()?;
+        let instance = module.get(id)?.instantiate()?.typed()?;
 
         // call
-        let id = filename.file_name().unwrap().to_string_lossy();
-        self.bench_with(&id, NAMESPACE, NAME, instance);
+        //
+        // PolyASM deleted `export` and `import`, so a work carries neither a
+        // namespace nor a name: the artifact addresses its work table by
+        // numeric identity alone.
+        let file = filename.file_name().unwrap().to_string_lossy();
+        let id = format!("{id:#010x}");
+        self.bench_with(&file, "", &id, instance);
         Ok(())
     }
 

@@ -9,12 +9,12 @@ use std::{
 
 use clap::Parser;
 #[cfg(feature = "polyasm")]
-use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
+use polytime_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(feature = "polyasm")]
-use polyasm_runtime::{
-    Limits, PolyasmWorkModule, UnsupportedPortableHost, WorkDemand,
+use polytime_runtime::{
+    Limits, PolytimeWorkModule, UnsupportedPortableHost, WorkDemand,
     WorkExecutionEvidence, Workload, local_host_bound_environment,
-    polyasm_compiler::ExecutionLane, publish_lane_measurements,
+    polytime_compiler::ExecutionLane, publish_lane_measurements,
 };
 #[cfg(feature = "wasmtime")]
 use wasm_direct_core::dylib::wasmtime::WasmtimeEngineBuilder;
@@ -55,7 +55,7 @@ const ENGINE_LABEL: &str = "wasmtime";
 const ENGINE_LABEL: &str = "invalid";
 #[cfg(feature = "polyasm")]
 const EPIPE_CONSUME_WORK_ID: u32 =
-    ::polyasm_runtime::polyasm::polyasm_format::work::compiler_id(
+    ::polytime_runtime::polyasm::polyasm_format::work::compiler_id(
         "epipe", "consume",
     );
 /// Per-role-call budget this consumer needs, declared like the gateway's.
@@ -307,9 +307,9 @@ macro_rules! consume {
 /// and is dropped before the reported guest exists, so neither pass observes
 /// the other's artifact state.
 #[cfg(all(feature = "polyasm", not(feature = "wasmtime")))]
-fn decoded(bytes: &[u8]) -> Result<PolyasmWorkModule<UnsupportedPortableHost>> {
+fn decoded(bytes: &[u8]) -> Result<PolytimeWorkModule<UnsupportedPortableHost>> {
     let module =
-        map_result(PolyasmWorkModule::decode(bytes))?.with_limits(EPIPE_LIMITS);
+        map_result(PolytimeWorkModule::decode(bytes))?.with_limits(EPIPE_LIMITS);
     if module.ids().collect::<Vec<_>>() != [EPIPE_CONSUME_WORK_ID] {
         return Err(reject("module-work-table"));
     }
@@ -471,10 +471,10 @@ async fn run(args: &Args, region: RawFd) -> Result<Outcome> {
 
 /// Reads the one monotonic clock every measured elapsed time comes from.
 #[cfg(all(feature = "polyasm", not(feature = "wasmtime")))]
-fn monotonic_ns() -> ::polyasm_runtime::Result<u64> {
-    ::polyasm_runtime::linux::monotonic_ns().map_err(|_| {
-        ::polyasm_runtime::Error::new(
-            ::polyasm_runtime::ErrorKind::MemoryUnavailable,
+fn monotonic_ns() -> ::polytime_runtime::Result<u64> {
+    ::polytime_runtime::linux::monotonic_ns().map_err(|_| {
+        ::polytime_runtime::Error::new(
+            ::polytime_runtime::ErrorKind::MemoryUnavailable,
             u32::MAX,
             u32::MAX,
         )

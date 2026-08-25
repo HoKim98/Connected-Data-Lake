@@ -1,14 +1,14 @@
 # PolyASM polytime design
 
-Scope: `contrib/polyasm-cli/src/**` and `build.rs`. What is not here is removed.
+Scope: `contrib/polytime-cli/src/**` and `build.rs`. What is not here is removed.
 
 ## 1. Shape and rules
 
 - One artifact, the `polytime` binary: **no `lib.rs`**, every module private.
 - `#![no_std]` with `alloc` and `#![no_main]` outside `cfg(test)`; the binary
-  requires `jit`, `pinned-memory`, `hosted` = `polyasm-runtime/linux-kernel`.
+  requires `jit`, `pinned-memory`, `hosted` = `polytime-runtime/linux-kernel`.
 - `build.rs` links Linux `-nostartfiles`, `entry/architecture/` owns one `_start` child per
-  architecture, argv reaching `__polyasm_cli_start`. With no libc and
+  architecture, argv reaching `__polytime_cli_start`. With no libc and
   `wasm-direct-core` under `foreign-lang-items`, `lang` owns the core's Linux `GlobalAlloc`, a stderr `panic_handler` exiting 101, and the `eh_personality`
   item and `_Unwind_Resume` an unwinding target demands but no frame reaches;
   `mem` owns `bcmp` from slice equality and `strlen` from the argv iterator.
@@ -20,14 +20,14 @@ Scope: `contrib/polyasm-cli/src/**` and `build.rs`. What is not here is removed.
 
 - `args::parse` reads `argv[1]`: a `.poly` path is `run`, nothing is `help`.
 - `help` and `version`, also `-h`/`--help` and `-V`/`--version`.
-- `compile-c`, `compile-cpp` and `compile-rust` run `polyasm_frontend` under
+- `compile-c`, `compile-cpp` and `compile-rust` run `polytime_frontend` under
   `--release` or an `-O` level, then `always::derive_and_preserve`, restating
   each proof in bytecode coordinates, and `polyasm::encode`; a whole crate arrives from `cargo build --target polyasm-unknown-unknown`. `compile-wasm`
   is rejected: Wasm carries no fixed-memory, source or `Always` contract.
   `compile-c`/`compile-cpp` also take repeatable `-I <dir>`: `source::Includes`
   is the frontend's only filesystem `IncludeResolver`, searching the input's own
   directory first for a quoted spelling, then each `-I` in order for either spelling, recording the spelling as the retained unit's path and reading it
-  through `polyasm_runtime::linux`. An unresolved header stays trivia.
+  through `polytime_runtime::linux`. An unresolved header stays trivia.
 - `hello` writes `example::hello()` — fixed memory, eDMA endpoint 1, ePipe 1
   — through `always::derive_and_preserve`, so its root and statement proofs exist.
 - `validate`, `disassemble`, `inspect` decode and print `valid`, the
@@ -52,7 +52,7 @@ Scope: `contrib/polyasm-cli/src/**` and `build.rs`. What is not here is removed.
   the pinned Linux targets the binary requires (`LinearMemory` elsewhere) and
   one `LoopbackHost`. Arguments are parsed against the entry's declared
   parameter types; the output is the ePipe bytes then the one returned scalar. Placement, work and `--show-placement` options require `--engine auto`.
-- `Cost` is `polyasm-compiler`'s replaceable equation — `evaluate`, plus
+- `Cost` is `polytime-compiler`'s replaceable equation — `evaluate`, plus
   `additive` for fixed-charge optimization and `equation` for identity, both
   defaulting to `None` so an opaque equation fails closed; `HybridExecutor`
   accepts any implementation. The CLI writes none: `--cost`/`--cost-equation`

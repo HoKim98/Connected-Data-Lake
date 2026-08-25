@@ -12,8 +12,8 @@ default = ["wasmtime"]
 # outright.  The `wasm-direct-core` `std` suite is never forwarded.
 std = []
 polyasm = [
-    "dep:polyasm-host",
-    "dep:polyasm-runtime",
+    "dep:polytime-host",
+    "dep:polytime-runtime",
     "dep:serde",
     "dep:serde_json",
 ]
@@ -31,10 +31,10 @@ clap = { version = "=4.6", features = [
     "unicode",
     "usage",
 ] }
-polyasm-host = { path = "../../polyasm-host", optional = true, features = [
+polytime-host = { path = "../../polytime-host", optional = true, features = [
     "runtime",
 ] }
-polyasm-runtime = { path = "../../polyasm-runtime", optional = true, features = [
+polytime-runtime = { path = "../../polytime-runtime", optional = true, features = [
     "portable",
 ] }
 serde = { version = "=1.0.228", default-features = false, optional = true, features = [

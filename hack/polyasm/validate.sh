@@ -147,17 +147,17 @@ function wait_gateway() {
 # The compiler, runtime and HTTP suites, `polytime` and the module it emits
 # need no guest toolchain, so they open the run and report before any guest
 # step can hold them up. Nothing else about them changes.
-cargo test --locked -p polyasm-compiler --features cranelift,std
-cargo test --locked -p polyasm-runtime --features jit,linux-kernel,portable,std
+cargo test --locked -p polytime-compiler --features cranelift,std
+cargo test --locked -p polytime-runtime --features jit,linux-kernel,portable,std
 cargo test --locked -p wasm-direct-http --features std,serde-full,macros,tracing,runtime
 cargo test --locked -p polyasm-format --features compiler-private
-cargo test --locked -p polyasm-frontend
+cargo test --locked -p polytime-frontend
 # `epipe-runtime` is the only feature supplying `EpipeRunHostRaw`, so the host
 # ABI is built under it as well as tested under plain `runtime`.
-cargo test --locked -p polyasm-host --features runtime --lib
-cargo build --locked -p polyasm-host --features epipe-runtime
+cargo test --locked -p polytime-host --features runtime --lib
+cargo build --locked -p polytime-host --features epipe-runtime
 
-cargo build --locked --profile bench -p polyasm-cli --bin polytime --features hosted,jit,pinned-memory
+cargo build --locked --profile bench -p polytime-cli --bin polytime --features hosted,jit,pinned-memory
 POLYTIME="${NATIVE}/polytime"
 HELLO="${RUN}/hello.poly"
 "${POLYTIME}" hello -o "${HELLO}"

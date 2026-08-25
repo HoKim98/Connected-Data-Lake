@@ -237,7 +237,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
             .any(|instruction| instruction.opcode == Opcode::PortableFallback)
     });
     let mut sections = module.sections().iter().filter(|section| {
-        section.standardized_kind() == Some(SectionKind::PolyasmExecutable)
+        section.standardized_kind() == Some(SectionKind::PolytimeExecutable)
     });
     let section = match (sections.next(), has_fallback) {
         (None, false) => return Ok(()),

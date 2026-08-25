@@ -34,11 +34,11 @@ members = [
     "contrib/jit",
     "contrib/polyasm",
     "contrib/polyasm-cargo-example",
-    "contrib/polyasm-cli",
-    "contrib/polyasm-compiler",
-    "contrib/polyasm-frontend",
-    "contrib/polyasm-host",
-    "contrib/polyasm-runtime",
+    "contrib/polytime-cli",
+    "contrib/polytime-compiler",
+    "contrib/polytime-frontend",
+    "contrib/polytime-host",
+    "contrib/polytime-runtime",
     "contrib/poolmap",
     "contrib/transcriber-rt",
     "crates/*",
@@ -110,12 +110,13 @@ dynstat = { path = "crates/dynstat" }
 fio-ioengine = { path = "contrib/fio-ioengine" }
 fio-sys = { path = "contrib/fio-sys" }
 polyasm = { path = "contrib/polyasm" }
-polyasm-compiler = { path = "contrib/polyasm-compiler" }
-polyasm-frontend = { path = "contrib/polyasm-frontend" }
-polyasm-host = { path = "contrib/polyasm-host" }
-polyasm-runtime = { path = "contrib/polyasm-runtime" }
+polytime-compiler = { path = "contrib/polytime-compiler" }
+polytime-frontend = { path = "contrib/polytime-frontend" }
+polytime-host = { path = "contrib/polytime-host" }
+polytime-runtime = { path = "contrib/polytime-runtime" }
 wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
 wasm-direct-core = { path = "crates/wasm-direct-core" }
+wasm-direct-dylib-polytime = { path = "crates/wasm-direct-dylib-polytime" }
 wasm-direct-gstreamer-derive = { path = "contrib/gstreamer-derive" }
 wasm-direct-http = { path = "crates/wasm-direct-http" }
 wasm-direct-http-bindgen = { path = "crates/wasm-direct-http-bindgen" }

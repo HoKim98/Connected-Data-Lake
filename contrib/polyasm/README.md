@@ -95,7 +95,7 @@ positive, while either per-query byte count may be zero.
 The greatest sequence in every exact series must be unique. A duplicate greatest
 sequence, a newest zero value or zero-query sample, a partial tuple, or any
 identity mismatch makes the demanded comparison unavailable. The CLI's
-`polyasm-host-v3` digest binds host architecture, machine ID, kernel release,
+`polytime-host-v3` digest binds host architecture, machine ID, kernel release,
 stable CPU identity, the current `polytime` executable, and the detected kernel
 loader path/fingerprint or its absence, so samples from another execution stack
 cannot be silently reused. A candidate without the complete tuple is retained as
@@ -228,7 +228,7 @@ Build the CLI:
 
 ```bash
 cargo build \
-    -p polyasm-cli \
+    -p polytime-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory \
     --bin polytime
@@ -345,7 +345,7 @@ cargo build --locked \
     --no-default-features \
     --target polyasm-unknown-unknown
 cargo build --locked \
-    --package polyasm-cli \
+    --package polytime-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory \
     --bin polytime
@@ -357,7 +357,7 @@ POLYASM_MODULE='target/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly'
 ./target/debug/polytime run "$POLYASM_MODULE" --show-placement
 
 cargo test --locked \
-    --package polyasm-cli \
+    --package polytime-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory \
     --test cargo_recovery \
@@ -497,9 +497,9 @@ The canonical instruction operands are `(endpoint, remote_offset,
 memory_offset, length)` for eDMA and `(pipe, memory_offset, length)` for ePipe.
 The runtime validates each memory range before exposing its directional slice
 to a host provider. See the generated module in
-[`example.rs`](../polyasm-cli/src/example.rs), the ABI in
-[`syscall.rs`](../polyasm-runtime/src/syscall.rs), and the three-engine runner
-in [`runner.rs`](../polyasm-cli/src/runner.rs).
+[`example.rs`](../polytime-cli/src/example.rs), the ABI in
+[`syscall.rs`](../polytime-runtime/src/syscall.rs), and the three-engine runner
+in [`runner.rs`](../polytime-cli/src/runner.rs).
 
 `--engine ebpf` executes verified raw eBPF instructions in PolyASM's `no_std`
 user-space interpreter. Its negative-numbered load/store helpers are a
@@ -543,13 +543,13 @@ execution-authoritative Pulley fallback, initialized data, or another
 operation outside the direct structural emitter, the single recovered source
 first validates and then embeds the exact canonical `.poly` bytes and exposes
 `polyasm_entry`. That source deliberately calls the existing no-std
-`polyasm-runtime` engine so recovery cannot drift into a second Pulley
+`polytime-runtime` engine so recovery cannot drift into a second Pulley
 interpreter. Add the matching runtime to the Cargo package that consumes the
 single recovered `.rs`:
 
 ```toml
 [dependencies]
-polyasm-runtime = { path = "contrib/polyasm-runtime", default-features = false }
+polytime-runtime = { path = "contrib/polytime-runtime", default-features = false }
 ```
 
 The path may instead name the matching published runtime version. No generated
@@ -749,7 +749,7 @@ cargo test --locked -p polyasm --no-default-features \
     --lib property::callable::tests -- --nocapture
 cargo test --locked -p polyasm --no-default-features \
     --test static_clock_codegen -- --nocapture
-cargo test --locked -p polyasm-cli \
+cargo test --locked -p polytime-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory \
     --test cargo_recovery \
@@ -895,7 +895,7 @@ values `42` and `2` from the two JIT paths.
 The user-space engine is also tested against all 313 positive cases normalized from
 [`bpf_conformance` commit `5ec6ba9e02fcecb568e617855578710d1fedad87`](https://github.com/Alan-Jowett/bpf_conformance/tree/5ec6ba9e02fcecb568e617855578710d1fedad87/tests)
 and embedded in the test-only
-[`corpus.rs`](../polyasm-runtime/src/ebpf/conformance/corpus.rs). The
+[`corpus.rs`](../polytime-runtime/src/ebpf/conformance/corpus.rs). The
 repository gate parses the embedded rows, rejects duplicate IDs, executes every
 raw instruction stream through the production fixed-memory machine, checks its
 expected `r0` and initial-memory contract, and checks a zero canary outside the
@@ -1010,15 +1010,15 @@ Icarus across 420 scalar results per board, 108 atomic cells, 36 boundary cells,
 handshakes, and a two-atomic schedule.
 
 ```bash
-cargo test --locked -p polyasm-runtime --no-default-features \
+cargo test --locked -p polytime-runtime --no-default-features \
     --features compiler --lib verilog::tests -- --nocapture
-cargo test --locked -p polyasm-runtime --no-default-features \
+cargo test --locked -p polytime-runtime --no-default-features \
     --features compiler --test verilog_differential -- --nocapture
-cargo test --locked -p polyasm-compiler --no-default-features \
+cargo test --locked -p polytime-compiler --no-default-features \
     --test fpga_atomic -- --nocapture
 ```
 
-`polyasm-runtime` gates both its `verilog` module and the
+`polytime-runtime` gates both its `verilog` module and the
 `verilog_differential` target on `compiler`, so that feature is required for
 either command to select anything.
 
@@ -1026,7 +1026,7 @@ Run only the complete Tier 1 E2E with:
 
 ```bash
 cargo test --locked \
-    -p polyasm-cli \
+    -p polytime-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory \
     --test tier1 \
@@ -1034,7 +1034,7 @@ cargo test --locked \
 ```
 
 The assertions, independent-tool probes, Rust harness, and Verilog testbench are in
-[`tests/tier1.rs`](../polyasm-cli/tests/tier1.rs).
+[`tests/tier1.rs`](../polytime-cli/tests/tier1.rs).
 
 ## Rust target details
 
@@ -1154,17 +1154,17 @@ the median paired saving exceeds the paired sample noise. Run both
 observations directly:
 
 ```bash
-cargo test --locked -p polyasm-runtime --no-default-features --features compiler \
+cargo test --locked -p polytime-runtime --no-default-features --features compiler \
     --lib wasm::tests::static_memory_proof_elides_guards_and_reduces_runtime_ticks \
     -- --exact --nocapture
-cargo bench --locked -p polyasm-runtime --no-default-features --features compiler \
+cargo bench --locked -p polytime-runtime --no-default-features --features compiler \
     --bench wasm_guard
 ```
 
 The 21 paired samples establish that the improvement is observed across full
 internal-Wasm invocations on the validation host; they deliberately do not
 advertise a universal percentage. The implementation and counters are in
-[`protection.rs`](../polyasm-runtime/src/wasm/protection.rs).
+[`protection.rs`](../polytime-runtime/src/wasm/protection.rs).
 
 ## Run the slab-backed zero-copy data path
 
@@ -1233,8 +1233,8 @@ requirements, not optimization hints:
 | VM4       | Every host handle continues to identify the same storage after guest activity.          | Stable pool registration plus slab index; never retain a pointer into movable memory.                                                                                                                                    |
 | VM5       | Teardown happens only after every in-flight operation has completed.                    | Await/drain the ePipe handle first, then drop rings, pools, and mappings in reverse ownership order.                                                                                                                     |
 
-PolyASM's [`PinnedMemory`](../polyasm-runtime/src/memory.rs) wraps its local
-[`VirtualMemory::pinned_at`](../polyasm-runtime/src/virtual_memory.rs), which
+PolyASM's [`PinnedMemory`](../polytime-runtime/src/memory.rs) wraps its local
+[`VirtualMemory::pinned_at`](../polytime-runtime/src/virtual_memory.rs), which
 uses direct Linux syscalls for an exact fixed mapping, `mlock`, and prefaulting
 without `libc`. The hosted Linux `polytime` build in this README uses that
 pinned mapping. Portable/no-feature builds use a fixed-capacity `LinearMemory`;
@@ -1306,7 +1306,7 @@ The pinned-memory test proves that a transfer at guest offset 4 exposes exactly
 `LINEAR_MEMORY_BASE + 4` and that receive writes are observed in place:
 
 ```bash
-cargo test --locked -p polyasm-runtime \
+cargo test --locked -p polytime-runtime \
     --no-default-features --features pinned-memory --lib \
     direct::tests::descriptor_uses_the_fixed_pinned_guest_address -- --exact
 ```
@@ -1393,7 +1393,7 @@ cost-comparable without its exact three-part timing. With no external timing
 input, `polytime` retains the fixed local Verilog-emulator and CPU candidates as
 auditable `MissingTelemetry` records and runs the internal-Wasm portable
 bootstrap with `optimal=false`. Controllers can also provide the same
-`PlacementEnvironment` directly through `polyasm-compiler`.
+`PlacementEnvironment` directly through `polytime-compiler`.
 
 ## Command reference
 
@@ -1422,7 +1422,7 @@ runtime described above. `--interpreter` remains a compatibility alias.
 The hosted `polytime` binary requires Linux on `x86_64`, `aarch64`, or `riscv64`:
 its required JIT and pinned-memory features deliberately fail to compile outside
 that set. On another OS or architecture, embed the no-std
-`polyasm_runtime::Interpreter` library; `polytime --interpreter` is not an
+`polytime_runtime::Interpreter` library; `polytime --interpreter` is not an
 available escape hatch when the binary itself cannot be built. `wasm-tools`,
 `llvm-readelf`, `llvm-objdump`, `bpftool`, and `clang` are not generation-time
 dependencies, but the complete repository validation requires them as
@@ -1436,11 +1436,11 @@ elaborated and simulated.
 | `polyasm-format`        | The `.poly` v6 container, checksums, public PolyASM executable, compiler-private Pulley translation model, board ABI, and closed syscall/work namespaces |
 | `polyasm`               | Bytecode model, fixed encoding, verifier, disassembler, and `Always` proof types                                                                         |
 | `polyasm-cargo-example` | Workspace-only Cargo build, run, and harness-free target test with no third-party runtime dependency                                                     |
-| `polyasm-frontend`      | Rust, C, and C++ subset parsers and bytecode lowering                                                                                                    |
-| `polyasm-compiler`      | CFG lowering, capability proofs, Cost planning, telemetry/DRA, and target emitters                                                                       |
-| `polyasm-runtime`       | Interpreter, Cranelift JIT/AOT regions, internal Wasm fallback, memory, and syscall ABI                                                                  |
-| `polyasm-host`          | The numeric core host ABI bridging the runtime onto the linked `wasm-direct-core` builtins                                                               |
-| `polyasm-cli`           | The `polytime` compiler, inspector, planner, emitter, and runner                                                                                         |
+| `polytime-frontend`      | Rust, C, and C++ subset parsers and bytecode lowering                                                                                                    |
+| `polytime-compiler`      | CFG lowering, capability proofs, Cost planning, telemetry/DRA, and target emitters                                                                       |
+| `polytime-runtime`       | Interpreter, Cranelift JIT/AOT regions, internal Wasm fallback, memory, and syscall ABI                                                                  |
+| `polytime-host`          | The numeric core host ABI bridging the runtime onto the linked `wasm-direct-core` builtins                                                               |
+| `polytime-cli`           | The `polytime` compiler, inspector, planner, emitter, and runner                                                                                         |
 
 Those eight are every crate under `contrib/polyasm*`, and every one of them
 declares `default = []`. Exactly one third-party crate is declared by any of
@@ -1449,7 +1449,7 @@ only code generator. None of the eight declares a `[build-dependencies]` table,
 a parser generator, or a generated parser runtime — the Rust, C, and C++
 frontend and the Verilog emulator both parse with their own recursive descent —
 and `object` and `dynstat` are dev dependencies of `polyasm` and
-`polyasm-host`; every other directly declared production dependency is
+`polytime-host`; every other directly declared production dependency is
 `wasm-direct-core` or another PolyASM crate. No PolyASM manifest declares
 `libc` and no PolyASM source file calls it.
 
@@ -1479,7 +1479,7 @@ sudo -n apt-get install -y bpftool build-essential iverilog llvm python3 \
 rustup component add --toolchain nightly rust-src
 cargo install wasm-tools
 cargo build --locked \
-    --package polyasm-cli \
+    --package polytime-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory \
     --bin polytime
@@ -1517,8 +1517,8 @@ through its signature. That single source is compiled twice, unmodified, to
 profile and the same empty feature selection.
 
 `hack/polyasm/epipe-perf-runner` is likewise one host source compiled twice
-with exactly one engine feature. `polyasm` links `polyasm-host` and
-`polyasm-runtime`; `wasmtime` links `wasm-direct-core/dylib-wasm-wasmtime`.
+with exactly one engine feature. `polyasm` links `polytime-host` and
+`polytime-runtime`; `wasmtime` links `wasm-direct-core/dylib-wasm-wasmtime`.
 Selecting neither or both is a `compile_error!`, so no binary can hold both
 engines and the two dependency closures stay disjoint; the gate builds both
 rejected combinations and requires that exact diagnostic. Both builds present
@@ -1560,11 +1560,11 @@ The individual crate commands are:
 
 ```bash
 cargo test --locked -p polyasm --no-default-features
-cargo test --locked -p polyasm-frontend --no-default-features
-cargo test --locked -p polyasm-compiler \
+cargo test --locked -p polytime-frontend --no-default-features
+cargo test --locked -p polytime-compiler \
     --no-default-features --features cranelift
-cargo test --locked -p polyasm-runtime --no-default-features
-cargo test --locked -p polyasm-cli \
+cargo test --locked -p polytime-runtime --no-default-features
+cargo test --locked -p polytime-cli \
     --no-default-features \
     --features hosted,jit,pinned-memory
 ```
@@ -1573,9 +1573,9 @@ Check the portable `no_std` build and run the release RV32I co-verification
 gate:
 
 ```bash
-cargo check --locked -p polyasm-runtime --no-default-features
+cargo check --locked -p polytime-runtime --no-default-features
 
-cargo bench --locked -p polyasm-compiler \
+cargo bench --locked -p polytime-compiler \
     --bench feriver --no-default-features
 ```
 

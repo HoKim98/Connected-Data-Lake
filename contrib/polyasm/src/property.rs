@@ -128,7 +128,7 @@ cfg_select! {
 
 /// Unsafe compiler-evidence boundary backing [`Always`].
 ///
-/// This trait is public only so the separate `polyasm-compiler` crate can
+/// This trait is public only so the separate `polytime-compiler` crate can
 /// attach evidence to the exact verified function, closure, or statement
 /// value. Application code never needs to implement it. As with an unsafe
 /// manual implementation of `Send` or `Sync`, an incorrect implementation
@@ -139,7 +139,7 @@ cfg_select! {
 /// Implementors must represent a scope for which the complete PolyASM
 /// analyzer proved `T` on `Arch`. Evidence must remain tied to that scope.
 #[doc(hidden)]
-#[cfg_attr(target_abi = "polyasm", lang = "polyasm_compiler_evidence")]
+#[cfg_attr(target_abi = "polyasm", lang = "polytime_compiler_evidence")]
 #[diagnostic::on_unimplemented(
     message = "PolyASM cannot prove `Always<{T}, {Arch}>` for `{Self}`",
     label = "this code does not satisfy the requested PolyASM property",
@@ -154,7 +154,7 @@ pub unsafe trait CompilerEvidence<T: Property, Arch: Architecture> {}
 /// Implementors must represent a scope for which the complete PolyASM
 /// analyzer produced a concrete rejection of `Always<T, Arch>`.
 #[doc(hidden)]
-#[cfg_attr(target_abi = "polyasm", lang = "polyasm_compiler_negative_evidence")]
+#[cfg_attr(target_abi = "polyasm", lang = "polytime_compiler_negative_evidence")]
 #[diagnostic::on_unimplemented(
     message = "PolyASM cannot prove `NotAlways<{T}, {Arch}>` for `{Self}`",
     label = "this code has no compiler-issued negative property evidence",
@@ -171,7 +171,7 @@ pub unsafe trait CompilerNegativeEvidence<T: Property, Arch: Architecture> {}
 #[doc(hidden)]
 #[cfg_attr(
     target_abi = "polyasm",
-    lang = "polyasm_compiler_static_clock_evidence"
+    lang = "polytime_compiler_static_clock_evidence"
 )]
 #[diagnostic::on_unimplemented(
     message = "PolyASM cannot bind the requested static schedule to `{Self}`",

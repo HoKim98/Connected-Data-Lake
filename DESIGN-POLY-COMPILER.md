@@ -2,7 +2,7 @@
 
 Scope: `3rd/contrib/rust/compiler/**`, the `core::polyasm` module and the
 `3rd/contrib/<crate>` byte-order overrides it forces (sections 1-5), plus
-`contrib/polyasm-compiler/src/**` (section 6). What is not here is removed.
+`contrib/polytime-compiler/src/**` (section 6). What is not here is removed.
 
 ## 1. Target
 
@@ -117,7 +117,7 @@ removes one and no non-atomic fallback.
 - **One table.** Upstream Pulley carries no atomic and no fence, so PolyASM owns
   the 99 extended opcodes at `323..=421`, stable data in
   `contrib/polyasm-format`, enumerated by the support-crate design and decoded
-  by `polyasm-runtime`; the backend keeps none of its own, so emitter and
+  by `polytime-runtime`; the backend keeps none of its own, so emitter and
   executor cannot disagree, and it emits the `220` escape byte, a little-endian
   `u16` number, then the operands. Byte order is opcode identity (rule 27) — no
   endian field, no mode register, no native variant — resolved before the opcode
@@ -166,7 +166,7 @@ as `[ret:i32, fd:i32] -> i32`, then unchanged hello-world bind, connect and list
   the miss, keeping a linkage that outranks `Import` in a merge, so it names a
   missing body, not a syscall.
 
-## 6. `polyasm-compiler` — placement and re-emission
+## 6. `polytime-compiler` — placement and re-emission
 
 100 files, `#![no_std]` with `alloc` over `polyasm`, `polyasm-format`,
 `wasm-direct-core` and `cranelift-codegen`; features `cranelift` and `std`, neither

@@ -21,13 +21,13 @@ workspace = true
 
 [features]
 default = []
-polyasm = ["dep:polyasm-host", "dep:polyasm-runtime"]
+polyasm = ["dep:polytime-host", "dep:polytime-runtime"]
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 [dependencies]
 dynstat = { path = "../dynstat" }
-polyasm-host = { workspace = true, optional = true, features = ["runtime"] }
-polyasm-runtime = { workspace = true, optional = true, features = [
+polytime-host = { workspace = true, optional = true, features = ["runtime"] }
+polytime-runtime = { workspace = true, optional = true, features = [
     "linux-kernel",
     "portable",
 ] }

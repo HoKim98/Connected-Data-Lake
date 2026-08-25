@@ -60,20 +60,20 @@ and assert only on-tree paths. Assertions protected `crates`, `scenarios` or
   optimized static selection leaves no slow edge.
 - **Unit suites.** Exact identities pin 22 polyasm-lib, four ePipe-parser,
   six bench-HTTP, six HTTP URL/handler, eight PolyASM-gateway/evidence, both capability/endian proofs, every Cargo Work-entry boundary. HTTP closure and protected source are exact; suites cover tables, emitters, engines, ABIs.
-- **`polyasm-frontend/tests/`** — `roundtrip.rs`: C, C++ and Rust sources
+- **`polytime-frontend/tests/`** — `roundtrip.rs`: C, C++ and Rust sources
   compile, verify, execute and recover their exact bytes, BOM and CRLF; a C or C++ unit
   whose `#include`d headers really carry its macros, guards and `#if` recovers every opened
   unit byte-exactly too, an unresolved one opening none; every C and Rust `op=` is folded
   against Rust's own arithmetic. `wrap_hints.rs`: `wrap` hints reach each consumer, fabricating no
   static or branch fact; its key answers Prometheus and kprobe at one inlet.
-- **`polyasm-runtime/tests/`** — all 13 `ebpf_userland_strict.rs` cases are
+- **`polytime-runtime/tests/`** — all 13 `ebpf_userland_strict.rs` cases are
   identity/count-gated; the machine fails closed at exact instruction and execution limits, keeps
   call frames mutually unreadable, invalidates only caller-saved registers, and
   bars raw conformance programs from the private fixed-memory helpers.
   `mixed_function_offload.rs` is the identity/count-gated `#[ignore]`d privileged test matching preparation and backend through one indivisible execution identity across every
   tier-1 lane of one guest at once. Identity-and-count-gated `wasm_public_api.rs`
   invokes the public artifact through the internal engine and proves its profile public.
-- **`polyasm-cli/tests/`** — both two-case `tier1.rs` and `tier2.rs` suites are identity/count-gated; they emit, validate and execute every
+- **`polytime-cli/tests/`** — both two-case `tier1.rs` and `tier2.rs` suites are identity/count-gated; they emit, validate and execute every
   tier-1 target through `polytime`, each artifact byte identical to the library
   emitter's and cross-checked with `bpftool`, `llvm-objdump`,
   `wasm-tools`/`iverilog`; Tier 2's exact ordered literal table covers `cuda`,`dpa`,`p4`,`ptx` via `ptxas`;
@@ -90,7 +90,7 @@ and assert only on-tree paths. Assertions protected `crates`, `scenarios` or
 
 ## 4. eBPF conformance corpus
 
-`contrib/polyasm-runtime/src/ebpf/conformance/`, pinned to Alan-Jowett/bpf_conformance
+`contrib/polytime-runtime/src/ebpf/conformance/`, pinned to Alan-Jowett/bpf_conformance
 commit `5ec6ba9e02fcecb568e617855578710d1fedad87`.
 
 - **The counts and both boundaries.** Five offline tests are exact-count gated;
@@ -109,7 +109,7 @@ commit `5ec6ba9e02fcecb568e617855578710d1fedad87`.
 
 ## 5. Verilog differential
 
-`contrib/polyasm-runtime/tests/verilog_differential.rs`. Icarus is a test oracle:
+`contrib/polytime-runtime/tests/verilog_differential.rs`. Icarus is a test oracle:
 `iverilog -g2012 -s testbench` compiles emitted RTL plus a testbench on stdin;
 all seven identity/count-gated cases make `vvp` print `PASS` on three boards.
 
@@ -119,7 +119,7 @@ all seven identity/count-gated cases make `vvp` print `PASS` on three boards.
 - **Atomics.** 108 cases (three boards × `u32`/`u64` × little/big × eight
   operators, compare-exchange both ways) plus 36 randomized at the first,
   second and last two word addresses, against a software oracle and Icarus.
-  `polyasm-compiler/tests/fpga_atomic.rs` holds the board side: each board's
+  `polytime-compiler/tests/fpga_atomic.rs` holds the board side: each board's
   atomic ABI, alignment rule and cycle count.
 - **Rejection and protocol.** 12 misaligned or out-of-range atomics are refused
   by both layers — the emitter with `TargetIneligible`, the emulator with
@@ -131,7 +131,7 @@ all seven identity/count-gated cases make `vvp` print `PASS` on three boards.
 
 LANG rule 10 requires beating FERIVer (arXiv 2504.05284) and rule 20 observing
 the Wasm guard-elision speedup; the RV32I ISS and RTL models live under
-`contrib/polyasm-compiler/src/performance/`. The threshold is one integer,
+`contrib/polytime-compiler/src/performance/`. The threshold is one integer,
 `FERIVER_PEAK_INSTRUCTIONS_PER_SECOND = 5_310_000` (5.31 MIPS qsort, section
 4.2), compared by exact integer arithmetic: equal fails.
 
@@ -149,7 +149,7 @@ the Wasm guard-elision speedup; the RV32I ISS and RTL models live under
 
 ## 7. How `validate.sh` sequences them
 
-Three feature-explicit `cargo test` calls open the run, ahead of guest work: `polyasm-compiler` `cranelift,std`, `polyasm-runtime` `jit,linux-kernel,portable,std`, `wasm-direct-http` `std,serde-full,macros,tracing,runtime`; then a private content-checked `polytime` snapshot drives CLI.
+Three feature-explicit `cargo test` calls open the run, ahead of guest work: `polytime-compiler` `cranelift,std`, `polytime-runtime` `jit,linux-kernel,portable,std`, `wasm-direct-http` `std,serde-full,macros,tracing,runtime`; then a private content-checked `polytime` snapshot drives CLI.
 
 - **Host compile checks.** The host runtime compiles without defaults, core features alloc, four builtins, foreign lang items, itertools, runtime.
 - **Rust target, one regular mixed artifact/function map, every Wasm replacement.**

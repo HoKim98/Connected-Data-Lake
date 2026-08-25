@@ -1,10 +1,10 @@
 # PolyASM runtime design
 
-Scope: every Rust file under `contrib/polyasm-runtime/src/**`; anything not described here is removed from the implementation.
+Scope: every Rust file under `contrib/polytime-runtime/src/**`; anything not described here is removed from the implementation.
 
 ## 1. Shape
 
-- `#![no_std]` over `polyasm`, `polyasm-format`, `polyasm-compiler`, and
+- `#![no_std]` over `polyasm`, `polyasm-format`, `polytime-compiler`, and
   `wasm-direct-core/alloc,foreign-lang-items`; final binaries own language items.
 - Features `compiler`, `jit` (implies `compiler`, `pinned-memory`, Cranelift),
   `linux-kernel`, `pinned-memory`, `portable`, `std`. `jit`, `pinned-memory`
@@ -88,7 +88,7 @@ Scope: every Rust file under `contrib/polyasm-runtime/src/**`; anything not desc
   LANG rule 22: written here with no external library; external loaders and corpora are
   test-only oracles. `ebpf.rs` owns `ebpf/isa.rs` and `ebpf/region_abi.rs`, while `ebpf/ebpf_machine/mod.rs` owns its directory through normal module resolution; siblings follow core/rustfmt lexical order, including conditional
   `tests` among production module names. Production uses only `polyasm`, `polyasm-format`, optional
-  `polyasm-compiler`, and `wasm-direct-core`; none supplies an eBPF runtime component.
+  `polytime-compiler`, and `wasm-direct-core`; none supplies an eBPF runtime component.
 - `Machine` holds 11 registers with per-register initialization tracking, 8 call frames each with a
   512-byte stack, at most 4_096 program and 1_000_000 executed instructions, and guest memory at `GUEST_BASE = 0x1_0000_0000`.
 - `validate_code` verifies stream length/alignment, register bounds, jump targets, the two-slot

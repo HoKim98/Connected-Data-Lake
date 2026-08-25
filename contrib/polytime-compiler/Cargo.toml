@@ -1,0 +1,45 @@
+[package]
+name = "polytime-compiler"
+
+authors = { workspace = true }
+autobenches = false
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+cranelift = [
+    "cranelift-codegen/arm64",
+    "cranelift-codegen/riscv64",
+    "cranelift-codegen/x86",
+]
+# `std` gates nothing: the compiler reads only ungated wasm-direct-core
+# items, and `cranelift` alone selects the codegen backends.
+std = []
+
+[dependencies]
+cranelift-codegen = { workspace = true, features = ["core"] }
+polyasm = { path = "../polyasm", default-features = false }
+polyasm-format = { path = "../polyasm-format", default-features = false }
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "alloc",
+    "foreign-lang-items",
+] }
+
+[[bench]]
+name = "feriver"
+harness = false

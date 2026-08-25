@@ -20,8 +20,14 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["bench", "dylib-full", "tracing", "wasmer-full"]
-full = ["bench", "builtins-extra", "dylib-full", "opentelemetry-otlp"]
+default = ["bench", "dylib-full", "tracing"]
+full = [
+    "bench",
+    "builtins-extra",
+    "dylib-full",
+    "opentelemetry-otlp",
+    "wasmer-full",
+]
 
 # Benchmarks
 #
@@ -65,8 +71,13 @@ wasmer-runtime-wamr = [
 debug-counter = ["wasm-direct-core/debug-counter"]
 
 # Engines
-dylib-full = ["dylib-polytime", "dylib-wasm-wasmtime"]
-dylib-polytime = ["dep:libc", "dep:polyasm-host", "dep:polyasm-runtime"]
+dylib-full = [
+    "dylib-polytime",
+    "dylib-wasm-wasmer",
+    "dylib-wasm-wasmtime",
+    "wasmer-full",
+]
+dylib-polytime = ["dep:wasm-direct-dylib-polytime"]
 dylib-wasm-wasmer = ["wasm-direct-core/dylib-wasm-wasmer"]
 dylib-wasm-wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
@@ -136,15 +147,12 @@ clap = { workspace = true, features = [
 ] }
 httparse = { workspace = true, optional = true, features = ["std"] }
 jiff = { workspace = true, optional = true, features = ["std"] }
-libc = { workspace = true, optional = true }
 regex = { workspace = true, optional = true, features = ["std"] }
 tempfile = { workspace = true, optional = true }
 
-# PolyASM
-polyasm-host = { workspace = true, optional = true, features = ["runtime"] }
-polyasm-runtime = { workspace = true, optional = true, features = [
-    "jit",
-    "portable",
+# Polytime
+wasm-direct-dylib-polytime = { workspace = true, optional = true, features = [
+    "clap",
 ] }
 
 # Tracing

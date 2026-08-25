@@ -5,14 +5,14 @@ use std::{fs, path::PathBuf};
 use clap::{Parser, ValueEnum};
 use dynstat::{CLOCK_ID, TRIAL_SCHEMA, TrialTimer};
 #[cfg(feature = "polyasm")]
-use polyasm_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
+use polytime_host::{CorePortableHost, LinkedWorkCoreAbi, map_result};
 #[cfg(feature = "polyasm")]
-use polyasm_runtime::{
-    AUTO_FPGA_TARGET, AUTO_VERILOG_EMULATOR_DEVICE, PolyasmWorkModule,
+use polytime_runtime::{
+    AUTO_FPGA_TARGET, AUTO_VERILOG_EMULATOR_DEVICE, PolytimeWorkModule,
     WorkDemand, WorkExecutionEvidence, WorkOutputIdentity,
     WorkSelectedExecutionEngine, WorkSelectedOutputReceipt, Workload,
     local_host_bound_environment,
-    polyasm_compiler::{ExecutionLane, target::Target},
+    polytime_compiler::{ExecutionLane, target::Target},
     publish_lane_measurements,
 };
 #[cfg(feature = "wasmtime")]
@@ -150,7 +150,7 @@ fn selected_receipts(
                 (3, "verilog-emulator")
             }
             WorkSelectedExecutionEngine::InternalWasm => (4, "internal-wasm"),
-            WorkSelectedExecutionEngine::PolyasmMachine => {
+            WorkSelectedExecutionEngine::PolytimeMachine => {
                 (5, "polyasm-machine")
             }
             WorkSelectedExecutionEngine::Native => (6, "native"),
@@ -176,10 +176,10 @@ fn selected_receipts(
 }
 
 #[cfg(feature = "polyasm")]
-fn monotonic_ns() -> polyasm_runtime::Result<u64> {
-    polyasm_runtime::linux::monotonic_ns().map_err(|_| {
-        polyasm_runtime::Error::new(
-            polyasm_runtime::ErrorKind::MemoryUnavailable,
+fn monotonic_ns() -> polytime_runtime::Result<u64> {
+    polytime_runtime::linux::monotonic_ns().map_err(|_| {
+        polytime_runtime::Error::new(
+            polytime_runtime::ErrorKind::MemoryUnavailable,
             u32::MAX,
             u32::MAX,
         )
@@ -229,7 +229,7 @@ async fn execute(bytes: &[u8], work: Work, expected: u32) -> Result<Execution> {
 
 #[cfg(feature = "polyasm")]
 async fn execute(bytes: &[u8], work: Work, expected: u32) -> Result<Execution> {
-    let module = map_result(PolyasmWorkModule::decode(bytes))?;
+    let module = map_result(PolytimeWorkModule::decode(bytes))?;
     let mut ids = module.ids().collect::<Vec<_>>();
     ids.sort_unstable();
     if ids != [Work::Foo.id(), Work::BenchEmpty.id()] {

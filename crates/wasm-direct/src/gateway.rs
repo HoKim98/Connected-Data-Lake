@@ -1,6 +1,7 @@
 use std::{mem, pin::Pin};
-
 use clap::Parser;
+#[cfg(feature = "dylib-polytime")]
+use wasm_direct_dylib_polytime as polytime;
 use wasm_direct_core::{
     RuntimeBuilder,
     dylib::{
@@ -42,6 +43,10 @@ const unsafe fn erase_lifetime<'a, Params, Results, H>(
 #[derive(Debug, Parser)]
 #[group(skip)]
 struct EngineSetBuilder {
+    #[cfg(feature = "dylib-polytime")]
+    #[command(flatten)]
+    polytime: polytime::PolytimeEngineBuilder,
+
     #[cfg(feature = "dylib-wasm-wasmtime")]
     #[command(flatten)]
     wasmtime: dylib::wasmtime::WasmtimeEngineBuilder,
@@ -51,11 +56,15 @@ impl EngineSetBuilder {
     /// Creates an [`EngineSet`].
     fn build(self) -> Result<EngineSet> {
         let Self {
+            #[cfg(feature = "dylib-polytime")]
+            polytime,
             #[cfg(feature = "dylib-wasm-wasmtime")]
             wasmtime,
         } = self;
 
         Ok(EngineSet {
+            #[cfg(feature = "dylib-polytime")]
+            polytime: polytime.build()?,
             #[cfg(feature = "dylib-wasm-wasmtime")]
             wasmtime: wasmtime.build()?,
         })
@@ -63,6 +72,9 @@ impl EngineSetBuilder {
 }
 
 struct EngineSet {
+    #[cfg(feature = "dylib-polytime")]
+    polytime: polytime::PolytimeEngine,
+
     #[cfg(feature = "dylib-wasm-wasmtime")]
     wasmtime: dylib::wasmtime::WasmtimeEngine,
 }
@@ -130,41 +142,21 @@ impl EngineSet {
         type Arch = u32;
 
         // load
-        let bytes = ::std::fs::read(filename.to_std())?;
-        let module = polyasm_map_result(PolytimeWorkModule::decode(&bytes))?;
-        let environment = polyasm_map_result(local_host_bound_environment(
-            Workload::queries(1),
-        ))?;
-
-        // The host provider is fail-closed: PolyASM carries its own runtime,
-        // so the guest reaches the core ABI only through the link stage, and
-        // never through this gateway's asynchronous runtime.
-        let module = polyasm_map_result(
-            module
-                .with_placement_environment(environment)
-                .with_host(CorePortableHost::new()?),
-        )?;
+        let module = self.polytime.load(filename.to_std())?;
 
         // get a module
         //
         // The work table is addressed by numeric identity alone, and a gateway
         // artifact publishes exactly one work, so the identity to serve is the
         // one the artifact carries rather than a symbol resolved here.
-        let template = {
-            let mut ids = module.ids();
-            match ids.next().filter(|_| ids.len() == 0) {
-                Some(id) => polyasm_map_result(module.get(id))?,
-                None => bail!(
-                    InvalidData,
-                    "PolyASM module publishes no single work"
-                ),
-            }
+        let ids = module.ids();
+        let [id] = ids[..] else {
+            bail!(InvalidData, "PolyASM module publishes no single work")
         };
+        let template = module.get(id)?;
 
         // parse the manifest
-        let mut work = polyasm_map_result(
-            template.instantiate_with_workload(Workload::queries(1)),
-        )?;
+        let mut work = template.instantiate()?;
         let route: HttpRoutePatternOwned = work.manifest()?;
 
         // create a handler
@@ -172,11 +164,8 @@ impl EngineSet {
         let key = filename.to_string();
         let handler = move || {
             // cast
-            let mut work: TypedGuestWork<(Arch,), (), _> = template
-                .instantiate_with_workload(Workload::queries(1))
-                .ok()?
-                .typed()
-                .ok()?;
+            let mut work: TypedGuestWork<(Arch,), (), _> =
+                template.instantiate().ok()?.typed().ok()?;
 
             // allocate
             let (virt, phy) =

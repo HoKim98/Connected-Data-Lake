@@ -387,7 +387,7 @@ machine needs a native-width 32-bit or 64-bit integer scalar.
 Both functions live in one Cargo library and one `.poly` module. `polytime`
 names those two lanes `ExecutionLane::EbpfKernel` — defined as a program proven
 `Always<LinuxSafe>` — and `ExecutionLane::EbpfUser`
-([`contrib/polyasm-compiler/src/placement.rs`](../../polyasm-compiler/src/placement.rs)),
+([`contrib/polytime-compiler/src/placement.rs`](../../polytime-compiler/src/placement.rs)),
 so this one pair of proofs is what separates the two candidates in the plan.
 Neither proof says the region *ran*: a candidate is only
 prepared once its runtime is available and — on the kernel path — the loader
@@ -460,7 +460,7 @@ POLYASM_MODULE='target/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly'
 evidence, function count, host and telemetry identity — then one `candidate:`
 line per considered region and one `prepared:` line per prepared region, and
 finally one block per function
-([`contrib/polyasm-cli/src/report.rs`](../../polyasm-cli/src/report.rs)):
+([`contrib/polytime-cli/src/report.rs`](../../polytime-cli/src/report.rs)):
 
 ```text
 function: index=<n> name=<symbol>

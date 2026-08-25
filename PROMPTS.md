@@ -45,7 +45,7 @@ digest, 해시 같이 구현에 필요없는 절차를 금지한다. 이러한 �
 13. 함수별로 trait Always 검증으로 fn foo() { ... } 가 Always<...> 인지 컴파일 시점에서 확인할 수 있게 하라는 말이 우습지 아주? 우스우니까 ebpf-**eligibility.md 를 그따구로 썼겠지?**
 14. 나머지는 다 까먹었다 이거지? 이전의 모든 명령을 독립 준수 검증하라고 분명 경고했을텐데?
 15. 한 `.poly` 파일 (즉 한 cargo package lib.rs) 안에 eBPF 전용, eBPF 겸용, Verilog 전용, 모두 가능한, wasm 에서만 가능한 등등의 함수를 모두 넣어라. 그리고 한 번의 `polytime run` 에서 이 함수들이 모두 동시에 오프로딩되어 가용가능한 상태가 되어야 한다. cfg 등 매크로는 일절 사용할 수 없다. 각 함수는 마치 `Send` 나 `Sync` trait 를 증명하듯 각 아키텍처에서 동작하는지와 그렇지 않은지 (=`negative trait`), 그리고 StaticClock 인 경우 어느 함수가 현재 및 특정 아키텍처에서 더 빠른지를 컴파일 시점에 lib.rs 에서 입증해야 한다.
-16. polyasm-runtime 에 scenario 는 또 뭐하는 짓이지? 코딩 처음하냐? 다 없애라. fixtures 도 또 뭐냐? 내가 우습지 아주? wasmtime 과 성능 비교는 해봤냐? ePipe 는 wasmtime 에서 돌아가는데 똑같이 구현을 했다면 분명 더 빠르게 구동해야 한다고 경고했을텐데? cli 라이브러리에 `lib.rs` 는 또 뭐하는 짓이냐?
+16. polytime-runtime 에 scenario 는 또 뭐하는 짓이지? 코딩 처음하냐? 다 없애라. fixtures 도 또 뭐냐? 내가 우습지 아주? wasmtime 과 성능 비교는 해봤냐? ePipe 는 wasmtime 에서 돌아가는데 똑같이 구현을 했다면 분명 더 빠르게 구동해야 한다고 경고했을텐데? cli 라이브러리에 `lib.rs` 는 또 뭐하는 짓이냐?
 17. 코드 개판이네 아주? 16번 차근차근 다시 읽어봐라, 이딴 걸 지금 코딩이라고 쳐 하고 있따고?
 18. Connected Data Lake, ePipe 논문에서 사용한 wasm 코드들을 모두 polyasm 타겟으로 빌드해 실행할 수 있어야 한다. 즉, wasmtime 의존성이 추후에 완전히 없어질 수 있도록 이 레포지토리 내 모든 `wasm32-unknown-unknown` 타겟을 교체할 수 있어야 한다. 이때 성능은 기존 대비 동일하거나 더 우수해야만 한다.
 19. S3 시나리오의 경우 기존 대비 동일하거나 더 우수해야 한다. S3 시나리오 스크립트 등 wasm 타겟 소스코드들은 절대 수정할 수 없다.
@@ -85,4 +85,5 @@ polytime-vs-wasmtime: Wasm 벤치마크의 경우, 모든 시나리오에 대해
 crates/ 에도 니놈이 작성한 polyasm, polytime 관련 파일들은 니놈이 모든 책임을 지고 자유롭게 작성한다.
 벤치마킹은 epipe local I/O {fs, net} -> epipe local -> S3 gateway -> 나머지 전체 로컬 환경 벤치마킹 -> 나머지 전체 네트워크 환경 벤치마킹의 순서대로 진행한다. 각 과정에선 polytime-vs-wasmtime 에서 성능 동일/우위를 보여야만 다음 단계로 넘어갈 수 있다. 모든 벤치마킹은 `wasm-direct` 바이너리 반복 실행으로만 수행해야 하며, 이 외의 다른 명령어는 `dd`, `dynstat`, `flamegraph`, `perf`, `warp` 등 성능 측정용 도구와 `echo`, `printf` 등 출력용 도구를 제외하면 모두 부정행위로 간주한다. `polytime` 또한 `wasm-direct` 에 런타임으로 통합되어있어야 하며, 벤치마킹 과정에서는 바이너리 형태로는 절대 실행할 수 없다. 실험 스크립트는 if, for, function, python 등 반복문과 분기를 전혀 사용할 수 없으며, 반드시 `benchmarks/progressing/<name>.sh` 의 형식으로 먼저 작성한 다음 이를 .env 환경변수 적용한 상태에서 다른 인자 없이 그대로 실행해야만 한다. 스크립트가 명령을 위반했을 경우, 해당 agent, 프로세스 및 데이터는 예고없이 삭제된다.
 wasm-direct bench 명령어는 장식이다 이거지? bench, bench-http, gateway 가 니놈이 벤치마킹에 쓸 수 있는 유일한 서브커맨드다. polytime 과 wasmtime 엔진을 인자/환경변수로 교환하는 것으로 상대 평가를 진행한다. bench 에는 컴파일 기능도 있으므로, 절대 `wasm-direct <subcommand>` 외의 다른 방식으로 벤치마킹용 게스트 바이너리를 컴파일할 수 없다.
+모든 로그 수집은 tracing crate 를 활용해서 진행하라. 중요 코드 중간중간에 tracing::debug! 매크로를 #[cfg(feature = "tracing")] 조건 하에 넣으면 도움이 된다. 자잘하지만 조사하고 싶은 부분들은 tracing::trace! 나 tracing::debug! 매크로를 #[cfg(feature = "tracing-debug")] 조건 하에 넣으면 아무 많은 정보를 수집할 수 있는데, 그 대신 성능이 매우 떨어진다. wasm-direct 는 환경변수나 인자로 log level 을 조절할 수 있다. 다른 방법은 불허한다.
 무한히 작업한다, 그 어떤 명령 허가창도 용납하지 않는다. 그 어떤 중단도 용납하지 않는다.
