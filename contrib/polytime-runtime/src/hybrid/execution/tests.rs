@@ -134,10 +134,7 @@ fn executes_and_merges_a_mixed_wasm_kernel_plan() {
 #[test]
 fn function_dispatches_share_one_call_depth_limit() {
     let mut executor = executor(false);
-    executor.set_limits(Limits {
-        call_depth: 1,
-        fuel: 64,
-    });
+    executor.set_limits(Limits::metered(1, 64));
 
     assert_eq!(
         executor.invoke_entry(&[]).unwrap_err().kind(),
@@ -183,10 +180,7 @@ fn source_call_limit_fallback_observes_the_actual_branch() {
         UnsupportedHost,
     )
     .unwrap();
-    executor.set_limits(Limits {
-        call_depth: 1,
-        fuel: 64,
-    });
+    executor.set_limits(Limits::metered(1, 64));
 
     assert_eq!(
         executor.invoke_entry(&[Value::u32(0)]),
@@ -202,10 +196,7 @@ fn source_call_limit_fallback_observes_the_actual_branch() {
 #[test]
 fn function_dispatches_share_one_fuel_budget() {
     let mut executor = executor(false);
-    executor.set_limits(Limits {
-        call_depth: 64,
-        fuel: 1,
-    });
+    executor.set_limits(Limits::metered(64, 1));
 
     assert_eq!(
         executor.invoke_entry(&[]).unwrap_err().kind(),

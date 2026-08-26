@@ -221,6 +221,22 @@ impl LaneTargetCost {
         self
     }
 
+    /// Applies [`Self::requiring_region_telemetry`] only when `required`.
+    ///
+    /// Whether a lane must show telemetry before it may be placed on is a
+    /// property of the comparison being run, not of the lane: an engine
+    /// compared against one that compiles unconditionally cannot be the only
+    /// side asked to prove it measured first. The choice therefore reaches
+    /// each lane from the caller instead of being fixed at the definition.
+    #[inline]
+    pub const fn requiring_region_telemetry_when(self, required: bool) -> Self {
+        if required {
+            self.requiring_region_telemetry()
+        } else {
+            self
+        }
+    }
+
     /// Retains a configured equation input as auditable reference evidence.
     ///
     /// Reference-only candidates are never part of an optimal production

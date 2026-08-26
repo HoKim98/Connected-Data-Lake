@@ -27,17 +27,38 @@ use crate::auto::{
 impl AutoPlacement {
     /// Builds the deterministic local configuration used by `polytime auto`.
     pub fn local(workload: Workload) -> Result<Self> {
+        Self::local_requiring_region_telemetry(workload, true)
+    }
+
+    /// Builds the local configuration with the telemetry requirement named.
+    ///
+    /// Passing `false` lets a lane be placed on before it has reported region
+    /// telemetry, which is the behaviour an engine compared against one that
+    /// compiles unconditionally has to be given.
+    pub fn local_requiring_region_telemetry(
+        workload: Workload,
+        region_telemetry: bool,
+    ) -> Result<Self> {
         let board = ::polytime_compiler::emit::FpgaBoard::from_target(
             super::AUTO_FPGA_TARGET,
         )
         .ok_or_else(invalid_module)?;
-        Self::new(board, workload)
+        Self::new_requiring_region_telemetry(board, workload, region_telemetry)
     }
 
     /// Builds one configuration around an explicit board clock contract.
     pub fn new(
         board: ::polytime_compiler::emit::FpgaBoard,
         workload: Workload,
+    ) -> Result<Self> {
+        Self::new_requiring_region_telemetry(board, workload, true)
+    }
+
+    /// Builds one board configuration with the telemetry requirement named.
+    pub fn new_requiring_region_telemetry(
+        board: ::polytime_compiler::emit::FpgaBoard,
+        workload: Workload,
+        region_telemetry: bool,
     ) -> Result<Self> {
         let target = Target::Verilog(board.target().into());
         let mut devices = DeviceInventory::default();
@@ -64,7 +85,7 @@ impl AutoPlacement {
                 2,
                 "internal-wasm-region-v1",
             )
-            .requiring_region_telemetry(),
+            .requiring_region_telemetry_when(region_telemetry),
         );
         model.insert(local_target_cost(Target::Ebpf, PAPER_OFFLOAD_ELAPSED_NS));
         model.insert_lane(
@@ -86,7 +107,7 @@ impl AutoPlacement {
                 "linux-kernel-region-v1",
             )
             .with_abi_bytes_per_visit(KERNEL_PACKET_BYTES_PER_VISIT)
-            .requiring_region_telemetry(),
+            .requiring_region_telemetry_when(region_telemetry),
         );
         model.insert_lane(
             LaneTargetCost::new(
@@ -105,7 +126,7 @@ impl AutoPlacement {
                 2,
                 "internal-user-ebpf-region-v1",
             )
-            .requiring_region_telemetry(),
+            .requiring_region_telemetry_when(region_telemetry),
         );
         model.insert_lane(
             LaneTargetCost::new(
@@ -125,7 +146,7 @@ impl AutoPlacement {
                 2,
                 "dra-ebpf-region-inclusive-v1",
             )
-            .requiring_region_telemetry(),
+            .requiring_region_telemetry_when(region_telemetry),
         );
         model.insert(local_target_cost(
             target.clone(),
@@ -148,7 +169,7 @@ impl AutoPlacement {
                 2,
                 "internal-verilog-region-v1",
             )
-            .requiring_region_telemetry(),
+            .requiring_region_telemetry_when(region_telemetry),
         );
         model.insert_lane(
             LaneTargetCost::new(
@@ -168,7 +189,7 @@ impl AutoPlacement {
                 2,
                 "dra-verilog-region-inclusive-v1",
             )
-            .requiring_region_telemetry(),
+            .requiring_region_telemetry_when(region_telemetry),
         );
         // LANG rule 13: FPGA, DPU, GPU and CXL devices all arrive through the
         // same Kubernetes DRA claim, so each of their compiler targets is
@@ -190,24 +211,31 @@ impl AutoPlacement {
                     2,
                     "dra-accelerator-region-inclusive-v1",
                 )
-                .requiring_region_telemetry(),
+                .requiring_region_telemetry_when(region_telemetry),
             );
         }
         #[cfg(feature = "jit")]
         if let Some(architecture) =
             ::polytime_compiler::target::NativeArchitecture::current()
         {
+            // The Cranelift lane is in-process, so it is the one lane whose
+            // cost this host already knows without observing anything: no
+            // link carries a region to it and no device generation can move
+            // underneath it. Requiring region telemetry made it unreachable
+            // instead of merely unpriced -- telemetry is published only for
+            // regions a disposable query actually visits, so every region a
+            // guest reaches only in its real workload stayed on the
+            // reference-only internal-Wasm candidate forever. It is
+            // registered unmeasured and ties with that candidate, which
+            // `Target::preference` breaks toward native.
             let native = Target::Native(architecture);
             model.insert(local_target_cost(native.clone(), 0));
-            model.insert_lane(
-                LaneTargetCost::new(
-                    ExecutionLane::OtherDevice,
-                    local_target_cost(native, 0),
-                    2,
-                    "internal-cranelift-native",
-                )
-                .requiring_region_telemetry(),
-            );
+            model.insert_lane(LaneTargetCost::new(
+                ExecutionLane::OtherDevice,
+                local_target_cost(native, 0),
+                1,
+                "internal-cranelift-native",
+            ));
         }
         Ok(Self {
             hints: AnalysisHints {

@@ -2,12 +2,17 @@
 
 extern crate alloc;
 
+mod abi;
 mod container;
 mod decode;
 mod hostcall;
+mod lane;
 mod link;
+#[cfg(feature = "interpreter")]
 mod machine;
 mod memory;
+#[cfg(feature = "portable-jit")]
+mod native;
 mod work;
 
 use alloc::vec::Vec;
@@ -38,6 +43,7 @@ pub use self::work::{
 };
 pub use self::{
     hostcall::{HostAdapter, PortableHost, UnsupportedPortableHost},
+    lane::PortableLane,
     memory::{
         PORTABLE_MAX_MEMORY_PAGES, PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES,
         PortableGuestMemory,
@@ -53,12 +59,16 @@ pub(crate) use self::{
 #[derive(Clone, Debug)]
 pub struct PortableArtifact {
     data: Vec<u8>,
+    /// The lane every linked function of this artifact retires on.
+    lane: PortableLane,
     entry: Option<u32>,
     imports: Vec<Id>,
     lifecycle: Option<::polyasm_format::work::Table>,
     pages: u32,
     program: Program,
     read_only: Vec<Range<usize>>,
+    /// Whether placement withholds a lane that has shown no region telemetry.
+    region_telemetry: bool,
 }
 
 impl PortableArtifact {
@@ -116,8 +126,10 @@ impl PortableArtifact {
             data,
             entry,
             imports,
+            lane: PortableLane::default(),
             lifecycle,
             pages,
+            region_telemetry: false,
             program,
             read_only,
         })
@@ -156,6 +168,7 @@ impl PortableArtifact {
         Ok(PortableInstance {
             entry: self.entry,
             host,
+            lane: self.lane,
             memory: Memory::new(
                 memory,
                 self.pages,
@@ -185,7 +198,8 @@ impl PortableArtifact {
             .ok_or_else(invalid)?;
         let mut host = HostAdapter::new(host);
         self.validate_host(&host)?;
-        machine::invoke_remaining(
+        retire(
+            self.lane,
             &self.program,
             memory,
             &mut host,
@@ -193,6 +207,48 @@ impl PortableArtifact {
             args,
             limits,
         )
+    }
+
+    /// Returns whether placement withholds a lane with no region telemetry.
+    #[inline]
+    pub const fn requires_region_telemetry(&self) -> bool {
+        self.region_telemetry
+    }
+
+    /// Returns this artifact with the placement telemetry requirement named.
+    #[inline]
+    pub fn with_region_telemetry(mut self, region_telemetry: bool) -> Self {
+        self.region_telemetry = region_telemetry;
+        self
+    }
+
+    /// Returns this artifact bound to one named execution lane.
+    ///
+    /// An engine that offers the choice sets it here, and a lane this build
+    /// did not compile is refused now rather than substituted later.
+    pub fn with_lane(mut self, lane: PortableLane) -> Result<Self> {
+        self.set_lane(lane)?;
+        Ok(self)
+    }
+
+    /// Binds this artifact to one named execution lane in place.
+    ///
+    /// A domain module carries its own PolyASM image, so an engine that runs
+    /// one derives a second artifact from it rather than using the one the
+    /// caller configured. That derived artifact takes the default lane, which
+    /// in a build carrying both lanes is the switch loop -- so a caller that
+    /// asked for the compiled lane would have had its guest interpreted and
+    /// its time reported under the compiled lane's name. This is how the
+    /// named lane reaches the derived artifact.
+    pub fn set_lane(&mut self, lane: PortableLane) -> Result<()> {
+        self.lane = lane.compiled()?;
+        Ok(())
+    }
+
+    /// Returns the lane every linked function of this artifact retires on.
+    #[inline]
+    pub const fn lane(&self) -> PortableLane {
+        self.lane
     }
 
     #[inline]
@@ -234,6 +290,8 @@ fn has_initialized_data(module: &Module) -> Result<bool> {
 pub struct PortableInstance<M, H> {
     entry: Option<u32>,
     host: H,
+    /// The lane inherited from the artifact this instance was made from.
+    lane: PortableLane,
     memory: Memory<M>,
     program: Program,
 }
@@ -262,7 +320,8 @@ where
         limits: Limits,
     ) -> Result<u64> {
         let entry = self.entry.ok_or_else(invalid)?;
-        machine::invoke(
+        retire(
+            self.lane,
             &self.program,
             &mut self.memory,
             &mut self.host,
@@ -270,6 +329,7 @@ where
             args,
             limits,
         )
+        .map(|(value, _)| value)
     }
 
     fn invoke_record(
@@ -283,7 +343,8 @@ where
             .function_by_record(record)
             .map(|function| function.start)
             .ok_or_else(invalid)?;
-        machine::invoke(
+        retire(
+            self.lane,
             &self.program,
             &mut self.memory,
             &mut self.host,
@@ -291,6 +352,7 @@ where
             args,
             limits,
         )
+        .map(|(value, _)| value)
     }
 
     /// Returns the fixed, permission-checked guest-memory view.
@@ -304,6 +366,51 @@ where
     pub fn memory_mut(&mut self) -> &mut dyn PortableGuestMemory {
         &mut self.memory
     }
+}
+
+/// Retires one linked function on the named lane.
+///
+/// Both lanes are compiled independently, so this is the one place an absent
+/// lane becomes a refusal. Nothing here can answer a lane request with the
+/// other lane: a measurement that did is a measurement of the wrong engine.
+fn retire<M, H>(
+    lane: PortableLane,
+    program: &Program,
+    memory: &mut Memory<M>,
+    host: &mut H,
+    entry: u32,
+    args: &[u64],
+    limits: Limits,
+) -> Result<(u64, u64)>
+where
+    M: FixedMemory,
+    H: PortableHost,
+{
+    match lane.compiled()? {
+        #[cfg(feature = "interpreter")]
+        PortableLane::Interpreter => self::machine::invoke_remaining(
+            program, memory, host, entry, args, limits,
+        ),
+        #[cfg(feature = "portable-jit")]
+        PortableLane::Native => self::native::invoke_remaining(
+            program, memory, host, entry, args, limits,
+        ),
+        // `compiled` above already refused an uncompiled lane, so these two
+        // arms retire nothing -- they exist so that a build carrying one lane
+        // is exhaustive. Each is conditioned on the *other* lane being
+        // present, which leaves a build carrying neither non-exhaustive: that
+        // configuration fails here as `E0004` rather than building into a
+        // runtime that can retire nothing.
+        #[cfg(all(not(feature = "interpreter"), feature = "portable-jit"))]
+        PortableLane::Interpreter => Err(unavailable()),
+        #[cfg(all(not(feature = "portable-jit"), feature = "interpreter"))]
+        PortableLane::Native => Err(unavailable()),
+    }
+}
+
+#[inline]
+fn unavailable() -> Error {
+    Error::new(ErrorKind::LaneUnavailable, u32::MAX, u32::MAX)
 }
 
 fn validate_host_calls(program: &Program, imports: &[Id]) -> Result<()> {
@@ -559,42 +666,5 @@ mod tests {
             ]),
             Ok(Some(Value::f64(-9.5)))
         );
-    }
-}
-
-#[cfg(test)]
-mod probe {
-    #[test]
-    fn decodes_a_named_artifact() {
-        extern crate std;
-        let Ok(path) = std::env::var("POLY_PROBE") else {
-            return;
-        };
-        let bytes = std::fs::read(&path).unwrap();
-        match super::PortableArtifact::decode(&bytes) {
-            Ok(_) => std::println!("PROBE decode ok {path}"),
-            Err(error) => {
-                std::println!("PROBE decode err {path} {error:?}");
-                return;
-            }
-        }
-        let module = super::PolytimeWorkModule::decode(&bytes).unwrap();
-        let ids: alloc::vec::Vec<u32> = module.ids().collect();
-        std::println!("PROBE ids {ids:?}");
-        for id in ids {
-            let template = match module.get(id) {
-                Ok(template) => template,
-                Err(error) => {
-                    std::println!("PROBE get {id} err {error:?}");
-                    continue;
-                }
-            };
-            match template.instantiate() {
-                Ok(_) => std::println!("PROBE instantiate {id} ok"),
-                Err(error) => {
-                    std::println!("PROBE instantiate {id} err {error:?}")
-                }
-            }
-        }
     }
 }

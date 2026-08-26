@@ -10,7 +10,7 @@ use crate::property::{
     rustc_diagnostic_item = "polyasm_require_always"
 )]
 #[inline(never)]
-pub fn __polytime_compiler_require_always<P, Arch, F>(_function: F)
+pub fn __polyasm_compiler_require_always<P, Arch, F>(_function: F)
 where
     P: Property,
     Arch: Architecture,
@@ -26,7 +26,7 @@ where
     rustc_diagnostic_item = "polyasm_require_not_always"
 )]
 #[inline(never)]
-pub fn __polytime_compiler_require_not_always<P, Arch, F>(_function: F)
+pub fn __polyasm_compiler_require_not_always<P, Arch, F>(_function: F)
 where
     P: Property,
     Arch: Architecture,
@@ -41,7 +41,7 @@ where
     rustc_diagnostic_item = "polyasm_require_statement"
 )]
 #[inline(never)]
-pub fn __polytime_compiler_require_statement<P, Arch, T>(value: T) -> T
+pub fn __polyasm_compiler_require_statement<P, Arch, T>(value: T) -> T
 where
     P: Property,
     Arch: Architecture,
@@ -57,7 +57,7 @@ where
     rustc_diagnostic_item = "polyasm_bind_static_clock"
 )]
 #[inline(always)]
-pub fn __polytime_compiler_bind_static_clock<Arch, F, const CYCLES: u64>(
+pub fn __polyasm_compiler_bind_static_clock<Arch, F, const CYCLES: u64>(
     function: F,
 ) -> StaticCallable<F, Arch, CYCLES>
 where
@@ -78,7 +78,7 @@ where
 ///
 /// A function pointer is intentionally not accepted: the compiler must
 /// retain the identity of the callable body it proves.
-pub use __polytime_compiler_require_always as require_always;
+pub use __polyasm_compiler_require_always as require_always;
 
 /// Requires the PolyASM compiler to disprove one property for a concrete
 /// function item or closure.
@@ -88,7 +88,7 @@ pub use __polytime_compiler_require_always as require_always;
 /// concrete reason that `Always<P, Arch>` cannot be derived. A function
 /// pointer is intentionally rejected because it no longer identifies the
 /// body being disproved.
-pub use __polytime_compiler_require_not_always as require_not_always;
+pub use __polyasm_compiler_require_not_always as require_not_always;
 
 /// Requires the PolyASM compiler to prove one property for exactly the
 /// evaluated argument expression.
@@ -113,7 +113,7 @@ pub use __polytime_compiler_require_not_always as require_not_always;
 ///     lhs ^ rhs
 /// });
 /// ```
-pub use __polytime_compiler_require_statement as require_statement;
+pub use __polyasm_compiler_require_statement as require_statement;
 
 /// Requires the PolyASM compiler to bind one exact static schedule to a
 /// concrete function item or closure.
@@ -126,4 +126,4 @@ pub use __polytime_compiler_require_statement as require_statement;
 /// static-clock architecture; select one concrete board architecture
 /// instead. Binding measures a body without running it, so a bound
 /// callable is lowered only where something actually calls it.
-pub use __polytime_compiler_bind_static_clock as bind_static_clock;
+pub use __polyasm_compiler_bind_static_clock as bind_static_clock;

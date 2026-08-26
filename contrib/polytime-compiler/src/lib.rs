@@ -20,7 +20,6 @@ pub mod lower;
 pub mod native;
 mod normalize;
 pub mod partition;
-pub mod performance;
 pub mod placement;
 pub mod target;
 pub mod telemetry;

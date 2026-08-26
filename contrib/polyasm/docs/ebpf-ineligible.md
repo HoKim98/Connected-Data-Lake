@@ -72,14 +72,14 @@ note: PolyASM compiler proof rejected this callable: floating-point values are n
    | ^^^^^^^^^^^^^^^^^^^^^^^^^^^
    = help: the trait `Always<EBPF, Ebpf>` is not implemented for fn item `fn(f32) -> f32 {scale}`
    = note: the compiler derives `Always` for each statement, closure, and function; inspect its source-located proof rejection instead of adding a manual implementation
-note: required by a bound in `polyasm::property::__polytime_compiler_require_always`
+note: required by a bound in `polyasm::property::__polyasm_compiler_require_always`
   --> .../contrib/polyasm/src/property/function.rs:17:8
    |
-13 | pub fn __polytime_compiler_require_always<P, Arch, F>(_function: F)
+13 | pub fn __polyasm_compiler_require_always<P, Arch, F>(_function: F)
    |        --------------------------------- required by a bound in this function
 ...
 17 |     F: Always<P, Arch>,
-   |        ^^^^^^^^^^^^^^^ required by this bound in `__polytime_compiler_require_always`
+   |        ^^^^^^^^^^^^^^^ required by this bound in `__polyasm_compiler_require_always`
 
 For more information about this error, try `rustc --explain E0277`.
 error: could not compile `polyasm-target-case` (lib) due to 1 previous error
@@ -145,7 +145,7 @@ negative `impl !Always<..>` — is refused by coherence with *explicit downstrea
 impls for the compiler-derived PolyASM evidence traits are not permitted*.
 
 **The closing `required by a bound in` note** names
-`__polytime_compiler_require_always`, not `require_always`. The marker you call
+`__polyasm_compiler_require_always`, not `require_always`. The marker you call
 is a `pub use` alias of that item
 ([`property/function.rs`](../src/property/function.rs)) and rustc reports a
 bound where it is written, so the two names are the same function. Nothing is
@@ -287,49 +287,7 @@ a *defers* reason leaves both markers unsatisfied. Generic callables with
 unresolved type arguments are different again: they stay ordinary deferred
 trait obligations until they are instantiated.
 
-## 5. Record a rejection you meant
-
-When ineligibility is intentional, say so in the source and the package builds
-again:
-
-```rust
-use polyasm::property::{EBPF, arch, require_not_always};
-
-fn scale(value: f32) -> f32 {
-    value * 1.5_f32
-}
-
-pub fn prove_portable_fallback() {
-    require_not_always::<EBPF, arch::Ebpf, _>(scale);
-}
-```
-
-`require_not_always` carries the real bound `F: NotAlways<EBPF, arch::Ebpf>`,
-which the compiler satisfies only after finding a concrete rejection in that
-exact body. One body cannot prove both directions, so asking for a negative
-proof of an eligible body is itself an error. This is the second Cargo
-regression, `polyasm_target_reports_unsound_negative_always_diagnostic`:
-
-```rust
-fn add() -> u32 {
-    20_u32 + 22_u32
-}
-
-pub fn reject_unsound_negative_evidence() {
-    require_not_always::<EBPF, arch::Ebpf, _>(add);
-}
-```
-
-It requires these four fragments:
-
-```text
-error[E0277]
-PolyASM cannot prove `NotAlways<EBPF, Ebpf>`
-this code has no compiler-issued negative property evidence
-the normalized callable body satisfies the requested property, so negative evidence would be unsound
-```
-
-## 6. Rejection catalogue
+## 5. Rejection catalogue
 
 These are the reasons you will meet on the eBPF path. *Disproves* means the
 property is concretely refuted, so `require_not_always` now succeeds;
@@ -368,7 +326,7 @@ unspecified byte reinterpretation is rejected everywhere with *PolyASM byte
 conversion requires explicit little or big endian; native or unspecified endian
 is unsupported*. Use `to_le_bytes`/`from_le_bytes` or their big-endian twins.
 
-## 7. Four repairs, before and after
+## 6. Four repairs, before and after
 
 Each pair is real code, and each names its file.
 
@@ -535,7 +493,7 @@ Select the range outside the offloaded function and expose the chosen bytes
 through a fixed guest-memory address, or leave the function on the portable
 lane.
 
-## 8. Ask the bytecode instead of the source
+## 7. Ask the bytecode instead of the source
 
 Once a negative assertion lets the package build, the same rejection is
 available at region granularity:
@@ -593,7 +551,7 @@ because by then the source shape is gone. There are thirteen of them: `Call`,
 block and instruction; use the rustc diagnostic when you need the exact
 expression.
 
-## 9. What a rejection actually costs
+## 8. What a rejection actually costs
 
 Nothing is silently degraded. A rejected function keeps running on the
 fixed-memory portable lane, and its eligible siblings stay candidates for other

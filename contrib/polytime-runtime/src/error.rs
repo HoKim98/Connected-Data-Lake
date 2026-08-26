@@ -1,7 +1,12 @@
 use core::fmt;
 
 /// A PolyASM execution failure category.
+///
+/// The discriminants are explicit because the compiled lane carries a refusal
+/// back from its host shim as one number: a kind whose value moved would be
+/// reported as a different kind entirely.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[repr(u8)]
 pub enum ErrorKind {
     CallDepthExceeded,
     DivisionByZero,
@@ -11,6 +16,7 @@ pub enum ErrorKind {
     InvalidWasm,
     KernelLoaderInfrastructure,
     KernelVerifierRejected,
+    LaneUnavailable,
     MemoryOutOfBounds,
     MemoryReadOnly,
     MemoryUnavailable,
@@ -74,7 +80,8 @@ impl From<Error> for ::wasm_direct_core::error::Error {
             ErrorKind::MemoryUnavailable => CoreErrorKind::OutOfMemory,
             ErrorKind::MemoryReadOnly => CoreErrorKind::PermissionDenied,
             ErrorKind::FuelExhausted => CoreErrorKind::TimedOut,
-            ErrorKind::UnsupportedInstruction
+            ErrorKind::LaneUnavailable
+            | ErrorKind::UnsupportedInstruction
             | ErrorKind::UnsupportedSyscall => CoreErrorKind::Unsupported,
             _ => CoreErrorKind::InvalidData,
         })

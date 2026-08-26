@@ -31,6 +31,7 @@ use polytime_compiler::{
     MetricStream, ModuleId, RegionAssignment, Workload, WorkloadGeometry,
     environment::PlacementEnvironment, target::Target,
 };
+use polyasm_format::syscall::Id;
 use polyasm_format::work::{Role, Work};
 use wasm_direct_core::dylib::{
     abi::{GuestFutureLayout, GuestPoll},
@@ -53,7 +54,7 @@ use crate::{
 
 use crate::portable::{
     PortableArtifact, PortableGuestMemory, PortableHost, PortableInstance,
-    UnsupportedPortableHost,
+    PortableLane, UnsupportedPortableHost,
 };
 
 #[cfg(feature = "compiler")]
@@ -147,10 +148,31 @@ where
         })
     }
 
+    /// Selects the lane every work of this module retires its guest on.
+    ///
+    /// A lane this build did not compile is refused here rather than answered
+    /// by the other lane.
+    pub fn with_lane(mut self, lane: PortableLane) -> Result<Self> {
+        self.artifact = Arc::new(
+            Arc::unwrap_or_clone(self.artifact).with_lane(lane)?,
+        );
+        Ok(self)
+    }
+
     /// Sets deterministic limits applied independently to each role call.
     #[inline]
     pub fn with_limits(mut self, limits: Limits) -> Self {
         self.limits = limits;
+        self
+    }
+
+    /// Sets whether placement withholds a lane with no region telemetry.
+    #[inline]
+    pub fn with_region_telemetry(mut self, region_telemetry: bool) -> Self {
+        self.artifact = Arc::new(
+            Arc::unwrap_or_clone(self.artifact)
+                .with_region_telemetry(region_telemetry),
+        );
         self
     }
 
@@ -174,6 +196,16 @@ where
     ) -> Self {
         self.environment = Some(environment);
         self
+    }
+
+    /// Returns every numeric host call this artifact's code reaches.
+    ///
+    /// A host is installed only when it serves the complete list, so this is
+    /// what an installer inspects before [`PolytimeWorkModule::with_host`]
+    /// refuses one.
+    #[inline]
+    pub fn imports(&self) -> &[Id] {
+        self.artifact.imports()
     }
 
     /// Iterates every execution-authoritative numeric work identity.

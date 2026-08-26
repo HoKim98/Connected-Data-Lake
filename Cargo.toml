@@ -2,10 +2,6 @@
 default-members = ["crates/wasm-direct"]
 exclude = [
     "3rd",
-    # A vendored, cargo-normalized copy of the published
-    # `iceberg-storage-opendal` crate.  It belongs to the nested workspace at
-    # `contrib/indis26-lakehouse-q6`, which patches it in by path.
-    "contrib/indis26-lakehouse-q6/vendor-iceberg-storage-opendal",
     "services/python/__pycache__",
     "services/python/*",
     "services/python-s3/__pycache__",
@@ -22,8 +18,12 @@ members = [
     "contrib/demo-cxl-guest",
     "contrib/demo-cxl-guest-runner",
     "contrib/demo-epipe-guest",
+    "contrib/demo-guest-cpu-only",
+    "contrib/demo-guest-edma-bulk",
+    "contrib/demo-guest-epipe-fs",
+    "contrib/demo-guest-io-race",
+    "contrib/demo-guest-sleep",
     "contrib/epipe-state-model",
-    "contrib/epipe-wamr-runner",
     "contrib/epipe-wasm-guest",
     "contrib/fio-ioengine",
     "contrib/fio-sys",
@@ -43,7 +43,6 @@ members = [
     "contrib/transcriber-rt",
     "crates/*",
     "ebpf/*",
-    "hack/polyasm/epipe-perf-runner",
     "scenarios/*",
     "services/*/*",
 ]
@@ -110,6 +109,7 @@ dynstat = { path = "crates/dynstat" }
 fio-ioengine = { path = "contrib/fio-ioengine" }
 fio-sys = { path = "contrib/fio-sys" }
 polyasm = { path = "contrib/polyasm" }
+polyasm-format = { path = "contrib/polyasm-format" }
 polytime-compiler = { path = "contrib/polytime-compiler" }
 polytime-frontend = { path = "contrib/polytime-frontend" }
 polytime-host = { path = "contrib/polytime-host" }

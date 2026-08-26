@@ -39,7 +39,3 @@ wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = 
     "alloc",
     "foreign-lang-items",
 ] }
-
-[[bench]]
-name = "feriver"
-harness = false

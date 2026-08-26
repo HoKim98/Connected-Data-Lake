@@ -123,6 +123,72 @@ impl Program {
         None
     }
 
+    /// Returns every record this program defines, in table order.
+    #[cfg(feature = "portable-jit")]
+    pub(super) fn records(&self) -> impl Iterator<Item = u32> + '_ {
+        self.functions.iter().map(|function| function.record)
+    }
+
+    /// Returns the record whose body begins at one linked program counter.
+    #[cfg(feature = "portable-jit")]
+    pub(super) fn record_at(&self, start: u32) -> Option<u32> {
+        self.functions
+            .iter()
+            .find(|function| function.start == start)
+            .map(|function| function.record)
+    }
+
+    /// Returns how many records this program defines.
+    ///
+    /// The Cranelift lane gives every record one entry-table slot before it
+    /// lowers anything, because a call whose callee is compiled later still
+    /// needs a stable address to reach it through: mutual recursion has no
+    /// order in which both callees are already compiled.
+    #[cfg(feature = "portable-jit")]
+    pub(super) fn record_count(&self) -> usize {
+        self.functions.len()
+    }
+
+    /// Returns the entry-table slot one record owns.
+    ///
+    /// Records are numbered by the image, not densely, so the slot is the
+    /// record's position in this table rather than the record number itself.
+    #[cfg(feature = "portable-jit")]
+    pub(super) fn record_slot(&self, record: u32) -> Option<usize> {
+        self.functions
+            .iter()
+            .position(|function| function.record == record)
+    }
+
+    /// Returns the record one transfer enters at its first instruction.
+    ///
+    /// A call is a transfer to a whole body, so the compiled lane reaches it
+    /// through that body's single entry point. A transfer landing anywhere
+    /// else inside a record is not that, and answering it with the record's
+    /// entry would run instructions the guest never asked for, so it is left
+    /// unresolved and refused by the caller.
+    #[cfg(feature = "portable-jit")]
+    pub(super) fn record_entered_at(&self, index: u32) -> Option<u32> {
+        self.functions
+            .iter()
+            .find(|function| function.first == index && function.count != 0)
+            .map(|function| function.record)
+    }
+
+    /// Returns one record's decoded body and the program index it starts at.
+    ///
+    /// Every control transfer a decoded instruction names is a program-wide
+    /// index, so a lowering that addresses one body by position needs the
+    /// origin to subtract as much as it needs the slice.
+    #[cfg(feature = "portable-jit")]
+    pub(super) fn body_of(&self, record: u32) -> Option<(u32, &[Instruction])> {
+        let function = self.function_by_record(record)?;
+        let first = function.first as usize;
+        let body =
+            self.instructions.get(first..first + function.count as usize)?;
+        Some((function.first, body))
+    }
+
     /// Returns this function's decoded body.
     #[cfg(test)]
     pub(super) fn body(&self, record: u32) -> &[Instruction] {

@@ -27,15 +27,40 @@ jit = [
     "pinned-memory",
     "polytime-compiler/cranelift",
 ]
+# The 629-opcode switch loop in `portable/machine/control.rs`.
+#
+# A measurement that silently falls back to interpretation measures the
+# interpreter, so the fallback is a compile-time choice before it is a runtime
+# one. With this feature off `portable::machine` is not built, so none of the
+# switch loop's machine code is emitted, and `portable::retire` refuses a
+# request for the interpreter lane with `ErrorKind::LaneUnavailable` instead
+# of answering it on the other lane.
+interpreter = []
 linux-kernel = ["compiler"]
 pinned-memory = []
 portable = ["compiler"]
+# The Cranelift lane for the PolyASM executable ISA.
+#
+# `portable/native.rs` lowers one decoded image record to CLIF, so this is the
+# lane an `interpreter`-free build retires on. Opcode coverage is partial: an
+# opcode with no lowering is refused at compile time with `LaneUnavailable`
+# naming the record and program counter, never answered on another lane.
+portable-jit = [
+    "dep:cranelift-codegen",
+    "dep:cranelift-frontend",
+    "pinned-memory",
+]
 # `std` gates nothing: every host facility arrives through the raw Linux
 # syscalls in `linux.rs` or through `compiler`, `linux-kernel`, `jit`,
 # and `pinned-memory`.
 std = []
 
 [dependencies]
+cranelift-codegen = { workspace = true, features = [
+    "core",
+    "x86",
+], optional = true }
+cranelift-frontend = { workspace = true, features = ["core"], optional = true }
 polyasm = { path = "../polyasm", default-features = false }
 polytime-compiler = { path = "../polytime-compiler", default-features = false, optional = true }
 polyasm-format = { path = "../polyasm-format", default-features = false }
@@ -43,15 +68,6 @@ wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = 
     "alloc",
     "foreign-lang-items",
 ] }
-
-[[bench]]
-name = "wasm_guard"
-harness = false
-required-features = ["compiler"]
-
-[[test]]
-name = "mixed_function_offload"
-required-features = ["linux-kernel"]
 
 [[test]]
 name = "verilog_differential"

@@ -1,6 +1,6 @@
+use crate::portable::abi::canonical_argument;
 use crate::portable::machine::{
     AbiType, ErrorKind, FixedMemory, Id, Instruction, PortableHost, Result,
-    abi::canonical_argument,
     state::{Machine, failure},
     syscall,
 };

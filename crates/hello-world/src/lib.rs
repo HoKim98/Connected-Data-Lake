@@ -64,7 +64,7 @@ pub async fn foo() -> Result<u32> {
             handle.ok().await?.body(body).await
         })
     };
-    server.register(key, route, handler)?;
+    server.register(key, route, handler);
 
     // define a server future
     let server = async move {

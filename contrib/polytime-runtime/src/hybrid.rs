@@ -25,7 +25,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     limits::Limits,
     memory::{DefaultMemory, GuestMemory, MemoryLayout},
-    portable::{DomainMemory, PortableArtifact},
+    portable::{DomainMemory, PortableArtifact, PortableLane},
     syscall::{Host, UnsupportedHost},
     value::Value,
     wasm::WasmArtifact,
@@ -590,6 +590,28 @@ where
     #[inline]
     pub fn set_limits(&mut self, limits: Limits) {
         self.limits = limits;
+    }
+
+    /// Names the lane every PolyASM fallback of this guest retires on.
+    ///
+    /// This executor derives its own artifact from the domain module, so a
+    /// lane named on the artifact the caller holds does not reach it: the
+    /// derived one takes the default, which in a build carrying both lanes is
+    /// the switch loop. An engine that offers the choice must name it here
+    /// too, or every fallback it measures is measured on the other lane and
+    /// reported under this one's name.
+    pub fn set_portable_lane(&mut self, lane: PortableLane) -> Result<()> {
+        let lane = lane.compiled()?;
+        match self.portable.as_mut() {
+            Some(portable) => portable.set_lane(lane),
+            None => Ok(()),
+        }
+    }
+
+    /// Returns the lane a PolyASM fallback of this guest retires on.
+    #[inline]
+    pub fn portable_lane(&self) -> Option<PortableLane> {
+        self.portable.as_ref().map(PortableArtifact::lane)
     }
 
     #[inline]

@@ -19,7 +19,6 @@ export AWS_REGION := env('AWS_REGION', 'us-east-1')
 ## Benchmark
 export BENCHMARK_BUCKET := env('BENCHMARK_BUCKET', 'warp-benchmark-bucket')
 export BENCHMARK_PREFIX := env('BENCHMARK_PREFIX', '')
-export BENCHMARK_TARGET_DIR := env('BENCHMARK_TARGET_DIR', './target/experiments')
 export INFLUXDB3_AUTH_TOKEN := env('INFLUXDB3_AUTH_TOKEN', '')
 export INFLUXDB3_BUCKET := env('INFLUXDB3_BUCKET', 'benchmark-test')
 
@@ -63,9 +62,6 @@ _cargo COMMAND *ARGS:
     @# just _service_etcd
     @# just _service_valkey
     @cargo {{ COMMAND }} {{ ARGS }}
-
-_cargo_build_artifact PATH *ARGS: install-dev
-    @just _cargo_run build -Z 'unstable-options' --artifact-dir "{{ PATH }}" --profile production {{ ARGS }}
 
 _cargo_build_wasip2 *ARGS:
     @just _cargo "+nightly build --target 'wasm32-wasip2'" {{ ARGS }}
@@ -171,40 +167,13 @@ _valkey_init:
 # Core Functions
 
 bench-module *ARGS: install-dev
-    @numactl -N 0 just _cargo_run "run --package 'wasm-direct' --profile 'production'" -- bench \
+    @numactl -N 0 just _cargo_run "run --package 'wasm-direct' --profile 'bench'" -- bench \
         --features 'std' \
         --target 'x86_64-unknown-linux-gnu' --target 'wasm32-unknown-unknown' \
         {{ ARGS }}
 
 bench-s3:
     @./hack/benchmark.sh
-
-build-benchmark-artifacts: install-dev
-    # Build an HTTP gateway
-    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct --no-default-features --features bench
-
-    # Build `dynstat`
-    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package dynstat
-
-build-benchmark-artifacts-s3-services: build-benchmark-artifacts
-    # Build all S3 modules
-    @find ./services/s3/ -name Cargo.toml -type f -exec \
-        just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --features 'std' --manifest-path '{}' --target wasm32-unknown-unknown \;
-
-build-benchmark-artifacts-scenarios: build-benchmark-artifacts
-    # Build an HTTP server module (get)
-    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-get-http-server --features std
-    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-get-http-server --features std --target wasm32-unknown-unknown
-
-    # Build an HTTP server module (log-filter)
-    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-http-server --features std
-    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-http-server --features std --target wasm32-unknown-unknown
-    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-pipe --features std
-    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-pipe --features std --target wasm32-unknown-unknown
-
-    # Build a local program
-    just _cargo_build_artifact "{{ BENCHMARK_TARGET_DIR }}" --package wasm-direct-scenario-log-filter-local
-
 
 build-s3-services *ARGS: install-dev
     @find ./services/s3/ -name Cargo.toml -type f -exec \
@@ -220,12 +189,8 @@ dev *ARGS: install-dev
 dev-bench *ARGS: install-dev
     @clear
     @just _cargo_run "build --package 'hello-world'"
-    # @just _cargo_run "build --package 'hello-world' --target '$(uname -m)-unknown-none'"
     @just _cargo_run "build --package 'hello-world' --target '$(uname -m)-unknown-$(uname -s | tr '[:upper:]' '[:lower:]')-musl'"
     @just _cargo_run "build --package 'hello-world' --target 'wasm32-unknown-unknown'"
-    @just _cargo_run "run --package 'hello-world-runner'"
-    # @just _cargo_run "build --package 'wasm-direct-core' --profile 'bench' --benches --features 'builtins-extra,standalone'"
-    # @numactl --physcpubind=47 --membind=0 just _cargo_run "bench -p wasm-direct-core --features 'builtins-extra,standalone'" {{ ARGS }}
 
 dev-clippy: install-dev
     just _cargo_run "clippy --package 'wasm-direct-core' --no-default-features"
@@ -278,27 +243,19 @@ polyasm-target-build:
         --target polyasm-unknown-unknown
 
 polyasm-target-run: polyasm-target-build
-    @cargo build --locked \
-        --package polyasm-cli \
-        --no-default-features \
+    @cargo run --locked \
+        --package polytime-cli \
+        --bin polytime \
         --features hosted,jit,pinned-memory \
-        --bin polytime
-    @./target/debug/polytime validate \
-        target/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly
-    @./target/debug/polytime run \
-        target/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly \
-        --show-placement
+        -- run "${CARGO_TARGET_DIR:-./target}/polyasm-unknown-unknown/debug/polyasm_cargo_example.poly"
 
 polyasm-target-test:
     @cargo test --locked \
-        --package polyasm-cli \
-        --no-default-features \
-        --features hosted,jit,pinned-memory \
-        --test cargo_recovery \
-        -- --nocapture --test-threads=1
+        --package polytime-cli \
+        --features hosted,jit,pinned-memory
 
 validate-polyasm:
-    @./hack/polyasm/validate.sh
+    @just --justfile ./hack/polyasm/Justfile all
 
 # Development Environment Functions
 

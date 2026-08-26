@@ -96,7 +96,11 @@ where
         #[cfg(feature = "compiler")]
         if let Some(domain) = domain {
             let demand = demand.ok_or_else(missing_demand_bounds)?;
-            let mut placement = AutoPlacement::local(workload)?;
+            let mut placement =
+                AutoPlacement::local_requiring_region_telemetry(
+                    workload,
+                    artifact.requires_region_telemetry(),
+                )?;
             // A caller-supplied environment is complete: it carries the host
             // identity, the DRA inventory and every telemetry observation the
             // solve may read. Merging it into the default would silently mix
@@ -137,6 +141,12 @@ where
                 }
                 _ => return Err(missing_demand_bounds()),
             };
+            // The executor derived its own artifact from the domain module,
+            // so the lane the caller named on `artifact` has to be carried
+            // across. Without this the derived artifact keeps the default,
+            // and in a build carrying both lanes every PolyASM fallback runs
+            // on the switch loop under the compiled lane's name.
+            executor.set_portable_lane(artifact.lane())?;
             if let Some(clock) = measurement_clock {
                 if !matches!(demand, WorkDemandState::Conservative(_)) {
                     return Err(missing_demand_bounds());

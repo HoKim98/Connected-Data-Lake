@@ -236,9 +236,13 @@ where
                 };
                 let portable =
                     self.portable.as_ref().ok_or_else(invalid_module)?;
+                // The flag is carried, never re-derived: `fuel` here is
+                // this invocation's remainder, and a lane that read the
+                // number would meter a guest the engine configured not to.
                 let limits = Limits {
                     call_depth: self.limits.call_depth - depth - 1,
                     fuel: *fuel,
+                    metered: self.limits.metered,
                 };
                 let clock = self
                     .measurement

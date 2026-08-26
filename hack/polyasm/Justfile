@@ -1,0 +1,300 @@
+# Copyright (c) 2026 Ho Kim (ho.kim@ulagbulag.io). All rights reserved.
+# Use of this source code is governed by a GPL-3-style license that can be
+# found in the LICENSE file.
+
+# The PolyASM validation gate. `just all` -- the default -- proves the whole
+# implementation; every other recipe is one zone of that proof and runs alone
+# against the tree a previous `clean` opened. The gate measures nothing: a
+# number belongs to `benchmarks/progressing/<name>.sh`, which drives the
+# `wasm-direct` subcommands instead.
+
+# Every value is an environment variable holding its literal default, so the
+# gate runs with no argument and no `.env` at all.
+set working-directory := '../..'
+set dotenv-load
+set export := true
+
+ROOT := justfile_directory() / '..' / '..'
+TARGET := env('POLYASM_VALIDATE_TARGET', 'polyasm-unknown-unknown')
+TOOLCHAIN := env('POLYASM_VALIDATE_TOOLCHAIN', 'polyasm-stage1')
+SCRATCH := env('POLYASM_VALIDATE_SCRATCH', '/tmp')
+STALE_GLOB := env('POLYASM_VALIDATE_STALE_GLOB', 'polyasm-validation.*')
+ROUTER_GLOB := env('POLYASM_VALIDATE_ROUTER_GLOB', 's3-router-*')
+RUN_MODE := env('POLYASM_VALIDATE_RUN_MODE', '700')
+ENGINES := env('POLYASM_VALIDATE_ENGINES', 'ebpf interpreter wasm')
+HOST := env('POLYASM_VALIDATE_HOST', '127.0.0.1')
+EDMA_KIND := env('POLYASM_VALIDATE_EDMA_KIND', 'io-uring')
+STEP_TIMEOUT := env('POLYASM_VALIDATE_STEP_TIMEOUT', '300s')
+STATUS_OK := env('POLYASM_VALIDATE_STATUS_OK', '200')
+STATUS_NONE := env('POLYASM_VALIDATE_STATUS_NONE', '204')
+SAMPLE_COUNT := env('POLYASM_VALIDATE_SAMPLES', '1')
+LOG_PATTERN := env('POLYASM_VALIDATE_LOG_PATTERN', '%5Ekeep%20')
+S3_KEY := env('POLYASM_VALIDATE_S3_KEY', 'username')
+S3_DATETIME := env('POLYASM_VALIDATE_S3_DATETIME', '20260824T000000Z')
+TIMEOUT_MS := env('POLYASM_VALIDATE_TIMEOUT_MS', '30000')
+THREADS := env('POLYASM_VALIDATE_THREADS', '1')
+CALL_DEPTH := env('POLYASM_VALIDATE_CALL_DEPTH', '512')
+FUEL := env('POLYASM_VALIDATE_FUEL', '100000000')
+PORT := env('POLYASM_VALIDATE_PORT', '39777')
+GATEWAY_POLLS := env('POLYASM_VALIDATE_GATEWAY_POLLS', '120')
+POLL_SECONDS := env('POLYASM_VALIDATE_GATEWAY_POLL_SECONDS', '1')
+W3_RESULT := env('POLYASM_VALIDATE_W3_RESULT', '2')
+PORTABLE := env('POLYASM_VALIDATE_PORTABLE', 'Wasm')
+W3_TARGETS := env('POLYASM_VALIDATE_W3_TARGETS', 'ebpf xdp wasm rust native:x86_64 native:aarch64 native:riscv64 verilog:xilinx-zynq-7000-100mhz verilog:xilinx-alveo-u250-250mhz verilog:intel-agilex-300mhz')
+W3_LANE := env('POLYASM_VALIDATE_W3_LANE', '^candidate: .*available=true .*lane=\([A-Za-z]*\) .*-total-ns=\([0-9]*\) .*')
+LANE_COUNT := env('POLYASM_VALIDATE_LANE_COUNT', '4')
+CORE_FEATURES := env('POLYASM_VALIDATE_CORE_FEATURES', 'wasm-direct-core/builtins-fs,wasm-direct-core/object,wasm-direct-core/regex')
+
+# Validation owns one tree: `run` is this run's scratch, `native` and `guest`
+# are warm Cargo caches, and every earlier artifact goes before a zone starts.
+BUILD_ROOT := env('POLYASM_VALIDATE_BUILD_ROOT', ROOT / 'target')
+WORK := env('POLYASM_VALIDATE_WORK', BUILD_ROOT / 'polyasm-validation')
+
+# The compiled guests, in build order. The gateway serves the HTTP subset.
+MODULES := env('POLYASM_VALIDATE_MODULES', 'polyasm_cargo_example wasm_direct_scenario_get_http_server wasm_direct_scenario_log_filter_http_server wasm_direct_service_s3_root_get wasm_direct_service_s3_root_post wasm_direct_service_s3_bucket_delete wasm_direct_service_s3_bucket_get wasm_direct_service_s3_bucket_head wasm_direct_service_s3_bucket_put wasm_direct_service_s3_object_delete wasm_direct_service_s3_object_get wasm_direct_service_s3_object_head wasm_direct_service_s3_object_post wasm_direct_service_s3_object_put hello_world')
+SERVED := env('POLYASM_VALIDATE_SERVED', 'wasm_direct_scenario_get_http_server wasm_direct_scenario_log_filter_http_server wasm_direct_service_s3_root_get wasm_direct_service_s3_root_post wasm_direct_service_s3_bucket_delete wasm_direct_service_s3_bucket_get wasm_direct_service_s3_bucket_head wasm_direct_service_s3_bucket_put wasm_direct_service_s3_object_delete wasm_direct_service_s3_object_get wasm_direct_service_s3_object_head wasm_direct_service_s3_object_post wasm_direct_service_s3_object_put')
+SCENARIOS := env('POLYASM_VALIDATE_SCENARIOS', 'wasm-direct-scenario-get-http-server wasm-direct-scenario-hello-ws wasm-direct-scenario-log-filter-http-server wasm-direct-scenario-log-filter-pipe demo-epipe-guest indis26-lakehouse-q6-guest hello-world')
+LOCAL := env('POLYASM_VALIDATE_LOCAL', 'wasm-direct-scenario-hello-epipe wasm-direct-scenario-hello-nvme wasm-direct-scenario-log-filter-local')
+
+# One prelude every zone opens with. A zone builds only the modules it goes on
+# to run, so a failed run is the whole verdict and no separate ledger exists.
+PRELUDE := '''
+set -euo pipefail
+cd -- "${ROOT}"
+export CARGO_INCREMENTAL="0"
+export CARGO_TARGET_DIR="${WORK}/native"
+RUN="${WORK}/run"; STAGE1="${WORK}/guest"
+NATIVE="${CARGO_TARGET_DIR}/debug"; GUEST="${STAGE1}/${TARGET}/debug"
+POLYTIME="${NATIVE}/polytime"
+GATEWAY="${RUN}/gateway"; CLIENT="${RUN}/client"
+MODULE_DIR="${RUN}/modules"; WORKDIR="${RUN}/work"
+SECRET="${WORKDIR}/data/kms/${S3_KEY}"
+SAMPLES=(--samples "${SAMPLE_COUNT}")
+COMMON=(--addr "${HOST}:${PORT}" --s3-access-key "${S3_KEY}"
+    --s3-secret-key-file "${SECRET}" --s3-datetime "${S3_DATETIME}"
+    --timeout-ms "${TIMEOUT_MS}")
+function built() { [ -f "$1" ] && [ -s "$1" ] && [ ! -L "$1" ]; }
+# A step polled forever never returns, so each runs under a bound; a function
+# is bounded per command, not whole, which would orphan a reaped PID.
+function bounded() {
+    [ "$(type -t "$1")" != 'function' ] || { "$@"; return; }
+    timeout -k "${STEP_TIMEOUT}" "${STEP_TIMEOUT}" "$@"
+}
+# `ran` is a functional execution and reports no duration.
+function ran() {
+    local MODULE="$1"; shift
+    bounded "$@"; printf 'ran\t%s\n' "${MODULE##*/}"
+}
+function request() { local MODULE="$1"; shift
+    ran "${MODULE}" "${CLIENT}" bench-http "${COMMON[@]}" "$@"
+}
+'''
+
+# Everything the gate deletes lives under `${WORK}`, so widening that name
+# widens an `rm -rf`: only a normalised absolute path two components deep is
+# accepted, and anything else ends the zone before a single file is removed.
+GUARD := '''
+case "${WORK}" in */ | *//* | *'/../'* | */.. | *[][*?]*) exit 70 ;; esac
+case "${WORK}" in /*/*) ;; *) exit 70 ;; esac
+for GLOB in "${STALE_GLOB}" "${ROUTER_GLOB}"; do
+    case "${GLOB}" in [!A-Za-z0-9]*) exit 70 ;; esac
+done
+'''
+
+
+# The whole gate, in the only order its zones can hold.
+all: clean crate-tests cli bytecode portability scenarios guests gateway
+    @printf 'PolyASM validation passed.\n'
+
+# Discards every earlier artifact and opens this run's scratch.
+clean:
+    #!/usr/bin/env bash
+    {{ GUARD }}
+    {{ PRELUDE }}
+    mkdir -p -- "${WORK}"; exec 8>"${WORK}/lock"; flock 8
+    find "${SCRATCH}" -maxdepth 1 -type d -user "$(id -u)" \
+        -name "${STALE_GLOB}" -exec rm -rf -- {} +
+    # A relocated build root strands the previous tree under its old parent, so
+    # the work basename is swept everywhere except at its configured path.
+    WORK_NAME="$(basename -- "${WORK}")"
+    for STALE in "${BUILD_ROOT}" "${ROOT}/target" "$(dirname -- "${WORK}")"; do
+        [ ! -d "${STALE}" ] || find "${STALE}" -mindepth 1 -maxdepth 1 \
+            \( -name "${STALE_GLOB}" -o -name "${ROUTER_GLOB}" \
+               -o -name "${WORK_NAME}" \) \
+            ! -path "${WORK}" -exec sudo -n rm -rf -- {} +
+    done
+    # A `.poly` older than its toolchain is codegen a later zone would run.
+    # Only trees this gate owns are swept: `${BUILD_ROOT}` is shared.
+    for STALE in "${WORK}" "${ROOT}/target"; do
+        [ ! -d "${STALE}" ] || sudo -n find "${STALE}" -type f -name '*.poly' -delete
+    done
+    sudo -n rm -rf -- "${RUN}"
+    for DIR in "${NATIVE}" "${GUEST}"; do
+        [ ! -d "${DIR}" ] || find "${DIR}" -mindepth 1 -maxdepth 1 -type f \
+            -exec sudo -n rm -f -- {} +
+    done
+    mkdir -m "${RUN_MODE}" -p "${RUN}"
+
+# The compiler, runtime, format and host suites. No guest toolchain is needed,
+# so they open the run and report before any guest step can hold them up.
+crate-tests: clean
+    #!/usr/bin/env bash
+    {{ PRELUDE }}
+    cargo test --locked -p polytime-compiler --features cranelift,std
+    cargo test --locked -p polytime-runtime --features jit,linux-kernel,portable,std
+    cargo test --locked -p polyasm-format --features compiler-private
+    cargo test --locked -p polytime-frontend
+    # `epipe-runtime` is the only feature supplying `EpipeRunHostRaw`, so the
+    # host ABI is built under it as well as tested under plain `runtime`.
+    cargo test --locked -p polytime-host --features runtime --lib
+    cargo build --locked -p polytime-host --features epipe-runtime
+
+# The `polytime` CLI LANG.md 14 requires: one `.poly` runs like a `wasmtime`
+# module. The gate drives it for behaviour only.
+cli: clean
+    #!/usr/bin/env bash
+    {{ PRELUDE }}
+    cargo build --locked -p polytime-cli --bin polytime \
+        --features hosted,jit,pinned-memory
+
+# One emitted module runs on every engine the runtime carries.
+bytecode: cli
+    #!/usr/bin/env bash
+    {{ PRELUDE }}
+    HELLO="${RUN}/hello.poly"
+    "${POLYTIME}" hello -o "${HELLO}"
+    built "${HELLO}"
+    for ENGINE in ${ENGINES}; do
+        ran "${HELLO}" "${POLYTIME}" run "${HELLO}" --engine "${ENGINE}"
+    done
+
+# W3 is one proof, not a trade: one C unit emits every Tier-1 artifact,
+# architecture and board, then the same bytes run pinned to the portable lane
+# and placed. An emission lost, a mute pinned run or a non-minimal route fails.
+portability: cli
+    #!/usr/bin/env bash
+    {{ PRELUDE }}
+    W3="${RUN}/w3.poly"; PLACE="${RUN}/w3.placement"; PINNED="${RUN}/w3.pinned"
+    printf '%b' "uint32_t w3(void) \173 return ${W3_RESULT}; \175" >"${RUN}/w3.c"
+    "${POLYTIME}" compile-c "${RUN}/w3.c" -o "${W3}"
+    built "${W3}"
+    for EMIT in ${W3_TARGETS}; do
+        "${POLYTIME}" emit "${W3}" --target "${EMIT}" -o "${RUN}/emit.${EMIT//:/-}"
+    done
+    [ "$(find "${RUN}" -name 'emit.*' -size +0c | wc -l)" \
+        -eq "$(printf '%s\n' ${W3_TARGETS} | wc -l)" ]
+    function pin() { bounded "${POLYTIME}" run "$1" --engine "${PORTABLE,,}" >"${PINNED}"; }
+    function place() { bounded "${POLYTIME}" run "$1" --show-placement >"${PLACE}"; }
+    ran "${W3}" pin "${W3}"; [ "$(cat -- "${PINNED}")" = "${W3_RESULT}" ]
+    ran "${W3}" place "${W3}"
+    mapfile -t LANES < <(sed -n "s/${W3_LANE}/\2 \1/p" "${PLACE}" | sort -n)
+    [ "${#LANES[@]}" -eq "${LANE_COUNT}" ]
+    [ "${LANES[0]%% *}" -lt "$(printf '%s\n' "${LANES[@]}" | sed -n "s/ ${PORTABLE}\$//p")" ]
+    grep -q -- '^placement: .*proof=ExhaustiveFixedCharge optimal=true ' "${PLACE}"
+    grep -q -- "^routed: .*outcome=offload .*lane=${LANES[0]#* } " "${PLACE}"
+    grep -q -- " fallback_regions=0 " "${PLACE}"
+    [ "$(tail -1 -- "${PLACE}")" = "${W3_RESULT}" ]
+    printf 'portable\t%s\t%s\t%s\n' "${W3##*/}" "${#LANES[@]}" "${LANES[*]}"
+
+# Pure compilability of every scenario source against the PolyASM target and
+# against the host. Nothing here produces an artifact the gate runs.
+scenarios: clean
+    #!/usr/bin/env bash
+    {{ PRELUDE }}
+    for SCENARIO in ${SCENARIOS}; do
+        CARGO_TARGET_DIR="${STAGE1}" cargo "+${TOOLCHAIN}" check --locked \
+            --no-default-features --target "${TARGET}" -p "${SCENARIO}"
+    done
+    for SCENARIO in ${LOCAL}; do
+        CARGO_TARGET_DIR="${STAGE1}" cargo "+${TOOLCHAIN}" check --locked \
+            -p "${SCENARIO}"
+    done
+
+# Guests build one package at a time: a shared invocation would let one
+# package's feature resolution decide another's.
+guests: cli scenarios
+    #!/usr/bin/env bash
+    {{ PRELUDE }}
+    for NAME in ${MODULES}; do
+        CARGO_TARGET_DIR="${STAGE1}" cargo "+${TOOLCHAIN}" build --locked \
+            --target "${TARGET}" -p "${NAME//_/-}"
+    done
+    for NAME in ${MODULES}; do built "${GUEST}/${NAME}.poly"; done
+    EXAMPLE="${GUEST}/polyasm_cargo_example.poly"
+    ran "${EXAMPLE}" "${POLYTIME}" run "${EXAMPLE}" --interpreter
+
+# The gateway serves every HTTP guest through the integrated Polytime engine,
+# and one client asserts the status and body each route owes.
+gateway: guests
+    #!/usr/bin/env bash
+    {{ PRELUDE }}
+    cargo build --locked -p wasm-direct --bin wasm-direct \
+        --no-default-features --features "dylib-polytime,${CORE_FEATURES}"
+    ln -f -- "${NATIVE}/wasm-direct" "${GATEWAY}"
+    cargo build --locked -p wasm-direct --bin wasm-direct \
+        --no-default-features --features "bench-http,${CORE_FEATURES}"
+    ln -f -- "${NATIVE}/wasm-direct" "${CLIENT}"
+    mkdir -p "${MODULE_DIR}" "${WORKDIR}/data/buckets/${S3_KEY}" \
+        "${WORKDIR}/data/kms" "${WORKDIR}/data/objects"
+    for NAME in ${SERVED}; do ln -f "${GUEST}/${NAME}.poly" "${MODULE_DIR}/"; done
+    printf '%b' "password" >"${SECRET}"
+    printf '%b' "keep one\ndrop\nkeep two\n" >"${RUN}/log.input"
+    printf '%b' "keep one\nkeep two\n" >"${RUN}/log.output"
+    printf '%b' "object payload\n" >"${RUN}/object"
+    printf '%b' "<Delete><Object><Key>second</Key></Object></Delete>" \
+        >"${RUN}/delete.xml"
+    GATEWAY_PID=''
+    function stop_gateway() {
+        [ -z "${GATEWAY_PID}" ] || sudo -n kill -TERM -- "-${GATEWAY_PID}" 2>/dev/null || true
+        [ -z "${GATEWAY_PID}" ] || wait "${GATEWAY_PID}" 2>/dev/null || true
+        GATEWAY_PID=''
+    }
+    trap stop_gateway EXIT HUP INT TERM
+    (cd "${WORKDIR}" && exec setsid sudo -n "${GATEWAY}" gateway \
+        --addr "${HOST}:${PORT}" --max-local-threads "${THREADS}" \
+        --watcher-dir "${MODULE_DIR}" --edma-kind "${EDMA_KIND}" \
+        --polytime-call-depth "${CALL_DEPTH}" --polytime-fuel "${FUEL}") \
+        >"${RUN}/gateway.log" 2>&1 &
+    GATEWAY_PID=$!
+    # The listener opens before the watcher has admitted a single module, so a
+    # bound connect proves nothing: readiness is a module answering its route.
+    READY=0
+    for _ in $(seq 1 "${GATEWAY_POLLS}"); do
+        if "${CLIENT}" bench-http "${COMMON[@]}" --method GET --path / \
+            --expected-status "${STATUS_OK}" "${SAMPLES[@]}" >/dev/null 2>&1
+        then
+            READY=1; break
+        fi
+        sleep "${POLL_SECONDS}"
+    done
+    [ "${READY}" -eq 1 ]
+    request "${GUEST}/wasm_direct_scenario_get_http_server.poly" \
+        --method GET --path "/scenario/get/wasm?path=${RUN}/object" \
+        --expected-body "${RUN}/object" --expected-status "${STATUS_OK}" "${SAMPLES[@]}"
+    request "${GUEST}/wasm_direct_scenario_log_filter_http_server.poly" \
+        --method POST --path "/scenario/log-filter/wasm?pattern=${LOG_PATTERN}" \
+        --body "${RUN}/log.input" --expected-body "${RUN}/log.output" \
+        --expected-status "${STATUS_OK}" "${SAMPLES[@]}"
+    S3="${GUEST}/wasm_direct_service_s3"
+    request "${S3}_root_get.poly" --method GET --path / \
+        --expected-status "${STATUS_OK}" "${SAMPLES[@]}"
+    request "${S3}_bucket_put.poly" --method PUT --path /bucket \
+        --expected-status "${STATUS_OK}" "${SAMPLES[@]}"
+    request "${S3}_bucket_head.poly" --method HEAD --path /bucket \
+        --expected-status "${STATUS_OK}" "${SAMPLES[@]}"
+    request "${S3}_bucket_get.poly" --method GET --path /bucket \
+        --expected-status "${STATUS_OK}" "${SAMPLES[@]}"
+    request "${S3}_object_put.poly" --method PUT --path /bucket/object \
+        --body "${RUN}/object" --expected-status "${STATUS_OK}" "${SAMPLES[@]}"
+    request "${S3}_object_head.poly" --method HEAD --path /bucket/object \
+        --expected-status "${STATUS_OK}" "${SAMPLES[@]}"
+    request "${S3}_object_get.poly" --method GET --path /bucket/object \
+        --expected-body "${RUN}/object" --expected-status "${STATUS_OK}" "${SAMPLES[@]}"
+    request "${S3}_object_post.poly" --method POST --path '/bucket/second?uploads' \
+        --body "${RUN}/object" --expected-status "${STATUS_OK}" "${SAMPLES[@]}"
+    request "${S3}_object_delete.poly" --method DELETE --path /bucket/object \
+        --expected-status "${STATUS_NONE}" "${SAMPLES[@]}"
+    request "${S3}_root_post.poly" --method POST --path '/bucket?delete' \
+        --body "${RUN}/delete.xml" --expected-status "${STATUS_OK}" "${SAMPLES[@]}"
+    request "${S3}_bucket_delete.poly" --method DELETE --path /bucket \
+        --expected-status "${STATUS_NONE}" "${SAMPLES[@]}"

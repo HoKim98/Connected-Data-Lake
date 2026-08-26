@@ -3,16 +3,10 @@ use crate::portable::machine::{
     PortableHost, Program, Result,
 };
 
-pub(super) const LINK_REGISTER_SENTINEL: u32 = u32::MAX;
-pub(super) const POINTER_BYTES: usize = 8;
-pub(super) const STACK_POINTER: usize = 30;
-
-#[derive(Copy, Clone)]
-pub(super) enum ResultRegister {
-    None,
-    Float(AbiType),
-    Integer(AbiType),
-}
+pub(super) use crate::portable::abi::{
+    LINK_REGISTER_SENTINEL, POINTER_BYTES, ResultRegister, STACK_POINTER,
+    failure,
+};
 
 pub(super) struct Machine<'a, M, H> {
     pub(crate) call_depth: u32,
@@ -22,6 +16,8 @@ pub(super) struct Machine<'a, M, H> {
     pub(crate) fuel: u64,
     pub(crate) host: &'a mut H,
     pub(crate) lr: u32,
+    /// Whether this machine spends `fuel`, as the engine configured it.
+    pub(crate) metered: bool,
     pub(crate) memory: &'a mut Memory<M>,
     /// Program-wide index of the instruction to retire next.
     pub(crate) ip: u32,
@@ -139,7 +135,3 @@ pub(super) fn address(instruction: &Instruction, function: u32) -> Result<u32> {
     })
 }
 
-#[inline]
-pub(super) fn failure(kind: ErrorKind, function: u32, pc: u32) -> Error {
-    Error::new(kind, function, pc)
-}

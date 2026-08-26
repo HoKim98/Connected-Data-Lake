@@ -1,3 +1,4 @@
+#![feature(decl_macro)]
 #![feature(option_get_or_try_insert_with)]
 
 #[cfg(feature = "bench")]
@@ -5,7 +6,9 @@ mod bench;
 #[cfg(feature = "bench-http")]
 mod bench_http;
 mod gateway;
+mod guest;
 mod pipe;
+mod run;
 mod watcher;
 
 use clap::{Parser, Subcommand};
@@ -29,6 +32,7 @@ enum Command {
     BenchHttp(self::bench_http::Builder),
     Gateway(self::gateway::Builder),
     Pipe(self::pipe::Builder),
+    Run(self::run::Builder),
 }
 
 fn main() {
@@ -43,6 +47,7 @@ fn main() {
         Command::BenchHttp(args) => args.handle(rt),
         Command::Gateway(args) => args.handle(rt),
         Command::Pipe(args) => args.handle(rt),
+        Command::Run(args) => args.handle(rt),
     };
 
     // handle an error

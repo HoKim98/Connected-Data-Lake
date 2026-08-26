@@ -8,7 +8,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     limits::Limits,
     memory::{self, DefaultMemory, GuestMemory, MemoryLayout, PAGE_SIZE},
-    portable::{DomainMemory, PortableArtifact},
+    portable::{DomainMemory, PortableArtifact, PortableLane},
     syscall::{Host, SyscallBuffer, SyscallRequest, UnsupportedHost},
     value::Value,
 };
@@ -74,6 +74,27 @@ where
             module,
             portable,
         })
+    }
+
+    /// Names the lane every PolyASM fallback of this module retires on.
+    ///
+    /// The artifact this interpreter derives from the module is a second
+    /// artifact, so a lane named on the one an engine holds does not reach
+    /// it and it would keep the default -- the switch loop, wherever both
+    /// lanes are compiled. A fallback measured that way is measured on the
+    /// other lane and reported under this one's name.
+    pub fn set_portable_lane(&mut self, lane: PortableLane) -> Result<()> {
+        let lane = lane.compiled()?;
+        match self.portable.as_mut() {
+            Some(portable) => portable.set_lane(lane),
+            None => Ok(()),
+        }
+    }
+
+    /// Returns the lane a PolyASM fallback of this module retires on.
+    #[inline]
+    pub fn portable_lane(&self) -> Option<PortableLane> {
+        self.portable.as_ref().map(PortableArtifact::lane)
     }
 
     fn execute(
@@ -466,9 +487,13 @@ where
                     let portable = self.portable.as_ref().ok_or_else(|| {
                         Error::new(ErrorKind::InvalidModule, function_index, pc)
                     })?;
+                    // The flag is carried, never re-derived: `self.fuel`
+                    // is this invocation's remainder, so an unmetered guest
+                    // would look metered the moment one instruction retired.
                     let limits = Limits {
                         call_depth: self.limits.call_depth - depth - 1,
                         fuel: self.fuel,
+                        metered: self.limits.metered,
                     };
                     let (bits, fuel) = portable.invoke_domain_record(
                         &mut self.memory,
@@ -976,6 +1001,198 @@ mod tests {
         module
     }
 
+    /// One domain module whose PolyASM fallback carries an unlowered opcode.
+    ///
+    /// `Xrotl32` has no Cranelift lowering, so the two lanes part on this
+    /// body:
+    /// the switch loop runs it and the compiled lane refuses it. That is what
+    /// makes the lane the derived artifact actually retired on observable.
+    fn unlowered_portable_module() -> Module {
+        let mut module = Module::new(1);
+        module.push_function(explicit_function(
+            "a-entry",
+            vec![],
+            Some(ValueType::U64),
+            vec![ValueType::U64],
+            vec![
+                Instruction::call(ValueType::U64, 0, 0, 0, 1),
+                Instruction::return_(ValueType::U64, 0),
+            ],
+        ));
+        module.push_function(explicit_function(
+            "b-portable",
+            vec![],
+            Some(ValueType::U64),
+            vec![],
+            vec![Instruction::portable_fallback(1)],
+        ));
+
+        let i64 = AbiParam::normal(ScalarType::I64);
+        let mut image = Image::new(0);
+        image.push_function(defined_portable(
+            "a-entry",
+            vec![],
+            vec![i64],
+            vec![
+                InstructionRecord::new(ExecutableOpcode::Xone, 2, 1, vec![0])
+                    .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                    .unwrap(),
+            ],
+        ));
+        image.push_function(defined_portable(
+            "b-portable",
+            vec![],
+            vec![i64],
+            vec![
+                InstructionRecord::new(
+                    ExecutableOpcode::Xrotl32,
+                    3,
+                    1,
+                    vec![0, 0],
+                )
+                .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Xone, 2, 1, vec![0])
+                    .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                    .unwrap(),
+            ],
+        ));
+        module.push_section(executable::encode(&image).unwrap());
+        module
+    }
+
+    #[test]
+    fn a_named_lane_reaches_the_artifact_the_module_derives() {
+        // The interpreter derives its own artifact from the module, so a lane
+        // named on the artifact an engine holds does not reach it. Left at the
+        // default, a build carrying both lanes retires every fallback on the
+        // switch loop -- and answers a caller who asked for the compiled lane
+        // with interpreted time under the compiled lane's name.
+        //
+        // Each arm runs only where its lane was compiled, so this checks the
+        // one lane an interpreter-free or a switch-loop-only build has and
+        // both where both are present.
+        for (lane, expected) in [
+            (PortableLane::Interpreter, Ok(Some(Value::u64(1)))),
+            (PortableLane::Native, Err(ErrorKind::LaneUnavailable)),
+        ] {
+            if !lane.is_compiled() {
+                continue;
+            }
+            let module = unlowered_portable_module();
+            let memory = LinearMemory::new(module.memory_pages()).unwrap();
+            let mut interpreter =
+                Interpreter::with_parts(&module, memory, UnsupportedHost)
+                    .unwrap();
+            interpreter.set_portable_lane(lane).unwrap();
+            assert_eq!(interpreter.portable_lane(), Some(lane));
+            assert_eq!(
+                interpreter.invoke_entry(&[]).map_err(|error| error.kind()),
+                expected,
+            );
+        }
+    }
+
+    /// One module whose PolyASM fallback retires more instructions than the
+    /// budget a domain call threads into it.
+    fn long_portable_module() -> Module {
+        let mut module = Module::new(1);
+        module.push_function(explicit_function(
+            "a-entry",
+            vec![],
+            Some(ValueType::U64),
+            vec![ValueType::U64],
+            vec![
+                Instruction::call(ValueType::U64, 0, 0, 0, 1),
+                Instruction::return_(ValueType::U64, 0),
+            ],
+        ));
+        module.push_function(explicit_function(
+            "b-portable",
+            vec![],
+            Some(ValueType::U64),
+            vec![],
+            vec![Instruction::portable_fallback(1)],
+        ));
+
+        let i64 = AbiParam::normal(ScalarType::I64);
+        let mut image = Image::new(0);
+        image.push_function(defined_portable(
+            "a-entry",
+            vec![],
+            vec![i64],
+            vec![
+                InstructionRecord::new(ExecutableOpcode::Xone, 2, 1, vec![0])
+                    .unwrap(),
+                InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                    .unwrap(),
+            ],
+        ));
+        let mut body = Vec::new();
+        for _ in 0..8 {
+            body.push(
+                InstructionRecord::new(ExecutableOpcode::Xone, 2, 1, vec![0])
+                    .unwrap(),
+            );
+        }
+        body.push(
+            InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                .unwrap(),
+        );
+        image.push_function(defined_portable(
+            "b-portable",
+            vec![],
+            vec![i64],
+            body,
+        ));
+        module.push_section(executable::encode(&image).unwrap());
+        module
+    }
+
+    #[test]
+    fn an_unmetered_budget_survives_the_remainder_a_domain_call_threads() {
+        // A domain call hands its callee the budget it has left, so a lane
+        // deciding whether to meter from that number meters every guest an
+        // engine configured not to meter: the remainder is never the sentinel
+        // the engine set. The flag is what survives the threading.
+        //
+        // This is the whole path rather than one lowering in isolation --
+        // a domain function retires instructions, calls its PolyASM fallback,
+        // and the fallback retires more of them than the number it was
+        // handed. `an_unbounded_budget_emits_no_charge_at_all` proves the
+        // emitted body carries no charge; this proves the flag still says so
+        // by the time that body is compiled.
+        let module = long_portable_module();
+        for (metered, expected) in [
+            (false, Ok(Some(Value::u64(1)))),
+            (true, Err(ErrorKind::FuelExhausted)),
+        ] {
+            for lane in [PortableLane::Interpreter, PortableLane::Native] {
+                if !lane.is_compiled() {
+                    continue;
+                }
+                let memory = LinearMemory::new(module.memory_pages()).unwrap();
+                let mut interpreter =
+                    Interpreter::with_parts(&module, memory, UnsupportedHost)
+                        .unwrap();
+                interpreter.set_portable_lane(lane).unwrap();
+                interpreter.set_limits(Limits {
+                    call_depth: 8,
+                    fuel: 4,
+                    metered,
+                });
+                assert_eq!(
+                    interpreter
+                        .invoke_entry(&[])
+                        .map_err(|error| error.kind()),
+                    expected,
+                    "lane {lane:?} metered {metered}",
+                );
+            }
+        }
+    }
+
     fn portable_call_module() -> Module {
         let mut module = Module::new(1);
         module.push_function(explicit_function(
@@ -1137,19 +1354,13 @@ mod tests {
         let mut interpreter =
             Interpreter::with_parts(&module, memory, UnsupportedHost).unwrap();
 
-        interpreter.set_limits(Limits {
-            call_depth: 2,
-            fuel: 7,
-        });
+        interpreter.set_limits(Limits::metered(2, 7));
         assert_eq!(
             interpreter.invoke_entry(&[]).unwrap_err().kind(),
             ErrorKind::FuelExhausted
         );
 
-        interpreter.set_limits(Limits {
-            call_depth: 2,
-            fuel: 8,
-        });
+        interpreter.set_limits(Limits::metered(2, 8));
         assert_eq!(interpreter.invoke_entry(&[]), Ok(Some(Value::u64(42))));
     }
 
@@ -1160,19 +1371,13 @@ mod tests {
         let mut interpreter =
             Interpreter::with_parts(&module, memory, UnsupportedHost).unwrap();
 
-        interpreter.set_limits(Limits {
-            call_depth: 1,
-            fuel: 8,
-        });
+        interpreter.set_limits(Limits::metered(1, 8));
         assert_eq!(
             interpreter.invoke_entry(&[]).unwrap_err().kind(),
             ErrorKind::CallDepthExceeded
         );
 
-        interpreter.set_limits(Limits {
-            call_depth: 2,
-            fuel: 8,
-        });
+        interpreter.set_limits(Limits::metered(2, 8));
         assert_eq!(interpreter.invoke_entry(&[]), Ok(Some(Value::u64(42))));
     }
 
@@ -1183,19 +1388,13 @@ mod tests {
         let mut interpreter =
             Interpreter::with_parts(&module, memory, UnsupportedHost).unwrap();
 
-        interpreter.set_limits(Limits {
-            call_depth: 2,
-            fuel: 9,
-        });
+        interpreter.set_limits(Limits::metered(2, 9));
         assert_eq!(
             interpreter.invoke_entry(&[]).unwrap_err().kind(),
             ErrorKind::CallDepthExceeded
         );
 
-        interpreter.set_limits(Limits {
-            call_depth: 3,
-            fuel: 9,
-        });
+        interpreter.set_limits(Limits::metered(3, 9));
         assert_eq!(interpreter.invoke_entry(&[]), Ok(Some(Value::u64(42))));
     }
 

@@ -365,7 +365,11 @@ impl Future for EPipeWorkHandle<'_> {
         match this.epipe.poll(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(result) => {
-                this.ret.write(result);
+                if result.is_ok() {
+                    this.ret.close()
+                } else {
+                    this.ret.write(result)
+                }
                 Poll::Ready(())
             }
         }

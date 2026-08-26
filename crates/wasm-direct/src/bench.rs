@@ -7,8 +7,6 @@ use std::{
 };
 
 use clap::Parser;
-#[cfg(feature = "dylib-polytime")]
-use wasm_direct_dylib_polytime as polytime;
 use criterion::{Bencher, Criterion};
 use jiff::SignedDuration;
 use pprof::criterion::{Output, PProfProfiler};
@@ -26,8 +24,10 @@ use wasm_direct_core::{
     result::Result,
     runtime::LocalRuntime,
 };
+#[cfg(feature = "dylib-polytime")]
+use wasm_direct_dylib_polytime as polytime;
 
-use crate::watcher::{ModuleType, validate_filename};
+use crate::{guest::dispatch, watcher::validate_filename};
 
 fn cleanup() -> Result<()> {
     // execute a command
@@ -187,6 +187,7 @@ impl EngineSetBuilder {
             oneshot,
             #[cfg(feature = "dylib-polytime")]
             polytime,
+            #[cfg(feature = "dylib-wasm-wasmtime")]
             wasmtime,
         } = self;
 
@@ -206,6 +207,7 @@ impl EngineSetBuilder {
             polytime: polytime.build()?,
             profile,
             rt: rt.build_local()?,
+            #[cfg(feature = "dylib-wasm-wasmtime")]
             wasmtime: wasmtime.build()?,
         })
     }
@@ -310,27 +312,47 @@ impl EngineSet {
     #[cfg(feature = "dylib-polytime")]
     fn bench_polytime(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
         // load
-        let module = self.polytime.load(&filename)?;
+        let mut module = self.polytime.load(&filename)?;
 
         // instantiate ahead of the measurement
         //
-        // The work table is addressed by numeric identity alone, and a guest
-        // artifact publishes exactly one work, so the identity to run is the
-        // one the artifact carries rather than a symbol resolved here.
-        let ids = module.ids();
-        let [id] = ids[..] else {
-            bail!(InvalidData, "PolyASM module publishes no single work")
-        };
-        let instance = module.get(id)?.instantiate()?.typed()?;
+        // A PolyASM artifact publishes one work per offloadable graph unit, so
+        // every published identity is measured in turn rather than the module
+        // being refused for carrying more than one.
+        for id in module.ids() {
+            // price every lane on one discarded representative query
+            //
+            // An unmeasured placement leaves every region on its reference-only
+            // internal-Wasm candidate, so the guest criterion times would never
+            // reach a compiled lane at all. This query is run and thrown away
+            // before the timed closure exists.
+            let mut measurement: TypedGuestWork<(), (), _> =
+                module.measure(id)?.typed()?;
+            self.rt.block_on(async { measurement().await })?;
+            // Completion is guest execution too, so it is deferred into the
+            // runtime for the same reason the query above is:
+            // `complete_lane_measurement` runs the guest's real `Dealloc` role
+            // and then measures every demanded region the run never reached.
+            // Both execute guest bodies, and a host call in one of them
+            // needing a work context aborts the process rather than returning
+            // an error.
+            let measured = self
+                .rt
+                .block_on(async { measurement.complete_lane_measurement() })?;
+            drop(measurement);
+            module.publish(&measured)?;
 
-        // call
-        //
-        // PolyASM deleted `export` and `import`, so a work carries neither a
-        // namespace nor a name: the artifact addresses its work table by
-        // numeric identity alone.
-        let file = filename.file_name().unwrap().to_string_lossy();
-        let id = format!("{id:#010x}");
-        self.bench_with(&file, "", &id, instance);
+            let instance = module.get(id)?.instantiate()?.typed()?;
+
+            // call
+            //
+            // PolyASM deleted `export` and `import`, so a work carries neither a
+            // namespace nor a name: the artifact addresses its work table by
+            // numeric identity alone.
+            let file = filename.file_name().unwrap().to_string_lossy();
+            let id = format!("{id:#010x}");
+            self.bench_with(&file, "", &id, instance);
+        }
         Ok(())
     }
 
@@ -340,7 +362,6 @@ impl EngineSet {
         rt: WasmRuntimeType,
     ) -> Result<()> {
         match rt {
-            // WasmRuntimeType::Wamr => self.bench_wasm_wamr(filename),
             #[cfg(feature = "wasmer-compiler-cranelift")]
             WasmRuntimeType::WasmerCranelift => {
                 let backend = dylib::wasmer::WasmerBackend::Cranelift;
@@ -360,41 +381,6 @@ impl EngineSet {
             WasmRuntimeType::Wasmtime => self.bench_wasm_wasmtime(filename),
         }
     }
-
-    // fn bench_wasm_wamr(
-    //     &mut self,
-    //     filename: ::std::path::PathBuf,
-    // ) -> Result<()> {
-    //     let engine: WamrRuntime<u32> = WamrRuntime::try_default()?;
-    //     let path = filename.to_string_lossy();
-    //     let module = engine.load(&path)?;
-
-    //     for symbol in module.symbols() {
-    //         if self
-    //             .namespace
-    //             .as_ref()
-    //             .is_some_and(|re| !re.is_match(&symbol.namespace))
-    //             || self
-    //                 .name
-    //                 .as_ref()
-    //                 .is_some_and(|re| !re.is_match(&symbol.name))
-    //         {
-    //             continue;
-    //         }
-
-    //         let Symbol { namespace, name } = symbol;
-    //         let template = module.get(namespace.clone(), name.clone())?;
-    //         let mut pool = template.create_pool_wasm32();
-    //         let instance = self
-    //             .rt
-    //             .block_on(async move { pool.instantiate().await })?
-    //             .typed()?;
-
-    //         let id = filename.file_name().unwrap().to_string_lossy();
-    //         self.bench_with(&id, &namespace, &name, instance)
-    //     }
-    //     Ok(())
-    // }
 
     #[cfg(feature = "dylib-wasm-wasmer")]
     fn bench_wasm_wasmer(
@@ -485,7 +471,6 @@ impl EngineSet {
 /// An enumeration for supported WebAssembly runtimes.
 #[derive(Copy, Clone, Debug, Parser)]
 enum WasmRuntimeType {
-    // Wamr,
     #[cfg(feature = "wasmer-compiler-cranelift")]
     WasmerCranelift,
     #[cfg(feature = "wasmer-compiler-llvm")]
@@ -501,7 +486,6 @@ impl FromStr for WasmRuntimeType {
 
     fn from_str(s: &str) -> Result<Self> {
         match s {
-            // "wamr" => Ok(Self::Wamr),
             #[cfg(feature = "wasmer-compiler-cranelift")]
             "wasmer-cranelift" => Ok(Self::WasmerCranelift),
             #[cfg(feature = "wasmer-compiler-llvm")]
@@ -565,53 +549,17 @@ impl Builder {
         } = self;
 
         // build packages
-        let mut dir = None;
+        let mut temp = None;
         if files.is_empty() {
-            // create an artifact directory
-            let dir = dir.get_or_try_insert_with(TempDir::new)?;
-
-            // build a command
-            let mut command = Command::new("cargo");
-            if let Some(toolchain) = &toolchain {
-                command.arg(format!("+{toolchain}"));
+            temp = crate::guest::Build {
+                artifact_dir: None,
+                features: features.as_deref(),
+                package: &package,
+                profile: &profile,
+                target: &target,
+                toolchain: toolchain.as_deref(),
             }
-            command
-                .arg("-Z")
-                .arg("unstable-options")
-                .arg("build")
-                .arg("--artifact-dir")
-                .arg(dir.path())
-                .arg("--profile")
-                .arg(&profile);
-
-            if let Some(features) = &features {
-                command.arg("--features");
-                command.arg(features);
-            }
-
-            for package in &package {
-                command.arg("--package");
-                command.arg(package);
-            }
-            for target in &target {
-                command.arg("--target");
-                command.arg(target);
-            }
-
-            // execute
-            let status = command.status()?;
-            if !status.success() {
-                exit(status.code().unwrap_or_default())
-            }
-
-            // apply
-            for entry in fs::read_dir(dir.path())? {
-                let entry = entry?;
-                let path = entry.path();
-                if validate_filename(&path).is_some() {
-                    files.push(path)
-                }
-            }
+            .run(&mut files)?
         }
 
         // create engines
@@ -619,26 +567,17 @@ impl Builder {
 
         // start benchmarking
         for filename in files {
-            match validate_filename(&filename) {
-                Some(ModuleType::Native) => engine.bench_native(filename)?,
-                Some(ModuleType::Polyasm) => cfg_select! {
-                    feature = "dylib-polytime" => {
-                        engine.bench_polytime(filename)?
-                    },
-                    _ => bail!(
-                        InvalidData,
-                        "this build has no engine for the module: {}",
-                        "polyasm",
-                    ),
-                },
-                Some(ModuleType::Wasm) => engine.bench_wasm(filename, wasm)?,
-                None => bail!(
-                    InvalidData,
-                    "unsupported path: {}",
-                    filename.display()
-                ),
-            }
+            let Some(ty) = validate_filename(&filename) else {
+                bail!(InvalidData, "unsupported path: {}", filename.display())
+            };
+            dispatch!(
+                ty,
+                engine.bench_native(filename)?,
+                engine.bench_polytime(filename)?,
+                engine.bench_wasm(filename, wasm)?,
+            )
         }
+        drop(temp);
         Ok(())
     }
 }

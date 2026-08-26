@@ -840,10 +840,7 @@ fn fuel_stops_a_wasm_loop() {
         .invoke_entry(
             &[],
             &mut memory,
-            Limits {
-                call_depth: 8,
-                fuel: 16,
-            },
+            Limits::metered(8, 16),
         )
         .unwrap_err();
     assert_eq!(error.kind(), crate::ErrorKind::FuelExhausted);

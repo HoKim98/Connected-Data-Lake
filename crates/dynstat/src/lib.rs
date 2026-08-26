@@ -14,14 +14,6 @@ pub const CLOCK_ID: &str = "CLOCK_MONOTONIC_RAW";
 
 const NANOS_PER_SECOND: u64 = 1_000_000_000;
 
-/// Returns the exact source bytes compiled into this linked dynstat library.
-///
-/// Evidence drivers compare this library-owned copy with an independently
-/// embedded copy and the repository file before accepting timing records.
-pub fn embedded_source_bytes() -> &'static [u8] {
-    include_bytes!("lib.rs")
-}
-
 /// A completed integer-nanosecond trial observation.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TrialTiming {
@@ -204,12 +196,6 @@ mod tests {
     fn public_contract_is_versioned_and_explicit() {
         assert_eq!(TRIAL_SCHEMA, "dynstat-trial-v1");
         assert_eq!(CLOCK_ID, "CLOCK_MONOTONIC_RAW");
-    }
-
-    #[test]
-    fn linked_library_embeds_its_exact_source_bytes() {
-        assert_eq!(embedded_source_bytes(), include_bytes!("lib.rs"));
-        assert!(!embedded_source_bytes().is_empty());
     }
 
     #[test]

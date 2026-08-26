@@ -412,6 +412,45 @@ where
         Ok(())
     }
 
+    /// Returns the one range covering every non-writable byte, or none.
+    ///
+    /// A compiled body tests this hull inline and reaches the exact answer
+    /// only for a store that falls inside it. A guest with no non-writable
+    /// data has no hull, and then no test is emitted at all: this is a
+    /// PolyASM semantic that WebAssembly has no counterpart for -- every
+    /// linear byte is writable there and read-only data is an ordinary
+    /// segment -- so a guest that does not use it must not pay for it.
+    #[cfg(feature = "portable-jit")]
+    pub(super) fn read_only_hull(&self) -> Option<Range<usize>> {
+        let first = self.read_only.first()?;
+        let last = self.read_only.last()?;
+        Some(first.start..last.end)
+    }
+
+    /// Returns whether one linear-memory extent is non-writable.
+    ///
+    /// This is the exact test `write` performs, reached from compiled code
+    /// only for a store the inline hull test could not answer.
+    #[cfg(feature = "portable-jit")]
+    pub(super) fn refuses_write(&self, offset: usize, len: usize) -> bool {
+        match offset.checked_add(len) {
+            Some(end) => self.is_read_only(&(offset..end)),
+            None => true,
+        }
+    }
+
+    /// Records that a compiled body wrote the stack from `offset` upward.
+    ///
+    /// The switch loop lowers this mark on every stack write it performs, so
+    /// the next `reset_stack` zeroes exactly what the last call dirtied. A
+    /// compiled body writes the stack itself and reports the lowest offset it
+    /// reached once, on the way out, rather than through this method on every
+    /// store.
+    #[cfg(feature = "portable-jit")]
+    pub(super) fn mark_stack_dirty(&mut self, offset: usize) {
+        self.stack_dirty = self.stack_dirty.min(offset.min(self.stack.len()));
+    }
+
     pub(super) fn reset_stack(&mut self, function: u32, pc: u32) -> Result<()> {
         self.check_identity(function, pc)?;
         self.stack[self.stack_dirty..].fill(0);
@@ -427,6 +466,23 @@ where
     #[inline]
     pub(super) const fn stack_pointer(&self) -> u64 {
         PORTABLE_STACK_TOP
+    }
+
+    /// Returns the host address of byte zero of the private stack.
+    ///
+    /// A compiled body resolves guest addresses itself, so it needs the same
+    /// two windows `region` resolves through rather than one call per access.
+    #[cfg(feature = "portable-jit")]
+    #[inline]
+    pub(super) fn stack_base_mut_ptr(&mut self) -> *mut u8 {
+        self.stack.as_mut_ptr()
+    }
+
+    /// Returns the private-stack byte length.
+    #[cfg(feature = "portable-jit")]
+    #[inline]
+    pub(super) fn stack_len(&self) -> usize {
+        self.stack.len()
     }
 
     pub(super) fn load_little(

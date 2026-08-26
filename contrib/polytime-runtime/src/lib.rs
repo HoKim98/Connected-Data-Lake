@@ -62,6 +62,7 @@ pub use polytime_compiler::{
     DemandEvidence, GlobalPlacementEvidence, MeasuredDemandSnapshot,
     MeasuredRegionCounter, MetricStream, ModuleId, RegionTelemetryIdentity,
     RegionTelemetrySample, Workload, WorkloadGeometry,
+    environment::PlacementEnvironment,
 };
 
 pub use self::{
@@ -78,7 +79,7 @@ pub use self::{
         HostAdapter as PortableHostAdapter, PORTABLE_MAX_MEMORY_PAGES,
         PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES, PolytimeWork,
         PolytimeWorkTemplate, PolytimeWorkModule, PortableArtifact,
-        PortableGuestMemory, PortableHost, PortableInstance,
+        PortableGuestMemory, PortableHost, PortableInstance, PortableLane,
         UnsupportedPortableHost, WorkHost,
     },
     syscall::{Host, SyscallBuffer, SyscallRequest, UnsupportedHost},

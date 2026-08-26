@@ -38,7 +38,3 @@ wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = 
     "foreign-lang-items",
 ] }
 
-[dev-dependencies]
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
-    "edma-blocking",
-] }

@@ -32,6 +32,7 @@ pub fn disassemble(module: &Module) -> String {
                         image.functions().len(),
                         image.data().len(),
                     );
+                    executable_image(&mut output, &image);
                 } else {
                     output.push_str("poly.executable invalid\n");
                 }
@@ -234,6 +235,44 @@ pub fn disassemble(module: &Module) -> String {
         output.push_str("}\n");
     }
     output
+}
+
+/// Writes the executable image's own instruction stream.
+///
+/// The graph a Rust guest carries is one `PortableFallback` per function, so
+/// the module disassembly above says nothing about what such a guest actually
+/// executes. The image body is that program, and a reader who cannot see it
+/// cannot tell an offloaded region from an interpreted one.
+fn executable_image(output: &mut String, image: &crate::executable::Image) {
+    for (index, function) in image.functions().iter().enumerate() {
+        let _ = write!(
+            output,
+            "image {index} {} linkage={:?} conv={:?} params={} returns={}",
+            function.name(),
+            function.linkage(),
+            function.call_conv(),
+            function.params().len(),
+            function.returns().len(),
+        );
+        match function.syscall_id() {
+            Some(syscall) => {
+                let _ = writeln!(output, " syscall={syscall}");
+                continue;
+            }
+            None => {
+                let _ = writeln!(output, " bytes={}", function.code_size());
+            }
+        }
+        let mut pc = 0_u32;
+        for instruction in function.instructions() {
+            let _ = write!(output, "  {pc:04}: {:?}", instruction.opcode());
+            for operand in instruction.operands() {
+                let _ = write!(output, " {operand:02x}");
+            }
+            output.push('\n');
+            pc += u32::from(instruction.advance());
+        }
+    }
 }
 
 fn register(output: &mut String, register: u16) {

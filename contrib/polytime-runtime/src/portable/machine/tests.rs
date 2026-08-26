@@ -241,10 +241,7 @@ fn executes_predecoded_integer_program() {
             &mut host,
             0,
             &[],
-            Limits {
-                call_depth: 8,
-                fuel: 16
-            },
+            Limits::metered(8, 16),
         )
         .unwrap(),
         42
@@ -531,7 +528,7 @@ fn host_call_canonicalizes_descriptor_widths_in_both_directions() {
         ],
     );
     assert_eq!(
-        super::abi::canonical_argument(AbiType::I16, u64::MAX),
+        crate::portable::abi::canonical_argument(AbiType::I16, u64::MAX),
         u16::MAX as u64,
     );
 }
@@ -602,10 +599,7 @@ fn fuel_and_trap_fail_closed() {
             &mut host,
             0,
             &[],
-            Limits {
-                call_depth: 1,
-                fuel: 1
-            },
+            Limits::metered(1, 1),
         )
         .unwrap_err()
         .kind(),

@@ -9,7 +9,7 @@ use wasm_direct_core::{
 const MAP_ANONYMOUS: usize = 0x20;
 const MAP_FIXED_NOREPLACE: usize = 0x10_0000;
 const MAP_PRIVATE: usize = 0x02;
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "portable-jit"))]
 const PROT_EXEC: usize = 0x04;
 const PROT_READ: usize = 0x01;
 const PROT_WRITE: usize = 0x02;
@@ -23,7 +23,7 @@ pub(crate) struct VirtualMemory {
 
 impl VirtualMemory {
     /// Maps one anonymous read-write region at an arbitrary address.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "portable-jit"))]
     #[inline]
     pub(crate) fn anonymous(len: usize) -> Result<Self> {
         Self::map(::core::ptr::null_mut(), len, false)
@@ -89,7 +89,7 @@ impl VirtualMemory {
     }
 
     /// Converts this writable mapping into an immutable executable mapping.
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "portable-jit"))]
     pub(crate) fn into_executable(self) -> Result<ExecutableMemory> {
         // SAFETY: the mapping is exclusively owned and the transition removes
         // WRITE while adding EXEC, preserving write-xor-execute.
@@ -159,13 +159,13 @@ impl Drop for VirtualMemory {
 }
 
 /// One immutable executable mapping produced by a W^X transition.
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "portable-jit"))]
 pub(crate) struct ExecutableMemory {
     len: usize,
     ptr: NonNull<MaybeUninit<u8>>,
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "portable-jit"))]
 impl fmt::Debug for ExecutableMemory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExecutableMemory")
@@ -175,7 +175,7 @@ impl fmt::Debug for ExecutableMemory {
     }
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "portable-jit"))]
 impl Buf for ExecutableMemory {
     type Item = MaybeUninit<u8>;
 
@@ -190,7 +190,7 @@ impl Buf for ExecutableMemory {
     }
 }
 
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "portable-jit"))]
 impl Drop for ExecutableMemory {
     fn drop(&mut self) {
         // SAFETY: this type uniquely owns this mapping until drop.
@@ -204,19 +204,19 @@ unsafe impl Send for VirtualMemory {}
 // SAFETY: shared access exposes only immutable bytes.
 unsafe impl Sync for VirtualMemory {}
 // SAFETY: executable bytes are immutable after the W^X transition.
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "portable-jit"))]
 unsafe impl Send for ExecutableMemory {}
 // SAFETY: executable bytes are immutable after the W^X transition.
-#[cfg(feature = "jit")]
+#[cfg(any(feature = "jit", feature = "portable-jit"))]
 unsafe impl Sync for ExecutableMemory {}
 
 #[derive(Copy, Clone)]
 enum Syscall {
-    #[cfg(all(feature = "jit", target_os = "linux", target_arch = "riscv64"))]
+    #[cfg(all(any(feature = "jit", feature = "portable-jit"), target_os = "linux", target_arch = "riscv64"))]
     FlushInstructionCache,
     Mlock,
     Mmap,
-    #[cfg(feature = "jit")]
+    #[cfg(any(feature = "jit", feature = "portable-jit"))]
     Mprotect,
     Munmap,
 }
@@ -225,7 +225,7 @@ enum Syscall {
 const fn syscall_number(syscall: Syscall) -> usize {
     match syscall {
         Syscall::Mmap => 9,
-        #[cfg(feature = "jit")]
+        #[cfg(any(feature = "jit", feature = "portable-jit"))]
         Syscall::Mprotect => 10,
         Syscall::Munmap => 11,
         Syscall::Mlock => 149,
@@ -246,7 +246,7 @@ const fn syscall_number(syscall: Syscall) -> usize {
         Syscall::FlushInstructionCache => 259,
         Syscall::Munmap => 215,
         Syscall::Mmap => 222,
-        #[cfg(feature = "jit")]
+        #[cfg(any(feature = "jit", feature = "portable-jit"))]
         Syscall::Mprotect => 226,
         Syscall::Mlock => 228,
     }
@@ -274,7 +274,7 @@ fn syscall_result(result: isize) -> Result<()> {
     }
 }
 
-#[cfg(all(feature = "jit", target_os = "linux", target_arch = "aarch64"))]
+#[cfg(all(any(feature = "jit", feature = "portable-jit"), target_os = "linux", target_arch = "aarch64"))]
 fn synchronize_instruction_cache(
     ptr: NonNull<MaybeUninit<u8>>,
     len: usize,
@@ -328,7 +328,7 @@ fn synchronize_instruction_cache(
     Ok(())
 }
 
-#[cfg(all(feature = "jit", target_os = "linux", target_arch = "riscv64"))]
+#[cfg(all(any(feature = "jit", feature = "portable-jit"), target_os = "linux", target_arch = "riscv64"))]
 fn synchronize_instruction_cache(
     ptr: NonNull<MaybeUninit<u8>>,
     len: usize,
@@ -354,7 +354,7 @@ fn synchronize_instruction_cache(
     syscall_result(result)
 }
 
-#[cfg(all(feature = "jit", target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(any(feature = "jit", feature = "portable-jit"), target_os = "linux", target_arch = "x86_64"))]
 #[inline]
 fn synchronize_instruction_cache(
     _: NonNull<MaybeUninit<u8>>,

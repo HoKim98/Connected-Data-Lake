@@ -20,7 +20,7 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["bench", "dylib-full", "tracing"]
+default = ["bench", "dylib-full", "interpreter", "tracing"]
 full = [
     "bench",
     "builtins-extra",
@@ -39,7 +39,6 @@ bench = [
     "dep:jiff",
     "dep:pprof",
     "dep:regex",
-    "dep:tempfile",
     "wasm-direct-core/criterion",
     "wasm-direct-core/object",
 ]
@@ -47,6 +46,10 @@ bench-http = ["dep:dynstat", "dep:httparse", "dep:jiff", "dep:wasm-direct-s3v4"]
 
 # Builtin extra rings
 builtins-extra = ["wasm-direct-core/builtins-extra"]
+
+# Compatibility / Polytime
+interpreter = ["wasm-direct-dylib-polytime?/interpreter"]
+portable-jit = ["wasm-direct-dylib-polytime?/portable-jit"]
 
 # Compatibility / Wasmer
 wasmer-full = [
@@ -152,7 +155,7 @@ clap = { workspace = true, features = [
 httparse = { workspace = true, optional = true, features = ["std"] }
 jiff = { workspace = true, optional = true, features = ["std"] }
 regex = { workspace = true, optional = true, features = ["std"] }
-tempfile = { workspace = true, optional = true }
+tempfile = { workspace = true }
 
 # Polytime
 wasm-direct-dylib-polytime = { workspace = true, optional = true, features = [

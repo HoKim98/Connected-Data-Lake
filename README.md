@@ -884,7 +884,7 @@ Here zero-copy means ePipe passes slab descriptors, indices, lengths, and
 ownership while the payload remains in that slab. The device and kernel still
 transfer bytes into and out of the userspace buffer; this is not a claim about
 `splice` or registered io_uring fixed buffers. The [full ownership and lifetime
-conditions](contrib/polyasm/README.md#run-the-slab-backed-zero-copy-data-path)
+conditions](contrib/polyasm/README.md)
 separate setup, steady state, and teardown.
 
 ### Run the complete gate

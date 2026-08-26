@@ -21,11 +21,10 @@ workspace = true
 
 [features]
 default = []
-polyasm = ["dep:polytime-host", "dep:polytime-runtime"]
+polytime = ["dep:polytime-host", "dep:polytime-runtime"]
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 [dependencies]
-dynstat = { path = "../dynstat" }
 polytime-host = { workspace = true, optional = true, features = ["runtime"] }
 polytime-runtime = { workspace = true, optional = true, features = [
     "linux-kernel",
@@ -42,6 +41,7 @@ wasm-direct-core = { workspace = true, features = [
     "runtime",
     "std",
 ] }
+
 # Core
 clap = { workspace = true, features = [
     "color",

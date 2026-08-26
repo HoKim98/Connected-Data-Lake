@@ -1,4 +1,3 @@
-mod abi;
 mod arithmetic;
 mod control;
 mod convert;
@@ -28,7 +27,9 @@ use crate::portable::{
 };
 
 #[cfg(test)]
-use self::abi::{FLOAT_ARGUMENT_REGISTERS, INTEGER_ARGUMENT_REGISTERS};
+use crate::portable::abi::{
+    FLOAT_ARGUMENT_REGISTERS, INTEGER_ARGUMENT_REGISTERS,
+};
 use self::state::Machine;
 
 pub(super) fn invoke<M, H>(

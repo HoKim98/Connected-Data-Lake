@@ -21,10 +21,25 @@ workspace = true
 
 [features]
 default = ["std"]
-std = ["polytime-host/std", "polytime-runtime/std", "wasm-direct-core/std"]
+std = [
+    "polytime-host/std",
+    "polytime-runtime/std",
+    "serde-json/std",
+    "serde/std",
+    "wasm-direct-core/std",
+]
 
 # Clap
 clap = ["dep:clap", "std", "wasm-direct-core/clap"]
+
+# Engines
+#
+# The two PolyASM portable lanes are compiled independently, so a build that
+# wants neither the switch loop's machine code nor its measurement drops
+# `interpreter` and keeps `portable-jit` alone. `PolytimeEngineBuilder` then
+# has only the compiled lane to offer, and asking for the other one fails.
+interpreter = ["polytime-runtime/interpreter"]
+portable-jit = ["polytime-runtime/portable-jit"]
 
 # Tracing
 tracing = ["dep:tracing", "std", "wasm-direct-core/tracing"]
@@ -36,10 +51,13 @@ tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
 wasm-direct-core = { workspace = true, features = ["alloc"] }
 
 clap = { workspace = true, optional = true, features = ["derive", "env"] }
+polyasm-format = { workspace = true }
 polytime-host = { workspace = true, features = ["runtime"] }
 polytime-runtime = { workspace = true, features = [
     "compiler",
     "jit",
     "portable",
 ] }
+serde = { workspace = true }
+serde-json = { workspace = true, features = ["alloc"] }
 tracing = { workspace = true, optional = true, features = ["std"] }

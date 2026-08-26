@@ -21,7 +21,10 @@ use wasm_direct_http::{
     StaticHttpRouter,
 };
 
-use crate::watcher::{ModuleType, WatchEvent};
+use crate::{
+    guest::dispatch,
+    watcher::{ModuleType, WatchEvent},
+};
 
 type HttpRouter = StaticHttpRouter<PathBuf>;
 
@@ -146,18 +149,21 @@ impl EngineSet {
 
         // get a module
         //
-        // The work table is addressed by numeric identity alone, and a gateway
-        // artifact publishes exactly one work, so the identity to serve is the
-        // one the artifact carries rather than a symbol resolved here.
-        let ids = module.ids();
-        let [id] = ids[..] else {
-            bail!(InvalidData, "PolyASM module publishes no single work")
+        // A PolyASM artifact publishes one work per offloadable graph unit, so
+        // a served module carries more than one. The work to serve is the one
+        // whose manifest is an HTTP route -- published data the artifact
+        // carries, not a symbol resolved here.
+        let mut served = None;
+        for id in module.ids() {
+            let template = module.get(id)?;
+            if let Ok(route) = template.manifest::<HttpRoutePatternOwned>() {
+                served = Some((template, route));
+                break;
+            }
+        }
+        let Some((template, route)) = served else {
+            bail!(InvalidData, "PolyASM module publishes no HTTP work")
         };
-        let template = module.get(id)?;
-
-        // parse the manifest
-        let mut work = template.instantiate()?;
-        let route: HttpRoutePatternOwned = work.manifest()?;
 
         // create a handler
         #[cfg(feature = "tracing")]
@@ -270,34 +276,13 @@ impl EngineSet {
         filename: PathBuf,
         ty: ModuleType,
     ) -> Result<()> {
-        match ty {
-            ModuleType::Native => {
-                self.build_http_handle_native(server, filename).await
-            }
-            ModuleType::Polyasm => cfg_select! {
-                feature = "dylib-polytime" => {
-                    self.build_http_handle_polytime(server, filename).await
-                },
-                _ => unsupported(&filename),
-            },
-            ModuleType::Wasm => cfg_select! {
-                feature = "dylib-wasm-wasmtime" => {
-                    self.build_http_handle_wasmtime(server, filename).await
-                },
-                _ => unsupported(&filename),
-            },
-        }
+        dispatch!(
+            ty,
+            self.build_http_handle_native(server, filename).await,
+            self.build_http_handle_polytime(server, filename).await,
+            self.build_http_handle_wasmtime(server, filename).await,
+        )
     }
-}
-
-/// Refuses a module kind this build carries no execution engine for.
-#[cfg(not(all(feature = "dylib-wasm-wasmtime", feature = "dylib-polytime")))]
-fn unsupported(filename: &PathBuf) -> Result<()> {
-    bail!(
-        Unsupported,
-        "this build has no engine for the module: {}",
-        filename.to_std().display()
-    )
 }
 
 async fn handle_event(

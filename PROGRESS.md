@@ -23,7 +23,6 @@ L4 Verilog partially compatible
 L5 PTX partially compatible
 L6 DPU partially compatible
 W1 고정 가상 페이지 선형 게스트 메모리
-W2 export/import 삭제, epipe/eDMA syscall
 W3 고성능·이식성 동시 달성
 W4 그래프 단위 오프로딩 Always<StaticMemory>
 W5 no_std core+alloc
@@ -32,12 +31,10 @@ C1 독자적 바이트코드
 C2 WASM 단방향 변환
 C3 조건부 eBPF/Verilog 변환 Always<EBPF>
 C4 Rust 상호 변환 + 디버그 정보
-C5 cranelift 전용, LLVM 은 브릿지만
 C6 Rust 전용 개발
 C7 x86_64/aarch64/riscv64
 C8 C/C++ 소스 컴파일 + #include 바이트 동일 복원
 C9 cranelift 그래프 최적화 철학
-C10 FERIVer 대비 우수 성능
 C11 machine/compiler/runtime hint
 C12 FPGA 기판별 target
 C13 Cloud-native 통합 텔레메트리
@@ -47,11 +44,8 @@ C16 컴파일러가 Rust 툴체인에 결합
 C17 함수/closure 간 static·runtime tick 비교
 C18 raw pointer 코드 kernel·user eBPF 컴파일
 C19 closure/stmt/fn 별 Always 자동 구현
-C20 Wasm 가드 제거 tick 감소
 C21 Verilog 에뮬레이터 무외부 라이브러리
 C22 eBPF userland 런타임 무외부 라이브러리
-C23 polytime 다중 장치 자동 배치
-C24 CDL/epipe 시나리오 다기기 실행
 C25 eBPF 조건 튜토리얼 및 README 링크
 C26 Send/Sync 형 미충족 에러 메세지
 C27 명시적 endian, native endian 금지
@@ -59,6 +53,7 @@ C27 명시적 endian, native endian 금지
 ## 구현중 - 벤치마크
 
 L2 WASM-compatible 게이트웨이 E2E
+C24 CDL/epipe 시나리오 다기기 실행
 
 ## 구현중 - 상시준수
 
@@ -68,6 +63,12 @@ M12 사용자 준수조건 준수
 
 ## 미구현 - 벤치마크
 
+C20 Wasm 가드 제거 tick 감소
+C23 polytime 다중 장치 자동 배치
+C10 FERIVer 대비 우수 성능
+
 ## 미구현 - 상시준수
 
+W2 export/import 삭제, epipe/eDMA syscall
+C5 cranelift 전용, LLVM 은 브릿지만
 M4 완성 결과만 보고

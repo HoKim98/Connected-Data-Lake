@@ -371,8 +371,13 @@ impl<'a> FunctionLowerer<'a> {
                     "function is too large"
                 )
             })?;
+            let index = self
+                .signatures
+                .iter()
+                .find(|signature| signature.name == self.name)
+                .map_or(0, |signature| signature.index);
             let hint =
-                LoweredHint::runtime(end, &self.name).ok_or_else(|| {
+                LoweredHint::runtime(end, index).ok_or_else(|| {
                     ::wasm_direct_core::error::error!(
                         InvalidInput,
                         "wrapped function contains no instructions"

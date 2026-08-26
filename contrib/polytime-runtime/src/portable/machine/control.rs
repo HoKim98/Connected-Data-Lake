@@ -1,7 +1,7 @@
+use crate::portable::abi::initialize_arguments;
 use crate::portable::machine::{
-    AbiType, ErrorKind, FixedMemory, Instruction, Limits, Memory, PortableHost,
+    ErrorKind, FixedMemory, Instruction, Limits, Memory, PortableHost,
     Program, Result,
-    abi::{canonical_argument, initialize_arguments, normal_scalar},
     primary_index,
     state::{
         LINK_REGISTER_SENTINEL, Machine, ResultRegister, STACK_POINTER,
@@ -37,31 +37,7 @@ where
             .ok_or_else(|| {
                 failure(ErrorKind::InvalidArgument, u32::MAX, entry)
             })?;
-        let result_register = match function.returns.as_slice() {
-            [] => ResultRegister::None,
-            [result] if normal_scalar(*result) => match result.ty() {
-                AbiType::I8 | AbiType::I16 | AbiType::I32 | AbiType::I64 => {
-                    ResultRegister::Integer(result.ty())
-                }
-                AbiType::F16 | AbiType::F32 | AbiType::F64 => {
-                    ResultRegister::Float(result.ty())
-                }
-                AbiType::I128 | AbiType::F128 => {
-                    return Err(failure(
-                        ErrorKind::InvalidArgument,
-                        function.record,
-                        entry,
-                    ));
-                }
-            },
-            _ => {
-                return Err(failure(
-                    ErrorKind::InvalidArgument,
-                    function.record,
-                    entry,
-                ));
-            }
-        };
+        let result_register = ResultRegister::of(function, entry)?;
         let mut floating = [0; 32];
         let mut registers = [0; 32];
         initialize_arguments(
@@ -80,6 +56,7 @@ where
             floating,
             fp: sp,
             fuel: limits.fuel,
+            metered: limits.metered,
             host,
             lr: LINK_REGISTER_SENTINEL,
             memory,
@@ -103,26 +80,27 @@ where
                 failure(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
             })?;
             let function = instruction.function;
-            if self.fuel == 0 {
-                return Err(failure(
-                    ErrorKind::FuelExhausted,
-                    function,
-                    instruction.pc,
-                ));
+            // The engine turns its budget off with a flag, so this lane reads
+            // the flag too: charging one an engine asked not to charge is a
+            // per-instruction cost the engine beside it never pays, and it is
+            // also a cost the compiled lane does not pay, which would leave
+            // the two lanes reporting different remainders for one guest.
+            if self.metered {
+                if self.fuel == 0 {
+                    return Err(failure(
+                        ErrorKind::FuelExhausted,
+                        function,
+                        instruction.pc,
+                    ));
+                }
+                self.fuel -= 1;
             }
-            self.fuel -= 1;
             self.ip = instruction.next_index;
             if self.execute(function, instruction)? {
                 self.memory.check_identity(function, instruction.pc)?;
-                let result = match self.result_register {
-                    ResultRegister::None => 0,
-                    ResultRegister::Float(ty) => {
-                        canonical_argument(ty, self.floating[0])
-                    }
-                    ResultRegister::Integer(ty) => {
-                        canonical_argument(ty, self.registers[0])
-                    }
-                };
+                let result = self
+                    .result_register
+                    .read(&self.registers, &self.floating);
                 return Ok((result, self.fuel));
             }
         }

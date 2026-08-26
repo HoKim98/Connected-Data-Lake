@@ -47,7 +47,7 @@ impl LoweredHint {
 
     /// Creates a function-wide telemetry overlay key.
     #[inline]
-    pub(crate) fn runtime(end: u32, name: &str) -> Option<Self> {
+    pub(crate) const fn runtime(end: u32, index: u32) -> Option<Self> {
         if end == 0 {
             return None;
         }
@@ -55,7 +55,7 @@ impl LoweredHint {
             end,
             kind: HintKind::Runtime,
             start: 0,
-            value: runtime_key(name),
+            value: index as u64 + 1,
         })
     }
 }
@@ -68,25 +68,11 @@ pub(crate) enum BranchPrediction {
     True = 1,
 }
 
-/// Derives a stable, transport-independent telemetry key.
-fn runtime_key(name: &str) -> u64 {
-    const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
-    const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
-    const NAMESPACE: &[u8] = b"polyasm.runtime\0";
-
-    let mut key = FNV_OFFSET;
-    for byte in NAMESPACE.iter().chain(name.as_bytes()) {
-        key ^= u64::from(*byte);
-        key = key.wrapping_mul(FNV_PRIME);
-    }
-    if key == 0 { 1 } else { key }
-}
-
 #[cfg(test)]
 mod tests {
     use polyasm::HintKind;
 
-    use crate::hint::{BranchPrediction, LoweredHint, runtime_key};
+    use crate::hint::{BranchPrediction, LoweredHint};
 
     #[test]
     fn invalid_machine_ranges_fail_closed() {
@@ -105,12 +91,5 @@ mod tests {
         assert!(
             LoweredHint::compiler(u32::MAX, BranchPrediction::False).is_none()
         );
-    }
-
-    #[test]
-    fn runtime_keys_are_stable_namespaced_and_nonzero() {
-        assert_eq!(runtime_key("run"), runtime_key("run"));
-        assert_ne!(runtime_key("run"), runtime_key("other"));
-        assert_ne!(runtime_key("run"), 0);
     }
 }
