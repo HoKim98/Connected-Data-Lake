@@ -614,6 +614,30 @@ where
         self.portable.as_ref().map(PortableArtifact::lane)
     }
 
+    /// Compiles every declared entry point of the PolyASM fallback.
+    ///
+    /// Called once, when the guest is instantiated, so that no later call
+    /// compiles anything. The entry points are the lifecycle roles the caller
+    /// will invoke, and a role that fails to compile keeps its refusal until
+    /// that role is actually called.
+    #[cfg(feature = "portable-jit")]
+    pub fn prepare_portable(
+        &mut self,
+        entries: &[u32],
+        limits: Limits,
+    ) -> Result<()> {
+        match self.portable.as_mut() {
+            Some(portable) => {
+                // `invoke_domain_record` is reached with `Memory<M>`, so the
+                // shims are monomorphized on `M` itself. Naming the wrapper
+                // here would key the preparation on a type no call ever uses
+                // and leave every one of them uncached and silent about it.
+                portable.prepare_domain_lane::<M, H>(entries, limits)
+            }
+            None => Ok(()),
+        }
+    }
+
     #[inline]
     pub(crate) const fn source_graph_module(&self) -> &GraphModule {
         &self.source_graph

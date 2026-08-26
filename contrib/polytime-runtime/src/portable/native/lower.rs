@@ -19,13 +19,15 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use cranelift_codegen::ir::{
-    AbiParam, Block, BlockArg, Function as ClifFunction, InstBuilder, MemFlags,
-    Signature, UserFuncName, Value, condcodes::IntCC, types,
+    AbiParam, Block, BlockArg, Function as ClifFunction, InstBuilder,
+    JumpTableData, MemFlags, Signature, UserFuncName, Value,
+    condcodes::{FloatCC, IntCC},
+    types,
 };
 use cranelift_codegen::ir::AliasRegion;
 use polyasm_format::executable::ScalarType;
 use cranelift_codegen::isa::OwnedTargetIsa;
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use polyasm_format::executable::Opcode;
 
 use crate::{
@@ -149,6 +151,20 @@ const STACK_CEILING: i64 =
 
 /// The memory windows and register file one body resolves addresses through.
 struct Windows {
+    /// The SSA variable standing for each promoted integer register.
+    ///
+    /// A register with a variable here lives in whatever host register the
+    /// allocator gives it and crosses a back edge as a block parameter, which
+    /// is what [`get`] and [`set`] read and write instead of the register
+    /// file. A register with none is still a field load and a field store.
+    ///
+    /// The file itself is only made to agree with these variables where
+    /// something outside this body reads it: `enter` reads the integer bank
+    /// after [`STATUS_OK`], a caller reads it after [`STATUS_RETURN`], and a
+    /// callee entered through [`Lowering::resume`] shares it. Every other
+    /// return hands the file to a caller that drops it unread, so nothing is
+    /// written back on a refusal.
+    integer: [Option<Variable>; 32],
     linear_base: Value,
     linear_len: Value,
     registers: Value,
@@ -164,6 +180,8 @@ struct Windows {
 /// read-only test at all.
 #[derive(Clone)]
 pub(super) struct Shims {
+    /// Address of the monomorphized shim one atomic access is performed by.
+    pub(super) atomic: usize,
     /// Address of the monomorphized host shim a host operation calls.
     pub(super) host: usize,
     /// Whether the emitted body charges an instruction budget as it retires.
@@ -174,6 +192,10 @@ pub(super) struct Shims {
     pub(super) hull: Option<::core::ops::Range<usize>>,
     /// Address of the entry table a direct call reaches its callee through.
     pub(super) table: usize,
+    /// Address of the sorted `(pc, slot)` index an indirect call resolves in.
+    pub(super) index: usize,
+    /// How many records that index holds.
+    pub(super) index_len: u64,
 }
 
 /// One record's decoded body, ready to be lowered.
@@ -275,6 +297,9 @@ impl<'a> Lowering<'a> {
                     self.local(instruction.target_index, instruction.pc)?;
                 leaders[target] = true;
             }
+            for target in &instruction.targets {
+                leaders[self.local(*target, instruction.pc)?] = true;
+            }
             if let Some(next) = leaders.get_mut(position + 1) {
                 *next = true;
             }
@@ -309,6 +334,12 @@ impl<'a> Lowering<'a> {
                         self.local(instruction.target_index, instruction.pc)?,
                     );
                 }
+                // A jump table names its arms in `targets` rather than in
+                // `target_index`, so a walk that read only the latter would
+                // call every arm dead and refuse to lower any of them.
+                for target in &instruction.targets {
+                    pending.push(self.local(*target, instruction.pc)?);
+                }
                 // Everything but an unconditional transfer also falls through.
                 if opcode != Opcode::Jump && position + 1 < self.body.len() {
                     pending.push(position + 1);
@@ -316,6 +347,65 @@ impl<'a> Lowering<'a> {
             }
         }
         Ok(reached)
+    }
+
+    /// Returns which integer registers this body keeps in SSA variables.
+    ///
+    /// Nothing about correctness rides on this answer. [`get`] and [`set`]
+    /// both consult the same table, so a register is either in variables for
+    /// the whole of one body or in the register file for the whole of it, and
+    /// either spelling carries the same values. What the answer decides is
+    /// only what a body pays: a promoted register costs one load at entry,
+    /// one store at each of the two returns that hand the file onward, and a
+    /// store and a load around every call -- against the load or store per
+    /// use that the register file charges.
+    ///
+    /// So this over-approximates on purpose. `regs` is a fixed six-slot array
+    /// whose unused slots read as register zero, and the opcodes that reach a
+    /// register some other way -- a call's argument landing sites, a host
+    /// operation's argument bank, a frame mask's saved half -- are named here
+    /// rather than decoded. A register named that the body never touches
+    /// costs an entry load nothing else reads; one missed costs only the
+    /// memory traffic this lane already pays today.
+    fn promoted(&self, reached: &[bool]) -> [bool; 32] {
+        let mut wanted = [false; 32];
+        // The stack pointer is read and written by every stack and frame
+        // opcode without ever appearing in `regs`.
+        wanted[usize::from(STACK_POINTER)] = true;
+        for (position, instruction) in self.body.iter().enumerate() {
+            if !reached[position] {
+                continue;
+            }
+            for register in instruction.regs {
+                if let Some(slot) = wanted.get_mut(usize::from(register)) {
+                    *slot = true;
+                }
+            }
+            match instruction.opcode {
+                // The arguments land in `x0..arity`, which are written rather
+                // than named, and a host operation reads its arguments from
+                // the low bank and leaves its result in `x0`.
+                Opcode::Call1
+                | Opcode::Call2
+                | Opcode::Call3
+                | Opcode::Call4
+                | Opcode::CallIndirectHost => {
+                    for register in 0..8 {
+                        wanted[register] = true;
+                    }
+                }
+                // A frame mask names the saved half of the bank by bit.
+                Opcode::PushFrameSave | Opcode::PopFrameRestore => {
+                    for bit in 0..16 {
+                        if instruction.aux & (1 << bit) != 0 {
+                            wanted[16 + bit] = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        wanted
     }
 
     /// Lowers this record into one Cranelift function.
@@ -327,7 +417,7 @@ impl<'a> Lowering<'a> {
     pub(super) fn build(
         self,
         isa: &OwnedTargetIsa,
-    ) -> Result<(ClifFunction, Vec<u32>)> {
+    ) -> Result<(ClifFunction, Vec<u32>, Vec<u32>)> {
         let mut function = ClifFunction::with_name_signature(
             UserFuncName::default(),
             entry_signature(isa.default_call_conv()),
@@ -335,22 +425,41 @@ impl<'a> Lowering<'a> {
         let mut context = FunctionBuilderContext::new();
         let mut builder = FunctionBuilder::new(&mut function, &mut context);
 
+        let reached = self.reachable()?;
+        let leaders = self.leaders(&reached)?;
+
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
         let registers = builder.block_params(entry)[0];
+        // One load per promoted register, here and nowhere else: from this
+        // point the variable is the register, and the frontend carries it
+        // across a back edge as a block parameter rather than through memory.
+        let mut integer = [None; 32];
+        for (register, promote) in self.promoted(&reached).into_iter().enumerate()
+        {
+            if !promote {
+                continue;
+            }
+            let variable = builder.declare_var(types::I64);
+            let value = field(
+                &mut builder,
+                registers,
+                INTEGER_OFFSET + register as i32 * 8,
+            );
+            builder.def_var(variable, value);
+            integer[register] = Some(variable);
+        }
         // Read once, used by every access: this is what keeps the window
         // resolution loop-invariant and therefore hoistable.
         let windows = Windows {
+            integer,
             linear_base: field(&mut builder, registers, LINEAR_BASE_OFFSET),
             linear_len: field(&mut builder, registers, LINEAR_LEN_OFFSET),
             registers,
             stack_base: field(&mut builder, registers, STACK_BASE_OFFSET),
             stack_len: field(&mut builder, registers, STACK_LEN_OFFSET),
         };
-
-        let reached = self.reachable()?;
-        let leaders = self.leaders(&reached)?;
         // A position that leads no block carries `None`: Cranelift reserves
         // the all-ones entity index, so a sentinel `Block` is not available
         // to stand in for one.
@@ -368,6 +477,7 @@ impl<'a> Lowering<'a> {
         builder.append_block_param(kinds, types::I64);
         builder.append_block_param(kinds, types::I64);
         let mut called = Vec::new();
+        let mut addressed = Vec::new();
 
         let first = blocks[0].ok_or_else(|| refused(self.record, 0))?;
         builder.ins().jump(first, &[]);
@@ -394,6 +504,7 @@ impl<'a> Lowering<'a> {
                 &blocks,
                 Exits { fault, host, kinds },
                 &mut called,
+                &mut addressed,
                 position,
                 instruction,
             )?;
@@ -450,7 +561,7 @@ impl<'a> Lowering<'a> {
 
         builder.seal_all_blocks();
         builder.finalize();
-        Ok((function, called))
+        Ok((function, called, addressed))
     }
 
     /// Lowers one decoded instruction, reporting whether it ended its block.
@@ -461,6 +572,7 @@ impl<'a> Lowering<'a> {
         blocks: &[Option<Block>],
         exits: Exits,
         called: &mut Vec<u32>,
+        addressed: &mut Vec<u32>,
         position: usize,
         instruction: &Instruction,
     ) -> Result<bool> {
@@ -486,6 +598,9 @@ impl<'a> Lowering<'a> {
 
                 builder.switch_to_block(ending);
                 builder.seal_block(ending);
+                // `enter` reads the result out of the integer bank after
+                // this status, so the file has to agree with the variables.
+                spill(builder, windows);
                 let ok = builder.ins().iconst(types::I32, STATUS_OK);
                 builder.ins().return_(&[ok]);
 
@@ -504,6 +619,9 @@ impl<'a> Lowering<'a> {
                     windows.registers,
                     CALL_DEPTH_OFFSET,
                 );
+                // The caller this resumes reads the file back into its own
+                // variables the moment its call returns.
+                spill(builder, windows);
                 let returned =
                     builder.ins().iconst(types::I32, STATUS_RETURN);
                 builder.ins().return_(&[returned]);
@@ -599,6 +717,63 @@ impl<'a> Lowering<'a> {
             Opcode::CallIndirectHost => {
                 self.host_call(builder, windows, host, instruction)
             }
+            // An indirect call names its callee by a program counter held
+            // in a register, so the callee is a run-time answer where a
+            // direct call's is a compile-time one. `machine::control` maps
+            // that counter through `Program::index_of` and refuses a counter
+            // that names no instruction; here the same counter is resolved
+            // against a sorted index of record entries, and a counter naming
+            // anything else is refused the same way. No argument moves: the
+            // switch loop's `call_indirect` moves none either.
+            Opcode::CallIndirect => {
+                self.enter(builder, windows, kinds, instruction);
+                let wanted = get32(builder, windows, regs[0]);
+                let wanted = builder.ins().uextend(types::I64, wanted);
+                let index = builder
+                    .ins()
+                    .iconst(types::I64, self.shims.index as u64 as i64);
+                let count = builder
+                    .ins()
+                    .iconst(types::I64, self.shims.index_len as i64);
+                let shim = builder
+                    .ins()
+                    .iconst(types::I64, indirect_shim as *const () as i64);
+                let reference =
+                    builder.import_signature(indirect_signature(
+                        builder.func.signature.call_conv,
+                    ));
+                let call = builder.ins().call_indirect(
+                    reference,
+                    shim,
+                    &[index, count, wanted],
+                );
+                let slot = builder.inst_results(call)[0];
+                let named =
+                    builder.ins().icmp_imm(IntCC::NotEqual, slot, -1);
+                admit(builder, kinds, named, ErrorKind::InvalidModule, pc);
+                let offset = builder.ins().imul_imm(slot, 8);
+                let base = builder
+                    .ins()
+                    .iconst(types::I64, self.shims.table as u64 as i64);
+                let address = builder.ins().iadd(base, offset);
+                let target =
+                    builder.ins().load(types::I64, table_flags(), address, 0);
+                // A callee this preparation never compiled leaves its slot
+                // empty. Calling through it would enter address zero, so the
+                // call is refused instead -- which is what an indirect call
+                // into a record carrying an unlowered opcode has to do.
+                let compiled =
+                    builder.ins().icmp_imm(IntCC::NotEqual, target, 0);
+                admit(
+                    builder,
+                    kinds,
+                    compiled,
+                    ErrorKind::LaneUnavailable,
+                    pc,
+                );
+                self.resume(builder, windows, kinds, target, instruction);
+                Ok(false)
+            }
             Opcode::Jump => {
                 let target = self.block(blocks, instruction, position, true)?;
                 builder.ins().jump(target, &[]);
@@ -614,6 +789,49 @@ impl<'a> Lowering<'a> {
                     (next, target)
                 };
                 builder.ins().brif(taken, then, &[], other, &[]);
+                Ok(true)
+            }
+            // A jump table names its arms as program-wide indices in
+            // `targets` rather than through the single `target_index` every
+            // other transfer carries, and `machine::control` clamps an index
+            // past the last arm to that arm instead of falling through. CLIF
+            // sends an index it cannot place to the table's default block, so
+            // the last arm is named there as well as in the table and the two
+            // lanes land in the same place for every index.
+            Opcode::BrTable32 => {
+                let index = get32(builder, windows, regs[0]);
+                let mut arms = Vec::new();
+                arms.try_reserve_exact(instruction.targets.len())
+                    .map_err(|_| refused(self.record, pc))?;
+                for target in &instruction.targets {
+                    let local = self.local(*target, pc)?;
+                    let block = blocks
+                        .get(local)
+                        .copied()
+                        .flatten()
+                        .ok_or_else(|| refused(self.record, pc))?;
+                    arms.push(builder.func.dfg.block_call(block, &[]));
+                }
+                // The default names the same block as the last arm but must
+                // be its own `BlockCall`: a copy of the arm's handle shares
+                // that arm's argument list, and every branch naming a block
+                // is appended to once when a block parameter appears there,
+                // so one handle standing in two slots would collect two
+                // arguments for one parameter.
+                let last = *instruction
+                    .targets
+                    .last()
+                    .ok_or_else(|| refused(self.record, pc))?;
+                let local = self.local(last, pc)?;
+                let block = blocks
+                    .get(local)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| refused(self.record, pc))?;
+                let default = builder.func.dfg.block_call(block, &[]);
+                let table = builder
+                    .create_jump_table(JumpTableData::new(default, &arms));
+                builder.ins().br_table(index, table);
                 Ok(true)
             }
             // The comparing branches are one construction, not fifty-two:
@@ -751,6 +969,15 @@ impl<'a> Lowering<'a> {
             Opcode::Xpcadd => {
                 match u32::try_from(instruction.immediate) {
                     Ok(address) => {
+                        // This is the only way a record's entry reaches a
+                        // register, so it is also the only place an indirect
+                        // call's possible callees can be enumerated. The
+                        // address may name data instead, and a datum that
+                        // happens to equal an entry only adds a record that
+                        // is compiled on the tolerant footing below.
+                        if let Some(record) = self.program.record_at(address) {
+                            addressed.push(record);
+                        }
                         let value = builder
                             .ins()
                             .iconst(types::I64, i64::from(address));
@@ -805,6 +1032,22 @@ impl<'a> Lowering<'a> {
                 set(builder, windows, regs[0], value);
                 Ok(false)
             }
+            // `machine::arithmetic` negates the source alone and writes
+            // the result back at the destination's width, so the 32-bit
+            // spelling goes through `set32` and leaves the upper half of its
+            // destination as it found it.
+            Opcode::Xneg32 => {
+                let source = get32(builder, windows, regs[1]);
+                let value = builder.ins().ineg(source);
+                set32(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::Xneg64 => {
+                let source = get(builder, windows, regs[1]);
+                let value = builder.ins().ineg(source);
+                set(builder, windows, regs[0], value);
+                Ok(false)
+            }
             Opcode::XBand32 | Opcode::XBor32 | Opcode::XBxor32 => {
                 let lhs = get32(builder, windows, regs[1]);
                 let rhs = get32(builder, windows, regs[2]);
@@ -816,39 +1059,637 @@ impl<'a> Lowering<'a> {
                 set32(builder, windows, regs[0], value);
                 Ok(false)
             }
-            Opcode::XLoad32LeO32 | Opcode::XLoad64LeO32 => {
-                let width = if instruction.opcode == Opcode::XLoad32LeO32 {
-                    types::I32
-                } else {
-                    types::I64
+            // The immediate bitwise forms differ in three places at once:
+            // which field the operand decodes into, whether it is sign
+            // extended, and the width the result is written back at.
+            // `machine::arithmetic` reads `immediate` for every `S8`
+            // spelling and `aux` for every `S32` one, and sign-extends `aux`
+            // only at the wider width -- a 32-bit `S32` operand is used as
+            // the unsigned word it decoded as, so extending it here would
+            // change nothing, while failing to extend the 64-bit one clears
+            // the whole upper half the switch loop sets.
+            Opcode::Xband32S8
+            | Opcode::Xbor32S8
+            | Opcode::Xbxor32S8
+            | Opcode::Xband32S32
+            | Opcode::Xbor32S32
+            | Opcode::Xbxor32S32 => {
+                let operand = match instruction.opcode {
+                    Opcode::Xband32S8
+                    | Opcode::Xbor32S8
+                    | Opcode::Xbxor32S8 => instruction.immediate as i32 as u32,
+                    _ => instruction.aux,
                 };
-                let address = self.address(
-                    builder,
-                    windows,
-                    fault,
-                    regs[1],
-                    instruction.immediate,
-                    if width == types::I32 { 4 } else { 8 },
-                    false,
-                    kinds,
-                    instruction.pc,
-                )?;
-                let value =
-                    builder.ins().load(width, guest_flags(), address, 0);
-                if width == types::I32 {
+                let lhs = get32(builder, windows, regs[1]);
+                let rhs = builder.ins().iconst(types::I32, i64::from(operand));
+                let value = match instruction.opcode {
+                    Opcode::Xband32S8 | Opcode::Xband32S32 => {
+                        builder.ins().band(lhs, rhs)
+                    }
+                    Opcode::Xbor32S8 | Opcode::Xbor32S32 => {
+                        builder.ins().bor(lhs, rhs)
+                    }
+                    _ => builder.ins().bxor(lhs, rhs),
+                };
+                set32(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::Xband64S8
+            | Opcode::Xbor64S8
+            | Opcode::Xbxor64S8
+            | Opcode::Xband64S32
+            | Opcode::Xbor64S32
+            | Opcode::Xbxor64S32 => {
+                let operand = match instruction.opcode {
+                    Opcode::Xband64S8
+                    | Opcode::Xbor64S8
+                    | Opcode::Xbxor64S8 => instruction.immediate,
+                    _ => i64::from(instruction.aux as i32),
+                };
+                let lhs = get(builder, windows, regs[1]);
+                let rhs = builder.ins().iconst(types::I64, operand);
+                let value = match instruction.opcode {
+                    Opcode::Xband64S8 | Opcode::Xband64S32 => {
+                        builder.ins().band(lhs, rhs)
+                    }
+                    Opcode::Xbor64S8 | Opcode::Xbor64S32 => {
+                        builder.ins().bor(lhs, rhs)
+                    }
+                    _ => builder.ins().bxor(lhs, rhs),
+                };
+                set(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::XBnot32 => {
+                let source = get32(builder, windows, regs[1]);
+                let value = builder.ins().bnot(source);
+                set32(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::XBnot64 => {
+                let source = get(builder, windows, regs[1]);
+                let value = builder.ins().bnot(source);
+                set(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            // Shifts and rotates take their amount from a register at the
+            // register spellings and from the instruction's own six bits at
+            // the `U6` ones, where `regs[2]` is the amount itself rather
+            // than a register number. `machine::arithmetic` reads the amount
+            // as a 32-bit word at both widths and lets `wrapping_shl` mask
+            // it by the width less one; CLIF masks a shift amount the same
+            // way, so the amount is handed over unmasked at both widths.
+            Opcode::Xshl32
+            | Opcode::Xshr32S
+            | Opcode::Xshr32U
+            | Opcode::Xrotl32
+            | Opcode::Xrotr32
+            | Opcode::Xshl32U6
+            | Opcode::Xshr32SU6
+            | Opcode::Xshr32UU6 => {
+                let lhs = get32(builder, windows, regs[1]);
+                let amount = match instruction.opcode {
+                    Opcode::Xshl32U6
+                    | Opcode::Xshr32SU6
+                    | Opcode::Xshr32UU6 => {
+                        builder.ins().iconst(types::I32, i64::from(regs[2]))
+                    }
+                    _ => get32(builder, windows, regs[2]),
+                };
+                let value = match instruction.opcode {
+                    Opcode::Xshl32 | Opcode::Xshl32U6 => {
+                        builder.ins().ishl(lhs, amount)
+                    }
+                    Opcode::Xshr32S | Opcode::Xshr32SU6 => {
+                        builder.ins().sshr(lhs, amount)
+                    }
+                    Opcode::Xshr32U | Opcode::Xshr32UU6 => {
+                        builder.ins().ushr(lhs, amount)
+                    }
+                    Opcode::Xrotl32 => builder.ins().rotl(lhs, amount),
+                    _ => builder.ins().rotr(lhs, amount),
+                };
+                set32(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::Xshl64
+            | Opcode::Xshr64S
+            | Opcode::Xshr64U
+            | Opcode::Xrotl64
+            | Opcode::Xrotr64
+            | Opcode::Xshl64U6
+            | Opcode::Xshr64SU6
+            | Opcode::Xshr64UU6 => {
+                let lhs = get(builder, windows, regs[1]);
+                let amount = match instruction.opcode {
+                    Opcode::Xshl64U6
+                    | Opcode::Xshr64SU6
+                    | Opcode::Xshr64UU6 => {
+                        builder.ins().iconst(types::I64, i64::from(regs[2]))
+                    }
+                    // The switch loop reads the amount register at 32 bits
+                    // even for a 64-bit shift, and narrowing here would
+                    // change nothing: only the low six bits survive either
+                    // mask, and those are the bits both readings share. The
+                    // whole register is taken because it is the cheaper of
+                    // two readings that cannot be told apart.
+                    _ => get(builder, windows, regs[2]),
+                };
+                let value = match instruction.opcode {
+                    Opcode::Xshl64 | Opcode::Xshl64U6 => {
+                        builder.ins().ishl(lhs, amount)
+                    }
+                    Opcode::Xshr64S | Opcode::Xshr64SU6 => {
+                        builder.ins().sshr(lhs, amount)
+                    }
+                    Opcode::Xshr64U | Opcode::Xshr64UU6 => {
+                        builder.ins().ushr(lhs, amount)
+                    }
+                    Opcode::Xrotl64 => builder.ins().rotl(lhs, amount),
+                    _ => builder.ins().rotr(lhs, amount),
+                };
+                set(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            // The twelve comparing opcodes answer a 32-bit truth value
+            // rather than branching, so they are one compare and one
+            // extension. The ordinal decides the width and the relation, and
+            // both are known here.
+            Opcode::Xeq64
+            | Opcode::Xneq64
+            | Opcode::Xslt64
+            | Opcode::Xslteq64
+            | Opcode::Xult64
+            | Opcode::Xulteq64
+            | Opcode::Xeq32
+            | Opcode::Xneq32
+            | Opcode::Xslt32
+            | Opcode::Xslteq32
+            | Opcode::Xult32
+            | Opcode::Xulteq32 => {
+                let wide = matches!(
+                    instruction.opcode,
+                    Opcode::Xeq64
+                        | Opcode::Xneq64
+                        | Opcode::Xslt64
+                        | Opcode::Xslteq64
+                        | Opcode::Xult64
+                        | Opcode::Xulteq64
+                );
+                let (lhs, rhs) = if wide {
+                    (
+                        get(builder, windows, regs[1]),
+                        get(builder, windows, regs[2]),
+                    )
+                } else {
+                    (
+                        get32(builder, windows, regs[1]),
+                        get32(builder, windows, regs[2]),
+                    )
+                };
+                let condition = match instruction.opcode {
+                    Opcode::Xeq64 | Opcode::Xeq32 => IntCC::Equal,
+                    Opcode::Xneq64 | Opcode::Xneq32 => IntCC::NotEqual,
+                    Opcode::Xslt64 | Opcode::Xslt32 => IntCC::SignedLessThan,
+                    Opcode::Xslteq64 | Opcode::Xslteq32 => {
+                        IntCC::SignedLessThanOrEqual
+                    }
+                    Opcode::Xult64 | Opcode::Xult32 => {
+                        IntCC::UnsignedLessThan
+                    }
+                    _ => IntCC::UnsignedLessThanOrEqual,
+                };
+                let flag = builder.ins().icmp(condition, lhs, rhs);
+                let value = builder.ins().uextend(types::I32, flag);
+                set32(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            // The immediate add, subtract and multiply forms. The three
+            // fields differ the same way they do for the bitwise family:
+            // `TwoRegistersU8` and `TwoRegistersI8` decode into `immediate`
+            // and `TwoRegistersU32` into `aux`, and `machine::arithmetic`
+            // zero-extends the addend and the subtrahend while it
+            // sign-extends the multiplier.
+            Opcode::Xadd64U8
+            | Opcode::Xadd64U32
+            | Opcode::Xsub64U8
+            | Opcode::Xsub64U32
+            | Opcode::Xmul64S8
+            | Opcode::Xmul64S32 => {
+                let operand = match instruction.opcode {
+                    Opcode::Xadd64U8
+                    | Opcode::Xsub64U8
+                    | Opcode::Xmul64S8 => instruction.immediate,
+                    Opcode::Xmul64S32 => i64::from(instruction.aux as i32),
+                    _ => i64::from(instruction.aux),
+                };
+                let lhs = get(builder, windows, regs[1]);
+                let rhs = builder.ins().iconst(types::I64, operand);
+                let value = match instruction.opcode {
+                    Opcode::Xadd64U8 | Opcode::Xadd64U32 => {
+                        builder.ins().iadd(lhs, rhs)
+                    }
+                    Opcode::Xsub64U8 | Opcode::Xsub64U32 => {
+                        builder.ins().isub(lhs, rhs)
+                    }
+                    _ => builder.ins().imul(lhs, rhs),
+                };
+                set(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::Xsub32U8
+            | Opcode::Xsub32U32
+            | Opcode::Xmul32S8
+            | Opcode::Xmul32S32 => {
+                let operand = match instruction.opcode {
+                    Opcode::Xsub32U8 | Opcode::Xmul32S8 => {
+                        instruction.immediate as i32 as u32
+                    }
+                    _ => instruction.aux,
+                };
+                let lhs = get32(builder, windows, regs[1]);
+                let rhs = builder.ins().iconst(types::I32, i64::from(operand));
+                let value = match instruction.opcode {
+                    Opcode::Xsub32U8 | Opcode::Xsub32U32 => {
+                        builder.ins().isub(lhs, rhs)
+                    }
+                    _ => builder.ins().imul(lhs, rhs),
+                };
+                set32(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            // `Xmadd` multiplies and accumulates in one record, and the
+            // accumulator is the fourth register the `FourRegisters` layout
+            // frames rather than the destination.
+            Opcode::Xmadd32 => {
+                let lhs = get32(builder, windows, regs[1]);
+                let rhs = get32(builder, windows, regs[2]);
+                let addend = get32(builder, windows, regs[3]);
+                let product = builder.ins().imul(lhs, rhs);
+                let value = builder.ins().iadd(product, addend);
+                set32(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::Xmadd64 => {
+                let lhs = get(builder, windows, regs[1]);
+                let rhs = get(builder, windows, regs[2]);
+                let addend = get(builder, windows, regs[3]);
+                let product = builder.ins().imul(lhs, rhs);
+                let value = builder.ins().iadd(product, addend);
+                set(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            // Division and remainder are the only arithmetic that can fail,
+            // and they fail in two different ways: a zero divisor at every
+            // spelling, and a signed quotient that has no representation at
+            // the signed ones. `machine::arithmetic` answers zero for the
+            // signed remainder of that same pair rather than failing, so the
+            // guard here is on the quotient alone.
+            Opcode::XDiv32S
+            | Opcode::XDiv32U
+            | Opcode::XRem32S
+            | Opcode::XRem32U
+            | Opcode::XDiv64S
+            | Opcode::XDiv64U
+            | Opcode::XRem64S
+            | Opcode::XRem64U => {
+                let wide = matches!(
+                    instruction.opcode,
+                    Opcode::XDiv64S
+                        | Opcode::XDiv64U
+                        | Opcode::XRem64S
+                        | Opcode::XRem64U
+                );
+                let signed = matches!(
+                    instruction.opcode,
+                    Opcode::XDiv32S
+                        | Opcode::XRem32S
+                        | Opcode::XDiv64S
+                        | Opcode::XRem64S
+                );
+                let quotient = matches!(
+                    instruction.opcode,
+                    Opcode::XDiv32S
+                        | Opcode::XDiv32U
+                        | Opcode::XDiv64S
+                        | Opcode::XDiv64U
+                );
+                let (lhs, rhs) = if wide {
+                    (
+                        get(builder, windows, regs[1]),
+                        get(builder, windows, regs[2]),
+                    )
+                } else {
+                    (
+                        get32(builder, windows, regs[1]),
+                        get32(builder, windows, regs[2]),
+                    )
+                };
+                let nonzero =
+                    builder.ins().icmp_imm(IntCC::NotEqual, rhs, 0);
+                admit(builder, kinds, nonzero, ErrorKind::DivisionByZero, pc);
+                // `-1` is the only divisor a signed quotient can overflow
+                // on, and only against the one dividend that has no positive
+                // counterpart. Testing the pair is what separates the
+                // overflow the switch loop reports from the trap the machine
+                // instruction would raise on its own.
+                let value = if signed && quotient {
+                    let floor = if wide {
+                        i64::MIN
+                    } else {
+                        i64::from(i32::MIN)
+                    };
+                    let extreme =
+                        builder.ins().icmp_imm(IntCC::Equal, lhs, floor);
+                    let negative =
+                        builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+                    let overflowing = builder.ins().band(extreme, negative);
+                    let admitted = builder
+                        .ins()
+                        .icmp_imm(IntCC::Equal, overflowing, 0);
+                    admit(
+                        builder,
+                        kinds,
+                        admitted,
+                        ErrorKind::NumericOverflow,
+                        pc,
+                    );
+                    builder.ins().sdiv(lhs, rhs)
+                } else if quotient {
+                    builder.ins().udiv(lhs, rhs)
+                } else if signed {
+                    // The one pair the switch loop answers zero for is the
+                    // pair `srem` is undefined on, so it is selected around
+                    // rather than reached.
+                    let negative =
+                        builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
+                    let one = builder.ins().iconst(
+                        if wide { types::I64 } else { types::I32 },
+                        1,
+                    );
+                    let divisor = builder.ins().select(negative, one, rhs);
+                    let remainder = builder.ins().srem(lhs, divisor);
+                    let zero = builder.ins().iconst(
+                        if wide { types::I64 } else { types::I32 },
+                        0,
+                    );
+                    builder.ins().select(negative, zero, remainder)
+                } else {
+                    builder.ins().urem(lhs, rhs)
+                };
+                if wide {
+                    set(builder, windows, regs[0], value);
+                } else {
+                    set32(builder, windows, regs[0], value);
+                }
+                Ok(false)
+            }
+            // The high half of a full 64x64 product, which CLIF names
+            // directly rather than through the 128-bit multiply
+            // `machine::arithmetic` writes it as.
+            Opcode::XMulHi64S | Opcode::XMulHi64U => {
+                let lhs = get(builder, windows, regs[1]);
+                let rhs = get(builder, windows, regs[2]);
+                let value = if instruction.opcode == Opcode::XMulHi64S {
+                    builder.ins().smulhi(lhs, rhs)
+                } else {
+                    builder.ins().umulhi(lhs, rhs)
+                };
+                set(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            // A widening multiply is that same high half beside the ordinary
+            // low one, so it is two instructions rather than a 128-bit
+            // product that would have to be split again.
+            Opcode::Xwidemul64S | Opcode::Xwidemul64U => {
+                let lhs = get(builder, windows, regs[2]);
+                let rhs = get(builder, windows, regs[3]);
+                let low = builder.ins().imul(lhs, rhs);
+                let high = if instruction.opcode == Opcode::Xwidemul64S {
+                    builder.ins().smulhi(lhs, rhs)
+                } else {
+                    builder.ins().umulhi(lhs, rhs)
+                };
+                // `set128` writes the low half first, so a body naming one
+                // register for both halves keeps the high one. Both values
+                // are computed before either is written, for the same reason
+                // a call snapshots its arguments.
+                set(builder, windows, regs[0], low);
+                set(builder, windows, regs[1], high);
+                Ok(false)
+            }
+            // The 128-bit sum and difference across a register pair. The
+            // carry out of the low half is exactly the comparison that says
+            // the sum wrapped, and the borrow is the comparison that says the
+            // difference would have.
+            Opcode::Xadd128 | Opcode::Xsub128 => {
+                let lhs_low = get(builder, windows, regs[2]);
+                let lhs_high = get(builder, windows, regs[3]);
+                let rhs_low = get(builder, windows, regs[4]);
+                let rhs_high = get(builder, windows, regs[5]);
+                let (low, high) = if instruction.opcode == Opcode::Xadd128 {
+                    let low = builder.ins().iadd(lhs_low, rhs_low);
+                    let carried = builder.ins().icmp(
+                        IntCC::UnsignedLessThan,
+                        low,
+                        lhs_low,
+                    );
+                    let carry = builder.ins().uextend(types::I64, carried);
+                    let high = builder.ins().iadd(lhs_high, rhs_high);
+                    (low, builder.ins().iadd(high, carry))
+                } else {
+                    let low = builder.ins().isub(lhs_low, rhs_low);
+                    let borrowed = builder.ins().icmp(
+                        IntCC::UnsignedLessThan,
+                        lhs_low,
+                        rhs_low,
+                    );
+                    let borrow = builder.ins().uextend(types::I64, borrowed);
+                    let high = builder.ins().isub(lhs_high, rhs_high);
+                    (low, builder.ins().isub(high, borrow))
+                };
+                set(builder, windows, regs[0], low);
+                set(builder, windows, regs[1], high);
+                Ok(false)
+            }
+            Opcode::Xmin32U
+            | Opcode::Xmin32S
+            | Opcode::Xmax32U
+            | Opcode::Xmax32S
+            | Opcode::Xmin64U
+            | Opcode::Xmin64S
+            | Opcode::Xmax64U
+            | Opcode::Xmax64S => {
+                let wide = matches!(
+                    instruction.opcode,
+                    Opcode::Xmin64U
+                        | Opcode::Xmin64S
+                        | Opcode::Xmax64U
+                        | Opcode::Xmax64S
+                );
+                let (lhs, rhs) = if wide {
+                    (
+                        get(builder, windows, regs[1]),
+                        get(builder, windows, regs[2]),
+                    )
+                } else {
+                    (
+                        get32(builder, windows, regs[1]),
+                        get32(builder, windows, regs[2]),
+                    )
+                };
+                let value = match instruction.opcode {
+                    Opcode::Xmin32U | Opcode::Xmin64U => {
+                        builder.ins().umin(lhs, rhs)
+                    }
+                    Opcode::Xmin32S | Opcode::Xmin64S => {
+                        builder.ins().smin(lhs, rhs)
+                    }
+                    Opcode::Xmax32U | Opcode::Xmax64U => {
+                        builder.ins().umax(lhs, rhs)
+                    }
+                    _ => builder.ins().smax(lhs, rhs),
+                };
+                if wide {
+                    set(builder, windows, regs[0], value);
+                } else {
+                    set32(builder, windows, regs[0], value);
+                }
+                Ok(false)
+            }
+            // Both selects test their condition register at 32 bits, the
+            // wider one included: a condition whose only set bits sit above
+            // bit 31 is false to the switch loop.
+            Opcode::XSelect32 | Opcode::XSelect64 => {
+                let condition = get32(builder, windows, regs[1]);
+                let taken =
+                    builder.ins().icmp_imm(IntCC::NotEqual, condition, 0);
+                if instruction.opcode == Opcode::XSelect32 {
+                    let left = get32(builder, windows, regs[2]);
+                    let right = get32(builder, windows, regs[3]);
+                    let value = builder.ins().select(taken, left, right);
                     set32(builder, windows, regs[0], value);
                 } else {
+                    let left = get(builder, windows, regs[2]);
+                    let right = get(builder, windows, regs[3]);
+                    let value = builder.ins().select(taken, left, right);
                     set(builder, windows, regs[0], value);
                 }
                 Ok(false)
             }
-            // `decode_primary_address` reads the base register into `regs[1]`
-            // and the data register into `regs[0]` for a store exactly as it
-            // does for a load -- only their wire order differs. Taking
-            // `regs[0]` as the base would address through the value.
-            Opcode::XStore32LeO32 | Opcode::XStore64LeO32 => {
-                let bytes =
-                    if instruction.opcode == Opcode::XStore32LeO32 { 4 } else { 8 };
+            // A bitcast moves a value between the two banks and changes no
+            // bit of it. The narrow spellings name a slot's low half at both
+            // ends, which is where `machine::state` keeps a single-precision
+            // value, so each one is a load and a store at its own width and
+            // the half above a narrow write is left as it was found.
+            Opcode::BitcastIntFromFloat32 => {
+                let value = float_slot(builder, windows, regs[1], types::I32);
+                set32(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::BitcastIntFromFloat64 => {
+                let value = get_float(builder, windows, regs[1]);
+                set(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::BitcastFloatFromInt32 => {
+                let value = get32(builder, windows, regs[1]);
+                set_float_slot(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::BitcastFloatFromInt64 => {
+                let value = get(builder, windows, regs[1]);
+                set_float(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            // The two float constants read different fields, exactly as the
+            // integer immediate forms do: `RegisterU32` decodes into `aux`
+            // and `RegisterI64` into `immediate`.
+            Opcode::FConst32 => {
+                let value = builder
+                    .ins()
+                    .iconst(types::I32, i64::from(instruction.aux));
+                set_float_slot(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::FConst64 => {
+                let value =
+                    builder.ins().iconst(types::I64, instruction.immediate);
+                set_float(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            // The eight float comparisons answer a 32-bit truth value in the
+            // integer bank. `machine::float` compares through `PartialOrd`,
+            // where an unordered pair is unequal and neither below nor at
+            // its partner, and CLIF spells those four the same way: only
+            // `NotEqual` admits the unordered case.
+            Opcode::Feq32
+            | Opcode::Fneq32
+            | Opcode::Flt32
+            | Opcode::Flteq32
+            | Opcode::Feq64
+            | Opcode::Fneq64
+            | Opcode::Flt64
+            | Opcode::Flteq64 => {
+                let wide = matches!(
+                    instruction.opcode,
+                    Opcode::Feq64
+                        | Opcode::Fneq64
+                        | Opcode::Flt64
+                        | Opcode::Flteq64
+                );
+                let ty = if wide { types::F64 } else { types::F32 };
+                let lhs = float_slot(builder, windows, regs[1], ty);
+                let rhs = float_slot(builder, windows, regs[2], ty);
+                let condition = match instruction.opcode {
+                    Opcode::Feq32 | Opcode::Feq64 => FloatCC::Equal,
+                    Opcode::Fneq32 | Opcode::Fneq64 => FloatCC::NotEqual,
+                    Opcode::Flt32 | Opcode::Flt64 => FloatCC::LessThan,
+                    _ => FloatCC::LessThanOrEqual,
+                };
+                let flag = builder.ins().fcmp(condition, lhs, rhs);
+                let value = builder.ins().uextend(types::I32, flag);
+                set32(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::Fneg32
+            | Opcode::Fabs32
+            | Opcode::Fneg64
+            | Opcode::Fabs64 => {
+                let wide = matches!(
+                    instruction.opcode,
+                    Opcode::Fneg64 | Opcode::Fabs64
+                );
+                let ty = if wide { types::F64 } else { types::F32 };
+                let source = float_slot(builder, windows, regs[1], ty);
+                let value = match instruction.opcode {
+                    Opcode::Fneg32 | Opcode::Fneg64 => {
+                        builder.ins().fneg(source)
+                    }
+                    _ => builder.ins().fabs(source),
+                };
+                set_float_slot(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            // The little-endian float accesses of the `o32` suite.
+            // `machine::memory::extend_float` writes a narrow load into a
+            // slot's low half and reads a narrow store out of it, so both
+            // directions are one access at the named width and neither
+            // disturbs the half a double-precision value would occupy.
+            Opcode::Fload32LeO32
+            | Opcode::Fload64LeO32
+            | Opcode::Fstore32LeO32
+            | Opcode::Fstore64LeO32 => {
+                let wide = matches!(
+                    instruction.opcode,
+                    Opcode::Fload64LeO32 | Opcode::Fstore64LeO32
+                );
+                let stores = matches!(
+                    instruction.opcode,
+                    Opcode::Fstore32LeO32 | Opcode::Fstore64LeO32
+                );
+                let ty = if wide { types::F64 } else { types::F32 };
+                let bytes = if wide { 8 } else { 4 };
                 let address = self.address(
                     builder,
                     windows,
@@ -856,17 +1697,210 @@ impl<'a> Lowering<'a> {
                     regs[1],
                     instruction.immediate,
                     bytes,
-                    true,
+                    stores,
                     kinds,
-                    instruction.pc,
+                    pc,
                 )?;
-                let value = get(builder, windows, regs[0]);
-                let value = if instruction.opcode == Opcode::XStore32LeO32 {
-                    truncate32(builder, value)
+                if stores {
+                    let value = float_slot(builder, windows, regs[0], ty);
+                    builder.ins().store(guest_flags(), value, address, 0);
                 } else {
-                    value
+                    let value =
+                        builder.ins().load(ty, guest_flags(), address, 0);
+                    set_float_slot(builder, windows, regs[0], value);
+                }
+                Ok(false)
+            }
+            // A fence names no memory, no register and no order of its own:
+            // it orders the accesses around it and performs none, so it is
+            // the one atomic that reaches no memory at all.
+            Opcode::AtomicFence => {
+                builder.ins().fence();
+                Ok(false)
+            }
+            // Every other atomic resolves its address the way
+            // `machine::memory::atomic` does -- from the *32-bit* half of its
+            // base register plus a signed displacement, which is not how the
+            // ordinary suites read their base -- and then hands the whole
+            // access to the memory that owns the bytes. Indivisibility,
+            // natural alignment and the read-only rule are properties of the
+            // allocation rather than of the window, so none of them is
+            // re-proved inline here.
+            _ if instruction.opcode.operand_layout()
+                == ::polyasm_format::executable::OperandLayout::Atomic =>
+            {
+                let operation =
+                    ::polyasm_format::executable::AtomicOperation::from_opcode(
+                        instruction.opcode,
+                    )
+                    .ok_or_else(|| refused(self.record, pc))?;
+                let spelling =
+                    ::polyasm_format::executable::AtomicSpelling::from_opcode(
+                        instruction.opcode,
+                    )
+                    .ok_or_else(|| refused(self.record, pc))?;
+                let big = spelling.byte_order()
+                    == Some(::polyasm_format::executable::ByteOrder::Big);
+                let bytes = spelling.bytes();
+                let descriptor = i64::from(operation as u8)
+                    | (bytes as i64) << 8
+                    | i64::from(big) << 16;
+
+                // `add_signed` computes in `i128` and refuses a sum outside
+                // `u64`, so the one direction the constant displacement can
+                // leave the range is the one direction tested.
+                let base = get32(builder, windows, regs[1]);
+                let base = builder.ins().uextend(types::I64, base);
+                let address =
+                    builder.ins().iadd_imm(base, instruction.immediate);
+                let carried = match instruction.immediate.signum() {
+                    1 => builder.ins().icmp(
+                        IntCC::UnsignedGreaterThanOrEqual,
+                        address,
+                        base,
+                    ),
+                    -1 => builder.ins().icmp(
+                        IntCC::UnsignedLessThanOrEqual,
+                        address,
+                        base,
+                    ),
+                    _ => builder.ins().iconst(types::I8, 1),
                 };
-                builder.ins().store(guest_flags(), value, address, 0);
+                admit(
+                    builder,
+                    kinds,
+                    carried,
+                    ErrorKind::MemoryOutOfBounds,
+                    pc,
+                );
+
+                // The expected and the operand travel in the host-call
+                // argument slots, which no atomic and no host call share a
+                // moment of: one is not in flight while the other runs.
+                let expected = get(builder, windows, regs[0]);
+                builder.ins().store(
+                    context_flags(),
+                    expected,
+                    windows.registers,
+                    HOSTCALL_ARGS_OFFSET,
+                );
+                let operand = get(builder, windows, regs[2]);
+                builder.ins().store(
+                    context_flags(),
+                    operand,
+                    windows.registers,
+                    HOSTCALL_ARGS_OFFSET + 8,
+                );
+
+                let reference = builder.import_signature(atomic_signature(
+                    builder.func.signature.call_conv,
+                ));
+                let target = builder
+                    .ins()
+                    .iconst(types::I64, self.shims.atomic as i64);
+                let arguments = [
+                    windows.registers,
+                    builder.ins().iconst(types::I32, descriptor),
+                    address,
+                    builder.ins().iconst(types::I32, i64::from(self.record)),
+                    builder.ins().iconst(types::I32, i64::from(pc)),
+                ];
+                let call =
+                    builder.ins().call_indirect(reference, target, &arguments);
+                let status = builder.inst_results(call)[0];
+                let served = builder.create_block();
+                builder.ins().brif(status, host, &[], served, &[]);
+                builder.switch_to_block(served);
+                builder.seal_block(served);
+
+                // Every atomic but the store leaves the value it observed in
+                // its destination, zero-extended: sign extension is an
+                // ordinary instruction and never part of an atomic.
+                if operation.names_destination() {
+                    let observed = field(
+                        builder,
+                        windows.registers,
+                        HOSTCALL_RESULT_OFFSET,
+                    );
+                    set(builder, windows, regs[0], observed);
+                }
+                Ok(false)
+            }
+            // The ordinary and based addressing suites are ten opcodes each,
+            // and one ordinal decides everything about a member of them:
+            // `machine::memory` reads the access width, whether it loads or
+            // stores, and how a narrow load reaches its destination's width
+            // out of `(primary - 128) % 10` alone. `decode_primary_address`
+            // frames the base into `regs[1]` and the data register into
+            // `regs[0]` for both directions -- only their wire order differs,
+            // so taking `regs[0]` as the base would address a store through
+            // the value it is writing.
+            _ if displacing(instruction.opcode).is_some() => {
+                let (local, based) = displacing(instruction.opcode).unwrap();
+                let bytes = ACCESS_BYTES[local as usize];
+                // A `z` address refuses a null base before the displacement
+                // is even added: that is the addressing mode's own trap
+                // rather than a window check, and a base of zero displaced
+                // into a window would otherwise be admitted.
+                if based {
+                    let base = get(builder, windows, regs[1]);
+                    let present =
+                        builder.ins().icmp_imm(IntCC::NotEqual, base, 0);
+                    admit(
+                        builder,
+                        kinds,
+                        present,
+                        ErrorKind::MemoryOutOfBounds,
+                        pc,
+                    );
+                }
+                let address = self.address(
+                    builder,
+                    windows,
+                    fault,
+                    regs[1],
+                    instruction.immediate,
+                    bytes,
+                    local >= 6,
+                    kinds,
+                    pc,
+                )?;
+                let width = match bytes {
+                    1 => types::I8,
+                    2 => types::I16,
+                    4 => types::I32,
+                    _ => types::I64,
+                };
+                if local < 6 {
+                    let raw =
+                        builder.ins().load(width, guest_flags(), address, 0);
+                    match local {
+                        // The widest load names the whole register.
+                        5 => set(builder, windows, regs[0], raw),
+                        // The two signed narrow loads reach 32 bits by
+                        // repeating their own sign, and the destination keeps
+                        // its upper half either way.
+                        1 | 3 => {
+                            let value =
+                                builder.ins().sextend(types::I32, raw);
+                            set32(builder, windows, regs[0], value);
+                        }
+                        4 => set32(builder, windows, regs[0], raw),
+                        _ => {
+                            let value =
+                                builder.ins().uextend(types::I32, raw);
+                            set32(builder, windows, regs[0], value);
+                        }
+                    }
+                } else {
+                    let value = get(builder, windows, regs[0]);
+                    let narrow = if bytes == 8 {
+                        value
+                    } else {
+                        builder.ins().ireduce(width, value)
+                    };
+                    builder.ins().store(guest_flags(), narrow, address, 0);
+                }
                 Ok(false)
             }
             // Every remaining opcode still needs its lowering. Refusing by
@@ -931,26 +1965,7 @@ impl<'a> Lowering<'a> {
             .and_then(|slot| i32::try_from(slot * 8).ok())
             .ok_or_else(|| refused(self.record, pc))?;
 
-        // `machine::control::enter_call` tests the ceiling before it moves a
-        // single argument, so a refused call leaves the register file alone.
-        let depth = field(builder, windows.registers, CALL_DEPTH_OFFSET);
-        let limit = field(builder, windows.registers, CALL_LIMIT_OFFSET);
-        let admitted =
-            builder.ins().icmp(IntCC::UnsignedLessThan, depth, limit);
-        admit(
-            builder,
-            kinds,
-            admitted,
-            ErrorKind::CallDepthExceeded,
-            pc,
-        );
-        let entered = builder.ins().iadd_imm(depth, 1);
-        builder.ins().store(
-            context_flags(),
-            entered,
-            windows.registers,
-            CALL_DEPTH_OFFSET,
-        );
+        self.enter(builder, windows, kinds, instruction);
 
         // Every argument is read before any is written, exactly as the switch
         // loop snapshots them: `Call2 x1, x0` still moves both values rather
@@ -963,6 +1978,61 @@ impl<'a> Lowering<'a> {
             set(builder, windows, index as u8, value);
         }
 
+        let base = builder
+            .ins()
+            .iconst(types::I64, self.shims.table as u64 as i64);
+        let target =
+            builder.ins().load(types::I64, table_flags(), base, slot);
+        called.push(record);
+        self.resume(builder, windows, kinds, target, instruction);
+        Ok(false)
+    }
+
+    /// Charges one entered call against the counted depth ceiling.
+    ///
+    /// `machine::control::enter_call` tests the ceiling before it moves a
+    /// single argument, so a refused call leaves the register file alone.
+    fn enter(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        windows: &Windows,
+        kinds: Block,
+        instruction: &Instruction,
+    ) {
+        let depth = field(builder, windows.registers, CALL_DEPTH_OFFSET);
+        let limit = field(builder, windows.registers, CALL_LIMIT_OFFSET);
+        let admitted =
+            builder.ins().icmp(IntCC::UnsignedLessThan, depth, limit);
+        admit(
+            builder,
+            kinds,
+            admitted,
+            ErrorKind::CallDepthExceeded,
+            instruction.pc,
+        );
+        let entered = builder.ins().iadd_imm(depth, 1);
+        builder.ins().store(
+            context_flags(),
+            entered,
+            windows.registers,
+            CALL_DEPTH_OFFSET,
+        );
+    }
+
+    /// Enters one already-resolved callee and resumes this call site.
+    ///
+    /// Both call spellings end the same way, because both leave a callee that
+    /// may return here, may end the entered call, or may resume something
+    /// else entirely -- and only the first of those is this lane's call.
+    fn resume(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        windows: &Windows,
+        kinds: Block,
+        target: Value,
+        instruction: &Instruction,
+    ) {
+        let pc = instruction.pc;
         let link = builder.ins().iconst(types::I64, i64::from(instruction.next));
         builder.ins().store(
             context_flags(),
@@ -974,16 +2044,17 @@ impl<'a> Lowering<'a> {
         let reference = builder.import_signature(entry_signature(
             builder.func.signature.call_conv,
         ));
-        let base = builder
-            .ins()
-            .iconst(types::I64, self.shims.table as u64 as i64);
-        let target =
-            builder.ins().load(types::I64, table_flags(), base, slot);
+        // The callee reaches the same register file this body was handed, so
+        // the variables are written out before it runs and read back after:
+        // it may have written any register in it, including the ones this
+        // body holds. Every status the call can end with is dispatched below
+        // this point, so one reload serves all of them.
+        spill(builder, windows);
         let call = builder
             .ins()
             .call_indirect(reference, target, &[windows.registers]);
         let status = builder.inst_results(call)[0];
-        called.push(record);
+        reload(builder, windows);
 
         let returned = builder.create_block();
         let propagating = builder.create_block();
@@ -1024,7 +2095,6 @@ impl<'a> Lowering<'a> {
         refuse(builder, kinds, ErrorKind::LaneUnavailable, pc);
 
         builder.switch_to_block(resumed);
-        Ok(false)
     }
 
     /// Pushes one machine word onto the guest stack.
@@ -1553,8 +2623,13 @@ impl<'a> Lowering<'a> {
         );
         let overlapping = builder.ins().band(below, above);
         // The offset is only an offset into linear memory where the access
-        // resolved there; a private-stack offset that happened to fall in the
-        // hull is not this guest's read-only data.
+        // resolved there. No admitted address can reach this test from the
+        // private stack -- the two virtual bases are far enough apart that a
+        // stack address biased by the linear one lands nowhere near a hull --
+        // so removing this `band` breaks no test. It stays because the
+        // property then rests on that numeric gap rather than on what the
+        // instruction resolved to, and `memory.rs` states the gap as a
+        // construction invariant rather than as a guarantee for this test.
         let candidate = builder.ins().band(overlapping, in_linear);
 
         let checking = builder.create_block();
@@ -1662,6 +2737,63 @@ fn set_stack_pointer(
     set(builder, windows, STACK_POINTER, value);
 }
 
+/// Returns the signature the atomic shim is entered through.
+fn atomic_signature(
+    call_conv: ::cranelift_codegen::isa::CallConv,
+) -> Signature {
+    let mut signature = Signature::new(call_conv);
+    signature.params.push(AbiParam::new(types::I64));
+    signature.params.push(AbiParam::new(types::I32));
+    signature.params.push(AbiParam::new(types::I64));
+    signature.params.push(AbiParam::new(types::I32));
+    signature.params.push(AbiParam::new(types::I32));
+    signature.returns.push(AbiParam::new(types::I32));
+    signature
+}
+
+/// Returns the signature the indirect-call resolver is entered through.
+fn indirect_signature(
+    call_conv: ::cranelift_codegen::isa::CallConv,
+) -> Signature {
+    let mut signature = Signature::new(call_conv);
+    signature.params.push(AbiParam::new(types::I64));
+    signature.params.push(AbiParam::new(types::I64));
+    signature.params.push(AbiParam::new(types::I64));
+    signature.returns.push(AbiParam::new(types::I64));
+    signature
+}
+
+/// Resolves one linked program counter to the entry-table slot that holds it.
+///
+/// The index is one `u64` per record, `(pc << 32) | slot`, sorted. Packing
+/// the two into one word is what lets the search compare whole entries and
+/// keeps the index one contiguous allocation. A counter naming no record's
+/// entry answers `u64::MAX`, which the caller refuses rather than indexes
+/// with.
+///
+/// # Safety
+///
+/// `index` must address `count` `u64`s that outlive the call.
+unsafe extern "C" fn indirect_shim(index: u64, count: u64, pc: u64) -> u64 {
+    let (Ok(count), Ok(index)) = (usize::try_from(count), usize::try_from(index))
+    else {
+        return u64::MAX;
+    };
+    // SAFETY: the caller pledges `count` live `u64`s at `index`.
+    let entries =
+        unsafe { ::core::slice::from_raw_parts(index as *const u64, count) };
+    let wanted = pc << 32;
+    match entries.binary_search(&wanted) {
+        // An exact hit is impossible: the low half carries the slot, which
+        // is never the zero this key names unless the first record is meant.
+        Ok(found) => entries[found] & 0xffff_ffff,
+        Err(found) => match entries.get(found) {
+            Some(entry) if entry >> 32 == pc => entry & 0xffff_ffff,
+            _ => u64::MAX,
+        },
+    }
+}
+
 /// Returns the signature every compiled record is entered through.
 fn entry_signature(call_conv: ::cranelift_codegen::isa::CallConv) -> Signature {
     let mut signature = Signature::new(call_conv);
@@ -1703,6 +2835,24 @@ fn host_signature(call_conv: ::cranelift_codegen::isa::CallConv) -> Signature {
     }
     signature.returns.push(AbiParam::new(types::I32));
     signature
+}
+
+/// Access widths of one addressing suite, indexed by its local opcode.
+///
+/// Six loads, then four stores, exactly as `machine::memory` orders them.
+const ACCESS_BYTES: [u64; 10] = [1, 1, 2, 2, 4, 8, 1, 2, 4, 8];
+
+/// Reports the local opcode and addressing mode of one displaced access.
+///
+/// The `o32` suite occupies `128..138` and the `z` suite `138..148`; the two
+/// carry the same operands and differ only in the null base the second one
+/// refuses. The guarded suites above them resolve a packed word instead and
+/// are left to their own lowering.
+fn displacing(opcode: Opcode) -> Option<(u32, bool)> {
+    match crate::portable::decode::primary_index(opcode) {
+        Some(primary @ 128..148) => Some(((primary - 128) % 10, primary >= 138)),
+        _ => None,
+    }
 }
 
 /// Returns whether one opcode ends a basic block.
@@ -1889,21 +3039,116 @@ fn field(
         .load(types::I64, context_flags(), registers, offset)
 }
 
-/// Loads one guest integer register out of the register file.
+/// Returns the SSA variable one integer register was promoted into.
+fn promoted_variable(windows: &Windows, register: u8) -> Option<Variable> {
+    windows.integer.get(usize::from(register)).copied().flatten()
+}
+
+/// Reads one guest integer register.
+///
+/// A promoted register is read out of its variable, which the frontend
+/// resolves to a host register or to a block parameter carrying it in from
+/// wherever it was last written. Only an unpromoted one is a load.
 fn get(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows,
     register: u8,
 ) -> Value {
-    field(
-        builder,
+    match promoted_variable(windows, register) {
+        Some(variable) => builder.use_var(variable),
+        None => field(
+            builder,
+            windows.registers,
+            INTEGER_OFFSET + i32::from(register) * 8,
+        ),
+    }
+}
+
+/// Writes one guest integer register.
+fn set(
+    builder: &mut FunctionBuilder<'_>,
+    windows: &Windows,
+    register: u8,
+    value: Value,
+) {
+    if let Some(variable) = promoted_variable(windows, register) {
+        builder.def_var(variable, value);
+        return;
+    }
+    builder.ins().store(
+        context_flags(),
+        value,
         windows.registers,
         INTEGER_OFFSET + i32::from(register) * 8,
+    );
+}
+
+/// Writes every promoted register back into the register file.
+///
+/// This is emitted only where something outside this body reads the file:
+/// before a call, whose callee shares it, and at the two returns whose
+/// caller reads it. `enter` drops the file unread after every other status,
+/// so a refusal writes nothing back -- which is also what keeps a promoted
+/// register from being held live across the refusing edge of every bounds
+/// test in the body.
+fn spill(builder: &mut FunctionBuilder<'_>, windows: &Windows) {
+    for register in 0..windows.integer.len() {
+        let Some(variable) = windows.integer[register] else {
+            continue;
+        };
+        let value = builder.use_var(variable);
+        builder.ins().store(
+            context_flags(),
+            value,
+            windows.registers,
+            INTEGER_OFFSET + register as i32 * 8,
+        );
+    }
+}
+
+/// Reads every promoted register back out of the register file.
+///
+/// A callee shares this file and may have written any register in it, so a
+/// call site that kept its variables would carry values the callee replaced.
+fn reload(builder: &mut FunctionBuilder<'_>, windows: &Windows) {
+    for register in 0..windows.integer.len() {
+        let Some(variable) = windows.integer[register] else {
+            continue;
+        };
+        let value = field(
+            builder,
+            windows.registers,
+            INTEGER_OFFSET + register as i32 * 8,
+        );
+        builder.def_var(variable, value);
+    }
+}
+
+/// Reads one float slot at the type the access names.
+///
+/// `machine::state` keeps a single-precision value in a slot's low half, and
+/// the host is little-endian, so a narrow read is the same address as a wide
+/// one.
+fn float_slot(
+    builder: &mut FunctionBuilder<'_>,
+    windows: &Windows,
+    register: u8,
+    ty: types::Type,
+) -> Value {
+    builder.ins().load(
+        ty,
+        context_flags(),
+        windows.registers,
+        FLOATING_OFFSET + i32::from(register) * 8,
     )
 }
 
-/// Stores one guest integer register back into the register file.
-fn set(
+/// Writes one float slot at the width of the value it is given.
+///
+/// A narrow write reaches the low half alone, which is exactly what
+/// `set_float_bits32` does: the half above it belongs to a double-precision
+/// value and is left as it was found.
+fn set_float_slot(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows,
     register: u8,
@@ -1913,7 +3158,7 @@ fn set(
         context_flags(),
         value,
         windows.registers,
-        INTEGER_OFFSET + i32::from(register) * 8,
+        FLOATING_OFFSET + i32::from(register) * 8,
     );
 }
 

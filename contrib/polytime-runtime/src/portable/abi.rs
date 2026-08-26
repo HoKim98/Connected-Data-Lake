@@ -27,7 +27,7 @@ pub(in crate::portable) const FLOAT_ARGUMENT_REGISTERS: usize = 16;
 pub(in crate::portable) const INTEGER_ARGUMENT_REGISTERS: usize = 15;
 
 /// Where one entered call leaves its result.
-#[derive(Copy, Clone)]
+#[derive(Copy, Clone, Debug)]
 pub(in crate::portable) enum ResultRegister {
     None,
     Float(AbiType),

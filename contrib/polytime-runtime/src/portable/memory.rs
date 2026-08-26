@@ -49,6 +49,19 @@ const _: () = {
     assert!(PORTABLE_STACK_TOP <= u32::MAX as u64);
 };
 
+/// Returns the one range covering every non-writable byte, or none.
+///
+/// The ranges belong to the artifact, not to any one instance of its memory,
+/// so a body compiled against this hull is valid for every instance of that
+/// artifact. That is what lets one compilation be shared rather than repeated
+/// per instance.
+#[cfg(feature = "portable-jit")]
+pub(crate) fn read_only_hull(
+    read_only: &[Range<usize>],
+) -> Option<Range<usize>> {
+    Some(read_only.first()?.start..read_only.last()?.end)
+}
+
 /// Returns whether one fixed linear extent leaves the 32-bit stack namespace
 /// disjoint. The global format limit remains larger for stackless engines.
 pub(crate) const fn private_stack_pages(pages: u32) -> bool {
@@ -422,9 +435,13 @@ where
     /// segment -- so a guest that does not use it must not pay for it.
     #[cfg(feature = "portable-jit")]
     pub(super) fn read_only_hull(&self) -> Option<Range<usize>> {
-        let first = self.read_only.first()?;
-        let last = self.read_only.last()?;
-        Some(first.start..last.end)
+        read_only_hull(&self.read_only)
+    }
+
+    /// Returns the non-writable ranges this instance was built over.
+    #[cfg(feature = "portable-jit")]
+    pub(super) fn read_only_ranges(&self) -> &[Range<usize>] {
+        &self.read_only
     }
 
     /// Returns whether one linear-memory extent is non-writable.

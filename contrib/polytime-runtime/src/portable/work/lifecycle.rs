@@ -77,6 +77,24 @@ where
         limits: Limits,
         work: Work,
     ) -> Result<Self> {
+        // Every entry point this guest will ever be called at is declared by
+        // the lifecycle table, so all of them are compiled here, before the
+        // first one runs. A role a run never reaches is still a declared
+        // entry point rather than dead code, and one that fails to compile
+        // keeps its refusal until it is actually called.
+        #[cfg(feature = "portable-jit")]
+        instance.prepare_lane(
+            &[
+                heap_alloc,
+                heap_dealloc,
+                work.function(Role::Alloc),
+                work.function(Role::Start),
+                work.function(Role::Poll),
+                work.function(Role::Drop),
+                work.function(Role::Dealloc),
+            ],
+            limits,
+        )?;
         let wire_layout =
             Layout::from_size_align(GUEST_LAYOUT_BYTES, GUEST_LAYOUT_ALIGN)
                 .map_err(|_| invalid())?;

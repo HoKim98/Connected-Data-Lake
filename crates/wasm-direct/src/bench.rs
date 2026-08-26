@@ -1,7 +1,6 @@
 use std::{
-    fs,
     mem::transmute,
-    process::{Command, Stdio, exit},
+    process::{Command, Stdio},
     str::FromStr,
     time::Duration,
 };
@@ -11,7 +10,6 @@ use criterion::{Bencher, Criterion};
 use jiff::SignedDuration;
 use pprof::criterion::{Output, PProfProfiler};
 use regex::Regex;
-use tempfile::TempDir;
 use wasm_direct_core::{
     RuntimeBuilder,
     dylib::{
@@ -346,8 +344,8 @@ impl EngineSet {
 
             // call
             //
-            // PolyASM deleted `export` and `import`, so a work carries neither a
-            // namespace nor a name: the artifact addresses its work table by
+            // PolyASM deleted `export` and `import`, so a work carries neither
+            // a namespace nor a name: the artifact addresses its work table by
             // numeric identity alone.
             let file = filename.file_name().unwrap().to_string_lossy();
             let id = format!("{id:#010x}");
@@ -378,7 +376,9 @@ impl EngineSet {
                 self.bench_wasm_wasmer(filename, backend)
             }
             #[cfg(feature = "dylib-wasm-wasmtime")]
-            WasmRuntimeType::Wasmtime => self.bench_wasm_wasmtime(filename),
+            WasmRuntimeType::Wasmtime => {
+                self.bench_wasm_wasmtime(filename, false)
+            }
         }
     }
 
@@ -426,15 +426,38 @@ impl EngineSet {
         Ok(())
     }
 
+    /// Benchmarks every selected work of one Wasmtime module.
+    ///
+    /// `precompiled` names which loader is used and is never inferred here.
+    /// The load, the template and the instantiation all happen before
+    /// `bench_with`, so a criterion sample never contains a compilation
+    /// either way; what a `.wasm` adds is one whole-module Cranelift compile
+    /// inside the process, which a profiler wrapped around the process does
+    /// see even though the reported per-iteration times do not.
     #[cfg(feature = "dylib-wasm-wasmtime")]
     fn bench_wasm_wasmtime(
         &mut self,
         filename: ::std::path::PathBuf,
+        precompiled: bool,
     ) -> Result<()> {
         type Arch = u32;
 
+        #[cfg(feature = "tracing")]
+        ::tracing::debug!(
+            "Loading a Wasmtime module: precompiled={precompiled}"
+        );
+
         // load
-        let module = self.wasmtime.load::<Arch>(&filename)?;
+        //
+        // SAFETY: a precompiled artifact is one `precompile_module_file`
+        // wrote from this binary's own engine configuration into a directory
+        // this run was given.
+        let module = match precompiled {
+            true => unsafe {
+                self.wasmtime.load_precompiled::<Arch>(&filename)?
+            },
+            false => self.wasmtime.load::<Arch>(&filename)?,
+        };
 
         // get symbols
         let mut symbols: Vec<_> = module.symbols().collect();
@@ -567,6 +590,15 @@ impl Builder {
 
         // start benchmarking
         for filename in files {
+            // A precompiled artifact is asked for by name rather than found
+            // beside the module, exactly as `run` asks for it: preferring a
+            // sibling whenever one existed would make "did this process
+            // compile?" depend on what an earlier one left behind.
+            #[cfg(feature = "dylib-wasm-wasmtime")]
+            if filename.extension().is_some_and(|ext| ext == "cwasm") {
+                engine.bench_wasm_wasmtime(filename, true)?;
+                continue;
+            }
             let Some(ty) = validate_filename(&filename) else {
                 bail!(InvalidData, "unsupported path: {}", filename.display())
             };

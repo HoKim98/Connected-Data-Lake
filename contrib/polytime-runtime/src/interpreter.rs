@@ -1003,10 +1003,11 @@ mod tests {
 
     /// One domain module whose PolyASM fallback carries an unlowered opcode.
     ///
-    /// `Xrotl32` has no Cranelift lowering, so the two lanes part on this
-    /// body:
-    /// the switch loop runs it and the compiled lane refuses it. That is what
-    /// makes the lane the derived artifact actually retired on observable.
+    /// `Fsqrt64` has no Cranelift lowering, so the two lanes part on this
+    /// body: the switch loop runs it and the compiled lane refuses it. That
+    /// is what makes the lane the derived artifact actually retired on
+    /// observable. It names an opcode neither measured guest carries, so no
+    /// batch lifted for those guests takes the canary's teeth out.
     fn unlowered_portable_module() -> Module {
         let mut module = Module::new(1);
         module.push_function(explicit_function(
@@ -1046,7 +1047,7 @@ mod tests {
             vec![i64],
             vec![
                 InstructionRecord::new(
-                    ExecutableOpcode::Xrotl32,
+                    ExecutableOpcode::Fsqrt64,
                     3,
                     1,
                     vec![0, 0],

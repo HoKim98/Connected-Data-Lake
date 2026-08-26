@@ -1,0 +1,32 @@
+[package]
+name = "demo-guest-cpu-scale"
+
+authors = { workspace = true }
+description = "Pure-compute guest publishing one loop at five trip counts, so a measurement can be split into its startup floor and its per-iteration cost"
+documentation = { workspace = true }
+edition = { workspace = true }
+include = { workspace = true }
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib", "staticlib"]
+
+[features]
+default = []
+std = []
+unwind = ["wasm-direct-core/unwind"]
+
+[dependencies]
+wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+    "alloc",
+    "macros",
+] }

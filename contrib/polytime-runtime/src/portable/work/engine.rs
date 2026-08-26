@@ -184,6 +184,27 @@ where
         self.host_mut().finalize_work(cancelled)
     }
 
+    /// Compiles every lifecycle entry point before the first one is called.
+    ///
+    /// A guest that compiled a role on first call would put that compilation
+    /// inside the first measured iteration. This is the one place where the
+    /// lane, the budget flag, the provider type and the whole entry set are
+    /// all fixed, so it is the one place that can do it.
+    #[cfg(feature = "portable-jit")]
+    pub(super) fn prepare_lane(
+        &mut self,
+        entries: &[u32],
+        limits: Limits,
+    ) -> Result<()> {
+        match self {
+            #[cfg(feature = "compiler")]
+            Self::Hybrid(state) => {
+                state.executor.prepare_portable(entries, limits)
+            }
+            Self::Portable(_) => Ok(()),
+        }
+    }
+
     pub(super) fn invoke_record(
         &mut self,
         function: u32,

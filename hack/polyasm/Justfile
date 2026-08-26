@@ -45,6 +45,17 @@ W3_LANE := env('POLYASM_VALIDATE_W3_LANE', '^candidate: .*available=true .*lane=
 LANE_COUNT := env('POLYASM_VALIDATE_LANE_COUNT', '4')
 CORE_FEATURES := env('POLYASM_VALIDATE_CORE_FEATURES', 'wasm-direct-core/builtins-fs,wasm-direct-core/object,wasm-direct-core/regex')
 
+# The two portable lanes, named on every build that carries `polytime-runtime`.
+# `portable::retire` matches on the lane and writes one arm per compiled lane,
+# so a build naming neither fails with `E0004` rather than linking a runtime
+# whose every call refuses. The gate names both: the Cranelift lane's
+# differential tests compare it against the switch loop, so a single-lane test
+# build would leave them out.
+PORTABLE_LANES := env('POLYASM_VALIDATE_PORTABLE_LANES', 'interpreter,portable-jit')
+# The same pair for a package that forwards no lane feature of its own and
+# reaches the runtime as a plain dependency.
+RUNTIME_PORTABLE_LANES := env('POLYASM_VALIDATE_RUNTIME_PORTABLE_LANES', 'polytime-runtime/interpreter,polytime-runtime/portable-jit')
+
 # Validation owns one tree: `run` is this run's scratch, `native` and `guest`
 # are warm Cargo caches, and every earlier artifact goes before a zone starts.
 BUILD_ROOT := env('POLYASM_VALIDATE_BUILD_ROOT', ROOT / 'target')
@@ -141,13 +152,14 @@ crate-tests: clean
     #!/usr/bin/env bash
     {{ PRELUDE }}
     cargo test --locked -p polytime-compiler --features cranelift,std
-    cargo test --locked -p polytime-runtime --features jit,linux-kernel,portable,std
+    cargo test --locked -p polytime-runtime \
+        --features "jit,linux-kernel,portable,std,${PORTABLE_LANES}"
     cargo test --locked -p polyasm-format --features compiler-private
-    cargo test --locked -p polytime-frontend
+    cargo test --locked -p polytime-frontend --features "${RUNTIME_PORTABLE_LANES}"
     # `epipe-runtime` is the only feature supplying `EpipeRunHostRaw`, so the
     # host ABI is built under it as well as tested under plain `runtime`.
-    cargo test --locked -p polytime-host --features runtime --lib
-    cargo build --locked -p polytime-host --features epipe-runtime
+    cargo test --locked -p polytime-host --features "runtime,${RUNTIME_PORTABLE_LANES}" --lib
+    cargo build --locked -p polytime-host --features "epipe-runtime,${RUNTIME_PORTABLE_LANES}"
 
 # The `polytime` CLI LANG.md 14 requires: one `.poly` runs like a `wasmtime`
 # module. The gate drives it for behaviour only.
@@ -155,7 +167,7 @@ cli: clean
     #!/usr/bin/env bash
     {{ PRELUDE }}
     cargo build --locked -p polytime-cli --bin polytime \
-        --features hosted,jit,pinned-memory
+        --features "hosted,jit,pinned-memory,${RUNTIME_PORTABLE_LANES}"
 
 # One emitted module runs on every engine the runtime carries.
 bytecode: cli
@@ -229,7 +241,7 @@ gateway: guests
     #!/usr/bin/env bash
     {{ PRELUDE }}
     cargo build --locked -p wasm-direct --bin wasm-direct \
-        --no-default-features --features "dylib-polytime,${CORE_FEATURES}"
+        --no-default-features --features "dylib-polytime,${PORTABLE_LANES},${CORE_FEATURES}"
     ln -f -- "${NATIVE}/wasm-direct" "${GATEWAY}"
     cargo build --locked -p wasm-direct --bin wasm-direct \
         --no-default-features --features "bench-http,${CORE_FEATURES}"

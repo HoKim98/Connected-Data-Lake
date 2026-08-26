@@ -28,6 +28,14 @@ pub(super) struct RawFunction {
 
 #[derive(Clone, Debug)]
 pub(super) struct LinkedImage {
+    /// Every function start a relocation resolved to, anywhere in the image.
+    ///
+    /// A linked program counter reaches a register through a relocation and
+    /// through nothing else, so this is the complete set of records an
+    /// indirect call can name. Both sites matter: code carries them through
+    /// `Xpcadd`, and read-only data carries them in vtables and function
+    /// tables, which no instruction of the image ever mentions.
+    pub(crate) addressed: Vec<u32>,
     pub(crate) data: Vec<u8>,
     pub(crate) entry: Option<u32>,
     pub(crate) functions: Vec<RawFunction>,
@@ -126,6 +134,7 @@ fn link_image(image: &Image, allow_absent_entry: bool) -> Result<LinkedImage> {
             .ok_or_else(|| overflow(record as u32))?;
     }
 
+    let mut addressed = Vec::new();
     let mut functions = Vec::new();
     functions
         .try_reserve_exact(image.functions().len())
@@ -143,6 +152,7 @@ fn link_image(image: &Image, allow_absent_entry: bool) -> Result<LinkedImage> {
             &data_starts,
             record as u32,
             RelocationSite::Code,
+            &mut addressed,
         )?;
         functions.push(RawFunction {
             code,
@@ -174,6 +184,7 @@ fn link_image(image: &Image, allow_absent_entry: bool) -> Result<LinkedImage> {
             &data_starts,
             record as u32,
             RelocationSite::Data,
+            &mut addressed,
         )?;
         if !object.is_writable() && start_usize != end {
             read_only.push(start_usize..end);
@@ -206,7 +217,10 @@ fn link_image(image: &Image, allow_absent_entry: bool) -> Result<LinkedImage> {
     }
     imports.sort_unstable();
 
+    addressed.sort_unstable();
+    addressed.dedup();
     Ok(LinkedImage {
+        addressed,
         data,
         entry,
         functions,
@@ -271,6 +285,7 @@ fn relocate(
     data_starts: &[u32],
     record: u32,
     site: RelocationSite,
+    addressed: &mut Vec<u32>,
 ) -> Result<()> {
     let mut previous_end = 0_usize;
     for relocation in relocations {
@@ -282,13 +297,23 @@ fn relocate(
             .ok_or_else(|| invalid(record))?;
         previous_end = end;
         let target = match relocation.target() {
-            RelocationTarget::Function => function_starts
-                .get(relocation.target_index() as usize)
-                .copied()
-                .flatten()
-                .and_then(|start| start.checked_add(relocation.target_offset()))
-                .map(u64::from)
-                .ok_or_else(|| invalid(record))?,
+            RelocationTarget::Function => {
+                // The unoffset start is the record's entry, which is what an
+                // indirect call can name; the offset one is a place inside a
+                // body, which it cannot. Both are recorded, because a lane
+                // that refused to compile a record it could have compiled is
+                // worse than one that compiled a record nothing calls.
+                let start = function_starts
+                    .get(relocation.target_index() as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| invalid(record))?;
+                addressed.push(start);
+                start
+                    .checked_add(relocation.target_offset())
+                    .map(u64::from)
+                    .ok_or_else(|| invalid(record))?
+            }
             RelocationTarget::Data => data_starts
                 .get(relocation.target_index() as usize)
                 .copied()
@@ -501,6 +526,7 @@ mod tests {
             &[],
             0,
             RelocationSite::Code,
+            &mut Vec::new(),
         )
         .unwrap();
 
@@ -587,6 +613,58 @@ mod tests {
         assert_eq!(decoded, [Opcode::Xconst32, Opcode::Ret]);
         assert_eq!(linked.data[0], 0);
         assert_eq!(&linked.data[1..], &7_u64.to_le_bytes());
+    }
+
+    #[test]
+    fn a_function_pointer_in_data_is_reported_as_an_addressed_record() {
+        // A `dyn` dispatch table is a read-only data object whose entries are
+        // relocations onto functions, and no instruction of the image ever
+        // mentions those functions: a walk over code alone finds none of
+        // them. An indirect call through such a table is exactly what a guest
+        // built on trait objects performs, so the linker reports every
+        // function start a relocation resolved to, from either site.
+        let mut image = Image::new(0);
+        let body = InstructionStream::new(&[
+            InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
+        ])
+        .unwrap();
+        for name in ["entry", "only_in_the_table"] {
+            image.push_function(Function::defined(
+                name,
+                Linkage::Export,
+                CallingConvention::Fast,
+                vec![],
+                vec![],
+                1,
+                body.clone(),
+                vec![],
+            ));
+        }
+        image.push_data(Data::new(
+            "vtable",
+            Linkage::Local,
+            4,
+            false,
+            false,
+            vec![0; 4],
+            vec![Relocation::new(
+                0,
+                0,
+                RelocationKind::Absolute32,
+                RelocationTarget::Function,
+                "only_in_the_table",
+                0,
+                1,
+                0,
+            )],
+        ));
+
+        let linked = link_image(&image, false).unwrap();
+        let target = linked.functions[1].start;
+        assert!(
+            linked.addressed.contains(&target),
+            "the table entry names {target}, and only the table names it",
+        );
     }
 
     #[test]

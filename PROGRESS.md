@@ -23,7 +23,6 @@ L4 Verilog partially compatible
 L5 PTX partially compatible
 L6 DPU partially compatible
 W1 고정 가상 페이지 선형 게스트 메모리
-W3 고성능·이식성 동시 달성
 W4 그래프 단위 오프로딩 Always<StaticMemory>
 W5 no_std core+alloc
 W6 hint 3종
@@ -63,6 +62,7 @@ M12 사용자 준수조건 준수
 
 ## 미구현 - 벤치마크
 
+W3 고성능·이식성 동시 달성
 C20 Wasm 가드 제거 tick 감소
 C23 polytime 다중 장치 자동 배치
 C10 FERIVer 대비 우수 성능

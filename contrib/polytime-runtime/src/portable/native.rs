@@ -224,8 +224,9 @@ pub(super) fn compile_record(
     record: u32,
     isa: &OwnedTargetIsa,
     shims: Shims,
-) -> Result<(ExecutableMemory, Vec<u32>)> {
-    let (body, called) = Lowering::new(program, record, shims)?.build(isa)?;
+) -> Result<(ExecutableMemory, Vec<u32>, Vec<u32>)> {
+    let (body, called, addressed) =
+        Lowering::new(program, record, shims)?.build(isa)?;
     let mut context = ClifContext::for_function(body);
     let mut control = ControlPlane::default();
     let emitted = context
@@ -234,7 +235,7 @@ pub(super) fn compile_record(
     if !emitted.buffer.relocs().is_empty() {
         return Err(refused(record, u32::MAX));
     }
-    Ok((publish(emitted.code_buffer())?, called))
+    Ok((publish(emitted.code_buffer())?, called, addressed))
 }
 
 /// Copies emitted bytes into one write-xor-execute mapping.
@@ -274,9 +275,13 @@ fn publish(code: &[u8]) -> Result<ExecutableMemory> {
 ///   passed, so leaving it unset would be an ABI difference rather than a
 ///   saving.
 ///
-/// `enable_verifier` is left on. That engine turns it off, but it has caught
-/// several CLIF-construction faults here, and a guest is compiled before the
-/// measured closure begins rather than inside it.
+/// * `enable_verifier` matches the `false` that engine sets outright in
+///   `cranelift/src/builder.rs:52`. It was left on while this lane's opcode
+///   coverage was being built, where it caught several CLIF-construction
+///   faults, and it is off from the point measurement begins: a verifier one
+///   engine runs and the other does not is a cost asymmetry like any other,
+///   and it is paid in preparation, which a campaign's wall clock spends
+///   whether or not a measured closure does.
 fn host_isa() -> Result<OwnedTargetIsa> {
     let mut flags = settings::builder();
     for (name, value) in [
@@ -286,6 +291,7 @@ fn host_isa() -> Result<OwnedTargetIsa> {
         ("enable_probestack", "true"),
         ("probestack_strategy", "inline"),
         ("enable_multi_ret_implicit_sret", "true"),
+        ("enable_verifier", "false"),
     ] {
         flags
             .set(name, value)
@@ -356,6 +362,95 @@ where
     }
 }
 
+/// Performs one PolyASM atomic through the memory that owns the bytes.
+///
+/// Every atomic reaches `Memory` rather than the guest window directly,
+/// because indivisibility is a property of the allocation: `atomic_slot`
+/// proves the address is owned, in bounds, naturally aligned for its width
+/// and -- for a write -- not read-only, and no inline sequence this lane
+/// could emit would prove those four again. So the whole access is one call,
+/// exactly as the exact read-only test is, and every atomic in the engine
+/// keeps the one discipline `Memory` implements.
+///
+/// The refusal path is the host call's: the kind lands in `hostcall_result`
+/// beside the faulting record and counter, and the caller returns
+/// [`lower::STATUS_HOST`]. A successful access leaves the value it observed
+/// in the same field, which a load or a read-modify-write then reads back.
+///
+/// # Safety
+///
+/// `registers` must address a live [`Registers`] whose `memory` was set from
+/// a `&mut Memory<M>` that outlives the call.
+unsafe extern "C" fn atomic_shim<M>(
+    registers: *mut Registers,
+    descriptor: u32,
+    address: u64,
+    record: u32,
+    pc: u32,
+) -> u32
+where
+    M: FixedMemory,
+{
+    // SAFETY: the caller pledges a live `Registers` whose erased memory was
+    // written from a borrow of exactly this type.
+    let (registers, memory) = unsafe {
+        let registers = &mut *registers;
+        let memory = &mut *(registers.memory as *mut Memory<M>);
+        (registers, memory)
+    };
+    let len = ((descriptor >> 8) & 0xff) as usize;
+    let big = (descriptor >> 16) & 1 == 1;
+    let expected = registers.hostcall_args[0];
+    let operand = registers.hostcall_args[1];
+    let outcome = match ::polyasm_format::executable::AtomicOperation::from_byte(
+        descriptor as u8,
+    ) {
+        None => Err(crate::error::Error::new(
+            ErrorKind::UnsupportedInstruction,
+            record,
+            pc,
+        )),
+        Some(::polyasm_format::executable::AtomicOperation::Load) => {
+            if big {
+                memory.atomic_load_big(address, len, record, pc)
+            } else {
+                memory.atomic_load_little(address, len, record, pc)
+            }
+        }
+        Some(::polyasm_format::executable::AtomicOperation::Store) => {
+            let stored = if big {
+                memory.atomic_store_big(address, len, operand, record, pc)
+            } else {
+                memory.atomic_store_little(address, len, operand, record, pc)
+            };
+            stored.map(|()| 0)
+        }
+        Some(operation) => {
+            if big {
+                memory.atomic_update_big(
+                    address, len, operation, expected, operand, record, pc,
+                )
+            } else {
+                memory.atomic_update_little(
+                    address, len, operation, expected, operand, record, pc,
+                )
+            }
+        }
+    };
+    match outcome {
+        Ok(observed) => {
+            registers.hostcall_result = observed;
+            lower::STATUS_OK as u32
+        }
+        Err(error) => {
+            registers.hostcall_result = error.kind() as u64;
+            registers.fault_pc = u64::from(pc);
+            registers.fault_record = u64::from(record);
+            lower::STATUS_HOST as u32
+        }
+    }
+}
+
 /// Answers whether one linear-memory store lands on non-writable bytes.
 ///
 /// The lowering tests the one range covering every non-writable byte inline,
@@ -387,21 +482,161 @@ where
     u32::from(memory.refuses_write(offset, len))
 }
 
-/// Retires one call on this lane, reporting the fuel it did not spend.
+/// One entry point of this lane, and every body it can reach.
 ///
-/// The budget is spent one unit per retired instruction and reported back
-/// unspent, exactly as the switch loop spends and reports it: a lane that
-/// left it untouched would let a guest outrun a ceiling the other lane
-/// enforces, and the caller that threads the remainder onward would carry a
-/// budget that never fell.
-pub(super) fn invoke_remaining<M, H>(
-    program: &Program,
-    memory: &mut Memory<M>,
-    host: &mut H,
+/// Compilation happens once, when the guest is prepared, and never again:
+/// the requirement this lane is measured under is that a guest starts already
+/// compiled, loaded and instantiated, and a body compiled on first call puts
+/// that compilation inside the first measured iteration.
+#[derive(Debug)]
+pub(super) struct Compiled {
+    /// The mappings `table` points into, kept alive for as long as it is.
+    code: Vec<ExecutableMemory>,
+    /// Linked program counter this artifact was prepared to be entered at.
     entry: u32,
-    args: &[u64],
+    /// Address of the entry record's compiled body.
+    entry_point: *const u8,
+    /// Whether these bodies charge an instruction budget as they retire.
+    ///
+    /// The charge is emitted or not emitted at compile time, so a caller that
+    /// changes its mind is answered by preparing again rather than by running
+    /// bodies that meter what the caller asked to leave unmetered.
+    metered: bool,
+    /// The record `entry` names.
+    record: u32,
+    /// Where the entered call leaves its result.
+    ///
+    /// Resolved when the guest was prepared, so that entering it needs no
+    /// decoded program at all. That is what keeps `enter` from being able to
+    /// compile: the records are not in its hands.
+    result_register: ResultRegister,
+    /// One slot per record, at a stable address the bodies plant as a
+    /// constant. Boxed so that address survives this value being moved.
+    #[expect(dead_code, reason = "the compiled bodies address this directly")]
+    table: alloc::boxed::Box<[u64]>,
+    /// The sorted `(pc, slot)` index an indirect call resolves in, at a
+    /// stable address the bodies plant as a constant for the same reason.
+    #[expect(dead_code, reason = "the compiled bodies address this directly")]
+    index: alloc::boxed::Box<[u64]>,
+}
+
+impl Compiled {
+    /// Returns whether this artifact can serve a call under `limits`.
+    ///
+    /// Only the budget flag reaches the emitted code; the ceiling and the
+    /// remaining budget are read at run time from the register file.
+    #[inline]
+    pub(super) fn serves(&self, entry: u32, limits: Limits) -> bool {
+        self.entry == entry && self.metered == limits.metered
+    }
+}
+
+/// Every declared entry point of one artifact, compiled once.
+///
+/// The bodies are immutable once this exists: the entry table is filled
+/// before any of them runs and never written again, and the mappings are
+/// already write-xor-execute. That is what lets one preparation be shared by
+/// every clone of an artifact and by every instance made from it.
+#[derive(Debug)]
+pub(super) struct Prepared {
+    /// One compiled body per declared entry, or the refusal it earned.
+    ///
+    /// A failure is kept beside its entry rather than failing the whole
+    /// preparation: only the entry a guest actually calls is refused today,
+    /// so a role with an unlowered opcode that a run never reaches must stay
+    /// as harmless as it is now. A cache that changed which guests run is
+    /// not a cache.
+    entries: Vec<(u32, Result<Compiled>)>,
+    /// Address of the monomorphized host shim these bodies call.
+    host: usize,
+    /// Whether these bodies charge an instruction budget as they retire.
+    metered: bool,
+    /// Address of the monomorphized read-only shim these bodies call.
+    readonly: usize,
+}
+
+// SAFETY: nothing in a `Prepared` is written after it is built. The mappings
+// carry no write permission, the entry table is filled before the first body
+// runs, and the addresses are immutable. Sharing one across threads therefore
+// shares only reads.
+unsafe impl Send for Prepared {}
+// SAFETY: as above.
+unsafe impl Sync for Prepared {}
+
+impl Prepared {
+    /// Returns whether these bodies were emitted for exactly this caller.
+    ///
+    /// The two shim addresses are part of the key because `prepare` plants
+    /// them as constants: a preparation made for one provider type serves
+    /// only that type, and reusing it for another would call the wrong shim
+    /// with a re-typed pointer. The budget flag is part of it because it
+    /// decides whether a charge was emitted at all.
+    pub(super) fn serves<M, H>(&self, limits: Limits) -> bool
+    where
+        M: FixedMemory,
+        H: PortableHost,
+    {
+        self.metered == limits.metered
+            && self.host == host_shim::<M, H> as *const () as usize
+            && self.readonly == readonly_shim::<M> as *const () as usize
+    }
+
+    /// Returns what this preparation made of one declared entry point.
+    pub(super) fn entry(&self, entry: u32) -> Option<&Result<Compiled>> {
+        self.entries
+            .iter()
+            .find(|(declared, _)| *declared == entry)
+            .map(|(_, compiled)| compiled)
+    }
+}
+
+/// Compiles every declared entry point of one artifact.
+///
+/// Called once, when the guest is instantiated. A refusal earned by one entry
+/// point is kept beside it rather than returned, because the caller may never
+/// reach that entry point and today never pays for it.
+pub(super) fn prepare_entries<M, H>(
+    program: &Program,
+    read_only: &[::core::ops::Range<usize>],
+    addressed: &[u32],
+    entries: &[u32],
     limits: Limits,
-) -> Result<(u64, u64)>
+) -> Prepared
+where
+    M: FixedMemory,
+    H: PortableHost,
+{
+    let mut compiled = Vec::new();
+    for &entry in entries {
+        if compiled.iter().any(|(declared, _)| *declared == entry) {
+            continue;
+        }
+        compiled.push((
+            entry,
+            prepare::<M, H>(program, read_only, addressed, entry, limits),
+        ));
+    }
+    Prepared {
+        entries: compiled,
+        host: host_shim::<M, H> as *const () as usize,
+        metered: limits.metered,
+        readonly: readonly_shim::<M> as *const () as usize,
+    }
+}
+
+/// Compiles one entry point and every record a call from it can reach.
+///
+/// Reachability is what bounds this: a record no call arrives at is not
+/// compiled, so an opcode with no lowering sitting in one costs this guest
+/// nothing. Compiling every record of the image instead would revive exactly
+/// the dead code the per-record analysis already excludes.
+pub(super) fn prepare<M, H>(
+    program: &Program,
+    read_only: &[::core::ops::Range<usize>],
+    addressed: &[u32],
+    entry: u32,
+    limits: Limits,
+) -> Result<Compiled>
 where
     M: FixedMemory,
     H: PortableHost,
@@ -427,19 +662,59 @@ where
     let metered = limits.metered;
     let shim = host_shim::<M, H> as *const () as usize;
     // A guest with no non-writable data has no hull, and then the lowering
-    // emits no read-only test at all.
-    let hull = memory.read_only_hull();
+    // emits no read-only test at all. The ranges belong to the artifact
+    // rather than to one instance of its memory, so nothing compiled here is
+    // tied to the instance it was compiled for.
+    let hull = crate::portable::memory::read_only_hull(read_only);
     let readonly = readonly_shim::<M> as *const () as usize;
+    let atomic = atomic_shim::<M> as *const () as usize;
     // One slot per record, at an address every compiled body plants as a
     // constant. A direct call reaches its callee through this slot rather
     // than through the callee's address, because the callee may not be
     // compiled yet -- and in a cycle of mutually recursive records, no
     // compilation order exists in which it always is.
-    let mut table = ::alloc::vec![0_u64; program.record_count()];
+    let mut table =
+        ::alloc::vec![0_u64; program.record_count()].into_boxed_slice();
     let table_address = table.as_mut_ptr() as usize;
+    // The index an indirect call resolves its callee through: one packed
+    // `(pc << 32) | slot` per record, sorted, so a linked program counter
+    // reaches the same entry table a direct call reaches by name.
+    let mut index = ::alloc::vec![0_u64; table.len()];
+    for (slot, record) in program.records().enumerate() {
+        let start = program
+            .function_by_record(record)
+            .ok_or_else(|| refused(record, u32::MAX))?
+            .start;
+        index[slot] = (u64::from(start) << 32) | slot as u64;
+    }
+    index.sort_unstable();
+    let index = index.into_boxed_slice();
+    let shims = Shims {
+        atomic,
+        host: shim,
+        metered,
+        readonly,
+        hull,
+        table: table_address,
+        index: index.as_ptr() as usize,
+        index_len: index.len() as u64,
+    };
+
     let mut code = Vec::new();
-    let mut pending = ::alloc::vec![record];
     let mut compiled = ::alloc::vec![false; table.len()];
+    // The records a call arrives at, compiled on the strict footing: one that
+    // will not lower refuses the whole preparation, because the guest really
+    // does reach it.
+    // Every record a relocation named, whether the naming site was an
+    // `Xpcadd` in code or an entry in a `dyn` dispatch table in read-only
+    // data. The second kind is invisible to any walk over instructions, and
+    // an indirect call that lands on one of them is exactly what a guest
+    // built on trait objects performs.
+    let mut named: Vec<u32> = addressed
+        .iter()
+        .filter_map(|start| program.record_at(*start))
+        .collect();
+    let mut pending = ::alloc::vec![record];
     while let Some(next) = pending.pop() {
         let slot = program
             .record_slot(next)
@@ -448,27 +723,110 @@ where
             continue;
         }
         compiled[slot] = true;
-        let (body, called) = compile_record(
-            program,
-            next,
-            &isa,
-            Shims {
-                host: shim,
-                metered,
-                readonly,
-                hull: hull.clone(),
-                table: table_address,
-            },
-        )?;
+        let (body, called, reachable) =
+            compile_record(program, next, &isa, shims.clone())?;
         table[slot] = body.as_ptr() as usize as u64;
         code.push(body);
         pending.extend_from_slice(&called);
+        named.extend_from_slice(&reachable);
+    }
+    // The records whose entry an `Xpcadd` materialized, compiled on the
+    // tolerant footing. An address in a register is not proof that a call
+    // through it ever happens -- the same opcode also materializes data
+    // addresses -- so one that will not lower leaves its slot empty and is
+    // refused at the indirect call rather than at preparation. Each root is
+    // staged whole and committed only if its entire closure compiled, so no
+    // body is ever reachable through a slot that stayed empty.
+    for root in named {
+        commit_addressed(
+            program, root, &isa, &shims, &mut table, &mut compiled, &mut code,
+        );
     }
     let entry_point = program
         .record_slot(record)
         .and_then(|slot| table.get(slot).copied())
         .filter(|address| *address != 0)
         .ok_or_else(|| refused(record, entry))? as usize as *const u8;
+    Ok(Compiled {
+        code,
+        entry,
+        entry_point,
+        index,
+        metered,
+        record,
+        result_register,
+        table,
+    })
+}
+
+/// Compiles one addressed record and its closure, all of it or none of it.
+///
+/// A partial closure would leave a compiled body calling a slot that stayed
+/// empty, and a direct call does not test its slot -- it is reached only
+/// where the record was compiled. Staging the whole closure first is what
+/// keeps that true while still tolerating a record that will not lower.
+fn commit_addressed(
+    program: &Program,
+    root: u32,
+    isa: &OwnedTargetIsa,
+    shims: &Shims,
+    table: &mut [u64],
+    compiled: &mut [bool],
+    code: &mut Vec<ExecutableMemory>,
+) {
+    let mut staged: Vec<(usize, ExecutableMemory)> = Vec::new();
+    let mut reached = ::alloc::vec![false; table.len()];
+    let mut pending = ::alloc::vec![root];
+    while let Some(next) = pending.pop() {
+        let Some(slot) = program.record_slot(next) else {
+            return;
+        };
+        if compiled[slot] || reached[slot] {
+            continue;
+        }
+        reached[slot] = true;
+        let Ok((body, called, named)) =
+            compile_record(program, next, isa, shims.clone())
+        else {
+            return;
+        };
+        staged.push((slot, body));
+        pending.extend_from_slice(&called);
+        pending.extend_from_slice(&named);
+    }
+    for (slot, body) in staged {
+        compiled[slot] = true;
+        table[slot] = body.as_ptr() as usize as u64;
+        code.push(body);
+    }
+}
+
+/// Retires one call on this lane, reporting the fuel it did not spend.
+///
+/// Nothing is compiled here. The budget is spent one unit per retired
+/// instruction and reported back unspent, exactly as the switch loop spends
+/// and reports it: a lane that left it untouched would let a guest outrun a
+/// ceiling the other lane enforces, and the caller that threads the remainder
+/// onward would carry a budget that never fell.
+pub(super) fn enter<M, H>(
+    compiled: &Compiled,
+    function: &crate::portable::decode::Function,
+    memory: &mut Memory<M>,
+    host: &mut H,
+    entry: u32,
+    args: &[u64],
+    limits: Limits,
+) -> Result<(u64, u64)>
+where
+    M: FixedMemory,
+    H: PortableHost,
+{
+    if !compiled.serves(entry, limits) {
+        return Err(refused(compiled.record, entry));
+    }
+    let record = compiled.record;
+    let result_register = compiled.result_register;
+    let entry_point = compiled.entry_point;
 
     memory.reset_stack(record, entry)?;
     let mut registers = Registers {
@@ -611,6 +969,39 @@ fn encoded_kind(encoded: u64) -> ErrorKind {
         .unwrap_or(ErrorKind::InvalidModule)
 }
 
+/// Prepares one entry point and immediately retires one call on it.
+///
+/// Every caller that keeps a guest alive across calls prepares once and
+/// enters many times. This exists for the one caller that does not hold an
+/// instance to prepare on -- a PolyASM fallback reached from a domain
+/// module -- and it recompiles on every call, which is why that caller is
+/// not one a measurement may be taken through.
+pub(super) fn invoke_remaining<M, H>(
+    program: &Program,
+    memory: &mut Memory<M>,
+    host: &mut H,
+    addressed: &[u32],
+    entry: u32,
+    args: &[u64],
+    limits: Limits,
+) -> Result<(u64, u64)>
+where
+    M: FixedMemory,
+    H: PortableHost,
+{
+    let compiled = prepare::<M, H>(
+        program,
+        memory.read_only_ranges(),
+        addressed,
+        entry,
+        limits,
+    )?;
+    let function = program
+        .function_by_record(compiled.record)
+        .ok_or_else(|| refused(compiled.record, entry))?;
+    enter(&compiled, function, memory, host, entry, args, limits)
+}
+
 /// Returns the refusal this lane reports for work it cannot yet compile.
 ///
 /// The kind is deliberate: an opcode with no lowering leaves the caller
@@ -687,6 +1078,7 @@ mod tests {
             program,
             &mut memory,
             &mut host,
+            &[],
             0,
             args,
             Limits::default(),
@@ -789,6 +1181,40 @@ mod tests {
             run_with(&program, &[1, 2]).unwrap_err().kind(),
             crate::error::ErrorKind::InvalidArgument,
         );
+    }
+
+    /// Frames one row's operands and the value its second register carries.
+    fn operands_of(shape: &Shape) -> (Vec<u8>, u64) {
+        match shape {
+            Shape::Packed => (packed(0, 1, 2), PARTNER),
+            Shape::Two => (vec![0, 1], PARTNER),
+            Shape::Imm8(immediate) => {
+                (vec![0, 1, *immediate as u8], PARTNER)
+            }
+            Shape::Imm32(word) => {
+                let mut operands = vec![0_u8, 1];
+                operands.extend_from_slice(&word.to_le_bytes());
+                (operands, PARTNER)
+            }
+            Shape::PackedSelf => (packed(0, 1, 1), PARTNER),
+            Shape::Shift6(amount) => (shift6(0, 1, *amount), PARTNER),
+            Shape::PackedWith(partner) => (packed(0, 1, 2), *partner),
+            Shape::Four(registers, partner) => {
+                (registers.to_vec(), *partner)
+            }
+            Shape::Six(registers, partner) => {
+                (registers.to_vec(), *partner)
+            }
+        }
+    }
+
+    /// Encodes a register pair and a six-bit amount the way `packed_u6`
+    /// frames them: the amount occupies the field a third register would.
+    fn shift6(dst: u8, src: u8, amount: u8) -> Vec<u8> {
+        let bits = u16::from(dst & 0x1f)
+            | (u16::from(src & 0x1f) << 5)
+            | (u16::from(amount & 0x3f) << 10);
+        bits.to_le_bytes().to_vec()
     }
 
     /// Encodes three registers the way `PackedRegisters` frames them.
@@ -1249,6 +1675,7 @@ mod tests {
             &program,
             &mut memory,
             &mut host,
+            &[],
             0,
             &[],
             Limits::default(),
@@ -1304,7 +1731,9 @@ mod tests {
         .unwrap();
         let mut host = UnsupportedPortableHost;
         let native =
-            invoke_remaining(&program, &mut memory, &mut host, 0, &[], limits)
+            invoke_remaining(
+                &program, &mut memory, &mut host, &[], 0, &[], limits,
+            )
                 .map_err(|error| error.kind());
         assert_eq!(native, expected);
 
@@ -1363,11 +1792,14 @@ mod tests {
                 &program,
                 0,
                 super::lower::Shims {
+                    atomic: 0,
                     host: 0,
                     metered,
                     readonly: 0,
                     hull: None,
                     table: 0,
+                    index: 0,
+                    index_len: 0,
                 },
             )
             .unwrap();
@@ -1402,7 +1834,7 @@ mod tests {
         let limits = Limits::unmetered(64);
         assert_eq!(
             invoke_remaining(
-                &program, &mut memory, &mut host, 0, &[], limits,
+                &program, &mut memory, &mut host, &[], 0, &[], limits,
             )
             .unwrap(),
             (42, u64::MAX),
@@ -1611,7 +2043,9 @@ mod tests {
             Memory::preserving(LinearMemory::new(1).unwrap(), 1, &[], &[], true)
                 .unwrap();
         let mut host = UnsupportedPortableHost;
-        invoke_remaining(program, &mut memory, &mut host, 0, &[], limits)
+        invoke_remaining(
+            program, &mut memory, &mut host, &[], 0, &[], limits,
+        )
             .map(|(value, _)| value)
     }
 
@@ -1673,6 +2107,121 @@ mod tests {
             alloc::vec![set(0, 42), ret()],
         ];
         linked_agrees(&bodies, Limits::default(), Ok(49));
+    }
+
+    #[test]
+    fn an_indirect_call_enters_the_record_its_register_names() {
+        // The callee is a program counter in a register rather than a name
+        // resolved at compile time, so the whole resolution happens while the
+        // guest runs: `Xpcadd` materializes the entry, the call resolves it
+        // against the index of record entries, and the callee's result is
+        // read back here. A lane that never entered would answer 7.
+        let bodies = alloc::vec![
+            alloc::vec![
+                set(0, 7),
+                (Opcode::Xpcadd, alloc::vec![5], Some(Target::Record(1))),
+                plain(Opcode::PushFrame, Vec::new()),
+                plain(Opcode::CallIndirect, alloc::vec![5]),
+                plain(Opcode::PopFrame, Vec::new()),
+                ret(),
+            ],
+            alloc::vec![set(0, 42), ret()],
+        ];
+        linked_agrees(&bodies, Limits::default(), Ok(42));
+    }
+
+    #[test]
+    fn an_indirect_call_moves_no_argument_of_its_own() {
+        // `machine::control::call_indirect` places nothing in the argument
+        // bank: whatever the caller left there is what the callee reads. A
+        // lane that moved the counter register into `x0` the way `Call1`
+        // moves its argument would answer the counter instead.
+        let bodies = alloc::vec![
+            alloc::vec![
+                set(0, 5),
+                set(1, 9),
+                (Opcode::Xpcadd, alloc::vec![5], Some(Target::Record(1))),
+                plain(Opcode::PushFrame, Vec::new()),
+                plain(Opcode::CallIndirect, alloc::vec![5]),
+                plain(Opcode::PopFrame, Vec::new()),
+                ret(),
+            ],
+            alloc::vec![plain(Opcode::Xadd64, packed(0, 0, 1)), ret()],
+        ];
+        linked_agrees(&bodies, Limits::default(), Ok(14));
+    }
+
+    #[test]
+    fn an_indirect_call_refuses_a_counter_that_names_no_record() {
+        // `machine::control::register_pc` refuses a counter that names no
+        // decoded instruction, and the resolver here refuses every counter
+        // that is not a record's own entry -- a strictly wider refusal, and
+        // the direction that keeps a lane from answering a call it did not
+        // resolve. This counter names neither.
+        let bodies = alloc::vec![
+            alloc::vec![
+                set(5, 0xdead),
+                plain(Opcode::PushFrame, Vec::new()),
+                plain(Opcode::CallIndirect, alloc::vec![5]),
+                plain(Opcode::PopFrame, Vec::new()),
+                ret(),
+            ],
+            alloc::vec![set(0, 42), ret()],
+        ];
+        linked_agrees(
+            &bodies,
+            Limits::default(),
+            Err(crate::error::ErrorKind::InvalidModule),
+        );
+    }
+
+    #[test]
+    fn a_record_only_addressed_does_not_refuse_the_preparation() {
+        // An `Xpcadd` is not a call: the same opcode materializes data
+        // addresses, and a counter in a register is no proof that anything
+        // ever calls through it. So a record named this way and carrying an
+        // opcode with no lowering is compiled on the tolerant footing and its
+        // failure is kept to itself -- this body answers rather than being
+        // refused for a record it never enters.
+        let bodies = alloc::vec![
+            alloc::vec![
+                (Opcode::Xpcadd, alloc::vec![5], Some(Target::Record(1))),
+                set(0, 7),
+                ret(),
+            ],
+            alloc::vec![
+                plain(Opcode::Fsqrt64, alloc::vec![0, 1]),
+                ret(),
+            ],
+        ];
+        let program = linked(&bodies);
+        assert_eq!(run(&program).unwrap(), 7);
+    }
+
+    #[test]
+    fn an_indirect_call_into_an_uncompiled_record_is_refused_not_entered() {
+        // The tolerant footing leaves that record's slot empty, and a call
+        // through an empty slot would enter address zero. The call tests the
+        // slot and refuses instead, which is the only answer a lane that
+        // cannot lower the callee is allowed to give.
+        let bodies = alloc::vec![
+            alloc::vec![
+                (Opcode::Xpcadd, alloc::vec![5], Some(Target::Record(1))),
+                plain(Opcode::PushFrame, Vec::new()),
+                plain(Opcode::CallIndirect, alloc::vec![5]),
+                plain(Opcode::PopFrame, Vec::new()),
+                ret(),
+            ],
+            alloc::vec![
+                plain(Opcode::Fsqrt64, alloc::vec![0, 1]),
+                ret(),
+            ],
+        ];
+        let program = linked(&bodies);
+        assert_eq!(
+            run(&program).unwrap_err().kind(),
+            crate::error::ErrorKind::LaneUnavailable,
+        );
     }
 
     #[test]
@@ -1969,6 +2518,7 @@ mod tests {
                 &program,
                 &mut memory,
                 &mut host,
+                &[],
                 0,
                 &[],
                 Limits::default(),
@@ -2052,6 +2602,7 @@ mod tests {
             &program,
             &mut memory,
             &mut host,
+            &[],
             0,
             &[],
             Limits::default(),
@@ -2105,11 +2656,14 @@ mod tests {
                 &program,
                 0,
                 super::lower::Shims {
+                    atomic: 0,
                     host: 0,
                     metered: false,
                     readonly: 0,
                     hull,
                     table: 0,
+                    index: 0,
+                    index_len: 0,
                 },
             )
             .unwrap();
@@ -2130,6 +2684,141 @@ mod tests {
             bare < guarded,
             "a guest with no non-writable data still paid for one: \
              {bare} vs {guarded}",
+        );
+    }
+
+    #[test]
+    fn a_prepared_guest_compiles_once_and_a_later_call_only_enters_it() {
+        // The requirement this lane is measured under is that a guest starts
+        // already compiled: a body compiled on first call puts its
+        // compilation inside the first measured iteration and makes that one
+        // iteration an outlier. `enter` therefore compiles nothing, and this
+        // says so by the one thing a compilation produces -- a fresh
+        // executable mapping at a fresh address.
+        let program = linked(&alloc::vec![alloc::vec![set(0, 42), ret()]]);
+        let mut memory =
+            Memory::preserving(LinearMemory::new(1).unwrap(), 1, &[], &[], true)
+                .unwrap();
+        let mut host = UnsupportedPortableHost;
+        let limits = Limits::default();
+
+        let compiled = super::prepare::<LinearMemory, UnsupportedPortableHost>(
+            &program, &[], &[], 0, limits,
+        )
+        .unwrap();
+        let address = compiled.entry_point;
+
+        // Two preparations publish two mappings, so the address is what
+        // distinguishes a compiled body from a recompiled one. Without this
+        // the equality below would hold however often the body was rebuilt.
+        let again = super::prepare::<LinearMemory, UnsupportedPortableHost>(
+            &program, &[], &[], 0, limits,
+        )
+        .unwrap();
+        assert_ne!(address, again.entry_point);
+        drop(again);
+
+        for _ in 0..3 {
+            let function =
+                program.function_by_record(compiled.record).unwrap();
+            let (value, _) = super::enter(
+                &compiled, function, &mut memory, &mut host, 0, &[], limits,
+            )
+            .unwrap();
+            assert_eq!(value, 42);
+            assert_eq!(compiled.entry_point, address);
+        }
+    }
+
+    #[test]
+    fn one_preparation_serves_every_instance_of_the_same_guest() {
+        // Nothing a preparation emits belongs to one instance of the guest's
+        // memory: the two window bases are read out of the register file at
+        // entry, and the only compile-time fact about memory is the
+        // non-writable hull, which the artifact owns rather than the
+        // instance. That is what lets one compilation be shared instead of
+        // repeated per instantiation -- and a body that had baked in an
+        // instance's base would answer through freed memory here.
+        let stored = 0x0123_4567_89ab_cdef_u64;
+        let program = linked(&alloc::vec![alloc::vec![
+            set(2, 0),
+            set(1, stored),
+            plain(Opcode::XStore64LeO32, store(2, 0, 1)),
+            plain(Opcode::XLoad64LeO32, load(0, 2, 0)),
+            ret(),
+        ]]);
+        let compiled = super::prepare::<LinearMemory, UnsupportedPortableHost>(
+            &program,
+            &[],
+            &[],
+            0,
+            Limits::default(),
+        )
+        .unwrap();
+        let function = program.function_by_record(compiled.record).unwrap();
+        for _ in 0..2 {
+            let mut memory = Memory::preserving(
+                LinearMemory::new(1).unwrap(),
+                1,
+                &[],
+                &[],
+                true,
+            )
+            .unwrap();
+            let mut host = UnsupportedPortableHost;
+            assert_eq!(
+                super::enter(
+                    &compiled,
+                    function,
+                    &mut memory,
+                    &mut host,
+                    0,
+                    &[],
+                    Limits::default(),
+                )
+                .map(|(value, _)| value),
+                Ok(stored),
+            );
+        }
+    }
+
+    #[test]
+    fn a_prepared_guest_refuses_a_call_it_was_not_prepared_for() {
+        // Whether a budget is charged is decided when the body is emitted, so
+        // a caller that changes its mind has to be answered by preparing
+        // again. Running the body it already has would meter a guest the
+        // caller asked to leave unmetered, or leave one unmetered that asked
+        // for a ceiling -- both silently.
+        let program = linked(&alloc::vec![alloc::vec![set(0, 42), ret()]]);
+        let mut memory =
+            Memory::preserving(LinearMemory::new(1).unwrap(), 1, &[], &[], true)
+                .unwrap();
+        let mut host = UnsupportedPortableHost;
+        let metered = Limits::metered(64, 1_000);
+        let compiled = super::prepare::<LinearMemory, UnsupportedPortableHost>(
+            &program, &[], &[], 0, metered,
+        )
+        .unwrap();
+        let function = program.function_by_record(compiled.record).unwrap();
+        assert_eq!(
+            super::enter(
+                &compiled, function, &mut memory, &mut host, 0, &[], metered,
+            )
+            .map(|(value, _)| value),
+            Ok(42),
+        );
+        assert_eq!(
+            super::enter(
+                &compiled,
+                function,
+                &mut memory,
+                &mut host,
+                0,
+                &[],
+                Limits::unmetered(64),
+            )
+            .map_err(|error| error.kind()),
+            Err(crate::error::ErrorKind::LaneUnavailable),
         );
     }
 
@@ -2160,10 +2849,14 @@ mod tests {
                 .unwrap();
         let mut host = UnsupportedPortableHost;
         let limits = Limits::default();
-        invoke_remaining(&writing, &mut memory, &mut host, 0, &[], limits)
+        invoke_remaining(
+            &writing, &mut memory, &mut host, &[], 0, &[], limits,
+        )
             .unwrap();
         let native =
-            invoke_remaining(&reading, &mut memory, &mut host, 0, &[], limits)
+            invoke_remaining(
+                &reading, &mut memory, &mut host, &[], 0, &[], limits,
+            )
                 .unwrap()
                 .0;
 
@@ -2301,6 +2994,38 @@ mod tests {
         Packed,
         /// Two plain register bytes: `dst`, `src`.
         Two,
+        /// Two register bytes and one signed byte the decoder sign-extends.
+        Imm8(i8),
+        /// Two register bytes and a little-endian word read into `aux`.
+        Imm32(u32),
+        /// Three registers packed as `Packed`, with `rhs` the seeded `lhs`.
+        ///
+        /// A shift whose amount comes from the partner register is a shift by
+        /// one for every seed, which no masking rule can be read off. Taking
+        /// the amount from the seeded register instead spends the seed on
+        /// the amount as well as on the value.
+        PackedSelf,
+        /// Two registers and a six-bit amount, the way `packed_u6` frames it.
+        Shift6(u8),
+        /// Three registers packed as `Packed`, with `rhs` seeded to a value
+        /// of the row's own choosing rather than to [`PARTNER`].
+        ///
+        /// A divisor of one and a comparison against a small positive number
+        /// leave most of a relation untested, so a row that needs a negative
+        /// or a composite second operand names it here.
+        PackedWith(u64),
+        /// Six plain register bytes and the value the second one carries.
+        ///
+        /// The 128-bit forms name a register pair for each operand and for
+        /// the result, and a row reads only one of the two halves back, so
+        /// each of them is tabled twice with the halves exchanged.
+        Six([u8; 6], u64),
+        /// Four plain register bytes and the value the second one carries.
+        ///
+        /// `Xmadd` and `XSelect` frame four registers, and the third operand
+        /// is spelled here rather than seeded so that a row can point it at
+        /// the seeded register and read a distinct value out of it.
+        Four([u8; 4], u64),
     }
 
     /// Every register-to-register arm, with the result the switch loop gives
@@ -2514,6 +3239,1220 @@ mod tests {
                 0x2143658798badcfe,
             ],
         ),
+        // Negation at both widths. The 32-bit spelling negates the low
+        // word alone and merges, so a seed whose low half is empty answers
+        // zero rather than the two's complement of the whole register.
+        (
+            Opcode::Xneg32,
+            Shape::Two,
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_789a_bcdf,
+            ],
+        ),
+        (
+            Opcode::Xneg64,
+            Shape::Two,
+            [
+                0x2152_4111_0000_0000,
+                0xffff_ffff_0000_0000,
+                0x0000_0000_0000_0001,
+                0xffff_ffff_8000_0000,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_ffff,
+                0x0123_4567_789a_bcdf,
+            ],
+        ),
+        // The immediate bitwise forms. The byte spellings sign-extend
+        // their operand at both widths, and the word spellings sign-extend
+        // only at the wider one, so an `S32` row at 64 bits sets the whole
+        // upper half a lane that zero-extended would leave clear.
+        (
+            Opcode::Xband32S8,
+            Shape::Imm8(-9),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_8765_4321,
+            ],
+        ),
+        (
+            Opcode::Xbor32S8,
+            Shape::Imm8(-9),
+            [
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+            ],
+        ),
+        (
+            Opcode::Xbxor32S8,
+            Shape::Imm8(-9),
+            [
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_0000_0008,
+                0x0000_0000_7fff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff6,
+                0x0000_0000_789a_bcd6,
+            ],
+        ),
+        (
+            Opcode::Xband64S8,
+            Shape::Imm8(-9),
+            [
+                0xdead_beef_0000_0000,
+                0x0000_0001_0000_0000,
+                0xffff_ffff_ffff_fff7,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0xfedc_ba98_8765_4321,
+            ],
+        ),
+        (
+            Opcode::Xbor64S8,
+            Shape::Imm8(-9),
+            [
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_ffff,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+            ],
+        ),
+        (
+            Opcode::Xbxor64S8,
+            Shape::Imm8(-9),
+            [
+                0x2152_4110_ffff_fff7,
+                0xffff_fffe_ffff_fff7,
+                0x0000_0000_0000_0008,
+                0xffff_ffff_7fff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff6,
+                0x0123_4567_789a_bcd6,
+            ],
+        ),
+        (
+            Opcode::Xband32S32,
+            Shape::Imm32(0x8765_4321),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_8765_4321,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_8765_4321,
+            ],
+        ),
+        (
+            Opcode::Xbor32S32,
+            Shape::Imm32(0x8765_4321),
+            [
+                0x0000_0000_8765_4321,
+                0x0000_0000_8765_4321,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_8765_4321,
+                0x0000_0000_8765_4321,
+                0x0000_0000_8765_4321,
+                0x0000_0000_8765_4321,
+            ],
+        ),
+        (
+            Opcode::Xbxor32S32,
+            Shape::Imm32(0x8765_4321),
+            [
+                0x0000_0000_8765_4321,
+                0x0000_0000_8765_4321,
+                0x0000_0000_789a_bcde,
+                0x0000_0000_0765_4321,
+                0x0000_0000_8765_4321,
+                0x0000_0000_8765_4320,
+                0x0000_0000_0000_0000,
+            ],
+        ),
+        (
+            Opcode::Xband64S32,
+            Shape::Imm32(0x8765_4321),
+            [
+                0xdead_beef_0000_0000,
+                0x0000_0001_0000_0000,
+                0xffff_ffff_8765_4321,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0xfedc_ba98_8765_4321,
+            ],
+        ),
+        (
+            Opcode::Xbor64S32,
+            Shape::Imm32(0x8765_4321),
+            [
+                0xffff_ffff_8765_4321,
+                0xffff_ffff_8765_4321,
+                0xffff_ffff_ffff_ffff,
+                0xffff_ffff_8765_4321,
+                0xffff_ffff_8765_4321,
+                0xffff_ffff_8765_4321,
+                0xffff_ffff_8765_4321,
+            ],
+        ),
+        (
+            Opcode::Xbxor64S32,
+            Shape::Imm32(0x8765_4321),
+            [
+                0x2152_4110_8765_4321,
+                0xffff_fffe_8765_4321,
+                0x0000_0000_789a_bcde,
+                0xffff_ffff_0765_4321,
+                0xffff_ffff_8765_4321,
+                0xffff_ffff_8765_4320,
+                0x0123_4567_0000_0000,
+            ],
+        ),
+        (
+            Opcode::XBnot32,
+            Shape::Two,
+            [
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_0000_0000,
+                0x0000_0000_7fff_ffff,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_ffff_fffe,
+                0x0000_0000_789a_bcde,
+            ],
+        ),
+        (
+            Opcode::XBnot64,
+            Shape::Two,
+            [
+                0x2152_4110_ffff_ffff,
+                0xffff_fffe_ffff_ffff,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_7fff_ffff,
+                0xffff_ffff_ffff_ffff,
+                0xffff_ffff_ffff_fffe,
+                0x0123_4567_789a_bcde,
+            ],
+        ),
+        // Shifts and rotates. The amount comes from the seeded register
+        // rather than the partner, so each row is a shift by a different
+        // amount and the masking rule is read off rather than assumed; the
+        // `U6` rows carry an amount above the narrower width for the same
+        // reason.
+        (
+            Opcode::Xshl32,
+            Shape::PackedSelf,
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_8000_0000,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0002,
+                0x0000_0000_0eca_8642,
+            ],
+        ),
+        (
+            Opcode::Xshr32S,
+            Shape::PackedSelf,
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_c3b2_a190,
+            ],
+        ),
+        (
+            Opcode::Xshr32U,
+            Shape::PackedSelf,
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_43b2_a190,
+            ],
+        ),
+        (
+            Opcode::Xrotl32,
+            Shape::PackedSelf,
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0002,
+                0x0000_0000_0eca_8643,
+            ],
+        ),
+        (
+            Opcode::Xrotr32,
+            Shape::PackedSelf,
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_8000_0000,
+                0x0000_0000_c3b2_a190,
+            ],
+        ),
+        (
+            Opcode::Xshl64,
+            Shape::PackedSelf,
+            [
+                0xdead_beef_0000_0000,
+                0x0000_0001_0000_0000,
+                0x8000_0000_0000_0000,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0002,
+                0x0eca_8642_0000_0000,
+            ],
+        ),
+        (
+            Opcode::Xshr64S,
+            Shape::PackedSelf,
+            [
+                0xdead_beef_0000_0000,
+                0x0000_0001_0000_0000,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ff6e_5d4c,
+            ],
+        ),
+        (
+            Opcode::Xshr64U,
+            Shape::PackedSelf,
+            [
+                0xdead_beef_0000_0000,
+                0x0000_0001_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_7f6e_5d4c,
+            ],
+        ),
+        (
+            Opcode::Xrotl64,
+            Shape::PackedSelf,
+            [
+                0xdead_beef_0000_0000,
+                0x0000_0001_0000_0000,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0002,
+                0x0eca_8643_fdb9_7531,
+            ],
+        ),
+        (
+            Opcode::Xrotr64,
+            Shape::PackedSelf,
+            [
+                0xdead_beef_0000_0000,
+                0x0000_0001_0000_0000,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                0x43b2_a190_ff6e_5d4c,
+            ],
+        ),
+        (
+            Opcode::Xshl32U6,
+            Shape::Shift6(33),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_fffe,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0002,
+                0x0000_0000_0eca_8642,
+            ],
+        ),
+        (
+            Opcode::Xshr32SU6,
+            Shape::Shift6(33),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_c000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_c3b2_a190,
+            ],
+        ),
+        (
+            Opcode::Xshr32UU6,
+            Shape::Shift6(33),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_7fff_ffff,
+                0x0000_0000_4000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_43b2_a190,
+            ],
+        ),
+        (
+            Opcode::Xshl64U6,
+            Shape::Shift6(33),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0xffff_fffe_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0002_0000_0000,
+                0x0eca_8642_0000_0000,
+            ],
+        ),
+        (
+            Opcode::Xshr64SU6,
+            Shape::Shift6(33),
+            [
+                0xffff_ffff_ef56_df77,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ff6e_5d4c,
+            ],
+        ),
+        (
+            Opcode::Xshr64UU6,
+            Shape::Shift6(33),
+            [
+                0x0000_0000_6f56_df77,
+                0x0000_0000_0000_0000,
+                0x0000_0000_7fff_ffff,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_7f6e_5d4c,
+            ],
+        ),
+        (
+            Opcode::Xshl32U6,
+            Shape::Shift6(7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_ff80,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0080,
+                0x0000_0000_b2a1_9080,
+            ],
+        ),
+        (
+            Opcode::Xshr64SU6,
+            Shape::Shift6(63),
+            [
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_ffff,
+            ],
+        ),
+        // The comparing, immediate-operand, multiply-accumulate, dividing,
+        // extremum and selecting arms. The second operand is a negative
+        // number at most rows because a divisor of one and a comparison
+        // against a small positive leave signedness untested.
+        (
+            Opcode::Xeq32,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+            ],
+        ),
+        (
+            Opcode::Xneq32,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+            ],
+        ),
+        (
+            Opcode::Xslt32,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+            ],
+        ),
+        (
+            Opcode::Xslteq32,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+            ],
+        ),
+        (
+            Opcode::Xult32,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+            ],
+        ),
+        (
+            Opcode::Xulteq32,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+            ],
+        ),
+        (
+            Opcode::Xeq64,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+            ],
+        ),
+        (
+            Opcode::Xneq64,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+            ],
+        ),
+        (
+            Opcode::Xslt64,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+            ],
+        ),
+        (
+            Opcode::Xslteq64,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+            ],
+        ),
+        (
+            Opcode::Xult64,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+            ],
+        ),
+        (
+            Opcode::Xulteq64,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+            ],
+        ),
+        (
+            Opcode::Xeq32,
+            Shape::PackedSelf,
+            [
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0001,
+            ],
+        ),
+        (
+            Opcode::Xslt64,
+            Shape::PackedSelf,
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+            ],
+        ),
+        (
+            Opcode::Xadd64U8,
+            Shape::Imm8(-9),
+            [
+                0xdead_beef_0000_00f7,
+                0x0000_0001_0000_00f7,
+                0x0000_0000_0000_00f6,
+                0x0000_0000_8000_00f7,
+                0x0000_0000_0000_00f7,
+                0x0000_0000_0000_00f8,
+                0xfedc_ba98_8765_4418,
+            ],
+        ),
+        (
+            Opcode::Xsub64U8,
+            Shape::Imm8(-9),
+            [
+                0xdead_beee_ffff_ff09,
+                0x0000_0000_ffff_ff09,
+                0xffff_ffff_ffff_ff08,
+                0x0000_0000_7fff_ff09,
+                0xffff_ffff_ffff_ff09,
+                0xffff_ffff_ffff_ff0a,
+                0xfedc_ba98_8765_422a,
+            ],
+        ),
+        (
+            Opcode::Xmul64S8,
+            Shape::Imm8(-9),
+            [
+                0x2be4_4999_0000_0000,
+                0xffff_fff7_0000_0000,
+                0x0000_0000_0000_0009,
+                0xffff_fffb_8000_0000,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_fff7,
+                0x0a3d_70a3_3d70_a3d7,
+            ],
+        ),
+        (
+            Opcode::Xsub32U8,
+            Shape::Imm8(-9),
+            [
+                0x0000_0000_ffff_ff09,
+                0x0000_0000_ffff_ff09,
+                0x0000_0000_ffff_ff08,
+                0x0000_0000_7fff_ff09,
+                0x0000_0000_ffff_ff09,
+                0x0000_0000_ffff_ff0a,
+                0x0000_0000_8765_422a,
+            ],
+        ),
+        (
+            Opcode::Xmul32S8,
+            Shape::Imm8(-9),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0009,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_3d70_a3d7,
+            ],
+        ),
+        (
+            Opcode::Xadd64U32,
+            Shape::Imm32(0x87654321),
+            [
+                0xdead_beef_8765_4321,
+                0x0000_0001_8765_4321,
+                0x0000_0000_8765_4320,
+                0x0000_0001_0765_4321,
+                0x0000_0000_8765_4321,
+                0x0000_0000_8765_4322,
+                0xfedc_ba99_0eca_8642,
+            ],
+        ),
+        (
+            Opcode::Xsub64U32,
+            Shape::Imm32(0x87654321),
+            [
+                0xdead_beee_789a_bcdf,
+                0x0000_0000_789a_bcdf,
+                0xffff_ffff_789a_bcde,
+                0xffff_ffff_f89a_bcdf,
+                0xffff_ffff_789a_bcdf,
+                0xffff_ffff_789a_bce0,
+                0xfedc_ba98_0000_0000,
+            ],
+        ),
+        (
+            Opcode::Xmul64S32,
+            Shape::Imm32(0x87654321),
+            [
+                0x8aa9_29cf_0000_0000,
+                0x8765_4321_0000_0000,
+                0x0000_0000_789a_bcdf,
+                0xc3b2_a190_8000_0000,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_8765_4321,
+                0x2578_8751_d7a4_4a41,
+            ],
+        ),
+        (
+            Opcode::Xsub32U32,
+            Shape::Imm32(0x87654321),
+            [
+                0x0000_0000_789a_bcdf,
+                0x0000_0000_789a_bcdf,
+                0x0000_0000_789a_bcde,
+                0x0000_0000_f89a_bcdf,
+                0x0000_0000_789a_bcdf,
+                0x0000_0000_789a_bce0,
+                0x0000_0000_0000_0000,
+            ],
+        ),
+        (
+            Opcode::Xmul32S32,
+            Shape::Imm32(0x87654321),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_789a_bcdf,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_8765_4321,
+                0x0000_0000_d7a4_4a41,
+            ],
+        ),
+        (
+            Opcode::Xmadd32,
+            Shape::Four([0, 1, 2, 1], 0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0008,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_fff8,
+                0x0000_0000_c4d5_e6f8,
+            ],
+        ),
+        (
+            Opcode::Xmadd64,
+            Shape::Four([0, 1, 2, 1], 0xfffffffffffffff7),
+            [
+                0x0a92_0888_0000_0000,
+                0xffff_fff8_0000_0000,
+                0x0000_0000_0000_0008,
+                0xffff_fffc_0000_0000,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_fff8,
+                0x091a_2b3b_c4d5_e6f8,
+            ],
+        ),
+        (
+            Opcode::XSelect32,
+            Shape::Four([0, 1, 2, 1], 0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+            ],
+        ),
+        (
+            Opcode::XSelect64,
+            Shape::Four([0, 1, 2, 1], 0xfffffffffffffff7),
+            [
+                0xdead_beef_0000_0000,
+                0x0000_0001_0000_0000,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+            ],
+        ),
+        (
+            Opcode::XDiv32S,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0e38_e38e,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0d66_86c3,
+            ],
+        ),
+        (
+            Opcode::XDiv32U,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+            ],
+        ),
+        (
+            Opcode::XRem32S,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_ffff_fffe,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_ffff_fffc,
+            ],
+        ),
+        (
+            Opcode::XRem32U,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0008,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_8765_4321,
+            ],
+        ),
+        (
+            Opcode::XDiv64S,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x03b3_ce57_38e3_8e38,
+                0xffff_ffff_e38e_38e4,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_f1c7_1c72,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0020_5d0b_7f2d_a335,
+            ],
+        ),
+        (
+            Opcode::XDiv64U,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+            ],
+        ),
+        (
+            Opcode::XRem64S,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0xffff_ffff_ffff_fff8,
+                0x0000_0000_0000_0004,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_0000_0002,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0xffff_ffff_ffff_fffe,
+            ],
+        ),
+        (
+            Opcode::XRem64U,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0xdead_beef_0000_0000,
+                0x0000_0001_0000_0000,
+                0x0000_0000_0000_0008,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0xfedc_ba98_8765_4321,
+            ],
+        ),
+        (
+            Opcode::XDiv32U,
+            Shape::PackedWith(0x0000000000000003),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_5555_5555,
+                0x0000_0000_2aaa_aaaa,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_2d21_c10b,
+            ],
+        ),
+        (
+            Opcode::XRem64U,
+            Shape::PackedWith(0x0000000000000003),
+            [
+                0x0000_0000_0000_0002,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0002,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0002,
+            ],
+        ),
+        (
+            Opcode::Xmin32U,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_8765_4321,
+            ],
+        ),
+        (
+            Opcode::Xmin32S,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_8000_0000,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_8765_4321,
+            ],
+        ),
+        (
+            Opcode::Xmax32U,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+            ],
+        ),
+        (
+            Opcode::Xmax32S,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_ffff_ffff,
+                0x0000_0000_ffff_fff7,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0x0000_0000_ffff_fff7,
+            ],
+        ),
+        (
+            Opcode::Xmin64U,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0xdead_beef_0000_0000,
+                0x0000_0001_0000_0000,
+                0xffff_ffff_ffff_fff7,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0xfedc_ba98_8765_4321,
+            ],
+        ),
+        (
+            Opcode::Xmin64S,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0xdead_beef_0000_0000,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xfedc_ba98_8765_4321,
+            ],
+        ),
+        (
+            Opcode::Xmax64U,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_ffff,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff7,
+            ],
+        ),
+        (
+            Opcode::Xmax64S,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0xffff_ffff_ffff_fff7,
+                0x0000_0001_0000_0000,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_8000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0001,
+                0xffff_ffff_ffff_fff7,
+            ],
+        ),
+        // The wide arithmetic. Each 128-bit form is tabled twice with its
+        // result halves exchanged, because one row reads back one register.
+        (
+            Opcode::XMulHi64S,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0001,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_0000_0000,
+            ],
+        ),
+        (
+            Opcode::XMulHi64U,
+            Shape::PackedWith(0xfffffffffffffff7),
+            [
+                0xdead_beee_ffff_fff8,
+                0x0000_0000_ffff_ffff,
+                0xffff_ffff_ffff_fff6,
+                0x0000_0000_7fff_ffff,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0xfedc_ba98_8765_4318,
+            ],
+        ),
+        (
+            Opcode::XMulHi64S,
+            Shape::PackedSelf,
+            [
+                0x0456_4f34_216d_a321,
+                0x0000_0000_0000_0001,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0001_4b66_dc0d_209f,
+            ],
+        ),
+        (
+            Opcode::XMulHi64U,
+            Shape::PackedSelf,
+            [
+                0xc1b1_cd12_216d_a321,
+                0x0000_0000_0000_0001,
+                0xffff_ffff_ffff_fffe,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0xfdba_c097_ead7_a6e1,
+            ],
+        ),
+        (
+            Opcode::Xwidemul64S,
+            Shape::Four([0, 4, 1, 2], 0xfffffffffffffff7),
+            [
+                0x2be4_4999_0000_0000,
+                0xffff_fff7_0000_0000,
+                0x0000_0000_0000_0009,
+                0xffff_fffb_8000_0000,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_fff7,
+                0x0a3d_70a3_3d70_a3d7,
+            ],
+        ),
+        (
+            Opcode::Xwidemul64S,
+            Shape::Four([4, 0, 1, 2], 0xfffffffffffffff7),
+            [
+                0x0000_0000_0000_0001,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_ffff,
+                0x0000_0000_0000_0000,
+            ],
+        ),
+        (
+            Opcode::Xwidemul64U,
+            Shape::Four([0, 4, 1, 2], 0xfffffffffffffff7),
+            [
+                0x2be4_4999_0000_0000,
+                0xffff_fff7_0000_0000,
+                0x0000_0000_0000_0009,
+                0xffff_fffb_8000_0000,
+                0x0000_0000_0000_0000,
+                0xffff_ffff_ffff_fff7,
+                0x0a3d_70a3_3d70_a3d7,
+            ],
+        ),
+        (
+            Opcode::Xwidemul64U,
+            Shape::Four([4, 0, 1, 2], 0xfffffffffffffff7),
+            [
+                0xdead_beee_ffff_fff8,
+                0x0000_0000_ffff_ffff,
+                0xffff_ffff_ffff_fff6,
+                0x0000_0000_7fff_ffff,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0xfedc_ba98_8765_4318,
+            ],
+        ),
+        (
+            Opcode::Xadd128,
+            Shape::Six([0, 4, 1, 1, 2, 2], 0xfffffffffffffff7),
+            [
+                0xdead_beee_ffff_fff7,
+                0x0000_0000_ffff_fff7,
+                0xffff_ffff_ffff_fff6,
+                0x0000_0000_7fff_fff7,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff8,
+                0xfedc_ba98_8765_4318,
+            ],
+        ),
+        (
+            Opcode::Xadd128,
+            Shape::Six([4, 0, 1, 1, 2, 2], 0xfffffffffffffff7),
+            [
+                0xdead_beee_ffff_fff8,
+                0x0000_0000_ffff_fff8,
+                0xffff_ffff_ffff_fff7,
+                0x0000_0000_7fff_fff8,
+                0xffff_ffff_ffff_fff7,
+                0xffff_ffff_ffff_fff8,
+                0xfedc_ba98_8765_4319,
+            ],
+        ),
+        (
+            Opcode::Xsub128,
+            Shape::Six([0, 4, 1, 1, 2, 2], 0xfffffffffffffff7),
+            [
+                0xdead_beef_0000_0009,
+                0x0000_0001_0000_0009,
+                0x0000_0000_0000_0008,
+                0x0000_0000_8000_0009,
+                0x0000_0000_0000_0009,
+                0x0000_0000_0000_000a,
+                0xfedc_ba98_8765_432a,
+            ],
+        ),
+        (
+            Opcode::Xsub128,
+            Shape::Six([4, 0, 1, 1, 2, 2], 0xfffffffffffffff7),
+            [
+                0xdead_beef_0000_0008,
+                0x0000_0001_0000_0008,
+                0x0000_0000_0000_0008,
+                0x0000_0000_8000_0008,
+                0x0000_0000_0000_0008,
+                0x0000_0000_0000_0009,
+                0xfedc_ba98_8765_4329,
+            ],
+        ),
         (
             Opcode::Xpopcnt64,
             Shape::Two,
@@ -2530,15 +4469,573 @@ mod tests {
     ];
 
     #[test]
+    fn every_access_width_reaches_its_destination_the_way_the_switch_loop_does()
+    {
+        // One 64-bit store, then a read back at each of the six load widths.
+        // `machine::memory::extend` decides three things from the ordinal at
+        // once -- how many bytes are read, whether they are repeated by sign
+        // or by zero, and whether the destination is written at 32 or 64
+        // bits -- and every one of those is a place a lane can silently
+        // differ. The constants are what the switch loop answered.
+        let base = 256_u64;
+        let stored = 0xfeed_face_8090_a0b0_u64;
+        for (load_op, expected) in [
+            (Opcode::XLoad8U32O32, 0x0000_0000_0000_00b0_u64),
+            (Opcode::XLoad8S32O32, 0x0000_0000_ffff_ffb0),
+            (Opcode::XLoad16LeU32O32, 0x0000_0000_0000_a0b0),
+            (Opcode::XLoad16LeS32O32, 0x0000_0000_ffff_a0b0),
+            (Opcode::XLoad32LeO32, 0x0000_0000_8090_a0b0),
+            (Opcode::XLoad64LeO32, 0xfeed_face_8090_a0b0),
+        ] {
+            let body = [
+                record(Opcode::XStore64LeO32, store(1, 0, 2)),
+                record(load_op, load(0, 1, 0)),
+            ];
+            assert_eq!(
+                lanes_agree(&body, base, stored, expected),
+                expected,
+                "{load_op:?}",
+            );
+        }
+
+        // And the four store widths, each over a neighbourhood that was set
+        // to all ones first, so a store that wrote more bytes than it names
+        // shows up as ones that went missing.
+        let mut ones = vec![3_u8];
+        ones.extend_from_slice(&u64::MAX.to_le_bytes());
+        for (store_op, expected) in [
+            (Opcode::XStore8O32, 0xffff_ffff_ffff_ffb0_u64),
+            (Opcode::XStore16LeO32, 0xffff_ffff_ffff_a0b0),
+            (Opcode::XStore32LeO32, 0xffff_ffff_8090_a0b0),
+            (Opcode::XStore64LeO32, 0xfeed_face_8090_a0b0),
+        ] {
+            let body = [
+                record(Opcode::Xconst64, ones.clone()),
+                record(Opcode::XStore64LeO32, store(1, 0, 3)),
+                record(store_op, store(1, 0, 2)),
+                record(Opcode::XLoad64LeO32, load(0, 1, 0)),
+            ];
+            assert_eq!(
+                lanes_agree(&body, base, stored, expected),
+                expected,
+                "{store_op:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn a_based_access_refuses_the_null_base_its_mode_reserves() {
+        // `machine::memory::based_address` answers a null base with a fault
+        // before it adds the displacement, so a `z` access through zero is
+        // refused even when the displacement alone would land in a window.
+        // The `o32` spelling of the same access is admitted, which is what
+        // separates the mode's own rule from the window check under it.
+        let outside = Err(crate::error::ErrorKind::MemoryOutOfBounds);
+        for (based, ordinary) in [
+            (Opcode::XLoad64LeZ, Opcode::XLoad64LeO32),
+            (Opcode::XLoad8U32Z, Opcode::XLoad8U32O32),
+            (Opcode::XLoad32LeZ, Opcode::XLoad32LeO32),
+        ] {
+            lanes_agree_on_outcome(
+                &[record(based, load(0, 1, 256))],
+                0,
+                outside,
+            );
+            lanes_agree_on_outcome(
+                &[record(ordinary, load(0, 1, 256))],
+                0,
+                Ok(0),
+            );
+            lanes_agree_on_outcome(
+                &[record(based, load(0, 1, 256))],
+                256,
+                Ok(0),
+            );
+        }
+        for based in [Opcode::XStore64LeZ, Opcode::XStore8Z] {
+            lanes_agree_on_outcome(
+                &[record(based, store(1, 256, 0))],
+                0,
+                outside,
+            );
+        }
+    }
+
+    /// Frames a jump table over three arms, each 12 bytes past its own
+    /// offset field.
+    ///
+    /// `Cursor::target` reads every arm as a displacement from the position
+    /// of that arm's own four-byte field, so the three displacements are
+    /// equal even though the three destinations are not.
+    fn jump_table(register: u8) -> Vec<u8> {
+        let mut operands = vec![register];
+        operands.extend_from_slice(&3_u32.to_le_bytes());
+        for _ in 0..3 {
+            operands.extend_from_slice(&12_i32.to_le_bytes());
+        }
+        operands
+    }
+
+    /// One three-armed jump table body, each arm answering its own constant.
+    fn table_body(register: u8) -> Vec<InstructionRecord> {
+        let mut body = vec![record(Opcode::BrTable32, jump_table(register))];
+        for answer in [0x11_u8, 0x22, 0x33] {
+            body.push(record(Opcode::Xconst8, vec![0, answer]));
+            body.push(record(Opcode::Ret, Vec::new()));
+        }
+        body
+    }
+
+    #[test]
+    fn a_jump_table_clamps_an_index_past_its_last_arm() {
+        // `machine::control` takes `min(index, arms - 1)`, so an index past
+        // the end lands on the last arm rather than falling through. CLIF
+        // sends an unplaceable index to the default block, which is why the
+        // last arm is named there too. The constants are the switch loop's.
+        let body = table_body(1);
+        for (index, expected) in [
+            (0_u64, 0x11_u64),
+            (1, 0x22),
+            (2, 0x33),
+            (3, 0x33),
+            (0xffff_ffff, 0x33),
+            (0x1_0000_0000, 0x11),
+            (u64::MAX, 0x33),
+        ] {
+            assert_eq!(lanes_agree(&body, index, 0, expected), expected);
+        }
+    }
+
+    #[test]
+    fn a_jump_table_arm_leads_a_block_even_mid_run() {
+        // Every arm of the table above happens to follow a transfer, so it
+        // would lead a block whether the table named it or not. This one
+        // points its second arm into the middle of a straight-line run,
+        // where nothing else marks a leader: an index of one enters at the
+        // second add and answers `1`, and an index of zero enters at the
+        // first and answers `0x11` after running both.
+        //
+        // The arms are two, so an index past the end clamps onto the second.
+        let mut operands = vec![1_u8];
+        operands.extend_from_slice(&2_u32.to_le_bytes());
+        operands.extend_from_slice(&8_i32.to_le_bytes());
+        operands.extend_from_slice(&8_i32.to_le_bytes());
+        let body = [
+            record(Opcode::BrTable32, operands),
+            record(Opcode::Xadd32U8, vec![0, 0, 0x10]),
+            record(Opcode::Xadd32U8, vec![0, 0, 0x01]),
+        ];
+        for (index, expected) in
+            [(0_u64, 0x11_u64), (1, 0x01), (2, 0x01), (u64::MAX, 0x01)]
+        {
+            assert_eq!(lanes_agree(&body, index, 0, expected), expected);
+        }
+    }
+
+    /// The float bit patterns every float row is exercised against.
+    const FLOATS: [u64; 8] = [
+        0x3ff8_0000_0000_0000,
+        0xbff8_0000_0000_0000,
+        0x0000_0000_0000_0000,
+        0x8000_0000_0000_0000,
+        0x7ff8_0000_0000_0000,
+        0x7ff0_0000_0000_0000,
+        0xfff0_0000_0000_0000,
+        0x4000_0000_0000_0000,
+    ];
+
+    /// The float-bank bodies, each addressing memory through `x3`.
+    ///
+    /// `x1` and `x2` are the two seeds, so a body that writes only a slot's
+    /// low half leaves the other seed's upper half visible in the answer.
+    fn float_bodies() -> Vec<(&'static str, Vec<InstructionRecord>)> {
+        let mut base = vec![3_u8];
+        base.extend_from_slice(&256_u64.to_le_bytes());
+        let base = record(Opcode::Xconst64, base);
+        let mut wide = vec![0_u8];
+        wide.extend_from_slice(&(-2_i64).to_le_bytes());
+        let mut narrow = vec![0_u8];
+        narrow.extend_from_slice(&0x8765_4321_u32.to_le_bytes());
+        vec![
+            ("a float store is read back by an integer load", vec![
+                base.clone(),
+                record(Opcode::BitcastFloatFromInt64, vec![2, 2]),
+                record(Opcode::Fstore64LeO32, store(3, 0, 2)),
+                record(Opcode::XLoad64LeO32, load(0, 3, 0)),
+            ]),
+            ("an integer store is read back by a float load", vec![
+                base.clone(),
+                record(Opcode::XStore64LeO32, store(3, 0, 2)),
+                record(Opcode::Fload64LeO32, load(0, 3, 0)),
+                record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
+            ]),
+            ("a narrow float store names four bytes", vec![
+                base.clone(),
+                record(Opcode::BitcastFloatFromInt64, vec![2, 2]),
+                record(Opcode::XStore64LeO32, store(3, 0, 1)),
+                record(Opcode::Fstore32LeO32, store(3, 0, 2)),
+                record(Opcode::XLoad64LeO32, load(0, 3, 0)),
+            ]),
+            ("a narrow float load keeps the half above it", vec![
+                base.clone(),
+                record(Opcode::BitcastFloatFromInt64, vec![0, 1]),
+                record(Opcode::XStore64LeO32, store(3, 0, 2)),
+                record(Opcode::Fload32LeO32, load(0, 3, 0)),
+                record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
+            ]),
+            ("a narrow bitcast keeps the half above it", vec![
+                record(Opcode::BitcastFloatFromInt64, vec![0, 1]),
+                record(Opcode::BitcastFloatFromInt32, vec![0, 2]),
+                record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
+            ]),
+            ("a narrow bitcast back reads the low half", vec![
+                record(Opcode::BitcastFloatFromInt64, vec![0, 2]),
+                record(Opcode::BitcastIntFromFloat32, vec![0, 0]),
+            ]),
+            ("a wide float constant reads its own immediate", vec![
+                record(Opcode::FConst64, wide),
+                record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
+            ]),
+            ("a narrow float constant reads the aux field", vec![
+                record(Opcode::BitcastFloatFromInt64, vec![0, 1]),
+                record(Opcode::FConst32, narrow),
+                record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
+            ]),
+        ]
+    }
+
+    #[test]
+    fn the_float_bank_is_reached_at_the_width_each_opcode_names() {
+        // `machine::memory::extend_float` and `machine::state::set_float_*`
+        // agree that a narrow float occupies a slot's low half alone, so a
+        // narrow write leaves the half a double-precision value would use.
+        // Every constant below is what the switch loop answered.
+        let lhs = 0xfeed_face_8090_a0b0_u64;
+        let rhs = 0x0123_4567_89ab_cdef_u64;
+        let expected = [
+            0x0123_4567_89ab_cdef_u64,
+            0x0123_4567_89ab_cdef,
+            0xfeed_face_89ab_cdef,
+            0xfeed_face_89ab_cdef,
+            0xfeed_face_89ab_cdef,
+            0x0000_0000_89ab_cdef,
+            0xffff_ffff_ffff_fffe,
+            0xfeed_face_8765_4321,
+        ];
+        for ((name, body), expected) in float_bodies().into_iter().zip(expected)
+        {
+            assert_eq!(lanes_agree(&body, lhs, rhs, expected), expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn every_float_comparison_answers_the_unordered_pair_the_same_way() {
+        // The eight patterns pair every ordinary value with both zeroes, a
+        // quiet NaN and both infinities, so the sixty-four cells of each
+        // relation include every unordered one. `machine::float` compares
+        // through `PartialOrd`, where an unordered pair is unequal and
+        // neither below nor at its partner, and only one of the four
+        // relations answers true for it. The rows are the switch loop's.
+        const RELATIONS: [(Opcode, [u8; 64]); 4] = [
+            (Opcode::Feq64, [
+                1, 0, 0, 0, 0, 0, 0, 0,
+                0, 1, 0, 0, 0, 0, 0, 0,
+                0, 0, 1, 1, 0, 0, 0, 0,
+                0, 0, 1, 1, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 1, 0, 0,
+                0, 0, 0, 0, 0, 0, 1, 0,
+                0, 0, 0, 0, 0, 0, 0, 1,
+            ]),
+            (Opcode::Fneq64, [
+                0, 1, 1, 1, 1, 1, 1, 1,
+                1, 0, 1, 1, 1, 1, 1, 1,
+                1, 1, 0, 0, 1, 1, 1, 1,
+                1, 1, 0, 0, 1, 1, 1, 1,
+                1, 1, 1, 1, 1, 1, 1, 1,
+                1, 1, 1, 1, 1, 0, 1, 1,
+                1, 1, 1, 1, 1, 1, 0, 1,
+                1, 1, 1, 1, 1, 1, 1, 0,
+            ]),
+            (Opcode::Flt64, [
+                0, 0, 0, 0, 0, 1, 0, 1,
+                1, 0, 1, 1, 0, 1, 0, 1,
+                1, 0, 0, 0, 0, 1, 0, 1,
+                1, 0, 0, 0, 0, 1, 0, 1,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                1, 1, 1, 1, 0, 1, 0, 1,
+                0, 0, 0, 0, 0, 1, 0, 0,
+            ]),
+            (Opcode::Flteq64, [
+                1, 0, 0, 0, 0, 1, 0, 1,
+                1, 1, 1, 1, 0, 1, 0, 1,
+                1, 0, 1, 1, 0, 1, 0, 1,
+                1, 0, 1, 1, 0, 1, 0, 1,
+                0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0, 1, 0, 0,
+                1, 1, 1, 1, 0, 1, 1, 1,
+                0, 0, 0, 0, 0, 1, 0, 1,
+            ]),
+        ];
+        for (opcode, expected) in RELATIONS {
+            for (index, expected) in expected.iter().enumerate() {
+                let lhs = FLOATS[index / FLOATS.len()];
+                let rhs = FLOATS[index % FLOATS.len()];
+                let body = [
+                    record(Opcode::BitcastFloatFromInt64, vec![1, 1]),
+                    record(Opcode::BitcastFloatFromInt64, vec![2, 2]),
+                    record(opcode, vec![0, 1, 2]),
+                ];
+                lanes_agree(&body, lhs, rhs, u64::from(*expected));
+            }
+        }
+    }
+
+    #[test]
+    fn the_sign_operations_keep_the_payload_of_a_quiet_nan() {
+        // `fabs` and `fneg` are bit operations on the sign alone: an
+        // infinity keeps its magnitude, a signed zero keeps being a zero,
+        // and a NaN keeps its payload while its sign moves. A lane that
+        // routed either through a comparison would answer a canonical NaN.
+        for (opcode, expected) in [
+            (Opcode::Fabs64, [
+                0x3ff8_0000_0000_0000_u64,
+                0x3ff8_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0x7ff8_0000_0000_0000,
+                0x7ff0_0000_0000_0000,
+                0x7ff0_0000_0000_0000,
+                0x4000_0000_0000_0000,
+            ]),
+            (Opcode::Fneg64, [
+                0xbff8_0000_0000_0000,
+                0x3ff8_0000_0000_0000,
+                0x8000_0000_0000_0000,
+                0x0000_0000_0000_0000,
+                0xfff8_0000_0000_0000,
+                0xfff0_0000_0000_0000,
+                0x7ff0_0000_0000_0000,
+                0xc000_0000_0000_0000,
+            ]),
+        ] {
+            for (pattern, expected) in FLOATS.iter().zip(expected) {
+                let body = [
+                    record(Opcode::BitcastFloatFromInt64, vec![1, 1]),
+                    record(opcode, vec![0, 1]),
+                    record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
+                ];
+                lanes_agree(&body, *pattern, 0, expected);
+            }
+        }
+    }
+
+    /// Frames one atomic: the destination, the base, a signed displacement,
+    /// then the source, with the two registers present only where the
+    /// operation names them.
+    fn atomic(
+        dst: Option<u8>,
+        base: u8,
+        offset: i32,
+        src: Option<u8>,
+    ) -> Vec<u8> {
+        let mut operands = Vec::new();
+        operands.extend(dst);
+        operands.push(base);
+        operands.extend_from_slice(&offset.to_le_bytes());
+        operands.extend(src);
+        operands
+    }
+
+    /// The atomic bodies, each addressing the same aligned slot.
+    fn atomic_bodies() -> Vec<(&'static str, Vec<InstructionRecord>)> {
+        vec![
+            ("a store is read back by a load", vec![
+                record(
+                    Opcode::AtomicStoreI64Little,
+                    atomic(None, 1, 0, Some(2)),
+                ),
+                record(
+                    Opcode::AtomicLoadI64Little,
+                    atomic(Some(0), 1, 0, None),
+                ),
+            ]),
+            ("an add answers the value it replaced", vec![
+                record(
+                    Opcode::AtomicStoreI64Little,
+                    atomic(None, 1, 0, Some(2)),
+                ),
+                record(
+                    Opcode::AtomicAddI32Little,
+                    atomic(Some(0), 1, 0, Some(2)),
+                ),
+            ]),
+            ("an add leaves the sum behind it", vec![
+                record(
+                    Opcode::AtomicStoreI64Little,
+                    atomic(None, 1, 0, Some(2)),
+                ),
+                record(
+                    Opcode::AtomicAddI32Little,
+                    atomic(Some(3), 1, 0, Some(2)),
+                ),
+                record(Opcode::XLoad64LeO32, load(0, 1, 0)),
+            ]),
+            ("a subtract leaves the difference behind it", vec![
+                record(
+                    Opcode::AtomicStoreI64Little,
+                    atomic(None, 1, 0, Some(2)),
+                ),
+                record(
+                    Opcode::AtomicSubI32Little,
+                    atomic(Some(3), 1, 0, Some(2)),
+                ),
+                record(Opcode::XLoad64LeO32, load(0, 1, 0)),
+            ]),
+            ("an exchange names one byte", vec![
+                record(
+                    Opcode::AtomicStoreI64Little,
+                    atomic(None, 1, 0, Some(2)),
+                ),
+                record(
+                    Opcode::AtomicExchangeI8,
+                    atomic(Some(0), 1, 0, Some(1)),
+                ),
+            ]),
+            ("an exchange leaves one byte behind it", vec![
+                record(
+                    Opcode::AtomicStoreI64Little,
+                    atomic(None, 1, 0, Some(2)),
+                ),
+                record(
+                    Opcode::AtomicExchangeI8,
+                    atomic(Some(3), 1, 0, Some(1)),
+                ),
+                record(Opcode::XLoad64LeO32, load(0, 1, 0)),
+            ]),
+            ("a matching swap replaces the value", vec![
+                record(
+                    Opcode::AtomicStoreI64Little,
+                    atomic(None, 1, 0, Some(2)),
+                ),
+                record(Opcode::Xmov, vec![0, 2]),
+                record(
+                    Opcode::AtomicCompareAndSwapI64Little,
+                    atomic(Some(0), 1, 0, Some(1)),
+                ),
+                record(Opcode::XLoad64LeO32, load(0, 1, 0)),
+            ]),
+            ("a swap that does not match leaves the value", vec![
+                record(
+                    Opcode::AtomicStoreI64Little,
+                    atomic(None, 1, 0, Some(2)),
+                ),
+                record(Opcode::Xmov, vec![0, 1]),
+                record(
+                    Opcode::AtomicCompareAndSwapI64Little,
+                    atomic(Some(0), 1, 0, Some(1)),
+                ),
+                record(Opcode::XLoad64LeO32, load(0, 1, 0)),
+            ]),
+            ("a fence performs no access of its own", vec![
+                record(
+                    Opcode::AtomicStoreI64Little,
+                    atomic(None, 1, 0, Some(2)),
+                ),
+                record(Opcode::AtomicFence, Vec::new()),
+                record(
+                    Opcode::AtomicLoadI64Little,
+                    atomic(Some(0), 1, 0, None),
+                ),
+            ]),
+        ]
+    }
+
+    #[test]
+    fn every_atomic_reaches_the_memory_that_owns_the_bytes() {
+        // The nine bodies exercise the three shapes an atomic takes -- a
+        // plain load or store, a read-modify-write that answers the value it
+        // replaced, and a compare-and-swap that answers it whether or not it
+        // replaced anything -- at three widths, each read back through an
+        // ordinary load so the bytes left behind are checked as well as the
+        // answer. Every constant is what the switch loop produced.
+        let base = 256_u64;
+        let value = 0xfeed_face_8090_a0b0_u64;
+        let expected = [
+            0xfeed_face_8090_a0b0_u64,
+            0x0000_0000_8090_a0b0,
+            0xfeed_face_0121_4160,
+            0xfeed_face_0000_0000,
+            0x0000_0000_0000_00b0,
+            0xfeed_face_8090_a000,
+            0x0000_0000_0000_0100,
+            0xfeed_face_8090_a0b0,
+            0xfeed_face_8090_a0b0,
+        ];
+        for ((name, body), expected) in
+            atomic_bodies().into_iter().zip(expected)
+        {
+            assert_eq!(
+                lanes_agree(&body, base, value, expected),
+                expected,
+                "{name}",
+            );
+        }
+    }
+
+    #[test]
+    fn an_atomic_addresses_through_the_low_half_of_its_base() {
+        // `machine::memory::atomic` reads its base register at 32 bits,
+        // which no other addressing mode does -- the ordinary suites read
+        // the whole register. A base whose upper half is dirty therefore
+        // addresses the same slot as one whose upper half is clear, and a
+        // lane reading the whole register would leave every window instead.
+        for base in [0x0000_0000_0000_0100_u64, 0xffff_ffff_0000_0100] {
+            lanes_agree_on_outcome(
+                &[record(
+                    Opcode::AtomicLoadI64Little,
+                    atomic(Some(0), 1, 0, None),
+                )],
+                base,
+                Ok(0),
+            );
+        }
+    }
+
+    #[test]
+    fn a_misaligned_atomic_is_refused_on_both_lanes() {
+        // `atomic_slot` refuses an address that is not naturally aligned for
+        // the width it names, because no machine keeps an access straddling
+        // its own width indivisible. The same address is admitted at a width
+        // it is aligned for, which is what separates the alignment rule from
+        // a plain bounds check.
+        let refused = Err(crate::error::ErrorKind::MemoryOutOfBounds);
+        lanes_agree_on_outcome(
+            &[record(
+                Opcode::AtomicLoadI64Little,
+                atomic(Some(0), 1, 4, None),
+            )],
+            256,
+            refused,
+        );
+        lanes_agree_on_outcome(
+            &[record(
+                Opcode::AtomicLoadI32Little,
+                atomic(Some(0), 1, 4, None),
+            )],
+            256,
+            Ok(0),
+        );
+    }
+
+    #[test]
     fn every_tabled_arm_agrees_with_the_switch_loop_on_every_seed() {
         for (opcode, shape, expected) in TABLE {
             for (seed, expected) in SEEDS.iter().zip(expected) {
-                let operands = match shape {
-                    Shape::Packed => packed(0, 1, 2),
-                    Shape::Two => alloc::vec![0, 1],
-                };
+                let (operands, partner) = operands_of(shape);
                 let body = [record(*opcode, operands)];
-                lanes_agree(&body, *seed, PARTNER, *expected);
+                lanes_agree(&body, *seed, partner, *expected);
             }
         }
     }
@@ -2710,12 +5207,91 @@ mod tests {
         }
     }
 
+    /// Seeds `x1` and `x2`, runs `body`, and reports the failure both lanes
+    /// raise, having first checked that they raise the same one.
+    fn lanes_fail(
+        body: &[InstructionRecord],
+        lhs: u64,
+        rhs: u64,
+    ) -> crate::error::Error {
+        let mut seed_one = vec![1_u8];
+        seed_one.extend_from_slice(&lhs.to_le_bytes());
+        let mut seed_two = vec![2_u8];
+        seed_two.extend_from_slice(&rhs.to_le_bytes());
+        let mut records = vec![
+            record(Opcode::Xconst64, seed_one),
+            record(Opcode::Xconst64, seed_two),
+        ];
+        records.extend_from_slice(body);
+        records.push(record(Opcode::Ret, Vec::new()));
+        let program = program(&records);
+        let native = run(&program).unwrap_err();
+        #[cfg(feature = "interpreter")]
+        {
+            let interpreted = interpret(&program, &[]).unwrap_err();
+            assert_eq!(native.kind(), interpreted.kind());
+            assert_eq!(native.function(), interpreted.function());
+            assert_eq!(native.pc(), interpreted.pc());
+        }
+        native
+    }
+
+    #[test]
+    fn a_zero_divisor_fails_the_same_way_on_both_lanes() {
+        // Every dividing opcode refuses a zero divisor, and it is the one
+        // arithmetic failure the emitted body has to raise itself: a machine
+        // divide would trap outside the error path this lane reports through.
+        for opcode in [
+            Opcode::XDiv32S,
+            Opcode::XDiv32U,
+            Opcode::XRem32S,
+            Opcode::XRem32U,
+            Opcode::XDiv64S,
+            Opcode::XDiv64U,
+            Opcode::XRem64S,
+            Opcode::XRem64U,
+        ] {
+            let body = [record(opcode, packed(0, 1, 2))];
+            assert_eq!(
+                lanes_fail(&body, 0xfedc_ba98_8765_4321, 0).kind(),
+                crate::error::ErrorKind::DivisionByZero,
+                "{opcode:?}",
+            );
+        }
+    }
+
+    #[test]
+    fn the_one_unrepresentable_quotient_overflows_rather_than_traps() {
+        // `i32::MIN / -1` and `i64::MIN / -1` have no representation, and the
+        // switch loop reports that as an overflow rather than as a division
+        // failure. The remainder of the same pair is answered as zero on both
+        // lanes instead of failing at all.
+        for (opcode, dividend) in [
+            (Opcode::XDiv32S, 0x0000_0000_8000_0000_u64),
+            (Opcode::XDiv64S, 0x8000_0000_0000_0000),
+        ] {
+            let body = [record(opcode, packed(0, 1, 2))];
+            assert_eq!(
+                lanes_fail(&body, dividend, u64::MAX).kind(),
+                crate::error::ErrorKind::NumericOverflow,
+                "{opcode:?}",
+            );
+        }
+        for (opcode, dividend) in [
+            (Opcode::XRem32S, 0x0000_0000_8000_0000_u64),
+            (Opcode::XRem64S, 0x8000_0000_0000_0000),
+        ] {
+            let body = [record(opcode, packed(0, 1, 2))];
+            lanes_agree(&body, dividend, u64::MAX, 0);
+        }
+    }
+
     #[test]
     fn emitted_code_refuses_an_opcode_it_cannot_lower() {
         // A body carrying an unlowered opcode is refused, never answered on
         // another lane.
         let body = [
-            record(Opcode::Xrotl32, packed(0, 1, 2)),
+            record(Opcode::Fsqrt64, vec![0, 1]),
             record(Opcode::Ret, Vec::new()),
         ];
         assert_eq!(

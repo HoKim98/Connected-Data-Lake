@@ -48,7 +48,7 @@ pub use self::{
         PORTABLE_MAX_MEMORY_PAGES, PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES,
         PortableGuestMemory,
     },
-    work::{PolytimeWork, PolytimeWorkTemplate, PolytimeWorkModule, WorkHost},
+    work::{PolytimeWork, PolytimeWorkModule, PolytimeWorkTemplate, WorkHost},
 };
 pub(crate) use self::{
     hostcall::{call_host, supports_host},
@@ -67,8 +67,23 @@ pub struct PortableArtifact {
     pages: u32,
     program: Program,
     read_only: Vec<Range<usize>>,
+    /// Every function start a relocation resolved to, anywhere in the image.
+    ///
+    /// An indirect call names its callee by a linked program counter, and a
+    /// counter reaches a register only through one of these. Compiling the
+    /// records they name is what lets such a call be answered at all -- and
+    /// the ones in read-only data are the only trace a `dyn` dispatch table
+    /// leaves, since no instruction of the image mentions its entries.
+    addressed: Vec<u32>,
     /// Whether placement withholds a lane that has shown no region telemetry.
     region_telemetry: bool,
+    /// The compiled bodies of every declared entry point, once prepared.
+    ///
+    /// Shared by every clone of this artifact and by every instance made
+    /// from it: nothing a preparation emits belongs to one instance, so
+    /// compiling per instance would repeat work whose result is identical.
+    #[cfg(feature = "portable-jit")]
+    prepared: Option<::alloc::sync::Arc<native::Prepared>>,
 }
 
 impl PortableArtifact {
@@ -113,6 +128,7 @@ impl PortableArtifact {
             return Err(invalid());
         }
         let LinkedImage {
+            addressed,
             data,
             entry,
             functions,
@@ -123,6 +139,7 @@ impl PortableArtifact {
         let program = decode::decode(&functions)?;
         validate_host_calls(&program, &imports)?;
         Ok(Self {
+            addressed,
             data,
             entry,
             imports,
@@ -132,6 +149,8 @@ impl PortableArtifact {
             region_telemetry: false,
             program,
             read_only,
+            #[cfg(feature = "portable-jit")]
+            prepared: None,
         })
     }
 
@@ -166,6 +185,7 @@ impl PortableArtifact {
     {
         self.validate_host(&host)?;
         Ok(PortableInstance {
+            addressed: self.addressed.clone(),
             entry: self.entry,
             host,
             lane: self.lane,
@@ -198,11 +218,34 @@ impl PortableArtifact {
             .ok_or_else(invalid)?;
         let mut host = HostAdapter::new(host);
         self.validate_host(&host)?;
+        // A prepared entry point is entered directly. Nothing here compiles:
+        // that already happened when the guest was instantiated, which is
+        // what the requirement to start compiled, loaded and instantiated
+        // means. A preparation that does not serve this caller is not reused
+        // -- the budget flag and the two shim addresses are baked into the
+        // bodies, so a mismatch is answered by the uncached path rather than
+        // by running bodies emitted for someone else.
+        #[cfg(feature = "portable-jit")]
+        if self.lane == PortableLane::Native
+            && let Some(prepared) = self.prepared.as_deref()
+            && prepared.serves::<M, HostAdapter<&mut H>>(limits)
+            && let Some(compiled) = prepared.entry(entry)
+        {
+            let compiled = compiled.as_ref().map_err(|error| *error)?;
+            let function = self
+                .program
+                .function_by_record(record)
+                .ok_or_else(invalid)?;
+            return native::enter(
+                compiled, function, memory, &mut host, entry, args, limits,
+            );
+        }
         retire(
             self.lane,
             &self.program,
             memory,
             &mut host,
+            &self.addressed,
             entry,
             args,
             limits,
@@ -242,6 +285,66 @@ impl PortableArtifact {
     /// named lane reaches the derived artifact.
     pub fn set_lane(&mut self, lane: PortableLane) -> Result<()> {
         self.lane = lane.compiled()?;
+        // Bodies emitted for one lane say nothing about another.
+        #[cfg(feature = "portable-jit")]
+        {
+            self.prepared = None;
+        }
+        Ok(())
+    }
+
+    /// Compiles every declared entry point this artifact will be called at.
+    ///
+    /// The requirement this lane is measured under is that a guest starts
+    /// already compiled, loaded and instantiated: a body compiled on first
+    /// call puts its compilation inside the first measured iteration. This is
+    /// the one place where the lane, the budget flag, the provider type and
+    /// the entry points are all fixed, so it is the one place that can do it.
+    ///
+    /// The provider type matters as much as the other three. A domain call
+    /// reaches the guest through [`HostAdapter`], so that -- and not the
+    /// caller's own host -- is the type the emitted shims are monomorphized
+    /// for, and the type this preparation must be keyed by.
+    #[cfg(feature = "portable-jit")]
+    pub(crate) fn prepare_domain_lane<M, H>(
+        &mut self,
+        entries: &[u32],
+        limits: Limits,
+    ) -> Result<()>
+    where
+        M: FixedMemory,
+        H: crate::Host,
+    {
+        if self.lane != PortableLane::Native {
+            self.prepared = None;
+            return Ok(());
+        }
+        // The caller names its lifecycle roles by record, which is what
+        // `invoke_record` takes; a preparation is keyed by the linked program
+        // counter that record starts at, which is what `invoke_domain_record`
+        // looks one up by. The two numbering schemes are both `u32` and a
+        // record number is a plausible counter, so handing the roles over
+        // unconverted compiles nothing and is answered by the uncached path
+        // -- which recompiles the whole reachable closure on every call and
+        // says nothing about it. A role naming no function is left
+        // unprepared rather than refusing the guest: it is a role the caller
+        // may never invoke.
+        let starts: ::alloc::vec::Vec<u32> = entries
+            .iter()
+            .filter_map(|record| self.program.function_by_record(*record))
+            .map(|function| function.start)
+            .collect();
+        self.prepared =
+            Some(::alloc::sync::Arc::new(native::prepare_entries::<
+                M,
+                HostAdapter<&mut H>,
+            >(
+                &self.program,
+                &self.read_only,
+                &self.addressed,
+                &starts,
+                limits,
+            )));
         Ok(())
     }
 
@@ -277,7 +380,8 @@ impl PortableArtifact {
 fn has_initialized_data(module: &Module) -> Result<bool> {
     let mut initialized = false;
     for section in module.sections() {
-        if section.standardized_kind() != Some(SectionKind::PolytimeExecutable) {
+        if section.standardized_kind() != Some(SectionKind::PolytimeExecutable)
+        {
             continue;
         }
         let image = executable::decode(section).map_err(|_| invalid())?;
@@ -288,6 +392,10 @@ fn has_initialized_data(module: &Module) -> Result<bool> {
 
 /// One fixed-memory PolyASM-machine execution instance.
 pub struct PortableInstance<M, H> {
+    /// The addressed records inherited from the artifact, so that an
+    /// indirect call reaches the same set here as it does through a
+    /// preparation.
+    addressed: Vec<u32>,
     entry: Option<u32>,
     host: H,
     /// The lane inherited from the artifact this instance was made from.
@@ -325,6 +433,7 @@ where
             &self.program,
             &mut self.memory,
             &mut self.host,
+            &self.addressed,
             entry,
             args,
             limits,
@@ -348,6 +457,7 @@ where
             &self.program,
             &mut self.memory,
             &mut self.host,
+            &self.addressed,
             entry,
             args,
             limits,
@@ -378,6 +488,7 @@ fn retire<M, H>(
     program: &Program,
     memory: &mut Memory<M>,
     host: &mut H,
+    addressed: &[u32],
     entry: u32,
     args: &[u64],
     limits: Limits,
@@ -386,23 +497,22 @@ where
     M: FixedMemory,
     H: PortableHost,
 {
+    // Each refusing arm is conditioned on the *other* lane existing, so a
+    // build that carries neither lane has no arm for either variant and fails
+    // to compile with `E0004` rather than linking a binary whose every call
+    // refuses at run time. A lane switched off is a measurement that was
+    // never taken, and that has to be visible where the switch is thrown.
     match lane.compiled()? {
         #[cfg(feature = "interpreter")]
         PortableLane::Interpreter => self::machine::invoke_remaining(
             program, memory, host, entry, args, limits,
         ),
-        #[cfg(feature = "portable-jit")]
-        PortableLane::Native => self::native::invoke_remaining(
-            program, memory, host, entry, args, limits,
-        ),
-        // `compiled` above already refused an uncompiled lane, so these two
-        // arms retire nothing -- they exist so that a build carrying one lane
-        // is exhaustive. Each is conditioned on the *other* lane being
-        // present, which leaves a build carrying neither non-exhaustive: that
-        // configuration fails here as `E0004` rather than building into a
-        // runtime that can retire nothing.
         #[cfg(all(not(feature = "interpreter"), feature = "portable-jit"))]
         PortableLane::Interpreter => Err(unavailable()),
+        #[cfg(feature = "portable-jit")]
+        PortableLane::Native => self::native::invoke_remaining(
+            program, memory, host, addressed, entry, args, limits,
+        ),
         #[cfg(all(not(feature = "portable-jit"), feature = "interpreter"))]
         PortableLane::Native => Err(unavailable()),
     }
@@ -600,6 +710,83 @@ mod tests {
         let mut interpreter =
             Interpreter::with_parts(&module, memory, UnsupportedHost).unwrap();
         assert_eq!(interpreter.invoke_entry(&[]), Ok(Some(Value::u32(42))));
+    }
+
+    /// The image every preparation test below is keyed against.
+    ///
+    /// Two records, the first long enough that the second one's start counter
+    /// is nowhere near its record number. That gap is the whole point: both
+    /// numbers are `u32`, a small record number is a plausible counter, and
+    /// a preparation keyed by the wrong one is answered by silence rather
+    /// than by a refusal.
+    #[cfg(feature = "portable-jit")]
+    fn two_record_module() -> Module {
+        let mut module = Module::new(1);
+        for index in 0..2 {
+            module.push_function(explicit_function(
+                if index == 0 { "first" } else { "second" },
+                Vec::new(),
+                Some(ValueType::U64),
+                Vec::new(),
+                vec![Instruction::portable_fallback(index)],
+            ));
+        }
+        let mut image = Image::new(0);
+        let mut body = Vec::new();
+        for _ in 0..8 {
+            body.push(
+                InstructionRecord::new(ExecutableOpcode::Nop, 1, 1, vec![])
+                    .unwrap(),
+            );
+        }
+        body.push(
+            InstructionRecord::new(ExecutableOpcode::Xone, 2, 1, vec![0])
+                .unwrap(),
+        );
+        body.push(
+            InstructionRecord::new(ExecutableOpcode::Ret, 1, 1, vec![])
+                .unwrap(),
+        );
+        for name in ["first", "second"] {
+            image.push_function(ExecutableFunction::defined(
+                name,
+                Linkage::Export,
+                CallingConvention::Fast,
+                Vec::new(),
+                vec![AbiParam::normal(ScalarType::I64)],
+                1,
+                InstructionStream::new(&body).unwrap(),
+                Vec::new(),
+            ));
+        }
+        module.push_section(executable::encode(&image).unwrap());
+        module
+    }
+
+    #[cfg(feature = "portable-jit")]
+    #[test]
+    fn a_prepared_role_is_keyed_by_its_start_counter_not_its_record() {
+        // The caller names its lifecycle roles by record, and
+        // `invoke_domain_record` looks a preparation up by the counter that
+        // record starts at. Handing the records over unconverted compiles
+        // nothing at all and leaves every call on the uncached path, which
+        // recompiles the whole reachable closure each time and reports no
+        // error while doing it.
+        let module = two_record_module();
+        let mut artifact =
+            PortableArtifact::for_domain(&module).unwrap().unwrap();
+        artifact.set_lane(PortableLane::Native).unwrap();
+        artifact
+            .prepare_domain_lane::<LinearMemory, UnsupportedHost>(
+                &[1],
+                Limits::default(),
+            )
+            .unwrap();
+        let start = artifact.program.function_by_record(1).unwrap().start;
+        assert_ne!(start, 1, "the two numbering schemes have to differ");
+        let prepared = artifact.prepared.as_deref().unwrap();
+        assert!(prepared.entry(start).is_some(), "keyed by the counter");
+        assert!(prepared.entry(1).is_none(), "and not by the record");
     }
 
     #[test]
