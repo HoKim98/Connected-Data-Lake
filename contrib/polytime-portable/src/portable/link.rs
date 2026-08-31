@@ -52,6 +52,7 @@ pub struct LinkedImage {
     /// tables, which no instruction of the image ever mentions.
     pub addressed: Vec<u32>,
     pub data: Vec<u8>,
+    pub pointers: Vec<(u32, u32)>,
     pub entry: Option<u32>,
     pub functions: Vec<RawFunction>,
     pub imports: Vec<Id>,
@@ -146,6 +147,7 @@ fn link_image(
         };
 
     let mut addressed = Vec::new();
+    let mut pointers = Vec::new();
     let mut functions = Vec::new();
     functions
         .try_reserve_exact(image.functions().len())
@@ -164,6 +166,8 @@ fn link_image(
             record as u32,
             RelocationSite::Code,
             &mut addressed,
+            &mut pointers,
+            0,
         )?;
         functions.push(RawFunction {
             code,
@@ -196,6 +200,8 @@ fn link_image(
             record as u32,
             RelocationSite::Data,
             &mut addressed,
+            &mut pointers,
+            start,
         )?;
         if protected.is_none() && !object.is_writable() && start_usize != end {
             read_only.push(start_usize..end);
@@ -239,6 +245,7 @@ fn link_image(
     Ok(LinkedImage {
         addressed,
         data,
+        pointers,
         entry,
         functions,
         imports,
@@ -303,6 +310,8 @@ fn relocate(
     record: u32,
     site: RelocationSite,
     addressed: &mut Vec<u32>,
+    pointers: &mut Vec<(u32, u32)>,
+    origin: u32,
 ) -> Result<()> {
     let mut previous_end = 0_usize;
     for relocation in relocations {
@@ -326,6 +335,9 @@ fn relocate(
                     .flatten()
                     .ok_or_else(|| invalid(record))?;
                 addressed.push(start);
+                if matches!(site, RelocationSite::Data) {
+                    pointers.push((origin + offset as u32, start));
+                }
                 start
                     .checked_add(relocation.target_offset())
                     .map(u64::from)

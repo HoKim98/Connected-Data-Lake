@@ -8,35 +8,31 @@ use alloc::{
 use core::ops::Range;
 
 use cranelift_codegen::{
+    Context as ClifContext, FinalizedRelocTarget,
     binemit::Reloc,
+    control::ControlPlane,
     isa::{self, OwnedTargetIsa},
     settings::{self, Configurable},
 };
 
-use ::polytime_portable::{
-    error::Result, limits::Limits, portable::decode::Program,
-};
+use ::polytime_portable::{error::Result, portable::decode::Program};
 
-use object::write::{Object, Relocation, StandardSection, Symbol, SymbolSection};
+use object::write::{
+    Object, Relocation, StandardSection, Symbol, SymbolSection,
+};
 use object::{
     Architecture, BinaryFormat, Endianness, RelocationFlags, SymbolFlags,
     SymbolKind, SymbolScope,
 };
 
-use super::native::lower::{
-    AOT_RECORD_NAMESPACE, AOT_SYMBOLS, Shims, TRANSFER_SHIMS, clobber_closure,
-};
-use super::native::{
-    AotReloc, compile_record_relocatable, host_isa_extensions,
-    read_only_enforceable, refused,
-};
+use super::native::lower::Lowering;
+use super::native::lower::{Shims, clobber_closure};
+use super::native::{host_isa_extensions, read_only_enforceable, refused};
 
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PC32: u32 = 2;
 const R_X86_64_PLT32: u32 = 4;
 const R_X86_64_GOTPCREL: u32 = 9;
-
-const ENTRY_KINDS: [&str; 5] = ["alloc", "start", "poll", "drop", "dealloc"];
 
 pub struct AotObject {
     pub object: Vec<u8>,
@@ -44,6 +40,7 @@ pub struct AotObject {
     pub defined: Vec<String>,
     pub compiled: usize,
     pub slots: usize,
+    pub refused: Vec<(u32, u32)>,
 }
 
 fn object_isa() -> Result<OwnedTargetIsa> {
@@ -59,8 +56,7 @@ fn object_isa() -> Result<OwnedTargetIsa> {
     let mut isa = isa::lookup_by_name("x86_64")
         .map_err(|_| refused(u32::MAX, u32::MAX))?;
     for name in host_isa_extensions() {
-        isa.enable(name)
-            .map_err(|_| refused(u32::MAX, u32::MAX))?;
+        isa.enable(name).map_err(|_| refused(u32::MAX, u32::MAX))?;
     }
     isa.finish(settings::Flags::new(flags))
         .map_err(|_| refused(u32::MAX, u32::MAX))
@@ -77,7 +73,10 @@ fn elf_relocation(kind: Reloc) -> Option<u32> {
     }
 }
 
-fn undefined_symbol(object: &mut Object<'_>, name: &str) -> object::write::SymbolId {
+fn undefined_symbol(
+    object: &mut Object<'_>,
+    name: &str,
+) -> object::write::SymbolId {
     if let Some(existing) = object.symbol_id(name.as_bytes()) {
         return existing;
     }
@@ -93,14 +92,96 @@ fn undefined_symbol(object: &mut Object<'_>, name: &str) -> object::write::Symbo
     })
 }
 
+#[derive(Copy, Clone, Debug)]
+pub enum AotSymbol {
+    Library(::cranelift_codegen::ir::LibCall),
+    Record(u32),
+    Syscall(::polyasm_format::syscall::Id),
+}
+
+#[derive(Copy, Clone, Debug)]
+pub struct AotReloc {
+    pub offset: u32,
+    pub symbol: AotSymbol,
+    pub kind: ::cranelift_codegen::binemit::Reloc,
+    pub addend: i64,
+}
+
+pub(crate) fn compile_record_relocatable(
+    program: &Program,
+    record: u32,
+    isa: &OwnedTargetIsa,
+    shims: Shims,
+) -> Result<(::alloc::vec::Vec<u8>, Vec<u32>, Vec<u32>, Vec<AotReloc>)> {
+    let (body, called, addressed) =
+        Lowering::new(program, record, shims)?.build(isa)?;
+    let mut context = ClifContext::for_function(body);
+    let mut control = ControlPlane::default();
+    let (code, raw) = {
+        let emitted = context
+            .compile(&**isa, &mut control)
+            .map_err(|_| refused(record, u32::MAX))?;
+        let raw: Vec<(
+            u32,
+            ::cranelift_codegen::binemit::Reloc,
+            i64,
+            FinalizedRelocTarget,
+        )> = emitted
+            .buffer
+            .relocs()
+            .iter()
+            .map(|reloc| {
+                (reloc.offset, reloc.kind, reloc.addend, reloc.target.clone())
+            })
+            .collect();
+        (emitted.code_buffer().to_vec(), raw)
+    };
+    let mut relocs = Vec::with_capacity(raw.len());
+    {
+        let names = context.func.params.user_named_funcs();
+        for (offset, kind, addend, target) in raw {
+            let symbol = match target {
+                FinalizedRelocTarget::ExternalName(
+                    ::cranelift_codegen::ir::ExternalName::User(reference),
+                ) => {
+                    let name = names
+                        .get(reference)
+                        .ok_or_else(|| refused(record, u32::MAX))?;
+                    if name.namespace == 1 {
+                        AotSymbol::Record(name.index)
+                    } else {
+                        AotSymbol::Syscall(
+                            ::polyasm_format::syscall::Id::from_byte(
+                                name.index as u8,
+                            )
+                            .ok_or_else(|| refused(record, u32::MAX))?,
+                        )
+                    }
+                }
+                FinalizedRelocTarget::ExternalName(
+                    ::cranelift_codegen::ir::ExternalName::LibCall(call),
+                ) => AotSymbol::Library(call),
+                _ => return Err(refused(record, u32::MAX)),
+            };
+            relocs.push(AotReloc {
+                offset,
+                symbol,
+                kind,
+                addend,
+            });
+        }
+    }
+    Ok((code, called, addressed, relocs))
+}
+
 pub fn compile_object(
     program: &Program,
     read_only: &[Range<usize>],
     addressed: &[u32],
     entries: &[u32],
-    limits: Limits,
-    namespace: &str,
-    name: &str,
+    exported: &[String],
+    data: &[u8],
+    pointers: &[(u32, u32)],
 ) -> Result<AotObject> {
     let isa = object_isa()?;
     let enforced = read_only_enforceable(read_only);
@@ -125,22 +206,15 @@ pub fn compile_object(
     index.sort_unstable();
 
     let shims = Shims {
-        atomic: 0,
-        host: 0,
-        metered: limits.metered,
-        readonly: 0,
-        hull,
-        exact: false,
-        table: 0,
-        index: 0,
-        index_len: index.len() as u64,
-        clobbers: ::alloc::sync::Arc::from(clobber_closure(
-            program, addressed,
-        )),
-        transfer: [0; TRANSFER_SHIMS],
         aot: true,
+        entry: false,
+        host: 0,
+        table: 0,
+        metered: false,
+        clobbers: ::alloc::sync::Arc::from(clobber_closure(program, addressed)),
     };
 
+    let mut unlowered: Vec<(u32, u32)> = Vec::new();
     let mut bodies: Vec<Option<(Vec<u8>, Vec<AotReloc>)>> =
         ::alloc::vec![None; slots];
     let mut callees: Vec<Vec<u32>> = ::alloc::vec![Vec::new(); slots];
@@ -151,8 +225,19 @@ pub fn compile_object(
             pending.push(record);
         }
     }
+    for (_, start) in pointers {
+        if let Some(record) = program
+            .record_at(*start)
+            .or_else(|| program.record_entered_at(*start))
+        {
+            pending.push(record);
+        }
+    }
     for start in addressed {
-        if let Some(record) = program.record_at(*start) {
+        if let Some(record) = program
+            .record_at(*start)
+            .or_else(|| program.record_entered_at(*start))
+        {
             pending.push(record);
         }
     }
@@ -164,10 +249,31 @@ pub fn compile_object(
             continue;
         }
         visited[slot] = true;
-        let Ok((body, called, named, relocs)) =
-            compile_record_relocatable(program, next, &isa, shims.clone())
-        else {
-            continue;
+        let mut record_shims = shims.clone();
+        record_shims.entry = entries
+            .iter()
+            .any(|start| program.record_at(*start) == Some(next));
+        let (body, called, named, relocs) = match compile_record_relocatable(
+            program, next, &isa, record_shims,
+        ) {
+            Ok(emitted) => emitted,
+            Err(error) => {
+                let opcode = program
+                    .body_of(next)
+                    .and_then(|(_, body)| {
+                        body.iter()
+                            .find(|held| held.pc == error.pc())
+                            .map(|held| held.opcode as u32)
+                    })
+                    .unwrap_or(u32::MAX);
+                let kind = error.kind() as u32;
+                if !unlowered.iter().any(|(held, seen)| {
+                    *held == opcode && *seen == kind
+                }) {
+                    unlowered.push((opcode, kind));
+                }
+                continue;
+            }
         };
         for callee in &called {
             if let Some(callee) = program.record_slot(*callee)
@@ -189,7 +295,10 @@ pub fn compile_object(
             if !complete[slot] {
                 continue;
             }
-            if callees[slot].iter().any(|callee| !complete[*callee as usize]) {
+            if callees[slot]
+                .iter()
+                .any(|callee| !complete[*callee as usize])
+            {
                 complete[slot] = false;
                 settled = false;
             }
@@ -215,11 +324,11 @@ pub fn compile_object(
             continue;
         };
         let symbol = object.add_symbol(Symbol {
-            name: format!("polytime_aot_record_{slot}").into_bytes(),
+            name: format!(".guest.record.{slot}").into_bytes(),
             value: 0,
             size: body.len() as u64,
             kind: SymbolKind::Text,
-            scope: SymbolScope::Linkage,
+            scope: SymbolScope::Compilation,
             weak: false,
             section: SymbolSection::Undefined,
             flags: SymbolFlags::None,
@@ -228,84 +337,13 @@ pub fn compile_object(
         record_symbols[slot] = Some((symbol, offset));
     }
 
-    let mut compiled = 0_usize;
-    for slot in 0..slots {
-        let (Some((_, relocs)), Some((_, offset))) =
-            (bodies[slot].as_ref(), record_symbols[slot])
-        else {
-            continue;
-        };
-        compiled += 1;
-        for reloc in relocs {
-            let symbol = if reloc.namespace == AOT_RECORD_NAMESPACE {
-                record_symbols
-                    .get(reloc.symbol as usize)
-                    .copied()
-                    .flatten()
-                    .ok_or_else(|| refused(u32::MAX, reloc.symbol))?
-                    .0
-            } else {
-                let target = AOT_SYMBOLS
-                    .get(reloc.symbol as usize)
-                    .ok_or_else(|| refused(u32::MAX, u32::MAX))?;
-                undefined_symbol(&mut object, target)
-            };
-            let r_type = elf_relocation(reloc.kind)
-                .ok_or_else(|| refused(u32::MAX, u32::MAX))?;
-            object
-                .add_relocation(
-                    text,
-                    Relocation {
-                        offset: offset + u64::from(reloc.offset),
-                        symbol,
-                        addend: reloc.addend,
-                        flags: RelocationFlags::Elf { r_type },
-                    },
-                )
-                .map_err(|_| refused(u32::MAX, u32::MAX))?;
-        }
-    }
-
-    let mut defined = Vec::new();
-    for kind in ENTRY_KINDS {
-        let bridge = format!("polytime_aot_bridge_{kind}");
-        let target = undefined_symbol(&mut object, &bridge);
-        let exported = format!("wasm-direct::guest::{namespace}::{name}::{kind}");
-        let thunk = object.add_symbol(Symbol {
-            name: exported.clone().into_bytes(),
-            value: 0,
-            size: 6,
-            kind: SymbolKind::Text,
-            scope: SymbolScope::Dynamic,
-            weak: false,
-            section: SymbolSection::Undefined,
-            flags: SymbolFlags::None,
-        });
-        let offset =
-            object.add_symbol_data(thunk, text, &[0xff, 0x25, 0, 0, 0, 0], 16);
-        object
-            .add_relocation(
-                text,
-                Relocation {
-                    offset: offset + 2,
-                    symbol: target,
-                    addend: -4,
-                    flags: RelocationFlags::Elf {
-                        r_type: R_X86_64_GOTPCREL,
-                    },
-                },
-            )
-            .map_err(|_| refused(u32::MAX, u32::MAX))?;
-        defined.push(exported);
-    }
-
     let rodata = object.section_id(StandardSection::ReadOnlyData);
     let count_symbol = object.add_symbol(Symbol {
-        name: b"polytime_aot_record_count".to_vec(),
+        name: b".guest.record.count".to_vec(),
         value: 0,
         size: 8,
         kind: SymbolKind::Data,
-        scope: SymbolScope::Dynamic,
+        scope: SymbolScope::Compilation,
         weak: false,
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
@@ -321,11 +359,11 @@ pub fn compile_object(
         index_bytes.extend_from_slice(&packed.to_le_bytes());
     }
     let index_symbol = object.add_symbol(Symbol {
-        name: b"polytime_aot_record_index".to_vec(),
+        name: b".guest.record.index".to_vec(),
         value: 0,
         size: index_bytes.len() as u64,
         kind: SymbolKind::Data,
-        scope: SymbolScope::Dynamic,
+        scope: SymbolScope::Compilation,
         weak: false,
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
@@ -334,11 +372,11 @@ pub fn compile_object(
 
     let table_section = object.section_id(StandardSection::ReadOnlyDataWithRel);
     let table_symbol = object.add_symbol(Symbol {
-        name: b"polytime_aot_entry_table".to_vec(),
+        name: b".guest.record.table".to_vec(),
         value: 0,
         size: (slots * 8) as u64,
         kind: SymbolKind::Data,
-        scope: SymbolScope::Dynamic,
+        scope: SymbolScope::Compilation,
         weak: false,
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
@@ -368,25 +406,141 @@ pub fn compile_object(
             .map_err(|_| refused(u32::MAX, u32::MAX))?;
     }
 
-    let mut undefined: Vec<String> = AOT_SYMBOLS
-        .iter()
-        .filter(|symbol| {
-            **symbol != "polytime_aot_entry_table"
-                && **symbol != "polytime_aot_record_index"
-        })
-        .map(|symbol| symbol.to_string())
-        .collect();
-    for kind in ENTRY_KINDS {
-        undefined.push(format!("polytime_aot_bridge_{kind}"));
+    let mut used: Vec<String> = Vec::new();
+    let mut compiled = 0_usize;
+    for slot in 0..slots {
+        let (Some((_, relocs)), Some((_, offset))) =
+            (bodies[slot].as_ref(), record_symbols[slot])
+        else {
+            continue;
+        };
+        compiled += 1;
+        for reloc in relocs {
+            let symbol = match reloc.symbol {
+                AotSymbol::Record(slot) => record_symbols
+                    .get(slot as usize)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| refused(u32::MAX, slot))?
+                    .0,
+                AotSymbol::Library(call) => {
+                    let name = library_name(call)?;
+                    if !used.iter().any(|held| held == name) {
+                        used.push(String::from(name));
+                    }
+                    undefined_symbol(&mut object, name)
+                }
+                AotSymbol::Syscall(id) => {
+                    let name = ::polyasm_format::syscall::by_id(id as u8)
+                        .ok_or_else(|| refused(u32::MAX, u32::MAX))?
+                        .name();
+                    if !used.iter().any(|held| held == name) {
+                        used.push(String::from(name));
+                    }
+                    undefined_symbol(&mut object, name)
+                }
+            };
+            let r_type = elf_relocation(reloc.kind)
+                .ok_or_else(|| refused(u32::MAX, u32::MAX))?;
+            object
+                .add_relocation(
+                    text,
+                    Relocation {
+                        offset: offset + u64::from(reloc.offset),
+                        symbol,
+                        addend: reloc.addend,
+                        flags: RelocationFlags::Elf { r_type },
+                    },
+                )
+                .map_err(|_| refused(u32::MAX, u32::MAX))?;
+        }
     }
 
+    let guest = object.add_section(
+        Vec::new(),
+        b".guest".to_vec(),
+        ::object::SectionKind::Data,
+    );
+    let guest_offset =
+        object.section_mut(guest).append_data(data, 4096);
+    for (site, start) in pointers {
+        let slot = program
+            .record_at(*start)
+            .or_else(|| program.record_entered_at(*start))
+            .and_then(|record| program.record_slot(record))
+            .ok_or_else(|| refused(u32::MAX, *start))?;
+        let (symbol, _) = record_symbols
+            .get(slot)
+            .copied()
+            .flatten()
+            .ok_or_else(|| refused(u32::MAX, *start))?;
+        object
+            .add_relocation(
+                guest,
+                Relocation {
+                    offset: guest_offset + u64::from(*site),
+                    symbol,
+                    addend: 0,
+                    flags: RelocationFlags::Elf { r_type: R_X86_64_64 },
+                },
+            )
+            .map_err(|_| refused(u32::MAX, *site))?;
+    }
+
+    let mut defined = Vec::new();
+    for (start, exported) in entries.iter().zip(exported) {
+        let slot = program
+            .record_at(*start)
+            .and_then(|record| program.record_slot(record))
+            .ok_or_else(|| refused(u32::MAX, *start))?;
+        let (_, offset) = record_symbols
+            .get(slot)
+            .copied()
+            .flatten()
+            .ok_or_else(|| refused(u32::MAX, *start))?;
+        object.add_symbol(Symbol {
+            name: exported.clone().into_bytes(),
+            value: offset,
+            size: 0,
+            kind: SymbolKind::Text,
+            scope: SymbolScope::Dynamic,
+            weak: false,
+            section: SymbolSection::Section(text),
+            flags: SymbolFlags::None,
+        });
+        defined.push(exported.clone());
+    }
+
+    let undefined = used;
+
     Ok(AotObject {
-        object: object
-            .write()
-            .map_err(|_| refused(u32::MAX, u32::MAX))?,
+        object: object.write().map_err(|_| refused(u32::MAX, u32::MAX))?,
         undefined,
         defined,
         compiled,
         slots,
+        refused: unlowered,
+    })
+}
+
+fn library_name(
+    call: ::cranelift_codegen::ir::LibCall,
+) -> Result<&'static str> {
+    use ::cranelift_codegen::ir::LibCall;
+
+    Ok(match call {
+        LibCall::CeilF32 => "ceilf",
+        LibCall::CeilF64 => "ceil",
+        LibCall::FloorF32 => "floorf",
+        LibCall::FloorF64 => "floor",
+        LibCall::Memcmp => "memcmp",
+        LibCall::Memcpy => "memcpy",
+        LibCall::Memmove => "memmove",
+        LibCall::Memset => "memset",
+        LibCall::NearestF32 => "nearbyintf",
+        LibCall::NearestF64 => "nearbyint",
+        LibCall::TruncF32 => "truncf",
+        LibCall::TruncF64 => "trunc",
+        _ => return Err(refused(u32::MAX, u32::MAX)),
     })
 }

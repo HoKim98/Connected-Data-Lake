@@ -7,6 +7,7 @@ pub extern crate wasm_direct_core;
 
 pub mod error;
 pub mod fixed;
+#[cfg(feature = "guard")]
 pub mod limits;
 pub mod portable;
 pub mod syscall;

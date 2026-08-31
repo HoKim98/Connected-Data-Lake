@@ -309,27 +309,14 @@ impl EngineSet {
     /// wasmtime side.
     #[cfg(feature = "dylib-polytime")]
     fn bench_polytime(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
-        // load
-        let module = self.polytime.load(&filename)?;
-
-        // instantiate ahead of the measurement
-        //
-        // A PolyASM artifact publishes one work per offloadable graph unit, so
-        // every published identity is measured in turn rather than the module
-        // being refused for carrying more than one.
-        for id in module.ids() {
-            let instance = module.get(id)?.instantiate()?.typed()?;
-
-            // call
-            //
-            // PolyASM deleted `export` and `import`, so a work carries neither
-            // a namespace nor a name: the artifact addresses its work table by
-            // numeric identity alone.
-            let file = filename.file_name().unwrap().to_string_lossy();
-            let id = format!("{id:#010x}");
-            self.bench_with(&file, "", &id, instance);
-        }
-        Ok(())
+        let object = filename.with_extension("so");
+        polytime::compile_shared_object(
+            &filename,
+            &object,
+            "polyasm",
+            "guest",
+        )?;
+        self.bench_native(object)
     }
 
     fn bench_wasm(

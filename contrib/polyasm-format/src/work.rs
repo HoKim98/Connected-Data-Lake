@@ -68,6 +68,22 @@ impl Work {
 
     /// Returns the function-record index for `role`.
     #[inline]
+    pub const fn roles() -> [Role; 5] {
+        [Role::Alloc, Role::Start, Role::Poll, Role::Drop, Role::Dealloc]
+    }
+
+    /// Returns the guest-ABI spelling of one lifecycle role.
+    pub const fn kind(role: Role) -> &'static str {
+        match role {
+            Role::Alloc => "alloc",
+            Role::Start => "start",
+            Role::Poll => "poll",
+            Role::Drop => "drop",
+            Role::Dealloc => "dealloc",
+        }
+    }
+
+    /// Returns the execution-authoritative function index of one role.
     pub const fn function(&self, role: Role) -> u32 {
         match role {
             Role::Alloc => self.alloc,

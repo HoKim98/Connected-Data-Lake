@@ -6,7 +6,7 @@ use core::{ffi::c_void, ops};
 
 use polytime_host::{CorePortableHost, map_result};
 use polytime_runtime::{
-    Limits, PolytimeWorkModule as RawWorkModule, UnsupportedPortableHost,
+    PolytimeWorkModule as RawWorkModule, UnsupportedPortableHost,
 };
 use wasm_direct_core::{
     dylib::{
@@ -37,11 +37,10 @@ pub struct PolytimeWorkModule {
 #[inline]
 pub(super) fn load(
     engine: super::PolytimeEngine,
-    limits: Limits,
     bytes: &[u8],
 ) -> Result<PolytimeWorkModule> {
     let module =
-        map_result(RawWorkModule::decode(bytes))?.with_limits(limits);
+        map_result(RawWorkModule::decode(bytes))?;
     let module = map_result(module.with_lane(engine.lane()))?;
 
     #[cfg(feature = "tracing")]

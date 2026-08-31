@@ -56,8 +56,8 @@
 # Profiling
 /**/*.log
 /**/flamegraph*.svg
-/**/perf.data
-/**/perf.data.old*
+/**/perf*.data
+/**/perf*.data.old*
 
 # Python
 /**/__pycache__/

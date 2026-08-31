@@ -125,6 +125,7 @@ pub struct Descriptor {
     name: &'static str,
     params: &'static [AbiParam],
     returns: &'static [AbiParam],
+    pointers: u16,
 }
 
 impl Descriptor {
@@ -151,10 +152,16 @@ impl Descriptor {
     pub const fn returns(self) -> &'static [AbiParam] {
         self.returns
     }
+
+    /// Returns whether one parameter carries a guest linear offset.
+    #[inline]
+    pub const fn is_pointer(self, index: usize) -> bool {
+        index < 16 && self.pointers & (1 << index) != 0
+    }
 }
 
 macro_rules! descriptors {
-    ($($id:ident, $name:literal, $params:ident, $returns:ident;)+) => {
+    ($($id:ident, $name:literal, $params:ident, $returns:ident, $pointers:expr;)+) => {
         /// Complete closed syscall table in numeric-ID order.
         pub const DESCRIPTORS: &[Descriptor] = &[
             $(Descriptor {
@@ -162,47 +169,48 @@ macro_rules! descriptors {
                 name: $name,
                 params: $params,
                 returns: $returns,
+                pointers: $pointers,
             },)+
         ];
     };
 }
 
 descriptors! {
-    EdmaRead, "polyasm::edma::read", FOUR_I64, I64_RESULT;
-    EdmaWrite, "polyasm::edma::write", FOUR_I64, I64_RESULT;
-    EpipeReceive, "polyasm::epipe::receive", THREE_I64, I64_RESULT;
-    EpipeSend, "polyasm::epipe::send", THREE_I64, I64_RESULT;
-    RuntimeAbort, "wasm-direct::runtime::abort", ONE_I32, NONE;
-    RuntimeWake, "wasm-direct::runtime::wake", ONE_I32, NONE;
-    RuntimeCurrentWake, "wasm-direct::runtime::current::wake", NONE, NONE;
-    RuntimeCurrentId, "wasm-direct::runtime::current::id", NONE, I32_RESULT;
-    PipePreadRaw, "wasm-direct::interface::pipe::pread-raw", RET_PIPE_READ, I32_RESULT;
-    PipePwriteRaw, "wasm-direct::interface::pipe::pwrite-raw", RET_PIPE_WRITE, I32_RESULT;
-    PipeCopyPiped, "wasm-direct::interface::pipe::copy-piped", RET_PIPE_COPY, I32_RESULT;
-    PipeClose, "wasm-direct::interface::pipe::close", RET_FD, I32_RESULT;
-    PipeGetMaxPipeSize, "wasm-direct::interface::pipe::get-max-pipe-size", RET, I32_RESULT;
-    PipeGetPipeSize, "wasm-direct::interface::pipe::get-pipe-size", RET_FD, I32_RESULT;
-    PipeReadRaw, "wasm-direct::interface::pipe::read-raw", RET_PIPE_SEQUENTIAL, I32_RESULT;
-    PipeWriteRaw, "wasm-direct::interface::pipe::write-raw", RET_PIPE_SEQUENTIAL, I32_RESULT;
-    SocketRecvRaw, "wasm-direct::interface::socket::recv-raw", RET_SOCKET_READ, I32_RESULT;
-    SocketSendRaw, "wasm-direct::interface::socket::send-raw", RET_SOCKET_WRITE, I32_RESULT;
-    SocketAcceptMultishotRaw, "wasm-direct::interface::socket-stream::accept-multishot-raw", RET_FD, I32_RESULT;
-    SocketBindTcpRaw, "wasm-direct::interface::socket::bind-tcp-raw", RET_ADDR, I32_RESULT;
-    SocketConnectTcpRaw, "wasm-direct::interface::socket::connect-tcp-raw", RET_ADDR, I32_RESULT;
-    SocketListen, "wasm-direct::interface::socket::listen", RET_FD_BACKLOG, I32_RESULT;
-    FilesystemOpenFileRaw, "wasm-direct::interface::filesystem::open-file-raw", RET_PATH_OPTIONS, I32_RESULT;
-    FilesystemOpenFileWithStatxRaw, "wasm-direct::interface::filesystem::open-file-with-statx-raw", RET_PATH_OPTIONS, I32_RESULT;
-    FilesystemStatxRaw, "wasm-direct::interface::filesystem::statx-raw", RET_PATH, I32_RESULT;
-    FilesystemMkdirRaw, "wasm-direct::interface::filesystem::mkdir-raw", RET_PATH_MODE_RECURSIVE, I32_RESULT;
-    FilesystemUnlinkRaw, "wasm-direct::interface::filesystem::unlink-raw", RET_PATH, I32_RESULT;
-    FilesystemFsync, "wasm-direct::interface::filesystem::fsync", RET_FD, I32_RESULT;
-    FilesystemRmdirRaw, "wasm-direct::interface::filesystem::rmdir-raw", RET_PATH, I32_RESULT;
-    FilesystemStreamListdirRaw, "wasm-direct::interface::filesystem-stream::listdir-raw", RET_PATH, I32_RESULT;
-    ClockWallClockNowRaw, "wasm-direct::interface::clock::wall-clock-now-raw", RET, I32_RESULT;
-    ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw", RET_RANDOM_FILL, I32_RESULT;
-    EpipeRunHostRaw, "wasm-direct::interface::e-pipe::run-host-raw", RET_EPIPE_COMMAND, I32_RESULT;
-    EpipeHostSubmit, "epipe_host::submit", EIGHT_I64, I64_RESULT;
-    EpipeSpawnRaw, "wasm-direct::interface::e-pipe::spawn-raw", EIGHT_EPIPE_SPAWN, I32_RESULT;
+    EdmaRead, "polyasm::edma::read", FOUR_I64, I64_RESULT, 0b0;
+    EdmaWrite, "polyasm::edma::write", FOUR_I64, I64_RESULT, 0b0;
+    EpipeReceive, "polyasm::epipe::receive", THREE_I64, I64_RESULT, 0b0;
+    EpipeSend, "polyasm::epipe::send", THREE_I64, I64_RESULT, 0b0;
+    RuntimeAbort, "wasm-direct::runtime::abort", ONE_I32, NONE, 0b0;
+    RuntimeWake, "wasm-direct::runtime::wake", ONE_I32, NONE, 0b0;
+    RuntimeCurrentWake, "wasm-direct::runtime::current::wake", NONE, NONE, 0b0;
+    RuntimeCurrentId, "wasm-direct::runtime::current::id", NONE, I32_RESULT, 0b0;
+    PipePreadRaw, "wasm-direct::interface::pipe::pread-raw", RET_PIPE_READ, I32_RESULT, 0b1001;
+    PipePwriteRaw, "wasm-direct::interface::pipe::pwrite-raw", RET_PIPE_WRITE, I32_RESULT, 0b11;
+    PipeCopyPiped, "wasm-direct::interface::pipe::copy-piped", RET_PIPE_COPY, I32_RESULT, 0b1;
+    PipeClose, "wasm-direct::interface::pipe::close", RET_FD, I32_RESULT, 0b1;
+    PipeGetMaxPipeSize, "wasm-direct::interface::pipe::get-max-pipe-size", RET, I32_RESULT, 0b1;
+    PipeGetPipeSize, "wasm-direct::interface::pipe::get-pipe-size", RET_FD, I32_RESULT, 0b1;
+    PipeReadRaw, "wasm-direct::interface::pipe::read-raw", RET_PIPE_SEQUENTIAL, I32_RESULT, 0b101;
+    PipeWriteRaw, "wasm-direct::interface::pipe::write-raw", RET_PIPE_SEQUENTIAL, I32_RESULT, 0b11;
+    SocketRecvRaw, "wasm-direct::interface::socket::recv-raw", RET_SOCKET_READ, I32_RESULT, 0b101;
+    SocketSendRaw, "wasm-direct::interface::socket::send-raw", RET_SOCKET_WRITE, I32_RESULT, 0b11;
+    SocketAcceptMultishotRaw, "wasm-direct::interface::socket-stream::accept-multishot-raw", RET_FD, I32_RESULT, 0b1;
+    SocketBindTcpRaw, "wasm-direct::interface::socket::bind-tcp-raw", RET_ADDR, I32_RESULT, 0b1;
+    SocketConnectTcpRaw, "wasm-direct::interface::socket::connect-tcp-raw", RET_ADDR, I32_RESULT, 0b1;
+    SocketListen, "wasm-direct::interface::socket::listen", RET_FD_BACKLOG, I32_RESULT, 0b1;
+    FilesystemOpenFileRaw, "wasm-direct::interface::filesystem::open-file-raw", RET_PATH_OPTIONS, I32_RESULT, 0b11;
+    FilesystemOpenFileWithStatxRaw, "wasm-direct::interface::filesystem::open-file-with-statx-raw", RET_PATH_OPTIONS, I32_RESULT, 0b11;
+    FilesystemStatxRaw, "wasm-direct::interface::filesystem::statx-raw", RET_PATH, I32_RESULT, 0b11;
+    FilesystemMkdirRaw, "wasm-direct::interface::filesystem::mkdir-raw", RET_PATH_MODE_RECURSIVE, I32_RESULT, 0b11;
+    FilesystemUnlinkRaw, "wasm-direct::interface::filesystem::unlink-raw", RET_PATH, I32_RESULT, 0b11;
+    FilesystemFsync, "wasm-direct::interface::filesystem::fsync", RET_FD, I32_RESULT, 0b1;
+    FilesystemRmdirRaw, "wasm-direct::interface::filesystem::rmdir-raw", RET_PATH, I32_RESULT, 0b11;
+    FilesystemStreamListdirRaw, "wasm-direct::interface::filesystem-stream::listdir-raw", RET_PATH, I32_RESULT, 0b11;
+    ClockWallClockNowRaw, "wasm-direct::interface::clock::wall-clock-now-raw", RET, I32_RESULT, 0b1;
+    ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw", RET_RANDOM_FILL, I32_RESULT, 0b11;
+    EpipeRunHostRaw, "wasm-direct::interface::e-pipe::run-host-raw", RET_EPIPE_COMMAND, I32_RESULT, 0b11;
+    EpipeHostSubmit, "epipe_host::submit", EIGHT_I64, I64_RESULT, 0b0;
+    EpipeSpawnRaw, "wasm-direct::interface::e-pipe::spawn-raw", EIGHT_EPIPE_SPAWN, I32_RESULT, 0b11101011;
 }
 
 /// Returns a descriptor by execution-authoritative numeric ID.

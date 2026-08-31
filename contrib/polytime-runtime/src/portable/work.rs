@@ -48,7 +48,6 @@ use crate::{
 };
 use crate::{
     error::{Error, ErrorKind, Result},
-    limits::Limits,
     memory::LinearMemory,
     syscall::Host,
 };
@@ -94,7 +93,6 @@ pub struct PolytimeWorkModule<H = UnsupportedPortableHost> {
     #[cfg(feature = "compiler-graph")]
     environment: Option<PlacementEnvironment>,
     host: H,
-    limits: Limits,
 }
 
 impl PolytimeWorkModule<UnsupportedPortableHost> {
@@ -113,7 +111,6 @@ impl PolytimeWorkModule<UnsupportedPortableHost> {
             #[cfg(feature = "compiler-graph")]
             environment: None,
             host: UnsupportedPortableHost,
-            limits: Limits::default(),
         })
     }
 }
@@ -145,7 +142,6 @@ where
             #[cfg(feature = "compiler-graph")]
             environment: self.environment,
             host,
-            limits: self.limits,
         })
     }
 
@@ -158,13 +154,6 @@ where
             Arc::unwrap_or_clone(self.artifact).with_lane(lane)?,
         );
         Ok(self)
-    }
-
-    /// Sets deterministic limits applied independently to each role call.
-    #[inline]
-    pub fn with_limits(mut self, limits: Limits) -> Self {
-        self.limits = limits;
-        self
     }
 
     /// Sets whether placement withholds a lane with no region telemetry.
@@ -238,7 +227,6 @@ where
             heap_alloc: table.heap_alloc(),
             heap_dealloc: table.heap_dealloc(),
             host: self.host.clone(),
-            limits: self.limits,
             work,
         })
     }
@@ -257,7 +245,6 @@ pub struct PolytimeWorkTemplate<H> {
     heap_alloc: u32,
     heap_dealloc: u32,
     host: H,
-    limits: Limits,
     work: Work,
 }
 
@@ -436,7 +423,7 @@ where
             instance,
             self.heap_alloc,
             self.heap_dealloc,
-            self.limits,
+            
             self.work.clone(),
         )
     }

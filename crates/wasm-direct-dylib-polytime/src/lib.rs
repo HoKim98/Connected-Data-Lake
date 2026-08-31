@@ -8,12 +8,13 @@ mod work;
 
 #[cfg(feature = "clap")]
 use alloc::string::String;
+
+pub use ::polyasm_format::work::Work;
 use alloc::vec::Vec;
 use core::fmt;
 use std::{fs, path::Path};
 
 use polytime_host::map_result;
-use polytime_runtime::Limits;
 use wasm_direct_core::{default::TryDefault, result::Result};
 
 // Re-exported so a consumer can assert, at compile time, that the lane it
@@ -31,9 +32,7 @@ pub use self::work::{
 pub fn compile_shared_object(
     poly: &Path,
     out: &Path,
-    namespace: &str,
-    name: &str,
-    limits: Limits,
+    exported: &[String],
 ) -> Result<()> {
     use std::process::Command;
 
@@ -41,31 +40,22 @@ pub fn compile_shared_object(
     let artifact = map_result(
         ::polytime_runtime::PortableArtifact::decode(&bytes),
     )?;
-    let emitted =
-        map_result(artifact.compile_object(namespace, name, limits))?;
+    let emitted = artifact.compile_object(exported).map_err(|error| {
+        ::std::eprintln!("failed to compile {}: {error}", poly.display());
+        ::wasm_direct_core::error::Error::from_kind(
+            ::wasm_direct_core::error::ErrorKind::InvalidData,
+        )
+    })?;
+
+    ::std::eprintln!(
+        "compiled {}/{} records; unlowered opcodes {:?}",
+        emitted.compiled,
+        emitted.slots,
+        emitted.refused,
+    );
 
     let object = out.with_extension("o");
     fs::write(&object, &emitted.object)?;
-
-    let embedded = out.with_extension("program.S");
-    let source = fs::canonicalize(poly)?;
-    fs::write(
-        &embedded,
-        ::alloc::format!(
-            "    .section .rodata\n\
-                 .globl polytime_aot_program\n\
-                 .balign 16\n\
-             polytime_aot_program:\n\
-                 .incbin \"{source}\"\n\
-             polytime_aot_program_end:\n\
-                 .globl polytime_aot_program_len\n\
-                 .balign 8\n\
-             polytime_aot_program_len:\n\
-                 .quad polytime_aot_program_end - polytime_aot_program\n\
-                 .section .note.GNU-stack,\"\",@progbits\n",
-            source = source.display(),
-        ),
-    )?;
 
     let mut command = Command::new("cc");
     command
@@ -73,16 +63,10 @@ pub fn compile_shared_object(
         .arg("-fPIC")
         .arg("-o")
         .arg(out)
-        .arg(&object)
-        .arg(&embedded);
-    if let Ok(bridge) = ::std::env::var("POLYTIME_AOT_BRIDGE")
-        && !bridge.is_empty()
-    {
-        command.arg(&bridge);
-    }
+        .arg(&object);
     let status = command
         .arg("-Wl,-Bsymbolic")
-        .arg("-Wl,--unresolved-symbols=ignore-all")
+
         .arg("-lpthread")
         .arg("-ldl")
         .arg("-lm")
@@ -96,6 +80,33 @@ pub fn compile_shared_object(
         )
     }
     Ok(())
+}
+
+/// Reserves the fixed guest address space one AOT image runs in.
+///
+/// The image addresses its memory by absolute constant, so the reservation is
+/// made once around a measurement and released when it ends rather than being
+/// created and destroyed inside it.
+pub fn reserve_aot_guest_memory()
+-> Result<::polytime_runtime::virtual_memory::VirtualMemory> {
+    let base: *mut u8 = ::core::ptr::without_provenance_mut(
+        ::polytime_runtime::LINEAR_MEMORY_BASE,
+    );
+    let bytes = 1_usize << 32;
+    let reserved = ::polytime_runtime::virtual_memory::reserve_at(base, bytes)
+        .map_err(|_| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::OutOfMemory,
+            )
+        })?;
+    // SAFETY: the reservation was just made at this address for this length.
+    unsafe { ::polytime_runtime::virtual_memory::commit_at(base, bytes) }
+        .map_err(|_| {
+            ::wasm_direct_core::error::Error::from_kind(
+                ::wasm_direct_core::error::ErrorKind::OutOfMemory,
+            )
+        })?;
+    Ok(reserved)
 }
 
 /// A global Polytime work engine builder.
@@ -213,7 +224,9 @@ impl PolytimeEngineBuilder {
     /// Creates a new [`PolytimeEngine`].
     pub fn build(&self) -> Result<PolytimeEngine> {
         let &Self {
+            #[allow(unused_variables)]
             call_depth,
+            #[allow(unused_variables)]
             fuel,
             interpreter,
             #[cfg(feature = "runtime-jit")]
@@ -240,11 +253,6 @@ impl PolytimeEngineBuilder {
             // command line: nothing below it re-derives the answer from the
             // number, because a domain call hands its callee the remaining
             // budget and that is never the sentinel it started at.
-            limits: Limits {
-                call_depth,
-                fuel,
-                metered: fuel != Self::default_fuel(),
-            },
         })
     }
 }
@@ -257,7 +265,6 @@ impl PolytimeEngineBuilder {
 #[derive(Copy, Clone, Debug)]
 pub struct PolytimeEngine {
     lane: PortableLane,
-    limits: Limits,
 }
 
 impl TryDefault for PolytimeEngine {
@@ -285,7 +292,7 @@ impl PolytimeEngine {
 
     /// Creates a new [`PolytimeWorkModule`] from exact loaded bytes.
     pub fn load_bytes(&self, bytes: &[u8]) -> Result<PolytimeWorkModule> {
-        self::work::load(*self, self.limits, bytes)
+        self::work::load(*self, bytes)
     }
 }
 

@@ -15,7 +15,6 @@ use polytime_compiler::{
 
 use crate::{
     error::{Error, ErrorKind, Result},
-    limits::Limits,
     memory::GuestMemory,
     syscall::Host,
     value::Value,
@@ -384,7 +383,7 @@ where
                 let started = clock.map(|clock| clock()).transpose()?;
                 #[cfg(feature = "runtime-jit")]
                 let invocation =
-                    match self.dispatch_fallback(record, arguments, limits) {
+                    match self.dispatch_fallback(record, arguments) {
                         Some(invocation) => invocation,
                         None => {
                             let portable = self
@@ -396,7 +395,6 @@ where
                                 &mut self.host,
                                 record,
                                 arguments,
-                                limits,
                                 &mut self.portable_host_validated,
                             )
                         }
@@ -407,7 +405,6 @@ where
                     &mut self.host,
                     record,
                     arguments,
-                    limits,
                     &mut self.portable_host_validated,
                 );
                 self.regions.set_execution_identity(identity);

@@ -342,7 +342,6 @@ impl MeasuredWorkBudget {
         Ok(Self {
             calls: vec![0; roots.len()],
             expected: snapshot.clone(),
-            limits,
             roots,
             snapshots: Vec::new(),
         })
@@ -438,7 +437,6 @@ impl WorkDemandBudget {
             demand,
             heap_alloc,
             heap_dealloc,
-            limits,
             roots,
             work,
         })

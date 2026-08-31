@@ -8,7 +8,6 @@ use polytime_compiler::graph::AtomicOperator as WasmAtomicOperator;
 
 use crate::{
     error::{Error, ErrorKind, Result},
-    limits::Limits,
     memory::{self, AtomicOperation, GuestMemory, MemoryLayout},
     syscall::{Host, SyscallBuffer, SyscallRequest},
     value::Value,
@@ -25,7 +24,6 @@ pub fn invoke<H: Host + ?Sized>(
     args: &[Scalar],
     memory: &mut impl GuestMemory,
     host: &mut H,
-    limits: Limits,
     state: WasmExecutionState<'_>,
 ) -> Result<Vec<Scalar>> {
     let (fuel, profile) = state.into_parts();
@@ -34,7 +32,6 @@ pub fn invoke<H: Host + ?Sized>(
     let result = Machine {
         fuel,
         host,
-        limits,
         memory,
         module,
         profile,
@@ -49,7 +46,6 @@ pub fn invoke<H: Host + ?Sized>(
 struct Machine<'module, 'state, M, H: ?Sized> {
     fuel: &'state mut u64,
     host: &'state mut H,
-    limits: Limits,
     memory: &'state mut M,
     module: &'module Module,
     profile: &'state mut WasmExecutionProfile,

@@ -27,7 +27,6 @@ use polytime_compiler::{
 
 use crate::{
     error::Result,
-    limits::Limits,
     memory::{self, DefaultMemory, GuestMemory},
     portable::{DomainMemory, PortableArtifact},
     syscall::{Host, UnsupportedHost},

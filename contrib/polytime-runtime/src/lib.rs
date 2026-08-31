@@ -44,11 +44,11 @@ mod static_transfer;
 #[cfg(feature = "compiler-verilog")]
 mod verilog;
 ::polyasm_format::polyasm_supported_host! { all()
-    pub(crate) use ::polytime_portable::virtual_memory;
+    pub use ::polytime_portable::virtual_memory;
 }
 #[cfg(feature = "compiler-wasm")]
 mod wasm;
-pub(crate) use ::polytime_portable::{error, fixed, limits, syscall, value};
+pub(crate) use ::polytime_portable::{error, fixed, syscall, value};
 #[cfg(feature = "compiler-graph")]
 pub use polytime_compiler::{
     ActivationIdentity, ActivationTelemetrySample, CandidateAvailability,
@@ -65,7 +65,6 @@ pub use self::{
     },
     error::{Error, ErrorKind, Result},
     fixed::{FixedMemory, GuestMemory, MemoryLayout},
-    limits::Limits,
     loopback::LoopbackHost,
     memory::{DefaultMemory, LINEAR_MEMORY_BASE, LinearMemory, PAGE_SIZE},
     portable::{

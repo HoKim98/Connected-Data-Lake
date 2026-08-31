@@ -13,7 +13,7 @@ use crate::portable::work::{
     WorkloadGeometry, adaptive_runtime_error, missing_demand_bounds,
 };
 use crate::portable::work::{
-    Arc, Limits, LinearMemory, PortableArtifact, PortableGuestMemory,
+    Arc, LinearMemory, PortableArtifact, PortableGuestMemory,
     PortableInstance, Result, Role, Vec, Work, WorkHost, invalid,
     numeric_overflow,
 };
@@ -205,14 +205,13 @@ where
     pub(super) fn prepare_lane(
         &mut self,
         entries: &[u32],
-        limits: Limits,
     ) -> Result<()> {
         match self {
             #[cfg(feature = "compiler-graph")]
             Self::Hybrid(state) => {
-                state.executor.prepare_portable(entries, limits)
+                state.executor.prepare_portable(entries)
             }
-            Self::Portable(instance) => instance.prepare(entries, limits),
+            Self::Portable(instance) => instance.prepare(entries),
         }
     }
 
@@ -230,7 +229,6 @@ where
         &mut self,
         function: u32,
         frame: &mut ::polytime_jit::portable::native::Frame,
-        limits: Limits,
     ) -> Option<::polytime_jit::portable::native::Entry> {
         match self {
             #[cfg(feature = "compiler-graph")]
@@ -239,11 +237,11 @@ where
                 if !matches!(state.demand, WorkDemandState::Conservative(_)) {
                     return None;
                 }
-                state.executor.set_limits(limits);
-                state.executor.fast_role_entry(function, frame, limits)
+                state.executor.set_limits();
+                state.executor.fast_role_entry(function, frame)
             }
             Self::Portable(instance) => {
-                instance.fast_entry(function, frame, limits)
+                instance.fast_entry(function, frame)
             }
         }
     }
@@ -253,7 +251,6 @@ where
         &mut self,
         function: u32,
         frame: &mut ::polytime_jit::portable::native::Frame,
-        limits: Limits,
         host_slot: *mut *mut (),
     ) -> Option<::polytime_jit::portable::native::Direct> {
         match self {
@@ -263,12 +260,12 @@ where
                 if !matches!(state.demand, WorkDemandState::Conservative(_)) {
                     return None;
                 }
-                state.executor.set_limits(limits);
+                state.executor.set_limits();
                 #[cfg(feature = "guard-cost")]
                 state.demand.charge(function).ok()?;
                 state
                     .executor
-                    .direct_role_entry(function, frame, limits, host_slot)
+                    .direct_role_entry(function, frame, host_slot)
             }
             Self::Portable(_) => None,
         }
@@ -282,7 +279,6 @@ where
         frame: &mut ::polytime_jit::portable::native::Frame,
         function: u32,
         args: &[u64; ::polytime_jit::portable::native::MAX_ENTRY_ARGUMENTS],
-        limits: Limits,
     ) -> Result<u64> {
         match self {
             #[cfg(feature = "compiler-graph")]
@@ -294,7 +290,7 @@ where
                 state.executor.invoke_fast(entry, frame, args)
             }
             Self::Portable(instance) => {
-                instance.invoke_fast(entry, frame, args, limits)
+                instance.invoke_fast(entry, frame, args)
             }
         }
     }
@@ -303,14 +299,13 @@ where
         &mut self,
         function: u32,
         args: &[u64],
-        limits: Limits,
     ) -> Result<u64> {
         match self {
             #[cfg(feature = "compiler-graph")]
             Self::Hybrid(state) => {
                 #[cfg(feature = "guard-cost")]
                 state.demand.charge(function)?;
-                state.executor.set_limits(limits);
+                state.executor.set_limits();
                 let result = state.executor.invoke_record(function, args);
                 if result.is_ok() {
                     match &mut state.demand {
@@ -330,7 +325,7 @@ where
                 result
             }
             Self::Portable(instance) => {
-                instance.invoke_record(function, args, limits)
+                instance.invoke_record(function, args)
             }
         }
     }
@@ -340,16 +335,15 @@ where
         &mut self,
         function: u32,
         args: &[u64],
-        limits: Limits,
     ) -> Result<u64> {
         match self {
             #[cfg(feature = "compiler-graph")]
             Self::Hybrid(state) => {
-                state.executor.set_limits(limits);
+                state.executor.set_limits();
                 state.executor.invoke_portable_record(function, args)
             }
             Self::Portable(instance) => {
-                instance.invoke_record(function, args, limits)
+                instance.invoke_record(function, args)
             }
         }
     }

@@ -18,12 +18,24 @@ version = { workspace = true }
 workspace = true
 
 [features]
+guard = [
+    "guard-arithmetic",
+    "guard-bounds",
+    "guard-call-depth",
+    "guard-fuel",
+    "guard-module",
+    "guard-read-only",
+    "guard-scrub",
+    "guard-stat",
+]
 guard-arithmetic = []
 guard-bounds = []
 guard-call-depth = []
 guard-fuel = []
 guard-module = []
 guard-read-only = []
+guard-scrub = []
+guard-stat = []
 
 [dependencies]
 cranelift-codegen = { workspace = true, features = ["core", "x86"] }

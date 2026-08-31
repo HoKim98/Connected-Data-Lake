@@ -9,7 +9,7 @@ use crate::portable::work::{
 };
 use crate::portable::work::{
     Error, ErrorKind, GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES,
-    GuestFutureLayout, GuestPoll, GuestWorkHandle, Layout, Limits, NO_LOCATION,
+    GuestFutureLayout, GuestPoll, GuestWorkHandle, Layout, NO_LOCATION,
     Result, Role, Vec, Work, WorkEngine, WorkHost, c_void, invalid,
     numeric_overflow, ptr,
 };
@@ -27,7 +27,6 @@ where
     instance: WorkEngine<H>,
     layout: GuestFutureLayout,
     lifecycle: Lifecycle,
-    limits: Limits,
     manifest: Vec<u8>,
     state_phy: *mut c_void,
     state_virt: u32,
@@ -81,7 +80,6 @@ where
         mut instance: WorkEngine<H>,
         heap_alloc: u32,
         heap_dealloc: u32,
-        limits: Limits,
         work: Work,
     ) -> Result<Self> {
         // Every entry point this guest will ever be called at is declared by
@@ -100,17 +98,15 @@ where
                 work.function(Role::Drop),
                 work.function(Role::Dealloc),
             ],
-            limits,
         )?;
         let wire_layout =
             Layout::from_size_align(GUEST_LAYOUT_BYTES, GUEST_LAYOUT_ALIGN)
                 .map_err(|_| invalid())?;
         let (layout_virt, _) =
-            allocate(&mut instance, heap_alloc, wire_layout, limits)?;
+            allocate(&mut instance, heap_alloc, wire_layout)?;
         let state = instance.invoke_record(
             work.function(Role::Alloc),
             &[u64::from(layout_virt)],
-            limits,
         );
         let wire = read_layout(&instance, layout_virt);
         let released = deallocate(
@@ -118,7 +114,6 @@ where
             heap_dealloc,
             layout_virt,
             wire_layout,
-            limits,
         );
         let state = state?;
         let state_virt = u32::try_from(state).map_err(|_| {
@@ -139,7 +134,6 @@ where
                 let _ = instance.invoke_record(
                     work.function(Role::Dealloc),
                     &[u64::from(state_virt)],
-                    limits,
                 );
                 return Err(error);
             }
@@ -153,7 +147,6 @@ where
             instance,
             layout,
             lifecycle: Lifecycle::Unstarted,
-            limits,
             manifest: work.manifest().to_vec(),
             state_phy,
             state_virt,
@@ -189,7 +182,7 @@ where
         let layout = Layout::from_size_align(size as usize, align as usize)
             .map_err(|_| invalid())?;
         let (virt, phy) =
-            allocate(&mut self.instance, self.heap_alloc, layout, self.limits)?;
+            allocate(&mut self.instance, self.heap_alloc, layout)?;
         Ok((virt, phy.cast()))
     }
 
@@ -455,7 +448,7 @@ where
         let slot = role as u8 as usize;
         let function = self.work.function(role);
         let resolved =
-            self.instance.fast_role(function, &mut self.frame, self.limits);
+            self.instance.fast_role(function, &mut self.frame);
         self.fast[slot] = Some(resolved);
         resolved.is_some()
     }
@@ -476,7 +469,7 @@ where
                     let resolved = self.instance.fast_role(
                         function,
                         &mut self.frame,
-                        self.limits,
+                        
                     );
                     self.fast[slot] = Some(resolved);
                     resolved
@@ -489,7 +482,7 @@ where
                     &mut self.frame,
                     function,
                     &args,
-                    self.limits,
+                    
                 );
             }
         }
@@ -501,7 +494,7 @@ where
         let result = self.instance.invoke_record(
             function,
             &[u64::from(self.state_virt)],
-            self.limits,
+            
         );
         #[cfg(feature = "compiler-graph")]
         self.record_execution(function, backend_before);
@@ -518,7 +511,7 @@ where
         let _ = self.instance.invoke_cancellation_record(
             function,
             &[u64::from(self.state_virt)],
-            self.limits,
+            
         );
     }
 
@@ -614,12 +607,12 @@ where
             &mut self.instance,
             self.heap_alloc,
             wire_layout,
-            self.limits,
+            
         )?;
         let state = self.instance.invoke_record(
             self.work.function(Role::Alloc),
             &[u64::from(layout_virt)],
-            self.limits,
+            
         );
         let wire = read_layout(&self.instance, layout_virt);
         let released = deallocate(
@@ -627,7 +620,7 @@ where
             self.heap_dealloc,
             layout_virt,
             wire_layout,
-            self.limits,
+            
         );
         let state_virt = u32::try_from(state?).map_err(|_| {
             Error::new(ErrorKind::NumericOverflow, NO_LOCATION, NO_LOCATION)
@@ -648,7 +641,7 @@ where
                 let _ = self.instance.invoke_record(
                     self.work.function(Role::Dealloc),
                     &[u64::from(state_virt)],
-                    self.limits,
+                    
                 );
                 return Err(error);
             }
@@ -762,19 +755,17 @@ where
         ::polytime_jit::portable::native::Direct,
         ::polytime_jit::portable::native::Direct,
     )> {
-        let limits = self.limits;
+        let limits = ();
         let start = self.work.function(Role::Start);
         let poll = self.work.function(Role::Poll);
         let start = self.instance.direct_role(
             start,
             &mut self.frame,
-            limits,
             host_slot,
         )?;
         let poll = self.instance.direct_role(
             poll,
             &mut self.frame,
-            limits,
             host_slot,
         )?;
         Some((start, poll))
@@ -917,7 +908,6 @@ fn allocate<H>(
     instance: &mut WorkEngine<H>,
     function: u32,
     layout: Layout,
-    limits: Limits,
 ) -> Result<(u32, *mut u8)>
 where
     H: WorkHost,
@@ -928,7 +918,6 @@ where
     let virt = instance.invoke_record(
         function,
         &[u64::from(size), u64::from(align)],
-        limits,
     )?;
     let virt = u32::try_from(virt).map_err(|_| numeric_overflow())?;
     let phy = pointer(instance, virt, layout)?.cast();
@@ -940,7 +929,6 @@ fn deallocate<H>(
     function: u32,
     virt: u32,
     layout: Layout,
-    limits: Limits,
 ) -> Result<()>
 where
     H: WorkHost,
@@ -951,7 +939,6 @@ where
     instance.invoke_record(
         function,
         &[u64::from(virt), u64::from(size), u64::from(align)],
-        limits,
     )?;
     Ok(())
 }

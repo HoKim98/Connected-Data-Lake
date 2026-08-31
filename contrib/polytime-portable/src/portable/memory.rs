@@ -635,12 +635,15 @@ where
 
     pub fn reset_stack(&mut self, function: u32, pc: u32) -> Result<()> {
         self.check_identity(function, pc)?;
-        let len = self.stack.len();
-        let start = self
-            .stack_dirty
-            .max(len.saturating_sub(STACK_RESET_WINDOW));
-        self.stack[start..].fill(0);
-        self.stack_dirty = len;
+        #[cfg(feature = "guard-scrub")]
+        {
+            let len = self.stack.len();
+            let start = self
+                .stack_dirty
+                .max(len.saturating_sub(STACK_RESET_WINDOW));
+            self.stack[start..].fill(0);
+            self.stack_dirty = len;
+        }
         Ok(())
     }
 

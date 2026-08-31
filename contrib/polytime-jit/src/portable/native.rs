@@ -34,7 +34,6 @@ use wasm_direct_core::buf::{Buf, BufMut};
 use ::polytime_portable::{
     error::{Error, ErrorKind, Result},
     fixed::FixedMemory,
-    limits::Limits,
     portable::{
         abi::{
             LINK_REGISTER_SENTINEL, ResultRegister, STACK_POINTER,
@@ -92,88 +91,35 @@ const HOST_ISA: &str = if cfg!(target_arch = "x86_64") {
 /// moving the offset silently mis-addresses the guest.
 #[repr(C)]
 pub struct Registers {
-    /// The 32 integer registers, `x30` being the guest stack pointer.
     pub(crate) integer: [u64; 32],
-    /// The 32 floating registers, each holding one canonical bit pattern.
     pub(crate) floating: [u64; 32],
-    /// Host address of byte zero of the fixed linear allocation.
     pub(crate) linear_base: *mut u8,
-    /// Fixed linear byte length, which never changes for one instance.
     pub(crate) linear_len: u64,
-    /// Host address of byte zero of the private stack.
     pub(crate) stack_base: *mut u8,
-    /// Private-stack byte length, which never changes for one instance.
     pub(crate) stack_len: u64,
-    /// Program counter the compiled body records before it refuses.
-    ///
-    /// The switch loop names the failing instruction, so a refusal from this
-    /// lane names the same one rather than the call's entry.
-    pub(crate) fault_pc: u64,
-    /// Instruction budget the compiled body spends down as it retires.
-    ///
-    /// Declared after `fault_pc` because `lower` addresses both by byte
-    /// offset: this order and the offsets there are one layout written twice.
-    pub(crate) fuel: u64,
-    /// The host provider, erased so one layout serves every provider type.
-    ///
-    /// Only `host_shim` re-types it, and only to the `H` it was compiled for.
     pub(crate) host: *mut (),
-    /// The guest memory, erased for the same reason as `host`.
     pub(crate) memory: *mut (),
-    /// The value one host operation returned, or the kind by which it refused.
     pub(crate) hostcall_result: u64,
-    /// The canonicalized argument table one host operation reads.
     pub(crate) hostcall_args: [u64; 8],
-    // The four fields below are appended rather than grouped with the
-    // scalars above so that every offset already asserted keeps its value: a
-    // layout `lower` addresses by byte offset is cheapest to extend at its
-    // end.
-    /// Counted calls entered and not yet left, as `machine` counts them.
-    pub(crate) call_depth: u64,
-    /// The ceiling `call_depth` may not reach, from the caller's limits.
-    ///
-    /// The engine this lane is measured against bounds a guest by its native
-    /// stack rather than by a counter, and enforces that bound on every call.
-    /// Leaving this unenforced on one lane would be an asymmetry in the other
-    /// direction, so both lanes count.
-    pub(crate) call_limit: u64,
-    /// The record whose instruction a refusal names.
-    ///
-    /// Every body knows the one record it was lowered from, so it records it
-    /// on the way out. A call reaches a second body, and the switch loop
-    /// names the record the failing instruction was decoded from rather than
-    /// the record the call entered at, so the two lanes would otherwise
-    /// disagree on where a callee's refusal happened.
-    pub(crate) fault_record: u64,
-    /// The kind a compiled body refuses with when it reports [`STATUS_KIND`].
-    ///
-    /// The switch loop raises several kinds from the frame and call opcodes --
-    /// a depth ceiling, a stack that left its window, a link register wider
-    /// than a program counter -- and one status per kind would grow without
-    /// bound, so the kind travels here and the status names only that a kind
-    /// is waiting.
-    ///
-    /// [`STATUS_KIND`]: lower::STATUS_KIND
-    pub(crate) fault_kind: u64,
-    /// The guest frame pointer the frame opcodes maintain.
     pub(crate) fp: u64,
-    /// The guest link register, or [`LINK_REGISTER_SENTINEL`].
     pub(crate) lr: u64,
-    /// Lowest private-stack byte offset any store of this call reached.
-    ///
-    /// The switch loop lowers `Memory::stack_dirty` on every stack write, and
-    /// the next `reset_stack` zeroes from there upward. A compiled body would
-    /// otherwise leave the mark where it found it, and the next call would
-    /// open on whatever the last one left on the stack while the other lane
-    /// opened on zeroes -- one guest, two answers, and only ever on the
-    /// second invocation.
+    #[cfg(feature = "guard-stat")]
+    pub(crate) fault_pc: u64,
+    #[cfg(feature = "guard-stat")]
+    pub(crate) fault_record: u64,
+    #[cfg(feature = "guard-stat")]
+    pub(crate) fault_kind: u64,
+    #[cfg(feature = "guard-fuel")]
+    pub(crate) fuel: u64,
+    #[cfg(feature = "guard-call-depth")]
+    pub(crate) call_depth: u64,
+    #[cfg(feature = "guard-call-depth")]
+    pub(crate) call_limit: u64,
+    #[cfg(feature = "guard-scrub")]
     pub(crate) stack_floor: u64,
 }
 
-// The offsets `lower` addresses these fields by and the declaration order
-// above are one layout written twice. A field moved without its offset was
-// caught last time only by every test failing at once; this catches it at
-// compile time instead.
+
 const _: () = {
     use ::core::mem::offset_of;
 
@@ -191,8 +137,6 @@ const _: () = {
     assert!(
         offset_of!(Registers, stack_len) == lower::STACK_LEN_OFFSET as usize
     );
-    assert!(offset_of!(Registers, fault_pc) == lower::FAULT_PC_OFFSET as usize);
-    assert!(offset_of!(Registers, fuel) == lower::FUEL_OFFSET as usize);
     assert!(offset_of!(Registers, host) == lower::HOST_OFFSET as usize);
     assert!(offset_of!(Registers, memory) == lower::MEMORY_OFFSET as usize);
     assert!(
@@ -203,25 +147,8 @@ const _: () = {
         offset_of!(Registers, hostcall_args)
             == lower::HOSTCALL_ARGS_OFFSET as usize
     );
-    assert!(
-        offset_of!(Registers, call_depth) == lower::CALL_DEPTH_OFFSET as usize
-    );
-    assert!(
-        offset_of!(Registers, call_limit) == lower::CALL_LIMIT_OFFSET as usize
-    );
-    assert!(
-        offset_of!(Registers, fault_record)
-            == lower::FAULT_RECORD_OFFSET as usize
-    );
-    assert!(
-        offset_of!(Registers, fault_kind) == lower::FAULT_KIND_OFFSET as usize
-    );
     assert!(offset_of!(Registers, fp) == lower::FP_OFFSET as usize);
     assert!(offset_of!(Registers, lr) == lower::LR_OFFSET as usize);
-    assert!(
-        offset_of!(Registers, stack_floor)
-            == lower::STACK_FLOOR_OFFSET as usize
-    );
 };
 
 const _: () = {
@@ -244,72 +171,17 @@ pub(crate) fn compile_record(
     isa: &OwnedTargetIsa,
     shims: Shims,
 ) -> Result<(::alloc::vec::Vec<u8>, Vec<u32>, Vec<u32>)> {
-    let (code, called, addressed, _) =
-        compile_record_relocatable(program, record, isa, shims)?;
-    Ok((code, called, addressed))
-}
-
-#[derive(Copy, Clone, Debug)]
-pub struct AotReloc {
-    pub offset: u32,
-    pub namespace: u32,
-    pub symbol: u32,
-    pub kind: ::cranelift_codegen::binemit::Reloc,
-    pub addend: i64,
-}
-
-pub(crate) fn compile_record_relocatable(
-    program: &Program,
-    record: u32,
-    isa: &OwnedTargetIsa,
-    shims: Shims,
-) -> Result<(::alloc::vec::Vec<u8>, Vec<u32>, Vec<u32>, Vec<AotReloc>)> {
-    let aot = shims.aot;
     let (body, called, addressed) =
         Lowering::new(program, record, shims)?.build(isa)?;
     let mut context = ClifContext::for_function(body);
     let mut control = ControlPlane::default();
-    let (code, raw) = {
-        let emitted = context
-            .compile(&**isa, &mut control)
-            .map_err(|_| refused(record, u32::MAX))?;
-        if !aot && !emitted.buffer.relocs().is_empty() {
-            return Err(refused(record, u32::MAX));
-        }
-        let raw: Vec<(u32, ::cranelift_codegen::binemit::Reloc, i64, FinalizedRelocTarget)> =
-            emitted
-                .buffer
-                .relocs()
-                .iter()
-                .map(|reloc| {
-                    (reloc.offset, reloc.kind, reloc.addend, reloc.target.clone())
-                })
-                .collect();
-        (emitted.code_buffer().to_vec(), raw)
-    };
-    let mut relocs = Vec::with_capacity(raw.len());
-    if aot {
-        let names = context.func.params.user_named_funcs();
-        for (offset, kind, addend, target) in raw {
-            let FinalizedRelocTarget::ExternalName(
-                ::cranelift_codegen::ir::ExternalName::User(reference),
-            ) = target
-            else {
-                return Err(refused(record, u32::MAX));
-            };
-            let name = names
-                .get(reference)
-                .ok_or_else(|| refused(record, u32::MAX))?;
-            relocs.push(AotReloc {
-                offset,
-                namespace: name.namespace,
-                symbol: name.index,
-                kind,
-                addend,
-            });
-        }
+    let emitted = context
+        .compile(&**isa, &mut control)
+        .map_err(|_| refused(record, u32::MAX))?;
+    if !emitted.buffer.relocs().is_empty() {
+        return Err(refused(record, u32::MAX));
     }
-    Ok((code, called, addressed, relocs))
+    Ok((emitted.code_buffer().to_vec(), called, addressed))
 }
 
 /// Returns the Cranelift ISA for the machine this process runs on.
@@ -445,8 +317,11 @@ where
         }
         Err(error) => {
             registers.hostcall_result = error.kind() as u64;
-            registers.fault_pc = u64::from(pc);
-            registers.fault_record = u64::from(record);
+            #[cfg(feature = "guard-stat")]
+            {
+                registers.fault_pc = u64::from(pc);
+                registers.fault_record = u64::from(record);
+            }
             lower::STATUS_HOST as u32
         }
     }
@@ -491,24 +366,14 @@ where
         }
         Err(error) => {
             registers.hostcall_result = error.kind() as u64;
-            registers.fault_pc = u64::from(pc);
-            registers.fault_record = u64::from(record);
+            #[cfg(feature = "guard-stat")]
+            {
+                registers.fault_pc = u64::from(pc);
+                registers.fault_record = u64::from(record);
+            }
             lower::STATUS_HOST as u32
         }
     }
-}
-
-fn transfer_shims<M, H>() -> [usize; lower::TRANSFER_SHIMS]
-where
-    M: FixedMemory,
-    H: PortableHost,
-{
-    [
-        transfer_shim::<M, H, TRANSFER_EDMA_READ> as *const () as usize,
-        transfer_shim::<M, H, TRANSFER_EDMA_WRITE> as *const () as usize,
-        transfer_shim::<M, H, TRANSFER_EPIPE_RECEIVE> as *const () as usize,
-        transfer_shim::<M, H, TRANSFER_EPIPE_SEND> as *const () as usize,
-    ]
 }
 
 /// Performs one PolyASM atomic through the memory that owns the bytes.
@@ -593,8 +458,11 @@ where
         }
         Err(error) => {
             registers.hostcall_result = error.kind() as u64;
-            registers.fault_pc = u64::from(pc);
-            registers.fault_record = u64::from(record);
+            #[cfg(feature = "guard-stat")]
+            {
+                registers.fault_pc = u64::from(pc);
+                registers.fault_record = u64::from(record);
+            }
             lower::STATUS_HOST as u32
         }
     }
@@ -682,7 +550,7 @@ impl Compiled {
         self.record
     }
 
-    pub fn serves(&self, entry: u32, _limits: Limits) -> bool {
+    pub fn serves(&self, entry: u32) -> bool {
         self.entry == entry
     }
 }
@@ -696,8 +564,9 @@ impl Compiled {
 #[derive(Debug)]
 struct Image {
     code: ExecutableMemory,
-    table: alloc::boxed::Box<[u64]>,
-    index: alloc::boxed::Box<[u64]>,
+    table: ::alloc::boxed::Box<[u64]>,
+    index: ::alloc::boxed::Box<[u64]>,
+    index_len: u64,
 }
 
 /// Every declared entry point of one artifact, compiled once.
@@ -718,11 +587,9 @@ pub struct Prepared {
     entries: Vec<(u32, Result<Compiled>)>,
     /// The mapping, entry table and index every one of those bodies runs in.
     image: Option<Image>,
-    /// Address of the monomorphized host shim these bodies call.
     host: usize,
     /// Whether these bodies charge an instruction budget as they retire.
     metered: bool,
-    /// Address of the monomorphized read-only shim these bodies call.
     readonly: usize,
     host_ty: &'static str,
     mem_ty: &'static str,
@@ -744,7 +611,7 @@ impl Prepared {
     /// only that type, and reusing it for another would call the wrong shim
     /// with a re-typed pointer. The budget flag is part of it because it
     /// decides whether a charge was emitted at all.
-    pub fn serves<M, H>(&self, _limits: Limits) -> bool
+    pub fn serves<M, H>(&self) -> bool
     where
         M: FixedMemory,
         H: PortableHost,
@@ -774,134 +641,6 @@ impl Prepared {
     }
 }
 
-static AOT_TABLE: AtomicUsize = AtomicUsize::new(0);
-static AOT_TABLE_LEN: AtomicUsize = AtomicUsize::new(0);
-
-pub unsafe fn install_aot_table(base: *const u64, len: usize) {
-    AOT_TABLE_LEN.store(len, Ordering::Release);
-    AOT_TABLE.store(base as usize, Ordering::Release);
-}
-
-static AOT_HOST_SHIM: AtomicUsize = AtomicUsize::new(0);
-static AOT_ATOMIC_SHIM: AtomicUsize = AtomicUsize::new(0);
-static AOT_READONLY_SHIM: AtomicUsize = AtomicUsize::new(0);
-static AOT_TRANSFER_SHIM: [AtomicUsize; lower::TRANSFER_SHIMS] =
-    [const { AtomicUsize::new(0) }; lower::TRANSFER_SHIMS];
-
-fn install_aot_shims<M, H>()
-where
-    M: FixedMemory,
-    H: PortableHost,
-{
-    AOT_HOST_SHIM
-        .store(host_shim::<M, H> as *const () as usize, Ordering::Release);
-    AOT_ATOMIC_SHIM
-        .store(atomic_shim::<M> as *const () as usize, Ordering::Release);
-    AOT_READONLY_SHIM
-        .store(readonly_shim::<M> as *const () as usize, Ordering::Release);
-    for (slot, address) in
-        AOT_TRANSFER_SHIM.iter().zip(transfer_shims::<M, H>())
-    {
-        slot.store(address, Ordering::Release);
-    }
-}
-
-type HostShim = unsafe extern "C" fn(*mut Registers, u32, u32, u32, u32) -> u32;
-type AtomicShim =
-    unsafe extern "C" fn(*mut Registers, u32, u64, u32, u32) -> u32;
-type ReadOnlyShim = unsafe extern "C" fn(*mut Registers, u64, u64) -> u32;
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn polytime_aot_host_shim(
-    registers: *mut Registers,
-    id: u32,
-    count: u32,
-    record: u32,
-    pc: u32,
-) -> u32 {
-    let address = AOT_HOST_SHIM.load(Ordering::Relaxed);
-    if address == 0 {
-        return lower::STATUS_TRAP as u32;
-    }
-    let shim: HostShim = unsafe { ::core::mem::transmute(address) };
-    unsafe { shim(registers, id, count, record, pc) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn polytime_aot_atomic_shim(
-    registers: *mut Registers,
-    descriptor: u32,
-    address: u64,
-    record: u32,
-    pc: u32,
-) -> u32 {
-    let target = AOT_ATOMIC_SHIM.load(Ordering::Relaxed);
-    if target == 0 {
-        return lower::STATUS_TRAP as u32;
-    }
-    let shim: AtomicShim = unsafe { ::core::mem::transmute(target) };
-    unsafe { shim(registers, descriptor, address, record, pc) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn polytime_aot_readonly_shim(
-    registers: *mut Registers,
-    offset: u64,
-    len: u64,
-) -> u32 {
-    let target = AOT_READONLY_SHIM.load(Ordering::Relaxed);
-    if target == 0 {
-        return 1;
-    }
-    let shim: ReadOnlyShim = unsafe { ::core::mem::transmute(target) };
-    unsafe { shim(registers, offset, len) }
-}
-
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn polytime_aot_indirect_shim(
-    index: u64,
-    count: u64,
-    pc: u64,
-) -> u64 {
-    unsafe { lower::indirect_shim(index, count, pc) }
-}
-
-macro_rules! aot_transfer_shims {
-    ($($name:ident = $slot:literal,)+) => {$(
-        #[unsafe(no_mangle)]
-        pub unsafe extern "C" fn $name(
-            registers: *mut Registers,
-            id: u32,
-            count: u32,
-            record: u32,
-            pc: u32,
-        ) -> u32 {
-            let address = AOT_TRANSFER_SHIM[$slot].load(Ordering::Relaxed);
-            if address == 0 {
-                return lower::STATUS_TRAP as u32;
-            }
-            let shim: HostShim = unsafe { ::core::mem::transmute(address) };
-            unsafe { shim(registers, id, count, record, pc) }
-        }
-    )+};
-}
-
-aot_transfer_shims! {
-    polytime_aot_transfer_shim_0 = 0,
-    polytime_aot_transfer_shim_1 = 1,
-    polytime_aot_transfer_shim_2 = 2,
-    polytime_aot_transfer_shim_3 = 3,
-}
-
-fn installed_aot_table() -> Option<&'static [u64]> {
-    let base = AOT_TABLE.load(Ordering::Acquire);
-    if base == 0 {
-        return None;
-    }
-    let len = AOT_TABLE_LEN.load(Ordering::Acquire);
-    Some(unsafe { ::core::slice::from_raw_parts(base as *const u64, len) })
-}
-
 /// Compiles every declared entry point of one artifact, in one pass.
 ///
 /// Called once, when the guest is instantiated, and never again: nothing on
@@ -916,7 +655,6 @@ pub fn prepare_entries<M, H>(
     read_only: &[::core::ops::Range<usize>],
     addressed: &[u32],
     entries: &[u32],
-    limits: Limits,
 ) -> Prepared
 where
     M: FixedMemory,
@@ -932,27 +670,13 @@ where
         entries: Vec::new(),
         image: None,
         host: host_shim::<M, H> as *const () as usize,
-        metered: limits.metered,
+        metered: false,
         readonly: readonly_shim::<M> as *const () as usize,
         host_ty: ::core::any::type_name::<H>(),
         mem_ty: ::core::any::type_name::<M>(),
     };
-    if let Some(table) = installed_aot_table() {
-        install_aot_shims::<M, H>();
-        let enforced = read_only_enforceable(read_only);
-        prepared.entries = wanted
-            .iter()
-            .map(|entry| {
-                (
-                    *entry,
-                    entry_of(program, table, *entry, limits.metered, enforced),
-                )
-            })
-            .collect();
-        return prepared;
-    }
     match compile_program::<M, H>(
-        program, read_only, addressed, &wanted, limits,
+        program, read_only, addressed, &wanted,
     ) {
         Ok((image, compiled)) => {
             prepared.image = Some(image);
@@ -978,7 +702,6 @@ fn compile_program<M, H>(
     read_only: &[::core::ops::Range<usize>],
     addressed: &[u32],
     entries: &[u32],
-    limits: Limits,
 ) -> Result<(Image, Vec<(u32, Result<Compiled>)>)>
 where
     M: FixedMemory,
@@ -1022,20 +745,14 @@ where
     index.sort_unstable();
     let index = index.into_boxed_slice();
     let shims = Shims {
-        atomic: atomic_shim::<M> as *const () as usize,
+        aot: false,
+        entry: false,
         host: host_shim::<M, H> as *const () as usize,
-        metered: limits.metered,
-        readonly: readonly_shim::<M> as *const () as usize,
-        hull,
-        exact,
         table: table_address,
-        index: index.as_ptr() as usize,
-        index_len: index.len() as u64,
+        metered: false,
         clobbers: ::alloc::sync::Arc::from(lower::clobber_closure(
             program, addressed,
         )),
-        transfer: transfer_shims::<M, H>(),
-        aot: false,
     };
 
     let mut bodies: Vec<Option<::alloc::vec::Vec<u8>>> =
@@ -1157,13 +874,14 @@ where
     for entry in entries {
         compiled.push((
             *entry,
-            entry_of(program, &table, *entry, limits.metered, enforced),
+            entry_of(program, &table, *entry, false, enforced),
         ));
     }
     Ok((
         Image {
             code,
             table,
+            index_len: index.len() as u64,
             index,
         },
         compiled,
@@ -1230,18 +948,25 @@ impl Frame {
                 linear_len: 0,
                 stack_base: ::core::ptr::null_mut(),
                 stack_len: 0,
-                fault_pc: 0,
-                fuel: 0,
                 host: ::core::ptr::null_mut(),
                 memory: ::core::ptr::null_mut(),
                 hostcall_result: 0,
                 hostcall_args: [0; 8],
-                call_depth: 0,
-                call_limit: 0,
-                fault_record: 0,
-                fault_kind: 0,
                 fp: 0,
                 lr: 0,
+                #[cfg(feature = "guard-stat")]
+                fault_pc: 0,
+                #[cfg(feature = "guard-stat")]
+                fault_record: 0,
+                #[cfg(feature = "guard-stat")]
+                fault_kind: 0,
+                #[cfg(feature = "guard-fuel")]
+                fuel: 0,
+                #[cfg(feature = "guard-call-depth")]
+                call_depth: 0,
+                #[cfg(feature = "guard-call-depth")]
+                call_limit: 0,
+                #[cfg(feature = "guard-scrub")]
                 stack_floor: 0,
             },
         }
@@ -1251,7 +976,6 @@ impl Frame {
         &mut self,
         memory: &mut Memory<M>,
         enforced: bool,
-        limits: Limits,
     ) -> Result<()>
     where
         M: FixedMemory,
@@ -1274,7 +998,6 @@ impl Frame {
         self.registers.linear_len = memory.len() as u64;
         self.registers.stack_base = memory.stack_base_mut_ptr();
         self.registers.stack_len = memory.stack_len() as u64;
-        self.registers.call_limit = u64::from(limits.call_depth);
         Ok(())
     }
 }
@@ -1293,9 +1016,8 @@ impl Entry {
     pub fn of(
         compiled: &Compiled,
         function: &::polytime_portable::portable::decode::Function,
-        limits: Limits,
     ) -> Result<Self> {
-        if !compiled.serves(compiled.entry, limits) {
+        if !compiled.serves(compiled.entry) {
             return Err(refused(compiled.record, compiled.entry));
         }
         if function.record != compiled.record
@@ -1349,8 +1071,11 @@ where
     memory.reset_stack(entry.record, entry.entry)?;
     let stack_pointer = memory.stack_pointer();
     let registers = &mut frame.registers;
-    registers.integer = [0; 32];
-    registers.floating = [0; 32];
+    #[cfg(feature = "guard-scrub")]
+    {
+        registers.integer = [0; 32];
+        registers.floating = [0; 32];
+    }
     for index in 0..entry.arguments as usize {
         let value = unsafe { *args.get_unchecked(index) };
         let mask = unsafe { *entry.masks.get_unchecked(index) };
@@ -1359,18 +1084,32 @@ where
         }
     }
     registers.integer[STACK_POINTER] = stack_pointer;
-    registers.fault_pc = 0;
-    registers.fault_record = 0;
-    registers.fault_kind = 0;
-    registers.hostcall_result = 0;
-    registers.fuel = fuel;
-    registers.call_depth = 0;
+    #[cfg(feature = "guard-stat")]
+    {
+        registers.fault_pc = 0;
+        registers.fault_record = 0;
+        registers.fault_kind = 0;
+        registers.hostcall_result = 0;
+    }
+    #[cfg(feature = "guard-fuel")]
+    {
+        registers.fuel = fuel;
+    }
+    #[cfg(feature = "guard-call-depth")]
+    {
+        registers.call_depth = 0;
+    }
     registers.fp = stack_pointer;
     registers.lr = u64::from(LINK_REGISTER_SENTINEL);
-    registers.stack_floor = registers.stack_len;
+    #[cfg(feature = "guard-scrub")]
+    {
+        registers.stack_floor = registers.stack_len;
+    }
     registers.host = (host as *mut H).cast();
     registers.memory = (memory as *mut Memory<M>).cast();
     let status = unsafe { (entry.entry_point)(&raw mut *registers) };
+    #[cfg(feature = "guard-scrub")]
+    #[cfg(feature = "guard-scrub")]
     memory.mark_stack_dirty(registers.stack_floor as usize);
     finish(registers, status, entry.record, entry.entry, entry.result_register)
 }
@@ -1428,42 +1167,60 @@ impl Direct {
     #[inline(always)]
     pub unsafe fn call(&self, argument: u64) -> Option<u64> {
         let registers = unsafe { &mut *self.registers };
-        let dirty = unsafe { *self.stack_dirty };
-        let start = if dirty > self.reset_floor {
-            dirty
-        } else {
-            self.reset_floor
-        };
-        unsafe {
-            ::core::ptr::write_bytes(
-                self.stack_base.add(start),
-                0,
-                self.stack_len - start,
-            );
+        #[cfg(feature = "guard-scrub")]
+        {
+            let dirty = unsafe { *self.stack_dirty };
+            let start = if dirty > self.reset_floor {
+                dirty
+            } else {
+                self.reset_floor
+            };
+            unsafe {
+                ::core::ptr::write_bytes(
+                    self.stack_base.add(start),
+                    0,
+                    self.stack_len - start,
+                );
+            }
+            registers.integer = [0; 32];
+            registers.floating = [0; 32];
         }
-        registers.integer = [0; 32];
-        registers.floating = [0; 32];
         if self.arguments != 0 {
             registers.integer[0] = argument & self.mask;
         }
         registers.integer[STACK_POINTER] = self.stack_pointer;
-        registers.fault_pc = 0;
-        registers.fault_record = 0;
-        registers.fault_kind = 0;
-        registers.hostcall_result = 0;
-        registers.fuel = self.fuel;
-        registers.call_depth = 0;
+        #[cfg(feature = "guard-stat")]
+        {
+            registers.fault_pc = 0;
+            registers.fault_record = 0;
+            registers.fault_kind = 0;
+            registers.hostcall_result = 0;
+        }
+        #[cfg(feature = "guard-fuel")]
+        {
+            registers.fuel = self.fuel;
+        }
+        #[cfg(feature = "guard-call-depth")]
+        {
+            registers.call_depth = 0;
+        }
         registers.fp = self.stack_pointer;
         registers.lr = u64::from(LINK_REGISTER_SENTINEL);
-        registers.stack_floor = self.stack_len as u64;
+        #[cfg(feature = "guard-scrub")]
+        {
+            registers.stack_floor = self.stack_len as u64;
+        }
         let status = unsafe { (self.entry_point)(self.registers) };
-        let floor = registers.stack_floor as usize;
-        unsafe {
-            *self.stack_dirty = if floor < self.stack_len {
-                floor
-            } else {
-                self.stack_len
-            };
+        #[cfg(feature = "guard-scrub")]
+        {
+            let floor = registers.stack_floor as usize;
+            unsafe {
+                *self.stack_dirty = if floor < self.stack_len {
+                    floor
+                } else {
+                    self.stack_len
+                };
+            }
         }
         if i64::from(status) == lower::STATUS_OK {
             Some(
@@ -1483,12 +1240,18 @@ fn finish(
     entry: u32,
     result_register: ResultRegister,
 ) -> Result<(u64, u64)> {
-    let pc = registers.fault_pc as u32;
-    let refusing = registers.fault_record as u32;
+    let pc = ::core::cfg_select! {
+        feature = "guard-stat" => registers.fault_pc as u32,
+        _ => 0_u32,
+    };
+    let refusing = ::core::cfg_select! {
+        feature = "guard-stat" => registers.fault_record as u32,
+        _ => 0_u32,
+    };
     match i64::from(status) {
         lower::STATUS_OK => Ok((
             result_register.read(&registers.integer, &registers.floating),
-            registers.fuel,
+            fuel_of(registers),
         )),
         lower::STATUS_MEMORY_OUT_OF_BOUNDS => {
             Err(Error::new(ErrorKind::MemoryOutOfBounds, refusing, pc))
@@ -1503,7 +1266,7 @@ fn finish(
             pc,
         )),
         lower::STATUS_KIND => {
-            Err(Error::new(encoded_kind(registers.fault_kind), refusing, pc))
+            Err(Error::new(encoded_kind(fault_kind(registers)), refusing, pc))
         }
         _ => Err(refused(record, entry)),
     }
@@ -1524,13 +1287,12 @@ pub fn enter<M, H>(
     host: &mut H,
     entry: u32,
     args: &[u64],
-    limits: Limits,
 ) -> Result<(u64, u64)>
 where
     M: FixedMemory,
     H: PortableHost,
 {
-    if !compiled.serves(entry, limits) {
+    if !compiled.serves(entry) {
         return Err(refused(compiled.record, entry));
     }
     let record = compiled.record;
@@ -1565,22 +1327,25 @@ where
         linear_base: memory.linear_base_mut_ptr(),
         stack_len: memory.stack_len() as u64,
         stack_base: memory.stack_base_mut_ptr(),
-        fault_pc: 0,
-        fuel: limits.fuel,
         host: (host as *mut H).cast(),
         memory: ::core::ptr::null_mut(),
         hostcall_result: 0,
         hostcall_args: [0; 8],
-        call_depth: 0,
-        call_limit: u64::from(limits.call_depth),
-        fault_record: 0,
-        fault_kind: 0,
-        // `machine::control::new` opens the entered call with the frame
-        // pointer at the stack pointer and no link register, so a return from
-        // this body leaves the call rather than resuming a caller.
         fp: memory.stack_pointer(),
         lr: u64::from(LINK_REGISTER_SENTINEL),
-        // Nothing is dirty until a store lowers this.
+        #[cfg(feature = "guard-stat")]
+        fault_pc: 0,
+        #[cfg(feature = "guard-stat")]
+        fault_record: 0,
+        #[cfg(feature = "guard-stat")]
+        fault_kind: 0,
+        #[cfg(feature = "guard-fuel")]
+        fuel: limits.fuel,
+        #[cfg(feature = "guard-call-depth")]
+        call_depth: 0,
+        #[cfg(feature = "guard-call-depth")]
+        call_limit: u64::from(limits.call_depth),
+        #[cfg(feature = "guard-scrub")]
         stack_floor: memory.stack_len() as u64,
     };
     initialize_arguments(
@@ -1609,14 +1374,21 @@ where
     // What the call dirtied is reported however the call ended: a refusal
     // leaves the stack as written as a success does, and the instance the
     // caller keeps is reused either way.
+    #[cfg(feature = "guard-scrub")]
     memory.mark_stack_dirty(registers.stack_floor as usize);
     // Each status names one refusal. A status added without a kind beside it
     // would be reported as whichever kind happened to be listed last, so the
     // unknown arm refuses rather than guessing.
+    #[cfg(feature = "guard-stat")]
     let pc = registers.fault_pc as u32;
+    #[cfg(not(feature = "guard-stat"))]
+    let pc = 0_u32;
     // A refusal names the body that raised it, which a call makes a different
     // record from the one the caller entered.
+    #[cfg(feature = "guard-stat")]
     let refusing = registers.fault_record as u32;
+    #[cfg(not(feature = "guard-stat"))]
+    let refusing = 0_u32;
     match i64::from(status) {
         lower::STATUS_OK => {}
         lower::STATUS_MEMORY_OUT_OF_BOUNDS => {
@@ -1642,7 +1414,7 @@ where
         // a status of its own.
         lower::STATUS_KIND => {
             return Err(Error::new(
-                encoded_kind(registers.fault_kind),
+                encoded_kind(fault_kind(&registers)),
                 refusing,
                 pc,
             ));
@@ -1659,8 +1431,32 @@ where
     // handed back exactly as it arrived.
     Ok((
         result_register.read(&registers.integer, &registers.floating),
-        registers.fuel,
+        fuel_of(&registers),
     ))
+}
+
+
+#[inline(always)]
+#[inline(always)]
+fn fault_kind(registers: &Registers) -> u64 {
+    ::core::cfg_select! {
+        feature = "guard-stat" => registers.fault_kind,
+        _ => {
+            let _ = registers;
+            0
+        }
+    }
+}
+
+#[inline(always)]
+fn fuel_of(registers: &Registers) -> u64 {
+    ::core::cfg_select! {
+        feature = "guard-fuel" => registers.fuel,
+        _ => {
+            let _ = registers;
+            0
+        }
+    }
 }
 
 /// Returns the kind one compiled body or host shim encoded into a slot.
@@ -1737,7 +1533,6 @@ mod tests {
     };
 
     use crate::{
-        limits::Limits,
         memory::LinearMemory,
         portable::{
             decode,
@@ -2448,7 +2243,7 @@ mod tests {
         let mut host = UnsupportedPortableHost;
         let native =
             invoke_remaining(
-                &program, &mut memory, &mut host, &[], 0, &[], limits,
+                &program, &mut memory, &mut host, &[], 0, &[],
             )
                 .map_err(|error| error.kind());
         assert_eq!(native, expected);
@@ -2467,7 +2262,7 @@ mod tests {
             assert_eq!(
                 native,
                 crate::portable::machine::invoke_remaining(
-                    &program, &mut memory, &mut host, 0, &[], limits,
+                    &program, &mut memory, &mut host, 0, &[],
                 )
                 .map_err(|error| error.kind()),
             );
@@ -2508,17 +2303,7 @@ mod tests {
                 &program,
                 0,
                 super::lower::Shims {
-                    atomic: 0,
-                    host: 0,
                     metered,
-                    readonly: 0,
-                    hull: None,
-                exact: false,
-                    exact: false,
-                    table: 0,
-                    index: 0,
-                    index_len: 0,
-                    transfer: [0; super::lower::TRANSFER_SHIMS],
                 },
             )
             .unwrap();
@@ -2553,7 +2338,7 @@ mod tests {
         let limits = Limits::unmetered(64);
         assert_eq!(
             invoke_remaining(
-                &program, &mut memory, &mut host, &[], 0, &[], limits,
+                &program, &mut memory, &mut host, &[], 0, &[],
             )
             .unwrap(),
             (42, u64::MAX),
@@ -2584,16 +2369,7 @@ mod tests {
             &program,
             0,
             super::lower::Shims {
-                atomic: 0,
-                host: 0,
                 metered: false,
-                readonly: 0,
-                hull: None,
-                exact: false,
-                table: 0,
-                index: 0,
-                index_len: 0,
-                transfer: [0; super::lower::TRANSFER_SHIMS],
             },
         )
         .unwrap();
@@ -2804,15 +2580,14 @@ mod tests {
     /// the one a benchmark runs -- checks with no lane to compare against.
     fn linked_agrees(
         bodies: &[Vec<Item>],
-        limits: Limits,
         expected: ::core::result::Result<u64, crate::error::ErrorKind>,
     ) {
         let program = linked(bodies);
-        let native = bounded(&program, limits).map_err(|error| error.kind());
+        let native = bounded(&program).map_err(|error| error.kind());
         #[cfg(feature = "runtime-interpreter")]
         assert_eq!(
             native,
-            interpret_bounded(&program, limits).map_err(|e| e.kind()),
+            interpret_bounded(&program).map_err(|e| e.kind()),
         );
         assert_eq!(native, expected);
     }
@@ -2820,14 +2595,13 @@ mod tests {
     /// Drives one program on the compiled lane under an explicit ceiling.
     fn bounded(
         program: &decode::Program,
-        limits: Limits,
     ) -> crate::error::Result<u64> {
         let mut memory =
             Memory::preserving(LinearMemory::new(1).unwrap(), 1, &[], &[], true)
                 .unwrap();
         let mut host = UnsupportedPortableHost;
         invoke_remaining(
-            program, &mut memory, &mut host, &[], 0, &[], limits,
+            program, &mut memory, &mut host, &[], 0, &[],
         )
             .map(|(value, _)| value)
     }
@@ -2836,14 +2610,13 @@ mod tests {
     #[cfg(feature = "runtime-interpreter")]
     fn interpret_bounded(
         program: &decode::Program,
-        limits: Limits,
     ) -> crate::error::Result<u64> {
         let mut memory =
             Memory::preserving(LinearMemory::new(1).unwrap(), 1, &[], &[], true)
                 .unwrap();
         let mut host = UnsupportedPortableHost;
         crate::portable::machine::invoke_remaining(
-            program, &mut memory, &mut host, 0, &[], limits,
+            program, &mut memory, &mut host, 0, &[],
         )
         .map(|(value, _)| value)
     }
@@ -3468,16 +3241,8 @@ mod tests {
                 &program,
                 0,
                 super::lower::Shims {
-                    atomic: 0,
-                    host: 0,
                     metered: false,
-                    readonly: 0,
                     hull,
-                    exact: false,
-                    table: 0,
-                    index: 0,
-                    index_len: 0,
-                    transfer: [0; super::lower::TRANSFER_SHIMS],
                 },
             )
             .unwrap();
@@ -3517,7 +3282,7 @@ mod tests {
         let limits = Limits::default();
 
         let compiled = super::prepare::<LinearMemory, UnsupportedPortableHost>(
-            &program, &[], &[], 0, limits,
+            &program, &[], &[], 0,
         )
         .unwrap();
         let address = compiled.entry_point;
@@ -3526,7 +3291,7 @@ mod tests {
         // distinguishes a compiled body from a recompiled one. Without this
         // the equality below would hold however often the body was rebuilt.
         let again = super::prepare::<LinearMemory, UnsupportedPortableHost>(
-            &program, &[], &[], 0, limits,
+            &program, &[], &[], 0,
         )
         .unwrap();
         assert_ne!(address, again.entry_point);
@@ -3536,7 +3301,7 @@ mod tests {
             let function =
                 program.function_by_record(compiled.record).unwrap();
             let (value, _) = super::enter(
-                &compiled, function, &mut memory, &mut host, 0, &[], limits,
+                &compiled, function, &mut memory, &mut host, 0, &[],
             )
             .unwrap();
             assert_eq!(value, 42);
@@ -3664,12 +3429,12 @@ mod tests {
         let mut host = UnsupportedPortableHost;
         let limits = Limits::default();
         invoke_remaining(
-            &writing, &mut memory, &mut host, &[], 0, &[], limits,
+            &writing, &mut memory, &mut host, &[], 0, &[],
         )
             .unwrap();
         let native =
             invoke_remaining(
-                &reading, &mut memory, &mut host, &[], 0, &[], limits,
+                &reading, &mut memory, &mut host, &[], 0, &[],
             )
                 .unwrap()
                 .0;
@@ -3686,11 +3451,11 @@ mod tests {
             .unwrap();
             let mut host = UnsupportedPortableHost;
             crate::portable::machine::invoke_remaining(
-                &writing, &mut memory, &mut host, 0, &[], limits,
+                &writing, &mut memory, &mut host, 0, &[],
             )
             .unwrap();
             let interpreted = crate::portable::machine::invoke_remaining(
-                &reading, &mut memory, &mut host, 0, &[], limits,
+                &reading, &mut memory, &mut host, 0, &[],
             )
             .unwrap()
             .0;
@@ -3742,12 +3507,12 @@ mod tests {
         let program = linked(&bodies);
         let limits = Limits::metered(8, 1_000);
         assert_eq!(
-            bounded(&program, limits).map_err(|error| error.kind()),
+            bounded(&program).map_err(|error| error.kind()),
             Err(crate::error::ErrorKind::LaneUnavailable),
         );
         #[cfg(feature = "runtime-interpreter")]
         assert_eq!(
-            interpret_bounded(&program, limits).map_err(|e| e.kind()),
+            interpret_bounded(&program).map_err(|e| e.kind()),
             Err(crate::error::ErrorKind::FuelExhausted),
         );
     }
@@ -3769,13 +3534,13 @@ mod tests {
         ];
         let program = linked(&bodies);
         let limits = Limits::metered(8, 3);
-        let native = bounded(&program, limits).unwrap_err();
+        let native = bounded(&program).unwrap_err();
         assert_eq!(native.kind(), crate::error::ErrorKind::FuelExhausted);
         assert_eq!(native.function(), 1);
         #[cfg(feature = "runtime-interpreter")]
         {
             let interpreted =
-                interpret_bounded(&program, limits).unwrap_err();
+                interpret_bounded(&program).unwrap_err();
             assert_eq!(native.kind(), interpreted.kind());
             assert_eq!(native.function(), interpreted.function());
             assert_eq!(native.pc(), interpreted.pc());

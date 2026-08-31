@@ -23,7 +23,6 @@ use polytime_compiler::{
 
 use crate::{
     error::{Error, ErrorKind, Result},
-    limits::Limits,
     memory::{DefaultMemory, GuestMemory, MemoryLayout},
     portable::{DomainMemory, PortableArtifact, PortableLane},
     syscall::{Host, UnsupportedHost},
@@ -412,7 +411,6 @@ pub struct HybridExecutor<
     last_invocation_function: Option<u32>,
     last_invocation_regions_complete: bool,
     last_stats: ExecutionStats,
-    limits: Limits,
     memory: DomainMemory<M>,
     memory_layout: MemoryLayout,
     measured_counters: Option<Vec<MeasuredRegionCounter>>,
@@ -693,7 +691,6 @@ where
     pub fn prepare_portable(
         &mut self,
         entries: &[u32],
-        limits: Limits,
     ) -> Result<()> {
         match self.portable.as_mut() {
             Some(portable) => {
@@ -701,7 +698,7 @@ where
                 // shims are monomorphized on `M` itself. Naming the wrapper
                 // here would key the preparation on a type no call ever uses
                 // and leave every one of them uncached and silent about it.
-                portable.prepare_domain_lane::<M, H>(entries, limits)
+                portable.prepare_domain_lane::<M, H>(entries)
             }
             None => Ok(()),
         }
@@ -712,7 +709,6 @@ where
         &mut self,
         function: u32,
         frame: &mut ::polytime_jit::portable::native::Frame,
-        limits: Limits,
     ) -> Option<::polytime_jit::portable::native::Entry> {
         if self.execution_evidence
             || self.measurement.is_some()
@@ -740,8 +736,8 @@ where
         self.ensure_function_demanded(function).ok()?;
         let portable = self.portable.as_ref()?;
         let (entry, enforced) =
-            portable.fast_domain_entry::<M, H>(record, limits)?;
-        frame.bind(&mut self.memory, enforced, limits).ok()?;
+            portable.fast_domain_entry::<M, H>(record)?;
+        frame.bind(&mut self.memory, enforced).ok()?;
         Some(entry)
     }
 
@@ -750,10 +746,9 @@ where
         &mut self,
         function: u32,
         frame: &mut ::polytime_jit::portable::native::Frame,
-        limits: Limits,
         host_slot: *mut *mut (),
     ) -> Option<::polytime_jit::portable::native::Direct> {
-        let entry = self.fast_role_entry(function, frame, limits)?;
+        let entry = self.fast_role_entry(function, frame)?;
         let host = (&raw mut self.host).cast::<()>();
         Some(unsafe {
             ::polytime_jit::portable::native::Direct::bind(
@@ -778,7 +773,6 @@ where
         &mut self,
         record: u32,
         args: &[u64],
-        limits: Limits,
     ) -> Option<Result<(u64, u64)>> {
         let slot = record as usize;
         if self.portable_entries.len() <= slot {
@@ -789,9 +783,9 @@ where
             None => {
                 let portable = self.portable.as_ref()?;
                 let (entry, enforced) =
-                    portable.fast_domain_entry::<M, H>(record, limits)?;
+                    portable.fast_domain_entry::<M, H>(record)?;
                 self.portable_frame
-                    .bind(&mut self.memory, enforced, limits)
+                    .bind(&mut self.memory, enforced)
                     .ok()?;
                 self.portable_entries[slot] = Some(entry);
                 entry

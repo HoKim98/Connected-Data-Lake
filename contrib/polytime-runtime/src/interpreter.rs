@@ -6,7 +6,6 @@ use polyasm::{Module, Opcode, Syscall, UNUSED_REGISTER, ValueType, verify};
 
 use crate::{
     error::{Error, ErrorKind, Result},
-    limits::Limits,
     memory::{self, DefaultMemory, GuestMemory, MemoryLayout, PAGE_SIZE},
     portable::{DomainMemory, PortableArtifact, PortableLane},
     syscall::{Host, SyscallBuffer, SyscallRequest, UnsupportedHost},
@@ -18,7 +17,6 @@ use crate::{
 pub struct Interpreter<'module, H = UnsupportedHost, M = DefaultMemory> {
     fuel: u64,
     host: H,
-    limits: Limits,
     memory: DomainMemory<M>,
     module: &'module Module,
     portable: Option<PortableArtifact>,
@@ -70,7 +68,6 @@ where
         Ok(Self {
             fuel: limits.fuel,
             host,
-            limits,
             memory,
             module,
             portable,
@@ -502,7 +499,6 @@ where
                         &mut self.host,
                         record,
                         &arguments,
-                        limits,
                         &mut self.portable_host_validated,
                     )?;
                     self.fuel = fuel;

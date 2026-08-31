@@ -18,7 +18,6 @@ use polyasm_format::{Header, SectionKind, executable, syscall::Id};
 use crate::{
     error::{Error, ErrorKind, Result},
     fixed::FixedMemory,
-    limits::Limits,
 };
 
 use self::{
@@ -58,6 +57,7 @@ pub struct PortableArtifact {
     entry: Option<u32>,
     imports: Vec<Id>,
     lifecycle: Option<::polyasm_format::work::Table>,
+    pointers: ::alloc::vec::Vec<(u32, u32)>,
     pages: u32,
     program: Program,
     read_only: Vec<Range<usize>>,
@@ -98,24 +98,32 @@ impl PortableArtifact {
     #[cfg(feature = "runtime-jit")]
     pub fn compile_object(
         &self,
-        namespace: &str,
-        name: &str,
-        limits: Limits,
+        exported: &[::alloc::string::String],
     ) -> Result<::polytime_jit::portable::aot::AotObject> {
-        let starts: ::alloc::vec::Vec<u32> = self
-            .program
-            .records()
-            .filter_map(|record| self.program.function_by_record(record))
-            .map(|function| function.start)
-            .collect();
+        let roles = self
+            .lifecycle
+            .as_ref()
+            .map_or(&[][..], ::polyasm_format::work::Table::works);
+        let mut starts: ::alloc::vec::Vec<u32> = ::alloc::vec::Vec::new();
+        for work in roles {
+            for role in ::polyasm_format::work::Work::roles() {
+                let record = work.function(role);
+                if let Some(function) =
+                    self.program.function_by_record(record)
+                    && !starts.contains(&function.start)
+                {
+                    starts.push(function.start);
+                }
+            }
+        }
         ::polytime_jit::portable::aot::compile_object(
             &self.program,
             &self.read_only,
             &self.addressed,
             &starts,
-            limits,
-            namespace,
-            name,
+            exported,
+            &self.data,
+            &self.pointers,
         )
     }
 
@@ -159,6 +167,7 @@ impl PortableArtifact {
             functions,
             imports,
             lifecycle,
+            pointers,
             read_only,
         } = link::link(sections, header)?;
         let program = decode::decode(&functions)?;
@@ -170,6 +179,7 @@ impl PortableArtifact {
             imports,
             lane: PortableLane::default(),
             lifecycle,
+            pointers,
             pages,
             region_telemetry: true,
             program,
@@ -232,7 +242,6 @@ impl PortableArtifact {
         host: &mut H,
         record: u32,
         args: &[u64],
-        limits: Limits,
         validated: &mut bool,
     ) -> Result<(u64, u64)>
     where
@@ -255,7 +264,7 @@ impl PortableArtifact {
                 .prepared
                 .as_deref()
                 .ok_or_else(|| unprepared(record, entry))?;
-            if !prepared.serves::<M, HostAdapter<&mut H>>(limits) {
+            if !prepared.serves::<M, HostAdapter<&mut H>>() {
                 return Err(unprepared(record, entry));
             }
             let compiled = prepared
@@ -264,7 +273,7 @@ impl PortableArtifact {
                 .as_ref()
                 .map_err(|error| *error)?;
             return ::polytime_jit::portable::native::enter(
-                compiled, function, memory, &mut host, entry, args, limits,
+                compiled, function, memory, &mut host, entry, args,
             );
         }
         #[cfg(not(feature = "runtime-jit"))]
@@ -275,7 +284,6 @@ impl PortableArtifact {
             &self.addressed,
             entry,
             args,
-            limits,
         )
     }
 
@@ -336,7 +344,6 @@ impl PortableArtifact {
     pub(crate) fn prepare_domain_lane<M, H>(
         &mut self,
         entries: &[u32],
-        limits: Limits,
     ) -> Result<()>
     where
         M: FixedMemory,
@@ -366,7 +373,6 @@ impl PortableArtifact {
                 &self.read_only,
                 &self.addressed,
                 &starts,
-                limits,
             ),
         ));
         Ok(())
@@ -376,7 +382,6 @@ impl PortableArtifact {
     pub(crate) fn fast_domain_entry<M, H>(
         &self,
         record: u32,
-        limits: Limits,
     ) -> Option<(::polytime_jit::portable::native::Entry, bool)>
     where
         M: FixedMemory,
@@ -384,12 +389,12 @@ impl PortableArtifact {
     {
         let function = self.program.function_by_record(record)?;
         let prepared = self.prepared.as_deref()?;
-        if !prepared.serves::<M, HostAdapter<&mut H>>(limits) {
+        if !prepared.serves::<M, HostAdapter<&mut H>>() {
             return None;
         }
         let compiled = prepared.entry(function.start)?.as_ref().ok()?;
         let entry = ::polytime_jit::portable::native::Entry::of(
-            compiled, function, limits,
+            compiled, function,
         )
         .ok()?;
         Some((entry, compiled.enforced()))
@@ -402,6 +407,11 @@ impl PortableArtifact {
     }
 
     #[inline]
+    #[inline]
+    pub fn data(&self) -> &[u8] {
+        &self.data
+    }
+
     fn lifecycle(&self) -> Option<&::polyasm_format::work::Table> {
         self.lifecycle.as_ref()
     }
@@ -473,38 +483,35 @@ where
     pub fn invoke_entry(
         &mut self,
         args: &[u64],
-        limits: Limits,
     ) -> Result<u64> {
         let entry = self.entry.ok_or_else(invalid)?;
-        self.run(entry, args, limits).map(|(value, _)| value)
+        self.run(entry, args).map(|(value, _)| value)
     }
 
     fn invoke_record(
         &mut self,
         record: u32,
         args: &[u64],
-        limits: Limits,
     ) -> Result<u64> {
         let entry = self
             .program
             .function_by_record(record)
             .map(|function| function.start)
             .ok_or_else(invalid)?;
-        self.run(entry, args, limits).map(|(value, _)| value)
+        self.run(entry, args).map(|(value, _)| value)
     }
 
     fn run(
         &mut self,
         entry: u32,
         args: &[u64],
-        limits: Limits,
     ) -> Result<(u64, u64)> {
         #[cfg(feature = "runtime-jit")]
         {
             let compiled = *self
                 .prepared
                 .as_deref()
-                .filter(|prepared| prepared.serves::<M, H>(limits))
+                .filter(|prepared| prepared.serves::<M, H>())
                 .and_then(|prepared| prepared.entry(entry))
                 .ok_or_else(|| unprepared(u32::MAX, entry))?
                 .as_ref()
@@ -520,7 +527,6 @@ where
                 &mut self.host,
                 entry,
                 args,
-                limits,
             );
         }
         #[cfg(not(feature = "runtime-jit"))]
@@ -531,7 +537,6 @@ where
             &self.addressed,
             entry,
             args,
-            limits,
         )
     }
 
@@ -544,7 +549,6 @@ where
     pub(crate) fn prepare(
         &mut self,
         records: &[u32],
-        limits: Limits,
     ) -> Result<()> {
         let mut starts: Vec<u32> = records
             .iter()
@@ -560,7 +564,6 @@ where
                 self.memory.read_only_ranges(),
                 &self.addressed,
                 &starts,
-                limits,
             ),
         ));
         Ok(())
@@ -571,7 +574,6 @@ where
         &mut self,
         record: u32,
         frame: &mut ::polytime_jit::portable::native::Frame,
-        limits: Limits,
     ) -> Option<::polytime_jit::portable::native::Entry> {
         let (entry, enforced) = {
             let function = self.program.function_by_record(record)?;
@@ -579,17 +581,17 @@ where
             let compiled = self
                 .prepared
                 .as_deref()
-                .filter(|prepared| prepared.serves::<M, H>(limits))
+                .filter(|prepared| prepared.serves::<M, H>())
                 .and_then(|prepared| prepared.entry(start))?
                 .as_ref()
                 .ok()?;
             let entry = ::polytime_jit::portable::native::Entry::of(
-                compiled, function, limits,
+                compiled, function,
             )
             .ok()?;
             (entry, compiled.enforced())
         };
-        frame.bind(&mut self.memory, enforced, limits).ok()?;
+        frame.bind(&mut self.memory, enforced).ok()?;
         Some(entry)
     }
 
@@ -600,7 +602,6 @@ where
         entry: ::polytime_jit::portable::native::Entry,
         frame: &mut ::polytime_jit::portable::native::Frame,
         args: &[u64; ::polytime_jit::portable::native::MAX_ENTRY_ARGUMENTS],
-        limits: Limits,
     ) -> Result<u64> {
         let outcome = unsafe {
             ::polytime_jit::portable::native::call(
@@ -609,7 +610,10 @@ where
                 &mut self.memory,
                 &mut self.host,
                 args,
-                limits.fuel,
+                ::core::cfg_select! {
+                    feature = "guard-fuel" => limits.fuel,
+                    _ => 0,
+                },
             )
         };
         outcome.map(|(bits, _)| bits)
@@ -636,7 +640,6 @@ fn retire<M, H>(
     _addressed: &[u32],
     entry: u32,
     _args: &[u64],
-    _limits: Limits,
 ) -> Result<(u64, u64)>
 where
     M: FixedMemory,
@@ -653,14 +656,13 @@ fn retire<M, H>(
     _addressed: &[u32],
     entry: u32,
     args: &[u64],
-    limits: Limits,
 ) -> Result<(u64, u64)>
 where
     M: FixedMemory,
     H: PortableHost,
 {
     ::polytime_interpreter::portable::machine::invoke_remaining(
-        program, memory, host, entry, args, limits,
+        program, memory, host, entry, args,
     )
 }
 

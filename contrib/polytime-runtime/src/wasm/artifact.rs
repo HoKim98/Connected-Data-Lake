@@ -5,7 +5,6 @@ use polytime_compiler::{emit::WasmEmitter, graph, lower_module};
 
 use crate::{
     error::{Error, ErrorKind, Result},
-    limits::Limits,
     memory::GuestMemory,
     syscall::{Host, UnsupportedHost},
     value::Value,
@@ -132,10 +131,9 @@ impl WasmArtifact {
         function: u32,
         args: &[Value],
         memory: &mut impl GuestMemory,
-        limits: Limits,
     ) -> Result<Vec<Value>> {
         let mut host = UnsupportedHost;
-        self.invoke_with_host(function, args, memory, &mut host, limits)
+        self.invoke_with_host(function, args, memory, &mut host)
     }
 
     /// Invokes the internal entry through the export-free Wasm engine.
@@ -143,10 +141,9 @@ impl WasmArtifact {
         &self,
         args: &[Value],
         memory: &mut impl GuestMemory,
-        limits: Limits,
     ) -> Result<Vec<Value>> {
         let mut host = UnsupportedHost;
-        self.invoke_entry_with_host(args, memory, &mut host, limits)
+        self.invoke_entry_with_host(args, memory, &mut host)
     }
 
     /// Invokes the entry and returns observed protection work.
@@ -154,14 +151,13 @@ impl WasmArtifact {
         &self,
         args: &[Value],
         memory: &mut impl GuestMemory,
-        limits: Limits,
     ) -> Result<(Vec<Value>, WasmExecutionProfile)> {
         let mut host = UnsupportedHost;
         let mut fuel = limits.fuel;
         let mut profile = WasmExecutionProfile::default();
         let state = WasmExecutionState::new(&mut fuel, &mut profile);
         let output = self.invoke_with_fuel_profiled(
-            self.entry, args, memory, &mut host, limits, state,
+            self.entry, args, memory, &mut host, state,
         )?;
         Ok((output, profile))
     }
@@ -172,10 +168,9 @@ impl WasmArtifact {
         args: &[Value],
         memory: &mut impl GuestMemory,
         host: &mut H,
-        limits: Limits,
     ) -> Result<Vec<Value>> {
         let mut fuel = limits.fuel;
-        self.invoke_with_fuel(self.entry, args, memory, host, limits, &mut fuel)
+        self.invoke_with_fuel(self.entry, args, memory, host, &mut fuel)
     }
 
     pub(crate) fn invoke_with_fuel<H: Host + ?Sized>(
@@ -184,13 +179,12 @@ impl WasmArtifact {
         args: &[Value],
         memory: &mut impl GuestMemory,
         host: &mut H,
-        limits: Limits,
         fuel: &mut u64,
     ) -> Result<Vec<Value>> {
         let mut profile = WasmExecutionProfile::default();
         let state = WasmExecutionState::new(fuel, &mut profile);
         self.invoke_with_fuel_profiled(
-            function, args, memory, host, limits, state,
+            function, args, memory, host, state,
         )
     }
 
@@ -200,7 +194,6 @@ impl WasmArtifact {
         args: &[Value],
         memory: &mut impl GuestMemory,
         host: &mut H,
-        limits: Limits,
         state: WasmExecutionState<'_>,
     ) -> Result<Vec<Value>> {
         let signature = self
@@ -222,7 +215,6 @@ impl WasmArtifact {
             &args,
             memory,
             host,
-            limits,
             state,
         )?;
         if results.len() != signature.returns.len() {
@@ -242,10 +234,9 @@ impl WasmArtifact {
         args: &[Value],
         memory: &mut impl GuestMemory,
         host: &mut H,
-        limits: Limits,
     ) -> Result<Vec<Value>> {
         let mut fuel = limits.fuel;
-        self.invoke_with_fuel(function, args, memory, host, limits, &mut fuel)
+        self.invoke_with_fuel(function, args, memory, host, &mut fuel)
     }
 
     /// Returns the concrete bounds-check paths in the runtime plan.
