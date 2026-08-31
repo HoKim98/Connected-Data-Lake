@@ -93,14 +93,19 @@ fn verified_closed_call_executes_from_the_specialized_graph() {
                 GraphInstruction::Call { .. }
             ))
     );
-    assert_eq!(executor.invoke_entry(&[]).unwrap(), vec![Value::u32(42)]);
+    assert_eq!(executor.invoke_entry_owned(&[]).unwrap(), vec![Value::u32(42)]);
     assert_eq!(executor.last_stats().function_dispatches, 0);
 }
 
 #[test]
 fn executes_and_merges_a_mixed_wasm_kernel_plan() {
     let mut executor = executor(false);
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(99)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(99)]);
+    }
     assert_eq!(
         executor.last_stats(),
         ExecutionStats {
@@ -137,7 +142,7 @@ fn function_dispatches_share_one_call_depth_limit() {
     executor.set_limits(Limits::metered(1, 64));
 
     assert_eq!(
-        executor.invoke_entry(&[]).unwrap_err().kind(),
+        executor.invoke_entry_owned(&[]).unwrap_err().kind(),
         ErrorKind::CallDepthExceeded
     );
     assert_eq!(executor.last_stats().function_dispatches, 0);
@@ -182,13 +187,15 @@ fn source_call_limit_fallback_observes_the_actual_branch() {
     .unwrap();
     executor.set_limits(Limits::metered(1, 64));
 
-    assert_eq!(
-        executor.invoke_entry(&[Value::u32(0)]),
-        Ok(vec![Value::u32(42)])
-    );
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[Value::u32(0)], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u32(42)]);
+    }
     assert_eq!(executor.last_stats().fallback_regions, 1);
     assert_eq!(
-        executor.invoke_entry(&[Value::u32(1)]).unwrap_err().kind(),
+        executor.invoke_entry_owned(&[Value::u32(1)]).unwrap_err().kind(),
         ErrorKind::CallDepthExceeded
     );
 }
@@ -199,7 +206,7 @@ fn function_dispatches_share_one_fuel_budget() {
     executor.set_limits(Limits::metered(64, 1));
 
     assert_eq!(
-        executor.invoke_entry(&[]).unwrap_err().kind(),
+        executor.invoke_entry_owned(&[]).unwrap_err().kind(),
         ErrorKind::FuelExhausted
     );
     assert_eq!(executor.last_stats().function_dispatches, 0);
@@ -208,7 +215,12 @@ fn function_dispatches_share_one_fuel_budget() {
 #[test]
 fn rolls_back_failed_offload_before_exact_wasm_fallback() {
     let mut executor = executor(true);
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
     assert_eq!(executor.memory().as_slice()[0], 0);
     assert_eq!(executor.last_stats().control_dispatches, 3);
     assert_eq!(executor.last_stats().fallback_regions, 2);
@@ -275,7 +287,7 @@ fn records_a_failed_wasm_fallback_without_claiming_completion() {
     )
     .unwrap();
 
-    assert!(executor.invoke_entry(&[Value::u32(0)]).is_err());
+    assert!(executor.invoke_entry_owned(&[Value::u32(0)]).is_err());
     assert_eq!(
         executor.region_executor().wasm,
         [(String::from("divide__block_0"), 0, false)]
@@ -316,7 +328,12 @@ fn effect_policy_snapshots_only_a_retryable_guest_memory_write() {
     )
     .unwrap();
 
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::u64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u64(42)]);
+    }
     assert_eq!(executor.memory().as_slice()[0], 0);
     assert_eq!(&executor.memory().as_slice()[8..16], &42_u64.to_le_bytes());
     assert_eq!(executor.last_stats().offload_attempts, 1);
@@ -367,7 +384,12 @@ fn executes_dynamic_memory_as_a_guarded_wasm_region() {
         AnalysisHints::default(),
     )
     .unwrap();
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i32(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i32(42)]);
+    }
     assert_eq!(executor.last_stats().fallback_regions, 1);
     assert_eq!(&executor.memory().as_slice()[16..20], &42_i32.to_le_bytes());
 }
@@ -397,7 +419,7 @@ fn preserves_epipe_host_abi_through_the_wasm_fallback() {
     .unwrap();
 
     let args = [Value::u64(7), Value::u64(8), Value::u64(4)];
-    assert_eq!(executor.invoke_entry(&args), Ok(vec![Value::u64(4)]));
+    assert_eq!(executor.invoke_entry_owned(&args), Ok(vec![Value::u64(4)]));
     assert_eq!(&executor.memory().as_slice()[8..12], &[0x2a; 4]);
     assert_eq!(
         executor.host_mut().request,
@@ -422,7 +444,7 @@ fn preserves_epipe_host_abi_through_the_wasm_fallback() {
     );
     executor.host_mut().overreport = true;
     assert_eq!(
-        executor.invoke_entry(&args).unwrap_err().kind(),
+        executor.invoke_entry_owned(&args).unwrap_err().kind(),
         ErrorKind::InvalidArgument
     );
 }
@@ -461,10 +483,12 @@ fn creates_and_executes_an_atomic_portable_fallback() {
     )
     .unwrap();
 
-    assert_eq!(
-        executor.invoke_entry(&[Value::u64(8), Value::u64(5)]),
-        Ok(vec![Value::u64(7)])
-    );
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[Value::u64(8), Value::u64(5)], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u64(7)]);
+    }
     assert_eq!(&executor.memory().as_slice()[8..16], &12_u64.to_le_bytes());
     assert_eq!(executor.last_stats().fallback_regions, 1);
     assert_eq!(executor.last_stats().offload_attempts, 0);

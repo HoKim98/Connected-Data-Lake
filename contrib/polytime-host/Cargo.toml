@@ -20,16 +20,17 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-# `epipe-runtime` is on by default: a guest built against the ePipe builtins
-# reaches the host through `Id::EpipeSpawnRaw`, and a host that does not
-# implement it cannot serve such a guest at all.
 default = ["epipe-runtime"]
-epipe-runtime = ["runtime"]
-# PolyASM is a runtime of its own: this host binds the numeric guest ABI to
-# `polytime-runtime` alone, and never to `wasm-direct-core`'s asynchronous
-# runtime, so the two schedulers stay independent.
-runtime = ["polytime-runtime/compiler", "polytime-runtime/linux-kernel"]
 std = []
+
+epipe-runtime = ["host-linux"]
+
+guard-verify = []
+
+host-linux = ["polytime-runtime/host-linux"]
+
+runtime-interpreter = ["polytime-runtime/runtime-interpreter"]
+runtime-jit = ["polytime-runtime/runtime-jit"]
 
 [dependencies]
 polytime-runtime = { path = "../polytime-runtime", default-features = false }
@@ -37,4 +38,3 @@ wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = 
     "alloc",
     "foreign-lang-items",
 ] }
-

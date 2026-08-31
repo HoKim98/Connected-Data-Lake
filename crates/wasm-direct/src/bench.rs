@@ -310,7 +310,7 @@ impl EngineSet {
     #[cfg(feature = "dylib-polytime")]
     fn bench_polytime(&mut self, filename: ::std::path::PathBuf) -> Result<()> {
         // load
-        let mut module = self.polytime.load(&filename)?;
+        let module = self.polytime.load(&filename)?;
 
         // instantiate ahead of the measurement
         //
@@ -318,28 +318,6 @@ impl EngineSet {
         // every published identity is measured in turn rather than the module
         // being refused for carrying more than one.
         for id in module.ids() {
-            // price every lane on one discarded representative query
-            //
-            // An unmeasured placement leaves every region on its reference-only
-            // internal-Wasm candidate, so the guest criterion times would never
-            // reach a compiled lane at all. This query is run and thrown away
-            // before the timed closure exists.
-            let mut measurement: TypedGuestWork<(), (), _> =
-                module.measure(id)?.typed()?;
-            self.rt.block_on(async { measurement().await })?;
-            // Completion is guest execution too, so it is deferred into the
-            // runtime for the same reason the query above is:
-            // `complete_lane_measurement` runs the guest's real `Dealloc` role
-            // and then measures every demanded region the run never reached.
-            // Both execute guest bodies, and a host call in one of them
-            // needing a work context aborts the process rather than returning
-            // an error.
-            let measured = self
-                .rt
-                .block_on(async { measurement.complete_lane_measurement() })?;
-            drop(measurement);
-            module.publish(&measured)?;
-
             let instance = module.get(id)?.instantiate()?.typed()?;
 
             // call

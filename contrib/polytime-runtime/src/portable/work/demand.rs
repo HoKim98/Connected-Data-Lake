@@ -13,7 +13,7 @@ use crate::portable::work::{
 /// Poll must be proven absent, use a versioned affine input equation, or use a
 /// versioned fixed ceiling that execution itself enforces. An unexplained
 /// numeric estimate can therefore never enter global placement.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct WorkDemand {
     max_heap_alloc_calls_per_query: u64,
@@ -22,7 +22,7 @@ pub struct WorkDemand {
 }
 
 /// Auditable authority for a guest-work Poll upper bound.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WorkPollDemand {
     /// Start completes synchronously and Poll must never be dispatched.
@@ -48,7 +48,7 @@ pub enum WorkPollDemand {
     },
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Copy, Clone)]
 struct WorkRootBound {
     calls_per_unit: u64,
@@ -59,7 +59,7 @@ struct WorkRootBound {
     input_units: u64,
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl WorkRootBound {
     fn invocations_per_query(self) -> Result<u64> {
         self.input_units
@@ -82,7 +82,7 @@ impl WorkRootBound {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl WorkDemand {
     /// Declares a work whose Start role must complete without Poll.
     #[inline]
@@ -236,7 +236,7 @@ impl WorkDemand {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn merge_fixed_root(
     bounds: &mut Vec<WorkRootBound>,
     function: u32,
@@ -265,7 +265,7 @@ fn merge_fixed_root(
     Ok(())
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn merge_poll_root(
     bounds: &mut Vec<WorkRootBound>,
     function: u32,
@@ -311,7 +311,7 @@ fn merge_poll_root(
     Ok(())
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Clone)]
 pub(super) struct WorkDemandBudget {
     calls: Vec<u64>,
@@ -323,7 +323,7 @@ pub(super) struct WorkDemandBudget {
     work: Work,
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Clone)]
 pub(super) struct MeasuredWorkBudget {
     calls: Vec<u64>,
@@ -333,7 +333,7 @@ pub(super) struct MeasuredWorkBudget {
     pub(crate) snapshots: Vec<MeasuredDemandSnapshot>,
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl MeasuredWorkBudget {
     pub(super) fn new(snapshot: &MeasuredDemandSnapshot) -> Result<Self> {
         let workload = snapshot.geometry().workload();
@@ -362,7 +362,7 @@ impl MeasuredWorkBudget {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 pub(super) enum WorkDemandState {
     Bootstrap {
         snapshots: Vec<MeasuredDemandSnapshot>,
@@ -371,7 +371,7 @@ pub(super) enum WorkDemandState {
     Measured(MeasuredWorkBudget),
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl WorkDemandState {
     pub(super) fn charge(&mut self, function: u32) -> Result<()> {
         match self {
@@ -422,7 +422,7 @@ impl WorkDemandState {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl WorkDemandBudget {
     pub(super) fn new(
         demand: WorkDemand,
@@ -473,7 +473,7 @@ impl WorkDemandBudget {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn demand_limits(roots: &[DemandRoot], workload: Workload) -> Result<Vec<u64>> {
     if workload.queries == 0 || roots.is_empty() {
         return Err(invalid());

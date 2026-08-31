@@ -251,7 +251,7 @@ pub mod executable;
 pub mod limits;
 #[cfg(any(feature = "compiler-private", test))]
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
-mod pulley;
+mod interchange;
 mod section;
 pub mod syscall;
 pub mod work;
@@ -263,7 +263,7 @@ pub mod work;
 #[doc(hidden)]
 #[cfg(any(feature = "compiler-private", test))]
 pub mod compiler_private {
-    pub use crate::pulley::{
+    pub use crate::interchange::{
         ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, AbiExtension, AbiParam,
         AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
         AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,
@@ -287,6 +287,20 @@ pub use self::{
     error::{Error, ErrorKind},
     section::{Section, SectionKind},
 };
+
+/// The Cranelift shared settings every PolyASM lane compiles under.
+///
+/// These are the complete set the engine this project is measured against
+/// gives its own Cranelift: `enable_verifier` and `opt_level` in
+/// `crates/cranelift/src/builder.rs` and `enable_probestack` in
+/// `crates/cranelift/src/isa_builder.rs`. Every other shared setting is left
+/// at the Cranelift default there, so it is left at the default here too, and
+/// one table serves both lanes so the two cannot drift apart.
+pub const CLIF_SHARED_SETTINGS: [(&str, &str); 3] = [
+    ("enable_probestack", "false"),
+    ("enable_verifier", "false"),
+    ("opt_level", "speed"),
+];
 
 /// The `.poly` container format version.
 pub const FORMAT_VERSION: u16 = 6;

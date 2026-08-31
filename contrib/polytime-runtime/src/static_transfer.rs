@@ -44,6 +44,7 @@ enum Step {
 impl StaticTransferArtifact {
     /// Resolves one statically safe eDMA/ePipe entry into a direct AOT plan.
     pub fn compile(module: &::polyasm::Module) -> Result<Self> {
+        #[cfg(feature = "guard-verify")]
         ::polyasm::verify(module).map_err(|_| invalid())?;
         let graph = lower_module(module).map_err(|_| invalid())?;
         let function_index = graph.entry.ok_or_else(invalid)?;

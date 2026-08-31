@@ -22,14 +22,17 @@ workspace = true
 
 [features]
 default = []
-cranelift = [
+std = []
+
+cranelift = ["cranelift-codegen/x86"]
+cranelift-cross = [
+    "cranelift",
     "cranelift-codegen/arm64",
     "cranelift-codegen/riscv64",
-    "cranelift-codegen/x86",
 ]
-# `std` gates nothing: the compiler reads only ungated wasm-direct-core
-# items, and `cranelift` alone selects the codegen backends.
-std = []
+
+guard-cost = []
+guard-verify = []
 
 [dependencies]
 cranelift-codegen = { workspace = true, features = ["core"] }

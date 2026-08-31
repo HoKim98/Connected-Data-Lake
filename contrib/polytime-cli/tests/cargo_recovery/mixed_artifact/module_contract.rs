@@ -5,8 +5,8 @@ use crate::test_support::{
 
 use crate::mixed_artifact::scope_contract::{
     assert_automatic_scopes_exact, assert_compiler_markers_erased,
-    assert_root_scope, decode_pulley, direct_source_function, immediate_bits,
-    is_direct_source_function,
+    assert_root_scope, decode_executable, direct_source_function,
+    immediate_bits, is_direct_source_function,
 };
 
 pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
@@ -274,8 +274,8 @@ pub(crate) fn assert_mixed_module(artifact: &Path, has_debug_source: bool) {
         0,
         "the decoded Div function incorrectly retained eBPF capability",
     );
-    let pulley = decode_pulley(&module);
-    assert_compiler_markers_erased(&module, &pulley);
+    let executable = decode_executable(&module);
+    assert_compiler_markers_erased(&module, &executable);
     assert_automatic_scopes_exact(
         &module,
         raw_pointer,
@@ -825,9 +825,9 @@ fn assert_static_clock_choice(
         );
     }
 
-    let pulley = decode_pulley(module);
-    let pulley_function = |name: &str| {
-        let matches = pulley
+    let executable = decode_executable(module);
+    let executable_function = |name: &str| {
+        let matches = executable
             .functions()
             .iter()
             .enumerate()
@@ -836,14 +836,14 @@ fn assert_static_clock_choice(
         assert_eq!(
             matches.len(),
             1,
-            "wrong Pulley records for {name}: {matches:?}",
+            "wrong executable records for {name}: {matches:?}",
         );
         matches[0]
     };
-    let (choice_index, pulley_choice) = pulley_function(choice.name());
+    let (choice_index, executable_choice) = executable_function(choice.name());
     let selected_index =
-        selected_index.map(|_| pulley_function(selected.name()).0);
-    let function_relocations = pulley_choice
+        selected_index.map(|_| executable_function(selected.name()).0);
+    let function_relocations = executable_choice
         .relocations()
         .iter()
         .filter(|relocation| {
@@ -854,13 +854,13 @@ fn assert_static_clock_choice(
     assert_eq!(
         function_relocations.len(),
         usize::from(selected_index.is_some()),
-        "Pulley {function_name} must inline the fast value or retain exactly one static fast-call relocation at function record {choice_index}: {function_relocations:?}",
+        "executable {function_name} must inline the fast value or retain exactly one static fast-call relocation at function record {choice_index}: {function_relocations:?}",
     );
     if let Some(selected_index) = selected_index {
         assert_eq!(
             function_relocations[0].target_index(),
             u32::try_from(selected_index).unwrap(),
-            "Pulley {function_name} does not target its compiler-selected fast callable",
+            "executable {function_name} does not target its compiler-selected fast callable",
         );
     }
 

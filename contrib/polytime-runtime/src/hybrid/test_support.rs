@@ -117,7 +117,8 @@ impl RegionExecutor for UnavailableExecutor {
         region: &Region,
         _inputs: &[Value],
         _context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        out: &mut [Value],
+    ) -> Result<usize> {
         self.invocations = self.invocations.saturating_add(1);
         Err(Error::new(
             ErrorKind::UnsupportedInstruction,
@@ -142,7 +143,8 @@ impl RegionExecutor for SilentExecutor {
         region: &Region,
         _inputs: &[Value],
         _context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        out: &mut [Value],
+    ) -> Result<usize> {
         Err(Error::new(
             ErrorKind::UnsupportedInstruction,
             u32::MAX,
@@ -170,7 +172,8 @@ impl RegionExecutor for BeginOnlyExecutor {
         region: &Region,
         _inputs: &[Value],
         _context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        out: &mut [Value],
+    ) -> Result<usize> {
         Err(Error::new(
             ErrorKind::UnsupportedInstruction,
             u32::MAX,
@@ -226,7 +229,8 @@ impl RegionExecutor for BeginMutatingFailExecutor {
         region: &Region,
         _inputs: &[Value],
         _context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        out: &mut [Value],
+    ) -> Result<usize> {
         Err(Error::new(
             ErrorKind::UnsupportedInstruction,
             u32::MAX,
@@ -282,7 +286,8 @@ impl RegionExecutor for EffectAwareFailingExecutor {
         region: &Region,
         _inputs: &[Value],
         context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        _out: &mut [Value],
+    ) -> Result<usize> {
         context.memory.as_mut_slice()[0] = 0xaa;
         Err(Error::new(ErrorKind::Trap, u32::MAX, region.block()))
     }
@@ -352,13 +357,15 @@ impl RegionExecutor for RecordingExecutor {
         region: &Region,
         _inputs: &[Value],
         context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        out: &mut [Value],
+    ) -> Result<usize> {
         self.scopes.push(scope);
         if self.fail {
             context.memory.as_mut_slice()[0] = 0xaa;
             return Err(Error::new(ErrorKind::Trap, u32::MAX, region.block()));
         }
-        Ok(vec![Value::i64(99)])
+        out[0] = Value::i64(99);
+        Ok(1)
     }
 }
 

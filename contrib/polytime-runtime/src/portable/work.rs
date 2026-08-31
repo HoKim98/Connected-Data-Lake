@@ -2,19 +2,19 @@
 
 extern crate alloc;
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "guard-cost")]
 mod demand;
 mod engine;
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 mod evidence;
 mod lifecycle;
 #[cfg(test)]
 mod tests;
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use alloc::collections::BTreeMap;
 use alloc::{sync::Arc, vec::Vec};
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use core::fmt;
 use core::{
     alloc::Layout,
@@ -23,7 +23,7 @@ use core::{
     ptr,
 };
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use polytime_compiler::{
     BuiltinCost, CandidateAvailability, CandidateAvailabilityReason, Cost,
     DemandEvidence, DemandRoot, DemandRootProvenance, ExecutionLane,
@@ -38,10 +38,11 @@ use wasm_direct_core::dylib::{
     handle::GuestWorkHandle,
 };
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use crate::{
     AdaptiveError, AdaptiveUpdate, AutoPlacement, BackendExecution,
-    ExecutionScope, HybridExecutor, LaneMeasurements, MonotonicClock,
+    ExecutionScope, ExecutionStats, HybridExecutor, LaneMeasurements,
+    MonotonicClock,
     RegionExecution, RegionPreparation, RegionRoute, RuntimeOptimizer,
     Tier1RegionExecutor,
 };
@@ -57,12 +58,12 @@ use crate::portable::{
     PortableLane, UnsupportedPortableHost,
 };
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use self::demand::{MeasuredWorkBudget, WorkDemandBudget, WorkDemandState};
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 pub use self::demand::{WorkDemand, WorkPollDemand};
 use self::engine::WorkEngine;
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 pub use self::evidence::{
     WorkExecutionEvidence, WorkExecutionSummary, WorkInvocationEvidence,
     WorkLaneReceipt, WorkOutputIdentity, WorkOutputKind, WorkOutputReceipt,
@@ -86,11 +87,11 @@ impl<T> WorkHost for T where T: Host + PortableHost {}
 #[derive(Clone)]
 pub struct PolytimeWorkModule<H = UnsupportedPortableHost> {
     artifact: Arc<PortableArtifact>,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     cost: BuiltinCost,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     domain: Option<Arc<::polyasm::Module>>,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     environment: Option<PlacementEnvironment>,
     host: H,
     limits: Limits,
@@ -105,11 +106,11 @@ impl PolytimeWorkModule<UnsupportedPortableHost> {
         }
         Ok(Self {
             artifact: Arc::new(artifact),
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             cost: BuiltinCost::default(),
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             domain: ::polyasm::decode(bytes).ok().map(Arc::new),
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             environment: None,
             host: UnsupportedPortableHost,
             limits: Limits::default(),
@@ -122,7 +123,7 @@ where
     H: WorkHost,
 {
     /// Selects the built-in equation retained by every work replan.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn with_cost(mut self, cost: BuiltinCost) -> Self {
         self.cost = cost;
@@ -137,11 +138,11 @@ where
         self.artifact.validate_host(&host)?;
         Ok(PolytimeWorkModule {
             artifact: self.artifact,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             cost: self.cost,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             domain: self.domain,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             environment: self.environment,
             host,
             limits: self.limits,
@@ -188,7 +189,7 @@ where
     /// `region_telemetry` by [`PolytimeWork::region_preparations`], and later
     /// observations of those identities re-enter the running work through
     /// [`PolytimeWork::refresh_placement`].
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn with_placement_environment(
         mut self,
@@ -228,11 +229,11 @@ where
         let work = table.get(id).cloned().ok_or_else(invalid)?;
         Ok(PolytimeWorkTemplate {
             artifact: self.artifact.clone(),
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             cost: self.cost,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             domain: self.domain.clone(),
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             environment: self.environment.clone(),
             heap_alloc: table.heap_alloc(),
             heap_dealloc: table.heap_dealloc(),
@@ -247,11 +248,11 @@ where
 #[derive(Clone)]
 pub struct PolytimeWorkTemplate<H> {
     artifact: Arc<PortableArtifact>,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     cost: BuiltinCost,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     domain: Option<Arc<::polyasm::Module>>,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     environment: Option<PlacementEnvironment>,
     heap_alloc: u32,
     heap_dealloc: u32,
@@ -278,21 +279,21 @@ where
     /// Creates one work over a newly allocated, permanently fixed memory.
     pub fn instantiate(&self) -> Result<PolytimeWork<H>> {
         self.instantiate_inner(
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             Workload::queries(1),
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             None,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             None,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             None,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             None,
         )
     }
 
     /// Creates one work planned for an exact repeated-query byte workload.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub fn instantiate_with_workload(
         &self,
         workload: Workload,
@@ -304,7 +305,7 @@ where
     }
 
     /// Creates one work with an enforced complete-lifecycle demand bound.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub fn instantiate_with_workload_and_demand(
         &self,
         workload: Workload,
@@ -322,7 +323,7 @@ where
     /// The caller must execute one complete representative query, call
     /// [`PolytimeWork::complete_lane_measurement`], publish the returned epoch,
     /// and discard this work before constructing the reported optimal work.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub fn instantiate_for_lane_measurement(
         &self,
         workload: Workload,
@@ -340,7 +341,7 @@ where
     /// Construction calls are included automatically. The caller executes one
     /// complete representative query and atomically publishes the first
     /// optimal plan with [`PolytimeWork::complete_measured_bootstrap`].
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub fn instantiate_for_measured_bootstrap(
         &self,
         workload: Workload,
@@ -352,7 +353,7 @@ where
     }
 
     /// Creates an optimal work from one complete geometry-bound bootstrap.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub fn instantiate_with_measured_snapshot(
         &self,
         snapshot: &MeasuredDemandSnapshot,
@@ -372,13 +373,13 @@ where
 
     fn instantiate_inner(
         &self,
-        #[cfg(feature = "compiler")] workload: Workload,
-        #[cfg(feature = "compiler")] demand: Option<WorkDemand>,
-        #[cfg(feature = "compiler")] geometry: Option<WorkloadGeometry>,
-        #[cfg(feature = "compiler")] snapshot: Option<&MeasuredDemandSnapshot>,
-        #[cfg(feature = "compiler")] measurement_clock: Option<MonotonicClock>,
+        #[cfg(feature = "compiler-graph")] workload: Workload,
+        #[cfg(feature = "compiler-graph")] demand: Option<WorkDemand>,
+        #[cfg(feature = "compiler-graph")] geometry: Option<WorkloadGeometry>,
+        #[cfg(feature = "compiler-graph")] snapshot: Option<&MeasuredDemandSnapshot>,
+        #[cfg(feature = "compiler-graph")] measurement_clock: Option<MonotonicClock>,
     ) -> Result<PolytimeWork<H>> {
-        #[cfg(feature = "compiler")]
+        #[cfg(feature = "compiler-graph")]
         let demand = match (&self.domain, demand, geometry, snapshot) {
             (Some(_), Some(demand), None, None) => {
                 Some(WorkDemandState::Conservative(WorkDemandBudget::new(
@@ -402,7 +403,7 @@ where
         };
         let memory = LinearMemory::new(self.artifact.memory_pages())
             .ok_or_else(memory_unavailable)?;
-        #[cfg(feature = "compiler")]
+        #[cfg(feature = "compiler-graph")]
         let bootstrap_reachability = engine::bootstrap_reachability_functions(
             self.heap_alloc,
             self.heap_dealloc,
@@ -410,25 +411,25 @@ where
         );
         let instance = WorkEngine::new(engine::WorkEngineInput {
             artifact: self.artifact.clone(),
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             bootstrap_reachability,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             cost: self.cost,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             demand,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             domain: self.domain.clone(),
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             environment: self.environment.clone(),
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             geometry,
             host: self.host.clone(),
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             measurement_clock,
             memory,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             snapshot: snapshot.cloned(),
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             workload,
         })?;
         PolytimeWork::instantiate(
@@ -441,7 +442,7 @@ where
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn adaptive_runtime_error(
     error: AdaptiveError<::core::convert::Infallible>,
 ) -> Error {
@@ -466,7 +467,7 @@ fn memory_unavailable() -> Error {
     Error::new(ErrorKind::MemoryUnavailable, NO_LOCATION, NO_LOCATION)
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[inline]
 fn missing_demand_bounds() -> Error {
     Error::new(ErrorKind::MissingDemandBounds, NO_LOCATION, NO_LOCATION)

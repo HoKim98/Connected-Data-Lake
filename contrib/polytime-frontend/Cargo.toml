@@ -34,4 +34,6 @@ wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = 
 
 [dev-dependencies]
 polytime-compiler = { path = "../polytime-compiler", default-features = false }
-polytime-runtime = { path = "../polytime-runtime", default-features = false }
+polytime-runtime = { path = "../polytime-runtime", default-features = false, features = [
+    "runtime-jit",
+] }

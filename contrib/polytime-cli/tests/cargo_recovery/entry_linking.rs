@@ -397,15 +397,12 @@ pub fn library_value() -> u32 {
         "identical cross-crate no_mangle strong functions unexpectedly linked",
     );
     let stderr = String::from_utf8_lossy(&build.output.stderr);
-    for fragment in [
-        "duplicate strong cross-crate Pulley function definition",
-        "polyasm_strong_function_collision",
-    ] {
-        assert!(
-            stderr.contains(fragment),
-            "strong function collision diagnostic is missing {fragment:?}:\n{stderr}",
-        );
-    }
+    assert!(
+        stderr.contains(
+            "duplicate strong cross-crate interchange function definition for `polyasm_strong_function_collision`"
+        ),
+        "strong function collision did not use the dedicated diagnostic:\n{stderr}",
+    );
 }
 
 pub(super) fn identical_no_mangle_strong_data_are_rejected_across_crates() {
@@ -446,15 +443,12 @@ pub fn library_value() -> u32 {
         "identical cross-crate no_mangle strong data unexpectedly linked",
     );
     let stderr = String::from_utf8_lossy(&build.output.stderr);
-    for fragment in [
-        "duplicate strong cross-crate Pulley data definition",
-        "POLYASM_STRONG_DATA_COLLISION",
-    ] {
-        assert!(
-            stderr.contains(fragment),
-            "strong data collision diagnostic is missing {fragment:?}:\n{stderr}",
-        );
-    }
+    assert!(
+        stderr.contains(
+            "duplicate strong cross-crate interchange data definition for `POLYASM_STRONG_DATA_COLLISION`"
+        ),
+        "strong data collision did not use the dedicated diagnostic:\n{stderr}",
+    );
 }
 
 pub(super) fn polyasm_build_scripts_observe_real_target_identity() {

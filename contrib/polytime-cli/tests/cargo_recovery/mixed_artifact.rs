@@ -12,7 +12,7 @@ pub(super) use self::execution::assert_one_reachable_mixed_run;
 pub(super) use self::module_contract::assert_mixed_module;
 pub(super) use self::scope_contract::{
     assert_automatic_scopes_exact, assert_compiler_markers_erased,
-    decode_pulley, is_direct_source_function,
+    decode_executable, is_direct_source_function,
 };
 pub(super) use self::source_contract::{
     assert_no_wrapper_sidecar, assert_single_cfg_macro_free_lib,

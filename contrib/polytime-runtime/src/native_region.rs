@@ -1,6 +1,6 @@
 extern crate alloc;
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::{fmt, ptr};
 
 use polytime_compiler::{
@@ -35,8 +35,13 @@ pub struct NativeRegionExecutor {
     cache: Vec<CachedRegion>,
     compile_count: u64,
     retained: Option<Vec<CacheKey>>,
+    slots: Vec<Vec<u32>>,
     transaction: Option<NativeCacheCheckpoint>,
 }
+
+const UNPREPARED: u32 = u32::MAX;
+
+const NATIVE_ABI_SLOTS: usize = 8;
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NativeCacheCheckpoint {
@@ -68,6 +73,7 @@ struct CacheKey {
     /// The exact graph identity from which deterministic CLIF is derived.
     function: Function,
     memory_pages: u32,
+    owner: u32,
 }
 
 impl NativeRegionExecutor {
@@ -78,6 +84,7 @@ impl NativeRegionExecutor {
             cache: Vec::new(),
             compile_count: 0,
             retained: None,
+            slots: Vec::new(),
             transaction: None,
         }
     }
@@ -136,8 +143,39 @@ impl NativeRegionExecutor {
         self.cache.len()
     }
 
-    pub(crate) fn compile(
+    /// Returns the committed cache index one prepared region executes from.
+    #[inline]
+    fn prepared_slot(&self, owner: u32, block: u32) -> Option<usize> {
+        let index = *self.slots.get(owner as usize)?.get(block as usize)?;
+        (index != UNPREPARED).then_some(index as usize)
+    }
+
+    fn bind_slot(&mut self, owner: u32, block: u32, index: usize) {
+        let (owner, block) = (owner as usize, block as usize);
+        if self.slots.len() <= owner {
+            self.slots.resize_with(owner + 1, Vec::new);
+        }
+        let row = &mut self.slots[owner];
+        if row.len() <= block {
+            row.resize(block + 1, UNPREPARED);
+        }
+        row[block] = index as u32;
+    }
+
+    fn rebind_slots(&mut self) {
+        for row in &mut self.slots {
+            row.fill(UNPREPARED);
+        }
+        for index in 0..self.cache.len() {
+            let owner = self.cache[index].key.owner;
+            let block = self.cache[index].key.block;
+            self.bind_slot(owner, block, index);
+        }
+    }
+
+    fn compile(
         &mut self,
+        owner: u32,
         region: &::polytime_compiler::Region,
         architecture: NativeArchitecture,
         memory_pages: u32,
@@ -148,10 +186,12 @@ impl NativeRegionExecutor {
             block: region.block(),
             function: region.function().clone(),
             memory_pages,
+            owner,
         };
         if let Some(index) =
             self.cache.iter().position(|cached| cached.key == key)
         {
+            self.bind_slot(owner, region.block(), index);
             return Ok(index);
         }
         let artifact = NativeAotCompiler::new()
@@ -191,7 +231,9 @@ impl NativeRegionExecutor {
             key,
         });
         self.compile_count = self.compile_count.saturating_add(1);
-        Ok(self.cache.len() - 1)
+        let index = self.cache.len() - 1;
+        self.bind_slot(owner, region.block(), index);
+        Ok(index)
     }
 
     /// Returns successful Cranelift compilations performed by this executor.
@@ -216,6 +258,7 @@ impl NativeRegionExecutor {
         }
         self.cache.truncate(checkpoint.regions);
         self.compile_count = checkpoint.compile_count;
+        self.rebind_slots();
         Ok(())
     }
 }
@@ -305,6 +348,7 @@ impl RegionExecutor for NativeRegionExecutor {
     fn commit_plan_update(&mut self) {
         if let Some(retained) = self.retained.take() {
             self.cache.retain(|cached| retained.contains(&cached.key));
+            self.rebind_slots();
         }
         self.transaction = None;
     }
@@ -356,7 +400,7 @@ impl RegionExecutor for NativeRegionExecutor {
 
     fn prepare(
         &mut self,
-        _function: u32,
+        function: u32,
         scope: ExecutionScope,
         region: &::polytime_compiler::Region,
         memory_pages: u32,
@@ -370,7 +414,7 @@ impl RegionExecutor for NativeRegionExecutor {
         {
             return Ok(false);
         }
-        match self.compile(region, architecture, memory_pages) {
+        match self.compile(function, region, architecture, memory_pages) {
             Ok(_) => Ok(true),
             Err(error) if error.kind() == ErrorKind::UnsupportedInstruction => {
                 Ok(false)
@@ -399,7 +443,8 @@ impl RegionExecutor for NativeRegionExecutor {
         region: &::polytime_compiler::Region,
         inputs: &[Value],
         context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        out: &mut [Value],
+    ) -> Result<usize> {
         let Target::Native(architecture) = region.placement().target else {
             return unsupported(region.block());
         };
@@ -414,38 +459,45 @@ impl RegionExecutor for NativeRegionExecutor {
         {
             return unsupported(region.block());
         }
-        let memory_pages = (context.memory.len() / crate::PAGE_SIZE) as u32;
-        let cached = self.compile(region, architecture, memory_pages)?;
-        let cached = &self.cache[cached];
-        let values = native_arguments(
+        let Some(index) = self.prepared_slot(context.function, region.block())
+        else {
+            return unsupported(region.block());
+        };
+        let Some(cached) = self.cache.get(index) else {
+            return unsupported(region.block());
+        };
+        let (values, count) = native_arguments(
             cached.hidden_guest_memory,
             inputs,
             context.memory.as_slice().as_ptr() as usize,
             region.block(),
         )?;
+        let values = &values[..count];
         match function.signature.returns.as_slice() {
             [] => {
                 // SAFETY: admission above proves the void-result platform ABI
                 // and all-u64 parameter arity.
-                unsafe { invoke_void(cached.code.as_ptr().cast(), &values) };
-                Ok(Vec::new())
+                unsafe { invoke_void(cached.code.as_ptr().cast(), values) };
+                Ok(0)
             }
             [result] => {
                 // SAFETY: admission above proves the u64-result platform ABI
                 // and all-u64 parameter arity.
                 let value =
-                    unsafe { invoke_u64(cached.code.as_ptr().cast(), &values) };
-                Ok(vec![Value::from_bits(
-                    crate::wasm::value_type(*result),
-                    value,
-                )])
+                    unsafe { invoke_u64(cached.code.as_ptr().cast(), values) };
+                let Some(slot) = out.first_mut() else {
+                    return unsupported(region.block());
+                };
+                *slot =
+                    Value::from_bits(crate::wasm::value_type(*result), value);
+                Ok(1)
             }
             _ => unsupported(region.block()),
         }
     }
 }
 
-fn unsupported(block: u32) -> Result<Vec<Value>> {
+fn unsupported(block: u32) -> Result<usize> {
     Err(Error::new(
         ErrorKind::UnsupportedInstruction,
         u32::MAX,
@@ -477,20 +529,24 @@ fn native_arguments(
     inputs: &[Value],
     memory_base: usize,
     block: u32,
-) -> Result<Vec<u64>> {
-    let mut values =
-        inputs.iter().map(|value| value.bits()).collect::<Vec<_>>();
-    if hidden_guest_memory {
-        if values.len() == 8 {
-            return Err(Error::new(
-                ErrorKind::UnsupportedInstruction,
-                u32::MAX,
-                block,
-            ));
-        }
-        values.insert(0, memory_base as u64);
+) -> Result<([u64; NATIVE_ABI_SLOTS], usize)> {
+    let offset = usize::from(hidden_guest_memory);
+    let count = inputs.len() + offset;
+    if count > NATIVE_ABI_SLOTS {
+        return Err(Error::new(
+            ErrorKind::UnsupportedInstruction,
+            u32::MAX,
+            block,
+        ));
     }
-    Ok(values)
+    let mut values = [0_u64; NATIVE_ABI_SLOTS];
+    if hidden_guest_memory {
+        values[0] = memory_base as u64;
+    }
+    for (slot, value) in values[offset..count].iter_mut().zip(inputs) {
+        *slot = value.bits();
+    }
+    Ok((values, count))
 }
 
 #[cfg(test)]
@@ -559,11 +615,21 @@ mod tests {
             AnalysisHints::default(),
         )
         .unwrap();
-        assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+        {
+            let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+            let count = executor.invoke_entry(&[], &mut out).unwrap();
+            assert_eq!(&out[..count], [Value::i64(42)]);
+        }
         assert_eq!(executor.last_stats().offloaded_regions, 1);
         assert_eq!(executor.last_stats().rollback_snapshots, 0);
         assert_eq!(executor.last_stats().rollback_snapshot_bytes, 0);
-        assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+        {
+            let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+            let count = executor.invoke_entry(&[], &mut out).unwrap();
+            assert_eq!(&out[..count], [Value::i64(42)]);
+        }
         assert_eq!(executor.region_executor().compile_count(), 1);
         assert_eq!(executor.region_executor().cached_regions(), 1);
         assert!(
@@ -611,7 +677,13 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(executor.invoke_entry(&[Value::u64(21)]), Ok(vec![]));
+        {
+            let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+            let count =
+                executor.invoke_entry(&[Value::u64(21)], &mut out).unwrap();
+            assert_eq!(&out[..count], []);
+        }
         assert_eq!(executor.last_stats().offloaded_regions, 1);
         assert_eq!(executor.region_executor().compile_count(), 1);
     }
@@ -641,7 +713,12 @@ mod tests {
                 executor.placement_evidence().proof,
                 GlobalPlacementProof::ForcedExecution,
             );
-            assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+            {
+                let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                    crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+                let count = executor.invoke_entry(&[], &mut out).unwrap();
+                assert_eq!(&out[..count], [Value::i64(42)]);
+            }
             assert_eq!(executor.last_stats().offloaded_regions, 1);
             assert_eq!(executor.region_executor().compile_count(), 1);
         }
@@ -654,7 +731,12 @@ mod tests {
                 executor.placement_evidence().proof,
                 GlobalPlacementProof::ForcedExecution,
             );
-            assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+            {
+                let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                    crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+                let count = executor.invoke_entry(&[], &mut out).unwrap();
+                assert_eq!(&out[..count], [Value::i64(42)]);
+            }
             assert_eq!(executor.last_stats().offloaded_regions, 1);
             assert_eq!(executor.region_executor().compile_count(), 1);
         }
@@ -670,7 +752,12 @@ mod tests {
         let mut executor =
             HybridExecutor::new_native_with_cost(&fallback, &SteadyState)
                 .unwrap();
-        assert_eq!(executor.invoke_entry(&[]), Ok(vec![]));
+        {
+            let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+            let count = executor.invoke_entry(&[], &mut out).unwrap();
+            assert_eq!(&out[..count], []);
+        }
         assert_eq!(executor.last_stats().control_dispatches, 1);
         assert_eq!(executor.last_stats().offload_attempts, 0);
         assert_eq!(executor.last_stats().offloaded_regions, 0);
@@ -721,7 +808,12 @@ mod tests {
         executor.memory_mut().as_mut_slice()[8..16]
             .copy_from_slice(&42_u64.to_be_bytes());
 
-        assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::u64(42)]));
+        {
+            let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+            let count = executor.invoke_entry(&[], &mut out).unwrap();
+            assert_eq!(&out[..count], [Value::u64(42)]);
+        }
         assert_eq!(executor.last_stats().offloaded_regions, 1);
         assert_eq!(executor.last_stats().fallback_regions, 0);
     }
@@ -729,8 +821,14 @@ mod tests {
     #[test]
     fn prepends_actual_base_and_bounds_the_hidden_guest_memory_abi() {
         let inputs = [Value::u64(7)];
-        assert_eq!(native_arguments(true, &inputs, 1, 0), Ok(vec![1, 7]));
-        assert_eq!(native_arguments(false, &inputs, 1, 0), Ok(vec![7]));
+        let taken = |result: crate::Result<([u64; 8], usize)>| {
+            result.map(|(values, count)| values[..count].to_vec())
+        };
+        assert_eq!(
+            taken(native_arguments(true, &inputs, 1, 0)),
+            Ok(vec![1, 7])
+        );
+        assert_eq!(taken(native_arguments(false, &inputs, 1, 0)), Ok(vec![7]));
         assert!(
             native_arguments(
                 true,

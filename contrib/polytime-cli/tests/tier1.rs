@@ -13,10 +13,10 @@ use polytime_compiler::{
     },
     lower_module,
 };
-::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { not(feature = "host-pinned-memory")
     use polytime_runtime::LinearMemory as Tier1Memory;
 }
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     use polytime_runtime::PinnedMemory as Tier1Memory;
 }
 use polytime_runtime::{Limits, Value, WasmArtifact};

@@ -8,13 +8,13 @@ use polytime_compiler::{
 };
 
 use crate::Result;
-::polyasm_format::polyasm_supported_host! { not(feature = "linux-kernel")
+::polyasm_format::polyasm_supported_host! { not(feature = "host-linux")
     use crate::{Error, ErrorKind};
 }
 
 /// Returns whether this build contains the actual Linux loader boundary.
 pub(super) const fn loader_compiled() -> bool {
-    ::polyasm_format::polyasm_supported_host!(cfg(feature = "linux-kernel"))
+    ::polyasm_format::polyasm_supported_host!(cfg(feature = "host-linux"))
 }
 
 /// Returns whether the raw `bpf(2)` boundary can carry this exact signature.
@@ -33,7 +33,7 @@ pub(super) fn loadable_signature(function: &Function) -> bool {
         )
 }
 
-::polyasm_format::polyasm_supported_host! { all(feature = "linux-kernel")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-linux")
     /// Returns whether the raw Linux `bpf(2)` loader can load a probe program.
     #[inline]
     pub(super) fn loader_available() -> bool {
@@ -41,36 +41,36 @@ pub(super) fn loadable_signature(function: &Function) -> bool {
     }
 }
 
-::polyasm_format::polyasm_supported_host! { all(feature = "linux-kernel")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-linux")
     pub(super) fn loader_identity()
     -> Option<(::alloc::string::String, ModuleId)> {
         platform::loader_identity()
     }
 }
 
-::polyasm_format::polyasm_supported_host! { not(feature = "linux-kernel")
+::polyasm_format::polyasm_supported_host! { not(feature = "host-linux")
     #[inline]
     pub(super) const fn loader_available() -> bool {
         false
     }
 }
 
-::polyasm_format::polyasm_supported_host! { not(feature = "linux-kernel")
+::polyasm_format::polyasm_supported_host! { not(feature = "host-linux")
     pub(super) fn loader_identity()
     -> Option<(::alloc::string::String, ModuleId)> {
         None
     }
 }
 
-::polyasm_format::polyasm_supported_host! { all(feature = "linux-kernel")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-linux")
     pub(super) use platform::PreparedKernelProgram;
 }
 
-::polyasm_format::polyasm_supported_host! { not(feature = "linux-kernel")
+::polyasm_format::polyasm_supported_host! { not(feature = "host-linux")
     pub(super) struct PreparedKernelProgram;
 }
 
-::polyasm_format::polyasm_supported_host! { not(feature = "linux-kernel")
+::polyasm_format::polyasm_supported_host! { not(feature = "host-linux")
     impl PreparedKernelProgram {
         pub(super) fn execute(&self, block: u32) -> Result<u64> {
             Err(Error::new(
@@ -82,7 +82,7 @@ pub(super) fn loadable_signature(function: &Function) -> bool {
     }
 }
 
-::polyasm_format::polyasm_supported_host! { all(feature = "linux-kernel")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-linux")
     /// Loads one strict program through the actual running-kernel verifier.
     pub(super) fn prepare_loaded(
         kind: EbpfProgramKind,
@@ -93,7 +93,7 @@ pub(super) fn loadable_signature(function: &Function) -> bool {
     }
 }
 
-::polyasm_format::polyasm_supported_host! { not(feature = "linux-kernel")
+::polyasm_format::polyasm_supported_host! { not(feature = "host-linux")
     pub(super) fn prepare_loaded(
         _kind: EbpfProgramKind,
         _function: &Function,
@@ -125,13 +125,13 @@ mod build_contract_tests {
         assert_eq!(
             loader_compiled(),
             ::polyasm_format::polyasm_supported_host!(cfg(
-                feature = "linux-kernel"
+                feature = "host-linux"
             )),
         );
     }
 }
 
-::polyasm_format::polyasm_supported_host! { all(feature = "linux-kernel")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-linux")
     mod platform {
         use alloc::{string::String, vec};
         use core::{
@@ -387,7 +387,7 @@ mod build_contract_tests {
 }
 
 ::polyasm_format::polyasm_supported_host! {
-    all(test) not(feature = "linux-kernel")
+    all(test) not(feature = "host-linux")
     mod tests {
         use alloc::vec;
 

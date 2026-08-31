@@ -22,6 +22,7 @@ pub struct Interpreter<'module, H = UnsupportedHost, M = DefaultMemory> {
     memory: DomainMemory<M>,
     module: &'module Module,
     portable: Option<PortableArtifact>,
+    portable_host_validated: bool,
 }
 
 impl<'module> Interpreter<'module, UnsupportedHost, DefaultMemory> {
@@ -73,6 +74,7 @@ where
             memory,
             module,
             portable,
+            portable_host_validated: false,
         })
     }
 
@@ -501,6 +503,7 @@ where
                         record,
                         &arguments,
                         limits,
+                        &mut self.portable_host_validated,
                     )?;
                     self.fuel = fuel;
                     return Ok(function
@@ -1415,7 +1418,7 @@ mod tests {
         ));
 
         let mut interpreter = Interpreter::new(&module).unwrap();
-        ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+        ::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
             {
                 assert!(interpreter.memory_layout().is_pinned());
                 assert_eq!(

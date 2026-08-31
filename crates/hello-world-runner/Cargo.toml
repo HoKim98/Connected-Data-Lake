@@ -25,10 +25,10 @@ polytime = ["dep:polytime-host", "dep:polytime-runtime"]
 wasmtime = ["wasm-direct-core/dylib-wasm-wasmtime"]
 
 [dependencies]
-polytime-host = { workspace = true, optional = true, features = ["runtime"] }
+polytime-host = { workspace = true, optional = true, features = ["host-linux"] }
 polytime-runtime = { workspace = true, optional = true, features = [
-    "linux-kernel",
-    "portable",
+    "host-linux",
+    "runtime-portable",
 ] }
 wasm-direct-core = { workspace = true, features = [
     "builtins-clock",

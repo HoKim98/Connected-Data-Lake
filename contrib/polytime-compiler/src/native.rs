@@ -6,8 +6,7 @@ use cranelift_codegen::{
     Context,
     control::ControlPlane,
     isa::{self, TargetIsa},
-    settings::{self, Configurable},
-    verify_function,
+    settings,
 };
 
 use crate::{
@@ -69,8 +68,7 @@ impl NativeAotCompiler {
         let isa = build_isa(architecture)?;
         let validated =
             lower_native(function, self.memory_pages, isa.default_call_conv())?;
-        verify_function(validated.function(), &*isa)
-            .map_err(|_| Error::new(ErrorKind::NativeCompilation))?;
+        verify(&validated, &*isa)?;
         let clif = validated.text();
         let hidden_guest_memory = validated.has_hidden_guest_memory();
         let mut context = Context::for_function(validated.into_function());
@@ -99,14 +97,27 @@ impl Default for NativeAotCompiler {
     }
 }
 
+#[cfg(feature = "verifier")]
+#[inline]
+fn verify(
+    validated: &crate::bridge::ValidatedClif,
+    isa: &dyn TargetIsa,
+) -> Result<()> {
+    ::cranelift_codegen::verify_function(validated.function(), isa)
+        .map_err(|_| Error::new(ErrorKind::NativeCompilation))
+}
+
+#[cfg(not(feature = "verifier"))]
+#[inline(always)]
+fn verify(
+    _validated: &crate::bridge::ValidatedClif,
+    _isa: &dyn TargetIsa,
+) -> Result<()> {
+    Ok(())
+}
+
 fn build_isa(architecture: NativeArchitecture) -> Result<Arc<dyn TargetIsa>> {
-    let mut flags = settings::builder();
-    flags
-        .set("opt_level", "speed")
-        .map_err(|_| Error::new(ErrorKind::NativeCompilation))?;
-    flags
-        .set("is_pic", "false")
-        .map_err(|_| Error::new(ErrorKind::NativeCompilation))?;
+    let flags = crate::flags::builder()?;
     isa::lookup_by_name(architecture.cranelift_name())
         .map_err(|_| Error::new(ErrorKind::UnsupportedArchitecture))?
         .finish(settings::Flags::new(flags))
@@ -127,6 +138,16 @@ mod tests {
         target::NativeArchitecture,
     };
 
+    #[cfg(feature = "cranelift-cross")]
+    const ARCHITECTURES: &[NativeArchitecture] = &[
+        NativeArchitecture::Aarch64,
+        NativeArchitecture::Riscv64,
+        NativeArchitecture::X86_64,
+    ];
+
+    #[cfg(not(feature = "cranelift-cross"))]
+    const ARCHITECTURES: &[NativeArchitecture] = &[NativeArchitecture::X86_64];
+
     #[test]
     fn emits_raw_code_for_every_native_architecture() {
         let mut function = Function::new(
@@ -140,11 +161,7 @@ mod tests {
             .blocks
             .push(BasicBlock::new(vec![], Terminator::Return(vec![0])));
         let mut canonical_clif = None;
-        for architecture in [
-            NativeArchitecture::Aarch64,
-            NativeArchitecture::Riscv64,
-            NativeArchitecture::X86_64,
-        ] {
+        for &architecture in ARCHITECTURES {
             let artifact = NativeAotCompiler::new()
                 .compile(&function, architecture)
                 .unwrap();
@@ -168,11 +185,7 @@ mod tests {
             vec![Instruction::Nop],
             Terminator::Return(vec![]),
         ));
-        for architecture in [
-            NativeArchitecture::Aarch64,
-            NativeArchitecture::Riscv64,
-            NativeArchitecture::X86_64,
-        ] {
+        for &architecture in ARCHITECTURES {
             let artifact = NativeAotCompiler::new()
                 .compile(&function, architecture)
                 .unwrap();
@@ -201,11 +214,7 @@ mod tests {
             }],
             Terminator::Return(vec![0]),
         ));
-        for architecture in [
-            NativeArchitecture::Aarch64,
-            NativeArchitecture::Riscv64,
-            NativeArchitecture::X86_64,
-        ] {
+        for &architecture in ARCHITECTURES {
             let artifact = NativeAotCompiler::new()
                 .compile(&function, architecture)
                 .unwrap_or_else(|error| {

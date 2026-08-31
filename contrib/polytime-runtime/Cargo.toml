@@ -21,49 +21,52 @@ workspace = true
 
 [features]
 default = []
-compiler = ["dep:polytime-compiler"]
-jit = [
-    "compiler",
-    "pinned-memory",
+std = ["polytime-portable/std"]
+
+compiler-auto = ["compiler-graph"]
+compiler-cranelift = [
+    "compiler-graph",
+    "host-pinned-memory",
     "polytime-compiler/cranelift",
+    "polytime-portable/compiler-cranelift",
 ]
-# The 629-opcode switch loop in `portable/machine/control.rs`.
-#
-# A measurement that silently falls back to interpretation measures the
-# interpreter, so the fallback is a compile-time choice before it is a runtime
-# one. With this feature off `portable::machine` is not built, so none of the
-# switch loop's machine code is emitted, and `portable::retire` refuses a
-# request for the interpreter lane with `ErrorKind::LaneUnavailable` instead
-# of answering it on the other lane.
-interpreter = []
-linux-kernel = ["compiler"]
-pinned-memory = []
-portable = ["compiler"]
-# The Cranelift lane for the PolyASM executable ISA.
-#
-# `portable/native.rs` lowers one decoded image record to CLIF, so this is the
-# lane an `interpreter`-free build retires on. Opcode coverage is partial: an
-# opcode with no lowering is refused at compile time with `LaneUnavailable`
-# naming the record and program counter, never answered on another lane.
-portable-jit = [
-    "dep:cranelift-codegen",
-    "dep:cranelift-frontend",
-    "pinned-memory",
+compiler-device = ["compiler-graph"]
+compiler-ebpf = ["compiler-graph"]
+compiler-feedback = ["compiler-graph"]
+compiler-graph = ["dep:polytime-compiler", "polytime-portable/compiler"]
+compiler-hybrid = ["compiler-graph"]
+compiler-verilog = ["compiler-graph"]
+compiler-wasm = ["compiler-graph"]
+
+guard-cost = ["compiler-graph", "polytime-compiler?/guard-cost"]
+guard-placement = ["compiler-graph"]
+guard-verify = [
+    "polyasm-format/guard-verify",
+    "polyasm/guard-verify",
+    "polytime-portable/guard-verify",
 ]
-# `std` gates nothing: every host facility arrives through the raw Linux
-# syscalls in `linux.rs` or through `compiler`, `linux-kernel`, `jit`,
-# and `pinned-memory`.
-std = []
+
+host-linux = ["polytime-portable/host-linux-kernel"]
+host-pinned-memory = ["polytime-portable/host-pinned-memory"]
+
+runtime-interpreter = [
+    "dep:polytime-interpreter",
+    "polytime-portable/runtime-interpreter",
+]
+runtime-jit = [
+    "dep:polytime-jit",
+    "host-pinned-memory",
+    "polytime-portable/runtime-jit",
+]
+runtime-portable = ["polytime-portable/runtime-portable"]
 
 [dependencies]
-cranelift-codegen = { workspace = true, features = [
-    "core",
-    "x86",
-], optional = true }
-cranelift-frontend = { workspace = true, features = ["core"], optional = true }
 polyasm = { path = "../polyasm", default-features = false }
 polytime-compiler = { path = "../polytime-compiler", default-features = false, optional = true }
+polytime-interpreter = { path = "../polytime-interpreter", default-features = false, optional = true }
+polytime-jit = { path = "../polytime-jit", default-features = false, optional = true }
 polyasm-format = { path = "../polyasm-format", default-features = false }
+polytime-portable = { path = "../polytime-portable", default-features = false }
 wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
     "alloc",
     "foreign-lang-items",

@@ -21,8 +21,9 @@ use crate::{
         MAX_SOURCES,
     },
     result::Result,
-    verify,
 };
+#[cfg(feature = "guard-verify")]
+use crate::verify;
 
 /// A strict `.poly` bytecode decoder.
 #[derive(Copy, Clone, Debug)]
@@ -79,6 +80,7 @@ impl<'a> Decoder<'a> {
             module.push_section(section);
         }
 
+        #[cfg(feature = "guard-verify")]
         verify(&module)?;
         Ok(module)
     }

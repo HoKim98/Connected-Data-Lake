@@ -146,8 +146,9 @@ clean:
     done
     mkdir -m "${RUN_MODE}" -p "${RUN}"
 
-# The compiler, runtime, format and host suites. No guest toolchain is needed,
-# so they open the run and report before any guest step can hold them up.
+# The compiler, runtime, format, property and host suites. No guest toolchain
+# is needed, so they open the run and report before any guest step can hold
+# them up.
 crate-tests: clean
     #!/usr/bin/env bash
     {{ PRELUDE }}
@@ -155,6 +156,11 @@ crate-tests: clean
     cargo test --locked -p polytime-runtime \
         --features "jit,linux-kernel,portable,std,${PORTABLE_LANES}"
     cargo test --locked -p polyasm-format --features compiler-private
+    # `polyasm` names no feature: its only one, `std`, gates nothing, and the
+    # tick comparison and `Always` evidence its suite carries read `core`
+    # alone. Nothing else in the gate builds this package as a host test, so
+    # the constraints proved only there would otherwise never be exercised.
+    cargo test --locked -p polyasm
     cargo test --locked -p polytime-frontend --features "${RUNTIME_PORTABLE_LANES}"
     # `epipe-runtime` is the only feature supplying `EpipeRunHostRaw`, so the
     # host ABI is built under it as well as tested under plain `runtime`.
@@ -163,10 +169,20 @@ crate-tests: clean
 
 # The `polytime` CLI LANG.md 14 requires: one `.poly` runs like a `wasmtime`
 # module. The gate drives it for behaviour only.
+#
+# Its own suite is the only place several constraints are proved at all: the
+# toolchain entry point, the Tier-1 and Tier-2 target matrices, Cargo source
+# recovery, and the endian rule -- `polyasm-unknown-unknown` exposes no
+# `target_endian` and refuses a native-endian cast through a dependency and
+# under `--cap-lints allow` alike. Every case drives `rustc +polyasm-stage1`
+# itself, so building the binary and not running them would leave the
+# constraints declared and unproved, which is the same as absent.
 cli: clean
     #!/usr/bin/env bash
     {{ PRELUDE }}
     cargo build --locked -p polytime-cli --bin polytime \
+        --features "hosted,jit,pinned-memory,${RUNTIME_PORTABLE_LANES}"
+    cargo test --locked -p polytime-cli \
         --features "hosted,jit,pinned-memory,${RUNTIME_PORTABLE_LANES}"
 
 # One emitted module runs on every engine the runtime carries.

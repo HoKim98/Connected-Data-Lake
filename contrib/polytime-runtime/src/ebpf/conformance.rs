@@ -388,10 +388,10 @@ fn emitted_tier1_objects_pass_linux_verifier_and_jit_test_run() {
         UnsupportedHost,
     )
     .unwrap();
-    assert_eq!(
-        executor.invoke_entry(&[]),
-        Ok(::alloc::vec![Value::u32(42)])
-    );
+    let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+        crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+    let count = executor.invoke_entry(&[], &mut out).unwrap();
+    assert_eq!(&out[..count], [Value::u32(42)]);
     assert_eq!(executor.last_stats().offloaded_regions, 1);
     assert_eq!(executor.last_stats().fallback_regions, 0);
     assert_eq!(executor.region_executor().cached_programs(), 0);

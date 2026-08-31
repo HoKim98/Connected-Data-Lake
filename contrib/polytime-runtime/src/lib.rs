@@ -1,62 +1,55 @@
 #![feature(core_float_math)]
 #![no_std]
-
+#[cfg(all(feature = "runtime-interpreter", feature = "runtime-jit"))]
+compile_error!("polytime-runtime accepts exactly one of `interpreter` and `jit`");
 ::polyasm_format::polyasm_supported_host! {
-    all(any(feature = "jit", feature = "pinned-memory")) not()
+    all(any(feature = "compiler-cranelift", feature = "host-pinned-memory")) not()
     compile_error!(
         "PolyASM runtime features `jit` or `pinned-memory` require Linux on \
          x86_64, aarch64, or riscv64"
     );
 }
-
 extern crate alloc;
-
 pub extern crate polyasm;
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 pub extern crate polytime_compiler;
 pub extern crate wasm_direct_core;
-
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-auto")]
 mod auto;
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-device")]
 mod device;
 mod direct;
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-ebpf")]
 mod ebpf;
-mod error;
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-feedback")]
 mod feedback;
-mod fixed;
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-hybrid")]
 mod hybrid;
+#[cfg(feature = "runtime-interpreter")]
 mod interpreter;
-::polyasm_format::polyasm_supported_host! { all(feature = "jit")
+::polyasm_format::polyasm_supported_host! { all(feature = "compiler-cranelift")
     mod jit;
 }
-mod limits;
 ::polyasm_format::polyasm_supported_host! { all()
-    pub mod linux;
+    pub use ::polytime_portable::linux;
 }
 mod loopback;
 mod memory;
-::polyasm_format::polyasm_supported_host! { all(feature = "jit")
+::polyasm_format::polyasm_supported_host! { all(feature = "compiler-cranelift")
     mod native_region;
 }
 mod portable;
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 mod static_transfer;
-mod syscall;
-mod value;
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-verilog")]
 mod verilog;
-::polyasm_format::polyasm_supported_host! {
-    all(any(feature = "jit", feature = "pinned-memory"))
-    mod virtual_memory;
+::polyasm_format::polyasm_supported_host! { all()
+    pub(crate) use ::polytime_portable::virtual_memory;
 }
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-wasm")]
 mod wasm;
-
-#[cfg(feature = "compiler")]
+pub(crate) use ::polytime_portable::{error, fixed, limits, syscall, value};
+#[cfg(feature = "compiler-graph")]
 pub use polytime_compiler::{
     ActivationIdentity, ActivationTelemetrySample, CandidateAvailability,
     DemandEvidence, GlobalPlacementEvidence, MeasuredDemandSnapshot,
@@ -64,19 +57,20 @@ pub use polytime_compiler::{
     RegionTelemetrySample, Workload, WorkloadGeometry,
     environment::PlacementEnvironment,
 };
-
+#[cfg(feature = "runtime-interpreter")]
+pub use self::interpreter::Interpreter;
 pub use self::{
     direct::{
         DirectHost, DirectTransfer, TransferDescriptor, TransferDirection,
     },
     error::{Error, ErrorKind, Result},
     fixed::{FixedMemory, GuestMemory, MemoryLayout},
-    interpreter::Interpreter,
     limits::Limits,
     loopback::LoopbackHost,
     memory::{DefaultMemory, LINEAR_MEMORY_BASE, LinearMemory, PAGE_SIZE},
     portable::{
-        HostAdapter as PortableHostAdapter, PORTABLE_MAX_MEMORY_PAGES,
+        HostAdapter as PortableHostAdapter,
+        PORTABLE_MAX_MEMORY_PAGES,
         PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES, PolytimeWork,
         PolytimeWorkTemplate, PolytimeWorkModule, PortableArtifact,
         PortableGuestMemory, PortableHost, PortableInstance, PortableLane,
@@ -85,8 +79,9 @@ pub use self::{
     syscall::{Host, SyscallBuffer, SyscallRequest, UnsupportedHost},
     value::Value,
 };
-
-#[cfg(feature = "compiler")]
+#[cfg(feature = "runtime-jit")]
+pub use ::polytime_jit::portable::native::set_inline_instruction_limit as set_jit_inline_instruction_limit;
+#[cfg(feature = "compiler-graph")]
 pub use self::{
     auto::{
         AUTO_FPGA_TARGET, AUTO_VERILOG_EMULATOR_DEVICE, AutoPlacement,
@@ -117,13 +112,10 @@ pub use self::{
         WasmProtectionPlan,
     },
 };
-
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     pub use self::memory::PinnedMemory;
 }
-
-::polyasm_format::polyasm_supported_host! { all(feature = "jit")
+::polyasm_format::polyasm_supported_host! { all(feature = "compiler-cranelift")
     pub use self::jit::JitFunction;
-
     pub use self::native_region::NativeRegionExecutor;
 }

@@ -76,7 +76,7 @@ pub(super) fn immediate_bits(value: Immediate) -> u64 {
     }
 }
 
-pub(crate) fn decode_pulley(
+pub(crate) fn decode_executable(
     module: &::polyasm::Module,
 ) -> ::polyasm::executable::Image {
     let sections = module
@@ -97,7 +97,7 @@ pub(crate) fn decode_pulley(
 
 pub(crate) fn assert_compiler_markers_erased(
     module: &::polyasm::Module,
-    pulley: &::polyasm::executable::Image,
+    executable: &::polyasm::executable::Image,
 ) {
     let domain_functions = module
         .functions()
@@ -132,42 +132,42 @@ pub(crate) fn assert_compiler_markers_erased(
             );
         }
     }
-    let pulley_markers = pulley
+    let executable_markers = executable
         .functions()
         .iter()
         .filter(|function| is_compiler_only_item(function.name()))
         .map(::polyasm::executable::Function::name)
         .collect::<Vec<_>>();
     assert!(
-        pulley_markers.is_empty(),
-        "compiler-only marker functions survived in Pulley: {pulley_markers:?}",
+        executable_markers.is_empty(),
+        "compiler-only marker functions survived in the executable: {executable_markers:?}",
     );
-    for relocation in pulley
+    for relocation in executable
         .functions()
         .iter()
         .flat_map(|function| function.relocations())
-        .chain(pulley.data().iter().flat_map(|data| data.relocations()))
+        .chain(executable.data().iter().flat_map(|data| data.relocations()))
     {
         assert!(
             !is_compiler_only_item(relocation.name()),
-            "Pulley relocation retained compiler-only marker metadata {}",
+            "executable relocation retained compiler-only marker metadata {}",
             relocation.name(),
         );
         if relocation.target()
             == ::polyasm::executable::RelocationTarget::Function
         {
-            let target = pulley
+            let target = executable
                 .functions()
                 .get(relocation.target_index() as usize)
                 .unwrap_or_else(|| {
                     panic!(
-                        "Pulley relocation has an open function target {}",
+                        "executable relocation has an open function target {}",
                         relocation.target_index(),
                     )
                 });
             assert!(
                 !is_compiler_only_item(target.name()),
-                "Pulley relocation still targets compiler-only marker {}",
+                "executable relocation still targets compiler-only marker {}",
                 target.name(),
             );
         }

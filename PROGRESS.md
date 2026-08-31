@@ -23,6 +23,7 @@ L4 Verilog partially compatible
 L5 PTX partially compatible
 L6 DPU partially compatible
 W1 고정 가상 페이지 선형 게스트 메모리
+W2 export/import 삭제, epipe/eDMA syscall
 W4 그래프 단위 오프로딩 Always<StaticMemory>
 W5 no_std core+alloc
 W6 hint 3종
@@ -30,6 +31,7 @@ C1 독자적 바이트코드
 C2 WASM 단방향 변환
 C3 조건부 eBPF/Verilog 변환 Always<EBPF>
 C4 Rust 상호 변환 + 디버그 정보
+C5 cranelift 전용, LLVM 은 브릿지만
 C6 Rust 전용 개발
 C7 x86_64/aarch64/riscv64
 C8 C/C++ 소스 컴파일 + #include 바이트 동일 복원
@@ -51,8 +53,8 @@ C27 명시적 endian, native endian 금지
 
 ## 구현중 - 벤치마크
 
-L2 WASM-compatible 게이트웨이 E2E
-C24 CDL/epipe 시나리오 다기기 실행
+W3 고성능·이식성 동시 달성
+C23 polytime 다중 장치 자동 배치
 
 ## 구현중 - 상시준수
 
@@ -62,13 +64,11 @@ M12 사용자 준수조건 준수
 
 ## 미구현 - 벤치마크
 
-W3 고성능·이식성 동시 달성
-C20 Wasm 가드 제거 tick 감소
-C23 polytime 다중 장치 자동 배치
+L2 WASM-compatible 게이트웨이 E2E
 C10 FERIVer 대비 우수 성능
+C20 Wasm 가드 제거 tick 감소
+C24 CDL/epipe 시나리오 다기기 실행
 
 ## 미구현 - 상시준수
 
-W2 export/import 삭제, epipe/eDMA syscall
-C5 cranelift 전용, LLVM 은 브릿지만
 M4 완성 결과만 보고

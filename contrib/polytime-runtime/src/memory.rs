@@ -1,9 +1,6 @@
 extern crate alloc;
 
-use alloc::vec::Vec;
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
-    use core::slice;
-}
+use core::slice;
 #[cfg(test)]
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::{mem, ops::Range};
@@ -11,13 +8,11 @@ use core::{mem, ops::Range};
 use polyasm::{ByteOrder, Opcode};
 pub use polyasm::{LINEAR_MEMORY_BASE, PAGE_SIZE};
 use wasm_direct_core::atomic::AccessMode;
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
-    use wasm_direct_core::buf::Buf;
-}
+use wasm_direct_core::buf::Buf;
 
 use crate::error::{Error, ErrorKind, Result};
 pub use crate::fixed::{FixedMemory, GuestMemory, MemoryLayout};
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     use crate::virtual_memory::VirtualMemory;
 }
 
@@ -46,44 +41,95 @@ impl Drop for DefaultMemoryTestGuard {
     }
 }
 
-/// Allocator-backed fixed-size guest memory for portable and `no_std` hosts.
-#[derive(Clone, Debug)]
-pub struct LinearMemory(Vec<u8>);
+/// Fixed-size guest memory taken from one guest address-space reservation.
+///
+/// A PolyASM guest address is thirty-two bits wide, so the whole space one
+/// guest can name fits in a four-gigabyte reservation. Taking the linear
+/// extent from the head of one leaves the private stack's own guest address
+/// inside the same reservation, which is what lets the compiled lane resolve
+/// every guest address by adding it to a single base. Where no reservation is
+/// available the extent is an ordinary allocation and only the switch loop can
+/// run the guest.
+#[derive(Debug)]
+pub struct LinearMemory {
+    capacity: usize,
+    store: crate::virtual_memory::VirtualMemory,
+}
 
 impl LinearMemory {
     /// Allocates exactly `pages` PolyASM virtual pages.
     pub fn new(pages: u32) -> Option<Self> {
-        let len = memory_len(pages)?;
-        let mut memory = Vec::new();
-        memory.try_reserve_exact(len).ok()?;
-        memory.resize(len, 0);
-        Some(Self(memory))
+        Self::reserved(memory_len(pages)?)
+    }
+
+    fn reserved(capacity: usize) -> Option<Self> {
+        let bytes = ::polytime_portable::portable::memory::GUEST_ADDRESS_BYTES;
+        if capacity > bytes {
+            return None;
+        }
+        let fixed =
+            ::core::ptr::without_provenance_mut::<u8>(LINEAR_MEMORY_BASE);
+        let reservation =
+            crate::virtual_memory::reserve_at(fixed, bytes).ok()?;
+        let base = reservation.as_ptr().cast_mut().cast::<u8>();
+        // SAFETY: the window opens the reservation just taken, at its own
+        // base, and is no larger than it.
+        unsafe { crate::virtual_memory::commit_at(base, capacity) }.ok()?;
+        Some(Self {
+            capacity,
+            store: reservation,
+        })
+    }
+
+    #[inline]
+    fn base(&self) -> *mut u8 {
+        self.store.as_ptr().cast_mut().cast()
     }
 }
 
-// SAFETY: construction performs the only allocation and the type exposes no
-// operation that can replace, resize, or reserve its backing `Vec`.
+// SAFETY: construction performs the only allocation, the type exposes no
+// operation that can replace, resize, or reserve it, and the committed window
+// of a reservation is initialized before it is handed out.
 unsafe impl FixedMemory for LinearMemory {
     #[inline]
     fn as_slice(&self) -> &[u8] {
-        &self.0
+        // SAFETY: the window is committed and zeroed for its whole length.
+        unsafe { slice::from_raw_parts(self.base(), self.capacity) }
     }
 
     #[inline]
     fn as_mut_slice(&mut self) -> &mut [u8] {
-        &mut self.0
+        // SAFETY: as the shared borrow, and this borrow is exclusive.
+        unsafe { slice::from_raw_parts_mut(self.base(), self.capacity) }
+    }
+
+    #[inline]
+    fn is_reserved(&self) -> bool {
+        true
     }
 }
 
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     /// Fixed-virtual-address, page-backed guest memory for hosted execution.
+    ///
+    /// The whole guest address space is reserved rather than only the linear
+    /// extent. A PolyASM guest address is a 32-bit quantity -- the private
+    /// stack ends at `0xffff_0000` and the second spelling of a linear cell
+    /// only sets one high bit -- so one four-gigabyte reservation at
+    /// [`LINEAR_MEMORY_BASE`] covers every address a guest can name. What the
+    /// guest owns is admitted inside it and everything else stays unreadable,
+    /// which is what lets the compiled lane resolve a guest address by adding
+    /// it to the base and leave the refusal to the hardware.
     #[derive(Debug)]
-    pub struct PinnedMemory(VirtualMemory);
+    pub struct PinnedMemory {
+        capacity: usize,
+        reservation: VirtualMemory,
+    }
 }
 
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     impl PinnedMemory {
-        /// Maps exactly `pages` virtual pages at [`LINEAR_MEMORY_BASE`].
+        /// Reserves the guest address space and admits `pages` of it.
         pub fn new(pages: u32) -> ::wasm_direct_core::result::Result<Self> {
             let capacity = memory_len(pages).ok_or_else(|| {
                 ::wasm_direct_core::error::Error::from_kind(
@@ -92,52 +138,73 @@ unsafe impl FixedMemory for LinearMemory {
             })?;
             let addr =
                 ::core::ptr::without_provenance_mut::<u8>(LINEAR_MEMORY_BASE);
-            let memory = VirtualMemory::pinned_at(addr, capacity)?;
-            Ok(Self(memory))
+            let reservation = crate::virtual_memory::reserve_at(
+                addr,
+                ::polytime_portable::portable::memory::GUEST_ADDRESS_BYTES,
+            )?;
+            // SAFETY: the window opens the reservation just taken, at its own
+            // base, and the guest's declared extent is never larger than it.
+            unsafe {
+                crate::virtual_memory::commit_at(addr, capacity)
+            }?;
+            // SAFETY: the same window, now readable and writable.
+            unsafe {
+                crate::virtual_memory::lock_at(addr, capacity)
+            }?;
+            Ok(Self { capacity, reservation })
         }
     }
 }
 
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     // SAFETY: `VirtualMemory` owns one immutable-length mapping until drop and
     // `pinned_at` additionally fixes and locks its virtual pages.
     unsafe impl FixedMemory for PinnedMemory {
         fn as_slice(&self) -> &[u8] {
-            // SAFETY: `PinnedMemory::new` initializes the complete mapping.
+            // SAFETY: `PinnedMemory::new` admitted and locked exactly this
+            // prefix of the reservation it holds.
             unsafe {
-                slice::from_raw_parts(self.0.as_ptr().cast(), self.0.len())
+                slice::from_raw_parts(
+                    self.reservation.as_ptr().cast(),
+                    self.capacity,
+                )
             }
         }
 
         fn as_mut_slice(&mut self) -> &mut [u8] {
-            // SAFETY: This exclusive borrow owns the initialized mapping.
+            // SAFETY: This exclusive borrow owns the admitted prefix.
             unsafe {
                 slice::from_raw_parts_mut(
-                    self.0.as_ptr().cast_mut().cast(),
-                    self.0.len(),
+                    self.reservation.as_ptr().cast_mut().cast(),
+                    self.capacity,
                 )
             }
         }
 
         #[inline]
         fn is_pinned(&self) -> bool {
-            self.0.is_locked()
+            true
+        }
+
+        #[inline]
+        fn is_reserved(&self) -> bool {
+            true
         }
     }
 }
 
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     /// The memory implementation used by [`crate::Interpreter::new`].
     pub type DefaultMemory = PinnedMemory;
 }
 
-::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { not(feature = "host-pinned-memory")
     /// The memory implementation used by [`crate::Interpreter::new`].
     pub type DefaultMemory = LinearMemory;
 }
 
 pub(crate) fn default_memory(pages: u32) -> Result<DefaultMemory> {
-    ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
         {
             let mut memory = PinnedMemory::new(pages).map_err(|_| {
                 Error::new(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
@@ -156,7 +223,7 @@ pub(crate) fn default_memory(pages: u32) -> Result<DefaultMemory> {
             Ok(memory)
         }
     }
-    ::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { not(feature = "host-pinned-memory")
         {
             let mut memory = LinearMemory::new(pages).ok_or_else(|| {
                 Error::new(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
@@ -222,7 +289,7 @@ pub(crate) enum AtomicOperation {
     Or,
     Xor,
     Exchange,
-    #[cfg(any(test, feature = "compiler"))]
+    #[cfg(any(test, feature = "compiler-graph"))]
     CompareExchange {
         expected: u64,
     },
@@ -342,13 +409,13 @@ pub(crate) fn atomic(
                         AtomicOperation::Or => previous | value,
                         AtomicOperation::Xor => previous ^ value,
                         AtomicOperation::Exchange => value,
-                        #[cfg(any(test, feature = "compiler"))]
+                        #[cfg(any(test, feature = "compiler-graph"))]
                         AtomicOperation::CompareExchange { expected }
                             if previous as u64 == expected =>
                         {
                             value
                         }
-                        #[cfg(any(test, feature = "compiler"))]
+                        #[cfg(any(test, feature = "compiler-graph"))]
                         AtomicOperation::CompareExchange { .. } => return None,
                         // The width dispatch routes a load or a store to the
                         // single-access path, so neither reaches this
@@ -367,7 +434,7 @@ pub(crate) fn atomic(
                     ByteOrder::Little => <$primitive>::from_le(previous) as u64,
                     ByteOrder::Big => <$primitive>::from_be(previous) as u64,
                 }),
-                #[cfg(any(test, feature = "compiler"))]
+                #[cfg(any(test, feature = "compiler-graph"))]
                 Err(previous)
                     if matches!(
                         operation,
@@ -442,6 +509,8 @@ fn range(
 
 #[cfg(test)]
 mod tests {
+    use alloc::vec::Vec;
+
     use super::*;
 
     /// The widest indivisible width, and therefore the alignment a base must
@@ -477,7 +546,7 @@ mod tests {
         }
     }
 
-    ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
         #[test]
         fn pinned_memory_owns_the_exact_locked_zeroed_mapping() {
             let _memory_lock = lock_default_memory();

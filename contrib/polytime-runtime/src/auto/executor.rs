@@ -8,7 +8,7 @@ use polytime_compiler::{
     target::Target,
 };
 
-#[cfg(feature = "jit")]
+#[cfg(feature = "compiler-cranelift")]
 use crate::NativeRegionExecutor;
 use crate::{
     DevicePreparation, EbpfUserSpaceExecutor, Error, ErrorKind, ExecutionScope,
@@ -34,9 +34,9 @@ impl Tier1RegionExecutor {
             events: Vec::new(),
             identity: None,
             updating: false,
-            #[cfg(feature = "jit")]
+            #[cfg(feature = "compiler-cranelift")]
             native: NativeRegionExecutor::new(),
-            #[cfg(feature = "jit")]
+            #[cfg(feature = "compiler-cranelift")]
             native_checkpoint: None,
             transactional_devices: Vec::new(),
             staged_devices: None,
@@ -59,7 +59,7 @@ impl Tier1RegionExecutor {
             }
         }
         self.ebpf_checkpoint = Some(self.ebpf.cache_checkpoint());
-        #[cfg(feature = "jit")]
+        #[cfg(feature = "compiler-cranelift")]
         {
             self.native_checkpoint = Some(self.native.cache_checkpoint());
         }
@@ -101,7 +101,7 @@ impl Tier1RegionExecutor {
                 self.transactional_devices.clear();
                 self.ebpf_checkpoint = None;
                 self.staged_devices = None;
-                #[cfg(feature = "jit")]
+                #[cfg(feature = "compiler-cranelift")]
                 {
                     self.native_checkpoint = None;
                 }
@@ -202,7 +202,7 @@ impl RegionExecutor for Tier1RegionExecutor {
             return;
         }
         self.ebpf.commit_plan_update();
-        #[cfg(feature = "jit")]
+        #[cfg(feature = "compiler-cranelift")]
         self.native.commit_plan_update();
         for &runtime in &self.transactional_devices {
             self.devices[runtime].commit_plan_update();
@@ -212,7 +212,7 @@ impl RegionExecutor for Tier1RegionExecutor {
         }
         self.transactional_devices.clear();
         self.ebpf_checkpoint = None;
-        #[cfg(feature = "jit")]
+        #[cfg(feature = "compiler-cranelift")]
         {
             self.native_checkpoint = None;
         }
@@ -227,7 +227,7 @@ impl RegionExecutor for Tier1RegionExecutor {
         if let Some(checkpoint) = self.ebpf_checkpoint.take() {
             let _ = self.ebpf.rollback_cache(checkpoint);
         }
-        #[cfg(feature = "jit")]
+        #[cfg(feature = "compiler-cranelift")]
         {
             self.native.rollback_plan_update();
             if let Some(checkpoint) = self.native_checkpoint.take() {
@@ -241,7 +241,7 @@ impl RegionExecutor for Tier1RegionExecutor {
 
     fn retain_plan_regions(&mut self, regions: &[Region]) -> Result<()> {
         self.ebpf.retain_plan_regions(regions)?;
-        #[cfg(feature = "jit")]
+        #[cfg(feature = "compiler-cranelift")]
         self.native.retain_plan_regions(regions)?;
         let mut staged_devices = Vec::new();
         for &runtime in &self.transactional_devices {
@@ -331,7 +331,7 @@ impl RegionExecutor for Tier1RegionExecutor {
             }
             // The native lane owns its own architecture and ABI admission;
             // a second copy here would offer a region it cannot enter.
-            #[cfg(feature = "jit")]
+            #[cfg(feature = "compiler-cranelift")]
             Target::Native(_) if scope == ExecutionScope::Native => {
                 self.native.probe_candidate(scope, region)
             }
@@ -382,7 +382,7 @@ impl RegionExecutor for Tier1RegionExecutor {
                     .prepare(target, region)
                     .map(|prepared| prepared == DevicePreparation::Ready)
             }
-            #[cfg(feature = "jit")]
+            #[cfg(feature = "compiler-cranelift")]
             Target::Native(_) => {
                 self.native.prepare(function, scope, region, memory_pages)
             }
@@ -493,7 +493,7 @@ impl RegionExecutor for Tier1RegionExecutor {
                 .map_or(RegionFailurePolicy::Fallback, |runtime| {
                     runtime.failure_policy(region)
                 }),
-            #[cfg(feature = "jit")]
+            #[cfg(feature = "compiler-cranelift")]
             Target::Native(_) => self.native.failure_policy(scope, region),
             _ => RegionFailurePolicy::Fallback,
         }
@@ -505,14 +505,15 @@ impl RegionExecutor for Tier1RegionExecutor {
         region: &Region,
         inputs: &[Value],
         context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        out: &mut [Value],
+    ) -> Result<usize> {
         let function_index = context.function;
         let identity = self.identity.take().ok_or_else(invalid_module)?;
         let target = region.placement().target.clone();
         let device = region.placement().device.clone();
         let (cycles, output) = match &target {
             Target::Ebpf | Target::Xdp if scope != ExecutionScope::Device => {
-                (None, self.ebpf.invoke(scope, region, inputs, context))
+                (None, self.ebpf.invoke(scope, region, inputs, context, out))
             }
             Target::Verilog(board)
                 if scope == ExecutionScope::Device
@@ -529,7 +530,15 @@ impl RegionExecutor for Tier1RegionExecutor {
                 ) {
                     Ok(execution) => {
                         let cycles = execution.cycles();
-                        (Some(cycles), Ok(execution.into_outputs()))
+                        let values = execution.into_outputs();
+                        (
+                            Some(cycles),
+                            crate::hybrid::place_outputs(
+                                &values,
+                                out,
+                                region.block(),
+                            ),
+                        )
                     }
                     Err(error) => (None, Err(error)),
                 }
@@ -548,20 +557,33 @@ impl RegionExecutor for Tier1RegionExecutor {
                     {
                         Ok(execution) => {
                             let cycles = execution.cycles();
-                            (cycles, Ok(execution.into_outputs()))
+                            let values = execution.into_outputs();
+                            (
+                                cycles,
+                                crate::hybrid::place_outputs(
+                                    &values,
+                                    out,
+                                    region.block(),
+                                ),
+                            )
                         }
                         Err(error) => (None, Err(error)),
                     },
                     None => (None, Err(unsupported(region.block()))),
                 }
             }
-            #[cfg(feature = "jit")]
+            #[cfg(feature = "compiler-cranelift")]
             Target::Native(_) => {
-                (None, self.native.invoke(scope, region, inputs, context))
+                (
+                    None,
+                    self.native.invoke(scope, region, inputs, context, out),
+                )
             }
             _ => (None, Err(unsupported(region.block()))),
         };
-        let output = output.and_then(|output| validate_outputs(region, output));
+        let output = output.and_then(|count| {
+            validate_outputs(region, &out[..count]).map(|()| count)
+        });
         self.events.push(BackendExecution {
             activation: region.placement().activation.clone(),
             block: region.block(),

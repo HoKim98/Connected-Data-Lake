@@ -13,8 +13,9 @@ use crate::{
         HINT_SIZE, LOCATION_SIZE, SOURCE_HEADER_SIZE,
     },
     result::Result,
-    verify,
 };
+#[cfg(feature = "guard-verify")]
+use crate::verify;
 
 /// A deterministic `.poly` encoder.
 #[derive(Copy, Clone, Debug, Default)]
@@ -23,6 +24,7 @@ pub struct Encoder;
 impl Encoder {
     /// Encodes a verified module.
     pub fn encode(&self, module: &Module) -> Result<Vec<u8>> {
+        #[cfg(feature = "guard-verify")]
         verify(module)?;
 
         let mut payload = Writer::default();

@@ -7,12 +7,12 @@ use crate::test_support::{
 use crate::mixed_artifact::{
     report::{ReportIdentity, report_field},
     scope_contract::{
-        decode_pulley, direct_source_function, direct_source_function_index,
+        decode_executable, direct_source_function, direct_source_function_index,
     },
 };
 
 pub(super) fn assert_runtime_clock_runs(module: &::polyasm::Module) {
-    assert_runtime_dynamic_pulley_contract(module);
+    assert_runtime_dynamic_executable_contract(module);
     for (function, expected_left, expected_right) in [
         ("runtime_function_choice", 0xf001_0071_u32, 0xf002_0073_u32),
         ("runtime_closure_choice", 0xc001_0079_u32, 0xc002_0083_u32),
@@ -31,9 +31,10 @@ pub(super) fn assert_runtime_clock_runs(module: &::polyasm::Module) {
     }
 }
 
-fn assert_runtime_dynamic_pulley_contract(module: &::polyasm::Module) {
-    let pulley = decode_pulley(module);
-    let record = |item: &str| direct_pulley_record(module, &pulley, item);
+fn assert_runtime_dynamic_executable_contract(module: &::polyasm::Module) {
+    let executable = decode_executable(module);
+    let record =
+        |item: &str| direct_executable_record(module, &executable, item);
     let samples = record("runtime_samples");
     let reset = record("reset_runtime_observation");
     let result = record("runtime_result");
@@ -66,7 +67,7 @@ fn assert_runtime_dynamic_pulley_contract(module: &::polyasm::Module) {
             "capturing closure API",
         ),
     ] {
-        let reachable = reachable_pulley_functions(&pulley, choice);
+        let reachable = reachable_executable_functions(&executable, choice);
         for required in [reset, samples, result, left, right] {
             assert!(
                 reachable.contains(&required),
@@ -90,7 +91,8 @@ fn assert_runtime_dynamic_pulley_contract(module: &::polyasm::Module) {
             Some(::polyasm::ValueType::U32),
             "{entry} has the wrong public result type",
         );
-        let reachable = reachable_pulley_functions(&pulley, record(entry));
+        let reachable =
+            reachable_executable_functions(&executable, record(entry));
         assert!(
             reachable.contains(&choice)
                 && reachable.contains(&reset)
@@ -100,7 +102,7 @@ fn assert_runtime_dynamic_pulley_contract(module: &::polyasm::Module) {
         );
     }
     let data_names = |function: u32| {
-        pulley.functions()[function as usize]
+        executable.functions()[function as usize]
             .relocations()
             .iter()
             .filter(|relocation| {
@@ -108,7 +110,7 @@ fn assert_runtime_dynamic_pulley_contract(module: &::polyasm::Module) {
                     == ::polyasm::executable::RelocationTarget::Data
             })
             .filter_map(|relocation| {
-                pulley.data().get(relocation.target_index() as usize)
+                executable.data().get(relocation.target_index() as usize)
             })
             .map(::polyasm::executable::Data::name)
             .collect::<Vec<_>>()
@@ -155,13 +157,13 @@ fn assert_runtime_dynamic_pulley_contract(module: &::polyasm::Module) {
     }
 }
 
-fn direct_pulley_record(
+fn direct_executable_record(
     module: &::polyasm::Module,
-    pulley: &::polyasm::executable::Image,
+    executable: &::polyasm::executable::Image,
     item: &str,
 ) -> u32 {
     let name = direct_source_function(module, item).name();
-    let matches = pulley
+    let matches = executable
         .functions()
         .iter()
         .enumerate()
@@ -171,13 +173,13 @@ fn direct_pulley_record(
     assert_eq!(
         matches.len(),
         1,
-        "runtime contract has no unique Pulley record for {item}: {matches:?}",
+        "runtime contract has no unique executable record for {item}: {matches:?}",
     );
     matches[0]
 }
 
-fn reachable_pulley_functions(
-    pulley: &::polyasm::executable::Image,
+fn reachable_executable_functions(
+    executable: &::polyasm::executable::Image,
     entry: u32,
 ) -> Vec<u32> {
     let mut reachable = Vec::new();
@@ -187,10 +189,10 @@ fn reachable_pulley_functions(
             continue;
         }
         reachable.push(function);
-        let body = pulley.functions().get(function as usize).unwrap_or_else(
+        let body = executable.functions().get(function as usize).unwrap_or_else(
             || {
                 panic!(
-                    "Pulley call graph has an open function index {function}"
+                    "executable call graph has an open function index {function}"
                 )
             },
         );
@@ -214,8 +216,9 @@ fn assert_runtime_clock_run(
 ) {
     let runtime_index = direct_source_function_index(module, function);
     let source = &module.functions()[runtime_index];
-    let source_pulley = decode_pulley(module);
-    let pulley_entry = direct_pulley_record(module, &source_pulley, function);
+    let source_executable = decode_executable(module);
+    let executable_entry =
+        direct_executable_record(module, &source_executable, function);
     let lowered = lower_module(module).unwrap();
     let runtime = &lowered.functions[runtime_index];
     assert_eq!(
@@ -235,7 +238,7 @@ fn assert_runtime_clock_run(
                 && matches!(
                     block.terminator,
                     GraphTerminator::PortableFallback { record }
-                        if record == pulley_entry
+                        if record == executable_entry
                 )
     );
     assert!(
@@ -250,7 +253,7 @@ fn assert_runtime_clock_run(
                     )
                 })
             }),
-        "runtime !const {function} neither forwards its two entry registers into the volatile reset path nor retains its exact execution-authoritative Pulley fallback",
+        "runtime !const {function} neither forwards its two entry registers into the volatile reset path nor retains its exact execution-authoritative portable fallback",
     );
     let specialized = specialize_closed_calls(&lowered).unwrap();
     let runtime = &specialized.functions[runtime_index];
@@ -264,21 +267,22 @@ fn assert_runtime_clock_run(
         })) || runtime.blocks.iter().any(|block| {
             matches!(block.terminator, GraphTerminator::PortableFallback { .. })
         }),
-        "runtime !const {function} lost both its domain load/branch and its execution-authoritative Pulley fallback",
+        "runtime !const {function} lost both its domain load/branch and its execution-authoritative portable fallback",
     );
 
     let directory = TemporaryDirectory::new();
     let artifact = directory.path().join(format!("{function}.poly"));
     let runtime_index = u32::try_from(runtime_index).unwrap();
-    let mut runtime_pulley = ::polyasm::executable::Image::new(pulley_entry);
-    for function in source_pulley.functions().iter().cloned() {
-        runtime_pulley.push_function(function);
+    let mut runtime_executable =
+        ::polyasm::executable::Image::new(executable_entry);
+    for function in source_executable.functions().iter().cloned() {
+        runtime_executable.push_function(function);
     }
-    for data in source_pulley.data().iter().cloned() {
-        runtime_pulley.push_data(data);
+    for data in source_executable.data().iter().cloned() {
+        runtime_executable.push_data(data);
     }
-    let runtime_pulley =
-        ::polyasm::executable::encode(&runtime_pulley).unwrap();
+    let runtime_executable =
+        ::polyasm::executable::encode(&runtime_executable).unwrap();
     let mut runtime_module = ::polyasm::Module::new(module.memory_pages());
     runtime_module.set_entry(runtime_index);
     for source in module.sources().iter().cloned() {
@@ -291,7 +295,7 @@ fn assert_runtime_clock_run(
         if section.standardized_kind()
             == Some(::polyasm::SectionKind::PolytimeExecutable)
         {
-            runtime_module.push_section(runtime_pulley.clone());
+            runtime_module.push_section(runtime_executable.clone());
         } else {
             runtime_module.push_section(section.clone());
         }

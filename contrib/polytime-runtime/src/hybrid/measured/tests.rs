@@ -74,7 +74,7 @@ fn measured_bootstrap_is_portable_nonoptimal_and_geometry_bound() {
         }
     }));
 
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    assert_eq!(executor.invoke_entry_owned(&[]), Ok(vec![Value::i64(42)]));
     let snapshot = executor.measured_demand_snapshot().unwrap();
     assert_eq!(snapshot.geometry(), geometry);
     assert_eq!(snapshot.module_id(), executor.module_id());

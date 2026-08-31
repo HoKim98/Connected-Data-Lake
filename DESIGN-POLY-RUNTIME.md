@@ -127,8 +127,8 @@ Scope: every Rust file under `contrib/polytime-runtime/src/**`; anything not des
   sentinel is valid only with one verified `WorkLifecycle`; otherwise an entry
   is required.
 - `DomainMemory` owns linked data, read-only ranges and an 8 MiB stack below
-  2^32; stacked linear memory is capped at 65,407 pages. Pulley32 dereferences
-  zero-extend I32 bases while I64 and Pulley64 keep their width; G32 stays
+  2^32; stacked linear memory is capped at 65,407 pages. Portable32 dereferences
+  zero-extend I32 bases while I64 and Portable64 keep their width; G32 stays
   linear-only. `machine/` also keeps unsigned order `<, <=, >, >=`; `work/`
   owns lifecycle. Dispatch finds the predecessor in monotonically linked
   function starts, then proves the function end and exact instruction PC;

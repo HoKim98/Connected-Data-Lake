@@ -3,12 +3,9 @@ extern crate alloc;
 #[cfg(test)]
 mod tests;
 
-use alloc::{vec, vec::Vec};
+use alloc::vec;
 
-use polytime_compiler::{
-    DemandRoot,
-    feedback::{MeasuredDemandSnapshot, MeasuredRegionCounter},
-};
+use polytime_compiler::{DemandRoot, feedback::MeasuredDemandSnapshot};
 
 use crate::{error::Result, memory::GuestMemory, syscall::Host};
 
@@ -35,28 +32,19 @@ where
         {
             return Err(invalid_module());
         }
-        let mut counters = self
-            .plans
-            .iter()
-            .enumerate()
-            .flat_map(|(function, plan)| {
-                plan.graph.regions().iter().map(move |region| {
-                    MeasuredRegionCounter {
-                        block: region.block(),
-                        function: function as u32,
-                        visits: 0,
-                    }
-                })
-            })
-            .collect::<Vec<_>>();
+        // The counter layout is a property of the committed plan, so it is
+        // built once there and cloned here rather than rebuilt and then
+        // searched linearly once per executed region on every invocation.
+        let mut counters = self.counter_template.clone();
         for execution in &self.executions {
-            let counter = counters
-                .iter_mut()
-                .find(|counter| {
-                    counter.function == execution.function
-                        && counter.block == execution.block
-                })
-                .ok_or_else(invalid_module)?;
+            let index = crate::hybrid::slot_of(
+                &self.counter_slots,
+                execution.function,
+                execution.block,
+            )
+            .ok_or_else(invalid_module)?;
+            let counter =
+                counters.get_mut(index).ok_or_else(invalid_module)?;
             counter.visits =
                 counter.visits.checked_add(1).ok_or_else(invalid_module)?;
         }

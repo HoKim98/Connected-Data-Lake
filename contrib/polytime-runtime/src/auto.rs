@@ -26,7 +26,7 @@ use crate::{
     EbpfUserSpaceExecutor, Error, ErrorKind, ExecutionScope,
     PreparedDeviceRuntime, VerilogEmulator, hybrid::ExecutionIdentity,
 };
-#[cfg(feature = "jit")]
+#[cfg(feature = "compiler-cranelift")]
 use crate::{NativeRegionExecutor, native_region::NativeCacheCheckpoint};
 
 #[cfg(test)]
@@ -107,9 +107,9 @@ pub struct Tier1RegionExecutor {
     events: Vec<BackendExecution>,
     identity: Option<ExecutionIdentity>,
     updating: bool,
-    #[cfg(feature = "jit")]
+    #[cfg(feature = "compiler-cranelift")]
     native: NativeRegionExecutor,
-    #[cfg(feature = "jit")]
+    #[cfg(feature = "compiler-cranelift")]
     native_checkpoint: Option<NativeCacheCheckpoint>,
     transactional_devices: Vec<usize>,
     staged_devices: Option<Vec<String>>,

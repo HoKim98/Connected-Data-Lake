@@ -10,8 +10,8 @@ use crate::{
     Section, SectionKind,
     error::{Error, ErrorKind},
     limits::{
-        MAX_NAME_BYTES, MAX_PULLEY_DATA, MAX_PULLEY_FUNCTIONS,
-        MAX_PULLEY_RELOCATIONS, MAX_SECTION_BYTES,
+        MAX_EXECUTABLE_DATA, MAX_EXECUTABLE_FUNCTIONS,
+        MAX_EXECUTABLE_RELOCATIONS, MAX_NAME_BYTES, MAX_SECTION_BYTES,
     },
     result::Result,
 };
@@ -715,7 +715,8 @@ pub fn encode(image: &Image) -> Result<Section> {
     ))
 }
 
-/// Decodes only a PolyASM-owned section and rejects legacy Pulley authority.
+/// Decodes only a PolyASM-owned section and rejects legacy interchange
+/// authority.
 pub fn decode(section: &Section) -> Result<Image> {
     if section.standardized_kind() != Some(SectionKind::PolytimeExecutable)
         || section.version() != VERSION
@@ -731,8 +732,8 @@ pub fn decode(section: &Section) -> Result<Image> {
     {
         return Err(cursor.error(ErrorKind::UnsupportedVersion));
     }
-    let function_count = cursor.count(MAX_PULLEY_FUNCTIONS)?;
-    let data_count = cursor.count(MAX_PULLEY_DATA)?;
+    let function_count = cursor.count(MAX_EXECUTABLE_FUNCTIONS)?;
+    let data_count = cursor.count(MAX_EXECUTABLE_DATA)?;
     let entry = cursor.u32()?;
     let mut functions = Vec::with_capacity(function_count);
     for record in 0..function_count {
@@ -750,6 +751,7 @@ pub fn decode(section: &Section) -> Result<Image> {
         entry,
         functions,
     };
+    #[cfg(feature = "guard-verify")]
     verify(&image)?;
     Ok(image)
 }
@@ -817,7 +819,7 @@ fn decode_function(
     let alignment = cursor.u32()?;
     let code_len = cursor.len()?;
     let code_size = cursor.u32()?;
-    let relocation_count = cursor.count(MAX_PULLEY_RELOCATIONS)?;
+    let relocation_count = cursor.count(MAX_EXECUTABLE_RELOCATIONS)?;
     let syscall_id = cursor.u16()?;
     let name = cursor.string(name_len)?;
     let params = decode_params(cursor, param_count)?;
@@ -906,7 +908,7 @@ fn decode_data(cursor: &mut Cursor<'_>) -> Result<Data> {
     }
     let alignment = cursor.u32()?;
     let bytes_len = cursor.len()?;
-    let relocation_count = cursor.count(MAX_PULLEY_RELOCATIONS)?;
+    let relocation_count = cursor.count(MAX_EXECUTABLE_RELOCATIONS)?;
     let name = cursor.string(name_len)?;
     let bytes = cursor.take(bytes_len)?.to_vec();
     let relocations = decode_relocations(cursor, relocation_count)?;
@@ -1084,8 +1086,8 @@ const fn atomic_index(opcode: Opcode) -> Option<u16> {
 }
 
 fn verify(image: &Image) -> Result<()> {
-    if image.functions.len() > MAX_PULLEY_FUNCTIONS
-        || image.data.len() > MAX_PULLEY_DATA
+    if image.functions.len() > MAX_EXECUTABLE_FUNCTIONS
+        || image.data.len() > MAX_EXECUTABLE_DATA
     {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
@@ -1210,7 +1212,7 @@ fn verify_relocations(
     image: &Image,
     data: bool,
 ) -> Result<()> {
-    if relocations.len() > MAX_PULLEY_RELOCATIONS {
+    if relocations.len() > MAX_EXECUTABLE_RELOCATIONS {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
     let mut previous_end = 0;

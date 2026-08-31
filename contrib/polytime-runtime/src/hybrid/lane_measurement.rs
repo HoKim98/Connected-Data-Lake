@@ -301,7 +301,9 @@ where
             return Err(invalid_module());
         }
         self.begin_lane_measurement(module, clock)?;
-        let executed = self.invoke_entry(args);
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let executed = self.invoke_entry(args, &mut out);
         if let Err(error) = executed {
             self.measurement = None;
             return Err(error);
@@ -493,6 +495,8 @@ where
             .map(|preparation| preparation.identity)
             .ok_or_else(invalid_module)?;
         self.regions.set_execution_identity(identity);
+        let mut region_out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
         let output = self.regions.invoke(
             scope,
             region,
@@ -502,11 +506,12 @@ where
                 host: &mut self.host,
                 memory: &mut self.memory,
             },
+            &mut region_out,
         );
         let finished = clock()?;
         self.memory.as_mut_slice().copy_from_slice(&restore);
         if output
-            .and_then(|output| validate_outputs(region, output))
+            .and_then(|count| validate_outputs(region, &region_out[..count]))
             .is_err()
         {
             return Ok(None);

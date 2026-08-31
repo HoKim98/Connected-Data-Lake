@@ -58,7 +58,12 @@ fn measures_every_demanded_region_without_changing_the_guest() {
             measurement.region.block
         )));
     }
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
 }
 
 #[test]
@@ -81,13 +86,13 @@ fn measurement_hands_each_ready_lane_its_preparation_identity() {
     .unwrap();
 
     let measured = executor.measure_entry(&module, &[], ticks).unwrap();
-    #[cfg(feature = "jit")]
+    #[cfg(feature = "compiler-cranelift")]
     let lanes = [
         ExecutionLane::EbpfUser,
         ExecutionLane::VerilogEmulator,
         ExecutionLane::OtherDevice,
     ];
-    #[cfg(not(feature = "jit"))]
+    #[cfg(not(feature = "compiler-cranelift"))]
     let lanes = [ExecutionLane::EbpfUser, ExecutionLane::VerilogEmulator];
     for lane in lanes {
         assert!(

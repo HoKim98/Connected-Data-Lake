@@ -166,7 +166,7 @@ mod tests {
         assert_eq!(&memory[range], &[0x2a; 8]);
     }
 
-    ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
         #[test]
         fn descriptor_uses_the_fixed_pinned_guest_address() {
             use crate::{GuestMemory, LINEAR_MEMORY_BASE, PinnedMemory};

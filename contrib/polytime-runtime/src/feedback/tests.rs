@@ -173,8 +173,10 @@ impl RegionExecutor for TransactionalRegion {
         _region: &Region,
         _inputs: &[Value],
         _context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
-        Ok(vec![Value::i64(42)])
+        out: &mut [Value],
+    ) -> Result<usize> {
+        out[0] = Value::i64(42);
+        Ok(1)
     }
 }
 
@@ -225,9 +227,11 @@ impl RegionExecutor for RecordingRegion {
         _region: &Region,
         _inputs: &[Value],
         _context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        out: &mut [Value],
+    ) -> Result<usize> {
         self.invocations = self.invocations.saturating_add(1);
-        Ok(vec![Value::i64(42)])
+        out[0] = Value::i64(42);
+        Ok(1)
     }
 }
 
@@ -314,7 +318,12 @@ fn exact_region_telemetry_reaches_the_solve_and_moves_the_committed_lane() {
     )
     .unwrap();
     let mut optimizer = RuntimeOptimizer::new();
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
 
     // Nothing has been observed yet, so the exact regional lane is uncosted
     // and every committed region stays on the internal Wasm target. The
@@ -387,7 +396,12 @@ fn exact_region_telemetry_reaches_the_solve_and_moves_the_committed_lane() {
             .iter()
             .any(|prepared| prepared.target == Target::Ebpf)
     );
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
 
     // The same epoch replayed is not newer, so no series gains a second,
     // ambiguous equal-sequence record and no plan is rebuilt.
@@ -442,7 +456,12 @@ fn target_wide_execution_samples_never_reprice_closed_regions() {
     .unwrap();
     let mut optimizer = RuntimeOptimizer::new();
 
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
     assert_eq!(executor.region_executor().invocations, 1);
     assert_eq!(executor.plan_epoch(), 1);
     assert!(executor.region_executions().iter().all(|execution| {
@@ -479,7 +498,12 @@ fn target_wide_execution_samples_never_reprice_closed_regions() {
     assert_eq!(unchanged.invalidated_regions(), 0);
     assert_eq!(executor.plan_epoch(), 2);
     assert_eq!(executor.measured_counters(), None);
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
     assert_eq!(executor.last_stats().offloaded_regions, 1);
     assert_eq!(executor.region_executor().invocations, 2);
     assert!(executor.region_executions().iter().all(|execution| {
@@ -514,7 +538,12 @@ fn target_wide_execution_samples_never_reprice_closed_regions() {
         .unwrap();
     assert_eq!(offloaded.newest_sequence(), 2);
     assert_eq!(offloaded.invalidated_regions(), 0);
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
     assert_eq!(executor.last_stats().offloaded_regions, 1);
     assert_eq!(executor.region_executor().invocations, 3);
 
@@ -550,9 +579,9 @@ fn measured_replan_binds_digest_epoch_complete_counters_and_plan() {
     )
     .unwrap();
     assert!(executor.measured_demand_snapshot().is_err());
-    executor.invoke_wasm_entry(&[]).unwrap();
+    executor.invoke_wasm_entry_owned(&[]).unwrap();
     assert!(executor.measured_demand_snapshot().is_err());
-    executor.invoke_entry(&[]).unwrap();
+    executor.invoke_entry_owned(&[]).unwrap();
     let measured = executor.measured_demand_snapshot().unwrap();
     assert_eq!(measured.module_id(), executor.module_id());
     assert_eq!(measured.plan_epoch(), 1);
@@ -808,7 +837,7 @@ fn failed_precise_eviction_rolls_back_byte_identical_global_state() {
     assert_eq!(executor.candidate_availability(), availability);
 }
 
-#[cfg(feature = "jit")]
+#[cfg(feature = "compiler-cranelift")]
 #[test]
 fn explicit_cost_epochs_invalidate_and_recompile_precise_cranelift_regions() {
     use polytime_compiler::{
@@ -836,7 +865,12 @@ fn explicit_cost_epochs_invalidate_and_recompile_precise_cranelift_regions() {
     .unwrap();
     let mut optimizer = RuntimeOptimizer::new();
 
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
     assert_eq!(executor.region_executor().compile_count(), 1);
     assert_eq!(executor.region_executor().cached_regions(), 1);
 
@@ -868,7 +902,12 @@ fn explicit_cost_epochs_invalidate_and_recompile_precise_cranelift_regions() {
         .unwrap();
     assert_eq!(fallback.invalidated_regions(), 1);
     assert_eq!(executor.region_executor().cached_regions(), 0);
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
     assert_eq!(executor.last_stats().fallback_regions, 1);
     assert_eq!(executor.region_executor().compile_count(), 1);
 
@@ -896,7 +935,12 @@ fn explicit_cost_epochs_invalidate_and_recompile_precise_cranelift_regions() {
         .unwrap();
     assert_eq!(native_update.newest_sequence(), 0);
     assert_eq!(native_update.invalidated_regions(), 1);
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
     assert_eq!(executor.last_stats().offloaded_regions, 1);
     assert_eq!(executor.region_executor().compile_count(), 2);
 
@@ -912,7 +956,12 @@ fn explicit_cost_epochs_invalidate_and_recompile_precise_cranelift_regions() {
         .unwrap();
     assert_eq!(same_plan.invalidated_regions(), 0);
     assert_eq!(executor.region_executor().cached_regions(), 1);
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
     assert_eq!(executor.region_executor().compile_count(), 2);
 
     let mut generation_model = model.clone();
@@ -935,7 +984,12 @@ fn explicit_cost_epochs_invalidate_and_recompile_precise_cranelift_regions() {
     assert_eq!(generation.invalidated_regions(), 1);
     assert_eq!(executor.region_executor().cached_regions(), 1);
     assert_eq!(executor.region_executor().compile_count(), 3);
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
     assert!(executor.preparations().iter().any(|preparation| {
         preparation.target == native
             && preparation.candidates.iter().any(|candidate| {

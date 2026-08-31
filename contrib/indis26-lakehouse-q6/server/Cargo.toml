@@ -32,10 +32,10 @@ clap = { version = "=4.6", features = [
     "usage",
 ] }
 polytime-host = { path = "../../polytime-host", optional = true, features = [
-    "runtime",
+    "host-linux",
 ] }
 polytime-runtime = { path = "../../polytime-runtime", optional = true, features = [
-    "portable",
+    "runtime-portable",
 ] }
 serde = { version = "=1.0.228", default-features = false, optional = true, features = [
     "derive",

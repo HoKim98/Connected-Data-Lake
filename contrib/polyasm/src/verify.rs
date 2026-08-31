@@ -254,11 +254,11 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
         return Err(Error::module(ErrorKind::InvalidSection));
     }
 
-    for (index, (function, pulley)) in
+    for (index, (function, portable)) in
         module.functions().iter().zip(image.functions()).enumerate()
     {
         let error = |kind| Error::instruction(kind, index as u32, 0);
-        if function.name() != pulley.name() {
+        if function.name() != portable.name() {
             return Err(error(ErrorKind::InvalidType));
         }
 
@@ -266,7 +266,8 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
             function.code().iter().enumerate().find(|(_, instruction)| {
                 instruction.opcode == Opcode::PortableFallback
             });
-        let signature_matches = portable_signature_matches(function, pulley);
+        let signature_matches =
+            portable_signature_matches(function, portable);
         let opaque_internal = !signature_matches
             && fallback.is_some()
             && function.params().is_empty()
@@ -975,7 +976,7 @@ mod tests {
     }
 
     #[test]
-    fn rejects_legacy_pulley_public_execution_authority() {
+    fn rejects_legacy_interchange_public_execution_authority() {
         let mut module = Module::new(1);
         module.push_function(Function::new(
             "entry",

@@ -1,6 +1,6 @@
 #![no_std]
 
-#[cfg(feature = "runtime")]
+#[cfg(feature = "host-linux")]
 extern crate alloc;
 
 /// Declares one fixed aligned guest memory for a host test module.
@@ -8,7 +8,7 @@ extern crate alloc;
 /// Every host test drives the same `PortableGuestMemory` over one inline
 /// array, so the bounds and out-of-bounds reporting stay described exactly
 /// once and a module varies only its byte length.
-#[cfg(all(feature = "runtime", test))]
+#[cfg(all(feature = "host-linux", test))]
 macro_rules! fixed_test_memory {
     ($name:ident, $bytes:literal) => {
         #[repr(align(8))]
@@ -87,7 +87,7 @@ macro_rules! fixed_test_memory {
 ///
 /// Both hosted providers expose the wider numeric `wasm-direct-core` table by
 /// delegating to their own portable half, so that delegation is written once.
-#[cfg(feature = "runtime")]
+#[cfg(feature = "host-linux")]
 macro_rules! portable_host_override {
     () => {
         #[inline]
@@ -95,7 +95,7 @@ macro_rules! portable_host_override {
             PortableHost::supports(self, id)
         }
 
-        #[inline]
+        #[inline(always)]
         fn portable_call(
             &mut self,
             id: Id,
@@ -106,13 +106,29 @@ macro_rules! portable_host_override {
         ) -> ::polytime_runtime::Result<u64> {
             PortableHost::call(self, id, args, memory, function, pc)
         }
+
+        #[inline(always)]
+        unsafe fn portable_call_admitted(
+            &mut self,
+            id: Id,
+            args: &[u64],
+            memory: &mut dyn PortableGuestMemory,
+            function: u32,
+            pc: u32,
+        ) -> ::polytime_runtime::Result<u64> {
+            unsafe {
+                PortableHost::call_admitted(
+                    self, id, args, memory, function, pc,
+                )
+            }
+        }
     };
 }
 
-#[cfg(feature = "runtime")]
+#[cfg(feature = "host-linux")]
 mod core_host;
 mod error;
 
-#[cfg(feature = "runtime")]
+#[cfg(feature = "host-linux")]
 pub use self::core_host::{CoreAbi, CorePortableHost, UnavailableCoreAbi};
 pub use self::error::map_result;

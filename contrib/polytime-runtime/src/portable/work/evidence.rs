@@ -1,6 +1,6 @@
 //! Exact preparation, route, backend, and global-plan evidence joins.
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use crate::ExecutionIdentity;
 
 use crate::portable::work::{
@@ -13,7 +13,7 @@ use crate::portable::work::{
 };
 
 /// Actual target activity accumulated by one work lifecycle.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkExecutionEvidence {
     pub(crate) backend: Vec<BackendExecution>,
@@ -23,7 +23,7 @@ pub struct WorkExecutionEvidence {
 }
 
 /// One immutable preparation/execution/backend epoch for a role invocation.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkInvocationEvidence {
     pub(crate) backend: Vec<BackendExecution>,
@@ -38,7 +38,7 @@ pub struct WorkInvocationEvidence {
 }
 
 /// Actual selected-plan completion counts accumulated by one work lifecycle.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
 pub struct WorkExecutionSummary {
     /// Completed Linux-kernel eBPF/XDP regions.
@@ -52,14 +52,14 @@ pub struct WorkExecutionSummary {
 }
 
 /// Maximum bytes in one exact host-visible workload result.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 pub const MAX_WORK_OUTPUT_BYTES: usize = 32;
 
 /// Typed exact identity of one host-visible workload result.
 ///
 /// The result value itself is the identity: nothing is summarized, so two
 /// results join only when their type and every byte are equal.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct WorkOutputIdentity {
     kind: WorkOutputKind,
@@ -68,7 +68,7 @@ pub struct WorkOutputIdentity {
 }
 
 /// Domain tag preventing equal bytes with different result types from joining.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WorkOutputKind {
     Bytes,
@@ -78,7 +78,7 @@ pub enum WorkOutputKind {
 }
 
 /// One actual completed lane joined to its coordinator identity.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct WorkLaneReceipt {
     identity: ExecutionIdentity,
@@ -86,7 +86,7 @@ pub struct WorkLaneReceipt {
 }
 
 /// Verified same-artifact, four-lane workload output/oracle join.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkOutputReceipt {
     lanes: Vec<WorkLaneReceipt>,
@@ -97,7 +97,7 @@ pub struct WorkOutputReceipt {
 }
 
 /// Verified same-artifact output/oracle join over one selected production plan.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkSelectedOutputReceipt {
     executions: Vec<WorkSelectedExecutionReceipt>,
@@ -107,7 +107,7 @@ pub struct WorkSelectedOutputReceipt {
 }
 
 /// Runtime-owned engine classification for one selected completion.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum WorkSelectedExecutionEngine {
     EbpfKernel,
@@ -119,7 +119,7 @@ pub enum WorkSelectedExecutionEngine {
 }
 
 /// One completed selected backend event in canonical receipt order.
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WorkSelectedExecutionReceipt {
     pub(crate) completion_sequence: u64,
@@ -127,7 +127,7 @@ pub struct WorkSelectedExecutionReceipt {
     pub(crate) event: BackendExecution,
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl Default for WorkExecutionEvidence {
     fn default() -> Self {
         Self {
@@ -139,7 +139,7 @@ impl Default for WorkExecutionEvidence {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl Default for WorkInvocationEvidence {
     fn default() -> Self {
         Self {
@@ -156,7 +156,7 @@ impl Default for WorkInvocationEvidence {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl fmt::Display for WorkExecutionSummary {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -167,7 +167,7 @@ impl fmt::Display for WorkExecutionSummary {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl WorkOutputIdentity {
     fn typed(kind: WorkOutputKind, bytes: &[u8]) -> Option<Self> {
         if bytes.len() > MAX_WORK_OUTPUT_BYTES {
@@ -233,7 +233,7 @@ impl WorkOutputIdentity {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl fmt::Display for WorkOutputIdentity {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let kind = match self.kind {
@@ -250,7 +250,7 @@ impl fmt::Display for WorkOutputIdentity {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl WorkLaneReceipt {
     #[inline]
     pub const fn identity(self) -> ExecutionIdentity {
@@ -263,7 +263,7 @@ impl WorkLaneReceipt {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl WorkOutputReceipt {
     #[inline]
     pub fn lanes(&self) -> &[WorkLaneReceipt] {
@@ -291,7 +291,7 @@ impl WorkOutputReceipt {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl WorkSelectedOutputReceipt {
     /// Returns every completed backend event in canonical receipt order.
     #[inline]
@@ -315,7 +315,7 @@ impl WorkSelectedOutputReceipt {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl WorkSelectedExecutionReceipt {
     /// Returns the runtime-owned order among completed backend events.
     #[inline]
@@ -342,7 +342,7 @@ impl WorkSelectedExecutionReceipt {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl WorkExecutionEvidence {
     /// Returns actual target invocations accumulated by completed role calls.
     #[inline]
@@ -560,7 +560,7 @@ impl WorkExecutionEvidence {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl WorkInvocationEvidence {
     /// Returns target invocations belonging exclusively to this role call.
     #[inline]
@@ -986,7 +986,7 @@ impl WorkInvocationEvidence {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn demand_evidence_matches(
     placement: &GlobalPlacementEvidence,
     roots: &[DemandRoot],
@@ -1052,7 +1052,7 @@ fn demand_evidence_matches(
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn availability_reason_matches(
     candidate: &CandidateAvailability,
 ) -> Option<()> {
@@ -1097,7 +1097,7 @@ fn availability_reason_matches(
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 const fn lane_scope(lane: ExecutionLane, target: &Target) -> ExecutionScope {
     match lane {
         ExecutionLane::EbpfKernel => ExecutionScope::LinuxKernel,
@@ -1113,7 +1113,7 @@ const fn lane_scope(lane: ExecutionLane, target: &Target) -> ExecutionScope {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn preparation_matches(
     prepared: &RegionPreparation,
     execution: &RegionExecution,
@@ -1128,7 +1128,7 @@ fn preparation_matches(
         && prepared.target == execution.target
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn backend_matches(
     event: &BackendExecution,
     execution: &RegionExecution,
@@ -1147,7 +1147,7 @@ fn backend_matches(
         && event.target == execution.target
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn fallback_matches(
     event: &BackendExecution,
     execution: &RegionExecution,
@@ -1170,7 +1170,7 @@ fn fallback_matches(
         && event.target == Target::Wasm
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn consume_backend(
     backend: &[BackendExecution],
     cursor: &mut usize,
@@ -1186,7 +1186,7 @@ fn consume_backend(
     true
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn completed_lane_receipt(event: &BackendExecution) -> Option<WorkLaneReceipt> {
     if !event.completed {
         return None;
@@ -1253,7 +1253,7 @@ pub(super) fn completion_sequence(index: u128) -> Result<u64> {
     u64::try_from(index).map_err(|_| invalid())
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn selected_execution_engine(
     event: &BackendExecution,
 ) -> Result<WorkSelectedExecutionEngine> {

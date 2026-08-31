@@ -2,18 +2,12 @@
 
 extern crate alloc;
 
-mod abi;
 mod container;
-mod decode;
-mod hostcall;
-mod lane;
-mod link;
-#[cfg(feature = "interpreter")]
-mod machine;
-mod memory;
-#[cfg(feature = "portable-jit")]
-mod native;
 mod work;
+
+pub(crate) use ::polytime_portable::portable::{
+    decode, hostcall, lane, link, memory,
+};
 
 use alloc::vec::Vec;
 use core::ops::Range;
@@ -33,7 +27,7 @@ use self::{
     memory::{Memory, private_stack_pages},
 };
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 pub use self::work::{
     WorkDemand, WorkExecutionEvidence, WorkExecutionSummary,
     WorkInvocationEvidence, WorkLaneReceipt, WorkOutputIdentity,
@@ -76,14 +70,21 @@ pub struct PortableArtifact {
     /// leaves, since no instruction of the image mentions its entries.
     addressed: Vec<u32>,
     /// Whether placement withholds a lane that has shown no region telemetry.
+    ///
+    /// A decoded artifact carries the withholding on. Off is the comparison
+    /// mode an engine measured against one that compiles unconditionally is
+    /// given, and it lets a zero-cost lane be placed on before it has
+    /// reported anything, so it is named by the caller that wants it and is
+    /// never what a plain `.poly` receives.
     region_telemetry: bool,
     /// The compiled bodies of every declared entry point, once prepared.
     ///
     /// Shared by every clone of this artifact and by every instance made
     /// from it: nothing a preparation emits belongs to one instance, so
     /// compiling per instance would repeat work whose result is identical.
-    #[cfg(feature = "portable-jit")]
-    prepared: Option<::alloc::sync::Arc<native::Prepared>>,
+    #[cfg(feature = "runtime-jit")]
+    prepared:
+        Option<::alloc::sync::Arc<::polytime_jit::portable::native::Prepared>>,
 }
 
 impl PortableArtifact {
@@ -92,6 +93,30 @@ impl PortableArtifact {
         let container::ExecutableContainer { header, sections } =
             container::decode(bytes)?;
         Self::from_sections(header, &sections)
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    pub fn compile_object(
+        &self,
+        namespace: &str,
+        name: &str,
+        limits: Limits,
+    ) -> Result<::polytime_jit::portable::aot::AotObject> {
+        let starts: ::alloc::vec::Vec<u32> = self
+            .program
+            .records()
+            .filter_map(|record| self.program.function_by_record(record))
+            .map(|function| function.start)
+            .collect();
+        ::polytime_jit::portable::aot::compile_object(
+            &self.program,
+            &self.read_only,
+            &self.addressed,
+            &starts,
+            limits,
+            namespace,
+            name,
+        )
     }
 
     pub(crate) fn for_domain(module: &Module) -> Result<Option<Self>> {
@@ -146,10 +171,10 @@ impl PortableArtifact {
             lane: PortableLane::default(),
             lifecycle,
             pages,
-            region_telemetry: false,
+            region_telemetry: true,
             program,
             read_only,
-            #[cfg(feature = "portable-jit")]
+            #[cfg(feature = "runtime-jit")]
             prepared: None,
         })
     }
@@ -188,7 +213,6 @@ impl PortableArtifact {
             addressed: self.addressed.clone(),
             entry: self.entry,
             host,
-            lane: self.lane,
             memory: Memory::new(
                 memory,
                 self.pages,
@@ -196,9 +220,12 @@ impl PortableArtifact {
                 &self.read_only,
             )?,
             program: self.program.clone(),
+            #[cfg(feature = "runtime-jit")]
+            prepared: None,
         })
     }
 
+    #[inline(always)]
     pub(crate) fn invoke_domain_record<M, H>(
         &self,
         memory: &mut Memory<M>,
@@ -206,42 +233,42 @@ impl PortableArtifact {
         record: u32,
         args: &[u64],
         limits: Limits,
+        validated: &mut bool,
     ) -> Result<(u64, u64)>
     where
         M: FixedMemory,
         H: crate::Host,
     {
-        let entry = self
+        let function = self
             .program
             .function_by_record(record)
-            .map(|function| function.start)
             .ok_or_else(invalid)?;
+        let entry = function.start;
         let mut host = HostAdapter::new(host);
-        self.validate_host(&host)?;
-        // A prepared entry point is entered directly. Nothing here compiles:
-        // that already happened when the guest was instantiated, which is
-        // what the requirement to start compiled, loaded and instantiated
-        // means. A preparation that does not serve this caller is not reused
-        // -- the budget flag and the two shim addresses are baked into the
-        // bodies, so a mismatch is answered by the uncached path rather than
-        // by running bodies emitted for someone else.
-        #[cfg(feature = "portable-jit")]
-        if self.lane == PortableLane::Native
-            && let Some(prepared) = self.prepared.as_deref()
-            && prepared.serves::<M, HostAdapter<&mut H>>(limits)
-            && let Some(compiled) = prepared.entry(entry)
+        if !*validated {
+            self.validate_host(&host)?;
+            *validated = true;
+        }
+        #[cfg(feature = "runtime-jit")]
         {
-            let compiled = compiled.as_ref().map_err(|error| *error)?;
-            let function = self
-                .program
-                .function_by_record(record)
-                .ok_or_else(invalid)?;
-            return native::enter(
+            let prepared = self
+                .prepared
+                .as_deref()
+                .ok_or_else(|| unprepared(record, entry))?;
+            if !prepared.serves::<M, HostAdapter<&mut H>>(limits) {
+                return Err(unprepared(record, entry));
+            }
+            let compiled = prepared
+                .entry(entry)
+                .ok_or_else(|| unprepared(record, entry))?
+                .as_ref()
+                .map_err(|error| *error)?;
+            return ::polytime_jit::portable::native::enter(
                 compiled, function, memory, &mut host, entry, args, limits,
             );
         }
+        #[cfg(not(feature = "runtime-jit"))]
         retire(
-            self.lane,
             &self.program,
             memory,
             &mut host,
@@ -286,7 +313,7 @@ impl PortableArtifact {
     pub fn set_lane(&mut self, lane: PortableLane) -> Result<()> {
         self.lane = lane.compiled()?;
         // Bodies emitted for one lane say nothing about another.
-        #[cfg(feature = "portable-jit")]
+        #[cfg(feature = "runtime-jit")]
         {
             self.prepared = None;
         }
@@ -305,7 +332,7 @@ impl PortableArtifact {
     /// reaches the guest through [`HostAdapter`], so that -- and not the
     /// caller's own host -- is the type the emitted shims are monomorphized
     /// for, and the type this preparation must be keyed by.
-    #[cfg(feature = "portable-jit")]
+    #[cfg(feature = "runtime-jit")]
     pub(crate) fn prepare_domain_lane<M, H>(
         &mut self,
         entries: &[u32],
@@ -315,10 +342,6 @@ impl PortableArtifact {
         M: FixedMemory,
         H: crate::Host,
     {
-        if self.lane != PortableLane::Native {
-            self.prepared = None;
-            return Ok(());
-        }
         // The caller names its lifecycle roles by record, which is what
         // `invoke_record` takes; a preparation is keyed by the linked program
         // counter that record starts at, which is what `invoke_domain_record`
@@ -334,8 +357,8 @@ impl PortableArtifact {
             .filter_map(|record| self.program.function_by_record(*record))
             .map(|function| function.start)
             .collect();
-        self.prepared =
-            Some(::alloc::sync::Arc::new(native::prepare_entries::<
+        self.prepared = Some(::alloc::sync::Arc::new(
+            ::polytime_jit::portable::native::prepare_entries::<
                 M,
                 HostAdapter<&mut H>,
             >(
@@ -344,8 +367,32 @@ impl PortableArtifact {
                 &self.addressed,
                 &starts,
                 limits,
-            )));
+            ),
+        ));
         Ok(())
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    pub(crate) fn fast_domain_entry<M, H>(
+        &self,
+        record: u32,
+        limits: Limits,
+    ) -> Option<(::polytime_jit::portable::native::Entry, bool)>
+    where
+        M: FixedMemory,
+        H: crate::Host,
+    {
+        let function = self.program.function_by_record(record)?;
+        let prepared = self.prepared.as_deref()?;
+        if !prepared.serves::<M, HostAdapter<&mut H>>(limits) {
+            return None;
+        }
+        let compiled = prepared.entry(function.start)?.as_ref().ok()?;
+        let entry = ::polytime_jit::portable::native::Entry::of(
+            compiled, function, limits,
+        )
+        .ok()?;
+        Some((entry, compiled.enforced()))
     }
 
     /// Returns the lane every linked function of this artifact retires on.
@@ -398,10 +445,11 @@ pub struct PortableInstance<M, H> {
     addressed: Vec<u32>,
     entry: Option<u32>,
     host: H,
-    /// The lane inherited from the artifact this instance was made from.
-    lane: PortableLane,
     memory: Memory<M>,
     program: Program,
+    #[cfg(feature = "runtime-jit")]
+    prepared:
+        Option<::alloc::sync::Arc<::polytime_jit::portable::native::Prepared>>,
 }
 
 impl<M, H> PortableInstance<M, H>
@@ -428,17 +476,7 @@ where
         limits: Limits,
     ) -> Result<u64> {
         let entry = self.entry.ok_or_else(invalid)?;
-        retire(
-            self.lane,
-            &self.program,
-            &mut self.memory,
-            &mut self.host,
-            &self.addressed,
-            entry,
-            args,
-            limits,
-        )
-        .map(|(value, _)| value)
+        self.run(entry, args, limits).map(|(value, _)| value)
     }
 
     fn invoke_record(
@@ -452,8 +490,41 @@ where
             .function_by_record(record)
             .map(|function| function.start)
             .ok_or_else(invalid)?;
+        self.run(entry, args, limits).map(|(value, _)| value)
+    }
+
+    fn run(
+        &mut self,
+        entry: u32,
+        args: &[u64],
+        limits: Limits,
+    ) -> Result<(u64, u64)> {
+        #[cfg(feature = "runtime-jit")]
+        {
+            let compiled = *self
+                .prepared
+                .as_deref()
+                .filter(|prepared| prepared.serves::<M, H>(limits))
+                .and_then(|prepared| prepared.entry(entry))
+                .ok_or_else(|| unprepared(u32::MAX, entry))?
+                .as_ref()
+                .map_err(|error| *error)?;
+            let function = self
+                .program
+                .function_by_record(compiled.record())
+                .ok_or_else(invalid)?;
+            return ::polytime_jit::portable::native::enter(
+                &compiled,
+                function,
+                &mut self.memory,
+                &mut self.host,
+                entry,
+                args,
+                limits,
+            );
+        }
+        #[cfg(not(feature = "runtime-jit"))]
         retire(
-            self.lane,
             &self.program,
             &mut self.memory,
             &mut self.host,
@@ -462,7 +533,86 @@ where
             args,
             limits,
         )
-        .map(|(value, _)| value)
+    }
+
+    /// Compiles every entry point this instance will ever be called at.
+    ///
+    /// Called once, before the first call, and never again: nothing on the
+    /// measured path compiles, and an entry point this did not reach is
+    /// refused there rather than compiled there.
+    #[cfg(feature = "runtime-jit")]
+    pub(crate) fn prepare(
+        &mut self,
+        records: &[u32],
+        limits: Limits,
+    ) -> Result<()> {
+        let mut starts: Vec<u32> = records
+            .iter()
+            .filter_map(|record| self.program.function_by_record(*record))
+            .map(|function| function.start)
+            .collect();
+        if let Some(entry) = self.entry {
+            starts.push(entry);
+        }
+        self.prepared = Some(::alloc::sync::Arc::new(
+            ::polytime_jit::portable::native::prepare_entries::<M, H>(
+                &self.program,
+                self.memory.read_only_ranges(),
+                &self.addressed,
+                &starts,
+                limits,
+            ),
+        ));
+        Ok(())
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    pub(crate) fn fast_entry(
+        &mut self,
+        record: u32,
+        frame: &mut ::polytime_jit::portable::native::Frame,
+        limits: Limits,
+    ) -> Option<::polytime_jit::portable::native::Entry> {
+        let (entry, enforced) = {
+            let function = self.program.function_by_record(record)?;
+            let start = function.start;
+            let compiled = self
+                .prepared
+                .as_deref()
+                .filter(|prepared| prepared.serves::<M, H>(limits))
+                .and_then(|prepared| prepared.entry(start))?
+                .as_ref()
+                .ok()?;
+            let entry = ::polytime_jit::portable::native::Entry::of(
+                compiled, function, limits,
+            )
+            .ok()?;
+            (entry, compiled.enforced())
+        };
+        frame.bind(&mut self.memory, enforced, limits).ok()?;
+        Some(entry)
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    #[inline(always)]
+    pub(crate) fn invoke_fast(
+        &mut self,
+        entry: ::polytime_jit::portable::native::Entry,
+        frame: &mut ::polytime_jit::portable::native::Frame,
+        args: &[u64; ::polytime_jit::portable::native::MAX_ENTRY_ARGUMENTS],
+        limits: Limits,
+    ) -> Result<u64> {
+        let outcome = unsafe {
+            ::polytime_jit::portable::native::call(
+                frame,
+                entry,
+                &mut self.memory,
+                &mut self.host,
+                args,
+                limits.fuel,
+            )
+        };
+        outcome.map(|(bits, _)| bits)
     }
 
     /// Returns the fixed, permission-checked guest-memory view.
@@ -478,17 +628,29 @@ where
     }
 }
 
-/// Retires one linked function on the named lane.
-///
-/// Both lanes are compiled independently, so this is the one place an absent
-/// lane becomes a refusal. Nothing here can answer a lane request with the
-/// other lane: a measurement that did is a measurement of the wrong engine.
+#[cfg(not(any(feature = "runtime-interpreter", feature = "runtime-jit")))]
 fn retire<M, H>(
-    lane: PortableLane,
+    _program: &Program,
+    _memory: &mut Memory<M>,
+    _host: &mut H,
+    _addressed: &[u32],
+    entry: u32,
+    _args: &[u64],
+    _limits: Limits,
+) -> Result<(u64, u64)>
+where
+    M: FixedMemory,
+    H: PortableHost,
+{
+    Err(Error::new(ErrorKind::LaneUnavailable, u32::MAX, entry))
+}
+
+#[cfg(all(feature = "runtime-interpreter", not(feature = "runtime-jit")))]
+fn retire<M, H>(
     program: &Program,
     memory: &mut Memory<M>,
     host: &mut H,
-    addressed: &[u32],
+    _addressed: &[u32],
     entry: u32,
     args: &[u64],
     limits: Limits,
@@ -497,30 +659,9 @@ where
     M: FixedMemory,
     H: PortableHost,
 {
-    // Each refusing arm is conditioned on the *other* lane existing, so a
-    // build that carries neither lane has no arm for either variant and fails
-    // to compile with `E0004` rather than linking a binary whose every call
-    // refuses at run time. A lane switched off is a measurement that was
-    // never taken, and that has to be visible where the switch is thrown.
-    match lane.compiled()? {
-        #[cfg(feature = "interpreter")]
-        PortableLane::Interpreter => self::machine::invoke_remaining(
-            program, memory, host, entry, args, limits,
-        ),
-        #[cfg(all(not(feature = "interpreter"), feature = "portable-jit"))]
-        PortableLane::Interpreter => Err(unavailable()),
-        #[cfg(feature = "portable-jit")]
-        PortableLane::Native => self::native::invoke_remaining(
-            program, memory, host, addressed, entry, args, limits,
-        ),
-        #[cfg(all(not(feature = "portable-jit"), feature = "interpreter"))]
-        PortableLane::Native => Err(unavailable()),
-    }
-}
-
-#[inline]
-fn unavailable() -> Error {
-    Error::new(ErrorKind::LaneUnavailable, u32::MAX, u32::MAX)
+    ::polytime_interpreter::portable::machine::invoke_remaining(
+        program, memory, host, entry, args, limits,
+    )
 }
 
 fn validate_host_calls(program: &Program, imports: &[Id]) -> Result<()> {
@@ -535,6 +676,12 @@ fn validate_host_calls(program: &Program, imports: &[Id]) -> Result<()> {
 #[inline]
 fn invalid() -> Error {
     Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
+}
+
+#[cfg(feature = "runtime-jit")]
+#[inline]
+fn unprepared(record: u32, entry: u32) -> Error {
+    Error::new(ErrorKind::LaneUnavailable, record, entry)
 }
 
 #[cfg(test)]
@@ -719,7 +866,7 @@ mod tests {
     /// numbers are `u32`, a small record number is a plausible counter, and
     /// a preparation keyed by the wrong one is answered by silence rather
     /// than by a refusal.
-    #[cfg(feature = "portable-jit")]
+    #[cfg(feature = "runtime-jit")]
     fn two_record_module() -> Module {
         let mut module = Module::new(1);
         for index in 0..2 {
@@ -763,7 +910,7 @@ mod tests {
         module
     }
 
-    #[cfg(feature = "portable-jit")]
+    #[cfg(feature = "runtime-jit")]
     #[test]
     fn a_prepared_role_is_keyed_by_its_start_counter_not_its_record() {
         // The caller names its lifecycle roles by record, and

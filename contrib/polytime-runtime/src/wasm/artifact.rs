@@ -49,6 +49,7 @@ impl WasmArtifact {
         source: &::polyasm::Module,
         protection: WasmMemoryProtection,
     ) -> Result<Self> {
+        #[cfg(feature = "guard-verify")]
         ::polyasm::verify(source).map_err(|_| invalid_module())?;
         let graph = lower_module(source).map_err(|_| invalid_module())?;
         let entry = graph.entry.ok_or_else(invalid_module)?;

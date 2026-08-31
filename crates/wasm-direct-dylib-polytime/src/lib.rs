@@ -6,12 +6,6 @@ extern crate std;
 mod abi;
 mod work;
 
-pub use self::abi::LinkedCoreAbi;
-pub use self::work::{
-    PolytimeWork, PolytimeWorkInstance, PolytimeWorkModule,
-    PolytimeWorkTemplate,
-};
-
 #[cfg(feature = "clap")]
 use alloc::string::String;
 use alloc::vec::Vec;
@@ -19,8 +13,90 @@ use core::fmt;
 use std::{fs, path::Path};
 
 use polytime_host::map_result;
-use polytime_runtime::{Limits, PortableLane, WorkDemand, Workload};
+use polytime_runtime::Limits;
 use wasm_direct_core::{default::TryDefault, result::Result};
+
+// Re-exported so a consumer can assert, at compile time, that the lane it
+// declared is the lane that was actually compiled: `is_compiled` reads
+// `polytime-runtime`'s own `cfg!`, which is the only place that knows.
+pub use polytime_runtime::PortableLane;
+
+pub use self::abi::LinkedCoreAbi;
+pub use self::work::{
+    PolytimeWork, PolytimeWorkInstance, PolytimeWorkModule,
+    PolytimeWorkTemplate,
+};
+
+#[cfg(feature = "runtime-jit")]
+pub fn compile_shared_object(
+    poly: &Path,
+    out: &Path,
+    namespace: &str,
+    name: &str,
+    limits: Limits,
+) -> Result<()> {
+    use std::process::Command;
+
+    let bytes = fs::read(poly)?;
+    let artifact = map_result(
+        ::polytime_runtime::PortableArtifact::decode(&bytes),
+    )?;
+    let emitted =
+        map_result(artifact.compile_object(namespace, name, limits))?;
+
+    let object = out.with_extension("o");
+    fs::write(&object, &emitted.object)?;
+
+    let embedded = out.with_extension("program.S");
+    let source = fs::canonicalize(poly)?;
+    fs::write(
+        &embedded,
+        ::alloc::format!(
+            "    .section .rodata\n\
+                 .globl polytime_aot_program\n\
+                 .balign 16\n\
+             polytime_aot_program:\n\
+                 .incbin \"{source}\"\n\
+             polytime_aot_program_end:\n\
+                 .globl polytime_aot_program_len\n\
+                 .balign 8\n\
+             polytime_aot_program_len:\n\
+                 .quad polytime_aot_program_end - polytime_aot_program\n\
+                 .section .note.GNU-stack,\"\",@progbits\n",
+            source = source.display(),
+        ),
+    )?;
+
+    let mut command = Command::new("cc");
+    command
+        .arg("-shared")
+        .arg("-fPIC")
+        .arg("-o")
+        .arg(out)
+        .arg(&object)
+        .arg(&embedded);
+    if let Ok(bridge) = ::std::env::var("POLYTIME_AOT_BRIDGE")
+        && !bridge.is_empty()
+    {
+        command.arg(&bridge);
+    }
+    let status = command
+        .arg("-Wl,-Bsymbolic")
+        .arg("-Wl,--unresolved-symbols=ignore-all")
+        .arg("-lpthread")
+        .arg("-ldl")
+        .arg("-lm")
+        .arg("-lrt")
+        .status()?;
+    if !status.success() {
+        ::wasm_direct_core::error::bail!(
+            InvalidData,
+            "failed to link {}: {status}",
+            out.display(),
+        )
+    }
+    Ok(())
+}
 
 /// A global Polytime work engine builder.
 #[derive(Copy, Clone, Debug)]
@@ -54,28 +130,6 @@ pub struct PolytimeEngineBuilder {
     )]
     fuel: u64,
 
-    /// Polytime guest heap-allocation call ceiling for one query.
-    #[cfg_attr(
-        feature = "clap",
-        arg(
-            long = "polytime-heap-alloc-calls",
-            env = "POLYTIME_HEAP_ALLOC_CALLS",
-            default_value_t = Self::default_heap_alloc_calls(),
-        )
-    )]
-    heap_alloc_calls: u64,
-
-    /// Polytime guest heap-deallocation call ceiling for one query.
-    #[cfg_attr(
-        feature = "clap",
-        arg(
-            long = "polytime-heap-dealloc-calls",
-            env = "POLYTIME_HEAP_DEALLOC_CALLS",
-            default_value_t = Self::default_heap_dealloc_calls(),
-        )
-    )]
-    heap_dealloc_calls: u64,
-
     /// Whether a guest may retire its instructions on the switch loop.
     ///
     /// A run that quietly drops from the Cranelift lane to the interpreter
@@ -96,57 +150,19 @@ pub struct PolytimeEngineBuilder {
     )]
     interpreter: bool,
 
-    /// Polytime guest Poll-role service ceiling for one query.
+    #[cfg(feature = "runtime-jit")]
     #[cfg_attr(
         feature = "clap",
         arg(
-            long = "polytime-poll-calls",
-            env = "POLYTIME_POLL_CALLS",
-            default_value_t = Self::default_poll_calls(),
+            long = "polytime-inline-instruction-limit",
+            env = "POLYTIME_JIT_INLINE_INSTRUCTION_LIMIT",
+            default_value_t = Self::default_inline_instruction_limit(),
         )
     )]
-    poll_calls: u64,
-
-    /// Polytime repeated-query count every placement is solved for.
-    #[cfg_attr(
-        feature = "clap",
-        arg(
-            long = "polytime-queries",
-            env = "POLYTIME_QUERIES",
-            default_value_t = Self::default_queries(),
-        )
-    )]
-    queries: u64,
-
-    /// Whether a lane must show region telemetry before it may be placed on.
-    ///
-    /// Wasmtime demands no telemetry before it compiles, so leaving this on by
-    /// default makes the two engines answer different questions: one is asked
-    /// to prove a lane was measured, the other is not. The default is
-    /// therefore off, and a caller who wants the telemetry-gated placement
-    /// asks for it.
-    #[cfg_attr(
-        feature = "clap",
-        arg(
-            long = "polytime-region-telemetry",
-            env = "POLYTIME_REGION_TELEMETRY",
-            default_value_t = Self::default_region_telemetry(),
-        )
-    )]
-    region_telemetry: bool,
+    inline_instruction_limit: usize,
 }
 
 impl PolytimeEngineBuilder {
-    /// The auditable authority every enforced demand bound is declared under.
-    ///
-    /// A guest reaches the host through `wasm-direct-core`, whose service work
-    /// is bounded per query rather than by request bytes, so the bound is a
-    /// fixed service budget rather than an affine byte equation.
-    const EQUATION_NAME: &'static str = "wasm-direct-service-budget";
-
-    /// The generation of [`Self::EQUATION_NAME`] this build enforces.
-    const EQUATION_VERSION: u32 = 1;
-
     /// The call-depth ceiling one guest invocation is held to.
     ///
     /// Wasmtime bounds a guest by its native stack rather than by a counted
@@ -164,58 +180,19 @@ impl PolytimeEngineBuilder {
         u64::MAX
     }
 
-    /// The sentinel that leaves one enforced demand ceiling unreachable.
-    ///
-    /// Wasmtime counts neither heap calls nor polls, so a reachable ceiling
-    /// is a cost this engine pays and the one it is placed beside does not.
-    /// The enforced limit is the ceiling multiplied by the declared query
-    /// count, so `build` spreads this sentinel over that count rather than
-    /// overflowing it.
-    const UNBOUNDED: u64 = u64::MAX;
-
-    #[inline]
-    const fn default_heap_alloc_calls() -> u64 {
-        Self::UNBOUNDED
-    }
-
-    #[inline]
-    const fn default_heap_dealloc_calls() -> u64 {
-        Self::UNBOUNDED
-    }
-
-    #[inline]
-    const fn default_poll_calls() -> u64 {
-        Self::UNBOUNDED
-    }
-
-    /// Returns one enforced ceiling that the declared queries cannot overflow.
-    #[inline]
-    const fn spread(calls: u64, queries: u64) -> u64 {
-        if calls == Self::UNBOUNDED && queries != 0 {
-            u64::MAX / queries
-        } else {
-            calls
-        }
-    }
-
     /// Whether the switch loop is offered when this build compiled it.
     ///
     /// A build without the `interpreter` feature has no switch loop to offer,
     /// so the default follows the build rather than contradicting it.
     #[inline]
     const fn default_interpreter() -> bool {
-        cfg!(feature = "interpreter")
+        cfg!(feature = "runtime-interpreter")
     }
 
+    #[cfg(feature = "runtime-jit")]
     #[inline]
-    const fn default_queries() -> u64 {
-        1
-    }
-
-    /// Whether placement withholds a lane that has shown no region telemetry.
-    #[inline]
-    const fn default_region_telemetry() -> bool {
-        false
+    const fn default_inline_instruction_limit() -> usize {
+        8
     }
 }
 
@@ -225,12 +202,9 @@ impl Default for PolytimeEngineBuilder {
         Self {
             call_depth: Self::default_call_depth(),
             fuel: Self::default_fuel(),
-            heap_alloc_calls: Self::default_heap_alloc_calls(),
-            heap_dealloc_calls: Self::default_heap_dealloc_calls(),
             interpreter: Self::default_interpreter(),
-            poll_calls: Self::default_poll_calls(),
-            queries: Self::default_queries(),
-            region_telemetry: Self::default_region_telemetry(),
+            #[cfg(feature = "runtime-jit")]
+            inline_instruction_limit: Self::default_inline_instruction_limit(),
         }
     }
 }
@@ -241,13 +215,14 @@ impl PolytimeEngineBuilder {
         let &Self {
             call_depth,
             fuel,
-            heap_alloc_calls,
-            heap_dealloc_calls,
             interpreter,
-            poll_calls,
-            queries,
-            region_telemetry,
+            #[cfg(feature = "runtime-jit")]
+            inline_instruction_limit,
         } = self;
+        #[cfg(feature = "runtime-jit")]
+        polytime_runtime::set_jit_inline_instruction_limit(
+            inline_instruction_limit,
+        );
         // A lane this build never compiled cannot be offered, and answering
         // the request on the other lane is exactly the substitution these
         // knobs exist to prevent.
@@ -258,13 +233,6 @@ impl PolytimeEngineBuilder {
         };
         map_result(lane.compiled())?;
         Ok(PolytimeEngine {
-            demand: WorkDemand::service_budget(
-                Self::EQUATION_NAME,
-                Self::EQUATION_VERSION,
-                Self::spread(poll_calls, queries),
-                Self::spread(heap_alloc_calls, queries),
-                Self::spread(heap_dealloc_calls, queries),
-            ),
             lane,
             // `consume_fuel` is off here exactly as it is off on the engine
             // this one is placed beside, and it is said once, as a flag. The
@@ -277,8 +245,6 @@ impl PolytimeEngineBuilder {
                 fuel,
                 metered: fuel != Self::default_fuel(),
             },
-            region_telemetry,
-            workload: Workload::queries(queries),
         })
     }
 }
@@ -290,11 +256,8 @@ impl PolytimeEngineBuilder {
 /// Nothing here binds a guest to the host's asynchronous runtime.
 #[derive(Copy, Clone, Debug)]
 pub struct PolytimeEngine {
-    demand: WorkDemand,
     lane: PortableLane,
     limits: Limits,
-    region_telemetry: bool,
-    workload: Workload,
 }
 
 impl TryDefault for PolytimeEngine {
@@ -305,28 +268,10 @@ impl TryDefault for PolytimeEngine {
 }
 
 impl PolytimeEngine {
-    /// Returns the enforced per-query demand bound every work is held to.
-    #[inline]
-    pub const fn demand(&self) -> WorkDemand {
-        self.demand
-    }
-
     /// Returns the lane every guest of this engine retires its work on.
     #[inline]
     pub const fn lane(&self) -> PortableLane {
         self.lane
-    }
-
-    /// Returns whether placement withholds a lane with no region telemetry.
-    #[inline]
-    pub const fn region_telemetry(&self) -> bool {
-        self.region_telemetry
-    }
-
-    /// Returns the repeated-query workload every placement is solved for.
-    #[inline]
-    pub const fn workload(&self) -> Workload {
-        self.workload
     }
 
     /// Creates a new [`PolytimeWorkModule`] with given file.

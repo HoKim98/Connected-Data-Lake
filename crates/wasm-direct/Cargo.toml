@@ -20,7 +20,7 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["bench", "dylib-full", "interpreter", "tracing"]
+default = ["bench", "dylib-full", "runtime-jit", "tracing"]
 full = [
     "bench",
     "builtins-extra",
@@ -48,8 +48,8 @@ bench-http = ["dep:dynstat", "dep:httparse", "dep:jiff", "dep:wasm-direct-s3v4"]
 builtins-extra = ["wasm-direct-core/builtins-extra"]
 
 # Compatibility / Polytime
-interpreter = ["wasm-direct-dylib-polytime?/interpreter"]
-portable-jit = ["wasm-direct-dylib-polytime?/portable-jit"]
+runtime-interpreter = ["wasm-direct-dylib-polytime?/runtime-interpreter"]
+runtime-jit = ["wasm-direct-dylib-polytime?/runtime-jit"]
 
 # Compatibility / Wasmer
 wasmer-full = [

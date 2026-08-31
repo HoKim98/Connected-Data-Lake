@@ -1,13 +1,14 @@
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use crate::portable::work::{
     AdaptiveError, AdaptiveUpdate, BackendExecution, CandidateAvailability,
-    DemandRootProvenance, GlobalPlacementEvidence, LaneMeasurements,
+    DemandRootProvenance, ExecutionStats, GlobalPlacementEvidence,
+    LaneMeasurements,
     MeasuredDemandSnapshot, MetricStream, ModuleId, RegionExecution,
     RegionPreparation, WorkExecutionEvidence, WorkExecutionSummary,
     WorkInvocationEvidence, Workload, missing_demand_bounds,
 };
 use crate::portable::work::{
-    Arc, Error, ErrorKind, GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES,
+    Error, ErrorKind, GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES,
     GuestFutureLayout, GuestPoll, GuestWorkHandle, Layout, Limits, NO_LOCATION,
     Result, Role, Vec, Work, WorkEngine, WorkHost, c_void, invalid,
     numeric_overflow, ptr,
@@ -20,7 +21,7 @@ where
 {
     deallocated: bool,
     heap_alloc: u32,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     heap_dealloc: u32,
     host_finalized: bool,
     instance: WorkEngine<H>,
@@ -33,8 +34,14 @@ where
     /// The exact failure that produced the current `Trapped` lifecycle.
     trap: Option<Error>,
     work: Work,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
+    evidence_recording: bool,
+    #[cfg(feature = "compiler-graph")]
     evidence: WorkExecutionEvidence,
+    #[cfg(feature = "runtime-jit")]
+    frame: ::polytime_jit::portable::native::Frame,
+    #[cfg(feature = "runtime-jit")]
+    fast: [Option<Option<::polytime_jit::portable::native::Entry>>; 5],
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -45,14 +52,14 @@ enum Lifecycle {
     Trapped { live: bool },
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum CompletionDemand {
     Conservative,
     Measured,
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 enum CompletionRequirement {
     ConservativeOrMeasured,
@@ -82,7 +89,7 @@ where
         // first one runs. A role a run never reaches is still a declared
         // entry point rather than dead code, and one that fails to compile
         // keeps its refusal until it is actually called.
-        #[cfg(feature = "portable-jit")]
+        #[cfg(feature = "runtime-jit")]
         instance.prepare_lane(
             &[
                 heap_alloc,
@@ -140,7 +147,7 @@ where
         Ok(Self {
             deallocated: false,
             heap_alloc,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             heap_dealloc,
             host_finalized: false,
             instance,
@@ -152,9 +159,25 @@ where
             state_virt,
             trap: None,
             work,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
+            evidence_recording: true,
+            #[cfg(feature = "compiler-graph")]
             evidence: WorkExecutionEvidence::default(),
+            #[cfg(feature = "runtime-jit")]
+            frame: ::polytime_jit::portable::native::Frame::new(),
+            #[cfg(feature = "runtime-jit")]
+            fast: [None; 5],
         })
+    }
+
+    #[cfg(feature = "compiler-graph")]
+    pub fn set_execution_evidence(&mut self, enabled: bool) {
+        self.evidence_recording = enabled;
+        self.instance.set_execution_evidence(enabled);
+        #[cfg(feature = "runtime-jit")]
+        {
+            self.fast = [None; 5];
+        }
     }
 
     /// Allocates an uninitialized host-visible region through the guest heap.
@@ -186,43 +209,49 @@ where
         self.instance.host_mut()
     }
 
+    #[cfg(feature = "compiler-graph")]
+    #[inline]
+    pub fn last_stats(&self) -> Option<ExecutionStats> {
+        self.instance.last_stats()
+    }
+
     /// Returns actual target invocations made by this work instance.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn backend_executions(&self) -> &[BackendExecution] {
         self.evidence.backend_executions()
     }
 
     /// Returns the currently committed executor-authoritative candidates.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn candidate_availability(&self) -> &[CandidateAvailability] {
         self.instance.candidate_availability()
     }
 
     /// Returns the currently committed exact global-placement evidence.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn placement_evidence(&self) -> Option<&GlobalPlacementEvidence> {
         self.instance.placement_evidence()
     }
 
     /// Returns whether this work is the untimed portable profiling query.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn is_measured_bootstrap(&self) -> bool {
         self.instance.is_measured_bootstrap()
     }
 
     /// Returns the monotonically increasing committed guest-plan epoch.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn plan_epoch(&self) -> u64 {
         self.instance.plan_epoch()
     }
 
     /// Returns execution-authoritative graph-region records for this work.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn region_executions(&self) -> &[RegionExecution] {
         self.evidence.region_executions()
@@ -230,7 +259,7 @@ where
 
     /// Returns committed target preparations, including zero-demand deferred
     /// selections with `ready == false`, `scope == None`, and `visits == 0`.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn region_preparations(&self) -> &[RegionPreparation] {
         self.instance.region_preparations()
@@ -245,7 +274,7 @@ where
     /// each candidate's `region_telemetry`. A region no collector observed
     /// keeps its reference-only internal-Wasm candidate, so a lane changes
     /// only on measurements that actually arrived.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub fn refresh_placement<S>(
         &mut self,
         source: &mut S,
@@ -264,7 +293,7 @@ where
     }
 
     /// Atomically replans the complete guest for the next `Start` invocation.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub fn set_workload(
         &mut self,
         workload: Workload,
@@ -286,7 +315,7 @@ where
     /// returned summary includes the final Dealloc invocation evidence. A
     /// conservative single-query work is then reinitialized under the same
     /// plan with a fresh execution-enforced demand budget.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub fn complete_execution(&mut self) -> Result<WorkExecutionSummary> {
         self.complete_execution_inner(
             CompletionRequirement::ConservativeOrMeasured,
@@ -298,7 +327,7 @@ where
     /// Real guest Dealloc remains inside the measured lifecycle. This work is
     /// terminal afterwards and must be discarded before the caller publishes
     /// the epoch and constructs a fresh optimal instance.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub fn complete_lane_measurement(&mut self) -> Result<LaneMeasurements> {
         if self.lifecycle != Lifecycle::Ready
             || self.deallocated
@@ -320,7 +349,7 @@ where
     /// external heap calls), commits measured replanning atomically, and then
     /// allocates a fresh Unstarted state under the measured plan. `Drop` is
     /// never fabricated for a successfully completed future.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub fn complete_measured_bootstrap(
         &mut self,
     ) -> Result<(AdaptiveUpdate, MeasuredDemandSnapshot)> {
@@ -347,14 +376,14 @@ where
 
     /// Finalizes one optimized query and proves its roots and region visits
     /// are exactly the complete bootstrap profile used by the solver.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub fn complete_measured_execution(&mut self) -> Result<()> {
         self.complete_execution_inner(CompletionRequirement::Measured)
             .map(|_| ())
     }
 
     /// Returns the exact workload used by the currently committed guest plan.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn workload(&self) -> Option<Workload> {
         self.instance.workload()
@@ -367,7 +396,7 @@ where
     }
 
     /// Returns whether this instance retained graph-unit tier-one placement.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub const fn is_hybrid(&self) -> bool {
         self.instance.is_hybrid()
@@ -384,14 +413,14 @@ where
     }
 
     /// Returns lifecycle-accumulated execution evidence detached from the work.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn execution_evidence(&self) -> WorkExecutionEvidence {
         self.evidence.clone()
     }
 
     /// Returns the content identity of the exact loaded `.poly` bytes.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn module_id(&self) -> ModuleId {
         self.instance.module_id()
@@ -403,23 +432,70 @@ where
     /// Unlike [`Self::require_tier_one_execution`], this does not require an
     /// unselected tier-one lane to execute. A globally optimal plan may retain
     /// a candidate without selecting or preparing it.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn verify_execution_integrity(&self) -> Result<WorkExecutionSummary> {
         self.evidence.verify_integrity()
     }
 
     /// Fails closed unless this work actually completed every tier-one backend.
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub fn require_tier_one_execution(&self) -> Result<WorkExecutionSummary> {
         self.evidence.verify()
     }
 
+    #[cfg(all(test, feature = "runtime-jit"))]
+    pub(crate) fn compiled_fallback_entries(&self) -> usize {
+        self.instance.compiled_fallback_entries()
+    }
+
+    #[cfg(all(test, feature = "runtime-jit"))]
+    pub(crate) fn uses_compiled_role_entry(&mut self, role: Role) -> bool {
+        let slot = role as u8 as usize;
+        let function = self.work.function(role);
+        let resolved =
+            self.instance.fast_role(function, &mut self.frame, self.limits);
+        self.fast[slot] = Some(resolved);
+        resolved.is_some()
+    }
+
+    #[cfg(all(test, feature = "runtime-jit"))]
+    pub(crate) fn entered_compiled_role(&self, role: Role) -> bool {
+        matches!(self.fast[role as u8 as usize], Some(Some(_)))
+    }
+
     pub(super) fn invoke(&mut self, role: Role) -> Result<u64> {
-        #[cfg(feature = "compiler")]
+        #[cfg(feature = "runtime-jit")]
+        {
+            let slot = role as u8 as usize;
+            let function = self.work.function(role);
+            let cached = match self.fast[slot] {
+                Some(cached) => cached,
+                None => {
+                    let resolved = self.instance.fast_role(
+                        function,
+                        &mut self.frame,
+                        self.limits,
+                    );
+                    self.fast[slot] = Some(resolved);
+                    resolved
+                }
+            };
+            if let Some(entry) = cached {
+                let args = [u64::from(self.state_virt), 0, 0, 0];
+                return self.instance.invoke_fast(
+                    entry,
+                    &mut self.frame,
+                    function,
+                    &args,
+                    self.limits,
+                );
+            }
+        }
+        #[cfg(feature = "compiler-graph")]
         self.instance.validate_role(role)?;
-        #[cfg(feature = "compiler")]
+        #[cfg(feature = "compiler-graph")]
         let backend_before = self.instance.backend_executions().len();
         let function = self.work.function(role);
         let result = self.instance.invoke_record(
@@ -427,7 +503,7 @@ where
             &[u64::from(self.state_virt)],
             self.limits,
         );
-        #[cfg(feature = "compiler")]
+        #[cfg(feature = "compiler-graph")]
         self.record_execution(function, backend_before);
         result
     }
@@ -463,7 +539,7 @@ where
         result
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     fn complete_execution_inner(
         &mut self,
         requirement: CompletionRequirement,
@@ -507,7 +583,7 @@ where
         Ok(summary)
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     fn completion_demand(&self) -> Result<CompletionDemand> {
         let roots = self.instance.demand_roots();
         if roots.is_empty() {
@@ -529,7 +605,7 @@ where
         Err(missing_demand_bounds())
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     fn reinitialize(&mut self) -> Result<()> {
         let wire_layout =
             Layout::from_size_align(GUEST_LAYOUT_BYTES, GUEST_LAYOUT_ALIGN)
@@ -586,7 +662,7 @@ where
         Ok(())
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     fn reset_conservative_query(&mut self, workload: Workload) -> Result<()> {
         match &mut self.instance {
             WorkEngine::Hybrid(state) => {
@@ -596,8 +672,11 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     fn record_execution(&mut self, function: u32, backend_before: usize) {
+        if !self.evidence_recording {
+            return;
+        }
         // Availability is the same value for every invocation of one
         // committed plan, and a poll loop records one invocation per `Poll`,
         // so materializing it per invocation grew the host heap without
@@ -619,16 +698,8 @@ where
         // field that differs by construction on every invocation.
         let module_id = self.instance.module_id();
         let plan_epoch = self.instance.plan_epoch();
-        let candidate_availability = match self
-            .evidence
-            .invocations
-            .last()
-            .filter(|invocation| invocation.plan_epoch == plan_epoch)
-        {
-            Some(invocation) => Arc::clone(&invocation.candidate_availability),
-            None => Arc::from(self.instance.candidate_availability()),
-        };
-        let preparations = Arc::from(self.instance.region_preparations());
+        let candidate_availability = self.instance.candidate_availability_arc();
+        let preparations = self.instance.region_preparations_arc();
         let demand_roots = self.instance.demand_roots().to_vec();
         let placement = self.instance.placement_evidence().cloned();
         let backend = self.instance.backend_executions();
@@ -658,7 +729,7 @@ where
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 impl<H> AsRef<WorkExecutionEvidence> for PolytimeWork<H>
 where
     H: WorkHost,
@@ -666,6 +737,56 @@ where
     #[inline]
     fn as_ref(&self) -> &WorkExecutionEvidence {
         &self.evidence
+    }
+}
+
+impl<H> PolytimeWork<H>
+where
+    H: WorkHost,
+{
+    #[inline]
+    pub const fn state(&self) -> *mut c_void {
+        self.state_phy
+    }
+
+    #[inline]
+    pub const fn state_argument(&self) -> u64 {
+        self.state_virt as u64
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    pub unsafe fn direct_roles(
+        &mut self,
+        host_slot: *mut *mut (),
+    ) -> Option<(
+        ::polytime_jit::portable::native::Direct,
+        ::polytime_jit::portable::native::Direct,
+    )> {
+        let limits = self.limits;
+        let start = self.work.function(Role::Start);
+        let poll = self.work.function(Role::Poll);
+        let start = self.instance.direct_role(
+            start,
+            &mut self.frame,
+            limits,
+            host_slot,
+        )?;
+        let poll = self.instance.direct_role(
+            poll,
+            &mut self.frame,
+            limits,
+            host_slot,
+        )?;
+        Some((start, poll))
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    pub fn adopt_direct_lifecycle(&mut self, poll: GuestPoll) {
+        self.lifecycle = match poll {
+            GuestPoll::Pending => Lifecycle::Pending,
+            GuestPoll::Ready => Lifecycle::Ready,
+            GuestPoll::Trap => Lifecycle::Trapped { live: false },
+        };
     }
 }
 
@@ -695,7 +816,7 @@ where
             Lifecycle::Pending => GuestPoll::Pending,
             Lifecycle::Trapped { .. } => GuestPoll::Trap,
             Lifecycle::Unstarted | Lifecycle::Ready => {
-                #[cfg(feature = "compiler")]
+                #[cfg(feature = "compiler-graph")]
                 {
                     self.evidence = WorkExecutionEvidence::default();
                 }

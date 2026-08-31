@@ -3,7 +3,7 @@ use crate::{
         assert_automatic_scopes_exact, assert_compiler_markers_erased,
         assert_mixed_module, assert_no_wrapper_sidecar,
         assert_one_reachable_mixed_run, assert_single_cfg_macro_free_lib,
-        decode_pulley, is_direct_source_function,
+        decode_executable, is_direct_source_function,
         specialized_reinterpret_entry_block,
     },
     test_support::*,
@@ -135,11 +135,11 @@ pub fn polyasm_entry() -> u32 {
         .join(RUST_TARGET)
         .join("release/polyasm_current_static_selection.poly");
     let module = ::polyasm::decode(&fs::read(&artifact).unwrap()).unwrap();
-    let pulley = decode_pulley(&module);
+    let executable = decode_executable(&module);
     assert!(module.functions().iter().all(|function| {
         !function.name().contains("invoke_static_faster_on")
     }));
-    assert!(pulley.functions().iter().all(|function| {
+    assert!(executable.functions().iter().all(|function| {
         !function.name().contains("invoke_static_faster_on")
     }));
     // LANG rule 17: a static-clock comparison compiles one side. The rejected
@@ -192,8 +192,8 @@ pub fn polyasm_entry() -> u32 {
         1,
     );
 
-    let pulley_index = |item| {
-        let matches = pulley
+    let executable_index = |item| {
+        let matches = executable
             .functions()
             .iter()
             .enumerate()
@@ -201,12 +201,12 @@ pub fn polyasm_entry() -> u32 {
                 is_direct_source_function(function.name(), item)
             })
             .collect::<Vec<_>>();
-        assert_eq!(matches.len(), 1, "wrong Pulley functions for {item}");
+        assert_eq!(matches.len(), 1, "wrong executable functions for {item}");
         matches[0].0
     };
-    let selected = u32::try_from(pulley_index("selected_function")).unwrap();
-    let pulley_calls = |item| {
-        pulley.functions()[pulley_index(item)]
+    let selected = u32::try_from(executable_index("selected_function")).unwrap();
+    let executable_calls = |item| {
+        executable.functions()[executable_index(item)]
             .relocations()
             .iter()
             .filter(|relocation| {
@@ -216,9 +216,9 @@ pub fn polyasm_entry() -> u32 {
             .map(|relocation| relocation.target_index())
             .collect::<Vec<_>>()
     };
-    let calls = pulley_calls("choose_function");
+    let calls = executable_calls("choose_function");
     assert_eq!(calls, [selected]);
-    assert_eq!(pulley_calls("choose_closure").len(), 1);
+    assert_eq!(executable_calls("choose_closure").len(), 1);
 
     let mut run = Command::new(env!("CARGO_BIN_EXE_polytime"));
     run.arg("run").arg(&artifact);
@@ -378,7 +378,7 @@ pub(super) fn actual_target_recovers_multiple_debug_sources_as_one_executable_ru
                 instruction.opcode != ::polyasm::Opcode::PortableFallback
             })
         }),
-        "the simple multi-source graph unexpectedly needs Pulley fallback",
+        "the simple multi-source graph unexpectedly needs portable fallback",
     );
     let root_index = module
         .sources()
@@ -765,7 +765,7 @@ fn portable_only(
             .iter()
             .any(|(function, record)| *function == portable.0
                 && *record == portable.0 as i64),
-        "portable_only did not retain its authoritative Pulley fallback: {fallbacks:?}",
+        "portable_only did not retain its authoritative portable fallback: {fallbacks:?}",
     );
     assert_eq!(
         portable.1.params(),
@@ -782,11 +782,11 @@ fn portable_only(
         Some(::polyasm::ValueType::F64),
         "the domain fallback lost its f64 result signature",
     );
-    let pulley = decode_pulley(&module);
-    let portable_pulley = &pulley.functions()[portable.0];
-    assert_eq!(portable_pulley.name(), portable.1.name());
+    let executable = decode_executable(&module);
+    let portable_record = &executable.functions()[portable.0];
+    assert_eq!(portable_record.name(), portable.1.name());
     assert_eq!(
-        (portable_pulley.params(), portable_pulley.returns()),
+        (portable_record.params(), portable_record.returns()),
         (
             &[
                 AbiParam::normal(ScalarType::F32),
@@ -796,7 +796,7 @@ fn portable_only(
             ][..],
             &[AbiParam::normal(ScalarType::F64)][..],
         ),
-        "the linked Pulley record drifted from the mixed source signature",
+        "the linked executable record drifted from the mixed source signature",
     );
     let entry = &module.functions()[module.entry() as usize];
     assert!(entry.code().iter().all(|instruction| {
@@ -862,10 +862,14 @@ fn portable_only(
     }
     assert!(!recovered_source.contains("let wide"));
 
+    // The recovered entry retires through `portable::retire`, whose lane
+    // match is ungated, so a dependency naming no lane does not compile at
+    // all. The switch loop is named because it is the reference lane every
+    // recovered artifact must reproduce byte for byte.
     fs::write(
         recovered_package.join("Cargo.toml"),
         format!(
-            "[package]\nname = \"polyasm-recovered-release\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\npath = \"lib.rs\"\n\n[[bin]]\nname = \"run-recovered-release\"\npath = \"main.rs\"\n\n[dependencies]\npolytime-runtime = {{ path = {:?}, default-features = false }}\n\n[workspace]\n",
+            "[package]\nname = \"polyasm-recovered-release\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[lib]\npath = \"lib.rs\"\n\n[[bin]]\nname = \"run-recovered-release\"\npath = \"main.rs\"\n\n[dependencies]\npolytime-runtime = {{ path = {:?}, default-features = false, features = [\"interpreter\"] }}\n\n[workspace]\n",
             root.join("contrib/polytime-runtime"),
         ),
     )
@@ -1312,8 +1316,8 @@ pub fn polyasm_entry() -> u32 {
             )
         }))
         .unwrap();
-    let pulley = decode_pulley(&module);
-    assert_compiler_markers_erased(&module, &pulley);
+    let executable = decode_executable(&module);
+    assert_compiler_markers_erased(&module, &executable);
     let indices = |needle: &str| {
         module
             .functions()
@@ -1509,9 +1513,9 @@ pub fn polyasm_entry() -> u32 {
         "cross-crate entry lost its evidence-independent runtime result: {:?}",
         entry.code(),
     );
-    let pulley = decode_pulley(&module);
-    assert_compiler_markers_erased(&module, &pulley);
-    let target = pulley
+    let executable = decode_executable(&module);
+    assert_compiler_markers_erased(&module, &executable);
+    let target = executable
         .functions()
         .iter()
         .enumerate()
@@ -1522,10 +1526,10 @@ pub fn polyasm_entry() -> u32 {
     assert_eq!(
         target.len(),
         1,
-        "wrong Pulley evidence-only roots: {target:?}",
+        "wrong executable evidence-only roots: {target:?}",
     );
     assert!(
-        pulley.functions().iter().all(|function| {
+        executable.functions().iter().all(|function| {
             function.relocations().iter().all(|relocation| {
                 relocation.target()
                     != ::polyasm::executable::RelocationTarget::Function
@@ -1533,6 +1537,6 @@ pub fn polyasm_entry() -> u32 {
                         != u32::try_from(target[0].0).unwrap()
             })
         }),
-        "the Pulley evidence-only root gained an execution-authoritative relocation",
+        "the executable evidence-only root gained an execution-authoritative relocation",
     );
 }

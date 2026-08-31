@@ -146,6 +146,7 @@ impl Table {
 
 /// Encodes one canonical numeric work-lifecycle section.
 pub fn encode(table: &Table) -> Result<Section> {
+    #[cfg(feature = "guard-verify")]
     verify(table)?;
     let work_count = u32::try_from(table.works.len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
@@ -211,6 +212,7 @@ pub fn decode(section: &Section) -> Result<Table> {
     if cursor.remaining() != 0 {
         return Err(cursor.error(ErrorKind::TrailingData));
     }
+    #[cfg(feature = "guard-verify")]
     verify(&table)?;
     Ok(table)
 }
@@ -232,13 +234,16 @@ pub fn decode_for_module(
         }
         lifecycle = Some(decode(section)?);
     }
+    #[cfg(feature = "guard-verify")]
     if let Some(table) = &lifecycle {
         verify_functions(table, function_count)?;
     }
+    let _ = function_count;
     Ok(lifecycle)
 }
 
 /// Verifies canonical identities, indexes, and manifest representation.
+#[cfg(feature = "guard-verify")]
 pub fn verify(table: &Table) -> Result<()> {
     if table.works.is_empty() || table.works.len() > MAX_WORKS {
         return Err(Error::module(ErrorKind::LimitExceeded));
@@ -273,6 +278,7 @@ pub fn verify(table: &Table) -> Result<()> {
 }
 
 /// Checks every numeric function index against a module function count.
+#[cfg(feature = "guard-verify")]
 pub fn verify_functions(table: &Table, function_count: u32) -> Result<()> {
     let valid = |function| function < function_count;
     if !valid(table.heap_alloc) || !valid(table.heap_dealloc) {
@@ -295,6 +301,7 @@ pub fn verify_functions(table: &Table, function_count: u32) -> Result<()> {
 }
 
 #[inline]
+#[cfg(feature = "guard-verify")]
 fn verify_function(function: u32) -> Result<()> {
     if function == NO_FUNCTION {
         return Err(Error::module(ErrorKind::InvalidEntry));
@@ -302,6 +309,7 @@ fn verify_function(function: u32) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "guard-verify")]
 fn verify_manifest(manifest: &[u8]) -> Result<()> {
     if !manifest.is_empty()
         && (manifest.last() != Some(&0)

@@ -81,10 +81,10 @@ generator; a `cranelift -> LLVM` bridge serves second-tier targets.
 `lowering.rs`, `domain.rs` and `domain/` map Cranelift's ABI, linkage and
 relocation vocabulary onto the wire's, an unrepresentable one fatal, and build
 the graph and provenance from it, admitting a function to eBPF/Verilog.
-`pulley/compile.rs` keeps Cranelift Pulley compiler-private and decides every type a finished body names — signature,
-`SigRef`s, values — before selection, so no `.poly` names a `VReg`; `pulley/module/instruction.rs` exactly pair-lowers `i128` popcount into two `i64` counts before selection.
+`interchange/compile.rs` keeps Cranelift interchange compiler-private and decides every type a finished body names — signature,
+`SigRef`s, values — before selection, so no `.poly` names a `VReg`; `interchange/module/instruction.rs` exactly pair-lowers `i128` popcount into two `i64` counts before selection.
 
-- **`pulley/`, `merge.rs`** — POBJ v9's Cranelift-private image lives only behind hidden `compiler_private`; final link alone frames named opcode/operand records, maps ordinary operand anchors and Cranelift's instruction-start host-call anchor to its one-byte ID, then closes syscall ABI. Public/runtime code cannot consume that image. A declaration
+- **`interchange/`, `merge.rs`** — POBJ v9's Cranelift-private image lives only behind hidden `compiler_private`; final link alone frames named opcode/operand records, maps ordinary operand anchors and Cranelift's instruction-start host-call anchor to its one-byte ID, then closes syscall ABI. Public/runtime code cannot consume that image. A declaration
   reserves a name without storage, taking no mutability or thread-locality but
   the definition's; only two real definitions can disagree, and collapse only as
   CGU-private copies of one compiler instance, or with identical contents and a
@@ -99,7 +99,7 @@ the graph and provenance from it, admitting a function to eBPF/Verilog.
   flags carry `Unknown` declarations and exact `Function`/`Closure` callable
   `MonoItem` kinds, including constructors and synthetic coroutines; others fail.
   CGU/cross-crate merges refine `Unknown`, reject conflicts and fill `FunctionContract`.
-  A semantic graph uses only its retained Pulley body; discarded compiler
+  A semantic graph uses only its retained interchange body; discarded compiler
   copies are never remapped or mixed. Pruned valid calls make the whole sidecar
   opaque; malformed references fail. After fallback materialization, exact
   semantic-callee ABI mismatches transitively demote callers. Missing graphs
@@ -108,13 +108,13 @@ the graph and provenance from it, admitting a function to eBPF/Verilog.
   `object/link.rs` prunes reachability and assigns dense indexes; `link.rs`
   submits local, allocator and dependency `POBJ`s, rejecting an incomplete sysroot.
   Programs require crate-root `polyasm_entry` or Rust entry; only a Work library records the absent-entry sentinel, bound to its verified lifecycle section. An entryless, Work-less `cdylib` requested beside an `rlib` publishes only that rlib companion; a standalone `cdylib` stays invalid.
-## 5. Pulley atomics and the closed symbol set
+## 5. Interchange atomics and the closed symbol set
 
 LANG rule 12 makes atomics unconditional: the `.poly` encoding always names them
 and the backend always emits them, with no feature gate, no configuration that
 removes one and no non-atomic fallback.
 
-- **One table.** Upstream Pulley carries no atomic and no fence, so PolyASM owns
+- **One table.** The upstream instruction set carries no atomic and no fence, so PolyASM owns
   the 99 extended opcodes at `323..=421`, stable data in
   `contrib/polyasm-format`, enumerated by the support-crate design and decoded
   by `polytime-runtime`; the backend keeps none of its own, so emitter and
@@ -122,7 +122,7 @@ removes one and no non-atomic fallback.
   `u16` number, then the operands. Byte order is opcode identity (rule 27) — no
   endian field, no mode register, no native variant — resolved before the opcode
   is picked, so omission cannot encode an unnamed order.
-- **Operands and semantics.** Pulley's memory shape is kept: value register
+- **Operands and semantics.** The upstream memory shape is kept: value register
   first for a load and last for a store, an `AddrO32` of base register and
   signed 32-bit displacement, a destination and source for a CAS or
   read-modify-write, a zero-extending load and so no signed pair. Every atomic
@@ -130,8 +130,8 @@ removes one and no non-atomic fallback.
   2, 4 and 8 bytes under a published maximum of 64, a wider one rejected; bounds
   and alignment are the executor's.
 
-`sym::atomic_*` lowers to the five Cranelift shapes `pulley32` cannot select, so
-`driver/polyasm/pulley/atomic/` rewrites each into a closed helper call, and
+`sym::atomic_*` lowers to the five Cranelift shapes the interchange backend cannot select, so
+`driver/polyasm/interchange/atomic/` rewrites each into a closed helper call, and
 `object/link.rs` closes every reachable bodyless record; the arms below are
 complete. Six sites issue an `Import` — `import_function`, `lib_call`, the entry
 wrapper, `codegen_panic_inner`, the allocator wrapper, inline assembly — and the
@@ -154,14 +154,14 @@ as `[ret:i32, fd:i32] -> i32`, then unchanged hello-world bind, connect and list
   pairs per 64 bytes, then one word and 0–7 bytes; direction preserves overlap.
   Fill broadcasts its low byte once into the same 64/8/1 stores; compare stays
   bytewise; zero touches none. Atomics stay local; `compiler_builtins` supplies others;
-  markers own none, so `pulley/compile.rs` drops all seven, refusing survivors.
+  markers own none, so `interchange/compile.rs` drops all seven, refusing survivors.
   Unreliable float widths lack `f16`/`f128` helpers; after the map
   whole-program linkage names ABI widths, not wasm32 return-area structs.
 - **Weak, foreign, refused and dropped.** Final linkage resolves `__heap_base`/`__heap_end`
   directly to the 16-byte-aligned static end and page-rounded fixed-memory end, emits no fictitious data record, and refuses input definitions. `get_clif_linkage` issues `Preemptible` only for a
   mono item: a weak function carries a body, another weak static is unresolved and a foreign one stays `Import`. Naked
   functions and assembly are refused at image build; no unwind module, no JIT,
-  no thread local. A shape `pulley32` cannot select would fall to another
+  no thread local. A shape the interchange backend cannot select would fall to another
   object, but rule 12 refuses the escape, condition shapes included, and names
   the miss, keeping a linkage that outranks `Import` in a merge, so it names a
   missing body, not a syscall.

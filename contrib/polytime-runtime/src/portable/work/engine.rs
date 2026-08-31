@@ -1,10 +1,11 @@
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use alloc::{boxed::Box, vec};
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use crate::portable::work::{
     AdaptiveError, AdaptiveUpdate, AutoPlacement, BackendExecution,
     BuiltinCost, CandidateAvailability, DemandRoot, DemandRootProvenance,
+    ExecutionStats,
     GlobalPlacementEvidence, HybridExecutor, LaneMeasurements,
     MeasuredDemandSnapshot, MeasuredWorkBudget, MetricStream, ModuleId,
     MonotonicClock, PlacementEnvironment, RegionExecution, RegionPreparation,
@@ -22,29 +23,29 @@ where
     H: WorkHost,
 {
     pub(crate) artifact: Arc<PortableArtifact>,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(crate) bootstrap_reachability: Vec<u32>,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(crate) cost: BuiltinCost,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(crate) demand: Option<WorkDemandState>,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(crate) domain: Option<Arc<::polyasm::Module>>,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(crate) environment: Option<PlacementEnvironment>,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(crate) geometry: Option<WorkloadGeometry>,
     pub(crate) host: H,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(crate) measurement_clock: Option<MonotonicClock>,
     pub(crate) memory: LinearMemory,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(crate) snapshot: Option<MeasuredDemandSnapshot>,
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(crate) workload: Workload,
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 pub(super) struct HybridWorkEngine<H>
 where
     H: WorkHost,
@@ -60,7 +61,7 @@ pub(super) enum WorkEngine<H>
 where
     H: WorkHost,
 {
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     Hybrid(Box<HybridWorkEngine<H>>),
     Portable(PortableInstance<LinearMemory, H>),
 }
@@ -69,31 +70,41 @@ impl<H> WorkEngine<H>
 where
     H: WorkHost,
 {
+    #[cfg(feature = "compiler-graph")]
+    pub(super) fn set_execution_evidence(&mut self, enabled: bool) {
+        match self {
+            Self::Hybrid(state) => {
+                state.executor.set_execution_evidence(enabled)
+            }
+            Self::Portable(_) => {}
+        }
+    }
+
     pub(super) fn new(input: WorkEngineInput<H>) -> Result<Self> {
         let WorkEngineInput {
             artifact,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             bootstrap_reachability,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             cost,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             demand,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             domain,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             environment,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             geometry,
             host,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             measurement_clock,
             memory,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             snapshot,
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             workload,
         } = input;
-        #[cfg(feature = "compiler")]
+        #[cfg(feature = "compiler-graph")]
         if let Some(domain) = domain {
             let demand = demand.ok_or_else(missing_demand_bounds)?;
             let mut placement =
@@ -190,18 +201,101 @@ where
     /// inside the first measured iteration. This is the one place where the
     /// lane, the budget flag, the provider type and the whole entry set are
     /// all fixed, so it is the one place that can do it.
-    #[cfg(feature = "portable-jit")]
+    #[cfg(feature = "runtime-jit")]
     pub(super) fn prepare_lane(
         &mut self,
         entries: &[u32],
         limits: Limits,
     ) -> Result<()> {
         match self {
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             Self::Hybrid(state) => {
                 state.executor.prepare_portable(entries, limits)
             }
-            Self::Portable(_) => Ok(()),
+            Self::Portable(instance) => instance.prepare(entries, limits),
+        }
+    }
+
+    #[cfg(all(test, feature = "runtime-jit"))]
+    pub(super) fn compiled_fallback_entries(&self) -> usize {
+        match self {
+            #[cfg(feature = "compiler-graph")]
+            Self::Hybrid(state) => state.executor.compiled_fallback_entries(),
+            Self::Portable(_) => 0,
+        }
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    pub(super) fn fast_role(
+        &mut self,
+        function: u32,
+        frame: &mut ::polytime_jit::portable::native::Frame,
+        limits: Limits,
+    ) -> Option<::polytime_jit::portable::native::Entry> {
+        match self {
+            #[cfg(feature = "compiler-graph")]
+            Self::Hybrid(state) => {
+                #[cfg(feature = "guard-cost")]
+                if !matches!(state.demand, WorkDemandState::Conservative(_)) {
+                    return None;
+                }
+                state.executor.set_limits(limits);
+                state.executor.fast_role_entry(function, frame, limits)
+            }
+            Self::Portable(instance) => {
+                instance.fast_entry(function, frame, limits)
+            }
+        }
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    pub(super) fn direct_role(
+        &mut self,
+        function: u32,
+        frame: &mut ::polytime_jit::portable::native::Frame,
+        limits: Limits,
+        host_slot: *mut *mut (),
+    ) -> Option<::polytime_jit::portable::native::Direct> {
+        match self {
+            #[cfg(feature = "compiler-graph")]
+            Self::Hybrid(state) => {
+                #[cfg(feature = "guard-cost")]
+                if !matches!(state.demand, WorkDemandState::Conservative(_)) {
+                    return None;
+                }
+                state.executor.set_limits(limits);
+                #[cfg(feature = "guard-cost")]
+                state.demand.charge(function).ok()?;
+                state
+                    .executor
+                    .direct_role_entry(function, frame, limits, host_slot)
+            }
+            Self::Portable(_) => None,
+        }
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    #[inline(always)]
+    pub(super) fn invoke_fast(
+        &mut self,
+        entry: ::polytime_jit::portable::native::Entry,
+        frame: &mut ::polytime_jit::portable::native::Frame,
+        function: u32,
+        args: &[u64; ::polytime_jit::portable::native::MAX_ENTRY_ARGUMENTS],
+        limits: Limits,
+    ) -> Result<u64> {
+        match self {
+            #[cfg(feature = "compiler-graph")]
+            Self::Hybrid(state) => {
+                #[cfg(not(feature = "guard-cost"))]
+                let _ = function;
+                #[cfg(feature = "guard-cost")]
+                state.demand.charge(function)?;
+                state.executor.invoke_fast(entry, frame, args)
+            }
+            Self::Portable(instance) => {
+                instance.invoke_fast(entry, frame, args, limits)
+            }
         }
     }
 
@@ -212,8 +306,9 @@ where
         limits: Limits,
     ) -> Result<u64> {
         match self {
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             Self::Hybrid(state) => {
+                #[cfg(feature = "guard-cost")]
                 state.demand.charge(function)?;
                 state.executor.set_limits(limits);
                 let result = state.executor.invoke_record(function, args);
@@ -248,7 +343,7 @@ where
         limits: Limits,
     ) -> Result<u64> {
         match self {
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             Self::Hybrid(state) => {
                 state.executor.set_limits(limits);
                 state.executor.invoke_portable_record(function, args)
@@ -261,7 +356,7 @@ where
 
     pub(super) fn memory(&self) -> &dyn PortableGuestMemory {
         match self {
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             Self::Hybrid(state) => state.executor.portable_memory(),
             Self::Portable(instance) => instance.memory(),
         }
@@ -269,7 +364,7 @@ where
 
     pub(super) fn memory_mut(&mut self) -> &mut dyn PortableGuestMemory {
         match self {
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             Self::Hybrid(state) => state.executor.portable_memory_mut(),
             Self::Portable(instance) => instance.memory_mut(),
         }
@@ -277,13 +372,13 @@ where
 
     pub(super) fn host_mut(&mut self) -> &mut H {
         match self {
-            #[cfg(feature = "compiler")]
+            #[cfg(feature = "compiler-graph")]
             Self::Hybrid(state) => state.executor.portable_host_mut(),
             Self::Portable(instance) => instance.host_mut(),
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn backend_executions(&self) -> &[BackendExecution] {
         match self {
             Self::Hybrid(state) => state.executor.region_executor().events(),
@@ -291,7 +386,15 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
+    pub(super) fn last_stats(&self) -> Option<ExecutionStats> {
+        match self {
+            Self::Hybrid(state) => Some(state.executor.last_stats()),
+            Self::Portable(_) => None,
+        }
+    }
+
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn candidate_availability(&self) -> &[CandidateAvailability] {
         match self {
             Self::Hybrid(state) => state.executor.candidate_availability(),
@@ -299,7 +402,19 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
+    pub(super) fn candidate_availability_arc(
+        &self,
+    ) -> Arc<[CandidateAvailability]> {
+        match self {
+            Self::Hybrid(state) => {
+                Arc::clone(state.executor.candidate_availability_arc())
+            }
+            Self::Portable(_) => Arc::from([]),
+        }
+    }
+
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn demand_roots(&self) -> &[DemandRoot] {
         match self {
             Self::Hybrid(state) => state.demand.roots(),
@@ -307,7 +422,7 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn placement_evidence(
         &self,
     ) -> Option<&GlobalPlacementEvidence> {
@@ -317,7 +432,7 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn plan_epoch(&self) -> u64 {
         match self {
             Self::Hybrid(state) => state.executor.plan_epoch(),
@@ -325,7 +440,7 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn module_id(&self) -> ModuleId {
         match self {
             Self::Hybrid(state) => state.executor.module_id(),
@@ -333,7 +448,7 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn region_executions(&self) -> &[RegionExecution] {
         match self {
             Self::Hybrid(state) => state.executor.region_executions(),
@@ -341,7 +456,7 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn region_preparations(&self) -> &[RegionPreparation] {
         match self {
             Self::Hybrid(state) => state.executor.preparations(),
@@ -349,7 +464,17 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
+    pub(super) fn region_preparations_arc(&self) -> Arc<[RegionPreparation]> {
+        match self {
+            Self::Hybrid(state) => {
+                Arc::clone(state.executor.preparations_arc())
+            }
+            Self::Portable(_) => Arc::from([]),
+        }
+    }
+
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn validate_role(&self, role: Role) -> Result<()> {
         match self {
             Self::Hybrid(state) => state.demand.validate_role(role),
@@ -357,7 +482,7 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn is_measured_bootstrap(&self) -> bool {
         matches!(
             self,
@@ -366,7 +491,7 @@ where
         )
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn complete_measured_bootstrap(
         &mut self,
         heap_alloc: u32,
@@ -399,7 +524,7 @@ where
         Ok((update, snapshot))
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub(super) fn is_lane_measurement_active(&self) -> bool {
         matches!(
@@ -409,7 +534,7 @@ where
         )
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn finish_lane_measurement(
         &mut self,
     ) -> Result<LaneMeasurements> {
@@ -419,7 +544,7 @@ where
         state.executor.finish_lane_measurement()
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn complete_measured_execution(&mut self) -> Result<()> {
         let Self::Hybrid(state) = self else {
             return Err(missing_demand_bounds());
@@ -443,7 +568,7 @@ where
         Ok(())
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn refresh_placement<S>(
         &mut self,
         source: &mut S,
@@ -480,7 +605,7 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn set_workload(
         &mut self,
         workload: Workload,
@@ -518,7 +643,7 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     pub(super) fn workload(&self) -> Option<Workload> {
         match self {
             Self::Hybrid(state) => Some(state.placement.workload()),
@@ -526,14 +651,14 @@ where
         }
     }
 
-    #[cfg(feature = "compiler")]
+    #[cfg(feature = "compiler-graph")]
     #[inline]
     pub(super) const fn is_hybrid(&self) -> bool {
         matches!(self, Self::Hybrid(_))
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 pub(super) fn bootstrap_reachability_functions(
     heap_alloc: u32,
     heap_dealloc: u32,
@@ -552,7 +677,7 @@ pub(super) fn bootstrap_reachability_functions(
     functions
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn validate_bootstrap_roots(
     snapshot: &MeasuredDemandSnapshot,
     heap_alloc: u32,

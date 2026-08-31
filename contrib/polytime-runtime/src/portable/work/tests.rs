@@ -1,16 +1,16 @@
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use alloc::string::ToString;
 use alloc::{rc::Rc, vec, vec::Vec};
 use core::cell::{Cell, RefCell};
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use core::sync::atomic::{AtomicU64, Ordering};
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use polyasm::{
     AlwaysScope, AlwaysScopeKind, ByteOrder, Function as DomainFunction,
     Instruction, Module, UNUSED_REGISTER, ValueType,
 };
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use polytime_compiler::{
     Workload,
     environment::{MetricKind, MetricOrigin},
@@ -32,7 +32,7 @@ use wasm_direct_core::{
 };
 
 use crate::PortableGuestMemory;
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 use crate::{
     ActivationTelemetrySample, ExecutionIdentity, FallbackEngine,
     RegionTelemetrySample, publish_lane_measurements,
@@ -50,15 +50,15 @@ const FINALIZE_CANCELLED_EVENT: u8 = 24;
 const FINALIZE_READY_EVENT: u8 = 25;
 const WORK_ID: u32 = 7;
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 static LANE_MEASUREMENT_TICKS: AtomicU64 = AtomicU64::new(0);
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn lane_measurement_ticks() -> Result<u64> {
     Ok(LANE_MEASUREMENT_TICKS.fetch_add(1, Ordering::Relaxed))
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 const TEST_WORK_DEMAND: WorkDemand =
     WorkDemand::input_chunks("test-work-poll-budget", 1, 1024, 1, 1, 1, 1);
 
@@ -293,7 +293,7 @@ fn executable_records(code: &[u8]) -> Vec<InstructionRecord> {
     records
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn scope_domain_function(function: &mut DomainFunction, root: u32) {
     function.always_scopes_mut().clear();
     function.push_always_scope(AlwaysScope::new(
@@ -332,7 +332,7 @@ fn scope_domain_function(function: &mut DomainFunction, root: u32) {
     }
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn domain_function(
     name: &str,
     params: Vec<ValueType>,
@@ -346,7 +346,7 @@ fn domain_function(
     function
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn domain_fallback_function(
     name: &str,
     params: Vec<ValueType>,
@@ -440,7 +440,7 @@ fn artifact() -> Vec<u8> {
     .unwrap()
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn hybrid_artifact() -> Vec<u8> {
     let bytes = artifact();
     let container = decode_container(&bytes).unwrap();
@@ -559,7 +559,7 @@ fn hybrid_artifact() -> Vec<u8> {
     ::polyasm::encode(&module).unwrap()
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn pending_hybrid_artifact() -> Vec<u8> {
     let mut module = ::polyasm::decode(&hybrid_artifact()).unwrap();
     let start = &mut module.functions_mut()[3];
@@ -627,7 +627,7 @@ fn counting_artifact(state_virt: i16) -> Vec<u8> {
     .unwrap()
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 fn pending_hybrid_counting_artifact() -> Vec<u8> {
     let bytes = counting_artifact(4096);
     let container = decode_container(&bytes).unwrap();
@@ -839,7 +839,7 @@ fn work_only_artifact_has_no_ordinary_invokable_entry() {
     );
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn semantic_only_work_domain_retains_its_linked_record_engine() {
     let mut module = ::polyasm::decode(&hybrid_artifact()).unwrap();
@@ -913,6 +913,27 @@ fn numeric_module_runs_the_complete_guest_work_lifecycle() {
     // SAFETY: alloc_raw validated this complete fixed-memory range and
     // the fixed allocation remains alive for the whole work lifetime.
     assert_eq!(unsafe { phy.read() }, 42);
+}
+
+#[cfg(feature = "runtime-jit")]
+#[test]
+fn evidence_free_lifecycle_runs_through_the_compiled_role_entry() {
+    let module = PolytimeWorkModule::decode(&artifact()).unwrap();
+    let template = module.get(WORK_ID).unwrap();
+    let mut work = template.instantiate().unwrap();
+    work.set_execution_evidence(false);
+
+    let (virt, phy) = work.alloc_raw(8, 8).unwrap();
+    let phy = phy.cast::<u64>();
+    assert_eq!(virt, 64);
+    unsafe { phy.write(42) };
+    assert!(work.uses_compiled_role_entry(Role::Start));
+    assert!(work.uses_compiled_role_entry(Role::Poll));
+    assert_eq!(work.start(), GuestPoll::Pending);
+    assert_eq!(work.poll(), GuestPoll::Ready);
+    assert_eq!(unsafe { phy.read() }, 42);
+    assert!(work.entered_compiled_role(Role::Start));
+    assert!(work.entered_compiled_role(Role::Poll));
 }
 
 #[test]
@@ -1026,7 +1047,27 @@ fn drop_cancels_pending_finalization_before_dealloc() {
     );
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(all(feature = "compiler-graph", feature = "runtime-jit"))]
+#[test]
+fn hybrid_evidence_free_lifecycle_runs_through_the_compiled_role_entry() {
+    let module = PolytimeWorkModule::decode(&hybrid_artifact()).unwrap();
+    let mut work = module
+        .get(WORK_ID)
+        .unwrap()
+        .instantiate_with_workload_and_demand(
+            Workload::queries(1),
+            TEST_WORK_DEMAND,
+        )
+        .unwrap();
+    assert!(work.is_hybrid());
+    work.set_execution_evidence(false);
+    let before = work.compiled_fallback_entries();
+    assert!(before > 0);
+    assert_eq!(work.start(), GuestPoll::Ready);
+    assert!(work.compiled_fallback_entries() >= before);
+}
+
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn domain_work_records_tier_one_candidates_and_runs_the_global_optimum() {
     let module = PolytimeWorkModule::decode(&hybrid_artifact()).unwrap();
@@ -1077,7 +1118,7 @@ fn domain_work_records_tier_one_candidates_and_runs_the_global_optimum() {
     assert!(work.require_tier_one_execution().is_err());
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn a_supplied_placement_environment_publishes_exact_region_identities() {
     let bytes = hybrid_artifact();
@@ -1130,7 +1171,7 @@ fn a_supplied_placement_environment_publishes_exact_region_identities() {
     assert!(observable != 0);
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn disposable_lane_measurement_includes_real_dealloc_and_replans_fresh() {
     let bytes = hybrid_artifact();
@@ -1543,7 +1584,7 @@ fn disposable_lane_measurement_includes_real_dealloc_and_replans_fresh() {
     assert!(forged_portable.verify().is_err());
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn actual_non_wasm_work_lifecycle_joins_coordinator_and_backend_receipts() {
     let bytes = hybrid_artifact();
@@ -1658,7 +1699,7 @@ fn actual_non_wasm_work_lifecycle_joins_coordinator_and_backend_receipts() {
     work.execution_evidence().verify_integrity().unwrap();
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn hybrid_work_requires_and_enforces_complete_lifecycle_demand() {
     let module = PolytimeWorkModule::decode(&hybrid_artifact()).unwrap();
@@ -1705,7 +1746,7 @@ fn hybrid_work_requires_and_enforces_complete_lifecycle_demand() {
     assert!(work.invoke(Role::Poll).is_err());
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn fixed_service_budget_provenance_and_runtime_charges_fail_closed() {
     let lifecycle = Work::new(7, 4, 5, 6, 7, 8, Vec::new());
@@ -1755,7 +1796,7 @@ fn fixed_service_budget_provenance_and_runtime_charges_fail_closed() {
     assert!(budget.charge(u32::MAX).is_err());
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn conservative_completion_consumes_dealloc_once_and_rejects_unready_work() {
     let module =
@@ -1867,7 +1908,7 @@ fn conservative_completion_consumes_dealloc_once_and_rejects_unready_work() {
     assert_eq!(batched.poll(), GuestPoll::Ready);
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn conservative_pending_cancellation_runs_drop_without_success_evidence() {
     let events = Rc::new(RefCell::new(Vec::new()));
@@ -1958,7 +1999,7 @@ fn conservative_pending_cancellation_runs_drop_without_success_evidence() {
     );
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn measured_bootstrap_covers_real_lifecycle_and_reuses_only_exact_profile() {
     struct NoMetrics;
@@ -2115,7 +2156,7 @@ fn measured_bootstrap_covers_real_lifecycle_and_reuses_only_exact_profile() {
     assert!(template.instantiate_with_measured_snapshot(&wrong).is_err());
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn every_hybrid_lifecycle_role_retains_its_complete_invocation_vector() {
     let module = PolytimeWorkModule::decode(&hybrid_artifact()).unwrap();
@@ -2175,7 +2216,7 @@ fn every_hybrid_lifecycle_role_retains_its_complete_invocation_vector() {
     assert!(skipped.verify_integrity().is_err());
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn request_workload_replans_transactionally_without_input_only_target_claims() {
     let module = PolytimeWorkModule::decode(&hybrid_artifact()).unwrap();
@@ -2267,7 +2308,7 @@ fn request_workload_replans_transactionally_without_input_only_target_claims() {
     assert!(work.require_tier_one_execution().is_err());
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn successful_conservative_lifecycle_excludes_drop_root() {
     let work = Work::new(7, 4, 5, 6, 7, 8, Vec::new());
@@ -2286,7 +2327,7 @@ fn successful_conservative_lifecycle_excludes_drop_root() {
     );
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn lifecycle_roles_sharing_one_function_merge_into_one_checked_root() {
     let work = Work::new(7, 3, 3, 3, 3, 3, Vec::new());
@@ -2338,7 +2379,7 @@ fn lifecycle_roles_sharing_one_function_merge_into_one_checked_root() {
     );
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     let module = PolytimeWorkModule::decode(&hybrid_artifact()).unwrap();
@@ -3276,7 +3317,7 @@ fn selected_plan_evidence_binds_preparation_demand_and_backend_identity() {
     assert!(flattened_mismatch.verify().is_err());
 }
 
-#[cfg(feature = "compiler")]
+#[cfg(feature = "compiler-graph")]
 #[test]
 fn workload_output_identity_is_typed_and_exact() {
     let first = WorkOutputIdentity::u64(0x0102_0304_0506_0708);

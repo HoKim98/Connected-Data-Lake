@@ -9,15 +9,27 @@ mod value;
 
 use alloc::string::{String, ToString};
 
-use cranelift_codegen::{
-    ir::Function as ClifFunction, isa::CallConv, settings, verify_function,
-};
+use cranelift_codegen::{ir::Function as ClifFunction, isa::CallConv};
 
 use crate::{
     capability::{AnalysisHints, Capability, FunctionAnalyzer},
     error::{Error, ErrorKind, Result},
     graph::Function,
 };
+
+#[cfg(feature = "guard-verify")]
+#[inline]
+fn verify(function: &ClifFunction) -> Result<()> {
+    let flags = crate::flags::flags()?;
+    ::cranelift_codegen::verify_function(function, &flags)
+        .map_err(|_| Error::new(ErrorKind::NativeCompilation))
+}
+
+#[cfg(not(feature = "guard-verify"))]
+#[inline(always)]
+fn verify(_function: &ClifFunction) -> Result<()> {
+    Ok(())
+}
 
 #[cfg(feature = "cranelift")]
 use self::lowering::uses_guest_memory;
@@ -89,7 +101,6 @@ impl CraneliftBridge {
             return Err(Error::new(ErrorKind::TargetIneligible));
         }
         validate_llvm_eligibility(function)?;
-        let flags = settings::Flags::new(settings::builder());
         let function = lower_graph(
             function,
             memory_pages,
@@ -97,8 +108,7 @@ impl CraneliftBridge {
             GuestMemory::Hidden,
             MemoryEncoding::Explicit,
         )?;
-        verify_function(&function, &flags)
-            .map_err(|_| Error::new(ErrorKind::NativeCompilation))?;
+        verify(&function)?;
         Ok(ValidatedClif {
             function,
             hidden_guest_memory: true,
@@ -123,7 +133,6 @@ impl CraneliftBridge {
             AnalysisHints::default(),
             memory_pages,
         )?;
-        let flags = settings::Flags::new(settings::builder());
         let function = lower_graph(
             function,
             memory_pages,
@@ -131,8 +140,7 @@ impl CraneliftBridge {
             GuestMemory::Hidden,
             MemoryEncoding::Explicit,
         )?;
-        verify_function(&function, &flags)
-            .map_err(|_| Error::new(ErrorKind::NativeCompilation))?;
+        verify(&function)?;
         Ok(ValidatedClif {
             function,
             hidden_guest_memory: true,

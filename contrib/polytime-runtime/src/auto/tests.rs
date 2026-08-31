@@ -5,7 +5,7 @@ use polyasm::{
     ALWAYS_CAPABILITY_MASK, AlwaysScope, AlwaysScopeKind, Function,
     Instruction, Module, Opcode, Syscall, ValueType,
 };
-#[cfg(feature = "jit")]
+#[cfg(feature = "compiler-cranelift")]
 use polytime_compiler::environment::TelemetrySample;
 use polytime_compiler::{
     BuiltinCost, Capability, DemandRoot, ExecutionLane, GlobalPlacementProof,
@@ -482,9 +482,19 @@ impl PreparedDeviceRuntime for PreparedEbpfRuntime {
         if !self.supports(target) {
             return Err(unsupported(region.block()));
         }
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
         self.executor
-            .invoke(ExecutionScope::UserSpace, region, inputs, context)
-            .map(crate::DeviceExecution::new)
+            .invoke(
+                ExecutionScope::UserSpace,
+                region,
+                inputs,
+                context,
+                &mut out,
+            )
+            .map(|count| {
+                crate::DeviceExecution::new(out[..count].to_vec())
+            })
     }
 }
 
@@ -910,7 +920,7 @@ fn production_default_reproduces_paper_six_seven_crossover() {
     assert_eq!(evidence.offload_elapsed_ns, 18_935_000_000);
 }
 
-#[cfg(feature = "jit")]
+#[cfg(feature = "compiler-cranelift")]
 #[test]
 fn native_regional_anchor_never_rewrites_the_paper_reference() {
     let placement = AutoPlacement::local(Workload::queries(6)).unwrap();
@@ -1147,7 +1157,12 @@ fn zero_demand_regions_do_not_force_a_reached_exact_plan_to_bootstrap() {
         executor.placement_evidence().proof,
         GlobalPlacementProof::ExhaustiveFixedCharge,
     );
-    assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u64(42)]);
+    }
     let unreachable = executor
         .preparations()
         .iter()
@@ -1186,7 +1201,12 @@ fn telemetry_and_dra_change_the_shared_auto_plan() {
         &BuiltinCost::default(),
     )
     .unwrap();
-    assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u64(42)]);
+    }
     assert!(executor.candidate_availability().iter().any(|candidate| {
         !candidate.available
             && candidate.activation.device.as_deref() == Some("fpga0")
@@ -1250,7 +1270,12 @@ fn public_reserved_cpu_device_never_executes_as_the_internal_emulator() {
     assert!(executor.preparations().iter().all(|preparation| {
         preparation.device.as_deref() != Some(AUTO_VERILOG_EMULATOR_DEVICE)
     }));
-    assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u64(42)]);
+    }
     assert!(executor.region_executor().events().iter().all(|event| {
         event.device.as_deref() != Some(AUTO_VERILOG_EMULATOR_DEVICE)
     }));
@@ -1381,7 +1406,12 @@ fn registered_prepared_dra_runtime_executes_the_selected_device() {
             variable_ns_per_visit: 1,
         }),
     );
-    assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u64(42)]);
+    }
     let event = executor
         .region_executor()
         .events()
@@ -1429,7 +1459,12 @@ fn invalid_device_output_never_records_backend_completion() {
         )
         .unwrap();
 
-        assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
+        {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u64(42)]);
+    }
         let backend = executor
             .region_executor()
             .events()
@@ -1527,7 +1562,12 @@ fn exact_dra_ebpf_lane_is_selected_prepared_and_executed_without_transfer_duplic
             variable_ns_per_visit: 1,
         }),
     );
-    assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u64(42)]);
+    }
     assert!(executor.region_executor().events().iter().any(|event| {
         event.completed
             && event.scope == ExecutionScope::Device
@@ -1618,7 +1658,12 @@ fn unselected_expensive_dra_is_never_begun_or_prepared() {
     assert!(executor.preparations().iter().all(|prepared| {
         prepared.activation.device.as_deref() != Some("fpga0")
     }));
-    assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u64(42)]);
+    }
     let event = executor
         .region_executor()
         .events()
@@ -1868,9 +1913,9 @@ fn tier_one_replan_failure_restores_internal_and_external_state() {
     let before_kernel_cache =
         executor.region_executor().ebpf.kernel_cache_snapshot();
     let before_emissions = executor.region_executor().ebpf.emission_count();
-    #[cfg(feature = "jit")]
+    #[cfg(feature = "compiler-cranelift")]
     let before_native = executor.region_executor().native.cache_snapshot();
-    #[cfg(feature = "jit")]
+    #[cfg(feature = "compiler-cranelift")]
     let before_native_compiles =
         executor.region_executor().native.compile_count();
     let before_epoch = executor.plan_epoch();
@@ -1886,7 +1931,7 @@ fn tier_one_replan_failure_restores_internal_and_external_state() {
         99,
         "failure-injection-generation-99",
     ));
-    #[cfg(feature = "jit")]
+    #[cfg(feature = "compiler-cranelift")]
     if let Some(architecture) =
         ::polytime_compiler::target::NativeArchitecture::current()
     {
@@ -1925,12 +1970,12 @@ fn tier_one_replan_failure_restores_internal_and_external_state() {
         executor.region_executor().ebpf.emission_count(),
         before_emissions,
     );
-    #[cfg(feature = "jit")]
+    #[cfg(feature = "compiler-cranelift")]
     assert_eq!(
         executor.region_executor().native.cache_snapshot(),
         before_native,
     );
-    #[cfg(feature = "jit")]
+    #[cfg(feature = "compiler-cranelift")]
     assert_eq!(
         executor.region_executor().native.compile_count(),
         before_native_compiles,
@@ -1958,7 +2003,12 @@ fn composite_executor_runs_portable_bootstrap_without_an_optimum_claim() {
     )
     .unwrap();
 
-    assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u64(42)]);
+    }
     let events = executor.region_executor().events();
     assert!(executor.preparations().iter().all(|preparation| {
         preparation.activation.lane == ExecutionLane::Wasm
@@ -1992,7 +2042,7 @@ fn composite_executor_runs_portable_bootstrap_without_an_optimum_claim() {
     assert!(executor.last_stats().fallback_regions != 0);
 }
 
-#[cfg(feature = "jit")]
+#[cfg(feature = "compiler-cranelift")]
 #[test]
 fn telemetry_can_select_and_execute_cranelift_native() {
     let mut module = Module::new(1);
@@ -2046,7 +2096,12 @@ fn telemetry_can_select_and_execute_cranelift_native() {
         &BuiltinCost::default(),
     )
     .unwrap();
-    assert_eq!(executor.invoke_entry(&[]).unwrap(), [Value::u64(42)]);
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::u64(42)]);
+    }
     assert!(executor.region_executor().events().iter().any(|event| {
         event.completed
             && event.scope == ExecutionScope::Native

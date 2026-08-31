@@ -6,9 +6,7 @@ use core::{ffi::c_void, ops};
 
 use polytime_host::{CorePortableHost, map_result};
 use polytime_runtime::{
-    LaneMeasurements, Limits, PlacementEnvironment,
-    PolytimeWorkModule as RawWorkModule, UnsupportedPortableHost,
-    publish_lane_measurements,
+    Limits, PolytimeWorkModule as RawWorkModule, UnsupportedPortableHost,
 };
 use wasm_direct_core::{
     dylib::{
@@ -32,8 +30,6 @@ type WorkHost = CorePortableHost<super::LinkedCoreAbi>;
 /// work rather than being solved again from an unmeasured default.
 #[derive(Clone)]
 pub struct PolytimeWorkModule {
-    engine: super::PolytimeEngine,
-    environment: PlacementEnvironment,
     module: RawWorkModule<UnsupportedPortableHost>,
 }
 
@@ -44,13 +40,9 @@ pub(super) fn load(
     limits: Limits,
     bytes: &[u8],
 ) -> Result<PolytimeWorkModule> {
-    let module = map_result(RawWorkModule::decode(bytes))?
-        .with_limits(limits)
-        .with_region_telemetry(engine.region_telemetry());
+    let module =
+        map_result(RawWorkModule::decode(bytes))?.with_limits(limits);
     let module = map_result(module.with_lane(engine.lane()))?;
-    let environment = map_result(
-        ::polytime_runtime::local_host_bound_environment(engine.workload()),
-    )?;
 
     #[cfg(feature = "tracing")]
     ::tracing::debug!(
@@ -59,11 +51,7 @@ pub(super) fn load(
         super::collect(module.ids()),
         module.imports(),
     );
-    Ok(PolytimeWorkModule {
-        engine,
-        environment,
-        module,
-    })
+    Ok(PolytimeWorkModule { module })
 }
 
 impl PolytimeWorkModule {
@@ -76,54 +64,15 @@ impl PolytimeWorkModule {
         super::collect(self.module.ids())
     }
 
-    /// Creates a disposable work whose one query prices every lane.
-    ///
-    /// An unmeasured environment leaves every region on its reference-only
-    /// internal-Wasm candidate, so a guest that is never measured never
-    /// reaches the Cranelift-compiled lane at all. The caller drives exactly
-    /// one complete query on this work, hands the epoch it returns to
-    /// [`PolytimeWorkModule::publish`], and discards it.
-    pub fn measure(&self, id: u32) -> Result<PolytimeWork> {
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!("Measuring the Polytime lanes: id={id:#010x}");
-
-        let template = self.template(id)?;
-        let work = map_result(template.instantiate_for_lane_measurement(
-            self.engine.workload(),
-            self.engine.demand(),
-            self::elapsed,
-        ))?;
-        Ok(PolytimeWork(work))
-    }
-
-    /// Publishes one measured lane epoch into this module's environment.
-    ///
-    /// Every later placement is solved against real elapsed times rather than
-    /// the unmeasured default, so a region only leaves the internal-Wasm
-    /// candidate on a lane this host actually ran.
-    pub fn publish(&mut self, measured: &LaneMeasurements) -> Result<()> {
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(
-            "Publishing a Polytime lane epoch: measured={} unavailable={}",
-            measured.measurements.len(),
-            measured.unavailable.len(),
-        );
-
-        map_result(publish_lane_measurements(&mut self.environment, measured))
-    }
-
     /// Solves one placement and installs the link-stage host on it.
     fn template(
         &self,
         id: u32,
     ) -> Result<::polytime_runtime::PolytimeWorkTemplate<WorkHost>> {
         let module = map_result(
-            self.module
-                .clone()
-                .with_placement_environment(self.environment.clone())
-                .with_host(CorePortableHost::with_abi(
-                    super::LinkedCoreAbi::new(),
-                )?),
+            self.module.clone().with_host(CorePortableHost::with_abi(
+                super::LinkedCoreAbi::new(),
+            )?),
         )?;
         map_result(module.get(id))
     }
@@ -137,16 +86,12 @@ impl PolytimeWorkModule {
 
         #[cfg(feature = "tracing")]
         ::tracing::debug!("Resolved a Polytime work: {id:#010x}");
-        Ok(PolytimeWorkTemplate {
-            engine: self.engine,
-            template,
-        })
+        Ok(PolytimeWorkTemplate { template })
     }
 }
 
 /// A reusable Polytime guest-work template.
 pub struct PolytimeWorkTemplate {
-    engine: super::PolytimeEngine,
     template: ::polytime_runtime::PolytimeWorkTemplate<WorkHost>,
 }
 
@@ -174,82 +119,15 @@ impl PolytimeWorkTemplate {
     /// Creates one work over a newly allocated, permanently fixed memory.
     #[inline]
     pub fn instantiate(&self) -> Result<PolytimeWork> {
-        let demand = self.engine.demand();
-        let workload = self.engine.workload();
-
-        #[cfg(feature = "tracing")]
-        ::tracing::debug!(
-            "Instantiating a Polytime work: queries={}",
-            workload.queries,
-        );
-
-        let work = match self
-            .template
-            .instantiate_with_workload_and_demand(workload, demand)
-        {
-            Ok(work) => work,
+        match self.template.instantiate() {
+            Ok(work) => Ok(PolytimeWork(work)),
             Err(error) => {
                 #[cfg(feature = "tracing")]
                 ::tracing::debug!("Polytime refused an instantiation: {error}");
-                return map_result(Err(error));
-            }
-        };
-
-        #[cfg(feature = "tracing")]
-        {
-            let prepared =
-                work.region_preparations().iter().filter(|r| r.ready).count();
-            ::tracing::debug!(
-                "Instantiated a Polytime work: hybrid={} regions={} \
-                 offloaded={prepared}",
-                work.is_hybrid(),
-                work.region_preparations().len(),
-            );
-            for record in work.candidate_availability() {
-                ::tracing::debug!(
-                    "Polytime priced a candidate: function={} block={} \
-                     target={:?} lane={:?} available={} reason={:?}",
-                    record.function,
-                    record.block,
-                    record.activation.target,
-                    record.activation.lane,
-                    record.available,
-                    record.reason,
-                );
-            }
-            for region in work.region_preparations() {
-                ::tracing::debug!(
-                    "Polytime placed a region: function={} block={} \
-                     target={:?} ready={} visits={}",
-                    region.function,
-                    region.block,
-                    region.target,
-                    region.ready,
-                    region.visits,
-                );
+                map_result(Err(error))
             }
         }
-        Ok(PolytimeWork(work))
     }
-}
-
-/// Returns monotonic nanoseconds for one lane measurement.
-///
-/// A measurement times real lane execution, so the reading must never move
-/// backwards: this is the process-monotonic clock, never a wall clock.
-fn elapsed() -> ::polytime_runtime::Result<u64> {
-    use std::time::Instant;
-
-    static ORIGIN: ::std::sync::LazyLock<Instant> =
-        ::std::sync::LazyLock::new(Instant::now);
-
-    u64::try_from(ORIGIN.elapsed().as_nanos()).map_err(|_| {
-        ::polytime_runtime::Error::new(
-            ::polytime_runtime::ErrorKind::NumericOverflow,
-            u32::MAX,
-            u32::MAX,
-        )
-    })
 }
 
 /// A running Polytime guest work.

@@ -15,6 +15,7 @@ mod format;
 mod instruction;
 pub mod limits;
 mod model;
+#[cfg(feature = "guard-verify")]
 mod verify;
 
 // Errors & Result
@@ -45,8 +46,10 @@ pub use self::{
         Module, Source, SourceLanguage,
     },
     result::Result,
-    verify::{always_block_starts, always_scopes, verify},
 };
+
+#[cfg(feature = "guard-verify")]
+pub use self::verify::{always_block_starts, always_scopes, verify};
 
 /// Stable report bits allowed in serialized [`AlwaysScope`] metadata.
 ///

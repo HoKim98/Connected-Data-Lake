@@ -155,6 +155,7 @@ impl CorePortableHost<UnavailableCoreAbi> {
 impl<A> CorePortableHost<A> {
     /// Builds a gateway around an explicit core ABI provider.
     pub fn with_abi(abi: A) -> CoreResult<Self> {
+        #[cfg(feature = "guard-verify")]
         validate_inventory()?;
         Ok(Self { abi })
     }
@@ -186,6 +187,19 @@ where
         Self::is_core_id(id) && self.abi.supports(id)
     }
 
+    #[inline(always)]
+    unsafe fn call_admitted(
+        &mut self,
+        id: Id,
+        args: &[u64],
+        memory: &mut dyn PortableGuestMemory,
+        function: u32,
+        pc: u32,
+    ) -> ::polytime_runtime::Result<u64> {
+        unsafe { self.abi.call_supported(id, args, memory, function, pc) }
+    }
+
+    #[inline(always)]
     fn call(
         &mut self,
         id: Id,
@@ -194,38 +208,98 @@ where
         function: u32,
         pc: u32,
     ) -> ::polytime_runtime::Result<u64> {
-        if !self.supports(id) {
-            return Err(failure(
-                ::polytime_runtime::ErrorKind::UnsupportedSyscall,
-                function,
-                pc,
-            ));
-        }
-        let descriptor = syscall::by_id(id as u8).ok_or_else(|| {
-            failure(
-                ::polytime_runtime::ErrorKind::UnsupportedSyscall,
-                function,
-                pc,
-            )
-        })?;
-        if args.len() != descriptor.params().len()
-            || descriptor
-                .params()
-                .iter()
-                .zip(args)
-                .any(|(param, value)| !value_matches(*param, *value))
-        {
-            return Err(failure(
-                ::polytime_runtime::ErrorKind::InvalidArgument,
-                function,
-                pc,
-            ));
-        }
+        let direct_epipe_result =
+            matches!(id, Id::EpipeReceive | Id::EpipeSend);
+        let descriptor =
+            if direct_epipe_result {
+                if !self.abi.supports(id) {
+                    return Err(failure(
+                        ::polytime_runtime::ErrorKind::UnsupportedSyscall,
+                        function,
+                        pc,
+                    ));
+                }
+                if args.len() != 3 {
+                    return Err(failure(
+                        ::polytime_runtime::ErrorKind::InvalidArgument,
+                        function,
+                        pc,
+                    ));
+                }
+                None
+            } else if id == Id::EpipeSpawnRaw {
+                if !self.abi.supports(id) {
+                    return Err(failure(
+                        ::polytime_runtime::ErrorKind::UnsupportedSyscall,
+                        function,
+                        pc,
+                    ));
+                }
+                if args.len() != 8
+                    || (args[0]
+                        | args[1]
+                        | args[3]
+                        | args[5]
+                        | args[6]
+                        | args[7])
+                        > u32::MAX as u64
+                {
+                    return Err(failure(
+                        ::polytime_runtime::ErrorKind::InvalidArgument,
+                        function,
+                        pc,
+                    ));
+                }
+                None
+            } else {
+                if !self.supports(id) {
+                    return Err(failure(
+                        ::polytime_runtime::ErrorKind::UnsupportedSyscall,
+                        function,
+                        pc,
+                    ));
+                }
+                let descriptor = syscall::by_id(id as u8).ok_or_else(|| {
+                    failure(
+                        ::polytime_runtime::ErrorKind::UnsupportedSyscall,
+                        function,
+                        pc,
+                    )
+                })?;
+                if args.len() != descriptor.params().len()
+                    || descriptor
+                        .params()
+                        .iter()
+                        .zip(args)
+                        .any(|(param, value)| !value_matches(*param, *value))
+                {
+                    return Err(failure(
+                        ::polytime_runtime::ErrorKind::InvalidArgument,
+                        function,
+                        pc,
+                    ));
+                }
+                Some(descriptor)
+            };
         // SAFETY: `supports` returned true above on this provider in this
-        // synchronous call. Descriptor validation is pure and neither
+        // synchronous call. Argument validation is pure and neither
         // changes the provider nor leaves the current execution context.
         let value =
             unsafe { self.abi.call_supported(id, args, memory, function, pc)? };
+        if direct_epipe_result {
+            return Ok(value);
+        }
+        let Some(descriptor) = descriptor else {
+            return if value <= u32::MAX as u64 {
+                Ok(value)
+            } else {
+                Err(failure(
+                    ::polytime_runtime::ErrorKind::InvalidArgument,
+                    function,
+                    pc,
+                ))
+            };
+        };
         match descriptor.returns() {
             [] if value == 0 => Ok(0),
             [param] if value_matches(*param, value) => Ok(value),

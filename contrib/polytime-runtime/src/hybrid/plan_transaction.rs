@@ -15,7 +15,9 @@ use polytime_compiler::{
         TransferCost, Workload,
     },
     environment::PlacementEnvironment,
-    feedback::{MeasuredDemandSnapshot, WorkloadGeometry},
+    feedback::{
+        MeasuredDemandSnapshot, MeasuredRegionCounter, WorkloadGeometry,
+    },
     graph::{
         Instruction as GraphInstruction, Module as GraphModule, Terminator,
     },
@@ -37,6 +39,29 @@ use crate::hybrid::{
     RegionExecutor, RegionPreparation, RuntimePlanReplacement,
     UnsupportedRegionExecutor, execution_scope, invalid_module,
 };
+
+/// Precomputes the zeroed measured-demand counters and their region index.
+fn counter_index(
+    plans: &[FunctionPlan],
+) -> (Vec<MeasuredRegionCounter>, Vec<Vec<u32>>) {
+    let template = plans
+        .iter()
+        .enumerate()
+        .flat_map(|(function, plan)| {
+            plan.graph.regions().iter().map(move |region| {
+                MeasuredRegionCounter {
+                    block: region.block(),
+                    function: function as u32,
+                    visits: 0,
+                }
+            })
+        })
+        .collect::<Vec<_>>();
+    let slots = crate::hybrid::build_slots(plans.len(), &template, |counter| {
+        (counter.function, counter.block)
+    });
+    (template, slots)
+}
 
 impl HybridExecutor<UnsupportedHost, DefaultMemory, UnsupportedRegionExecutor> {
     /// Creates a portable executor whose deterministic placement is Wasm.
@@ -244,7 +269,9 @@ where
             module, memory, host, regions, model, workload, &deferred, hints,
             cost, &roots,
         )?;
-        for record in &mut executor.candidate_availability {
+        for record in
+            ::alloc::sync::Arc::make_mut(&mut executor.candidate_availability)
+        {
             if record.activation.target != Target::Wasm
                 && record.reason
                     != CandidateAvailabilityReason::EnvironmentUnavailable
@@ -284,6 +311,7 @@ where
     where
         C: Cost + ?Sized,
     {
+        #[cfg(feature = "guard-verify")]
         ::polyasm::verify(module).map_err(|_| invalid_module())?;
         let module_id = ::polytime_compiler::module_artifact_id(module)
             .ok_or_else(invalid_module)?;
@@ -497,7 +525,15 @@ where
                     return Err(error);
                 }
             };
+        let preparation_slots = crate::hybrid::build_slots(
+            plans.len(),
+            &preparations,
+            |preparation| (preparation.function, preparation.block),
+        );
+        let (counter_template, counter_slots) = counter_index(&plans);
+        let source_call_memo = ::alloc::vec![None; graph.functions.len()];
         Ok(Self {
+            execution_evidence: true,
             executions: Vec::new(),
             fallback,
             graph,
@@ -513,13 +549,26 @@ where
             measurement: None,
             module_id,
             workload_geometry,
-            candidate_availability,
+            candidate_availability: candidate_availability.into(),
             next_invocation_id: 1,
             placement_evidence,
             plan_epoch: 1,
             plans,
             portable,
-            preparations,
+            preparations: preparations.into(),
+            rollback_buffer: Vec::new(),
+            preparation_slots,
+            source_call_memo,
+            portable_host_validated: false,
+            #[cfg(feature = "runtime-jit")]
+            portable_frame:
+                ::polytime_jit::portable::native::Frame::new(),
+            #[cfg(feature = "runtime-jit")]
+            portable_entries: Vec::new(),
+            frame_pool: Vec::new(),
+            visit_pool: Vec::new(),
+            counter_template,
+            counter_slots,
             regions,
             source_graph,
         })
@@ -752,13 +801,21 @@ where
             plan.graph = graph;
             plan.prepared = prepared;
         }
-        self.candidate_availability = availability;
+        self.candidate_availability = availability.into();
         self.executions.clear();
         self.last_invocation_complete = false;
         self.last_invocation_function = None;
         self.last_invocation_regions_complete = false;
         self.measured_counters = measured_counters;
-        self.preparations = preparations;
+        self.preparation_slots = crate::hybrid::build_slots(
+            self.plans.len(),
+            &preparations,
+            |preparation| (preparation.function, preparation.block),
+        );
+        let (counter_template, counter_slots) = counter_index(&self.plans);
+        self.counter_template = counter_template;
+        self.counter_slots = counter_slots;
+        self.preparations = preparations.into();
         self.plan_epoch = next_epoch;
         self.placement_evidence.activation_cost_ns =
             selected.activation_cost_ns;

@@ -1,6 +1,6 @@
 extern crate alloc;
 
-mod execution;
+pub(crate) mod execution;
 mod lane_measurement;
 mod measured;
 mod plan_transaction;
@@ -269,7 +269,8 @@ pub trait RegionExecutor {
         region: &Region,
         inputs: &[Value],
         context: RegionContext<'_>,
-    ) -> Result<Vec<Value>>;
+        out: &mut [Value],
+    ) -> Result<usize>;
 }
 
 /// A fallback-only executor that never starts target-specific work.
@@ -304,7 +305,8 @@ impl RegionExecutor for UnsupportedRegionExecutor {
         region: &Region,
         _inputs: &[Value],
         _context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        _out: &mut [Value],
+    ) -> Result<usize> {
         Err(Error::new(
             ErrorKind::UnsupportedInstruction,
             u32::MAX,
@@ -401,6 +403,7 @@ pub struct HybridExecutor<
     M = DefaultMemory,
     R = UnsupportedRegionExecutor,
 > {
+    execution_evidence: bool,
     executions: Vec<RegionExecution>,
     fallback: Option<WasmArtifact>,
     graph: GraphModule,
@@ -416,15 +419,63 @@ pub struct HybridExecutor<
     measurement: Option<lane_measurement::LaneMeasurementPass>,
     module_id: ModuleId,
     workload_geometry: WorkloadGeometry,
-    candidate_availability: Vec<CandidateAvailability>,
+    candidate_availability: ::alloc::sync::Arc<[CandidateAvailability]>,
     next_invocation_id: u64,
     placement_evidence: GlobalPlacementEvidence,
     plan_epoch: u64,
     plans: Vec<FunctionPlan>,
     portable: Option<PortableArtifact>,
-    preparations: Vec<RegionPreparation>,
+    preparations: ::alloc::sync::Arc<[RegionPreparation]>,
+    rollback_buffer: Vec<u8>,
+    /// `(function, block)` to preparation index, replacing a linear scan.
+    preparation_slots: Vec<Vec<u32>>,
+    portable_host_validated: bool,
+    #[cfg(feature = "runtime-jit")]
+    portable_frame: ::polytime_jit::portable::native::Frame,
+    #[cfg(feature = "runtime-jit")]
+    portable_entries: Vec<Option<::polytime_jit::portable::native::Entry>>,
+    /// Per-function memo of [`execution::source_call_depth`].
+    ///
+    /// The outer option is "not yet computed"; the inner is "the source and
+    /// execution graphs agree, so no source-call execution can be required".
+    source_call_memo: Vec<Option<Option<u32>>>,
+    /// Register frames and block visit counters reused across invocations.
+    frame_pool: Vec<Vec<Value>>,
+    visit_pool: Vec<Vec<u64>>,
+    /// Zeroed measured-demand counters and their `(function, block)` index.
+    counter_template: Vec<MeasuredRegionCounter>,
+    counter_slots: Vec<Vec<u32>>,
     regions: R,
     source_graph: GraphModule,
+}
+
+/// Builds a `(function, block)` lookup table over one region-keyed sequence.
+fn build_slots<T>(
+    functions: usize,
+    items: &[T],
+    key: impl Fn(&T) -> (u32, u32),
+) -> Vec<Vec<u32>> {
+    let mut slots = ::alloc::vec![Vec::new(); functions];
+    for (index, item) in items.iter().enumerate() {
+        let (function, block) = key(item);
+        let Some(row) = slots.get_mut(function as usize) else {
+            continue;
+        };
+        let block = block as usize;
+        if row.len() <= block {
+            row.resize(block + 1, u32::MAX);
+        }
+        row[block] = index as u32;
+    }
+    slots
+}
+
+fn slot_of(slots: &[Vec<u32>], function: u32, block: u32) -> Option<usize> {
+    let index = *slots
+        .get(function as usize)?
+        .get(block as usize)
+        .filter(|index| **index != u32::MAX)?;
+    Some(index as usize)
 }
 
 struct FunctionPlan {
@@ -460,9 +511,20 @@ where
     M: GuestMemory,
     R: RegionExecutor,
 {
+    pub(crate) fn set_execution_evidence(&mut self, enabled: bool) {
+        self.execution_evidence = enabled;
+    }
+
     /// Returns every retained candidate's executor-authoritative availability.
     #[inline]
     pub fn candidate_availability(&self) -> &[CandidateAvailability] {
+        &self.candidate_availability
+    }
+
+    #[inline]
+    pub(crate) fn candidate_availability_arc(
+        &self,
+    ) -> &::alloc::sync::Arc<[CandidateAvailability]> {
         &self.candidate_availability
     }
 
@@ -568,6 +630,13 @@ where
         &self.preparations
     }
 
+    #[inline]
+    pub(crate) fn preparations_arc(
+        &self,
+    ) -> &::alloc::sync::Arc<[RegionPreparation]> {
+        &self.preparations
+    }
+
     /// Returns reached-region evidence from the most recent invocation.
     #[inline]
     pub fn region_executions(&self) -> &[RegionExecution] {
@@ -620,7 +689,7 @@ where
     /// compiles anything. The entry points are the lifecycle roles the caller
     /// will invoke, and a role that fails to compile keeps its refusal until
     /// that role is actually called.
-    #[cfg(feature = "portable-jit")]
+    #[cfg(feature = "runtime-jit")]
     pub fn prepare_portable(
         &mut self,
         entries: &[u32],
@@ -636,6 +705,137 @@ where
             }
             None => Ok(()),
         }
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    pub(crate) fn fast_role_entry(
+        &mut self,
+        function: u32,
+        frame: &mut ::polytime_jit::portable::native::Frame,
+        limits: Limits,
+    ) -> Option<::polytime_jit::portable::native::Entry> {
+        if self.execution_evidence
+            || self.measurement.is_some()
+            || self.measured_counters.is_some()
+        {
+            return None;
+        }
+        let source = self.graph.functions.get(function as usize)?;
+        if source.signature.returns.len() > 1 || source.blocks.len() != 1 {
+            return None;
+        }
+        let block = source.blocks.first()?;
+        if !block.instructions.is_empty() {
+            return None;
+        }
+        let record = match block.terminator {
+            ::polytime_compiler::graph::Terminator::PortableFallback {
+                record,
+            } => record,
+            _ => return None,
+        };
+        if record != function || self.requires_source_call_execution(function).ok()? {
+            return None;
+        }
+        self.ensure_function_demanded(function).ok()?;
+        let portable = self.portable.as_ref()?;
+        let (entry, enforced) =
+            portable.fast_domain_entry::<M, H>(record, limits)?;
+        frame.bind(&mut self.memory, enforced, limits).ok()?;
+        Some(entry)
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    pub(crate) fn direct_role_entry(
+        &mut self,
+        function: u32,
+        frame: &mut ::polytime_jit::portable::native::Frame,
+        limits: Limits,
+        host_slot: *mut *mut (),
+    ) -> Option<::polytime_jit::portable::native::Direct> {
+        let entry = self.fast_role_entry(function, frame, limits)?;
+        let host = (&raw mut self.host).cast::<()>();
+        Some(unsafe {
+            ::polytime_jit::portable::native::Direct::bind(
+                entry,
+                frame,
+                &mut self.memory,
+                host,
+                host_slot,
+                limits.fuel,
+            )
+        })
+    }
+
+    #[cfg(all(test, feature = "runtime-jit"))]
+    pub(crate) fn compiled_fallback_entries(&self) -> usize {
+        self.portable_entries.iter().filter(|held| held.is_some()).count()
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    #[inline(always)]
+    pub(crate) fn dispatch_fallback(
+        &mut self,
+        record: u32,
+        args: &[u64],
+        limits: Limits,
+    ) -> Option<Result<(u64, u64)>> {
+        let slot = record as usize;
+        if self.portable_entries.len() <= slot {
+            self.portable_entries.resize(slot + 1, None);
+        }
+        let entry = match self.portable_entries[slot] {
+            Some(entry) => entry,
+            None => {
+                let portable = self.portable.as_ref()?;
+                let (entry, enforced) =
+                    portable.fast_domain_entry::<M, H>(record, limits)?;
+                self.portable_frame
+                    .bind(&mut self.memory, enforced, limits)
+                    .ok()?;
+                self.portable_entries[slot] = Some(entry);
+                entry
+            }
+        };
+        if args.len() > ::polytime_jit::portable::native::MAX_ENTRY_ARGUMENTS {
+            return None;
+        }
+        let mut slots =
+            [0_u64; ::polytime_jit::portable::native::MAX_ENTRY_ARGUMENTS];
+        slots[..args.len()].copy_from_slice(args);
+        let mut host = crate::portable::HostAdapter::new(&mut self.host);
+        Some(unsafe {
+            ::polytime_jit::portable::native::call(
+                &mut self.portable_frame,
+                entry,
+                &mut self.memory,
+                &mut host,
+                &slots,
+                limits.fuel,
+            )
+        })
+    }
+
+    #[cfg(feature = "runtime-jit")]
+    #[inline(always)]
+    pub(crate) fn invoke_fast(
+        &mut self,
+        entry: ::polytime_jit::portable::native::Entry,
+        frame: &mut ::polytime_jit::portable::native::Frame,
+        args: &[u64; ::polytime_jit::portable::native::MAX_ENTRY_ARGUMENTS],
+    ) -> Result<u64> {
+        let mut host = crate::portable::HostAdapter::new(&mut self.host);
+        let outcome = unsafe {
+            ::polytime_jit::portable::native::call(
+                frame,
+                entry,
+                &mut self.memory,
+                &mut host,
+                args,
+                self.limits.fuel,
+            )
+        };
+        outcome.map(|(bits, _)| bits)
     }
 
     #[inline]
@@ -656,10 +856,22 @@ const fn invalid_module() -> Error {
 }
 
 /// Validates the values one backend returned before completion is recorded.
+pub(crate) fn place_outputs(
+    values: &[Value],
+    out: &mut [Value],
+    block: u32,
+) -> Result<usize> {
+    if values.len() > out.len() {
+        return Err(Error::new(ErrorKind::InvalidArgument, u32::MAX, block));
+    }
+    out[..values.len()].copy_from_slice(values);
+    Ok(values.len())
+}
+
 pub(crate) fn validate_outputs(
     region: &Region,
-    output: Vec<Value>,
-) -> Result<Vec<Value>> {
+    output: &[Value],
+) -> Result<()> {
     if output.len() != region.outputs().len()
         || output
             .iter()
@@ -672,5 +884,5 @@ pub(crate) fn validate_outputs(
             region.block(),
         ));
     }
-    Ok(output)
+    Ok(())
 }

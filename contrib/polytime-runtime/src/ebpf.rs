@@ -7,7 +7,7 @@ mod isa;
 mod kernel;
 mod region_abi;
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use core::fmt;
 
 use polytime_compiler::{
@@ -522,7 +522,8 @@ impl RegionExecutor for EbpfUserSpaceExecutor {
         region: &::polytime_compiler::Region,
         inputs: &[Value],
         context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        out: &mut [Value],
+    ) -> Result<usize> {
         let kind = match region.placement().target {
             Target::Ebpf => EbpfProgramKind::Ebpf,
             Target::Xdp => EbpfProgramKind::Xdp,
@@ -603,14 +604,22 @@ impl RegionExecutor for EbpfUserSpaceExecutor {
                     )?
                     .run()?
                 };
-                return Ok(abi.decode(result));
+                return crate::hybrid::place_outputs(
+                    &abi.decode(result),
+                    out,
+                    region.block(),
+                );
             }
             _ => return unsupported(region.block()),
         };
         match region.function().signature.returns.as_slice() {
-            [] => Ok(Vec::new()),
+            [] => Ok(0),
             [ty] if !ty.is_float() => {
-                Ok(vec![Value::from_bits(crate::wasm::value_type(*ty), result)])
+                let Some(slot) = out.first_mut() else {
+                    return unsupported(region.block());
+                };
+                *slot = Value::from_bits(crate::wasm::value_type(*ty), result);
+                Ok(1)
             }
             _ => unsupported(region.block()),
         }
@@ -627,7 +636,7 @@ const fn candidate_rejection(kind: ErrorKind) -> bool {
     )
 }
 
-fn unsupported(block: u32) -> Result<Vec<Value>> {
+fn unsupported(block: u32) -> Result<usize> {
     Err(Error::new(
         ErrorKind::UnsupportedInstruction,
         u32::MAX,
@@ -805,11 +814,15 @@ mod tests {
             GlobalPlacementProof::ForcedExecution,
         );
 
-        assert_eq!(
-            executor
-                .invoke_entry(&[crate::Value::u64(19), crate::Value::u64(23)]),
-            Ok(vec![crate::Value::u64(42)])
-        );
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor
+            .invoke_entry(
+                &[crate::Value::u64(19), crate::Value::u64(23)],
+                &mut out,
+            )
+            .unwrap();
+        assert_eq!(&out[..count], [crate::Value::u64(42)]);
         assert_eq!(executor.last_stats().offloaded_regions, 1);
         assert_eq!(executor.last_stats().fallback_regions, 0);
         assert!(executor.preparations().iter().any(|preparation| {
@@ -867,10 +880,14 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            executor.invoke_entry(&[crate::Value::u32(1)]),
-            Ok(vec![crate::Value::u32(1)])
-        );
+        {
+            let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+            let count = executor
+                .invoke_entry(&[crate::Value::u32(1)], &mut out)
+                .unwrap();
+            assert_eq!(&out[..count], [crate::Value::u32(1)]);
+        }
         assert_eq!(executor.last_stats().offloaded_regions, 1);
         assert_eq!(executor.last_stats().fallback_regions, 0);
     }
@@ -900,10 +917,14 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(
-            executor.invoke_entry(&[crate::Value::i32(-7)]),
-            Ok(vec![crate::Value::i32(-7)])
-        );
+        {
+            let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+            let count = executor
+                .invoke_entry(&[crate::Value::i32(-7)], &mut out)
+                .unwrap();
+            assert_eq!(&out[..count], [crate::Value::i32(-7)]);
+        }
         assert_eq!(executor.last_stats().offloaded_regions, 1);
         assert_eq!(executor.last_stats().fallback_regions, 0);
     }
@@ -916,7 +937,12 @@ mod tests {
         let mut executor =
             HybridExecutor::new_user_ebpf(&module, memory, host).unwrap();
 
-        assert_eq!(executor.invoke_entry(&[]), Ok(vec![]));
+        {
+            let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+            let count = executor.invoke_entry(&[], &mut out).unwrap();
+            assert_eq!(&out[..count], []);
+        }
         assert_eq!(executor.host_mut().output(), MESSAGE);
         assert_eq!(
             &executor.memory().as_slice()[32..32 + MESSAGE.len()],
@@ -978,7 +1004,7 @@ mod tests {
         .unwrap();
 
         assert_eq!(
-            executor.invoke_entry(&[]).unwrap_err().kind(),
+            executor.invoke_entry_owned(&[]).unwrap_err().kind(),
             ErrorKind::InvalidArgument
         );
         assert_eq!(executor.host_mut().provider().calls, 1);
@@ -1024,7 +1050,12 @@ mod tests {
                 "an unavailable kernel loader must not become ready through None == None",
             );
         }
-        assert_eq!(executor.invoke_entry(&[]), Ok(vec![crate::Value::u64(42)]));
+        {
+            let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+            let count = executor.invoke_entry(&[], &mut out).unwrap();
+            assert_eq!(&out[..count], [crate::Value::u64(42)]);
+        }
         if kernel_selected {
             assert_eq!(executor.last_stats().offloaded_regions, 1);
             assert_eq!(executor.last_stats().fallback_regions, 0);

@@ -20,6 +20,7 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
+guard-verify = []
 default = []
 compiler-private = []
 # `std` gates nothing: the crate carries no dependency to forward a

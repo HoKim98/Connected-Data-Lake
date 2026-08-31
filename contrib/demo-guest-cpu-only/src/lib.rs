@@ -1,4 +1,5 @@
-//! One pure-compute loop, measured on whichever engine loaded this guest.
+//! One pure-compute loop. Loop integrity is checked on the emitted code
+//! (`polytime disassemble`), not at runtime.
 
 #![feature(type_alias_impl_trait)]
 #![no_std]
@@ -7,13 +8,8 @@ extern crate alloc;
 
 use wasm_direct_core::{export, result::Result};
 
-/// The measured trip count, large enough to outrun one invocation's overhead.
 const ROUNDS: u64 = 1 << 24;
 
-/// Folds [`ROUNDS`] additions and discards the sum.
-///
-/// The guest reaches no host interface at all, so what an engine is measured
-/// on here is its compute path alone.
 #[export(namespace = "cpu", name = "only")]
 pub async fn fold() -> Result<()> {
     let mut acc = 0_u64;

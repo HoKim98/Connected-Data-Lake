@@ -32,11 +32,11 @@ clap = { version = "=4.6", default-features = false, features = [
     "usage",
 ] }
 polytime-host = { path = "../../polytime-host", default-features = false, optional = true, features = [
-    "runtime",
+    "host-linux",
 ] }
 polytime-runtime = { path = "../../polytime-runtime", default-features = false, optional = true, features = [
-    "jit",
-    "portable",
+    "compiler-cranelift",
+    "runtime-portable",
 ] }
 wasm-direct-core = { path = "../../../crates/wasm-direct-core", default-features = false, features = [
     "builtins-fs",

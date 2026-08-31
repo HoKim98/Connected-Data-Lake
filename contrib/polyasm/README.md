@@ -292,7 +292,7 @@ elaborated and simulated.
 
 | Crate                   | Responsibility                                                                                                                                           |
 | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `polyasm-format`        | The `.poly` v6 container, checksums, public PolyASM executable, compiler-private Pulley translation model, board ABI, and closed syscall/work namespaces |
+| `polyasm-format`        | The `.poly` v6 container, checksums, public PolyASM executable, compiler-private interchange translation model, board ABI, and closed syscall/work namespaces |
 | `polyasm`               | Bytecode model, fixed encoding, verifier, disassembler, and `Always` proof types                                                                         |
 | `polyasm-cargo-example` | Workspace-only Cargo build, run, and harness-free target test with no third-party runtime dependency                                                     |
 | `polytime-frontend`      | Rust, C, and C++ subset parsers and bytecode lowering                                                                                                    |

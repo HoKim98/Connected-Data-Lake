@@ -440,6 +440,7 @@ impl Function {
     /// `root` reported for the callable and every stable bit per statement.
     ///
     /// Returns `false` and preserves nothing when this body has no partition.
+    #[cfg(feature = "guard-verify")]
     pub fn push_always_partition(&mut self, root: u32) -> bool {
         let Some(scopes) = crate::always_scopes(
             self,

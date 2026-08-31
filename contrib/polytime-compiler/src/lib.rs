@@ -8,20 +8,28 @@ pub extern crate wasm_direct_core;
 pub mod bridge;
 pub mod capability;
 pub mod closed_calls;
+#[cfg(feature = "guard-cost")]
 pub mod cost;
 mod elf;
 pub mod emit;
 pub mod environment;
 pub mod error;
+#[cfg(feature = "guard-placement")]
 pub mod feedback;
+#[cfg(any(feature = "cranelift", feature = "verifier"))]
+mod flags;
+#[cfg(feature = "guard-placement")]
 pub mod graph;
 pub mod lower;
 #[cfg(feature = "cranelift")]
 pub mod native;
 mod normalize;
+#[cfg(feature = "guard-placement")]
 pub mod partition;
+#[cfg(feature = "guard-placement")]
 pub mod placement;
 pub mod target;
+#[cfg(feature = "guard-placement")]
 pub mod telemetry;
 
 pub use self::{

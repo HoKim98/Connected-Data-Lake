@@ -40,6 +40,9 @@ members = [
     "contrib/polytime-compiler",
     "contrib/polytime-frontend",
     "contrib/polytime-host",
+    "contrib/polytime-interpreter",
+    "contrib/polytime-jit",
+    "contrib/polytime-portable",
     "contrib/polytime-runtime",
     "contrib/poolmap",
     "contrib/transcriber-rt",
@@ -115,6 +118,9 @@ polyasm-format = { path = "contrib/polyasm-format" }
 polytime-compiler = { path = "contrib/polytime-compiler" }
 polytime-frontend = { path = "contrib/polytime-frontend" }
 polytime-host = { path = "contrib/polytime-host" }
+polytime-interpreter = { path = "contrib/polytime-interpreter" }
+polytime-jit = { path = "contrib/polytime-jit" }
+polytime-portable = { path = "contrib/polytime-portable" }
 polytime-runtime = { path = "contrib/polytime-runtime" }
 wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
 wasm-direct-core = { path = "crates/wasm-direct-core" }

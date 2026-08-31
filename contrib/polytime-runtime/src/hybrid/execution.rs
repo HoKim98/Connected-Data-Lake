@@ -29,6 +29,20 @@ use crate::hybrid::{
     validate_outputs,
 };
 
+/// The widest argument, result, or live-value vector one boundary carries.
+pub(crate) const MAX_BOUNDARY_VALUES: usize = 64;
+
+pub(crate) const BOUNDARY_ZERO: Value =
+    Value::from_bits(::polyasm::ValueType::U64, 0);
+
+macro_rules! push_execution {
+    ($executor:expr, $execution:expr) => {
+        if $executor.execution_evidence {
+            $executor.executions.push($execution);
+        }
+    };
+}
+
 impl<H, M, R> HybridExecutor<H, M, R>
 where
     H: Host,
@@ -37,17 +51,64 @@ where
 {
     /// Invokes the planned entry function and merges every region output.
     #[inline]
-    pub fn invoke_entry(&mut self, args: &[Value]) -> Result<Vec<Value>> {
+    pub fn invoke_entry(
+        &mut self,
+        args: &[Value],
+        out: &mut [Value],
+    ) -> Result<usize> {
         let entry = self.graph.entry.ok_or_else(invalid_module)?;
-        self.invoke(entry, args)
+        self.invoke(entry, args, out)
     }
 
-    /// Invokes one function through its graph-unit placement plan.
-    pub fn invoke(
+    #[cfg(test)]
+    pub(crate) fn invoke_entry_owned(
+        &mut self,
+        args: &[Value],
+    ) -> Result<Vec<Value>> {
+        let mut out = [BOUNDARY_ZERO; MAX_BOUNDARY_VALUES];
+        let count = self.invoke_entry(args, &mut out)?;
+        Ok(out[..count].to_vec())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invoke_owned(
         &mut self,
         function: u32,
         args: &[Value],
     ) -> Result<Vec<Value>> {
+        let mut out = [BOUNDARY_ZERO; MAX_BOUNDARY_VALUES];
+        let count = self.invoke(function, args, &mut out)?;
+        Ok(out[..count].to_vec())
+    }
+
+    #[cfg(test)]
+    pub(crate) fn invoke_wasm_entry_owned(
+        &mut self,
+        args: &[Value],
+    ) -> Result<Vec<Value>> {
+        let mut out = [BOUNDARY_ZERO; MAX_BOUNDARY_VALUES];
+        let count = self.invoke_wasm_entry(args, &mut out)?;
+        Ok(out[..count].to_vec())
+    }
+
+    /// Invokes one function through its graph-unit placement plan.
+    #[inline]
+    pub fn invoke(
+        &mut self,
+        function: u32,
+        args: &[Value],
+        out: &mut [Value],
+    ) -> Result<usize> {
+        self.invoke_into(function, args, out)
+    }
+
+    /// Invokes one function, writing its results into a caller-owned slice.
+    pub(crate) fn invoke_into(
+        &mut self,
+        function: u32,
+        args: &[Value],
+        out: &mut [Value],
+    ) -> Result<usize> {
         self.ensure_function_demanded(function)?;
         self.begin_invocation()?;
         self.executions.clear();
@@ -57,10 +118,10 @@ where
         self.last_stats = ExecutionStats::default();
         self.validate_memory(function, 0)?;
         let result = if self.requires_source_call_execution(function)? {
-            self.execute_source_wasm(function, args)
+            self.execute_source_wasm(function, args, out)
         } else {
             let mut fuel = self.limits.fuel;
-            self.execute(function, args, 0, &mut fuel)
+            self.execute(function, args, 0, &mut fuel, out)
         };
         let validation = self.validate_memory(function, 0);
         if result.is_ok() && validation.is_ok() {
@@ -91,14 +152,20 @@ where
         {
             return Err(Error::new(ErrorKind::InvalidArgument, function, 0));
         }
-        let args = args
-            .iter()
-            .copied()
-            .zip(&source.signature.params)
-            .map(|(bits, ty)| Value::from_bits(wasm::value_type(*ty), bits))
-            .collect::<Vec<_>>();
-        let output = self.invoke(function, &args)?;
-        match output.as_slice() {
+        if args.len() > MAX_BOUNDARY_VALUES {
+            return Err(Error::new(ErrorKind::InvalidArgument, function, 0));
+        }
+        let mut values = [BOUNDARY_ZERO; MAX_BOUNDARY_VALUES];
+        for (slot, (bits, ty)) in values[..args.len()]
+            .iter_mut()
+            .zip(args.iter().copied().zip(&source.signature.params))
+        {
+            *slot = Value::from_bits(wasm::value_type(*ty), bits);
+        }
+        let mut out = [BOUNDARY_ZERO; MAX_BOUNDARY_VALUES];
+        let count =
+            self.invoke_into(function, &values[..args.len()], &mut out)?;
+        match &out[..count] {
             [] => Ok(0),
             [value] => Ok(value.bits()),
             _ => Err(invalid_module()),
@@ -133,23 +200,54 @@ where
             function,
             args,
             self.limits,
+            &mut self.portable_host_validated,
         );
         let validation = self.validate_memory(function, 0);
         validation?;
         result.map(|(bits, _)| bits)
     }
 
+    /// Runs one graph function, lending it pooled frame and visit buffers.
+    ///
+    /// The register frame and the per-block visit counters are shaped by the
+    /// callee and are dead once it returns, so they are borrowed from a pool
+    /// that grows to the deepest reached call rather than heap-allocated on
+    /// every entry. Recursion nests the borrows, so one pool slot per live
+    /// frame is enough.
     fn execute(
         &mut self,
         function: u32,
         args: &[Value],
         depth: u32,
         fuel: &mut u64,
-    ) -> Result<Vec<Value>> {
+        out: &mut [Value],
+    ) -> Result<usize> {
+        let mut frame = self.frame_pool.pop().unwrap_or_default();
+        let mut visits = self.visit_pool.pop().unwrap_or_default();
+        let result = self.execute_frame(
+            function, args, depth, fuel, &mut frame, &mut visits, out,
+        );
+        frame.clear();
+        visits.clear();
+        self.frame_pool.push(frame);
+        self.visit_pool.push(visits);
+        result
+    }
+
+    fn execute_frame(
+        &mut self,
+        function: u32,
+        args: &[Value],
+        depth: u32,
+        fuel: &mut u64,
+        frame: &mut Vec<Value>,
+        visits: &mut Vec<u64>,
+        out: &mut [Value],
+    ) -> Result<usize> {
         if depth >= self.limits.call_depth {
             return Err(Error::new(ErrorKind::CallDepthExceeded, function, 0));
         }
-        let mut frame = {
+        {
             let source = self
                 .graph
                 .functions
@@ -167,22 +265,28 @@ where
                     0,
                 ));
             }
-            source
-                .registers
-                .iter()
-                .copied()
-                .map(wasm::value_type)
-                .map(Value::zero)
-                .collect::<Vec<_>>()
-        };
+            frame.extend(
+                source
+                    .registers
+                    .iter()
+                    .copied()
+                    .map(wasm::value_type)
+                    .map(Value::zero),
+            );
+        }
         frame[..args.len()].copy_from_slice(args);
+        let frame = &mut frame[..];
         let mut block = self.plans[function as usize].graph.entry();
-        let mut visits =
-            vec![0_u64; self.graph.functions[function as usize].blocks.len()];
+        visits.resize(
+            self.graph.functions[function as usize].blocks.len(),
+            0_u64,
+        );
         loop {
             self.ensure_region_demanded(function, block)?;
             spend(fuel, function, block)?;
-            let (call, empty, loop_bound, terminator) = {
+            let mut call_args = [0_u16; MAX_BOUNDARY_VALUES];
+            let mut call_results = [0_u16; MAX_BOUNDARY_VALUES];
+            let (call, empty, loop_bound, portable_record) = {
                 let source_block = &self.graph.functions[function as usize]
                     .blocks[block as usize];
                 let call = match source_block.instructions.as_slice() {
@@ -192,14 +296,28 @@ where
                             args,
                             results,
                         },
-                    ] => Some((*function, args.clone(), results.clone())),
+                    ] => {
+                        if args.len() > MAX_BOUNDARY_VALUES
+                            || results.len() > MAX_BOUNDARY_VALUES
+                        {
+                            return Err(invalid_module());
+                        }
+                        call_args[..args.len()].copy_from_slice(args);
+                        call_results[..results.len()]
+                            .copy_from_slice(results);
+                        Some((*function, args.len(), results.len()))
+                    }
+                    _ => None,
+                };
+                let portable_record = match &source_block.terminator {
+                    Terminator::PortableFallback { record } => Some(*record),
                     _ => None,
                 };
                 (
                     call,
                     source_block.instructions.is_empty(),
                     source_block.loop_bound,
-                    source_block.terminator.clone(),
+                    portable_record,
                 )
             };
             record_visit(&mut visits[block as usize], function, block)?;
@@ -217,23 +335,37 @@ where
             {
                 self.measure_region(function, &region, &inputs)?;
             }
-            if let Terminator::PortableFallback { record } = terminator {
-                let (
-                    activation,
-                    selected_device,
-                    selected_scope,
-                    selected_target,
-                ) = self.selected_region_identity(function, block)?;
-                let source = &self.graph.functions[function as usize];
-                let arguments = frame[..source.signature.params.len()]
-                    .iter()
-                    .map(|value| value.bits())
-                    .collect::<Vec<_>>();
-                let result = match source.signature.returns.as_slice() {
+            if let Some(record) = portable_record {
+                let selected = crate::hybrid::slot_of(
+                    &self.preparation_slots,
+                    function,
+                    block,
+                )
+                .ok_or_else(invalid_module)?;
+                let count = self.graph.functions[function as usize]
+                    .signature
+                    .params
+                    .len();
+                if count > MAX_BOUNDARY_VALUES {
+                    return Err(invalid_module());
+                }
+                let mut arguments = [0_u64; MAX_BOUNDARY_VALUES];
+                for (slot, value) in
+                    arguments[..count].iter_mut().zip(&frame[..count])
+                {
+                    *slot = value.bits();
+                }
+                let arguments = &arguments[..count];
+                let result = match self.graph.functions[function as usize]
+                    .signature
+                    .returns
+                    .as_slice()
+                {
                     [] => None,
                     [ty] => Some(wasm::value_type(*ty)),
                     _ => return Err(invalid_module()),
                 };
+                #[cfg(not(feature = "runtime-jit"))]
                 let portable =
                     self.portable.as_ref().ok_or_else(invalid_module)?;
                 // The flag is carried, never re-derived: `fuel` here is
@@ -250,21 +382,48 @@ where
                     .then(|| self.measurement_clock())
                     .transpose()?;
                 let started = clock.map(|clock| clock()).transpose()?;
+                #[cfg(feature = "runtime-jit")]
+                let invocation =
+                    match self.dispatch_fallback(record, arguments, limits) {
+                        Some(invocation) => invocation,
+                        None => {
+                            let portable = self
+                                .portable
+                                .as_ref()
+                                .ok_or_else(invalid_module)?;
+                            portable.invoke_domain_record(
+                                &mut self.memory,
+                                &mut self.host,
+                                record,
+                                arguments,
+                                limits,
+                                &mut self.portable_host_validated,
+                            )
+                        }
+                    };
+                #[cfg(not(feature = "runtime-jit"))]
                 let invocation = portable.invoke_domain_record(
                     &mut self.memory,
                     &mut self.host,
                     record,
-                    &arguments,
+                    arguments,
                     limits,
+                    &mut self.portable_host_validated,
                 );
                 self.regions.set_execution_identity(identity);
+                let activation = &self
+                    .preparations
+                    .get(selected)
+                    .ok_or_else(invalid_module)?
+                    .activation;
+                let name = &self.graph.functions[function as usize].name;
                 self.regions.observe_wasm(
                     function,
-                    &source.name,
+                    name,
                     block,
                     invocation.is_ok(),
                     FallbackEngine::PolytimeMachine,
-                    &activation,
+                    activation,
                 )?;
                 if let (Some(clock), Some(started)) = (clock, started) {
                     let finished = clock()?;
@@ -274,31 +433,42 @@ where
                         finished.saturating_sub(started),
                     )?;
                 }
-                self.executions.push(RegionExecution {
-                    activation,
-                    block,
-                    device: selected_device,
-                    fallback_completed: invocation.is_ok(),
-                    fallback_engine: Some(FallbackEngine::PolytimeMachine),
-                    function,
-                    identity,
-                    offload_attempted: false,
-                    offload_completed: false,
-                    prepared: true,
-                    route: RegionRoute::Backend,
-                    scope: selected_scope,
-                    target: selected_target,
-                });
+                if self.execution_evidence {
+                    let preparation = self
+                        .preparations
+                        .get(selected)
+                        .ok_or_else(invalid_module)?;
+                    let execution = RegionExecution {
+                        activation: preparation.activation.clone(),
+                        block,
+                        device: preparation.device.clone(),
+                        fallback_completed: invocation.is_ok(),
+                        fallback_engine: Some(FallbackEngine::PolytimeMachine),
+                        function,
+                        identity,
+                        offload_attempted: false,
+                        offload_completed: false,
+                        prepared: true,
+                        route: RegionRoute::Backend,
+                        scope: preparation.scope,
+                        target: preparation.target.clone(),
+                    };
+                    self.executions.push(execution);
+                }
                 let (bits, remaining) = invocation?;
                 *fuel = remaining;
                 self.last_stats.fallback_regions =
                     self.last_stats.fallback_regions.saturating_add(1);
                 self.last_stats.regions =
                     self.last_stats.regions.saturating_add(1);
-                return Ok(result
-                    .map(|ty| Value::from_bits(ty, bits))
-                    .into_iter()
-                    .collect());
+                let Some(ty) = result else {
+                    return Ok(0);
+                };
+                let Some(slot) = out.first_mut() else {
+                    return Err(invalid_module());
+                };
+                *slot = Value::from_bits(ty, bits);
+                return Ok(1);
             }
             if empty {
                 self.push_dispatch_execution(
@@ -311,29 +481,37 @@ where
                     self.last_stats.control_dispatches.saturating_add(1);
                 self.last_stats.regions =
                     self.last_stats.regions.saturating_add(1);
-                match next(terminator, &frame, function, block)? {
+                match self.next_block(function, block, frame, out)? {
                     ExecutionFlow::Continue(target) => block = target,
-                    ExecutionFlow::Return(values) => return Ok(values),
+                    ExecutionFlow::Return(count) => return Ok(count),
                 }
                 continue;
             }
-            if let Some((callee, inputs, results)) = call {
-                let inputs = inputs
-                    .iter()
-                    .map(|&register| frame[register as usize])
-                    .collect::<Vec<_>>();
+            if let Some((callee, input_count, result_count)) = call {
+                let input_registers = &call_args[..input_count];
+                let results = &call_results[..result_count];
+                let mut inputs = [BOUNDARY_ZERO; MAX_BOUNDARY_VALUES];
+                for (slot, &register) in
+                    inputs[..input_count].iter_mut().zip(input_registers)
+                {
+                    *slot = frame[register as usize];
+                }
+                let inputs = &inputs[..input_count];
                 let clock = self
                     .measurement
                     .is_some()
                     .then(|| self.measurement_clock())
                     .transpose()?;
                 let started = clock.map(|clock| clock()).transpose()?;
-                let outputs = self.execute(
+                let mut returned = [BOUNDARY_ZERO; MAX_BOUNDARY_VALUES];
+                let produced = self.execute(
                     callee,
-                    &inputs,
+                    inputs,
                     depth.saturating_add(1),
                     fuel,
+                    &mut returned,
                 )?;
+                let outputs = &returned[..produced];
                 if let (Some(clock), Some(started)) = (clock, started) {
                     let finished = clock()?;
                     self.measure_dispatch(
@@ -343,7 +521,7 @@ where
                     )?;
                 }
                 if outputs.len() != results.len()
-                    || results.iter().zip(&outputs).any(|(&register, value)| {
+                    || results.iter().zip(outputs).any(|(&register, value)| {
                         frame[register as usize].ty() != value.ty()
                     })
                 {
@@ -354,7 +532,7 @@ where
                     ));
                 }
                 for (&register, value) in results.iter().zip(outputs) {
-                    frame[register as usize] = value;
+                    frame[register as usize] = *value;
                 }
                 self.push_dispatch_execution(
                     function,
@@ -366,9 +544,9 @@ where
                     self.last_stats.function_dispatches.saturating_add(1);
                 self.last_stats.regions =
                     self.last_stats.regions.saturating_add(1);
-                match next(terminator, &frame, function, block)? {
+                match self.next_block(function, block, frame, out)? {
                     ExecutionFlow::Continue(target) => block = target,
-                    ExecutionFlow::Return(values) => return Ok(values),
+                    ExecutionFlow::Return(count) => return Ok(count),
                 }
                 continue;
             }
@@ -379,11 +557,18 @@ where
                 .binary_search_by_key(&block, Region::block)
                 .map_err(|_| invalid_module())?;
             let region = &plan.graph.regions()[region_index];
-            let inputs = region
-                .inputs()
-                .iter()
-                .map(|&register| frame[register as usize])
-                .collect::<Vec<_>>();
+            let input_count = region.inputs().len();
+            if input_count > MAX_BOUNDARY_VALUES {
+                return Err(invalid_module());
+            }
+            let mut staged = [BOUNDARY_ZERO; MAX_BOUNDARY_VALUES];
+            for (slot, &register) in
+                staged[..input_count].iter_mut().zip(region.inputs())
+            {
+                *slot = frame[register as usize];
+            }
+            let inputs = &staged[..input_count];
+            let mut region_values = [BOUNDARY_ZERO; MAX_BOUNDARY_VALUES];
             let outputs = if region.placement().target == Target::Wasm {
                 self.last_stats.fallback_regions += 1;
                 let fallback = plan.fallbacks[region_index]
@@ -391,7 +576,7 @@ where
                     .ok_or_else(invalid_module)?;
                 let output = fallback.invoke_with_fuel(
                     fallback.entry(),
-                    &inputs,
+                    inputs,
                     &mut self.memory,
                     &mut self.host,
                     self.limits,
@@ -406,7 +591,7 @@ where
                     FallbackEngine::InternalWasm,
                     &region.placement().activation,
                 )?;
-                self.executions.push(RegionExecution {
+                push_execution!(self, RegionExecution {
                     activation: region.placement().activation.clone(),
                     block,
                     device: None,
@@ -421,7 +606,11 @@ where
                     scope: Some(ExecutionScope::UserSpace),
                     target: Target::Wasm,
                 });
-                output?
+                crate::hybrid::place_outputs(
+                    &output?,
+                    &mut region_values,
+                    block,
+                )?
             } else {
                 let scope = execution_scope(region);
                 let prepared = plan.prepared[region_index];
@@ -432,7 +621,7 @@ where
                         .ok_or_else(invalid_module)?;
                     let output = fallback.invoke_with_fuel(
                         fallback.entry(),
-                        &inputs,
+                        inputs,
                         &mut self.memory,
                         &mut self.host,
                         self.limits,
@@ -447,7 +636,7 @@ where
                         FallbackEngine::InternalWasm,
                         &region.placement().activation,
                     )?;
-                    self.executions.push(RegionExecution {
+                    push_execution!(self, RegionExecution {
                         activation: region.placement().activation.clone(),
                         block,
                         device: region.placement().device.clone(),
@@ -462,15 +651,23 @@ where
                         scope: Some(scope),
                         target: region.placement().target.clone(),
                     });
-                    output?
+                    crate::hybrid::place_outputs(
+                        &output?,
+                        &mut region_values,
+                        block,
+                    )?
                 } else {
                     self.last_stats.offload_attempts += 1;
                     let failure_policy =
                         self.regions.failure_policy(scope, region);
-                    let snapshot = match failure_policy {
+                    let rolled = match failure_policy {
                         RegionFailurePolicy::RollbackGuestMemory => {
-                            let snapshot =
-                                snapshot(&self.memory, function, block)?;
+                            fill_snapshot(
+                                &self.memory,
+                                &mut self.rollback_buffer,
+                                function,
+                                block,
+                            )?;
                             self.last_stats.rollback_snapshots = self
                                 .last_stats
                                 .rollback_snapshots
@@ -479,13 +676,13 @@ where
                                 .last_stats
                                 .rollback_snapshot_bytes
                                 .saturating_add(
-                                    u64::try_from(snapshot.len())
+                                    u64::try_from(self.rollback_buffer.len())
                                         .unwrap_or(u64::MAX),
                                 );
-                            Some(snapshot)
+                            true
                         }
                         RegionFailurePolicy::FailClosed
-                        | RegionFailurePolicy::Fallback => None,
+                        | RegionFailurePolicy::Fallback => false,
                     };
                     self.regions.set_execution_identity(identity);
                     let output = self.regions.invoke(
@@ -497,13 +694,15 @@ where
                             host: &mut self.host,
                             memory: &mut self.memory,
                         },
+                        &mut region_values,
                     );
-                    match output
-                        .and_then(|output| validate_outputs(region, output))
-                    {
+                    match output.and_then(|count| {
+                        validate_outputs(region, &region_values[..count])
+                            .map(|()| count)
+                    }) {
                         Ok(output) => {
                             self.last_stats.offloaded_regions += 1;
-                            self.executions.push(RegionExecution {
+                            push_execution!(self, RegionExecution {
                                 activation: region
                                     .placement()
                                     .activation
@@ -526,7 +725,7 @@ where
                         Err(error) => {
                             match failure_policy {
                                 RegionFailurePolicy::FailClosed => {
-                                    self.executions.push(RegionExecution {
+                                    push_execution!(self, RegionExecution {
                                         activation: region
                                             .placement()
                                             .activation
@@ -554,12 +753,17 @@ where
                                 }
                                 RegionFailurePolicy::Fallback => {}
                                 RegionFailurePolicy::RollbackGuestMemory => {
-                                    let snapshot = snapshot
-                                        .as_ref()
-                                        .ok_or_else(invalid_module)?;
-                                    self.memory
-                                        .as_mut_slice()
-                                        .copy_from_slice(snapshot);
+                                    if !rolled {
+                                        return Err(invalid_module());
+                                    }
+                                    let Self {
+                                        memory,
+                                        rollback_buffer,
+                                        ..
+                                    } = self;
+                                    memory.as_mut_slice().copy_from_slice(
+                                        rollback_buffer.as_slice(),
+                                    );
                                 }
                             }
                             self.last_stats.fallback_regions += 1;
@@ -583,7 +787,7 @@ where
                                 FallbackEngine::InternalWasm,
                                 &region.placement().activation,
                             )?;
-                            self.executions.push(RegionExecution {
+                            push_execution!(self, RegionExecution {
                                 activation: region
                                     .placement()
                                     .activation
@@ -603,27 +807,55 @@ where
                                 scope: Some(scope),
                                 target: region.placement().target.clone(),
                             });
-                            output?
+                            crate::hybrid::place_outputs(
+                                &output?,
+                                &mut region_values,
+                                block,
+                            )?
                         }
                     }
                 }
             };
-            for (&register, value) in region.outputs().iter().zip(outputs) {
+            for (&register, value) in region
+                .outputs()
+                .iter()
+                .zip(region_values[..outputs].iter().copied())
+            {
                 frame[register as usize] = value;
             }
             self.last_stats.regions += 1;
-            match next(terminator, &frame, function, block)? {
+            match self.next_block(function, block, frame, out)? {
                 ExecutionFlow::Continue(target) => block = target,
-                ExecutionFlow::Return(values) => return Ok(values),
+                ExecutionFlow::Return(count) => return Ok(count),
             }
         }
+    }
+
+    fn next_block(
+        &self,
+        function: u32,
+        block: u32,
+        frame: &[Value],
+        out: &mut [Value],
+    ) -> Result<ExecutionFlow> {
+        let terminator = &self
+            .graph
+            .functions
+            .get(function as usize)
+            .ok_or_else(invalid_module)?
+            .blocks
+            .get(block as usize)
+            .ok_or_else(invalid_module)?
+            .terminator;
+        next(terminator, frame, out, function, block)
     }
 
     fn execute_source_wasm(
         &mut self,
         function: u32,
         args: &[Value],
-    ) -> Result<Vec<Value>> {
+        out: &mut [Value],
+    ) -> Result<usize> {
         self.last_invocation_regions_complete = false;
         let (block, name, params, returns) = {
             let source = self
@@ -654,8 +886,15 @@ where
                     0,
                 ));
             }
-            let arguments =
-                args.iter().map(|value| value.bits()).collect::<Vec<_>>();
+            if args.len() > MAX_BOUNDARY_VALUES {
+                return Err(invalid_module());
+            }
+            let mut arguments = [0_u64; MAX_BOUNDARY_VALUES];
+            for (slot, value) in
+                arguments[..args.len()].iter_mut().zip(args)
+            {
+                *slot = value.bits();
+            }
             let result = match returns.as_slice() {
                 [] => None,
                 [ty] => Some(wasm::value_type(*ty)),
@@ -666,25 +905,40 @@ where
                     &mut self.memory,
                     &mut self.host,
                     function,
-                    &arguments,
+                    &arguments[..args.len()],
                     self.limits,
+                    &mut self.portable_host_validated,
                 )
-                .map(|(bits, _)| {
-                    result
-                        .map(|ty| Value::from_bits(ty, bits))
-                        .into_iter()
-                        .collect()
+                .and_then(|(bits, _)| {
+                    let Some(ty) = result else {
+                        return Ok(0);
+                    };
+                    let Some(slot) = out.first_mut() else {
+                        return Err(invalid_module());
+                    };
+                    *slot = Value::from_bits(ty, bits);
+                    Ok(1)
                 });
             (result, FallbackEngine::PolytimeMachine)
         } else {
             let fallback = self.fallback.as_ref().ok_or_else(invalid_module)?;
-            let result = fallback.invoke_with_host(
-                function,
-                args,
-                &mut self.memory,
-                &mut self.host,
-                self.limits,
-            );
+            let result = fallback
+                .invoke_with_host(
+                    function,
+                    args,
+                    &mut self.memory,
+                    &mut self.host,
+                    self.limits,
+                )
+                .and_then(|values| {
+                    if values.len() > out.len() {
+                        return Err(invalid_module());
+                    }
+                    for (slot, value) in out.iter_mut().zip(&values) {
+                        *slot = *value;
+                    }
+                    Ok(values.len())
+                });
             (result, FallbackEngine::InternalWasm)
         };
         self.regions.set_execution_identity(identity);
@@ -696,7 +950,7 @@ where
             fallback_engine,
             &activation,
         )?;
-        self.executions.push(RegionExecution {
+        push_execution!(self, RegionExecution {
             activation,
             block,
             device: selected_device,
@@ -717,25 +971,45 @@ where
         result
     }
 
-    fn requires_source_call_execution(&self, function: u32) -> Result<bool> {
-        let source = self
-            .source_graph
-            .functions
+    pub(crate) fn requires_source_call_execution(
+        &mut self,
+        function: u32,
+    ) -> Result<bool> {
+        // Both graphs and the call topology are fixed for the lifetime of the
+        // executor, so the deep graph comparison and the call-graph walk are
+        // answered once per function instead of once per guest invocation.
+        // Only the depth limit can move, and it is compared against the memo.
+        let memo = self
+            .source_call_memo
             .get(function as usize)
+            .copied()
             .ok_or_else(invalid_module)?;
-        let execution = self
-            .graph
-            .functions
-            .get(function as usize)
-            .ok_or_else(invalid_module)?;
-        if source == execution {
-            return Ok(false);
-        }
-        source_call_depth(&self.source_graph, function)
-            .map(|required| required > self.limits.call_depth)
+        let required = match memo {
+            Some(required) => required,
+            None => {
+                let source = self
+                    .source_graph
+                    .functions
+                    .get(function as usize)
+                    .ok_or_else(invalid_module)?;
+                let execution = self
+                    .graph
+                    .functions
+                    .get(function as usize)
+                    .ok_or_else(invalid_module)?;
+                let required = if source == execution {
+                    None
+                } else {
+                    Some(source_call_depth(&self.source_graph, function)?)
+                };
+                self.source_call_memo[function as usize] = Some(required);
+                required
+            }
+        };
+        Ok(required.is_some_and(|required| required > self.limits.call_depth))
     }
 
-    fn ensure_function_demanded(&self, function: u32) -> Result<()> {
+    pub(crate) fn ensure_function_demanded(&self, function: u32) -> Result<()> {
         let plan = self
             .plans
             .get(function as usize)
@@ -768,7 +1042,11 @@ where
     }
 
     /// Executes the retained whole-module artifact without region offloading.
-    pub fn invoke_wasm_entry(&mut self, args: &[Value]) -> Result<Vec<Value>> {
+    pub fn invoke_wasm_entry(
+        &mut self,
+        args: &[Value],
+        out: &mut [Value],
+    ) -> Result<usize> {
         self.begin_invocation()?;
         self.executions.clear();
         self.last_invocation_complete = false;
@@ -777,7 +1055,7 @@ where
         let function = self.graph.entry.ok_or_else(invalid_module)?;
         self.last_invocation_function = Some(function);
         self.validate_memory(function, 0)?;
-        let result = self.execute_source_wasm(function, args);
+        let result = self.execute_source_wasm(function, args, out);
         let validation = self.validate_memory(function, 0);
         if result.is_ok() && validation.is_ok() {
             self.last_invocation_complete = true;
@@ -792,12 +1070,16 @@ where
             .next_invocation_id
             .checked_add(1)
             .ok_or_else(invalid_module)?;
-        for preparation in &mut self.preparations {
-            preparation.identity = ExecutionIdentity {
-                invocation_id,
-                plan_epoch: self.plan_epoch,
-                region_sequence: preparation.identity.region_sequence,
-            };
+        if self.execution_evidence {
+            for preparation in
+                ::alloc::sync::Arc::make_mut(&mut self.preparations)
+            {
+                preparation.identity = ExecutionIdentity {
+                    invocation_id,
+                    plan_epoch: self.plan_epoch,
+                    region_sequence: preparation.identity.region_sequence,
+                };
+            }
         }
         Ok(invocation_id)
     }
@@ -808,13 +1090,20 @@ where
         block: u32,
     ) -> Result<ExecutionIdentity> {
         let preparation = self
-            .preparations
-            .iter()
-            .find(|preparation| {
-                preparation.function == function && preparation.block == block
-            })
+            .preparation(function, block)
             .ok_or_else(invalid_module)?;
         Ok(preparation.identity)
+    }
+
+    #[inline]
+    fn preparation(
+        &self,
+        function: u32,
+        block: u32,
+    ) -> Option<&crate::hybrid::RegionPreparation> {
+        let index =
+            crate::hybrid::slot_of(&self.preparation_slots, function, block)?;
+        self.preparations.get(index)
     }
 
     fn push_dispatch_execution(
@@ -825,16 +1114,12 @@ where
         route: DispatchRoute,
     ) -> Result<()> {
         let preparation = self
-            .preparations
-            .iter()
-            .find(|preparation| {
-                preparation.function == function && preparation.block == block
-            })
+            .preparation(function, block)
             .ok_or_else(invalid_module)?;
         if identity != preparation.identity {
             return Err(invalid_module());
         }
-        self.executions.push(RegionExecution {
+        push_execution!(self, RegionExecution {
             activation: preparation.activation.clone(),
             block,
             device: preparation.device.clone(),
@@ -866,11 +1151,7 @@ where
         Target,
     )> {
         let preparation = self
-            .preparations
-            .iter()
-            .find(|preparation| {
-                preparation.function == function && preparation.block == block
-            })
+            .preparation(function, block)
             .ok_or_else(invalid_module)?;
         Ok((
             preparation.activation.clone(),
@@ -893,34 +1174,38 @@ enum DispatchRoute {
 
 enum ExecutionFlow {
     Continue(u32),
-    Return(Vec<Value>),
+    Return(usize),
 }
 
 fn next(
-    terminator: Terminator,
+    terminator: &Terminator,
     frame: &[Value],
+    out: &mut [Value],
     function: u32,
     block: u32,
 ) -> Result<ExecutionFlow> {
     match terminator {
-        Terminator::Jump(target) => Ok(ExecutionFlow::Continue(target)),
+        Terminator::Jump(target) => Ok(ExecutionFlow::Continue(*target)),
         Terminator::Branch {
             condition,
             when_true,
             when_false,
         } => Ok(ExecutionFlow::Continue(
-            if frame[condition as usize].bits() == 0 {
-                when_false
+            if frame[*condition as usize].bits() == 0 {
+                *when_false
             } else {
-                when_true
+                *when_true
             },
         )),
-        Terminator::Return(registers) => Ok(ExecutionFlow::Return(
-            registers
-                .iter()
-                .map(|&register| frame[register as usize])
-                .collect(),
-        )),
+        Terminator::Return(registers) => {
+            if registers.len() > out.len() {
+                return Err(invalid_module());
+            }
+            for (slot, &register) in out.iter_mut().zip(registers) {
+                *slot = frame[register as usize];
+            }
+            Ok(ExecutionFlow::Return(registers.len()))
+        }
         Terminator::PortableFallback { .. } => Err(invalid_module()),
         Terminator::Unreachable => {
             Err(Error::new(ErrorKind::Trap, function, block))
@@ -949,6 +1234,20 @@ pub(super) fn snapshot(
     })?;
     output.extend_from_slice(memory.as_slice());
     Ok(output)
+}
+
+fn fill_snapshot(
+    memory: &impl GuestMemory,
+    buffer: &mut Vec<u8>,
+    function: u32,
+    block: u32,
+) -> Result<()> {
+    buffer.clear();
+    buffer.try_reserve(memory.len()).map_err(|_| {
+        Error::new(ErrorKind::MemoryUnavailable, function, block)
+    })?;
+    buffer.extend_from_slice(memory.as_slice());
+    Ok(())
 }
 
 fn source_call_depth(module: &GraphModule, function: u32) -> Result<u32> {

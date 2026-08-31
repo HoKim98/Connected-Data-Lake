@@ -75,7 +75,8 @@ impl RegionExecutor for TelemetryGateExecutor {
         region: &Region,
         _inputs: &[Value],
         _context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        _out: &mut [Value],
+    ) -> Result<usize> {
         Err(Error::new(
             ErrorKind::UnsupportedInstruction,
             u32::MAX,
@@ -207,7 +208,8 @@ impl RegionExecutor for DemandTrackingExecutor {
         region: &Region,
         _inputs: &[Value],
         _context: RegionContext<'_>,
-    ) -> Result<Vec<Value>> {
+        _out: &mut [Value],
+    ) -> Result<usize> {
         self.invocations.set(self.invocations.get() + 1);
         Err(Error::new(
             ErrorKind::UnsupportedInstruction,
@@ -331,13 +333,13 @@ fn zero_demand_kernel_selection_is_retained_but_never_prepared_or_run() {
     assert_eq!(begun_kernel_regions.get(), 0);
     assert_eq!(preparations.get(), 0);
     assert_eq!(retained_kernel_regions.get(), 0);
-    assert_eq!(executor.invoke_entry(&[]).unwrap(), vec![Value::u32(42)]);
+    assert_eq!(executor.invoke_entry_owned(&[]).unwrap(), vec![Value::u32(42)]);
     assert_eq!(
         executor.region_executions()[0].fallback_engine,
         Some(FallbackEngine::PolytimeMachine),
     );
     assert_eq!(
-        executor.invoke_wasm_entry(&[]).unwrap(),
+        executor.invoke_wasm_entry_owned(&[]).unwrap(),
         vec![Value::u32(42)]
     );
     assert_eq!(
@@ -347,7 +349,7 @@ fn zero_demand_kernel_selection_is_retained_but_never_prepared_or_run() {
     assert_eq!(executor.preparations()[0].target, Target::Wasm);
     assert!(executor.preparations()[0].ready);
     assert_eq!(executor.preparations()[0].visits, 1);
-    let error = executor.invoke(1, &[]).unwrap_err();
+    let error = executor.invoke_owned(1, &[]).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidModule);
     assert_eq!(error.function(), 1);
     assert_eq!(error.pc(), 0);
@@ -520,7 +522,7 @@ fn bootstrap_reachability_is_canonical_bound_and_omissions_fail_closed() {
             && candidate.reason
                 == CandidateAvailabilityReason::EnvironmentUnavailable
     }));
-    let error = omitted.invoke(independent, &[]).unwrap_err();
+    let error = omitted.invoke_owned(independent, &[]).unwrap_err();
     assert_eq!(error.kind(), ErrorKind::InvalidModule);
     assert_eq!(error.function(), independent);
     assert_eq!(error.pc(), 0);
@@ -545,7 +547,7 @@ fn bootstrap_reachability_is_canonical_bound_and_omissions_fail_closed() {
     assert_eq!(complete_independent[0].visits, 1);
     assert!(complete_independent[0].ready);
     assert!(complete_independent[0].scope.is_some());
-    assert_eq!(complete.invoke(independent, &[]), Ok(vec![Value::i64(9)]));
+    assert_eq!(complete.invoke_owned(independent, &[]), Ok(vec![Value::i64(9)]));
 }
 
 #[test]
@@ -622,7 +624,12 @@ fn unavailable_target_is_never_invoked_and_runs_exact_wasm() {
     )
     .unwrap();
 
-    assert_eq!(executor.invoke_entry(&[]), Ok(vec![Value::i64(42)]));
+    {
+        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+        let count = executor.invoke_entry(&[], &mut out).unwrap();
+        assert_eq!(&out[..count], [Value::i64(42)]);
+    }
     assert_eq!(executor.region_executor().invocations, 0);
     assert_eq!(executor.last_stats().offload_attempts, 0);
     assert_eq!(executor.last_stats().fallback_regions, 2);

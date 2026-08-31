@@ -5,10 +5,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use polyasm::{Function, Module, ValueType};
 use polytime_compiler::BuiltinCost;
-::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { not(feature = "host-pinned-memory")
     use polytime_runtime::LinearMemory;
 }
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     use polytime_runtime::PinnedMemory;
 }
 use polytime_runtime::{
@@ -22,11 +22,11 @@ use crate::{
     placement_text,
 };
 
-::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { not(feature = "host-pinned-memory")
     pub(crate) type AutoExecutor =
         HybridExecutor<LoopbackHost, LinearMemory, Tier1RegionExecutor>;
 }
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     pub(crate) type AutoExecutor =
         HybridExecutor<LoopbackHost, PinnedMemory, Tier1RegionExecutor>;
 }
@@ -322,14 +322,14 @@ pub(crate) fn host() -> Result<LoopbackHost> {
         .ok_or_else(|| Error::message("eDMA endpoint allocation failed"))
 }
 
-::polyasm_format::polyasm_supported_host! { not(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { not(feature = "host-pinned-memory")
     fn memory(module: &Module) -> Result<LinearMemory> {
         LinearMemory::new(module.memory_pages())
             .ok_or_else(|| Error::message("guest memory allocation failed"))
     }
 }
 
-::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     fn memory(module: &Module) -> Result<PinnedMemory> {
         PinnedMemory::new(module.memory_pages())
             .map_err(|error| Error::message(error.to_string()))
@@ -975,7 +975,7 @@ mod tests {
         ));
     }
 
-    ::polyasm_format::polyasm_supported_host! { all(feature = "pinned-memory")
+    ::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
         #[test]
         fn hosted_cli_default_is_fixed_and_pinned() {
             use polytime_runtime::{

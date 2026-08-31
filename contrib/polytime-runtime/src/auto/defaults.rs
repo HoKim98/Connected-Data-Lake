@@ -214,28 +214,29 @@ impl AutoPlacement {
                 .requiring_region_telemetry_when(region_telemetry),
             );
         }
-        #[cfg(feature = "jit")]
+        #[cfg(feature = "compiler-cranelift")]
         if let Some(architecture) =
             ::polytime_compiler::target::NativeArchitecture::current()
         {
-            // The Cranelift lane is in-process, so it is the one lane whose
-            // cost this host already knows without observing anything: no
-            // link carries a region to it and no device generation can move
-            // underneath it. Requiring region telemetry made it unreachable
-            // instead of merely unpriced -- telemetry is published only for
-            // regions a disposable query actually visits, so every region a
-            // guest reaches only in its real workload stayed on the
-            // reference-only internal-Wasm candidate forever. It is
-            // registered unmeasured and ties with that candidate, which
-            // `Target::preference` breaks toward native.
+            // The Cranelift lane is in-process, but it is a region
+            // candidate like every other: it carries the measured region
+            // generation and is priced only once its own telemetry has bound
+            // it to exact code and demand identity. Registering it unmeasured
+            // would make it selectable before it had reported anything, which
+            // is the contamination `requires_region_telemetry` exists to
+            // prevent, and it would answer the measurement pass with no lane
+            // at all.
             let native = Target::Native(architecture);
             model.insert(local_target_cost(native.clone(), 0));
-            model.insert_lane(LaneTargetCost::new(
-                ExecutionLane::OtherDevice,
-                local_target_cost(native, 0),
-                1,
-                "internal-cranelift-native",
-            ));
+            model.insert_lane(
+                LaneTargetCost::new(
+                    ExecutionLane::OtherDevice,
+                    local_target_cost(native, 0),
+                    2,
+                    "internal-cranelift-native",
+                )
+                .requiring_region_telemetry_when(region_telemetry),
+            );
         }
         Ok(Self {
             hints: AnalysisHints {

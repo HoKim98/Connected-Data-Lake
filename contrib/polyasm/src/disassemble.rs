@@ -38,7 +38,8 @@ pub fn disassemble(module: &Module) -> String {
                 }
             }
             Some(SectionKind::ReservedLegacyExecutable1) => {
-                output.push_str("poly.executable rejected-legacy-pulley32\n");
+                output
+                    .push_str("poly.executable rejected-legacy-interchange\n");
             }
             _ => {}
         }
