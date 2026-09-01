@@ -66,10 +66,18 @@ where
         self.floating[(register & 31) as usize]
     }
 
+    /// Writes one word-sized result, clearing the rest of the register.
+    ///
+    /// A word-sized opcode names 32 bits, and what it leaves in the other 32
+    /// is the ABI's to decide. Zeroing is what the host already does: every
+    /// x86-64 write to a 32-bit register clears the upper half, so the JIT
+    /// lane spends one move here where preserving would cost it a mask, a
+    /// widen and a merge on the destination's dependency chain. Preserving
+    /// would also hand a guest the old half of a register it never wrote,
+    /// which is a value no source language names.
     #[inline]
     pub(super) fn set32(&mut self, register: u8, value: u32) {
-        let register = &mut self.registers[(register & 31) as usize];
-        *register = (*register & 0xffff_ffff_0000_0000) | u64::from(value);
+        self.registers[(register & 31) as usize] = u64::from(value);
     }
 
     #[inline]

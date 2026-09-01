@@ -74,6 +74,9 @@ value_types! {
     I64 = 3: 8, false, true,
     U32 = 4: 4, false, false,
     U64 = 5: 8, false, false,
+    V128 = 6: 16, false, false,
+    V256 = 7: 32, false, false,
+    V512 = 8: 64, false, false,
 }
 
 stable_enum! {
@@ -144,6 +147,13 @@ stable_enum! {
         AtomicXorBig = 0x54,
         AtomicLoadBig = 0x55,
         AtomicStoreBig = 0x56,
+        VectorSplat8 = 0x60,
+        VectorLoad = 0x61,
+        VectorStore = 0x62,
+        VectorCompareEq8 = 0x63,
+        VectorAnd = 0x64,
+        VectorOr = 0x65,
+        VectorBitmask8 = 0x66,
     }
     from_byte(u8), "Decodes a stable bytecode opcode."
 }

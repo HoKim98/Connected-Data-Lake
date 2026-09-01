@@ -29,7 +29,12 @@ std = [
     "wasm-direct-core/std",
 ]
 
-clap = ["dep:clap", "std", "wasm-direct-core/clap"]
+clap = [
+    "dep:clap",
+    "polytime-runtime/clap",
+    "std",
+    "wasm-direct-core/clap",
+]
 
 guard-cost = ["polytime-runtime/guard-cost"]
 

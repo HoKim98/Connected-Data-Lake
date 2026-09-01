@@ -696,6 +696,27 @@ macro_rules! opcode_registry {
                 AtomicUnsignedMaxI64Little = 4722 => Atomic;
                 AtomicUnsignedMaxI64Big = 4723 => Atomic;
                 AtomicFence = 4724 => Atomic;
+                VectorSplat8X128 = 4800 => TwoRegisters;
+                VectorLoadX128 = 4801 => AddressOffset;
+                VectorStoreX128 = 4802 => AddressOffset;
+                VectorCompareEq8X128 = 4803 => ThreeRegisters;
+                VectorAndX128 = 4804 => ThreeRegisters;
+                VectorOrX128 = 4805 => ThreeRegisters;
+                VectorBitmask8X128 = 4806 => TwoRegisters;
+                VectorSplat8X256 = 4816 => TwoRegisters;
+                VectorLoadX256 = 4817 => AddressOffset;
+                VectorStoreX256 = 4818 => AddressOffset;
+                VectorCompareEq8X256 = 4819 => ThreeRegisters;
+                VectorAndX256 = 4820 => ThreeRegisters;
+                VectorOrX256 = 4821 => ThreeRegisters;
+                VectorBitmask8X256 = 4822 => TwoRegisters;
+                VectorSplat8X512 = 4832 => TwoRegisters;
+                VectorLoadX512 = 4833 => AddressOffset;
+                VectorStoreX512 = 4834 => AddressOffset;
+                VectorCompareEq8X512 = 4835 => ThreeRegisters;
+                VectorAndX512 = 4836 => ThreeRegisters;
+                VectorOrX512 = 4837 => ThreeRegisters;
+                VectorBitmask8X512 = 4838 => TwoRegisters;
         }
     };
 }

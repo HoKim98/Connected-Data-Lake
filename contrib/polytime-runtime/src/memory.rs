@@ -3,11 +3,8 @@ extern crate alloc;
 use core::slice;
 #[cfg(test)]
 use core::sync::atomic::{AtomicBool, Ordering};
-use core::{mem, ops::Range};
 
-use polyasm::{ByteOrder, Opcode};
 pub use polyasm::{LINEAR_MEMORY_BASE, PAGE_SIZE};
-use wasm_direct_core::atomic::AccessMode;
 use wasm_direct_core::buf::Buf;
 
 use crate::error::{Error, ErrorKind, Result};
@@ -256,6 +253,7 @@ impl AccessLocation {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn load(
     memory: &impl GuestMemory,
     address: u64,
@@ -297,6 +295,7 @@ pub(crate) enum AtomicOperation {
     Store,
 }
 
+#[cfg(test)]
 impl AtomicOperation {
     pub(crate) const fn from_opcode(opcode: Opcode) -> Option<Self> {
         match opcode {
@@ -318,6 +317,7 @@ impl AtomicOperation {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn atomic(
     memory: &mut impl GuestMemory,
     address: u64,
@@ -464,6 +464,7 @@ pub(crate) fn atomic(
     }
 }
 
+#[cfg(test)]
 pub(crate) fn store(
     memory: &mut impl GuestMemory,
     address: u64,
@@ -489,6 +490,7 @@ pub(crate) fn store(
     Ok(())
 }
 
+#[cfg(test)]
 fn range(
     memory: &impl GuestMemory,
     address: u64,

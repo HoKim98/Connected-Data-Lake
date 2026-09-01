@@ -113,6 +113,17 @@ pub fn disassemble(module: &Module) -> String {
             let _ = write!(output, "  {pc:04}: {:?}", instruction.opcode);
             match instruction.opcode {
                 Opcode::Nop | Opcode::Trap => {}
+                Opcode::VectorSplat8
+                | Opcode::VectorLoad
+                | Opcode::VectorStore
+                | Opcode::VectorCompareEq8
+                | Opcode::VectorAnd
+                | Opcode::VectorOr
+                | Opcode::VectorBitmask8 => {
+                    register(&mut output, instruction.dst);
+                    register(&mut output, instruction.src0);
+                    register(&mut output, instruction.src1);
+                }
                 Opcode::PortableFallback => {
                     let _ =
                         write!(output, " function={}", instruction.immediate);
@@ -292,6 +303,9 @@ const fn type_name(ty: ValueType) -> &'static str {
         ValueType::I64 => "i64",
         ValueType::U32 => "u32",
         ValueType::U64 => "u64",
+        ValueType::V128 => "v128",
+        ValueType::V256 => "v256",
+        ValueType::V512 => "v512",
     }
 }
 

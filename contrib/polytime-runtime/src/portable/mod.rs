@@ -12,8 +12,7 @@ pub(crate) use ::polytime_portable::portable::{
 use alloc::vec::Vec;
 use core::ops::Range;
 
-use polyasm::{Module, Opcode};
-use polyasm_format::{Header, SectionKind, executable, syscall::Id};
+use polyasm_format::{Header, syscall::Id};
 
 use crate::{
     error::{Error, ErrorKind, Result},
@@ -42,10 +41,6 @@ pub use self::{
         PortableGuestMemory,
     },
     work::{PolytimeWork, PolytimeWorkModule, PolytimeWorkTemplate, WorkHost},
-};
-pub(crate) use self::{
-    hostcall::{call_host, supports_host},
-    memory::Memory as DomainMemory,
 };
 
 /// A verified, numerically linked PolyASM execution image.
@@ -96,37 +91,87 @@ impl PortableArtifact {
     }
 
     #[cfg(feature = "runtime-jit")]
+    pub fn work_labels(&self) -> ::alloc::vec::Vec<::alloc::string::String> {
+        self.lifecycle
+            .as_ref()
+            .map_or(&[][..], ::polyasm_format::work::Table::works)
+            .iter()
+            .map(|work| {
+                let manifest = work.manifest();
+                let manifest = manifest
+                    .split(|byte| *byte == 0)
+                    .next()
+                    .unwrap_or_default();
+                ::alloc::format!(
+                    "id={} manifest={:?}",
+                    work.id(),
+                    ::core::str::from_utf8(manifest),
+                )
+            })
+            .collect()
+    }
+
     pub fn compile_object(
         &self,
         exported: &[::alloc::string::String],
+        options: ::polytime_jit::portable::native::LoweringOptions,
     ) -> Result<::polytime_jit::portable::aot::AotObject> {
         let roles = self
             .lifecycle
             .as_ref()
             .map_or(&[][..], ::polyasm_format::work::Table::works);
         let mut starts: ::alloc::vec::Vec<u32> = ::alloc::vec::Vec::new();
+        let mut names: ::alloc::vec::Vec<::alloc::string::String> =
+            ::alloc::vec::Vec::new();
+        let mut labelled = true;
         for work in roles {
+            let manifest = work.manifest();
+            let manifest =
+                manifest.split(|byte| *byte == 0).next().unwrap_or_default();
+            let label = ::core::str::from_utf8(manifest).unwrap_or_default();
+            let split = label.split_once("::").filter(|(namespace, name)| {
+                !namespace.is_empty() && !name.is_empty()
+            });
             for role in ::polyasm_format::work::Work::roles() {
                 let record = work.function(role);
-                if let Some(function) =
-                    self.program.function_by_record(record)
-                    && !starts.contains(&function.start)
+                if let Some(function) = self.program.function_by_record(record)
                 {
                     starts.push(function.start);
+                    match split {
+                        Some((namespace, name)) => {
+                            let kind = ::polyasm_format::work::Work::kind(role);
+                            names.push(::alloc::format!(
+                                "wasm-direct::guest::{namespace}::{name}::{kind}"
+                            ));
+                        }
+                        None => labelled = false,
+                    }
                 }
             }
         }
+        let exported: &[::alloc::string::String] =
+            if labelled && names.len() == starts.len() {
+                &names
+            } else {
+                exported
+            };
         ::polytime_jit::portable::aot::compile_object(
             &self.program,
             &self.read_only,
             &self.addressed,
             &starts,
             exported,
-            &self.data,
             &self.pointers,
+            roles.first().map_or(u32::MAX, |_| {
+                self.lifecycle
+                    .as_ref()
+                    .map_or(u32::MAX, ::polyasm_format::work::Table::heap_alloc)
+            }),
+            options,
         )
     }
 
+    #[cfg(test)]
     pub(crate) fn for_domain(module: &Module) -> Result<Option<Self>> {
         let has_fallback = module.functions().iter().any(|function| {
             function.code().iter().any(|instruction| {
@@ -373,6 +418,7 @@ impl PortableArtifact {
                 &self.read_only,
                 &self.addressed,
                 &starts,
+                ::polytime_jit::portable::native::LoweringOptions::default(),
             ),
         ));
         Ok(())
@@ -393,10 +439,9 @@ impl PortableArtifact {
             return None;
         }
         let compiled = prepared.entry(function.start)?.as_ref().ok()?;
-        let entry = ::polytime_jit::portable::native::Entry::of(
-            compiled, function,
-        )
-        .ok()?;
+        let entry =
+            ::polytime_jit::portable::native::Entry::of(compiled, function)
+                .ok()?;
         Some((entry, compiled.enforced()))
     }
 
@@ -406,7 +451,6 @@ impl PortableArtifact {
         self.lane
     }
 
-    #[inline]
     #[inline]
     pub fn data(&self) -> &[u8] {
         &self.data
@@ -434,6 +478,7 @@ impl PortableArtifact {
     }
 }
 
+#[cfg(test)]
 fn has_initialized_data(module: &Module) -> Result<bool> {
     let mut initialized = false;
     for section in module.sections() {
@@ -480,19 +525,12 @@ where
     }
 
     /// Invokes the linked entry function.
-    pub fn invoke_entry(
-        &mut self,
-        args: &[u64],
-    ) -> Result<u64> {
+    pub fn invoke_entry(&mut self, args: &[u64]) -> Result<u64> {
         let entry = self.entry.ok_or_else(invalid)?;
         self.run(entry, args).map(|(value, _)| value)
     }
 
-    fn invoke_record(
-        &mut self,
-        record: u32,
-        args: &[u64],
-    ) -> Result<u64> {
+    fn invoke_record(&mut self, record: u32, args: &[u64]) -> Result<u64> {
         let entry = self
             .program
             .function_by_record(record)
@@ -501,11 +539,7 @@ where
         self.run(entry, args).map(|(value, _)| value)
     }
 
-    fn run(
-        &mut self,
-        entry: u32,
-        args: &[u64],
-    ) -> Result<(u64, u64)> {
+    fn run(&mut self, entry: u32, args: &[u64]) -> Result<(u64, u64)> {
         #[cfg(feature = "runtime-jit")]
         {
             let compiled = *self
@@ -546,10 +580,7 @@ where
     /// measured path compiles, and an entry point this did not reach is
     /// refused there rather than compiled there.
     #[cfg(feature = "runtime-jit")]
-    pub(crate) fn prepare(
-        &mut self,
-        records: &[u32],
-    ) -> Result<()> {
+    pub(crate) fn prepare(&mut self, records: &[u32]) -> Result<()> {
         let mut starts: Vec<u32> = records
             .iter()
             .filter_map(|record| self.program.function_by_record(*record))
@@ -564,6 +595,7 @@ where
                 self.memory.read_only_ranges(),
                 &self.addressed,
                 &starts,
+                ::polytime_jit::portable::native::LoweringOptions::default(),
             ),
         ));
         Ok(())
@@ -585,10 +617,9 @@ where
                 .and_then(|prepared| prepared.entry(start))?
                 .as_ref()
                 .ok()?;
-            let entry = ::polytime_jit::portable::native::Entry::of(
-                compiled, function,
-            )
-            .ok()?;
+            let entry =
+                ::polytime_jit::portable::native::Entry::of(compiled, function)
+                    .ok()?;
             (entry, compiled.enforced())
         };
         frame.bind(&mut self.memory, enforced).ok()?;
@@ -610,10 +641,8 @@ where
                 &mut self.memory,
                 &mut self.host,
                 args,
-                ::core::cfg_select! {
-                    feature = "guard-fuel" => limits.fuel,
-                    _ => 0,
-                },
+                #[cfg(feature = "guard-cost")]
+                limits.fuel,
             )
         };
         outcome.map(|(bits, _)| bits)

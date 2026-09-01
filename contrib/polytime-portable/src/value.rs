@@ -74,7 +74,12 @@ impl Value {
             ValueType::F32 | ValueType::I32 | ValueType::U32 => {
                 bits as u32 as u64
             }
-            ValueType::F64 | ValueType::I64 | ValueType::U64 => bits,
+            ValueType::F64
+            | ValueType::I64
+            | ValueType::U64
+            | ValueType::V128
+            | ValueType::V256
+            | ValueType::V512 => bits,
         };
         Self { bits, ty }
     }

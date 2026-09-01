@@ -9,7 +9,7 @@ use polyasm_format::{
         self, AbiParam, Image, Relocation, RelocationKind, RelocationTarget,
     },
     syscall::{self, Id},
-    work::{self, Role, Table},
+    work::{self, Table},
 };
 
 use crate::error::{Error, ErrorKind, Result};
@@ -35,6 +35,10 @@ pub const PROTECT_ALIGNMENT: u32 = 4_096;
 pub struct RawFunction {
     pub code: Vec<u8>,
     pub code_size: u32,
+    /// Whether this body is one of the compiler's closed memory helpers.
+    pub memory_helper: Option<super::decode::MemoryHelper>,
+    /// The name the compiler gave this body, kept for emitted symbols.
+    pub name: ::alloc::string::String,
     pub params: Vec<AbiParam>,
     pub record: u32,
     pub returns: Vec<AbiParam>,
@@ -60,10 +64,7 @@ pub struct LinkedImage {
     pub read_only: Vec<Range<usize>>,
 }
 
-pub fn link(
-    sections: &[Section],
-    header: Header,
-) -> Result<LinkedImage> {
+pub fn link(sections: &[Section], header: Header) -> Result<LinkedImage> {
     let mut executable_section = None;
     for section in sections {
         match section.standardized_kind() {
@@ -139,12 +140,15 @@ fn link_image(
     // fixed against. Every reference into the image is relocated, so moving
     // an object inside that footprint is invisible to the guest.
     let grouped = place(image, true)?;
-    let Placement { data_starts, data_len, protected } =
-        if grouped.protected.is_some() && grouped.data_len <= plain.data_len {
-            grouped
-        } else {
-            plain
-        };
+    let Placement {
+        data_starts,
+        data_len,
+        protected,
+    } = if grouped.protected.is_some() && grouped.data_len <= plain.data_len {
+        grouped
+    } else {
+        plain
+    };
 
     let mut addressed = Vec::new();
     let mut pointers = Vec::new();
@@ -172,6 +176,8 @@ fn link_image(
         functions.push(RawFunction {
             code,
             code_size: function.code_size(),
+            memory_helper: super::decode::MemoryHelper::named(function.name()),
+            name: ::alloc::string::String::from(function.name()),
             params: function.params().to_vec(),
             record: record as u32,
             returns: function.returns().to_vec(),
@@ -254,6 +260,7 @@ fn link_image(
     })
 }
 
+#[cfg(feature = "guard-verify")]
 fn verify_work_abi(image: &Image, table: &Table) -> Result<()> {
     use polyasm_format::executable::{
         AbiParam, Extension, Purpose, ScalarType,
@@ -284,6 +291,7 @@ fn verify_work_abi(image: &Image, table: &Table) -> Result<()> {
     Ok(())
 }
 
+#[cfg(feature = "guard-verify")]
 fn verify_signature(
     image: &Image,
     record: u32,
@@ -542,7 +550,11 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
             )
             .ok_or_else(|| overflow(record as u32))?;
     }
-    Ok(Placement { data_starts, data_len, protected })
+    Ok(Placement {
+        data_starts,
+        data_len,
+        protected,
+    })
 }
 
 /// Returns one value that differs whenever two constants differ.
@@ -791,9 +803,13 @@ mod tests {
         // built on trait objects performs, so the linker reports every
         // function start a relocation resolved to, from either site.
         let mut image = Image::new(0);
-        let body = InstructionStream::new(&[
-            InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
-        ])
+        let body = InstructionStream::new(&[InstructionRecord::new(
+            Opcode::Ret,
+            1,
+            1,
+            vec![],
+        )
+        .unwrap()])
         .unwrap();
         for name in ["entry", "only_in_the_table"] {
             image.push_function(Function::defined(

@@ -20,17 +20,20 @@ extern crate alloc;
 pub(crate) mod lower;
 
 use cranelift_codegen::{
-    Context as ClifContext, FinalizedRelocTarget,
+    Context as ClifContext,
     control::ControlPlane,
     isa::{self, OwnedTargetIsa},
     settings::{self, Configurable},
 };
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
 
 use wasm_direct_core::buf::{Buf, BufMut};
 
+use ::polyasm_format::executable::ScalarType as AbiType;
+use ::polytime_portable::portable::memory::{
+    PORTABLE_STACK_BASE, PortableGuestMemory,
+};
 use ::polytime_portable::{
     error::{Error, ErrorKind, Result},
     fixed::FixedMemory,
@@ -45,26 +48,10 @@ use ::polytime_portable::{
     },
     virtual_memory::{ExecutableMemory, VirtualMemory},
 };
-use ::polytime_portable::portable::memory::{
-    PORTABLE_STACK_BASE, PortableGuestMemory,
-};
-use ::polyasm_format::executable::ScalarType as AbiType;
-
 
 use self::lower::{Lowering, Shims};
 
-pub const TRANSFER_EDMA_READ: u8 =
-    ::polyasm_format::syscall::Id::EdmaRead as u8;
-pub const TRANSFER_EDMA_WRITE: u8 =
-    ::polyasm_format::syscall::Id::EdmaWrite as u8;
-pub const TRANSFER_EPIPE_RECEIVE: u8 =
-    ::polyasm_format::syscall::Id::EpipeReceive as u8;
-pub const TRANSFER_EPIPE_SEND: u8 =
-    ::polyasm_format::syscall::Id::EpipeSend as u8;
-
-pub fn set_inline_instruction_limit(limit: usize) {
-    lower::set_inline_instruction_limit(limit);
-}
+pub use self::lower::LoweringOptions;
 
 /// The Cranelift name of the architecture this process runs on.
 ///
@@ -117,8 +104,9 @@ pub struct Registers {
     pub(crate) call_limit: u64,
     #[cfg(feature = "guard-scrub")]
     pub(crate) stack_floor: u64,
+    pub(crate) vector: [[u8; lower::VECTOR_SLOT_BYTES as usize];
+        lower::VECTOR_REGISTERS as usize],
 }
-
 
 const _: () = {
     use ::core::mem::offset_of;
@@ -126,7 +114,8 @@ const _: () = {
     assert!(offset_of!(Registers, integer) == lower::INTEGER_OFFSET as usize);
     assert!(offset_of!(Registers, floating) == lower::FLOATING_OFFSET as usize);
     assert!(
-        offset_of!(Registers, linear_base) == lower::LINEAR_BASE_OFFSET as usize
+        offset_of!(Registers, linear_base)
+            == lower::LINEAR_BASE_OFFSET as usize
     );
     assert!(
         offset_of!(Registers, linear_len) == lower::LINEAR_LEN_OFFSET as usize
@@ -149,6 +138,7 @@ const _: () = {
     );
     assert!(offset_of!(Registers, fp) == lower::FP_OFFSET as usize);
     assert!(offset_of!(Registers, lr) == lower::LR_OFFSET as usize);
+    assert!(offset_of!(Registers, vector) == lower::VECTOR_OFFSET as usize);
 };
 
 const _: () = {
@@ -170,9 +160,10 @@ pub(crate) fn compile_record(
     record: u32,
     isa: &OwnedTargetIsa,
     shims: Shims,
+    options: LoweringOptions,
 ) -> Result<(::alloc::vec::Vec<u8>, Vec<u32>, Vec<u32>)> {
     let (body, called, addressed) =
-        Lowering::new(program, record, shims)?.build(isa)?;
+        Lowering::new(program, record, shims, options)?.build(isa)?;
     let mut context = ClifContext::for_function(body);
     let mut control = ControlPlane::default();
     let emitted = context
@@ -213,11 +204,11 @@ pub(crate) fn host_isa_extensions() -> Vec<&'static str> {
     use core::arch::x86_64::{__cpuid, __cpuid_count, _xgetbv};
 
     let mut names = Vec::new();
-    let highest = unsafe { __cpuid(0) }.eax;
+    let highest = __cpuid(0).eax;
     if highest < 1 {
         return names;
     }
-    let leaf1 = unsafe { __cpuid(1) };
+    let leaf1 = __cpuid(1);
     let mut push = |bit: bool, name: &'static str| {
         if bit {
             names.push(name);
@@ -239,14 +230,14 @@ pub(crate) fn host_isa_extensions() -> Vec<&'static str> {
     push(avx, "has_avx");
     push(avx && leaf1.ecx & (1 << 12) != 0, "has_fma");
 
-    if unsafe { __cpuid(0x8000_0000) }.eax >= 0x8000_0001 {
-        let extended = unsafe { __cpuid(0x8000_0001) };
+    if __cpuid(0x8000_0000).eax >= 0x8000_0001 {
+        let extended = __cpuid(0x8000_0001);
         push(extended.ecx & (1 << 5) != 0, "has_lzcnt");
     }
     if highest < 7 {
         return names;
     }
-    let leaf7 = unsafe { __cpuid_count(7, 0) };
+    let leaf7 = __cpuid_count(7, 0);
     push(leaf7.ebx & (1 << 3) != 0, "has_bmi1");
     push(leaf7.ebx & (1 << 8) != 0, "has_bmi2");
     push(avx && leaf7.ebx & (1 << 5) != 0, "has_avx2");
@@ -655,6 +646,7 @@ pub fn prepare_entries<M, H>(
     read_only: &[::core::ops::Range<usize>],
     addressed: &[u32],
     entries: &[u32],
+    options: LoweringOptions,
 ) -> Prepared
 where
     M: FixedMemory,
@@ -676,7 +668,7 @@ where
         mem_ty: ::core::any::type_name::<M>(),
     };
     match compile_program::<M, H>(
-        program, read_only, addressed, &wanted,
+        program, read_only, addressed, &wanted, options,
     ) {
         Ok((image, compiled)) => {
             prepared.image = Some(image);
@@ -702,6 +694,7 @@ fn compile_program<M, H>(
     read_only: &[::core::ops::Range<usize>],
     addressed: &[u32],
     entries: &[u32],
+    options: LoweringOptions,
 ) -> Result<(Image, Vec<(u32, Result<Compiled>)>)>
 where
     M: FixedMemory,
@@ -714,12 +707,6 @@ where
     // performed. `enter` refuses an instance that did not get that, because
     // these bodies carry no test to fall back on.
     let enforced = read_only_enforceable(read_only);
-    let hull = if enforced {
-        None
-    } else {
-        ::polytime_portable::portable::memory::read_only_hull(read_only)
-    };
-    let exact = false;
     let slots = program.record_count();
     if slots == 0 {
         return Err(refused(u32::MAX, u32::MAX));
@@ -744,15 +731,19 @@ where
     }
     index.sort_unstable();
     let index = index.into_boxed_slice();
+    let index_address = index.as_ptr() as usize;
+    let (clobbers, indirect_union) = lower::clobber_closure(program, addressed);
     let shims = Shims {
         aot: false,
-        entry: false,
+        index: index_address,
+        index_len: index.len() as u64,
         host: host_shim::<M, H> as *const () as usize,
         table: table_address,
         metered: false,
-        clobbers: ::alloc::sync::Arc::from(lower::clobber_closure(
-            program, addressed,
-        )),
+        clobbers: ::alloc::sync::Arc::from(clobbers),
+        indirect: indirect_union,
+        jump: false,
+        open: ::alloc::sync::Arc::from(lower::open_entries(program, addressed)),
     };
 
     let mut bodies: Vec<Option<::alloc::vec::Vec<u8>>> =
@@ -784,7 +775,7 @@ where
         }
         visited[slot] = true;
         let Ok((body, called, named)) =
-            compile_record(program, next, &isa, shims.clone())
+            compile_record(program, next, &isa, shims.clone(), options)
         else {
             continue;
         };
@@ -843,8 +834,8 @@ where
     if total == 0 {
         return Err(refused(u32::MAX, u32::MAX));
     }
-    let mut arena =
-        VirtualMemory::anonymous(total).map_err(|_| refused(u32::MAX, u32::MAX))?;
+    let mut arena = VirtualMemory::anonymous(total)
+        .map_err(|_| refused(u32::MAX, u32::MAX))?;
     let base = arena.as_mut_ptr().cast::<u8>();
     for slot in 0..slots {
         if !complete[slot] {
@@ -872,10 +863,8 @@ where
 
     let mut compiled = Vec::with_capacity(entries.len());
     for entry in entries {
-        compiled.push((
-            *entry,
-            entry_of(program, &table, *entry, false, enforced),
-        ));
+        compiled
+            .push((*entry, entry_of(program, &table, *entry, false, enforced)));
     }
     Ok((
         Image {
@@ -942,6 +931,8 @@ impl Frame {
     pub const fn new() -> Self {
         Self {
             registers: Registers {
+                vector: [[0; lower::VECTOR_SLOT_BYTES as usize];
+                    lower::VECTOR_REGISTERS as usize],
                 integer: [0; 32],
                 floating: [0; 32],
                 linear_base: ::core::ptr::null_mut(),
@@ -1062,7 +1053,7 @@ pub unsafe fn call<M, H>(
     memory: &mut Memory<M>,
     host: &mut H,
     args: &[u64; MAX_ENTRY_ARGUMENTS],
-    fuel: u64,
+    #[cfg(feature = "guard-fuel")] fuel: u64,
 ) -> Result<(u64, u64)>
 where
     M: FixedMemory,
@@ -1111,7 +1102,13 @@ where
     #[cfg(feature = "guard-scrub")]
     #[cfg(feature = "guard-scrub")]
     memory.mark_stack_dirty(registers.stack_floor as usize);
-    finish(registers, status, entry.record, entry.entry, entry.result_register)
+    finish(
+        registers,
+        status,
+        entry.record,
+        entry.entry,
+        entry.result_register,
+    )
 }
 
 #[derive(Copy, Clone)]
@@ -1265,9 +1262,11 @@ fn finish(
             refusing,
             pc,
         )),
-        lower::STATUS_KIND => {
-            Err(Error::new(encoded_kind(fault_kind(registers)), refusing, pc))
-        }
+        lower::STATUS_KIND => Err(Error::new(
+            encoded_kind(fault_kind(registers)),
+            refusing,
+            pc,
+        )),
         _ => Err(refused(record, entry)),
     }
 }
@@ -1305,12 +1304,9 @@ where
     // at the linear extent's own address. An instance whose private stack was
     // not admitted inside that reservation is not one those bodies can run,
     // and it is refused here rather than answered with a wrong address.
-    let placed = memory
-        .linear_base_mut_ptr()
-        .wrapping_add(
-            ::polytime_portable::portable::memory::PORTABLE_STACK_BASE
-                as usize,
-        );
+    let placed = memory.linear_base_mut_ptr().wrapping_add(
+        ::polytime_portable::portable::memory::PORTABLE_STACK_BASE as usize,
+    );
     if memory.stack_len() != 0 && memory.stack_base_mut_ptr() != placed {
         return Err(refused(record, entry));
     }
@@ -1321,6 +1317,8 @@ where
         return Err(refused(record, entry));
     }
     let mut registers = Registers {
+        vector: [[0; lower::VECTOR_SLOT_BYTES as usize];
+            lower::VECTOR_REGISTERS as usize],
         integer: [0; 32],
         floating: [0; 32],
         linear_len: memory.len() as u64,
@@ -1435,8 +1433,6 @@ where
     ))
 }
 
-
-#[inline(always)]
 #[inline(always)]
 fn fault_kind(registers: &Registers) -> u64 {
     ::core::cfg_select! {
@@ -1507,7 +1503,9 @@ fn encoded_kind(encoded: u64) -> ErrorKind {
 /// the guest's non-writable objects without reaching past the guest's own
 /// heap, and nothing otherwise. This reads that answer off the ranges, so the
 /// compile-time decision and the instance-time protection are one rule.
-pub(crate) fn read_only_enforceable(read_only: &[::core::ops::Range<usize>]) -> bool {
+pub(crate) fn read_only_enforceable(
+    read_only: &[::core::ops::Range<usize>],
+) -> bool {
     let alignment =
         ::polytime_portable::portable::link::PROTECT_ALIGNMENT as usize;
     match read_only {
@@ -1535,11 +1533,8 @@ mod tests {
     use crate::{
         memory::LinearMemory,
         portable::{
-            decode,
-            hostcall::UnsupportedPortableHost,
-            link::RawFunction,
-            memory::Memory,
-            native::invoke_remaining,
+            decode, hostcall::UnsupportedPortableHost, link::RawFunction,
+            memory::Memory, native::invoke_remaining,
         },
     };
 
@@ -1581,9 +1576,14 @@ mod tests {
         program: &decode::Program,
         args: &[u64],
     ) -> crate::error::Result<u64> {
-        let mut memory =
-            Memory::preserving(LinearMemory::new(1).unwrap(), 1, &[], &[], true)
-                .unwrap();
+        let mut memory = Memory::preserving(
+            LinearMemory::new(1).unwrap(),
+            1,
+            &[],
+            &[],
+            true,
+        )
+        .unwrap();
         let mut host = UnsupportedPortableHost;
         invoke_remaining(
             program,
@@ -1699,9 +1699,7 @@ mod tests {
         match shape {
             Shape::Packed => (packed(0, 1, 2), PARTNER),
             Shape::Two => (vec![0, 1], PARTNER),
-            Shape::Imm8(immediate) => {
-                (vec![0, 1, *immediate as u8], PARTNER)
-            }
+            Shape::Imm8(immediate) => (vec![0, 1, *immediate as u8], PARTNER),
             Shape::Imm32(word) => {
                 let mut operands = vec![0_u8, 1];
                 operands.extend_from_slice(&word.to_le_bytes());
@@ -1710,12 +1708,8 @@ mod tests {
             Shape::PackedSelf => (packed(0, 1, 1), PARTNER),
             Shape::Shift6(amount) => (shift6(0, 1, *amount), PARTNER),
             Shape::PackedWith(partner) => (packed(0, 1, 2), *partner),
-            Shape::Four(registers, partner) => {
-                (registers.to_vec(), *partner)
-            }
-            Shape::Six(registers, partner) => {
-                (registers.to_vec(), *partner)
-            }
+            Shape::Four(registers, partner) => (registers.to_vec(), *partner),
+            Shape::Six(registers, partner) => (registers.to_vec(), *partner),
         }
     }
 
@@ -1783,7 +1777,10 @@ mod tests {
             record(Opcode::Xconst64, seed),
             record(Opcode::Xadd32, packed(0, 1, 2)),
         ];
-        assert_eq!(lanes_agree(&body, 7, 9, 0xdead_beef_0000_0010), seeded | 16);
+        assert_eq!(
+            lanes_agree(&body, 7, 9, 0xdead_beef_0000_0010),
+            seeded | 16
+        );
     }
 
     #[test]
@@ -1802,7 +1799,11 @@ mod tests {
     #[test]
     fn extensions_read_the_source_width_the_switch_loop_reads() {
         for (opcode, wide, narrow) in [
-            (Opcode::Zext8, 0x0000_0000_0000_0021_u64, 0x0000_0000_0000_0080_u64),
+            (
+                Opcode::Zext8,
+                0x0000_0000_0000_0021_u64,
+                0x0000_0000_0000_0080_u64,
+            ),
             (Opcode::Zext16, 0x0000_0000_0000_4321, 0x0000_0000_0000_0080),
             (Opcode::Zext32, 0x0000_0000_8765_4321, 0x0000_0000_8000_0080),
             (Opcode::Sext8, 0x0000_0000_0000_0021, 0xffff_ffff_ffff_ff80),
@@ -1903,7 +1904,12 @@ mod tests {
             record(Opcode::XLoad32LeO32, load(0, 1, 0)),
         ];
         assert_eq!(
-            lanes_agree(&body, 256, 0xaaaa_bbbb_cccc_dddd, 0x7777_7777_cccc_dddd),
+            lanes_agree(
+                &body,
+                256,
+                0xaaaa_bbbb_cccc_dddd,
+                0x7777_7777_cccc_dddd
+            ),
             seeded | 0xcccc_dddd,
         );
     }
@@ -2055,8 +2061,9 @@ mod tests {
     ) -> Vec<InstructionRecord> {
         let mut counters = vec![0_u32];
         for (_, operands, target) in items {
-            let advance =
-                1 + operands.len() as u32 + if target.is_some() { 4 } else { 0 };
+            let advance = 1
+                + operands.len() as u32
+                + if target.is_some() { 4 } else { 0 };
             counters.push(counters.last().unwrap() + advance);
         }
         items
@@ -2242,9 +2249,7 @@ mod tests {
         .unwrap();
         let mut host = UnsupportedPortableHost;
         let native =
-            invoke_remaining(
-                &program, &mut memory, &mut host, &[], 0, &[],
-            )
+            invoke_remaining(&program, &mut memory, &mut host, &[], 0, &[])
                 .map_err(|error| error.kind());
         assert_eq!(native, expected);
 
@@ -2262,7 +2267,11 @@ mod tests {
             assert_eq!(
                 native,
                 crate::portable::machine::invoke_remaining(
-                    &program, &mut memory, &mut host, 0, &[],
+                    &program,
+                    &mut memory,
+                    &mut host,
+                    0,
+                    &[],
                 )
                 .map_err(|error| error.kind()),
             );
@@ -2302,9 +2311,8 @@ mod tests {
             let lowered = super::lower::Lowering::new(
                 &program,
                 0,
-                super::lower::Shims {
-                    metered,
-                },
+                super::lower::Shims { metered },
+                super::lower::LoweringOptions::default(),
             )
             .unwrap();
             let mut context = ::cranelift_codegen::Context::for_function(
@@ -2337,10 +2345,8 @@ mod tests {
         let mut host = UnsupportedPortableHost;
         let limits = Limits::unmetered(64);
         assert_eq!(
-            invoke_remaining(
-                &program, &mut memory, &mut host, &[], 0, &[],
-            )
-            .unwrap(),
+            invoke_remaining(&program, &mut memory, &mut host, &[], 0, &[],)
+                .unwrap(),
             (42, u64::MAX),
         );
     }
@@ -2368,9 +2374,8 @@ mod tests {
         let lowered = super::lower::Lowering::new(
             &program,
             0,
-            super::lower::Shims {
-                metered: false,
-            },
+            super::lower::Shims { metered: false },
+            super::lower::LoweringOptions::default(),
         )
         .unwrap();
         let (function, _, _) = lowered.build(&isa).unwrap();
@@ -2408,7 +2413,11 @@ mod tests {
             (Opcode::Jump, Vec::new(), Some(0)),
             (Opcode::Ret, Vec::new(), None),
         ];
-        budgets_agree(&body, 1_000, Err(crate::error::ErrorKind::FuelExhausted));
+        budgets_agree(
+            &body,
+            1_000,
+            Err(crate::error::ErrorKind::FuelExhausted),
+        );
     }
 
     #[test]
@@ -2438,8 +2447,7 @@ mod tests {
         );
         // The same body with a terminator agrees on both lanes, which is what
         // narrows the refusal above to the missing terminator alone.
-        let terminated =
-            [constant(0, 42), (Opcode::Ret, Vec::new(), None)];
+        let terminated = [constant(0, 42), (Opcode::Ret, Vec::new(), None)];
         assembled_agrees(&terminated, Ok(42));
     }
 
@@ -2450,8 +2458,8 @@ mod tests {
         // it. `body_of` hands the lowering only its own instructions, so a
         // synthesized return here would answer 111 where the switch loop
         // answers 222 -- the one shape where both lanes succeed and disagree.
-        let first = InstructionStream::new(&assemble(&[constant(0, 111)]))
-            .unwrap();
+        let first =
+            InstructionStream::new(&assemble(&[constant(0, 111)])).unwrap();
         let second = InstructionStream::new(&assemble(&[
             constant(0, 222),
             (Opcode::Ret, Vec::new(), None),
@@ -2585,24 +2593,22 @@ mod tests {
         let program = linked(bodies);
         let native = bounded(&program).map_err(|error| error.kind());
         #[cfg(feature = "runtime-interpreter")]
-        assert_eq!(
-            native,
-            interpret_bounded(&program).map_err(|e| e.kind()),
-        );
+        assert_eq!(native, interpret_bounded(&program).map_err(|e| e.kind()),);
         assert_eq!(native, expected);
     }
 
     /// Drives one program on the compiled lane under an explicit ceiling.
-    fn bounded(
-        program: &decode::Program,
-    ) -> crate::error::Result<u64> {
-        let mut memory =
-            Memory::preserving(LinearMemory::new(1).unwrap(), 1, &[], &[], true)
-                .unwrap();
-        let mut host = UnsupportedPortableHost;
-        invoke_remaining(
-            program, &mut memory, &mut host, &[], 0, &[],
+    fn bounded(program: &decode::Program) -> crate::error::Result<u64> {
+        let mut memory = Memory::preserving(
+            LinearMemory::new(1).unwrap(),
+            1,
+            &[],
+            &[],
+            true,
         )
+        .unwrap();
+        let mut host = UnsupportedPortableHost;
+        invoke_remaining(program, &mut memory, &mut host, &[], 0, &[])
             .map(|(value, _)| value)
     }
 
@@ -2611,12 +2617,21 @@ mod tests {
     fn interpret_bounded(
         program: &decode::Program,
     ) -> crate::error::Result<u64> {
-        let mut memory =
-            Memory::preserving(LinearMemory::new(1).unwrap(), 1, &[], &[], true)
-                .unwrap();
+        let mut memory = Memory::preserving(
+            LinearMemory::new(1).unwrap(),
+            1,
+            &[],
+            &[],
+            true,
+        )
+        .unwrap();
         let mut host = UnsupportedPortableHost;
         crate::portable::machine::invoke_remaining(
-            program, &mut memory, &mut host, 0, &[],
+            program,
+            &mut memory,
+            &mut host,
+            0,
+            &[],
         )
         .map(|(value, _)| value)
     }
@@ -2774,10 +2789,7 @@ mod tests {
                 set(0, 7),
                 ret(),
             ],
-            alloc::vec![
-                plain(Opcode::Fsqrt64, alloc::vec![0, 1]),
-                ret(),
-            ],
+            alloc::vec![plain(Opcode::Fsqrt64, alloc::vec![0, 1]), ret(),],
         ];
         let program = linked(&bodies);
         assert_eq!(run(&program).unwrap(), 7);
@@ -2797,10 +2809,7 @@ mod tests {
                 plain(Opcode::PopFrame, Vec::new()),
                 ret(),
             ],
-            alloc::vec![
-                plain(Opcode::Fsqrt64, alloc::vec![0, 1]),
-                ret(),
-            ],
+            alloc::vec![plain(Opcode::Fsqrt64, alloc::vec![0, 1]), ret(),],
         ];
         let program = linked(&bodies);
         assert_eq!(
@@ -2864,7 +2873,8 @@ mod tests {
                 set(6, 4),
                 set(7, 8),
             ];
-            let arguments: Vec<u8> = (0..arity).map(|index| 4 + index).collect();
+            let arguments: Vec<u8> =
+                (0..arity).map(|index| 4 + index).collect();
             caller.push(plain(Opcode::PushFrame, Vec::new()));
             caller.push((opcode, arguments, Some(Target::Record(1))));
             caller.push(plain(Opcode::PopFrame, Vec::new()));
@@ -3244,6 +3254,7 @@ mod tests {
                     metered: false,
                     hull,
                 },
+                super::lower::LoweringOptions::default(),
             )
             .unwrap();
             let mut context = ::cranelift_codegen::Context::for_function(
@@ -3275,14 +3286,22 @@ mod tests {
         // says so by the one thing a compilation produces -- a fresh
         // executable mapping at a fresh address.
         let program = linked(&alloc::vec![alloc::vec![set(0, 42), ret()]]);
-        let mut memory =
-            Memory::preserving(LinearMemory::new(1).unwrap(), 1, &[], &[], true)
-                .unwrap();
+        let mut memory = Memory::preserving(
+            LinearMemory::new(1).unwrap(),
+            1,
+            &[],
+            &[],
+            true,
+        )
+        .unwrap();
         let mut host = UnsupportedPortableHost;
         let limits = Limits::default();
 
         let compiled = super::prepare::<LinearMemory, UnsupportedPortableHost>(
-            &program, &[], &[], 0,
+            &program,
+            &[],
+            &[],
+            0,
         )
         .unwrap();
         let address = compiled.entry_point;
@@ -3291,17 +3310,24 @@ mod tests {
         // distinguishes a compiled body from a recompiled one. Without this
         // the equality below would hold however often the body was rebuilt.
         let again = super::prepare::<LinearMemory, UnsupportedPortableHost>(
-            &program, &[], &[], 0,
+            &program,
+            &[],
+            &[],
+            0,
         )
         .unwrap();
         assert_ne!(address, again.entry_point);
         drop(again);
 
         for _ in 0..3 {
-            let function =
-                program.function_by_record(compiled.record).unwrap();
+            let function = program.function_by_record(compiled.record).unwrap();
             let (value, _) = super::enter(
-                &compiled, function, &mut memory, &mut host, 0, &[],
+                &compiled,
+                function,
+                &mut memory,
+                &mut host,
+                0,
+                &[],
             )
             .unwrap();
             assert_eq!(value, 42);
@@ -3369,19 +3395,34 @@ mod tests {
         // caller asked to leave unmetered, or leave one unmetered that asked
         // for a ceiling -- both silently.
         let program = linked(&alloc::vec![alloc::vec![set(0, 42), ret()]]);
-        let mut memory =
-            Memory::preserving(LinearMemory::new(1).unwrap(), 1, &[], &[], true)
-                .unwrap();
+        let mut memory = Memory::preserving(
+            LinearMemory::new(1).unwrap(),
+            1,
+            &[],
+            &[],
+            true,
+        )
+        .unwrap();
         let mut host = UnsupportedPortableHost;
         let metered = Limits::metered(64, 1_000);
         let compiled = super::prepare::<LinearMemory, UnsupportedPortableHost>(
-            &program, &[], &[], 0, metered,
+            &program,
+            &[],
+            &[],
+            0,
+            metered,
         )
         .unwrap();
         let function = program.function_by_record(compiled.record).unwrap();
         assert_eq!(
             super::enter(
-                &compiled, function, &mut memory, &mut host, 0, &[], metered,
+                &compiled,
+                function,
+                &mut memory,
+                &mut host,
+                0,
+                &[],
+                metered,
             )
             .map(|(value, _)| value),
             Ok(42),
@@ -3423,19 +3464,20 @@ mod tests {
             ret(),
         ]]);
 
-        let mut memory =
-            Memory::preserving(LinearMemory::new(1).unwrap(), 1, &[], &[], true)
-                .unwrap();
+        let mut memory = Memory::preserving(
+            LinearMemory::new(1).unwrap(),
+            1,
+            &[],
+            &[],
+            true,
+        )
+        .unwrap();
         let mut host = UnsupportedPortableHost;
         let limits = Limits::default();
-        invoke_remaining(
-            &writing, &mut memory, &mut host, &[], 0, &[],
-        )
+        invoke_remaining(&writing, &mut memory, &mut host, &[], 0, &[])
             .unwrap();
         let native =
-            invoke_remaining(
-                &reading, &mut memory, &mut host, &[], 0, &[],
-            )
+            invoke_remaining(&reading, &mut memory, &mut host, &[], 0, &[])
                 .unwrap()
                 .0;
 
@@ -3451,11 +3493,19 @@ mod tests {
             .unwrap();
             let mut host = UnsupportedPortableHost;
             crate::portable::machine::invoke_remaining(
-                &writing, &mut memory, &mut host, 0, &[],
+                &writing,
+                &mut memory,
+                &mut host,
+                0,
+                &[],
             )
             .unwrap();
             let interpreted = crate::portable::machine::invoke_remaining(
-                &reading, &mut memory, &mut host, 0, &[],
+                &reading,
+                &mut memory,
+                &mut host,
+                0,
+                &[],
             )
             .unwrap()
             .0;
@@ -3483,11 +3533,7 @@ mod tests {
             ],
             alloc::vec![set(0, 42), ret()],
         ];
-        linked_agrees(
-            &bodies,
-            Limits::metered(1, 10_000_000),
-            Ok(42),
-        );
+        linked_agrees(&bodies, Limits::metered(1, 10_000_000), Ok(42));
     }
 
     #[test]
@@ -3539,8 +3585,7 @@ mod tests {
         assert_eq!(native.function(), 1);
         #[cfg(feature = "runtime-interpreter")]
         {
-            let interpreted =
-                interpret_bounded(&program).unwrap_err();
+            let interpreted = interpret_bounded(&program).unwrap_err();
             assert_eq!(native.kind(), interpreted.kind());
             assert_eq!(native.function(), interpreted.function());
             assert_eq!(native.pc(), interpreted.pc());
@@ -3727,71 +3772,11 @@ mod tests {
         // The three counting opcodes, each at both widths. The 32-bit
         // spellings count over 32 bits alone, so a seed whose only set bits
         // are above bit 31 counts as an empty word.
-        (
-            Opcode::Xctz32,
-            Shape::Two,
-            [
-                32,
-                32,
-                0,
-                31,
-                32,
-                0,
-                0,
-            ],
-        ),
-        (
-            Opcode::Xctz64,
-            Shape::Two,
-            [
-                32,
-                32,
-                0,
-                31,
-                64,
-                0,
-                0,
-            ],
-        ),
-        (
-            Opcode::Xclz32,
-            Shape::Two,
-            [
-                32,
-                32,
-                0,
-                0,
-                32,
-                31,
-                0,
-            ],
-        ),
-        (
-            Opcode::Xclz64,
-            Shape::Two,
-            [
-                0,
-                31,
-                0,
-                32,
-                64,
-                63,
-                0,
-            ],
-        ),
-        (
-            Opcode::Xpopcnt32,
-            Shape::Two,
-            [
-                0,
-                0,
-                32,
-                1,
-                0,
-                1,
-                13,
-            ],
-        ),
+        (Opcode::Xctz32, Shape::Two, [32, 32, 0, 31, 32, 0, 0]),
+        (Opcode::Xctz64, Shape::Two, [32, 32, 0, 31, 64, 0, 0]),
+        (Opcode::Xclz32, Shape::Two, [32, 32, 0, 0, 32, 31, 0]),
+        (Opcode::Xclz64, Shape::Two, [0, 31, 0, 32, 64, 63, 0]),
+        (Opcode::Xpopcnt32, Shape::Two, [0, 0, 32, 1, 0, 1, 13]),
         (
             Opcode::Bswap32,
             Shape::Two,
@@ -5032,19 +5017,7 @@ mod tests {
                 0xfedc_ba98_8765_4329,
             ],
         ),
-        (
-            Opcode::Xpopcnt64,
-            Shape::Two,
-            [
-                24,
-                1,
-                64,
-                1,
-                0,
-                1,
-                33,
-            ],
-        ),
+        (Opcode::Xpopcnt64, Shape::Two, [24, 1, 64, 1, 0, 1, 33]),
     ];
 
     #[test]
@@ -5236,50 +5209,74 @@ mod tests {
         let mut narrow = vec![0_u8];
         narrow.extend_from_slice(&0x8765_4321_u32.to_le_bytes());
         vec![
-            ("a float store is read back by an integer load", vec![
-                base.clone(),
-                record(Opcode::BitcastFloatFromInt64, vec![2, 2]),
-                record(Opcode::Fstore64LeO32, store(3, 0, 2)),
-                record(Opcode::XLoad64LeO32, load(0, 3, 0)),
-            ]),
-            ("an integer store is read back by a float load", vec![
-                base.clone(),
-                record(Opcode::XStore64LeO32, store(3, 0, 2)),
-                record(Opcode::Fload64LeO32, load(0, 3, 0)),
-                record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
-            ]),
-            ("a narrow float store names four bytes", vec![
-                base.clone(),
-                record(Opcode::BitcastFloatFromInt64, vec![2, 2]),
-                record(Opcode::XStore64LeO32, store(3, 0, 1)),
-                record(Opcode::Fstore32LeO32, store(3, 0, 2)),
-                record(Opcode::XLoad64LeO32, load(0, 3, 0)),
-            ]),
-            ("a narrow float load keeps the half above it", vec![
-                base.clone(),
-                record(Opcode::BitcastFloatFromInt64, vec![0, 1]),
-                record(Opcode::XStore64LeO32, store(3, 0, 2)),
-                record(Opcode::Fload32LeO32, load(0, 3, 0)),
-                record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
-            ]),
-            ("a narrow bitcast keeps the half above it", vec![
-                record(Opcode::BitcastFloatFromInt64, vec![0, 1]),
-                record(Opcode::BitcastFloatFromInt32, vec![0, 2]),
-                record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
-            ]),
-            ("a narrow bitcast back reads the low half", vec![
-                record(Opcode::BitcastFloatFromInt64, vec![0, 2]),
-                record(Opcode::BitcastIntFromFloat32, vec![0, 0]),
-            ]),
-            ("a wide float constant reads its own immediate", vec![
-                record(Opcode::FConst64, wide),
-                record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
-            ]),
-            ("a narrow float constant reads the aux field", vec![
-                record(Opcode::BitcastFloatFromInt64, vec![0, 1]),
-                record(Opcode::FConst32, narrow),
-                record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
-            ]),
+            (
+                "a float store is read back by an integer load",
+                vec![
+                    base.clone(),
+                    record(Opcode::BitcastFloatFromInt64, vec![2, 2]),
+                    record(Opcode::Fstore64LeO32, store(3, 0, 2)),
+                    record(Opcode::XLoad64LeO32, load(0, 3, 0)),
+                ],
+            ),
+            (
+                "an integer store is read back by a float load",
+                vec![
+                    base.clone(),
+                    record(Opcode::XStore64LeO32, store(3, 0, 2)),
+                    record(Opcode::Fload64LeO32, load(0, 3, 0)),
+                    record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
+                ],
+            ),
+            (
+                "a narrow float store names four bytes",
+                vec![
+                    base.clone(),
+                    record(Opcode::BitcastFloatFromInt64, vec![2, 2]),
+                    record(Opcode::XStore64LeO32, store(3, 0, 1)),
+                    record(Opcode::Fstore32LeO32, store(3, 0, 2)),
+                    record(Opcode::XLoad64LeO32, load(0, 3, 0)),
+                ],
+            ),
+            (
+                "a narrow float load keeps the half above it",
+                vec![
+                    base.clone(),
+                    record(Opcode::BitcastFloatFromInt64, vec![0, 1]),
+                    record(Opcode::XStore64LeO32, store(3, 0, 2)),
+                    record(Opcode::Fload32LeO32, load(0, 3, 0)),
+                    record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
+                ],
+            ),
+            (
+                "a narrow bitcast keeps the half above it",
+                vec![
+                    record(Opcode::BitcastFloatFromInt64, vec![0, 1]),
+                    record(Opcode::BitcastFloatFromInt32, vec![0, 2]),
+                    record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
+                ],
+            ),
+            (
+                "a narrow bitcast back reads the low half",
+                vec![
+                    record(Opcode::BitcastFloatFromInt64, vec![0, 2]),
+                    record(Opcode::BitcastIntFromFloat32, vec![0, 0]),
+                ],
+            ),
+            (
+                "a wide float constant reads its own immediate",
+                vec![
+                    record(Opcode::FConst64, wide),
+                    record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
+                ],
+            ),
+            (
+                "a narrow float constant reads the aux field",
+                vec![
+                    record(Opcode::BitcastFloatFromInt64, vec![0, 1]),
+                    record(Opcode::FConst32, narrow),
+                    record(Opcode::BitcastIntFromFloat64, vec![0, 0]),
+                ],
+            ),
         ]
     }
 
@@ -5303,7 +5300,11 @@ mod tests {
         ];
         for ((name, body), expected) in float_bodies().into_iter().zip(expected)
         {
-            assert_eq!(lanes_agree(&body, lhs, rhs, expected), expected, "{name}");
+            assert_eq!(
+                lanes_agree(&body, lhs, rhs, expected),
+                expected,
+                "{name}"
+            );
         }
     }
 
@@ -5316,46 +5317,42 @@ mod tests {
         // neither below nor at its partner, and only one of the four
         // relations answers true for it. The rows are the switch loop's.
         const RELATIONS: [(Opcode, [u8; 64]); 4] = [
-            (Opcode::Feq64, [
-                1, 0, 0, 0, 0, 0, 0, 0,
-                0, 1, 0, 0, 0, 0, 0, 0,
-                0, 0, 1, 1, 0, 0, 0, 0,
-                0, 0, 1, 1, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 1, 0, 0,
-                0, 0, 0, 0, 0, 0, 1, 0,
-                0, 0, 0, 0, 0, 0, 0, 1,
-            ]),
-            (Opcode::Fneq64, [
-                0, 1, 1, 1, 1, 1, 1, 1,
-                1, 0, 1, 1, 1, 1, 1, 1,
-                1, 1, 0, 0, 1, 1, 1, 1,
-                1, 1, 0, 0, 1, 1, 1, 1,
-                1, 1, 1, 1, 1, 1, 1, 1,
-                1, 1, 1, 1, 1, 0, 1, 1,
-                1, 1, 1, 1, 1, 1, 0, 1,
-                1, 1, 1, 1, 1, 1, 1, 0,
-            ]),
-            (Opcode::Flt64, [
-                0, 0, 0, 0, 0, 1, 0, 1,
-                1, 0, 1, 1, 0, 1, 0, 1,
-                1, 0, 0, 0, 0, 1, 0, 1,
-                1, 0, 0, 0, 0, 1, 0, 1,
-                0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 0, 0, 0,
-                1, 1, 1, 1, 0, 1, 0, 1,
-                0, 0, 0, 0, 0, 1, 0, 0,
-            ]),
-            (Opcode::Flteq64, [
-                1, 0, 0, 0, 0, 1, 0, 1,
-                1, 1, 1, 1, 0, 1, 0, 1,
-                1, 0, 1, 1, 0, 1, 0, 1,
-                1, 0, 1, 1, 0, 1, 0, 1,
-                0, 0, 0, 0, 0, 0, 0, 0,
-                0, 0, 0, 0, 0, 1, 0, 0,
-                1, 1, 1, 1, 0, 1, 1, 1,
-                0, 0, 0, 0, 0, 1, 0, 1,
-            ]),
+            (
+                Opcode::Feq64,
+                [
+                    1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1,
+                    0, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0,
+                    0, 0, 0, 1,
+                ],
+            ),
+            (
+                Opcode::Fneq64,
+                [
+                    0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 0,
+                    1, 1, 1, 1, 1, 1, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1,
+                    1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 1, 1, 1, 1,
+                    1, 1, 1, 0,
+                ],
+            ),
+            (
+                Opcode::Flt64,
+                [
+                    0, 0, 0, 0, 0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 1, 0, 0, 0,
+                    0, 1, 0, 1, 1, 0, 0, 0, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0,
+                    0, 1, 0, 0,
+                ],
+            ),
+            (
+                Opcode::Flteq64,
+                [
+                    1, 0, 0, 0, 0, 1, 0, 1, 1, 1, 1, 1, 0, 1, 0, 1, 1, 0, 1, 1,
+                    0, 1, 0, 1, 1, 0, 1, 1, 0, 1, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0,
+                    0, 0, 0, 0, 0, 1, 0, 0, 1, 1, 1, 1, 0, 1, 1, 1, 0, 0, 0, 0,
+                    0, 1, 0, 1,
+                ],
+            ),
         ];
         for (opcode, expected) in RELATIONS {
             for (index, expected) in expected.iter().enumerate() {
@@ -5378,26 +5375,32 @@ mod tests {
         // and a NaN keeps its payload while its sign moves. A lane that
         // routed either through a comparison would answer a canonical NaN.
         for (opcode, expected) in [
-            (Opcode::Fabs64, [
-                0x3ff8_0000_0000_0000_u64,
-                0x3ff8_0000_0000_0000,
-                0x0000_0000_0000_0000,
-                0x0000_0000_0000_0000,
-                0x7ff8_0000_0000_0000,
-                0x7ff0_0000_0000_0000,
-                0x7ff0_0000_0000_0000,
-                0x4000_0000_0000_0000,
-            ]),
-            (Opcode::Fneg64, [
-                0xbff8_0000_0000_0000,
-                0x3ff8_0000_0000_0000,
-                0x8000_0000_0000_0000,
-                0x0000_0000_0000_0000,
-                0xfff8_0000_0000_0000,
-                0xfff0_0000_0000_0000,
-                0x7ff0_0000_0000_0000,
-                0xc000_0000_0000_0000,
-            ]),
+            (
+                Opcode::Fabs64,
+                [
+                    0x3ff8_0000_0000_0000_u64,
+                    0x3ff8_0000_0000_0000,
+                    0x0000_0000_0000_0000,
+                    0x0000_0000_0000_0000,
+                    0x7ff8_0000_0000_0000,
+                    0x7ff0_0000_0000_0000,
+                    0x7ff0_0000_0000_0000,
+                    0x4000_0000_0000_0000,
+                ],
+            ),
+            (
+                Opcode::Fneg64,
+                [
+                    0xbff8_0000_0000_0000,
+                    0x3ff8_0000_0000_0000,
+                    0x8000_0000_0000_0000,
+                    0x0000_0000_0000_0000,
+                    0xfff8_0000_0000_0000,
+                    0xfff0_0000_0000_0000,
+                    0x7ff0_0000_0000_0000,
+                    0xc000_0000_0000_0000,
+                ],
+            ),
         ] {
             for (pattern, expected) in FLOATS.iter().zip(expected) {
                 let body = [
@@ -5430,104 +5433,131 @@ mod tests {
     /// The atomic bodies, each addressing the same aligned slot.
     fn atomic_bodies() -> Vec<(&'static str, Vec<InstructionRecord>)> {
         vec![
-            ("a store is read back by a load", vec![
-                record(
-                    Opcode::AtomicStoreI64Little,
-                    atomic(None, 1, 0, Some(2)),
-                ),
-                record(
-                    Opcode::AtomicLoadI64Little,
-                    atomic(Some(0), 1, 0, None),
-                ),
-            ]),
-            ("an add answers the value it replaced", vec![
-                record(
-                    Opcode::AtomicStoreI64Little,
-                    atomic(None, 1, 0, Some(2)),
-                ),
-                record(
-                    Opcode::AtomicAddI32Little,
-                    atomic(Some(0), 1, 0, Some(2)),
-                ),
-            ]),
-            ("an add leaves the sum behind it", vec![
-                record(
-                    Opcode::AtomicStoreI64Little,
-                    atomic(None, 1, 0, Some(2)),
-                ),
-                record(
-                    Opcode::AtomicAddI32Little,
-                    atomic(Some(3), 1, 0, Some(2)),
-                ),
-                record(Opcode::XLoad64LeO32, load(0, 1, 0)),
-            ]),
-            ("a subtract leaves the difference behind it", vec![
-                record(
-                    Opcode::AtomicStoreI64Little,
-                    atomic(None, 1, 0, Some(2)),
-                ),
-                record(
-                    Opcode::AtomicSubI32Little,
-                    atomic(Some(3), 1, 0, Some(2)),
-                ),
-                record(Opcode::XLoad64LeO32, load(0, 1, 0)),
-            ]),
-            ("an exchange names one byte", vec![
-                record(
-                    Opcode::AtomicStoreI64Little,
-                    atomic(None, 1, 0, Some(2)),
-                ),
-                record(
-                    Opcode::AtomicExchangeI8,
-                    atomic(Some(0), 1, 0, Some(1)),
-                ),
-            ]),
-            ("an exchange leaves one byte behind it", vec![
-                record(
-                    Opcode::AtomicStoreI64Little,
-                    atomic(None, 1, 0, Some(2)),
-                ),
-                record(
-                    Opcode::AtomicExchangeI8,
-                    atomic(Some(3), 1, 0, Some(1)),
-                ),
-                record(Opcode::XLoad64LeO32, load(0, 1, 0)),
-            ]),
-            ("a matching swap replaces the value", vec![
-                record(
-                    Opcode::AtomicStoreI64Little,
-                    atomic(None, 1, 0, Some(2)),
-                ),
-                record(Opcode::Xmov, vec![0, 2]),
-                record(
-                    Opcode::AtomicCompareAndSwapI64Little,
-                    atomic(Some(0), 1, 0, Some(1)),
-                ),
-                record(Opcode::XLoad64LeO32, load(0, 1, 0)),
-            ]),
-            ("a swap that does not match leaves the value", vec![
-                record(
-                    Opcode::AtomicStoreI64Little,
-                    atomic(None, 1, 0, Some(2)),
-                ),
-                record(Opcode::Xmov, vec![0, 1]),
-                record(
-                    Opcode::AtomicCompareAndSwapI64Little,
-                    atomic(Some(0), 1, 0, Some(1)),
-                ),
-                record(Opcode::XLoad64LeO32, load(0, 1, 0)),
-            ]),
-            ("a fence performs no access of its own", vec![
-                record(
-                    Opcode::AtomicStoreI64Little,
-                    atomic(None, 1, 0, Some(2)),
-                ),
-                record(Opcode::AtomicFence, Vec::new()),
-                record(
-                    Opcode::AtomicLoadI64Little,
-                    atomic(Some(0), 1, 0, None),
-                ),
-            ]),
+            (
+                "a store is read back by a load",
+                vec![
+                    record(
+                        Opcode::AtomicStoreI64Little,
+                        atomic(None, 1, 0, Some(2)),
+                    ),
+                    record(
+                        Opcode::AtomicLoadI64Little,
+                        atomic(Some(0), 1, 0, None),
+                    ),
+                ],
+            ),
+            (
+                "an add answers the value it replaced",
+                vec![
+                    record(
+                        Opcode::AtomicStoreI64Little,
+                        atomic(None, 1, 0, Some(2)),
+                    ),
+                    record(
+                        Opcode::AtomicAddI32Little,
+                        atomic(Some(0), 1, 0, Some(2)),
+                    ),
+                ],
+            ),
+            (
+                "an add leaves the sum behind it",
+                vec![
+                    record(
+                        Opcode::AtomicStoreI64Little,
+                        atomic(None, 1, 0, Some(2)),
+                    ),
+                    record(
+                        Opcode::AtomicAddI32Little,
+                        atomic(Some(3), 1, 0, Some(2)),
+                    ),
+                    record(Opcode::XLoad64LeO32, load(0, 1, 0)),
+                ],
+            ),
+            (
+                "a subtract leaves the difference behind it",
+                vec![
+                    record(
+                        Opcode::AtomicStoreI64Little,
+                        atomic(None, 1, 0, Some(2)),
+                    ),
+                    record(
+                        Opcode::AtomicSubI32Little,
+                        atomic(Some(3), 1, 0, Some(2)),
+                    ),
+                    record(Opcode::XLoad64LeO32, load(0, 1, 0)),
+                ],
+            ),
+            (
+                "an exchange names one byte",
+                vec![
+                    record(
+                        Opcode::AtomicStoreI64Little,
+                        atomic(None, 1, 0, Some(2)),
+                    ),
+                    record(
+                        Opcode::AtomicExchangeI8,
+                        atomic(Some(0), 1, 0, Some(1)),
+                    ),
+                ],
+            ),
+            (
+                "an exchange leaves one byte behind it",
+                vec![
+                    record(
+                        Opcode::AtomicStoreI64Little,
+                        atomic(None, 1, 0, Some(2)),
+                    ),
+                    record(
+                        Opcode::AtomicExchangeI8,
+                        atomic(Some(3), 1, 0, Some(1)),
+                    ),
+                    record(Opcode::XLoad64LeO32, load(0, 1, 0)),
+                ],
+            ),
+            (
+                "a matching swap replaces the value",
+                vec![
+                    record(
+                        Opcode::AtomicStoreI64Little,
+                        atomic(None, 1, 0, Some(2)),
+                    ),
+                    record(Opcode::Xmov, vec![0, 2]),
+                    record(
+                        Opcode::AtomicCompareAndSwapI64Little,
+                        atomic(Some(0), 1, 0, Some(1)),
+                    ),
+                    record(Opcode::XLoad64LeO32, load(0, 1, 0)),
+                ],
+            ),
+            (
+                "a swap that does not match leaves the value",
+                vec![
+                    record(
+                        Opcode::AtomicStoreI64Little,
+                        atomic(None, 1, 0, Some(2)),
+                    ),
+                    record(Opcode::Xmov, vec![0, 1]),
+                    record(
+                        Opcode::AtomicCompareAndSwapI64Little,
+                        atomic(Some(0), 1, 0, Some(1)),
+                    ),
+                    record(Opcode::XLoad64LeO32, load(0, 1, 0)),
+                ],
+            ),
+            (
+                "a fence performs no access of its own",
+                vec![
+                    record(
+                        Opcode::AtomicStoreI64Little,
+                        atomic(None, 1, 0, Some(2)),
+                    ),
+                    record(Opcode::AtomicFence, Vec::new()),
+                    record(
+                        Opcode::AtomicLoadI64Little,
+                        atomic(Some(0), 1, 0, None),
+                    ),
+                ],
+            ),
         ]
     }
 
@@ -5742,10 +5772,8 @@ mod tests {
         let address = 0x0000_1234_u64;
         let mut operands = alloc::vec![0_u8];
         operands.extend_from_slice(&(address as i32).to_le_bytes());
-        let materialized = alloc::vec![alloc::vec![
-            plain(Opcode::Xpcadd, operands),
-            ret(),
-        ]];
+        let materialized =
+            alloc::vec![alloc::vec![plain(Opcode::Xpcadd, operands), ret(),]];
         // The displacement is relative to the instruction's own counter, and
         // this one begins the record, so the address it names is its own
         // displacement.
@@ -5768,11 +5796,7 @@ mod tests {
             plain(Opcode::XmovLr, alloc::vec![0]),
             ret(),
         ]];
-        linked_agrees(
-            &link,
-            Limits::default(),
-            Ok(u64::from(u32::MAX)),
-        );
+        linked_agrees(&link, Limits::default(), Ok(u64::from(u32::MAX)));
     }
 
     #[test]

@@ -2,16 +2,16 @@
 use crate::portable::work::{
     AdaptiveError, AdaptiveUpdate, BackendExecution, CandidateAvailability,
     DemandRootProvenance, ExecutionStats, GlobalPlacementEvidence,
-    LaneMeasurements,
-    MeasuredDemandSnapshot, MetricStream, ModuleId, RegionExecution,
-    RegionPreparation, WorkExecutionEvidence, WorkExecutionSummary,
-    WorkInvocationEvidence, Workload, missing_demand_bounds,
+    LaneMeasurements, MeasuredDemandSnapshot, MetricStream, ModuleId,
+    RegionExecution, RegionPreparation, WorkExecutionEvidence,
+    WorkExecutionSummary, WorkInvocationEvidence, Workload,
+    missing_demand_bounds,
 };
 use crate::portable::work::{
     Error, ErrorKind, GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES,
-    GuestFutureLayout, GuestPoll, GuestWorkHandle, Layout, NO_LOCATION,
-    Result, Role, Vec, Work, WorkEngine, WorkHost, c_void, invalid,
-    numeric_overflow, ptr,
+    GuestFutureLayout, GuestPoll, GuestWorkHandle, Layout, NO_LOCATION, Result,
+    Role, Vec, Work, WorkEngine, WorkHost, c_void, invalid, numeric_overflow,
+    ptr,
 };
 
 /// One allocated fixed-memory guest work implementing `GuestWorkHandle`.
@@ -88,17 +88,15 @@ where
         // entry point rather than dead code, and one that fails to compile
         // keeps its refusal until it is actually called.
         #[cfg(feature = "runtime-jit")]
-        instance.prepare_lane(
-            &[
-                heap_alloc,
-                heap_dealloc,
-                work.function(Role::Alloc),
-                work.function(Role::Start),
-                work.function(Role::Poll),
-                work.function(Role::Drop),
-                work.function(Role::Dealloc),
-            ],
-        )?;
+        instance.prepare_lane(&[
+            heap_alloc,
+            heap_dealloc,
+            work.function(Role::Alloc),
+            work.function(Role::Start),
+            work.function(Role::Poll),
+            work.function(Role::Drop),
+            work.function(Role::Dealloc),
+        ])?;
         let wire_layout =
             Layout::from_size_align(GUEST_LAYOUT_BYTES, GUEST_LAYOUT_ALIGN)
                 .map_err(|_| invalid())?;
@@ -109,12 +107,8 @@ where
             &[u64::from(layout_virt)],
         );
         let wire = read_layout(&instance, layout_virt);
-        let released = deallocate(
-            &mut instance,
-            heap_dealloc,
-            layout_virt,
-            wire_layout,
-        );
+        let released =
+            deallocate(&mut instance, heap_dealloc, layout_virt, wire_layout);
         let state = state?;
         let state_virt = u32::try_from(state).map_err(|_| {
             Error::new(ErrorKind::NumericOverflow, NO_LOCATION, NO_LOCATION)
@@ -447,8 +441,7 @@ where
     pub(crate) fn uses_compiled_role_entry(&mut self, role: Role) -> bool {
         let slot = role as u8 as usize;
         let function = self.work.function(role);
-        let resolved =
-            self.instance.fast_role(function, &mut self.frame);
+        let resolved = self.instance.fast_role(function, &mut self.frame);
         self.fast[slot] = Some(resolved);
         resolved.is_some()
     }
@@ -462,15 +455,13 @@ where
         #[cfg(feature = "runtime-jit")]
         {
             let slot = role as u8 as usize;
+            #[cfg(not(feature = "guard-cost"))]
             let function = self.work.function(role);
             let cached = match self.fast[slot] {
                 Some(cached) => cached,
                 None => {
-                    let resolved = self.instance.fast_role(
-                        function,
-                        &mut self.frame,
-                        
-                    );
+                    let resolved =
+                        self.instance.fast_role(function, &mut self.frame);
                     self.fast[slot] = Some(resolved);
                     resolved
                 }
@@ -480,9 +471,9 @@ where
                 return self.instance.invoke_fast(
                     entry,
                     &mut self.frame,
+                    #[cfg(not(feature = "guard-cost"))]
                     function,
                     &args,
-                    
                 );
             }
         }
@@ -491,11 +482,9 @@ where
         #[cfg(feature = "compiler-graph")]
         let backend_before = self.instance.backend_executions().len();
         let function = self.work.function(role);
-        let result = self.instance.invoke_record(
-            function,
-            &[u64::from(self.state_virt)],
-            
-        );
+        let result = self
+            .instance
+            .invoke_record(function, &[u64::from(self.state_virt)]);
         #[cfg(feature = "compiler-graph")]
         self.record_execution(function, backend_before);
         result
@@ -511,7 +500,6 @@ where
         let _ = self.instance.invoke_cancellation_record(
             function,
             &[u64::from(self.state_virt)],
-            
         );
     }
 
@@ -603,16 +591,11 @@ where
         let wire_layout =
             Layout::from_size_align(GUEST_LAYOUT_BYTES, GUEST_LAYOUT_ALIGN)
                 .map_err(|_| invalid())?;
-        let (layout_virt, _) = allocate(
-            &mut self.instance,
-            self.heap_alloc,
-            wire_layout,
-            
-        )?;
+        let (layout_virt, _) =
+            allocate(&mut self.instance, self.heap_alloc, wire_layout)?;
         let state = self.instance.invoke_record(
             self.work.function(Role::Alloc),
             &[u64::from(layout_virt)],
-            
         );
         let wire = read_layout(&self.instance, layout_virt);
         let released = deallocate(
@@ -620,7 +603,6 @@ where
             self.heap_dealloc,
             layout_virt,
             wire_layout,
-            
         );
         let state_virt = u32::try_from(state?).map_err(|_| {
             Error::new(ErrorKind::NumericOverflow, NO_LOCATION, NO_LOCATION)
@@ -641,7 +623,6 @@ where
                 let _ = self.instance.invoke_record(
                     self.work.function(Role::Dealloc),
                     &[u64::from(state_virt)],
-                    
                 );
                 return Err(error);
             }
@@ -755,19 +736,14 @@ where
         ::polytime_jit::portable::native::Direct,
         ::polytime_jit::portable::native::Direct,
     )> {
-        let limits = ();
         let start = self.work.function(Role::Start);
         let poll = self.work.function(Role::Poll);
-        let start = self.instance.direct_role(
-            start,
-            &mut self.frame,
-            host_slot,
-        )?;
-        let poll = self.instance.direct_role(
-            poll,
-            &mut self.frame,
-            host_slot,
-        )?;
+        let start =
+            self.instance
+                .direct_role(start, &mut self.frame, host_slot)?;
+        let poll =
+            self.instance
+                .direct_role(poll, &mut self.frame, host_slot)?;
         Some((start, poll))
     }
 
@@ -915,10 +891,8 @@ where
     let size = u32::try_from(layout.size()).map_err(|_| numeric_overflow())?;
     let align =
         u32::try_from(layout.align()).map_err(|_| numeric_overflow())?;
-    let virt = instance.invoke_record(
-        function,
-        &[u64::from(size), u64::from(align)],
-    )?;
+    let virt = instance
+        .invoke_record(function, &[u64::from(size), u64::from(align)])?;
     let virt = u32::try_from(virt).map_err(|_| numeric_overflow())?;
     let phy = pointer(instance, virt, layout)?.cast();
     Ok((virt, phy))

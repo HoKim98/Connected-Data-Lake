@@ -16,6 +16,7 @@ pub const VERSION: u16 = 1;
 
 const HEADER_SIZE: usize = 12;
 const WORK_HEADER_SIZE: usize = 28;
+#[cfg(any(feature = "guard-verify", test))]
 const NO_FUNCTION: u32 = u32::MAX;
 
 stable_enum! {
@@ -161,6 +162,21 @@ impl Table {
 }
 
 /// Encodes one canonical numeric work-lifecycle section.
+#[cfg(feature = "compiler-private")]
+pub fn compiler_id(namespace: &str, name: &str) -> u32 {
+    let mut state = 0x811c_9dc5_u32;
+    let mut mix = |bytes: &[u8]| {
+        for byte in bytes {
+            state ^= u32::from(*byte);
+            state = state.wrapping_mul(0x0100_0193);
+        }
+    };
+    mix(namespace.as_bytes());
+    mix(b"::");
+    mix(name.as_bytes());
+    state
+}
+
 pub fn encode(table: &Table) -> Result<Section> {
     #[cfg(feature = "guard-verify")]
     verify(table)?;

@@ -5,17 +5,15 @@ use alloc::{boxed::Box, vec};
 use crate::portable::work::{
     AdaptiveError, AdaptiveUpdate, AutoPlacement, BackendExecution,
     BuiltinCost, CandidateAvailability, DemandRoot, DemandRootProvenance,
-    ExecutionStats,
-    GlobalPlacementEvidence, HybridExecutor, LaneMeasurements,
+    ExecutionStats, GlobalPlacementEvidence, HybridExecutor, LaneMeasurements,
     MeasuredDemandSnapshot, MeasuredWorkBudget, MetricStream, ModuleId,
     MonotonicClock, PlacementEnvironment, RegionExecution, RegionPreparation,
     RuntimeOptimizer, Tier1RegionExecutor, WorkDemandState, Workload,
     WorkloadGeometry, adaptive_runtime_error, missing_demand_bounds,
 };
 use crate::portable::work::{
-    Arc, LinearMemory, PortableArtifact, PortableGuestMemory,
-    PortableInstance, Result, Role, Vec, Work, WorkHost, invalid,
-    numeric_overflow,
+    Arc, LinearMemory, PortableArtifact, PortableGuestMemory, PortableInstance,
+    Result, WorkHost,
 };
 
 pub(super) struct WorkEngineInput<H>
@@ -202,15 +200,10 @@ where
     /// lane, the budget flag, the provider type and the whole entry set are
     /// all fixed, so it is the one place that can do it.
     #[cfg(feature = "runtime-jit")]
-    pub(super) fn prepare_lane(
-        &mut self,
-        entries: &[u32],
-    ) -> Result<()> {
+    pub(super) fn prepare_lane(&mut self, entries: &[u32]) -> Result<()> {
         match self {
             #[cfg(feature = "compiler-graph")]
-            Self::Hybrid(state) => {
-                state.executor.prepare_portable(entries)
-            }
+            Self::Hybrid(state) => state.executor.prepare_portable(entries),
             Self::Portable(instance) => instance.prepare(entries),
         }
     }
@@ -240,9 +233,7 @@ where
                 state.executor.set_limits();
                 state.executor.fast_role_entry(function, frame)
             }
-            Self::Portable(instance) => {
-                instance.fast_entry(function, frame)
-            }
+            Self::Portable(instance) => instance.fast_entry(function, frame),
         }
     }
 
@@ -263,9 +254,7 @@ where
                 state.executor.set_limits();
                 #[cfg(feature = "guard-cost")]
                 state.demand.charge(function).ok()?;
-                state
-                    .executor
-                    .direct_role_entry(function, frame, host_slot)
+                state.executor.direct_role_entry(function, frame, host_slot)
             }
             Self::Portable(_) => None,
         }
@@ -277,7 +266,7 @@ where
         &mut self,
         entry: ::polytime_jit::portable::native::Entry,
         frame: &mut ::polytime_jit::portable::native::Frame,
-        function: u32,
+        #[cfg(not(feature = "guard-cost"))] function: u32,
         args: &[u64; ::polytime_jit::portable::native::MAX_ENTRY_ARGUMENTS],
     ) -> Result<u64> {
         match self {
@@ -324,9 +313,7 @@ where
                 }
                 result
             }
-            Self::Portable(instance) => {
-                instance.invoke_record(function, args)
-            }
+            Self::Portable(instance) => instance.invoke_record(function, args),
         }
     }
 
@@ -342,9 +329,7 @@ where
                 state.executor.set_limits();
                 state.executor.invoke_portable_record(function, args)
             }
-            Self::Portable(instance) => {
-                instance.invoke_record(function, args)
-            }
+            Self::Portable(instance) => instance.invoke_record(function, args),
         }
     }
 

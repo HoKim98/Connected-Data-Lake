@@ -8,6 +8,7 @@ set +a
 export RUST_BACKTRACE='full'
 export RUST_LOG='error'
 export RUSTC_BOOTSTRAP='1'
+export WASM_DIRECT_EDMA_KIND='blocking'
 
 BUILD_ROOT='/mnt/build'
 BENCH_ARTIFACT_ROOT="${BUILD_ROOT}/connected-data-lake/bench-artifacts-custom"
@@ -25,8 +26,13 @@ WD="$BENCH_TARGET/$BENCH_PROFILE/wasm-direct"
 ART="$BENCH_ARTIFACT_ROOT/poly"
 CRIT="$BUILD_ROOT/connected-data-lake/poly-criterion-custom"
 
+DATA_SIZE='64'
 DELAY='15000'
 SAMPLE_SIZE='10000'
+
+printf 'src_bytes\t'
+dd if="/dev/random" of=$EPIPE_FS_SRC bs=4K count="${DATA_SIZE}" 2>&1 | tail -1
+rm -f "$EPIPE_FS_SINK"
 
 "$CARGO" build --manifest-path "$REPO_ROOT/Cargo.toml" --profile "$BENCH_PROFILE" --package wasm-direct --no-default-features --features "$BENCH_FEATURES"
 printf 'host_build_exit\t%s\n' "$?"
@@ -40,17 +46,13 @@ printf 'host_build_exit\t%s\n' "$?"
 "$WD" run --package demo-guest-epipe-fs --profile "$BENCH_PROFILE" --target polyasm-unknown-unknown --toolchain "$POLYASM_TOOLCHAIN" --polytime-call-depth "$POLYTIME_CALL_DEPTH" --artifact-dir "$ART/polytime"
 printf 'guest_build_polytime_exit\t%s\n' "$?"
 
-printf 'src_bytes\t'
-dd if="/dev/random" of=$EPIPE_FS_SRC bs=4K count=64 2>&1 | tail -1
+env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time 1s --measurement-time 3s --confidence-level 0.95 --polytime-call-depth "$POLYTIME_CALL_DEPTH" \
+    "$ART/wasmtime/demo_guest_epipe_fs.wasm" \
+    && mv perf.data perf-wasmtime.data && flamegraph --perfdata perf-wasmtime.data -o flamegraph-wasmtime.svg
+printf 'bench_wasmtime_exit\t%s\n' "$?"
+printf 'sink_after_wasmtime\t'
+dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
 rm -f "$EPIPE_FS_SINK"
-
-# env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time 1s --measurement-time 3s --confidence-level 0.95 --polytime-call-depth "$POLYTIME_CALL_DEPTH" \
-#     "$ART/wasmtime/demo_guest_epipe_fs.wasm" \
-#     && mv perf.data perf-wasmtime.data && flamegraph --perfdata perf-wasmtime.data -o flamegraph-wasmtime.svg
-# printf 'bench_wasmtime_exit\t%s\n' "$?"
-# printf 'sink_after_wasmtime\t'
-# dd if="$EPIPE_FS_SINK" of=/dev/null 2>&1 | tail -1
-# rm -f "$EPIPE_FS_SINK"
 
 # env CARGO_TARGET_DIR="$CRIT/r1" numactl --physcpubind=16 --membind=1 -- perf record -F 99 -g --delay="${DELAY}" -- "$WD" bench --profile "$BENCH_PROFILE" --sample-size "${SAMPLE_SIZE}" --warmup-time 1s --measurement-time 3s --confidence-level 0.95 --polytime-call-depth "$POLYTIME_CALL_DEPTH" \
 #     "$ART/native/libdemo_guest_epipe_fs.so" \

@@ -43,12 +43,36 @@ pub struct Instruction {
     pub targets: Vec<u32>,
 }
 
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum MemoryHelper {
+    Copy,
+    Move,
+    Set,
+    Compare,
+}
+
+impl MemoryHelper {
+    pub fn named(name: &str) -> Option<Self> {
+        match name {
+            "__polyasm_internal_memcpy" => Some(Self::Copy),
+            "__polyasm_internal_memmove" => Some(Self::Move),
+            "__polyasm_internal_memset" => Some(Self::Set),
+            "__polyasm_internal_memcmp" => Some(Self::Compare),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Function {
     /// Program-wide index of this function's first decoded instruction.
     pub first: u32,
     /// Decoded instruction count, so `first..first + count` is this body.
     pub count: u32,
+    /// Whether this body is one of the compiler's closed memory helpers.
+    pub memory_helper: Option<MemoryHelper>,
+    /// The name the compiler gave this body, kept for emitted symbols.
+    pub name: ::alloc::string::String,
     pub params: Vec<AbiParam>,
     pub record: u32,
     pub returns: Vec<AbiParam>,
@@ -251,6 +275,8 @@ pub fn decode(functions: &[RawFunction]) -> Result<Program> {
         decoded.push(Function {
             first,
             count,
+            memory_helper: function.memory_helper,
+            name: function.name.clone(),
             params: function.params.clone(),
             record: function.record,
             returns: function.returns.clone(),
@@ -479,6 +505,8 @@ fn decode_instruction(
         OperandLayout::AddressOffset => {
             if let Some(primary) = primary_index(opcode) {
                 decode_primary_address(cursor, primary, &mut instruction)?;
+            } else if let Some(load) = vector_access(opcode) {
+                decode_vector_address(cursor, load, &mut instruction)?;
             } else {
                 decode_secondary_address(cursor, opcode, &mut instruction)?;
             }
@@ -553,6 +581,45 @@ fn decode_primary_address(
     }
     if local >= 6 {
         instruction.regs[0] = cursor.reg()?;
+    }
+    Ok(())
+}
+
+/// Answers whether one opcode is a byte-vector access, and whether it loads.
+///
+/// PolyASM's vector bank sits outside the named primary and secondary
+/// instruction families, so neither ordinal answers for one of these.
+const fn vector_access(opcode: Opcode) -> Option<bool> {
+    match opcode {
+        Opcode::VectorLoadX128
+        | Opcode::VectorLoadX256
+        | Opcode::VectorLoadX512 => Some(true),
+        Opcode::VectorStoreX128
+        | Opcode::VectorStoreX256
+        | Opcode::VectorStoreX512 => Some(false),
+        _ => None,
+    }
+}
+
+/// Decodes the address one byte-vector access names.
+///
+/// A load names its vector destination before the address it reads; a store
+/// names its vector source after the address it writes. Either way `regs[0]`
+/// is the destination and `regs[1]` the source, which is the pairing the
+/// lowering reads back.
+fn decode_vector_address(
+    cursor: &mut Cursor<'_>,
+    load: bool,
+    instruction: &mut Instruction,
+) -> Result<()> {
+    if load {
+        instruction.regs[0] = cursor.reg()?;
+        instruction.regs[1] = cursor.reg()?;
+        instruction.immediate = i64::from(cursor.i32()?);
+    } else {
+        instruction.regs[0] = cursor.reg()?;
+        instruction.immediate = i64::from(cursor.i32()?);
+        instruction.regs[1] = cursor.reg()?;
     }
     Ok(())
 }

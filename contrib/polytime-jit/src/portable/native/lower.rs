@@ -1,11 +1,10 @@
 //! CLIF construction for one PolyASM executable-ISA record.
 //!
 //! One record becomes one Cranelift function whose single parameter is the
-//! address of a [`crate::portable::native::Registers`]. Every guest register
-//! is therefore a field load and a field store rather than a host register:
-//! the PolyASM machine shares its file across calls, so keeping it addressable
-//! is what makes a compiled callee interchangeable with an interpreted one
-//! while the liveness pass that promotes it is still being written.
+//! address of a [`crate::portable::native::Registers`]. Every guest integer
+//! register is an SSA variable for the whole of one body; the file behind it
+//! is the boundary with the host and with a callee, and is written back only
+//! where one of those reads it.
 //!
 //! The four memory window fields are read once into SSA values at entry
 //! instead of per access, so those four loads are loop-invariant and hoist.
@@ -17,7 +16,9 @@
 extern crate alloc;
 
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicUsize, Ordering};
+// The `clap` derive spells a default value as a `String` it does not import.
+#[cfg(feature = "clap")]
+use alloc::string::String;
 
 use cranelift_codegen::ir::AliasRegion;
 use cranelift_codegen::ir::{
@@ -30,7 +31,7 @@ use cranelift_codegen::ir::{
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use polyasm_format::executable::Opcode;
-use polyasm_format::executable::{AtomicOperation, OperandLayout, ScalarType};
+use polyasm_format::executable::{AtomicOperation, ScalarType};
 
 use ::polytime_portable::{
     error::{ErrorKind, Result},
@@ -75,8 +76,18 @@ pub(crate) const CALL_DEPTH_OFFSET: i32 = FUEL_OFFSET + FUEL_BYTES;
 pub(crate) const CALL_LIMIT_OFFSET: i32 = CALL_DEPTH_OFFSET + 8;
 pub(crate) const STACK_FLOOR_OFFSET: i32 = CALL_DEPTH_OFFSET + DEPTH_BYTES;
 
+/// First byte of the vector bank, aligned so every lane width lands aligned.
+///
+/// The widest lane a guest can name is 512 bits, so the bank is indexed in
+/// 64-byte slots and a narrower vector occupies the low bytes of its slot.
+/// Keeping the bank apart from the integer file is what lets a vector operand
+/// name a register number without an alignment rule tying it to a pair.
+pub(crate) const VECTOR_SLOT_BYTES: i32 = 64;
+pub(crate) const VECTOR_REGISTERS: i32 = 32;
+pub(crate) const VECTOR_OFFSET: i32 = STACK_FLOOR_OFFSET + FLOOR_BYTES;
+
 pub(crate) const REGISTERS_BYTES: usize =
-    (STACK_FLOOR_OFFSET + FLOOR_BYTES) as usize;
+    (VECTOR_OFFSET + VECTOR_REGISTERS * VECTOR_SLOT_BYTES) as usize;
 
 /// Access flags for the register-file record the body is handed.
 ///
@@ -134,23 +145,98 @@ pub(crate) const STATUS_KIND: i64 = 5;
 /// [`STATUS_OK`].
 pub(crate) const STATUS_RETURN: i64 = 6;
 
-/// The absent link register, meaning a return leaves the entered call.
-/// Most instructions one callee may carry and still be lowered in place.
-///
-/// A limit exists because every call site that inlines pays for the whole run
-/// again, so a long one traded a dispatch for a body per call site. The bound
-/// is deliberately low: what this answers are the one- and two-instruction
-/// wrappers a guest's own source never wrote -- `wrapping_add`, `black_box`,
-/// a vtable's empty `drop` -- which is where a per-call dispatch costs more
-/// than the work it reaches.
-static INLINE_INSTRUCTION_LIMIT: AtomicUsize = AtomicUsize::new(160);
+/// The first register a frame mask saves, and so the first the guest ABI
+/// carries across a call.
+const CALLEE_SAVED_FIRST: usize = 16;
 
-fn inline_instruction_limit() -> usize {
-    INLINE_INSTRUCTION_LIMIT.load(Ordering::Relaxed)
+/// Every choice one lowering makes that neither the ABI nor the program
+/// forces.
+///
+/// These were process-global mutable statics, so whichever compilation last
+/// wrote one decided what every later compilation in the process did, and
+/// nothing in a compiled body recorded which answer it was built with. They
+/// are a value now: a compilation carries the policy it was asked for.
+#[derive(Copy, Clone, Debug)]
+#[cfg_attr(feature = "clap", derive(::clap::Args))]
+pub struct LoweringOptions {
+    /// Most instructions one callee may carry and still be lowered in place.
+    ///
+    /// Every call site that opens a callee pays for the whole run again, so a
+    /// long callee trades one dispatch for one body at each site.
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-inline-instruction-limit",
+            env = "POLYTIME_JIT_INLINE_INSTRUCTION_LIMIT",
+            default_value_t = LoweringOptions::INLINE_INSTRUCTION_LIMIT,
+        )
+    )]
+    pub inline_instruction_limit: usize,
+
+    /// Most instructions every inline under one root may add together.
+    ///
+    /// The per-callee limit bounds one site. This bounds the root, so a body
+    /// with many small callees cannot grow without end by opening each of
+    /// them in turn.
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-inline-growth-budget",
+            env = "POLYTIME_JIT_INLINE_GROWTH_BUDGET",
+            default_value_t = LoweringOptions::INLINE_GROWTH_BUDGET,
+        )
+    )]
+    pub inline_growth_budget: usize,
+
+    /// How many inlined runs may enclose one body.
+    ///
+    /// Mutual recursion opens a callee that opens its caller, so the nesting
+    /// needs a terminator whatever the other two bounds allow.
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-inline-depth-limit",
+            env = "POLYTIME_JIT_INLINE_DEPTH_LIMIT",
+            default_value_t = LoweringOptions::INLINE_DEPTH_LIMIT,
+        )
+    )]
+    pub inline_depth_limit: u8,
+
+    /// Most bytes the jump trampoline an indirect call resolves through may
+    /// occupy.
+    ///
+    /// The trampoline is addressed by program counter rather than by record,
+    /// so its size follows the highest counter a guest carries and not how
+    /// many records it has. Past this the sorted index is searched instead,
+    /// which costs the search and saves the padding.
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-jump-trampoline-ceiling",
+            env = "POLYTIME_JIT_JUMP_TRAMPOLINE_CEILING",
+            default_value_t = LoweringOptions::JUMP_TRAMPOLINE_CEILING,
+        )
+    )]
+    pub jump_trampoline_ceiling: usize,
 }
 
-pub(crate) fn set_inline_instruction_limit(limit: usize) {
-    INLINE_INSTRUCTION_LIMIT.store(limit, Ordering::Relaxed);
+impl LoweringOptions {
+    const INLINE_INSTRUCTION_LIMIT: usize = 20000;
+    const INLINE_GROWTH_BUDGET: usize = 2000;
+    const INLINE_DEPTH_LIMIT: u8 = 6;
+    const JUMP_TRAMPOLINE_CEILING: usize = 128 << 20;
+}
+
+impl Default for LoweringOptions {
+    #[inline]
+    fn default() -> Self {
+        Self {
+            inline_instruction_limit: Self::INLINE_INSTRUCTION_LIMIT,
+            inline_growth_budget: Self::INLINE_GROWTH_BUDGET,
+            inline_depth_limit: Self::INLINE_DEPTH_LIMIT,
+            jump_trampoline_ceiling: Self::JUMP_TRAMPOLINE_CEILING,
+        }
+    }
 }
 
 /// Records the record one inlined run's refusal was decoded from.
@@ -187,251 +273,16 @@ fn reads_link(opcode: Opcode) -> bool {
     )
 }
 
-/// Returns every integer register one inlined run may write.
+/// Returns whether one opcode reads or writes the float and vector bank.
 ///
-/// A run carries no call and no host operation -- both transfer -- so the two
-/// places a register is written without being named as an operand are a frame
-/// mask's saved half and the stack pointer, exactly as in
-/// [`Lowering::written`], whose answer this joins.
-fn run_written(run: &[Instruction]) -> u32 {
-    let mut written = 1_u32 << STACK_POINTER;
-    for instruction in run {
-        for slot in 0..2 {
-            let register = usize::from(instruction.regs[slot]);
-            if register < 32 {
-                written |= 1 << register;
-            }
-        }
-        if matches!(
-            instruction.opcode,
-            Opcode::PushFrameSave | Opcode::PopFrameRestore
-        ) {
-            for bit in 0..16 {
-                if instruction.aux & (1 << bit) != 0 {
-                    written |= 1 << (16 + bit);
-                }
-            }
-        }
-    }
-    written
-}
-
-/// Visits each integer-register `get` or `set` the canonical lowering emits.
-///
-/// Decoded instructions carry six slots so the lowering can index them
-/// without branching, but unused slots are zero. Counting those slots as
-/// uses overprices `x0`, while counting an instruction only once underprices
-/// narrow writes: `set32` reads the old destination before writing it. This
-/// mirrors the lowering's operand layouts and its implicit call/frame bank
-/// accesses so promotion compares call traffic with the traffic it replaces.
-fn register_accesses(instruction: &Instruction, mut visit: impl FnMut(u8)) {
-    let regs = instruction.regs;
-    let mut slots = |indices: &[usize]| {
-        for index in indices {
-            visit(regs[*index]);
-        }
-    };
-    match instruction.opcode.operand_layout() {
-        OperandLayout::None
-        | OperandLayout::Target
-        | OperandLayout::U32
-        | OperandLayout::Byte => {}
-        OperandLayout::RegistersTarget(count) => {
-            for register in regs.iter().take(usize::from(count)) {
-                visit(*register);
-            }
-        }
-        OperandLayout::Register
-        | OperandLayout::RegisterTarget
-        | OperandLayout::RegisterImmediate8Target
-        | OperandLayout::RegisterImmediate32Target
-        | OperandLayout::JumpTable
-        | OperandLayout::RegisterI8
-        | OperandLayout::RegisterI16
-        | OperandLayout::RegisterI32
-        | OperandLayout::RegisterI64
-        | OperandLayout::RegisterU32
-        | OperandLayout::U32Register => slots(&[0]),
-        OperandLayout::TwoRegistersTarget
-        | OperandLayout::TwoRegisters
-        | OperandLayout::PackedU6
-        | OperandLayout::TwoRegistersU8
-        | OperandLayout::TwoRegistersI8
-        | OperandLayout::TwoRegistersU32 => slots(&[0, 1]),
-        OperandLayout::PackedRegisters | OperandLayout::ThreeRegisters => {
-            slots(&[0, 1, 2])
-        }
-        OperandLayout::FourRegisters => slots(&[0, 1, 2, 3]),
-        OperandLayout::SixRegisters => slots(&[0, 1, 2, 3, 4, 5]),
-        OperandLayout::AddressOffset | OperandLayout::AddressGuarded => {
-            if ::polytime_portable::portable::decode::primary_index(
-                instruction.opcode,
-            )
-            .is_some_and(|primary| primary >= 148)
-            {
-                slots(&[0]);
-            } else {
-                slots(&[0, 1]);
-            }
-        }
-        OperandLayout::Atomic if instruction.opcode == Opcode::AtomicFence => {}
-        OperandLayout::Atomic => {
-            let operation = AtomicOperation::from_opcode(instruction.opcode);
-            visit(regs[1]);
-            if operation.is_some_and(AtomicOperation::names_destination) {
-                visit(regs[0]);
-            }
-            if operation.is_some_and(AtomicOperation::names_source) {
-                visit(regs[2]);
-            }
-        }
-        OperandLayout::Unsupported => {}
-    }
-
-    // `set32` preserves the destination's upper half, so it is one `get`
-    // beside the `set` already represented by the destination operand.
-    if narrow_destination(instruction.opcode) {
-        visit(regs[0]);
-    }
-
-    let arity = match instruction.opcode {
-        Opcode::Call1 => 1,
-        Opcode::Call2 => 2,
-        Opcode::Call3 => 3,
-        Opcode::Call4 => 4,
-        _ => 0,
-    };
-    for register in 0..arity {
-        visit(register);
-    }
-    if instruction.opcode == Opcode::CallIndirectHost {
-        if let Some(descriptor) = u8::try_from(instruction.aux)
-            .ok()
-            .and_then(::polyasm_format::syscall::Id::from_byte)
-            .and_then(|id| ::polyasm_format::syscall::by_id(id as u8))
-        {
-            for register in 0..descriptor.params().len().min(8) {
-                visit(register as u8);
-            }
-            if !descriptor.returns().is_empty() {
-                visit(0);
-            }
-        }
-    }
-
-    let stack_accesses = match instruction.opcode {
-        Opcode::PushFrame | Opcode::PopFrame => 5,
-        Opcode::PushFrameSave => 2,
-        Opcode::PopFrameRestore => {
-            5 + 1 * instruction.aux.count_ones() as usize
-        }
-        Opcode::StackAlloc32 | Opcode::StackFree32 => 2,
-        _ => 0,
-    };
-    for _ in 0..stack_accesses {
-        visit(STACK_POINTER);
-    }
-    if matches!(
-        instruction.opcode,
-        Opcode::PushFrameSave | Opcode::PopFrameRestore
-    ) {
-        for bit in 0..16 {
-            if instruction.aux & (1 << bit) != 0 {
-                visit(16 + bit as u8);
-            }
-        }
-    }
-}
-
-/// Reports whether the canonical lowering writes this opcode through
-/// `set32`, which reads the old destination as well as writing the new one.
-fn narrow_destination(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::Xadd32
-            | Opcode::Xsub32
-            | Opcode::XMul32
-            | Opcode::Xadd32U8
-            | Opcode::Xadd32U32
-            | Opcode::Bswap32
-            | Opcode::Xctz32
-            | Opcode::Xclz32
-            | Opcode::Xpopcnt32
-            | Opcode::Xneg32
-            | Opcode::XBand32
-            | Opcode::XBor32
-            | Opcode::XBxor32
-            | Opcode::Xband32S8
-            | Opcode::Xbor32S8
-            | Opcode::Xbxor32S8
-            | Opcode::Xband32S32
-            | Opcode::Xbor32S32
-            | Opcode::Xbxor32S32
-            | Opcode::XBnot32
-            | Opcode::Xshl32
-            | Opcode::Xshr32S
-            | Opcode::Xshr32U
-            | Opcode::Xrotl32
-            | Opcode::Xrotr32
-            | Opcode::Xshl32U6
-            | Opcode::Xshr32SU6
-            | Opcode::Xshr32UU6
-            | Opcode::Xeq64
-            | Opcode::Xneq64
-            | Opcode::Xslt64
-            | Opcode::Xslteq64
-            | Opcode::Xult64
-            | Opcode::Xulteq64
-            | Opcode::Xeq32
-            | Opcode::Xneq32
-            | Opcode::Xslt32
-            | Opcode::Xslteq32
-            | Opcode::Xult32
-            | Opcode::Xulteq32
-            | Opcode::Xsub32U8
-            | Opcode::Xsub32U32
-            | Opcode::Xmul32S8
-            | Opcode::Xmul32S32
-            | Opcode::Xmadd32
-            | Opcode::XDiv32S
-            | Opcode::XDiv32U
-            | Opcode::XRem32S
-            | Opcode::XRem32U
-            | Opcode::Xmin32U
-            | Opcode::Xmin32S
-            | Opcode::Xmax32U
-            | Opcode::Xmax32S
-            | Opcode::XSelect32
-            | Opcode::BitcastIntFromFloat32
-            | Opcode::Feq32
-            | Opcode::Fneq32
-            | Opcode::Flt32
-            | Opcode::Flteq32
-            | Opcode::Feq64
-            | Opcode::Fneq64
-            | Opcode::Flt64
-            | Opcode::Flteq64
-    ) || displacing(opcode).is_some_and(|(local, _)| local < 5)
-}
-
-/// Reports whether one opcode may not appear inside an inlined run.
-///
-/// [`transfers`] answers every opcode that ends a block, which is every
-/// destination an inlined run would have to carry blocks for. The calls are
-/// named beside it because they end no block and still reach a body of their
-/// own: inlining one would need its callee's dispatch as well as this one's.
-fn escapes_run(opcode: Opcode) -> bool {
-    transfers(opcode)
-        || matches!(
-            opcode,
-            Opcode::Call
-                | Opcode::Call1
-                | Opcode::Call2
-                | Opcode::Call3
-                | Opcode::Call4
-                | Opcode::CallIndirect
-                | Opcode::CallIndirectHost
-        )
+/// The bank is one contiguous run of the opcode space: it opens at the first
+/// float load and closes where the wide integer arithmetic begins, and every
+/// conversion between the two banks sits inside it. A body outside that run
+/// reads no float register at entry and stores none back.
+fn floats(opcode: Opcode) -> bool {
+    const FIRST: u32 = Opcode::Fload32BeO32 as u32;
+    const AFTER: u32 = Opcode::Xadd128 as u32;
+    (FIRST..AFTER).contains(&(opcode as u32))
 }
 
 const LINK_REGISTER_SENTINEL: i64 =
@@ -440,7 +291,7 @@ const LINK_REGISTER_SENTINEL: i64 =
 const POINTER_BYTES: i64 =
     ::polytime_portable::portable::abi::POINTER_BYTES as i64;
 /// The integer register holding the guest stack pointer.
-const STACK_POINTER: u8 =
+pub(crate) const STACK_POINTER: u8 =
     ::polytime_portable::portable::abi::STACK_POINTER as u8;
 /// Lowest address the guest stack pointer may name.
 const STACK_FLOOR: i64 = PORTABLE_STACK_BASE as i64;
@@ -455,14 +306,25 @@ const _: () = {
 
 /// The memory windows and register file one body resolves addresses through.
 struct Windows {
+    detached: bool,
+    /// The reservation base every guest address is biased by.
+    ///
+    /// Held as a value rather than folded into each address: an immediate of
+    /// this width is rematerialized at every access, and a constant guest
+    /// address folds the whole sum into one, so each such access costs a
+    /// ten-byte load of the address before the load of the cell. Kept in a
+    /// register instead, the same access is one instruction with the offset
+    /// in the displacement.
+    linear_base: Value,
     frame: Variable,
     link: Variable,
-    /// The SSA variable standing for each promoted integer register.
+    /// The SSA variable standing for each guest integer register.
     ///
-    /// A register with a variable here lives in whatever host register the
-    /// allocator gives it and crosses a back edge as a block parameter, which
-    /// is what [`get`] and [`set`] read and write instead of the register
-    /// file. A register with none is still a field load and a field store.
+    /// Every register has one. A register answered out of the file instead
+    /// would be memory Cranelift cannot reason about: no dead store to it is
+    /// ever eliminated, and every read of it reloads what a host register
+    /// already held. A register this body never names still gets a variable,
+    /// whose entry load nothing reads and which is removed with it.
     ///
     /// The file itself is only made to agree with these variables where
     /// something outside this body reads it: `enter` reads the integer bank
@@ -470,7 +332,7 @@ struct Windows {
     /// callee entered through [`Lowering::resume`] shares it. Every other
     /// return hands the file to a caller that drops it unread, so nothing is
     /// written back on a refusal.
-    integer: [Option<Variable>; 32],
+    integer: [Variable; 32],
     floating: [Option<Variable>; 32],
     /// Every integer register this body may write, as a bit per register.
     ///
@@ -491,6 +353,21 @@ struct Windows {
     /// spill did not finish. The check costs one comparison per record at
     /// compile time and nothing at all at run time, so it is not gated.
     observed: ::core::cell::Cell<u32>,
+    /// Every register whose variable may hold what the register file does not.
+    ///
+    /// [`spill`] stores only these. [`Lowering::dirty`] answers what every
+    /// path into one instruction can have left dirty, and this carries that
+    /// answer through the instruction being lowered: [`set`] adds what it
+    /// writes and [`reload`] drops what it reads back.
+    dirty: ::core::cell::Cell<u32>,
+    /// Registers a reload inside an inlined run may not call clean again.
+    ///
+    /// The dirty walk answers for this body's own control flow. A run lowered
+    /// in place carries its own, which the walk never saw, so a write the run
+    /// makes can reach a spill the lowering emitted before it. The run is
+    /// therefore dirty in everything it can write for the whole of its
+    /// lowering, and a reload inside it drops nothing that is pinned here.
+    pinned: ::core::cell::Cell<u32>,
     /// The SSA variable standing for the counted call depth.
     ///
     /// The counter itself stays in the file, because a callee entered through
@@ -513,7 +390,6 @@ struct Windows {
     /// out of a loop by the backend, because the same base is stored through
     /// for the counter beside it, so it is read here instead.
     call_limit: Value,
-    linear_base: Value,
     registers: Value,
 }
 
@@ -526,7 +402,8 @@ struct Windows {
 #[derive(Clone)]
 pub(crate) struct Shims {
     pub(crate) aot: bool,
-    pub(crate) entry: bool,
+    pub(crate) index: usize,
+    pub(crate) index_len: u64,
     pub(crate) host: usize,
     pub(crate) table: usize,
     /// Address of the monomorphized shim one atomic access is performed by.
@@ -563,6 +440,27 @@ pub(crate) struct Shims {
     /// that resolves to no record -- carries every register, which is the
     /// answer a call site had before this existed.
     pub(crate) clobbers: ::alloc::sync::Arc<[u32]>,
+    /// Every integer register any indirectly reachable body can touch.
+    ///
+    /// An indirect call lands on an addressed record, so the union over those
+    /// records bounds what one can have disturbed. Spilling and reloading the
+    /// whole bank at every indirect call is the answer this replaces.
+    pub(crate) indirect: u32,
+    /// Whether the image carries a per-counter jump trampoline.
+    ///
+    /// Where it does, an indirect call is the counter scaled and added to the
+    /// trampoline's base and jumped to: no counter to resolve, no index to
+    /// search, no table to read.
+    pub(crate) jump: bool,
+    /// Per record slot, whether anything but a call may enter that body.
+    ///
+    /// A body only ever entered by a call is handed exactly its declared
+    /// arguments and whatever the frame masks preserve; everything else in
+    /// the low bank is the caller's own scratch, which the guest ABI does
+    /// not carry across the call. A body a branch or an indirect transfer
+    /// may also land in is handed whatever the transfer was holding, so it
+    /// reads the whole bank as before.
+    pub(crate) open: ::alloc::sync::Arc<[bool]>,
 }
 
 enum Callee {
@@ -573,14 +471,72 @@ enum Callee {
 /// Returns, per record slot, every integer register that record's closure
 /// writes.
 ///
-/// The local answer is [`run_written`] widened to the opcodes a whole body may
-/// carry, and the closure is the least fixed point of joining each record's
-/// answer into every record that calls it. A call this walk cannot resolve
+/// The local answer is every register one record's own instructions name, and
+/// the closure is the least fixed point of joining each record's answer into
+/// every record that calls it. A call this walk cannot resolve
 /// makes the caller universal, and universality propagates the same way.
+/// Returns, per record slot, whether something other than a call enters it.
+///
+/// Two transfers reach a body without being calls: an indirect call, whose
+/// possible targets are collected as `addressed`, and a branch whose
+/// destination lies outside the branching body, which the lowering answers
+/// by entering the destination's record. Both hand the destination the
+/// registers they were holding rather than a declared argument list.
+pub(crate) fn open_entries(
+    program: &Program,
+    addressed: &[u32],
+) -> ::alloc::vec::Vec<bool> {
+    let records: ::alloc::vec::Vec<u32> = program.records().collect();
+    let mut open = ::alloc::vec![false; records.len()];
+    let mark = |start: u32, open: &mut ::alloc::vec::Vec<bool>| {
+        if let Some(slot) = program
+            .record_at(start)
+            .or_else(|| program.record_entered_at(start))
+            .and_then(|record| program.record_slot(record))
+        {
+            open[slot] = true;
+        }
+    };
+    // An indirect call lands its arguments in the low bank exactly as a
+    // direct one does, so a record an address reaches is still only entered
+    // by a call. What this answers is the other thing: a transfer that names
+    // a position outside its own body, which hands the callee nothing.
+    let _ = addressed;
+    for (slot, record) in records.iter().enumerate() {
+        let Some((origin, body)) = program.body_of(*record) else {
+            open[slot] = true;
+            continue;
+        };
+        let local = |index: u32| {
+            index
+                .checked_sub(origin)
+                .map(|held| held as usize)
+                .filter(|&held| held < body.len())
+        };
+        for instruction in body {
+            if !transfers(instruction.opcode) || calls(instruction.opcode) {
+                continue;
+            }
+            if instruction.target_index
+                != ::polytime_portable::portable::decode::NO_INDEX
+                && local(instruction.target_index).is_none()
+            {
+                mark(instruction.target_index, &mut open);
+            }
+            for target in &instruction.targets {
+                if local(*target).is_none() {
+                    mark(*target, &mut open);
+                }
+            }
+        }
+    }
+    open
+}
+
 pub(crate) fn clobber_closure(
     program: &Program,
     addressed: &[u32],
-) -> ::alloc::vec::Vec<u32> {
+) -> (::alloc::vec::Vec<u32>, u32) {
     let records: ::alloc::vec::Vec<u32> = program.records().collect();
     let mut local = ::alloc::vec![0_u32; records.len()];
     let mut callees: ::alloc::vec::Vec<::alloc::vec::Vec<usize>> =
@@ -681,7 +637,7 @@ pub(crate) fn clobber_closure(
             break;
         }
     }
-    closed
+    (closed, indirect_union)
 }
 
 /// One record's decoded body, ready to be lowered.
@@ -692,6 +648,8 @@ pub(crate) struct Lowering<'a> {
     program: &'a Program,
     /// The addresses and compile-time answers this body plants directly.
     shims: Shims,
+    /// The policy this compilation was asked for.
+    options: LoweringOptions,
     /// Whether the emitted body charges an instruction budget as it retires.
     ///
     /// An unbounded budget cannot be exhausted, so charging one would only
@@ -704,6 +662,10 @@ pub(crate) struct Lowering<'a> {
     origin: u32,
     /// The record being lowered, named by every refusal it raises.
     record: u32,
+    /// How many inlined runs enclose this body.
+    depth: u8,
+    /// Instructions every inline under this root has already added.
+    grown: ::alloc::sync::Arc<::core::sync::atomic::AtomicUsize>,
 }
 
 impl<'a> Lowering<'a> {
@@ -712,6 +674,7 @@ impl<'a> Lowering<'a> {
         program: &'a Program,
         record: u32,
         shims: Shims,
+        options: LoweringOptions,
     ) -> Result<Self> {
         let (origin, body) = program
             .body_of(record)
@@ -722,12 +685,16 @@ impl<'a> Lowering<'a> {
             body,
             program,
             shims,
+            options,
             metered,
             origin,
             record,
+            depth: 0,
+            grown: ::alloc::sync::Arc::new(
+                ::core::sync::atomic::AtomicUsize::new(0),
+            ),
         })
     }
-
 
     /// Returns the block one transfer reaches, or the one that follows it.
     ///
@@ -767,6 +734,25 @@ impl<'a> Lowering<'a> {
         let resumed = builder.current_block();
         builder.switch_to_block(entered);
         builder.seal_block(entered);
+        // The body entered here reads the register file this body holds in
+        // variables, and it resumes whoever entered this one rather than
+        // returning here, so the whole file -- bank, frame and link alike --
+        // is made to agree with the variables before it runs.
+        spill(builder, windows, u32::MAX);
+        let frame = builder.use_var(windows.frame);
+        builder.ins().store(
+            context_flags(),
+            frame,
+            windows.registers,
+            FP_OFFSET,
+        );
+        let link = builder.use_var(windows.link);
+        builder.ins().store(
+            context_flags(),
+            link,
+            windows.registers,
+            LR_OFFSET,
+        );
         let call = builder.ins().call(callee, &[windows.registers]);
         let status = builder.inst_results(call)[0];
         builder.ins().return_(&[status]);
@@ -843,9 +829,7 @@ impl<'a> Lowering<'a> {
                     != ::polytime_portable::portable::decode::NO_INDEX
                     && !calls(opcode)
                 {
-                    if let Some(target) =
-                        self.local(instruction.target_index)
-                    {
+                    if let Some(target) = self.local(instruction.target_index) {
                         pending.push(target);
                     }
                 }
@@ -949,132 +933,29 @@ impl<'a> Lowering<'a> {
         Ok(after)
     }
 
-    /// Returns which integer registers this body keeps in SSA variables.
+    /// Returns every integer register one callee's whole closure touches.
     ///
-    /// Nothing about correctness rides on this answer. [`get`] and [`set`]
-    /// both consult the same table, so a register is either in variables for
-    /// the whole of one body or in the register file for the whole of it, and
-    /// either spelling carries the same values. What the answer decides is
-    /// only what a body pays: a promoted register costs one load at entry,
-    /// one store at each of the two returns that hand the file onward, and a
-    /// store and a load around every call -- against the load or store per
-    /// use that the register file charges.
-    ///
-    /// So this over-approximates on purpose. `regs` is a fixed six-slot array
-    /// whose unused slots read as register zero, and the opcodes that reach a
-    /// register some other way -- a call's argument landing sites, a host
-    /// operation's argument bank, a frame mask's saved half -- are named here
-    /// rather than decoded. A register named that the body never touches
-    /// costs an entry load nothing else reads; one missed costs only the
-    /// memory traffic this lane already pays today.
-    fn promoted(
-        &self,
-        reached: &[bool],
-        inlined: &[Option<&'a [Instruction]>],
-    ) -> [bool; 32] {
-        // The unpromoted build answers every register out of the register
-        // file, which is what this lane did before promotion: `get` and `set`
-        // fall back to a field load and a field store, and both spills find
-        // nothing to write. Nothing else about the lowering changes, so the
-        // two builds differ in promotion and in nothing else.
-        let mut wanted = [false; 32];
-        let mut uses = [0_u16; 32];
-        let mut crossings = [0_u16; 32];
-        // The stack pointer is read and written by every stack and frame
-        // opcode without ever appearing in `regs`.
-        wanted[usize::from(STACK_POINTER)] = true;
-        for (position, instruction) in self.body.iter().enumerate() {
-            if !reached[position] {
-                continue;
-            }
-            for register in instruction.regs {
-                if let Some(slot) = wanted.get_mut(usize::from(register)) {
-                    *slot = true;
-                }
-            }
-            register_accesses(instruction, |register| {
-                if let Some(use_count) = uses.get_mut(usize::from(register)) {
-                    *use_count = use_count.saturating_add(1);
-                }
-            });
-            // A run lowered in place reads and writes this body's registers,
-            // so the registers it names are this body's to promote. Leaving
-            // them out would answer the inlined instructions out of the
-            // register file while their neighbours were already in variables.
-            if let Some(run) = inlined[position] {
-                for instruction in run {
-                    for register in instruction.regs {
-                        if let Some(slot) =
-                            wanted.get_mut(usize::from(register))
-                        {
-                            *slot = true;
-                        }
-                    }
-                    register_accesses(instruction, |register| {
-                        if let Some(use_count) =
-                            uses.get_mut(usize::from(register))
-                        {
-                            *use_count = use_count.saturating_add(1);
-                        }
-                    });
-                }
-            }
-            match instruction.opcode {
-                // The arguments land in `x0..arity`, which are written rather
-                // than named, and a host operation reads its arguments from
-                // the low bank and leaves its result in `x0`.
-                Opcode::Call1
-                | Opcode::Call2
-                | Opcode::Call3
-                | Opcode::Call4
-                | Opcode::CallIndirectHost => {
-                    for register in 0..8 {
-                        wanted[register] = true;
-                    }
-                }
-                // A frame mask names the saved half of the bank by bit.
-                Opcode::PushFrameSave | Opcode::PopFrameRestore => {
-                    for bit in 0..16 {
-                        if instruction.aux & (1 << bit) != 0 {
-                            wanted[16 + bit] = true;
-                        }
-                    }
-                }
-                _ => {}
-            }
-            let clobbers = if instruction.opcode == Opcode::CallIndirect {
-                u32::MAX
-            } else if calls(instruction.opcode) && inlined[position].is_none() {
-                self.program
-                    .record_entered_at(instruction.target_index)
-                    .and_then(|record| self.program.record_slot(record))
-                    .and_then(|slot| self.shims.clobbers.get(slot).copied())
-                    .unwrap_or(u32::MAX)
-            } else {
-                0
-            };
-            for register in 0..32 {
-                if clobbers & (1 << register) != 0 {
-                    crossings[register] = crossings[register].saturating_add(1);
-                }
-            }
-        }
-        if self.shims.aot {
-            let _ = (&uses, &crossings);
-            return [true; 32];
-        }
-        for register in 0..32 {
-            let call_cost = crossings[register].saturating_mul(2);
-            if crossings[register] != 0
-                && uses[register] <= call_cost.saturating_add(1)
-            {
-                wanted[register] = false;
-            }
-        }
-        wanted
+    /// `clobber_closure` answers this once for the program, so it does not
+    /// move as a body is lowered. Re-deriving it from the run instead would
+    /// have to re-decide what that run opens in turn, and the inline decision
+    /// reads a growth counter every inline moves -- so the same question
+    /// asked before and after a body is lowered has two different answers,
+    /// and the later one is the smaller.
+    fn record_clobbers(&self, record: u32) -> u32 {
+        self.program
+            .record_slot(record)
+            .and_then(|slot| self.shims.clobbers.get(slot).copied())
+            .unwrap_or(u32::MAX)
     }
 
-    /// Returns every integer register this body may write.
+    /// Returns the same answer for the callee one call instruction names.
+    fn callee_clobbers(&self, instruction: &Instruction) -> u32 {
+        self.program
+            .record_entered_at(instruction.target_index)
+            .map_or(u32::MAX, |record| self.record_clobbers(record))
+    }
+
+    /// Returns which integer registers one instruction's lowering may write.
     ///
     /// Only two operand slots are ever a destination -- `regs[0]` for every
     /// opcode that names one, and `regs[1]` for the two wide-arithmetic pairs
@@ -1083,56 +964,164 @@ impl<'a> Lowering<'a> {
     /// written without being named as an operand are listed here instead:
     /// a call's argument landing sites, a host operation's result, a frame
     /// mask's saved half, and the stack pointer.
-    ///
-    /// Whatever this misses is caught: [`Lowering::build`] refuses a record
-    /// whose lowering wrote outside the mask this returned.
-    fn written(
+    fn instruction_written(
         &self,
-        reached: &[bool],
-        inlined: &[Option<&'a [Instruction]>],
+        instruction: &Instruction,
+        inlined: Option<&'a [Instruction]>,
     ) -> u32 {
         let mut written = 1_u32 << STACK_POINTER;
-        for (position, instruction) in self.body.iter().enumerate() {
-            if !reached[position] {
-                continue;
-            }
-            // A callee lowered in place writes into this body's registers, so
-            // its own mask joins this one: the spill that hands the file back
-            // has to cover what the inlined run wrote as much as what the
-            // caller did.
-            if let Some(run) = inlined[position] {
-                written |= run_written(run);
-            }
-            for slot in 0..2 {
-                let register = usize::from(instruction.regs[slot]);
-                if register < 32 {
-                    written |= 1 << register;
-                }
-            }
-            let arity = match instruction.opcode {
-                Opcode::Call1 => 1,
-                Opcode::Call2 => 2,
-                Opcode::Call3 => 3,
-                Opcode::Call4 => 4,
-                // A host operation leaves its result in `x0`.
-                Opcode::CallIndirectHost => 1,
-                _ => 0,
-            };
-            for register in 0..arity {
+        // A callee lowered in place writes into this body's registers, so its
+        // own mask joins this one: the spill that hands the file back has to
+        // cover what the inlined run wrote as much as what the caller did.
+        if inlined.is_some() {
+            written |= self.callee_clobbers(instruction);
+        }
+        for slot in 0..2 {
+            let register = usize::from(instruction.regs[slot]);
+            if register < 32 {
                 written |= 1 << register;
             }
-            if matches!(
-                instruction.opcode,
-                Opcode::PushFrameSave | Opcode::PopFrameRestore
-            ) {
-                for bit in 0..16 {
-                    if instruction.aux & (1 << bit) != 0 {
-                        written |= 1 << (16 + bit);
-                    }
+        }
+        let arity = match instruction.opcode {
+            Opcode::Call1 => 1,
+            Opcode::Call2 => 2,
+            Opcode::Call3 => 3,
+            Opcode::Call4 => 4,
+            // A host operation leaves its result in `x0`.
+            Opcode::CallIndirectHost => 1,
+            _ => 0,
+        };
+        for register in 0..arity {
+            written |= 1 << register;
+        }
+        if matches!(
+            instruction.opcode,
+            Opcode::PushFrameSave | Opcode::PopFrameRestore
+        ) {
+            for bit in 0..16 {
+                if instruction.aux & (1 << bit) != 0 {
+                    written |= 1 << (16 + bit);
                 }
             }
         }
         written
+    }
+
+    /// Returns which registers a reload at this position reads back.
+    ///
+    /// A callee shares the register file, so a call site reloads whatever its
+    /// callee can have disturbed. That reload is also what makes those
+    /// registers agree with the file again, which is what the walk below
+    /// subtracts.
+    fn reloaded(
+        &self,
+        instruction: &Instruction,
+        inlined: Option<&'a [Instruction]>,
+    ) -> u32 {
+        if instruction.opcode == Opcode::CallIndirect {
+            self.shims.indirect
+        } else if calls(instruction.opcode) && inlined.is_none() {
+            self.callee_clobbers(instruction)
+        } else {
+            0
+        }
+    }
+
+    /// Returns, per position, which registers the variables may hold a value
+    /// the register file does not.
+    ///
+    /// A spill exists to make the file agree with the variables, so storing a
+    /// register the variables have not moved since the file was last read is
+    /// a store of a value already there -- and a store, unlike an unread
+    /// load, is never eliminated. Which registers those are is a property of
+    /// the path taken to the spill and not of the body: a call reloads
+    /// everything its callee can have disturbed, so all of that agrees with
+    /// the file the moment the call returns, and only what is written after
+    /// it has to be stored at the next boundary.
+    ///
+    /// The join is a union over predecessors and the walk runs to a fixed
+    /// point, so a register written anywhere in a loop is dirty everywhere
+    /// the loop can reach -- which is what makes the answer safe to use at a
+    /// spill the lowering emits long before it reaches the writer.
+    fn dirty(
+        &self,
+        reached: &[bool],
+        inlined: &[Option<&'a [Instruction]>],
+        writes: &[u32],
+    ) -> Vec<u32> {
+        let mut before = alloc::vec![0_u32; self.body.len()];
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for position in 0..self.body.len() {
+                if !reached[position] {
+                    continue;
+                }
+                let instruction = &self.body[position];
+                let opcode = instruction.opcode;
+                let after = (before[position]
+                    & !self.reloaded(instruction, inlined[position]))
+                    | writes[position];
+                if opcode == Opcode::Ret || opcode == Opcode::Trap {
+                    continue;
+                }
+                let mut successors = Vec::new();
+                if instruction.target_index
+                    != ::polytime_portable::portable::decode::NO_INDEX
+                    && !calls(opcode)
+                {
+                    if let Some(target) = self.local(instruction.target_index) {
+                        successors.push(target);
+                    }
+                }
+                for target in &instruction.targets {
+                    if let Some(target) = self.local(*target) {
+                        successors.push(target);
+                    }
+                }
+                if opcode != Opcode::Jump && position + 1 < self.body.len() {
+                    successors.push(position + 1);
+                }
+                for successor in successors {
+                    let joined = before[successor] | after;
+                    if joined != before[successor] {
+                        before[successor] = joined;
+                        changed = true;
+                    }
+                }
+            }
+        }
+        before
+    }
+
+    /// Returns every integer register this body may write.
+    ///
+    /// Whatever this misses is caught: [`Lowering::build`] refuses a record
+    /// whose lowering wrote outside the mask this returned.
+    fn written(writes: &[u32]) -> u32 {
+        writes
+            .iter()
+            .fold(1_u32 << STACK_POINTER, |held, mask| held | mask)
+    }
+
+    /// Returns the bank a return hands back.
+    ///
+    /// A body only a call enters gives back what the guest ABI carries out
+    /// of one: the low registers a result may land in, and the half a frame
+    /// mask preserves. Everything between is the caller's own scratch, which
+    /// the caller left in the file itself before the call and reads back
+    /// from there -- so writing it again is a store of a value already
+    /// where it belongs.
+    fn returning_mask(&self) -> u32 {
+        if self.closed() { 0xffff_000f } else { u32::MAX }
+    }
+
+    /// Returns whether nothing but a call enters this body.
+    fn closed(&self) -> bool {
+        self.program
+            .record_slot(self.record)
+            .and_then(|slot| self.shims.open.get(slot).copied())
+            .is_some_and(|open| !open)
     }
 
     /// Lowers this record into one Cranelift function.
@@ -1169,56 +1158,63 @@ impl<'a> Lowering<'a> {
                     .flatten()
             })
             .collect();
+        // Asked once, before anything is lowered, and read everywhere after.
+        let writes: Vec<u32> = self
+            .body
+            .iter()
+            .enumerate()
+            .map(|(position, instruction)| {
+                if reached[position] {
+                    self.instruction_written(instruction, inlined[position])
+                } else {
+                    0
+                }
+            })
+            .collect();
+        let dirty = self.dirty(&reached, &inlined, &writes);
 
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
-        let registers = builder.block_params(entry)[0];
+        let argument = builder.block_params(entry)[0];
+        let registers = argument;
         let arity = self
             .program
             .function_by_record(self.record)
             .map_or(0, |function| function.params.len());
-        // One load per promoted register, here and nowhere else: from this
-        // point the variable is the register, and the frontend carries it
-        // across a back edge as a block parameter rather than through memory.
-        let mut integer = [None; 32];
-        for (register, promote) in
-            self.promoted(&reached, &inlined).into_iter().enumerate()
-        {
-            if !promote {
-                continue;
-            }
+        let closed = self.closed();
+        // One load per register, here and nowhere else: from this point the
+        // variable is the register, and the frontend carries it across a back
+        // edge as a block parameter rather than through memory. A register
+        // this body never names loads a value nothing reads, which is a
+        // `notrap` load with no side effect and goes with its variable.
+        let integer: [Variable; 32] = ::core::array::from_fn(|register| {
             let variable = builder.declare_var(types::I64);
-            let value = if self.shims.entry {
-                if register == 0 && arity != 0 {
-                    registers
-                } else if register == usize::from(STACK_POINTER) {
-                    builder.ins().iconst(
-                        types::I64,
-                        (PORTABLE_STACK_BASE
-                            + ::polytime_portable::portable::memory::PORTABLE_STACK_BYTES
-                                as u64) as i64,
-                    )
-                } else {
+            // A body only a call enters observes its arguments and the half
+            // a frame mask preserves; the rest of the low bank is scratch no
+            // caller carries across the call. Reading it would open a live
+            // range at entry for a value no guest observes, and that range
+            // is what the allocator spills.
+            let value =
+                if closed && register >= arity && register < CALLEE_SAVED_FIRST
+                {
                     builder.ins().iconst(types::I64, 0)
-                }
-            } else {
-                field(
-                    &mut builder,
-                    registers,
-                    INTEGER_OFFSET + register as i32 * 8,
-                )
-            };
+                } else {
+                    field(
+                        &mut builder,
+                        registers,
+                        INTEGER_OFFSET + register as i32 * 8,
+                    )
+                };
             builder.def_var(variable, value);
-            integer[register] = Some(variable);
-        }
+            variable
+        });
         // Read once, used by every access: this is what keeps the window
         // resolution loop-invariant and therefore hoistable.
         let call_depth = builder.declare_var(types::I64);
         let call_limit = if cfg!(feature = "guard-call-depth") {
             let limit = field(&mut builder, registers, CALL_LIMIT_OFFSET);
-            let entry_depth =
-                field(&mut builder, registers, CALL_DEPTH_OFFSET);
+            let entry_depth = field(&mut builder, registers, CALL_DEPTH_OFFSET);
             builder.def_var(call_depth, entry_depth);
             limit
         } else {
@@ -1226,21 +1222,32 @@ impl<'a> Lowering<'a> {
             builder.def_var(call_depth, zero);
             zero
         };
-        let linear_base = if self.shims.aot {
-            builder
-                .ins()
-                .iconst(types::I64, ::polyasm::LINEAR_MEMORY_BASE as i64)
-        } else {
-            field(&mut builder, registers, LINEAR_BASE_OFFSET)
-        };
         let frame = builder.declare_var(types::I64);
+        let link = builder.declare_var(types::I64);
         let frame_entry = field(&mut builder, registers, FP_OFFSET);
         builder.def_var(frame, frame_entry);
-        let link = builder.declare_var(types::I64);
         let link_entry = field(&mut builder, registers, LR_OFFSET);
         builder.def_var(link, link_entry);
+        // A float bank read at entry is a load per register, so only the
+        // registers a float or vector opcode names are read: a body that
+        // touches neither reads nothing, and one that touches two reads two
+        // rather than the whole bank.
+        let mut named = [false; 32];
+        for (position, instruction) in self.body.iter().enumerate() {
+            if !reached[position] || !floats(instruction.opcode) {
+                continue;
+            }
+            for register in instruction.regs {
+                if let Some(slot) = named.get_mut(usize::from(register)) {
+                    *slot = true;
+                }
+            }
+        }
         let mut floating = [None; 32];
-        for register in 0..32 {
+        for (register, wanted) in named.into_iter().enumerate() {
+            if !wanted {
+                continue;
+            }
             let variable = builder.declare_var(types::I64);
             let value = field(
                 &mut builder,
@@ -1250,21 +1257,28 @@ impl<'a> Lowering<'a> {
             builder.def_var(variable, value);
             floating[register] = Some(variable);
         }
+        // Loaded rather than named: an immediate of this width folds into
+        // every address it is added to, so each distinct displacement becomes
+        // its own ten-byte constant and the machine spells the whole address
+        // again at each access. A value the optimizer cannot fold stays in a
+        // register, and the displacement stays where the load already carries
+        // it.
+        let linear_base = field(&mut builder, registers, LINEAR_BASE_OFFSET);
         let windows = Windows {
-            floating,
+            detached: false,
+            linear_base,
             frame,
             link,
+            integer,
+            floating,
+            written: Self::written(&writes),
+            observed: ::core::cell::Cell::new(0),
+            dirty: ::core::cell::Cell::new(0),
+            pinned: ::core::cell::Cell::new(0),
             call_depth,
             call_limit,
-            integer,
-            written: self.written(&reached, &inlined),
-            observed: ::core::cell::Cell::new(0),
-            linear_base,
             registers,
         };
-        // A position that leads no block carries `None`: Cranelift reserves
-        // the all-ones entity index, so a sentinel `Block` is not available
-        // to stand in for one.
         let blocks: Vec<Option<Block>> = leaders
             .iter()
             .map(|&leads| leads.then(|| builder.create_block()))
@@ -1325,11 +1339,17 @@ impl<'a> Lowering<'a> {
             if self.metered && cfg!(feature = "guard-fuel") {
                 spend_fuel(&mut builder, &windows, exhausted, instruction.pc);
             }
+            windows.dirty.set(dirty[position]);
             let terminated = self.instruction(
                 &mut builder,
                 &windows,
                 &blocks,
-                Exits { fault, host, kinds },
+                Exits {
+                    fault,
+                    host,
+                    kinds,
+                    returning: None,
+                },
                 &mut called,
                 &mut addressed,
                 &mut inlines,
@@ -1338,6 +1358,18 @@ impl<'a> Lowering<'a> {
                 position,
                 instruction,
             )?;
+            // The walk is what every spill in this body was narrowed by, so a
+            // lowering that moved a register the walk did not account for
+            // would hand its reader a half-written file. That is refused
+            // here, the same way a write outside the declared mask is.
+            let accounted = dirty[position] | writes[position];
+            if windows.dirty.get() & !accounted != 0 {
+                return Err(::polytime_portable::error::Error::new(
+                    ErrorKind::InvalidModule,
+                    self.record,
+                    instruction.pc,
+                ));
+            }
             if terminated {
                 current = None;
             }
@@ -1355,6 +1387,9 @@ impl<'a> Lowering<'a> {
             ));
         }
 
+        let epilogue = builder.create_block();
+        builder.append_block_param(epilogue, types::I32);
+
         // Every exit names the record it left. The shim writes its own,
         // because the host operation it refused is the one it was handed.
         for (block, status) in [
@@ -1365,13 +1400,15 @@ impl<'a> Lowering<'a> {
             builder.seal_block(block);
             self.fault_record(&mut builder, &windows);
             let status = builder.ins().iconst(types::I32, status);
-            builder.ins().return_(&[status]);
+            builder.ins().jump(epilogue, &[BlockArg::Value(status)]);
         }
 
         builder.switch_to_block(host);
         builder.seal_block(host);
         let host_status = builder.ins().iconst(types::I32, STATUS_HOST);
-        builder.ins().return_(&[host_status]);
+        builder
+            .ins()
+            .jump(epilogue, &[BlockArg::Value(host_status)]);
 
         builder.switch_to_block(kinds);
         builder.seal_block(kinds);
@@ -1393,7 +1430,9 @@ impl<'a> Lowering<'a> {
             );
         }
         let kind_status = builder.ins().iconst(types::I32, STATUS_KIND);
-        builder.ins().return_(&[kind_status]);
+        builder
+            .ins()
+            .jump(epilogue, &[BlockArg::Value(kind_status)]);
 
         for exits in &inlines {
             for (block, status) in [
@@ -1406,7 +1445,7 @@ impl<'a> Lowering<'a> {
                     inline_fault_record(&mut builder, &windows, exits.record);
                 }
                 let status = builder.ins().iconst(types::I32, status);
-                builder.ins().return_(&[status]);
+                builder.ins().jump(epilogue, &[BlockArg::Value(status)]);
             }
 
             builder.switch_to_block(exits.kinds);
@@ -1429,8 +1468,15 @@ impl<'a> Lowering<'a> {
                 );
             }
             let kind_status = builder.ins().iconst(types::I32, STATUS_KIND);
-            builder.ins().return_(&[kind_status]);
+            builder
+                .ins()
+                .jump(epilogue, &[BlockArg::Value(kind_status)]);
         }
+
+        builder.switch_to_block(epilogue);
+        builder.seal_block(epilogue);
+        let epilogue_status = builder.block_params(epilogue)[0];
+        builder.ins().return_(&[epilogue_status]);
 
         // The declared mask is read off the decoded operands; this is the one
         // place it meets what the lowering actually did. A body that wrote a
@@ -1465,7 +1511,12 @@ impl<'a> Lowering<'a> {
         position: usize,
         instruction: &Instruction,
     ) -> Result<bool> {
-        let Exits { fault, host, kinds } = exits;
+        let Exits {
+            fault,
+            host,
+            kinds,
+            returning,
+        } = exits;
         let regs = instruction.regs;
         let pc = instruction.pc;
         match instruction.opcode {
@@ -1475,6 +1526,10 @@ impl<'a> Lowering<'a> {
             // placed it, which resumes rather than ends, and the counted
             // depth falls by one on the way out.
             Opcode::Ret => {
+                if let Some(resuming) = returning {
+                    builder.ins().jump(resuming, &[]);
+                    return Ok(true);
+                }
                 let link = builder.use_var(windows.link);
                 let leaving = builder.ins().icmp_imm(
                     IntCC::Equal,
@@ -1489,7 +1544,7 @@ impl<'a> Lowering<'a> {
                 builder.seal_block(ending);
                 // `enter` reads the result out of the integer bank after
                 // this status, so the file has to agree with the variables.
-                spill(builder, windows, u32::MAX);
+                spill(builder, windows, self.returning_mask());
                 let ok = builder.ins().iconst(types::I32, STATUS_OK);
                 builder.ins().return_(&[ok]);
 
@@ -1501,15 +1556,17 @@ impl<'a> Lowering<'a> {
                 let lowered = builder.ins().iadd_imm(depth, -1);
                 let floor = builder.ins().iconst(types::I64, 0);
                 let left = builder.ins().select(empty, floor, lowered);
-                builder.ins().store(
-                    context_flags(),
-                    left,
-                    windows.registers,
-                    CALL_DEPTH_OFFSET,
-                );
+                if cfg!(feature = "guard-call-depth") {
+                    builder.ins().store(
+                        context_flags(),
+                        left,
+                        windows.registers,
+                        CALL_DEPTH_OFFSET,
+                    );
+                }
                 // The caller this resumes reads the file back into its own
                 // variables the moment its call returns.
-                spill(builder, windows, u32::MAX);
+                spill(builder, windows, self.returning_mask());
                 let returned = builder.ins().iconst(types::I32, STATUS_RETURN);
                 builder.ins().return_(&[returned]);
                 Ok(true)
@@ -1622,15 +1679,55 @@ impl<'a> Lowering<'a> {
             // against a sorted index of record entries, and a counter naming
             // anything else is refused the same way. No argument moves: the
             // switch loop's `call_indirect` moves none either.
-            Opcode::CallIndirect if self.shims.aot => {
+            Opcode::CallIndirect => {
                 self.enter(builder, windows, kinds, instruction);
-                let wanted = get(builder, windows, regs[0]);
+                if self.shims.jump {
+                    let wanted = get32(builder, windows, regs[0]);
+                    let wanted = builder.ins().uextend(types::I64, wanted);
+                    let step = builder.ins().imul_imm(wanted, 8);
+                    let base = self.jump_base(builder);
+                    let target = builder.ins().iadd(base, step);
+                    self.resume(
+                        builder,
+                        windows,
+                        kinds,
+                        Callee::Through(target),
+                        self.shims.indirect,
+                        instruction,
+                    );
+                    return Ok(false);
+                }
+                let wanted = get32(builder, windows, regs[0]);
+                let wanted = builder.ins().uextend(types::I64, wanted);
+                let index = self.planted(builder, 3, self.shims.index);
+                let count = builder
+                    .ins()
+                    .iconst(types::I64, self.shims.index_len as i64);
+                let shim = self.planted(
+                    builder,
+                    4,
+                    indirect_shim as *const () as usize,
+                );
+                let reference = builder.import_signature(indirect_signature(
+                    builder.func.signature.call_conv,
+                ));
+                let call = builder.ins().call_indirect(
+                    reference,
+                    shim,
+                    &[index, count, wanted],
+                );
+                let slot = builder.inst_results(call)[0];
+                let offset = builder.ins().imul_imm(slot, 8);
+                let base = self.planted(builder, 2, self.shims.table);
+                let address = builder.ins().iadd(base, offset);
+                let target =
+                    builder.ins().load(types::I64, table_flags(), address, 0);
                 self.resume(
                     builder,
                     windows,
                     kinds,
-                    Callee::Through(wanted),
-                    u32::MAX,
+                    Callee::Through(target),
+                    self.shims.indirect,
                     instruction,
                 );
                 Ok(false)
@@ -1645,14 +1742,35 @@ impl<'a> Lowering<'a> {
             // so taking `regs[0]` as the base would address a store through
             // the value it is writing.
             Opcode::Jump => {
-                let target = self.block(builder, windows, blocks, instruction, position, true)?;
+                let target = self.block(
+                    builder,
+                    windows,
+                    blocks,
+                    instruction,
+                    position,
+                    true,
+                )?;
                 builder.ins().jump(target, &[]);
                 Ok(true)
             }
             Opcode::BrIf | Opcode::BrIfNot => {
-                let target = self.block(builder, windows, blocks, instruction, position, true)?;
+                let target = self.block(
+                    builder,
+                    windows,
+                    blocks,
+                    instruction,
+                    position,
+                    true,
+                )?;
                 let taken = get32(builder, windows, regs[0]);
-                let next = self.block(builder, windows, blocks, instruction, position, false)?;
+                let next = self.block(
+                    builder,
+                    windows,
+                    blocks,
+                    instruction,
+                    position,
+                    false,
+                )?;
                 let (then, other) = if instruction.opcode == Opcode::BrIf {
                     (target, next)
                 } else {
@@ -1675,7 +1793,9 @@ impl<'a> Lowering<'a> {
                 arms.try_reserve_exact(instruction.targets.len())
                     .map_err(|_| refused(self.record, pc))?;
                 for target in &instruction.targets {
-                    let local = self.local(*target).ok_or_else(|| refused(self.record, pc))?;
+                    let local = self
+                        .local(*target)
+                        .ok_or_else(|| refused(self.record, pc))?;
                     let block = blocks
                         .get(local)
                         .copied()
@@ -1693,7 +1813,8 @@ impl<'a> Lowering<'a> {
                     .targets
                     .last()
                     .ok_or_else(|| refused(self.record, pc))?;
-                let local = self.local(last).ok_or_else(|| refused(self.record, pc))?;
+                let local =
+                    self.local(last).ok_or_else(|| refused(self.record, pc))?;
                 let block = blocks
                     .get(local)
                     .copied()
@@ -1714,8 +1835,22 @@ impl<'a> Lowering<'a> {
             _ if comparing_branch(instruction.opcode) => {
                 let taken = compare(builder, windows, instruction)
                     .ok_or_else(|| refused(self.record, pc))?;
-                let target = self.block(builder, windows, blocks, instruction, position, true)?;
-                let next = self.block(builder, windows, blocks, instruction, position, false)?;
+                let target = self.block(
+                    builder,
+                    windows,
+                    blocks,
+                    instruction,
+                    position,
+                    true,
+                )?;
+                let next = self.block(
+                    builder,
+                    windows,
+                    blocks,
+                    instruction,
+                    position,
+                    false,
+                )?;
                 let not_taken = builder.ins().icmp_imm(IntCC::Equal, taken, 0);
                 builder.ins().brif(not_taken, next, &[], target, &[]);
                 Ok(true)
@@ -1760,9 +1895,7 @@ impl<'a> Lowering<'a> {
                     _ => 32,
                 };
                 let source = get(builder, windows, regs[1]);
-                let mask = builder
-                    .ins()
-                    .iconst(types::I64, mask_for(bits));
+                let mask = builder.ins().iconst(types::I64, mask_for(bits));
                 let value = builder.ins().band(source, mask);
                 set(builder, windows, regs[0], value);
                 Ok(false)
@@ -1812,9 +1945,42 @@ impl<'a> Lowering<'a> {
                     i64::from(instruction.aux)
                 };
                 let lhs = get32(builder, windows, regs[1]);
-                let rhs = builder.ins().iconst(types::I32, addend as u32 as i64);
+                let rhs =
+                    builder.ins().iconst(types::I32, addend as u32 as i64);
                 let value = builder.ins().iadd(lhs, rhs);
                 set32(builder, windows, regs[0], value);
+                Ok(false)
+            }
+            Opcode::VectorSplat8X128
+            | Opcode::VectorLoadX128
+            | Opcode::VectorStoreX128
+            | Opcode::VectorCompareEq8X128
+            | Opcode::VectorAndX128
+            | Opcode::VectorOrX128
+            | Opcode::VectorBitmask8X128
+            | Opcode::VectorSplat8X256
+            | Opcode::VectorLoadX256
+            | Opcode::VectorStoreX256
+            | Opcode::VectorCompareEq8X256
+            | Opcode::VectorAndX256
+            | Opcode::VectorOrX256
+            | Opcode::VectorBitmask8X256
+            | Opcode::VectorSplat8X512
+            | Opcode::VectorLoadX512
+            | Opcode::VectorStoreX512
+            | Opcode::VectorCompareEq8X512
+            | Opcode::VectorAndX512
+            | Opcode::VectorOrX512
+            | Opcode::VectorBitmask8X512 => {
+                self.vector(
+                    builder,
+                    windows,
+                    instruction,
+                    regs,
+                    fault,
+                    kinds,
+                    pc,
+                )?;
                 Ok(false)
             }
             Opcode::XBand64 | Opcode::XBor64 | Opcode::XBxor64 => {
@@ -1847,26 +2013,16 @@ impl<'a> Lowering<'a> {
                         // address may name data instead, and a datum that
                         // happens to equal an entry only adds a record that
                         // is compiled on the tolerant footing below.
-                        let entry = self
-                            .program
-                            .record_at(address)
-                            .or_else(|| self.program.record_entered_at(address));
+                        let entry =
+                            self.program.record_at(address).or_else(|| {
+                                self.program.record_entered_at(address)
+                            });
                         if let Some(record) = entry {
                             addressed.push(record);
                         }
-                        let slot = entry
-                            .and_then(|record| self.program.record_slot(record))
-                            .filter(|_| self.shims.aot);
-                        let value = match slot {
-                            Some(slot) => {
-                                let callee =
-                                    self.record_function(builder, slot as u32);
-                                builder.ins().func_addr(types::I64, callee)
-                            }
-                            None => builder
-                                .ins()
-                                .iconst(types::I64, i64::from(address)),
-                        };
+                        let value = builder
+                            .ins()
+                            .iconst(types::I64, i64::from(address));
                         set(builder, windows, regs[0], value);
                         Ok(false)
                     }
@@ -1877,12 +2033,11 @@ impl<'a> Lowering<'a> {
                 }
             }
             Opcode::XmovFp | Opcode::XmovLr => {
-                let offset = if instruction.opcode == Opcode::XmovFp {
-                    FP_OFFSET
+                let value = if instruction.opcode == Opcode::XmovFp {
+                    builder.use_var(windows.frame)
                 } else {
-                    LR_OFFSET
+                    builder.use_var(windows.link)
                 };
-                let value = field(builder, windows.registers, offset);
                 set(builder, windows, regs[0], value);
                 Ok(false)
             }
@@ -2140,9 +2295,7 @@ impl<'a> Lowering<'a> {
                     Opcode::Xslteq64 | Opcode::Xslteq32 => {
                         IntCC::SignedLessThanOrEqual
                     }
-                    Opcode::Xult64 | Opcode::Xult32 => {
-                        IntCC::UnsignedLessThan
-                    }
+                    Opcode::Xult64 | Opcode::Xult32 => IntCC::UnsignedLessThan,
                     _ => IntCC::UnsignedLessThanOrEqual,
                 };
                 let flag = builder.ins().icmp(condition, lhs, rhs);
@@ -2163,9 +2316,9 @@ impl<'a> Lowering<'a> {
             | Opcode::Xmul64S8
             | Opcode::Xmul64S32 => {
                 let operand = match instruction.opcode {
-                    Opcode::Xadd64U8
-                    | Opcode::Xsub64U8
-                    | Opcode::Xmul64S8 => instruction.immediate,
+                    Opcode::Xadd64U8 | Opcode::Xsub64U8 | Opcode::Xmul64S8 => {
+                        instruction.immediate
+                    }
                     Opcode::Xmul64S32 => i64::from(instruction.aux as i32),
                     _ => i64::from(instruction.aux),
                 };
@@ -2271,8 +2424,7 @@ impl<'a> Lowering<'a> {
                         get32(builder, windows, regs[2]),
                     )
                 };
-                let nonzero =
-                    builder.ins().icmp_imm(IntCC::NotEqual, rhs, 0);
+                let nonzero = builder.ins().icmp_imm(IntCC::NotEqual, rhs, 0);
                 admit(builder, kinds, nonzero, ErrorKind::DivisionByZero, pc);
                 // `-1` is the only divisor a signed quotient can overflow
                 // on, and only against the one dividend that has no positive
@@ -2280,19 +2432,15 @@ impl<'a> Lowering<'a> {
                 // overflow the switch loop reports from the trap the machine
                 // instruction would raise on its own.
                 let value = if signed && quotient {
-                    let floor = if wide {
-                        i64::MIN
-                    } else {
-                        i64::from(i32::MIN)
-                    };
+                    let floor =
+                        if wide { i64::MIN } else { i64::from(i32::MIN) };
                     let extreme =
                         builder.ins().icmp_imm(IntCC::Equal, lhs, floor);
                     let negative =
                         builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
                     let overflowing = builder.ins().band(extreme, negative);
-                    let admitted = builder
-                        .ins()
-                        .icmp_imm(IntCC::Equal, overflowing, 0);
+                    let admitted =
+                        builder.ins().icmp_imm(IntCC::Equal, overflowing, 0);
                     admit(
                         builder,
                         kinds,
@@ -2309,16 +2457,14 @@ impl<'a> Lowering<'a> {
                     // rather than reached.
                     let negative =
                         builder.ins().icmp_imm(IntCC::Equal, rhs, -1);
-                    let one = builder.ins().iconst(
-                        if wide { types::I64 } else { types::I32 },
-                        1,
-                    );
+                    let one = builder
+                        .ins()
+                        .iconst(if wide { types::I64 } else { types::I32 }, 1);
                     let divisor = builder.ins().select(negative, one, rhs);
                     let remainder = builder.ins().srem(lhs, divisor);
-                    let zero = builder.ins().iconst(
-                        if wide { types::I64 } else { types::I32 },
-                        0,
-                    );
+                    let zero = builder
+                        .ins()
+                        .iconst(if wide { types::I64 } else { types::I32 }, 0);
                     builder.ins().select(negative, zero, remainder)
                 } else {
                     builder.ins().urem(lhs, rhs)
@@ -2625,12 +2771,7 @@ impl<'a> Lowering<'a> {
                         instruction.opcode,
                     )
                     .ok_or_else(|| refused(self.record, pc))?;
-                let big = spelling.byte_order()
-                    == Some(::polyasm_format::executable::ByteOrder::Big);
                 let bytes = spelling.bytes();
-                let descriptor = i64::from(operation as u8)
-                    | (bytes as i64) << 8
-                    | i64::from(big) << 16;
 
                 // `add_signed` computes in `i128` and refuses a sum outside
                 // `u64`, so the one direction the constant displacement can
@@ -2664,9 +2805,9 @@ impl<'a> Lowering<'a> {
                 // argument slots, which no atomic and no host call share a
                 // moment of: one is not in flight while the other runs.
                 let guest = builder.ins().band_imm(address, mask_for(32));
-                let base_ptr =
-                    windows.linear_base;
-                let slot = builder.ins().bor(base_ptr, guest);
+                let slot = builder
+                    .ins()
+                    .iadd_imm(guest, ::polyasm::LINEAR_MEMORY_BASE as i64);
                 let width = match bytes {
                     1 => types::I8,
                     2 => types::I16,
@@ -2903,10 +3044,22 @@ impl<'a> Lowering<'a> {
                     (condition, lhs, rhs)
                 };
                 let flag = builder.ins().icmp(condition, lhs, rhs);
-                let target =
-                    self.block(builder, windows, blocks, instruction, position, true)?;
-                let next =
-                    self.block(builder, windows, blocks, instruction, position, false)?;
+                let target = self.block(
+                    builder,
+                    windows,
+                    blocks,
+                    instruction,
+                    position,
+                    true,
+                )?;
+                let next = self.block(
+                    builder,
+                    windows,
+                    blocks,
+                    instruction,
+                    position,
+                    false,
+                )?;
                 builder.ins().brif(flag, target, &[], next, &[]);
                 Ok(true)
             }
@@ -3024,7 +3177,9 @@ impl<'a> Lowering<'a> {
                     .iconst(types::I64, i64::from(instruction.next));
                 builder.def_var(windows.link, link);
             }
-            self.inline(builder, windows, record, body, addressed, inlines)?;
+            self.inline(
+                builder, windows, record, body, called, addressed, inlines,
+            )?;
             return Ok(false);
         }
 
@@ -3051,17 +3206,53 @@ impl<'a> Lowering<'a> {
         Ok(false)
     }
 
+    fn planted(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        namespace: u32,
+        address: usize,
+    ) -> Value {
+        if !self.shims.aot {
+            return builder.ins().iconst(types::I64, address as u64 as i64);
+        }
+        let name =
+            builder
+                .func
+                .declare_imported_user_function(UserExternalName::new(
+                    namespace, 0,
+                ));
+        let value = builder.func.create_global_value(GlobalValueData::Symbol {
+            name: ExternalName::user(name),
+            offset: 0.into(),
+            colocated: true,
+            tls: false,
+        });
+        builder.ins().global_value(types::I64, value)
+    }
+
+    fn jump_base(&self, builder: &mut FunctionBuilder<'_>) -> Value {
+        use ::cranelift_codegen::ir::GlobalValueData;
+
+        let held = builder
+            .func
+            .declare_imported_user_function(UserExternalName::new(7, 0));
+        let base = builder.func.create_global_value(GlobalValueData::Symbol {
+            name: ExternalName::user(held),
+            offset: 0.into(),
+            colocated: true,
+            tls: false,
+        });
+        builder.ins().global_value(types::I64, base)
+    }
+
     fn record_function(
         &self,
         builder: &mut FunctionBuilder<'_>,
         slot: u32,
     ) -> FuncRef {
-        let name =
-            builder
-                .func
-                .declare_imported_user_function(UserExternalName::new(
-                    1, slot,
-                ));
+        let name = builder
+            .func
+            .declare_imported_user_function(UserExternalName::new(1, slot));
         let signature = entry_signature(builder.func.signature.call_conv);
         let signature = builder.func.import_signature(signature);
         builder.func.import_function(ExtFuncData {
@@ -3091,9 +3282,178 @@ impl<'a> Lowering<'a> {
     /// Returns the run one instruction lowers in place, if it is a call and
     /// its callee qualifies.
     ///
-    /// [`Self::written`] and [`Self::promoted`] both answer for a body before
-    /// any of it is lowered, so both reach the same decision [`Self::call`]
-    /// reaches later through this one predicate rather than through two.
+    /// [`Self::instruction_written`] and [`Self::dirty`] both answer for a
+    /// body before any of it is lowered, so both reach the same decision
+    /// [`Self::call`] reaches later through this one predicate.
+
+    /// Lowers one vector instruction over the guest's vector bank.
+    ///
+    /// The bank holds one 64-byte slot per register, so a narrower vector
+    /// occupies the low bytes of its slot and every width addresses the same
+    /// way. Cranelift's x86-64 backend carries `I8X16` natively; the wider
+    /// spellings are lowered as the two or four `I8X16` halves they are, which
+    /// is what the host issues for them anyway.
+    fn vector(
+        &self,
+        builder: &mut FunctionBuilder<'_>,
+        windows: &Windows,
+        instruction: &Instruction,
+        regs: [u8; 6],
+        fault: Block,
+        kinds: Block,
+        pc: u32,
+    ) -> Result<()> {
+        let lanes = match instruction.opcode {
+            Opcode::VectorSplat8X128
+            | Opcode::VectorLoadX128
+            | Opcode::VectorStoreX128
+            | Opcode::VectorCompareEq8X128
+            | Opcode::VectorAndX128
+            | Opcode::VectorOrX128
+            | Opcode::VectorBitmask8X128 => 1,
+            Opcode::VectorSplat8X256
+            | Opcode::VectorLoadX256
+            | Opcode::VectorStoreX256
+            | Opcode::VectorCompareEq8X256
+            | Opcode::VectorAndX256
+            | Opcode::VectorOrX256
+            | Opcode::VectorBitmask8X256 => 2,
+            _ => 4,
+        };
+        let slot = |register: u8| {
+            VECTOR_OFFSET + i32::from(register) * VECTOR_SLOT_BYTES
+        };
+        let flags = context_flags();
+        let wide = MemFlags::trusted();
+        match instruction.opcode {
+            Opcode::VectorSplat8X128
+            | Opcode::VectorSplat8X256
+            | Opcode::VectorSplat8X512 => {
+                let byte = get(builder, windows, regs[1]);
+                let byte = builder.ins().ireduce(types::I8, byte);
+                let value = builder.ins().splat(types::I8X16, byte);
+                for half in 0..lanes {
+                    builder.ins().store(
+                        flags,
+                        value,
+                        windows.registers,
+                        slot(regs[0]) + half * 16,
+                    );
+                }
+            }
+            Opcode::VectorLoadX128
+            | Opcode::VectorLoadX256
+            | Opcode::VectorLoadX512 => {
+                let address = self.address(
+                    builder,
+                    windows,
+                    fault,
+                    regs[1],
+                    instruction.immediate,
+                    u64::from(lanes as u32) * 16,
+                    false,
+                    kinds,
+                    pc,
+                )?;
+                for half in 0..lanes {
+                    let value = builder.ins().load(
+                        types::I8X16,
+                        wide,
+                        address,
+                        half * 16,
+                    );
+                    builder.ins().store(
+                        flags,
+                        value,
+                        windows.registers,
+                        slot(regs[0]) + half * 16,
+                    );
+                }
+            }
+            Opcode::VectorStoreX128
+            | Opcode::VectorStoreX256
+            | Opcode::VectorStoreX512 => {
+                let address = self.address(
+                    builder,
+                    windows,
+                    fault,
+                    regs[0],
+                    instruction.immediate,
+                    u64::from(lanes as u32) * 16,
+                    true,
+                    kinds,
+                    pc,
+                )?;
+                for half in 0..lanes {
+                    let value = builder.ins().load(
+                        types::I8X16,
+                        flags,
+                        windows.registers,
+                        slot(regs[1]) + half * 16,
+                    );
+                    builder.ins().store(wide, value, address, half * 16);
+                }
+            }
+            Opcode::VectorBitmask8X128
+            | Opcode::VectorBitmask8X256
+            | Opcode::VectorBitmask8X512 => {
+                let mut mask = builder.ins().iconst(types::I64, 0);
+                for half in 0..lanes {
+                    let value = builder.ins().load(
+                        types::I8X16,
+                        flags,
+                        windows.registers,
+                        slot(regs[1]) + half * 16,
+                    );
+                    let bits = builder.ins().vhigh_bits(types::I64, value);
+                    let bits = if half == 0 {
+                        bits
+                    } else {
+                        builder.ins().ishl_imm(bits, i64::from(half) * 16)
+                    };
+                    mask = builder.ins().bor(mask, bits);
+                }
+                set(builder, windows, regs[0], mask);
+            }
+            _ => {
+                for half in 0..lanes {
+                    let left = builder.ins().load(
+                        types::I8X16,
+                        flags,
+                        windows.registers,
+                        slot(regs[1]) + half * 16,
+                    );
+                    let right = builder.ins().load(
+                        types::I8X16,
+                        flags,
+                        windows.registers,
+                        slot(regs[2]) + half * 16,
+                    );
+                    let value = match instruction.opcode {
+                        Opcode::VectorCompareEq8X128
+                        | Opcode::VectorCompareEq8X256
+                        | Opcode::VectorCompareEq8X512 => {
+                            builder.ins().icmp(IntCC::Equal, left, right)
+                        }
+                        Opcode::VectorAndX128
+                        | Opcode::VectorAndX256
+                        | Opcode::VectorAndX512 => {
+                            builder.ins().band(left, right)
+                        }
+                        _ => builder.ins().bor(left, right),
+                    };
+                    builder.ins().store(
+                        flags,
+                        value,
+                        windows.registers,
+                        slot(regs[0]) + half * 16,
+                    );
+                }
+            }
+        }
+        Ok(())
+    }
+
     fn inlined_run(
         &self,
         instruction: &Instruction,
@@ -3120,23 +3480,68 @@ impl<'a> Lowering<'a> {
     ) -> Option<&'a [Instruction]> {
         if (self.metered && cfg!(feature = "guard-fuel"))
             || record == self.record
-            || i64::from(instruction.next) == LINK_REGISTER_SENTINEL
+            || self.depth >= self.options.inline_depth_limit
+        {
+            return None;
+        }
+        // A closed memory helper is not lowered from its PolyASM body at all:
+        // `compile_memory_helper` answers that record with the host's own
+        // `memcpy`, `memmove`, `memset` or `memcmp`. Opening the body here
+        // would put the portable expansion -- a runtime length dispatch over
+        // slab, chunk and byte blocks -- at every call site and leave the
+        // host routine unreachable, which is the opposite of what naming the
+        // helper is for.
+        if self
+            .program
+            .function_by_record(record)
+            .is_some_and(|function| function.memory_helper.is_some())
         {
             return None;
         }
         let (_, body) = self.program.body_of(record)?;
-        if body.len() > inline_instruction_limit() {
+        if body.len() > self.options.inline_instruction_limit {
             return None;
         }
-        let (last, run) = body.split_last()?;
-        if last.opcode != Opcode::Ret
-            || run
-                .iter()
-                .any(|instruction| escapes_run(instruction.opcode))
+        let grown = self.grown.load(::core::sync::atomic::Ordering::Relaxed);
+        if grown.saturating_add(body.len()) > self.options.inline_growth_budget
         {
             return None;
         }
-        Some(run)
+        // A branch inside the run is lowered into blocks of the callee's own
+        // rather than refused: the callee is built with its own body and its
+        // own origin, so its transfers name its own positions. A call is
+        // still left to the dispatch: opening one costs more in code than the
+        // dispatch it replaces, which is what the measurement showed.
+        if body.iter().any(|instruction| {
+            matches!(
+                instruction.opcode,
+                Opcode::CallIndirect | Opcode::CallIndirectHost
+            )
+        }) {
+            return None;
+        }
+        // A run reaches the caller through the return block the inline gives
+        // it. Ending on `Ret` is the plain case; ending on an unconditional
+        // jump that names a position of this same body is the other, and both
+        // end control rather than falling into the caller's next block.
+        let last = body.last()?;
+        let ends = match last.opcode {
+            Opcode::Ret => true,
+            // A jump names a position of this same body, so it does not fall
+            // into the caller's next block. It still needs a `Ret` for the
+            // run to reach the caller at all.
+            // A jump names a position of this same body and a trap ends the
+            // guest outright, so neither falls into the caller's next block.
+            // Both still need a `Ret` for the run to reach the caller at all.
+            Opcode::Jump | Opcode::Trap => {
+                body.iter().any(|held| held.opcode == Opcode::Ret)
+            }
+            _ => false,
+        };
+        if !ends {
+            return None;
+        }
+        Some(body)
     }
 
     /// Lowers one qualifying callee's run into the caller's current block.
@@ -3151,11 +3556,21 @@ impl<'a> Lowering<'a> {
         builder: &mut FunctionBuilder<'_>,
         windows: &Windows,
         record: u32,
-        run: &[Instruction],
+        run: &'a [Instruction],
+        called: &mut Vec<u32>,
         addressed: &mut Vec<u32>,
         inlines: &mut Vec<InlineExits>,
     ) -> Result<()> {
-        let callee = Self::new(self.program, record, self.shims.clone())?;
+        let mut callee =
+            Self::new(self.program, record, self.shims.clone(), self.options)?;
+        callee.depth = self.depth.saturating_add(1);
+        let opened = self.record_clobbers(record);
+        let held = windows.pinned.get();
+        windows.pinned.set(held | opened);
+        windows.dirty.set(windows.dirty.get() | opened);
+        callee.grown = ::alloc::sync::Arc::clone(&self.grown);
+        self.grown
+            .fetch_add(run.len(), ::core::sync::atomic::Ordering::Relaxed);
         let fault = builder.create_block();
         let host = builder.create_block();
         let kinds = builder.create_block();
@@ -3167,32 +3582,60 @@ impl<'a> Lowering<'a> {
             host,
             kinds,
         });
-        // A run that transfers was refused above, so no position in it leads a
-        // block and no instruction reads this map.
-        let blocks: Vec<Option<Block>> = ::alloc::vec![None; run.len()];
-        let mut called = Vec::new();
-        let mut nested = Vec::new();
+        // The callee's transfers name the callee's own positions, so it gets
+        // the block map its own partition asks for and the caller's is left
+        // alone. Where the two meet is `after`, the one block every `Ret` in
+        // the run transfers to.
+        let reached = callee.reachable()?;
+        let leaders = callee.leaders(&reached)?;
+        let blocks: Vec<Option<Block>> = leaders
+            .iter()
+            .map(|&leads| leads.then(|| builder.create_block()))
+            .collect();
+        let after = builder.create_block();
+        let first = blocks[0].ok_or_else(|| refused(record, 0))?;
+        builder.ins().jump(first, &[]);
+
+        let mut current = None;
         for (position, instruction) in run.iter().enumerate() {
+            if !reached[position] {
+                continue;
+            }
+            if let Some(block) = blocks[position] {
+                if current.is_some() {
+                    builder.ins().jump(block, &[]);
+                }
+                builder.switch_to_block(block);
+                current = Some(block);
+            }
+            let nested = callee.inlined_run(instruction);
             let terminated = callee.instruction(
                 builder,
                 windows,
                 &blocks,
-                Exits { fault, host, kinds },
-                &mut called,
+                Exits {
+                    fault,
+                    host,
+                    kinds,
+                    returning: Some(after),
+                },
+                called,
                 addressed,
-                &mut nested,
-                None,
+                inlines,
+                nested,
                 true,
                 position,
                 instruction,
             )?;
             if terminated {
-                return Err(refused(record, instruction.pc));
+                current = None;
             }
         }
-        if !called.is_empty() || !nested.is_empty() {
+        if current.is_some() {
             return Err(refused(record, u32::MAX));
         }
+        builder.switch_to_block(after);
+        windows.pinned.set(held);
         Ok(())
     }
 
@@ -3224,12 +3667,14 @@ impl<'a> Lowering<'a> {
             instruction.pc,
         );
         let entered = builder.ins().iadd_imm(depth, 1);
-        builder.ins().store(
-            context_flags(),
-            entered,
-            windows.registers,
-            CALL_DEPTH_OFFSET,
-        );
+        if cfg!(feature = "guard-call-depth") {
+            builder.ins().store(
+                context_flags(),
+                entered,
+                windows.registers,
+                CALL_DEPTH_OFFSET,
+            );
+        }
         builder.def_var(windows.call_depth, entered);
     }
 
@@ -3252,6 +3697,22 @@ impl<'a> Lowering<'a> {
             .ins()
             .iconst(types::I64, i64::from(instruction.next));
         builder.def_var(windows.link, link);
+        // The callee reads its own link and frame out of the shared file at
+        // its entry, so what this body holds in variables is written there
+        // before the call rather than left one dispatch behind.
+        builder.ins().store(
+            context_flags(),
+            link,
+            windows.registers,
+            LR_OFFSET,
+        );
+        let frame = builder.use_var(windows.frame);
+        builder.ins().store(
+            context_flags(),
+            frame,
+            windows.registers,
+            FP_OFFSET,
+        );
 
         // The callee reaches the same register file this body was handed, so
         // the variables are written out before it runs and read back after:
@@ -3291,13 +3752,12 @@ impl<'a> Lowering<'a> {
 
         builder.switch_to_block(returned);
         builder.seal_block(returned);
-        let resumption = builder.use_var(windows.link);
-        let ours = builder.ins().icmp_imm(
-            IntCC::Equal,
-            resumption,
-            i64::from(instruction.next),
-        );
-        builder.ins().brif(ours, resumed, &[], unstructured, &[]);
+        // The link this compares against is the one planted just above, and
+        // the variable holding it is not among what the reload restores, so
+        // the two are the same value by construction. Emitting the test spells
+        // a compare of a constant with itself and a branch neither side of the
+        // machine can take, so the resumption is joined directly.
+        builder.ins().jump(resumed, &[]);
 
         builder.switch_to_block(propagating);
         builder.seal_block(propagating);
@@ -3322,8 +3782,11 @@ impl<'a> Lowering<'a> {
         // The callee shared the file's counter and left its own answer there,
         // so this body's copy is whatever it wrote rather than what this body
         // last knew.
-        let returned_depth =
-            field(builder, windows.registers, CALL_DEPTH_OFFSET);
+        let returned_depth = if cfg!(feature = "guard-call-depth") {
+            field(builder, windows.registers, CALL_DEPTH_OFFSET)
+        } else {
+            builder.ins().iconst(types::I64, 0)
+        };
         builder.def_var(windows.call_depth, returned_depth);
     }
 
@@ -3453,10 +3916,11 @@ impl<'a> Lowering<'a> {
         }
         set_stack_pointer(builder, windows, kinds, new, pc, true);
 
-        for (displacement, offset) in
-            [(LR_OFFSET, -POINTER_BYTES), (FP_OFFSET, -2 * POINTER_BYTES)]
-        {
-            let value = field(builder, windows.registers, displacement);
+        for (held, offset) in [
+            (windows.link, -POINTER_BYTES),
+            (windows.frame, -2 * POINTER_BYTES),
+        ] {
+            let value = builder.use_var(held);
             let slot = builder.ins().iadd_imm(old, offset);
             let address = self.resolve(
                 builder,
@@ -3565,13 +4029,19 @@ impl<'a> Lowering<'a> {
 
         if self.shims.aot {
             let mut callee = Signature::new(builder.func.signature.call_conv);
-            for param in descriptor.params() {
-                callee.params.push(AbiParam::new(match param.ty() {
-                    ScalarType::I8 => types::I8,
-                    ScalarType::I16 => types::I16,
-                    ScalarType::I64 => types::I64,
-                    _ => types::I32,
-                }));
+            for (index, param) in descriptor.params().iter().enumerate() {
+                callee.params.push(AbiParam::new(
+                    if descriptor.is_pointer(index) {
+                        types::I64
+                    } else {
+                        match param.ty() {
+                            ScalarType::I8 => types::I8,
+                            ScalarType::I16 => types::I16,
+                            ScalarType::I64 => types::I64,
+                            _ => types::I32,
+                        }
+                    },
+                ));
             }
             if !descriptor.returns().is_empty() {
                 callee.returns.push(AbiParam::new(types::I32));
@@ -3586,13 +4056,14 @@ impl<'a> Lowering<'a> {
                 colocated: false,
                 patchable: false,
             });
-            let base = windows.linear_base;
             let mut arguments = Vec::new();
             for (index, param) in descriptor.params().iter().enumerate() {
                 let raw = get(builder, windows, index as u8);
                 let value = if descriptor.is_pointer(index) {
                     let offset = builder.ins().band_imm(raw, mask_for(32));
-                    builder.ins().iadd(base, offset)
+                    builder
+                        .ins()
+                        .iadd_imm(offset, ::polyasm::LINEAR_MEMORY_BASE as i64)
                 } else {
                     match param.ty() {
                         ScalarType::I64 => raw,
@@ -3766,17 +4237,40 @@ impl<'a> Lowering<'a> {
         // the two windows it owns are the only readable parts of it, and the
         // rest is unreadable -- so an address outside them faults where it is
         // performed rather than where a comparison would have refused it.
-        // The reservation is at `polyasm::LINEAR_MEMORY_BASE` itself, so the
-        // biased spelling of a cell is already its host address and the
-        // direct one becomes it by setting that single bit.
-        let address = if self.shims.aot {
-            let low = builder.ins().ireduce(types::I32, guest);
-            let offset = builder.ins().uextend(types::I64, low);
-            builder
-                .ins()
-                .iadd_imm(offset, ::polyasm::LINEAR_MEMORY_BASE as i64)
+        // The reservation is at `polyasm::LINEAR_MEMORY_BASE` itself, so a
+        // cell's host address is its guest address biased by that one
+        // constant. Both lanes reserve there -- the entered one refuses an
+        // instance mapped anywhere else -- so the base is planted rather
+        // than carried, and this is the whole of what an ahead-of-time image
+        // needs the constant for.
+        // A displacement folded inside the narrowing is a second address
+        // computation: the truncation forces a `lea` where the displacement,
+        // left outside, is the one the load already carries. Re-associating
+        // hands the whole address to the addressing mode. The two spellings
+        // agree wherever the sum does not cross the 32-bit edge, which is
+        // every window this lane addresses: the stack sits at the top of the
+        // guest space and the linear window at the bottom, so a displacement
+        // of a cell's own width moves neither across it.
+        let (inner, displacement) = match builder.func.dfg.value_def(guest) {
+            ::cranelift_codegen::ir::ValueDef::Result(instruction, _) => {
+                match builder.func.dfg.insts[instruction] {
+                    ::cranelift_codegen::ir::InstructionData::BinaryImm64 {
+                        opcode: ::cranelift_codegen::ir::Opcode::IaddImm,
+                        arg,
+                        imm,
+                    } => (arg, i64::from(imm)),
+                    _ => (guest, 0),
+                }
+            }
+            _ => (guest, 0),
+        };
+        let low = builder.ins().ireduce(types::I32, inner);
+        let offset = builder.ins().uextend(types::I64, low);
+        let address = builder.ins().iadd(windows.linear_base, offset);
+        let address = if displacement == 0 {
+            address
         } else {
-            builder.ins().bor(guest, windows.linear_base)
+            builder.ins().iadd_imm(address, displacement)
         };
         if writes && cfg!(feature = "guard-read-only") {
             let narrow = builder.ins().ireduce(types::I32, guest);
@@ -3814,7 +4308,7 @@ impl<'a> Lowering<'a> {
     fn writable(
         &self,
         builder: &mut FunctionBuilder<'_>,
-        windows: &Windows,
+        _windows: &Windows,
         kinds: Block,
         offset: Value,
         width: u64,
@@ -3823,7 +4317,6 @@ impl<'a> Lowering<'a> {
     ) {
         let _ = (builder, kinds, offset, width, stacked, pc);
     }
-
 }
 
 /// The blocks one lowered instruction leaves its own control flow for.
@@ -3848,6 +4341,12 @@ struct Exits {
     host: Block,
     /// Where a refusal naming its own kind and program counter is reported.
     kinds: Block,
+    /// Where a body lowered inside its caller resumes that caller.
+    ///
+    /// A `Ret` reached here is not an answer to the switch loop but the end
+    /// of a run the caller carries on from, so it transfers rather than
+    /// returning and no link register decides anything.
+    returning: Option<Block>,
 }
 
 pub(crate) const fn guard_enabled(kind: ErrorKind) -> bool {
@@ -3955,20 +4454,6 @@ fn set_stack_pointer(
     set(builder, windows, STACK_POINTER, value);
 }
 
-/// Returns the signature the atomic shim is entered through.
-fn atomic_signature(
-    call_conv: ::cranelift_codegen::isa::CallConv,
-) -> Signature {
-    let mut signature = Signature::new(call_conv);
-    signature.params.push(AbiParam::new(types::I64));
-    signature.params.push(AbiParam::new(types::I32));
-    signature.params.push(AbiParam::new(types::I64));
-    signature.params.push(AbiParam::new(types::I32));
-    signature.params.push(AbiParam::new(types::I32));
-    signature.returns.push(AbiParam::new(types::I32));
-    signature
-}
-
 /// Returns the signature the indirect-call resolver is entered through.
 fn indirect_signature(
     call_conv: ::cranelift_codegen::isa::CallConv,
@@ -4031,18 +4516,6 @@ const fn calls(opcode: Opcode) -> bool {
             | Opcode::Call3
             | Opcode::Call4
     )
-}
-
-/// Returns the signature the read-only shim is called through.
-fn readonly_signature(
-    call_conv: ::cranelift_codegen::isa::CallConv,
-) -> Signature {
-    let mut signature = Signature::new(call_conv);
-    for _ in 0..3 {
-        signature.params.push(AbiParam::new(types::I64));
-    }
-    signature.returns.push(AbiParam::new(types::I32));
-    signature
 }
 
 /// Returns the signature every host shim is called through.
@@ -4269,33 +4742,23 @@ fn field(
         .load(types::I64, context_flags(), registers, offset)
 }
 
-/// Returns the SSA variable one integer register was promoted into.
-fn promoted_variable(windows: &Windows, register: u8) -> Option<Variable> {
-    windows
-        .integer
-        .get(usize::from(register))
-        .copied()
-        .flatten()
-}
-
 /// Reads one guest integer register.
 ///
-/// A promoted register is read out of its variable, which the frontend
-/// resolves to a host register or to a block parameter carrying it in from
-/// wherever it was last written. Only an unpromoted one is a load.
+/// The register is its variable, which the frontend resolves to a host
+/// register or to a block parameter carrying it in from wherever it was last
+/// written.
+///
+/// The index is in range for every caller. `decode::Reader::reg` refuses a
+/// decoded operand naming a register past the bank, and the four sites that
+/// name one without decoding it -- a call's argument landing, a host
+/// operation's result, a frame mask's saved half, the stack pointer -- each
+/// name one below it.
 fn get(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows,
     register: u8,
 ) -> Value {
-    match promoted_variable(windows, register) {
-        Some(variable) => builder.use_var(variable),
-        None => field(
-            builder,
-            windows.registers,
-            INTEGER_OFFSET + i32::from(register) * 8,
-        ),
-    }
+    builder.use_var(windows.integer[usize::from(register)])
 }
 
 /// Writes one guest integer register.
@@ -4305,38 +4768,37 @@ fn set(
     register: u8,
     value: Value,
 ) {
-    if usize::from(register) < 32 {
-        windows.observed.set(windows.observed.get() | 1 << register);
-    }
-    if let Some(variable) = promoted_variable(windows, register) {
-        builder.def_var(variable, value);
-        return;
-    }
-    builder.ins().store(
-        context_flags(),
-        value,
-        windows.registers,
-        INTEGER_OFFSET + i32::from(register) * 8,
-    );
+    let register = usize::from(register);
+    windows.observed.set(windows.observed.get() | 1 << register);
+    windows.dirty.set(windows.dirty.get() | 1 << register);
+    builder.def_var(windows.integer[register], value);
 }
 
-/// Writes every promoted register back into the register file.
+/// Writes the registers whose variables have moved back into the file.
 ///
 /// This is emitted only where something outside this body reads the file:
 /// before a call, whose callee shares it, and at the two returns whose
 /// caller reads it. `enter` drops the file unread after every other status,
-/// so a refusal writes nothing back -- which is also what keeps a promoted
-/// register from being held live across the refusing edge of every bounds
-/// test in the body.
+/// so a refusal writes nothing back -- which is also what keeps a register
+/// from being held live across the refusing edge of every bounds test in the
+/// body.
+///
+/// `mask` is what the reader past this boundary can observe and `dirty` is
+/// what the variables have moved since the file last agreed with them. A
+/// store outside either is a store of a value already where it belongs, and
+/// unlike an unread load it is never eliminated: it is the whole cost this
+/// boundary charges, and it is what made holding the entire bank in
+/// variables cost more than it saved.
 fn spill(builder: &mut FunctionBuilder<'_>, windows: &Windows, mask: u32) {
+    if windows.detached {
+        return;
+    }
+    let storing = windows.written & mask & windows.dirty.get();
     for register in 0..windows.integer.len() {
-        if windows.written & mask & (1 << register) == 0 {
+        if storing & (1 << register) == 0 {
             continue;
         }
-        let Some(variable) = windows.integer[register] else {
-            continue;
-        };
-        let value = builder.use_var(variable);
+        let value = builder.use_var(windows.integer[register]);
         builder.ins().store(
             context_flags(),
             value,
@@ -4346,24 +4808,32 @@ fn spill(builder: &mut FunctionBuilder<'_>, windows: &Windows, mask: u32) {
     }
 }
 
-/// Reads every promoted register back out of the register file.
+/// Reads the registers a callee may have replaced back out of the file.
 ///
-/// A callee shares this file and may have written any register in it, so a
-/// call site that kept its variables would carry values the callee replaced.
+/// A callee shares this file and may have written any register `mask` names,
+/// so a call site that kept its variables would carry values the callee
+/// replaced. A register nothing reads again reloads a value nothing uses,
+/// which is a `notrap` load with no side effect and is removed.
+///
+/// The variables agree with the file for everything read back, which is what
+/// keeps the next boundary from storing them again.
 fn reload(builder: &mut FunctionBuilder<'_>, windows: &Windows, mask: u32) {
+    if windows.detached {
+        return;
+    }
+    windows
+        .dirty
+        .set((windows.dirty.get() & !mask) | windows.pinned.get());
     for register in 0..windows.integer.len() {
         if mask & (1 << register) == 0 {
             continue;
         }
-        let Some(variable) = windows.integer[register] else {
-            continue;
-        };
         let value = field(
             builder,
             windows.registers,
             INTEGER_OFFSET + register as i32 * 8,
         );
-        builder.def_var(variable, value);
+        builder.def_var(windows.integer[register], value);
     }
 }
 
@@ -4411,7 +4881,12 @@ fn get_float(
     windows: &Windows,
     register: u8,
 ) -> Value {
-    match windows.floating.get(usize::from(register)).copied().flatten() {
+    match windows
+        .floating
+        .get(usize::from(register))
+        .copied()
+        .flatten()
+    {
         Some(variable) => builder.use_var(variable),
         None => field(
             builder,
@@ -4428,7 +4903,12 @@ fn set_float(
     register: u8,
     value: Value,
 ) {
-    match windows.floating.get(usize::from(register)).copied().flatten() {
+    match windows
+        .floating
+        .get(usize::from(register))
+        .copied()
+        .flatten()
+    {
         Some(variable) => builder.def_var(variable, value),
         None => {
             builder.ins().store(
@@ -4458,22 +4938,20 @@ fn get32(
 
 /// Writes one 32-bit result the way `machine::state::set32` does.
 ///
-/// The switch loop keeps the destination's upper half: a word-sized opcode
-/// names 32 bits and leaves the rest of the register alone. Zero-extending
-/// instead would clear bits the interpreter preserves, so the same guest
-/// would observe a different register file on the two lanes.
+/// A word-sized opcode names 32 bits and the ABI leaves the other 32 to the
+/// executor, which clears them. That is what the host already does -- every
+/// x86-64 write to a 32-bit register zeroes the upper half -- so this is one
+/// extension where preserving would be a load, a mask and a merge on the
+/// destination's dependency chain, and the loop that carries word-sized
+/// writes is measured on that chain.
 fn set32(
     builder: &mut FunctionBuilder<'_>,
     windows: &Windows,
     register: u8,
     value: Value,
 ) {
-    let previous = get(builder, windows, register);
-    let low = builder.ins().ireduce(types::I32, previous);
-    let delta = builder.ins().bxor(low, value);
-    let wide = builder.ins().uextend(types::I64, delta);
-    let merged = builder.ins().bxor(previous, wide);
-    set(builder, windows, register, merged);
+    let wide = builder.ins().uextend(types::I64, value);
+    set(builder, windows, register, wide);
 }
 
 /// Narrows one register value to the 32 bits a word-sized opcode reads.

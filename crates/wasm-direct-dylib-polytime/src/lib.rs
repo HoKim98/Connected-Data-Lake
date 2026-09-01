@@ -33,6 +33,7 @@ pub fn compile_shared_object(
     poly: &Path,
     out: &Path,
     exported: &[String],
+    options: ::polytime_runtime::JitLoweringOptions,
 ) -> Result<()> {
     use std::process::Command;
 
@@ -40,7 +41,7 @@ pub fn compile_shared_object(
     let artifact = map_result(
         ::polytime_runtime::PortableArtifact::decode(&bytes),
     )?;
-    let emitted = artifact.compile_object(exported).map_err(|error| {
+    let emitted = artifact.compile_object(exported, options).map_err(|error| {
         ::std::eprintln!("failed to compile {}: {error}", poly.display());
         ::wasm_direct_core::error::Error::from_kind(
             ::wasm_direct_core::error::ErrorKind::InvalidData,
@@ -57,12 +58,14 @@ pub fn compile_shared_object(
     let object = out.with_extension("o");
     fs::write(&object, &emitted.object)?;
 
+    let staged = out.with_extension("so.new");
+    let _ = fs::remove_file(&staged);
     let mut command = Command::new("cc");
     command
         .arg("-shared")
         .arg("-fPIC")
         .arg("-o")
-        .arg(out)
+        .arg(&staged)
         .arg(&object);
     let status = command
         .arg("-Wl,-Bsymbolic")
@@ -79,6 +82,7 @@ pub fn compile_shared_object(
             out.display(),
         )
     }
+    fs::rename(&staged, out)?;
     Ok(())
 }
 
@@ -87,8 +91,9 @@ pub fn compile_shared_object(
 /// The image addresses its memory by absolute constant, so the reservation is
 /// made once around a measurement and released when it ends rather than being
 /// created and destroyed inside it.
-pub fn reserve_aot_guest_memory()
--> Result<::polytime_runtime::virtual_memory::VirtualMemory> {
+pub fn reserve_aot_guest_memory(
+    poly: &Path,
+) -> Result<::polytime_runtime::virtual_memory::VirtualMemory> {
     let base: *mut u8 = ::core::ptr::without_provenance_mut(
         ::polytime_runtime::LINEAR_MEMORY_BASE,
     );
@@ -106,6 +111,20 @@ pub fn reserve_aot_guest_memory()
                 ::wasm_direct_core::error::ErrorKind::OutOfMemory,
             )
         })?;
+    let bytes_read = fs::read(poly)?;
+    let artifact = map_result(
+        ::polytime_runtime::PortableArtifact::decode(&bytes_read),
+    )?;
+    let image = artifact.data();
+    // SAFETY: the reservation covers the whole guest address space and the
+    // image is smaller than it by construction.
+    unsafe {
+        ::core::ptr::copy_nonoverlapping(
+            image.as_ptr(),
+            base,
+            image.len().min(bytes),
+        );
+    }
     Ok(reserved)
 }
 
@@ -161,16 +180,14 @@ pub struct PolytimeEngineBuilder {
     )]
     interpreter: bool,
 
+    /// Every choice the Polytime lowering makes that nothing else forces.
+    ///
+    /// Flattened rather than restated: the lowering owns the fields and their
+    /// defaults, so a knob added there reaches this command line without
+    /// being spelled twice.
     #[cfg(feature = "runtime-jit")]
-    #[cfg_attr(
-        feature = "clap",
-        arg(
-            long = "polytime-inline-instruction-limit",
-            env = "POLYTIME_JIT_INLINE_INSTRUCTION_LIMIT",
-            default_value_t = Self::default_inline_instruction_limit(),
-        )
-    )]
-    inline_instruction_limit: usize,
+    #[cfg_attr(feature = "clap", command(flatten))]
+    lowering: ::polytime_runtime::JitLoweringOptions,
 }
 
 impl PolytimeEngineBuilder {
@@ -200,11 +217,6 @@ impl PolytimeEngineBuilder {
         cfg!(feature = "runtime-interpreter")
     }
 
-    #[cfg(feature = "runtime-jit")]
-    #[inline]
-    const fn default_inline_instruction_limit() -> usize {
-        8
-    }
 }
 
 impl Default for PolytimeEngineBuilder {
@@ -215,7 +227,7 @@ impl Default for PolytimeEngineBuilder {
             fuel: Self::default_fuel(),
             interpreter: Self::default_interpreter(),
             #[cfg(feature = "runtime-jit")]
-            inline_instruction_limit: Self::default_inline_instruction_limit(),
+            lowering: ::polytime_runtime::JitLoweringOptions::default(),
         }
     }
 }
@@ -230,12 +242,8 @@ impl PolytimeEngineBuilder {
             fuel,
             interpreter,
             #[cfg(feature = "runtime-jit")]
-            inline_instruction_limit,
+            lowering,
         } = self;
-        #[cfg(feature = "runtime-jit")]
-        polytime_runtime::set_jit_inline_instruction_limit(
-            inline_instruction_limit,
-        );
         // A lane this build never compiled cannot be offered, and answering
         // the request on the other lane is exactly the substitution these
         // knobs exist to prevent.
@@ -247,6 +255,8 @@ impl PolytimeEngineBuilder {
         map_result(lane.compiled())?;
         Ok(PolytimeEngine {
             lane,
+            #[cfg(feature = "runtime-jit")]
+            lowering,
             // `consume_fuel` is off here exactly as it is off on the engine
             // this one is placed beside, and it is said once, as a flag. The
             // sentinel is only how this engine spells "off" on its own
@@ -265,6 +275,9 @@ impl PolytimeEngineBuilder {
 #[derive(Copy, Clone, Debug)]
 pub struct PolytimeEngine {
     lane: PortableLane,
+    /// The lowering policy every guest of this engine is compiled under.
+    #[cfg(feature = "runtime-jit")]
+    lowering: ::polytime_runtime::JitLoweringOptions,
 }
 
 impl TryDefault for PolytimeEngine {
@@ -279,6 +292,13 @@ impl PolytimeEngine {
     #[inline]
     pub const fn lane(&self) -> PortableLane {
         self.lane
+    }
+
+    /// Returns the lowering policy this engine compiles a guest under.
+    #[cfg(feature = "runtime-jit")]
+    #[inline]
+    pub const fn lowering(&self) -> ::polytime_runtime::JitLoweringOptions {
+        self.lowering
     }
 
     /// Creates a new [`PolytimeWorkModule`] with given file.

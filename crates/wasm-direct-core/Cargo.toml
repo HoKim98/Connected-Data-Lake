@@ -131,6 +131,7 @@ criterion = ["dep:criterion", "std"]
 getrandom = ["dep:getrandom"]
 hyperlight = ["dep:hyperlight-host", "std", "threads"]
 itertools = ["dep:itertools"]
+rand = ["dep:rand"]
 regex = ["dep:regex"]
 wamr = ["dep:wamr", "std"]
 wasmtime = ["dep:wasmtime", "std"]
@@ -361,6 +362,9 @@ openark-core = { workspace = true, optional = true }
 # Panicking & Unwinding
 backtrace = { workspace = true, optional = true }
 gimli = { workspace = true, optional = true }
+
+# Random
+rand = { workspace = true, optional = true }
 
 # Serde
 quick-xml = { workspace = true, optional = true, features = [

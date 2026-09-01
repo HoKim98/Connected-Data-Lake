@@ -7,7 +7,7 @@ use polytime_runtime::{
         syscall::{self, Id},
     },
 };
-use wasm_direct_core::{error::bail, result::Result as CoreResult};
+use wasm_direct_core::result::Result as CoreResult;
 
 /// The complete non-transport core import inventory.
 ///
@@ -210,77 +210,71 @@ where
     ) -> ::polytime_runtime::Result<u64> {
         let direct_epipe_result =
             matches!(id, Id::EpipeReceive | Id::EpipeSend);
-        let descriptor =
-            if direct_epipe_result {
-                if !self.abi.supports(id) {
-                    return Err(failure(
-                        ::polytime_runtime::ErrorKind::UnsupportedSyscall,
-                        function,
-                        pc,
-                    ));
-                }
-                if args.len() != 3 {
-                    return Err(failure(
-                        ::polytime_runtime::ErrorKind::InvalidArgument,
-                        function,
-                        pc,
-                    ));
-                }
-                None
-            } else if id == Id::EpipeSpawnRaw {
-                if !self.abi.supports(id) {
-                    return Err(failure(
-                        ::polytime_runtime::ErrorKind::UnsupportedSyscall,
-                        function,
-                        pc,
-                    ));
-                }
-                if args.len() != 8
-                    || (args[0]
-                        | args[1]
-                        | args[3]
-                        | args[5]
-                        | args[6]
-                        | args[7])
-                        > u32::MAX as u64
-                {
-                    return Err(failure(
-                        ::polytime_runtime::ErrorKind::InvalidArgument,
-                        function,
-                        pc,
-                    ));
-                }
-                None
-            } else {
-                if !self.supports(id) {
-                    return Err(failure(
-                        ::polytime_runtime::ErrorKind::UnsupportedSyscall,
-                        function,
-                        pc,
-                    ));
-                }
-                let descriptor = syscall::by_id(id as u8).ok_or_else(|| {
-                    failure(
-                        ::polytime_runtime::ErrorKind::UnsupportedSyscall,
-                        function,
-                        pc,
-                    )
-                })?;
-                if args.len() != descriptor.params().len()
-                    || descriptor
-                        .params()
-                        .iter()
-                        .zip(args)
-                        .any(|(param, value)| !value_matches(*param, *value))
-                {
-                    return Err(failure(
-                        ::polytime_runtime::ErrorKind::InvalidArgument,
-                        function,
-                        pc,
-                    ));
-                }
-                Some(descriptor)
-            };
+        let descriptor = if direct_epipe_result {
+            if !self.abi.supports(id) {
+                return Err(failure(
+                    ::polytime_runtime::ErrorKind::UnsupportedSyscall,
+                    function,
+                    pc,
+                ));
+            }
+            if args.len() != 3 {
+                return Err(failure(
+                    ::polytime_runtime::ErrorKind::InvalidArgument,
+                    function,
+                    pc,
+                ));
+            }
+            None
+        } else if id == Id::EpipeSpawnRaw {
+            if !self.abi.supports(id) {
+                return Err(failure(
+                    ::polytime_runtime::ErrorKind::UnsupportedSyscall,
+                    function,
+                    pc,
+                ));
+            }
+            if args.len() != 8
+                || (args[0] | args[1] | args[3] | args[5] | args[6] | args[7])
+                    > u32::MAX as u64
+            {
+                return Err(failure(
+                    ::polytime_runtime::ErrorKind::InvalidArgument,
+                    function,
+                    pc,
+                ));
+            }
+            None
+        } else {
+            if !self.supports(id) {
+                return Err(failure(
+                    ::polytime_runtime::ErrorKind::UnsupportedSyscall,
+                    function,
+                    pc,
+                ));
+            }
+            let descriptor = syscall::by_id(id as u8).ok_or_else(|| {
+                failure(
+                    ::polytime_runtime::ErrorKind::UnsupportedSyscall,
+                    function,
+                    pc,
+                )
+            })?;
+            if args.len() != descriptor.params().len()
+                || descriptor
+                    .params()
+                    .iter()
+                    .zip(args)
+                    .any(|(param, value)| !value_matches(*param, *value))
+            {
+                return Err(failure(
+                    ::polytime_runtime::ErrorKind::InvalidArgument,
+                    function,
+                    pc,
+                ));
+            }
+            Some(descriptor)
+        };
         // SAFETY: `supports` returned true above on this provider in this
         // synchronous call. Argument validation is pure and neither
         // changes the provider nor leaves the current execution context.
@@ -341,6 +335,7 @@ where
     portable_host_override!();
 }
 
+#[cfg(feature = "guard-verify")]
 fn validate_inventory() -> CoreResult<()> {
     for (index, id) in CORE_IDS.iter().copied().enumerate() {
         if syscall::by_id(id as u8).is_none() || CORE_IDS[..index].contains(&id)
@@ -482,7 +477,10 @@ mod tests {
         let error = host
             .call(Id::RuntimeCurrentId, &[0], &mut memory, 5, 6)
             .unwrap_err();
-        assert_eq!(error.kind(), ::polytime_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(
+            error.kind(),
+            ::polytime_runtime::ErrorKind::InvalidArgument
+        );
         let error = host
             .call(
                 Id::RuntimeAbort,
@@ -492,11 +490,17 @@ mod tests {
                 7,
             )
             .unwrap_err();
-        assert_eq!(error.kind(), ::polytime_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(
+            error.kind(),
+            ::polytime_runtime::ErrorKind::InvalidArgument
+        );
         let error = host
             .call(Id::PipeReadRaw, &[0, 0, 0, 0, 2], &mut memory, 5, 8)
             .unwrap_err();
-        assert_eq!(error.kind(), ::polytime_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(
+            error.kind(),
+            ::polytime_runtime::ErrorKind::InvalidArgument
+        );
         assert!(host.abi().calls.is_empty());
     }
 
@@ -512,13 +516,19 @@ mod tests {
         let error = host
             .call(Id::RuntimeCurrentId, &[], &mut memory, 5, 9)
             .unwrap_err();
-        assert_eq!(error.kind(), ::polytime_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(
+            error.kind(),
+            ::polytime_runtime::ErrorKind::InvalidArgument
+        );
 
         host.abi_mut().result = Some(1);
         let error = host
             .call(Id::RuntimeCurrentWake, &[], &mut memory, 5, 10)
             .unwrap_err();
-        assert_eq!(error.kind(), ::polytime_runtime::ErrorKind::InvalidArgument);
+        assert_eq!(
+            error.kind(),
+            ::polytime_runtime::ErrorKind::InvalidArgument
+        );
     }
 
     #[test]

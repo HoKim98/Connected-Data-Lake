@@ -2,8 +2,8 @@
 # Global Settings
 # =============================================================================
 
-profile = "dist"  # Includes one of the default files in src/bootstrap/defaults
-change-id = 99999
+profile = "dist"     # Includes one of the default files in src/bootstrap/defaults
+change-id = "ignore"
 
 [build]
 
@@ -18,7 +18,18 @@ build-dir = "build"
 # Defaults to `host`. If you set this explicitly, you likely want to add all
 # host triples to this list as well in order for those host toolchains to be
 # able to compile programs for their native target.
-target = ["x86_64-unknown-linux-gnu", "wasm32-wasip2", "wasm32-wasip2-edma"]
+target = [
+    "polyasm-unknown-unknown",
+    "wasm32-wasip2",
+    "x86_64-unknown-linux-gnu",
+]
+
+[rust]
+
+# `polyasm-unknown-unknown` names Cranelift as its codegen backend, so the
+# stage's sysroot has to carry that backend or every probe of the target fails
+# before it can report anything.
+codegen-backends = ["cranelift", "llvm"]
 
 [target.wasm32-wasip2]
 

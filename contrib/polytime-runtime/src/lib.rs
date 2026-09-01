@@ -1,7 +1,8 @@
-#![feature(core_float_math)]
 #![no_std]
 #[cfg(all(feature = "runtime-interpreter", feature = "runtime-jit"))]
-compile_error!("polytime-runtime accepts exactly one of `interpreter` and `jit`");
+compile_error!(
+    "polytime-runtime accepts exactly one of `interpreter` and `jit`"
+);
 ::polyasm_format::polyasm_supported_host! {
     all(any(feature = "compiler-cranelift", feature = "host-pinned-memory")) not()
     compile_error!(
@@ -48,38 +49,8 @@ mod verilog;
 }
 #[cfg(feature = "compiler-wasm")]
 mod wasm;
-pub(crate) use ::polytime_portable::{error, fixed, syscall, value};
-#[cfg(feature = "compiler-graph")]
-pub use polytime_compiler::{
-    ActivationIdentity, ActivationTelemetrySample, CandidateAvailability,
-    DemandEvidence, GlobalPlacementEvidence, MeasuredDemandSnapshot,
-    MeasuredRegionCounter, MetricStream, ModuleId, RegionTelemetryIdentity,
-    RegionTelemetrySample, Workload, WorkloadGeometry,
-    environment::PlacementEnvironment,
-};
 #[cfg(feature = "runtime-interpreter")]
 pub use self::interpreter::Interpreter;
-pub use self::{
-    direct::{
-        DirectHost, DirectTransfer, TransferDescriptor, TransferDirection,
-    },
-    error::{Error, ErrorKind, Result},
-    fixed::{FixedMemory, GuestMemory, MemoryLayout},
-    loopback::LoopbackHost,
-    memory::{DefaultMemory, LINEAR_MEMORY_BASE, LinearMemory, PAGE_SIZE},
-    portable::{
-        HostAdapter as PortableHostAdapter,
-        PORTABLE_MAX_MEMORY_PAGES,
-        PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES, PolytimeWork,
-        PolytimeWorkTemplate, PolytimeWorkModule, PortableArtifact,
-        PortableGuestMemory, PortableHost, PortableInstance, PortableLane,
-        UnsupportedPortableHost, WorkHost,
-    },
-    syscall::{Host, SyscallBuffer, SyscallRequest, UnsupportedHost},
-    value::Value,
-};
-#[cfg(feature = "runtime-jit")]
-pub use ::polytime_jit::portable::native::set_inline_instruction_limit as set_jit_inline_instruction_limit;
 #[cfg(feature = "compiler-graph")]
 pub use self::{
     auto::{
@@ -110,6 +81,35 @@ pub use self::{
         WasmArtifact, WasmExecutionProfile, WasmMemoryProtection,
         WasmProtectionPlan,
     },
+};
+pub use self::{
+    direct::{
+        DirectHost, DirectTransfer, TransferDescriptor, TransferDirection,
+    },
+    error::{Error, ErrorKind, Result},
+    fixed::{FixedMemory, GuestMemory, MemoryLayout},
+    loopback::LoopbackHost,
+    memory::{DefaultMemory, LINEAR_MEMORY_BASE, LinearMemory, PAGE_SIZE},
+    portable::{
+        HostAdapter as PortableHostAdapter, PORTABLE_MAX_MEMORY_PAGES,
+        PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES, PolytimeWork,
+        PolytimeWorkModule, PolytimeWorkTemplate, PortableArtifact,
+        PortableGuestMemory, PortableHost, PortableInstance, PortableLane,
+        UnsupportedPortableHost, WorkHost,
+    },
+    syscall::{Host, SyscallBuffer, SyscallRequest, UnsupportedHost},
+    value::Value,
+};
+#[cfg(feature = "runtime-jit")]
+pub use ::polytime_jit::portable::native::LoweringOptions as JitLoweringOptions;
+pub(crate) use ::polytime_portable::{error, fixed, syscall, value};
+#[cfg(feature = "compiler-graph")]
+pub use polytime_compiler::{
+    ActivationIdentity, ActivationTelemetrySample, CandidateAvailability,
+    DemandEvidence, GlobalPlacementEvidence, MeasuredDemandSnapshot,
+    MeasuredRegionCounter, MetricStream, ModuleId, RegionTelemetryIdentity,
+    RegionTelemetrySample, Workload, WorkloadGeometry,
+    environment::PlacementEnvironment,
 };
 ::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
     pub use self::memory::PinnedMemory;

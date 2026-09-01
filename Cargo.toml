@@ -25,6 +25,7 @@ members = [
     "contrib/demo-guest-epipe-fs",
     "contrib/demo-guest-io-race",
     "contrib/demo-guest-sleep",
+    "contrib/demo-guest-yield",
     "contrib/epipe-state-model",
     "contrib/epipe-wasm-guest",
     "contrib/fio-ioengine",
@@ -103,8 +104,9 @@ version = "0.0.0" # A placeholder
 blocks_in_conditions = "allow" # opentelemetry tracing macro would be noisy
 
 [workspace.lints.rust]
-unexpected_cfgs = { level = "allow", check-cfg = [
+unexpected_cfgs = { level = "warn", check-cfg = [
     'cfg(target_abi, values("polyasm"))',
+    'cfg(target_pointer_width, values("128"))',
 ] }
 
 [workspace.dependencies]

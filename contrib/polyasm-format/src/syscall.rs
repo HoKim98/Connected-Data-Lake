@@ -31,6 +31,7 @@ const RET_SOCKET_READ: &[AbiParam] = &[I32, I32, I32, I64, I8_U];
 const RET_SOCKET_WRITE: &[AbiParam] = &[I32, I32, I32, I64, I8_U];
 const RET_EPIPE_COMMAND: &[AbiParam] = &[I32, I32, I64];
 const RET_RANDOM_FILL: &[AbiParam] = &[I32, I32, I64];
+const RET_SLEEP: &[AbiParam] = &[I32, I64, I32];
 
 /// A stable host operation embedded directly in PolyASM/native instructions.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -66,6 +67,7 @@ pub enum Id {
     FilesystemFsync = 69,
     FilesystemRmdirRaw = 70,
     FilesystemStreamListdirRaw = 80,
+    TimeSleepRaw = 98,
     ClockWallClockNowRaw = 96,
     ClockFillRandomRaw = 97,
     EpipeRunHostRaw = 112,
@@ -109,6 +111,7 @@ impl Id {
             70 => Self::FilesystemRmdirRaw,
             80 => Self::FilesystemStreamListdirRaw,
             96 => Self::ClockWallClockNowRaw,
+            98 => Self::TimeSleepRaw,
             97 => Self::ClockFillRandomRaw,
             112 => Self::EpipeRunHostRaw,
             113 => Self::EpipeHostSubmit,
@@ -207,6 +210,7 @@ descriptors! {
     FilesystemRmdirRaw, "wasm-direct::interface::filesystem::rmdir-raw", RET_PATH, I32_RESULT, 0b11;
     FilesystemStreamListdirRaw, "wasm-direct::interface::filesystem-stream::listdir-raw", RET_PATH, I32_RESULT, 0b11;
     ClockWallClockNowRaw, "wasm-direct::interface::clock::wall-clock-now-raw", RET, I32_RESULT, 0b1;
+    TimeSleepRaw, "wasm-direct::interface::time::sleep-raw", RET_SLEEP, I32_RESULT, 0b1;
     ClockFillRandomRaw, "wasm-direct::interface::clock::fill-random-raw", RET_RANDOM_FILL, I32_RESULT, 0b11;
     EpipeRunHostRaw, "wasm-direct::interface::e-pipe::run-host-raw", RET_EPIPE_COMMAND, I32_RESULT, 0b11;
     EpipeHostSubmit, "epipe_host::submit", EIGHT_I64, I64_RESULT, 0b0;

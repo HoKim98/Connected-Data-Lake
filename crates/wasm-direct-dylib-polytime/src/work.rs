@@ -121,8 +121,7 @@ impl PolytimeWorkTemplate {
         match self.template.instantiate() {
             Ok(work) => Ok(PolytimeWork(work)),
             Err(error) => {
-                #[cfg(feature = "tracing")]
-                ::tracing::debug!("Polytime refused an instantiation: {error}");
+                ::std::eprintln!("jit refused: {error}");
                 map_result(Err(error))
             }
         }

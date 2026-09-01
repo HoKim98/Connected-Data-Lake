@@ -23,6 +23,8 @@ workspace = true
 default = []
 std = ["polytime-portable/std"]
 
+clap = ["polytime-jit?/clap"]
+
 compiler-auto = ["compiler-graph"]
 compiler-cranelift = [
     "compiler-graph",

@@ -18,6 +18,8 @@ version = { workspace = true }
 workspace = true
 
 [features]
+clap = ["dep:clap"]
+
 guard = [
     "guard-arithmetic",
     "guard-bounds",
@@ -38,6 +40,11 @@ guard-scrub = []
 guard-stat = []
 
 [dependencies]
+clap = { workspace = true, optional = true, features = [
+    "derive",
+    "env",
+    "std",
+] }
 cranelift-codegen = { workspace = true, features = ["core", "x86"] }
 cranelift-frontend = { workspace = true, features = ["core"] }
 object = { workspace = true, features = ["write_core", "elf"] }
