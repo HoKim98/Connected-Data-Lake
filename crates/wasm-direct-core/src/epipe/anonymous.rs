@@ -102,10 +102,7 @@ impl AnonymousNodeInstance {
 
     /// Consumes the given `srcs` nodes with `T`, yielding the node's output.
     #[inline]
-    pub fn call<T>(
-        template: T::Template,
-        srcs: [Self; T::NUM_SRCS],
-    ) -> Self
+    pub fn call<T>(template: T::Template, srcs: [Self; T::NUM_SRCS]) -> Self
     where
         T: StaticElement + 'static,
         [(); T::NUM_SRCS]:,

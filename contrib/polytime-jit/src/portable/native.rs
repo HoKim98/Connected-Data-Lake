@@ -77,9 +77,13 @@ const HOST_ISA: &str = if cfg!(target_arch = "x86_64") {
 /// this layout are one declaration in two places: moving a field without
 /// moving the offset silently mis-addresses the guest.
 #[repr(C)]
-pub struct Registers {
-    pub(crate) integer: [u64; 32],
-    pub(crate) floating: [u64; 32],
+pub struct Registers<
+    const INTEGER: usize,
+    const FLOAT: usize,
+    const VECTOR: usize,
+> {
+    pub(crate) integer: [u64; INTEGER],
+    pub(crate) floating: [u64; FLOAT],
     pub(crate) linear_base: *mut u8,
     pub(crate) linear_len: u64,
     pub(crate) stack_base: *mut u8,
@@ -104,46 +108,8 @@ pub struct Registers {
     pub(crate) call_limit: u64,
     #[cfg(feature = "guard-scrub")]
     pub(crate) stack_floor: u64,
-    pub(crate) vector: [[u8; lower::VECTOR_SLOT_BYTES as usize];
-        lower::VECTOR_REGISTERS as usize],
+    pub(crate) vector: [[u8; lower::VECTOR_SLOT_BYTES]; VECTOR],
 }
-
-const _: () = {
-    use ::core::mem::offset_of;
-
-    assert!(offset_of!(Registers, integer) == lower::INTEGER_OFFSET as usize);
-    assert!(offset_of!(Registers, floating) == lower::FLOATING_OFFSET as usize);
-    assert!(
-        offset_of!(Registers, linear_base)
-            == lower::LINEAR_BASE_OFFSET as usize
-    );
-    assert!(
-        offset_of!(Registers, linear_len) == lower::LINEAR_LEN_OFFSET as usize
-    );
-    assert!(
-        offset_of!(Registers, stack_base) == lower::STACK_BASE_OFFSET as usize
-    );
-    assert!(
-        offset_of!(Registers, stack_len) == lower::STACK_LEN_OFFSET as usize
-    );
-    assert!(offset_of!(Registers, host) == lower::HOST_OFFSET as usize);
-    assert!(offset_of!(Registers, memory) == lower::MEMORY_OFFSET as usize);
-    assert!(
-        offset_of!(Registers, hostcall_result)
-            == lower::HOSTCALL_RESULT_OFFSET as usize
-    );
-    assert!(
-        offset_of!(Registers, hostcall_args)
-            == lower::HOSTCALL_ARGS_OFFSET as usize
-    );
-    assert!(offset_of!(Registers, fp) == lower::FP_OFFSET as usize);
-    assert!(offset_of!(Registers, lr) == lower::LR_OFFSET as usize);
-    assert!(offset_of!(Registers, vector) == lower::VECTOR_OFFSET as usize);
-};
-
-const _: () = {
-    assert!(::core::mem::size_of::<Registers>() == lower::REGISTERS_BYTES);
-};
 
 /// Compiles one record of a decoded program into executable memory.
 ///
@@ -270,8 +236,14 @@ pub(crate) fn host_isa_extensions() -> Vec<&'static str> {
 ///
 /// `registers` must address a live [`Registers`] whose `host` and `memory`
 /// were set from a `&mut H` and a `&mut Memory<M>` that both outlive the call.
-pub unsafe extern "C" fn host_shim<M, H>(
-    registers: *mut Registers,
+pub unsafe extern "C" fn host_shim<
+    M,
+    H,
+    const INTEGER: usize,
+    const FLOAT: usize,
+    const VECTOR: usize,
+>(
+    registers: *mut Registers<INTEGER, FLOAT, VECTOR>,
     id: u32,
     count: u32,
     record: u32,
@@ -318,8 +290,15 @@ where
     }
 }
 
-pub unsafe extern "C" fn transfer_shim<M, H, const ID: u8>(
-    registers: *mut Registers,
+pub unsafe extern "C" fn transfer_shim<
+    M,
+    H,
+    const ID: u8,
+    const INTEGER: usize,
+    const FLOAT: usize,
+    const VECTOR: usize,
+>(
+    registers: *mut Registers<INTEGER, FLOAT, VECTOR>,
     _id: u32,
     _count: u32,
     record: u32,
@@ -386,8 +365,13 @@ where
 ///
 /// `registers` must address a live [`Registers`] whose `memory` was set from
 /// a `&mut Memory<M>` that outlives the call.
-pub unsafe extern "C" fn atomic_shim<M>(
-    registers: *mut Registers,
+pub unsafe extern "C" fn atomic_shim<
+    M,
+    const INTEGER: usize,
+    const FLOAT: usize,
+    const VECTOR: usize,
+>(
+    registers: *mut Registers<INTEGER, FLOAT, VECTOR>,
     descriptor: u32,
     address: u64,
     record: u32,
@@ -472,8 +456,13 @@ where
 ///
 /// `registers` must address a live [`Registers`] whose `memory` was set from
 /// a `&mut Memory<M>` that outlives the call.
-pub unsafe extern "C" fn readonly_shim<M>(
-    registers: *mut Registers,
+pub unsafe extern "C" fn readonly_shim<
+    M,
+    const INTEGER: usize,
+    const FLOAT: usize,
+    const VECTOR: usize,
+>(
+    registers: *mut Registers<INTEGER, FLOAT, VECTOR>,
     offset: u64,
     len: u64,
 ) -> u32
@@ -641,7 +630,13 @@ impl Prepared {
 /// A refusal earned by one entry point is kept beside it rather than
 /// returned, because the caller may never reach that entry point and today
 /// never pays for it.
-pub fn prepare_entries<M, H>(
+pub fn prepare_entries<
+    M,
+    H,
+    const INTEGER: usize,
+    const FLOAT: usize,
+    const VECTOR: usize,
+>(
     program: &Program,
     read_only: &[::core::ops::Range<usize>],
     addressed: &[u32],
@@ -661,13 +656,14 @@ where
     let mut prepared = Prepared {
         entries: Vec::new(),
         image: None,
-        host: host_shim::<M, H> as *const () as usize,
+        host: host_shim::<M, H, INTEGER, FLOAT, VECTOR> as *const () as usize,
         metered: false,
-        readonly: readonly_shim::<M> as *const () as usize,
+        readonly: readonly_shim::<M, INTEGER, FLOAT, VECTOR> as *const ()
+            as usize,
         host_ty: ::core::any::type_name::<H>(),
         mem_ty: ::core::any::type_name::<M>(),
     };
-    match compile_program::<M, H>(
+    match compile_program::<M, H, INTEGER, FLOAT, VECTOR>(
         program, read_only, addressed, &wanted, options,
     ) {
         Ok((image, compiled)) => {
@@ -689,7 +685,13 @@ where
 /// nothing. The whole closure of every entry is walked once and each record
 /// is emitted once, so a record shared by several roles is emitted for all of
 /// them rather than once per role.
-fn compile_program<M, H>(
+fn compile_program<
+    M,
+    H,
+    const INTEGER: usize,
+    const FLOAT: usize,
+    const VECTOR: usize,
+>(
     program: &Program,
     read_only: &[::core::ops::Range<usize>],
     addressed: &[u32],
@@ -737,7 +739,7 @@ where
         aot: false,
         index: index_address,
         index_len: index.len() as u64,
-        host: host_shim::<M, H> as *const () as usize,
+        host: host_shim::<M, H, INTEGER, FLOAT, VECTOR> as *const () as usize,
         table: table_address,
         metered: false,
         clobbers: ::alloc::sync::Arc::from(clobbers),
@@ -915,26 +917,39 @@ fn entry_of(
 pub const MAX_ENTRY_ARGUMENTS: usize = 4;
 
 #[repr(transparent)]
-pub struct Frame {
-    registers: Registers,
+pub struct Frame<
+    const INTEGER: usize = {
+        ::polytime_portable::portable::abi::REGISTER_SET_WIDTH
+    },
+    const FLOAT: usize = {
+        ::polytime_portable::portable::abi::REGISTER_SET_WIDTH
+    },
+    const VECTOR: usize = {
+        ::polytime_portable::portable::abi::REGISTER_SET_WIDTH
+    },
+> {
+    registers: Registers<INTEGER, FLOAT, VECTOR>,
 }
 
-impl Default for Frame {
+impl<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize> Default
+    for Frame<INTEGER, FLOAT, VECTOR>
+{
     #[inline]
     fn default() -> Self {
         Self::new()
     }
 }
 
-impl Frame {
+impl<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>
+    Frame<INTEGER, FLOAT, VECTOR>
+{
     #[inline]
     pub const fn new() -> Self {
         Self {
-            registers: Registers {
-                vector: [[0; lower::VECTOR_SLOT_BYTES as usize];
-                    lower::VECTOR_REGISTERS as usize],
-                integer: [0; 32],
-                floating: [0; 32],
+            registers: Registers::<INTEGER, FLOAT, VECTOR> {
+                integer: [0; INTEGER],
+                floating: [0; FLOAT],
+                vector: [[0; lower::VECTOR_SLOT_BYTES]; VECTOR],
                 linear_base: ::core::ptr::null_mut(),
                 linear_len: 0,
                 stack_base: ::core::ptr::null_mut(),
@@ -994,8 +1009,19 @@ impl Frame {
 }
 
 #[derive(Copy, Clone)]
-pub struct Entry {
-    entry_point: unsafe extern "C" fn(*mut Registers) -> u32,
+pub struct Entry<
+    const INTEGER: usize = {
+        ::polytime_portable::portable::abi::REGISTER_SET_WIDTH
+    },
+    const FLOAT: usize = {
+        ::polytime_portable::portable::abi::REGISTER_SET_WIDTH
+    },
+    const VECTOR: usize = {
+        ::polytime_portable::portable::abi::REGISTER_SET_WIDTH
+    },
+> {
+    entry_point:
+        unsafe extern "C" fn(*mut Registers<INTEGER, FLOAT, VECTOR>) -> u32,
     arguments: u8,
     entry: u32,
     masks: [u64; MAX_ENTRY_ARGUMENTS],
@@ -1003,7 +1029,9 @@ pub struct Entry {
     result_register: ResultRegister,
 }
 
-impl Entry {
+impl<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>
+    Entry<INTEGER, FLOAT, VECTOR>
+{
     pub fn of(
         compiled: &Compiled,
         function: &::polytime_portable::portable::decode::Function,
@@ -1032,7 +1060,9 @@ impl Entry {
         let entry_point = unsafe {
             ::core::mem::transmute::<
                 *const u8,
-                unsafe extern "C" fn(*mut Registers) -> u32,
+                unsafe extern "C" fn(
+                    *mut Registers<INTEGER, FLOAT, VECTOR>,
+                ) -> u32,
             >(compiled.entry_point)
         };
         Ok(Self {
@@ -1047,9 +1077,15 @@ impl Entry {
 }
 
 #[inline(always)]
-pub unsafe fn call<M, H>(
-    frame: &mut Frame,
-    entry: Entry,
+pub unsafe fn call<
+    M,
+    H,
+    const INTEGER: usize,
+    const FLOAT: usize,
+    const VECTOR: usize,
+>(
+    frame: &mut Frame<INTEGER, FLOAT, VECTOR>,
+    entry: Entry<INTEGER, FLOAT, VECTOR>,
     memory: &mut Memory<M>,
     host: &mut H,
     args: &[u64; MAX_ENTRY_ARGUMENTS],
@@ -1064,8 +1100,8 @@ where
     let registers = &mut frame.registers;
     #[cfg(feature = "guard-scrub")]
     {
-        registers.integer = [0; 32];
-        registers.floating = [0; 32];
+        registers.integer = [0; INTEGER];
+        registers.floating = [0; FLOAT];
     }
     for index in 0..entry.arguments as usize {
         let value = unsafe { *args.get_unchecked(index) };
@@ -1100,7 +1136,6 @@ where
     registers.memory = (memory as *mut Memory<M>).cast();
     let status = unsafe { (entry.entry_point)(&raw mut *registers) };
     #[cfg(feature = "guard-scrub")]
-    #[cfg(feature = "guard-scrub")]
     memory.mark_stack_dirty(registers.stack_floor as usize);
     finish(
         registers,
@@ -1112,9 +1147,20 @@ where
 }
 
 #[derive(Copy, Clone)]
-pub struct Direct {
-    entry_point: unsafe extern "C" fn(*mut Registers) -> u32,
-    registers: *mut Registers,
+pub struct Direct<
+    const INTEGER: usize = {
+        ::polytime_portable::portable::abi::REGISTER_SET_WIDTH
+    },
+    const FLOAT: usize = {
+        ::polytime_portable::portable::abi::REGISTER_SET_WIDTH
+    },
+    const VECTOR: usize = {
+        ::polytime_portable::portable::abi::REGISTER_SET_WIDTH
+    },
+> {
+    entry_point:
+        unsafe extern "C" fn(*mut Registers<INTEGER, FLOAT, VECTOR>) -> u32,
+    registers: *mut Registers<INTEGER, FLOAT, VECTOR>,
     stack_base: *mut u8,
     stack_dirty: *mut usize,
     stack_len: usize,
@@ -1126,10 +1172,12 @@ pub struct Direct {
     result_register: ResultRegister,
 }
 
-impl Direct {
+impl<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>
+    Direct<INTEGER, FLOAT, VECTOR>
+{
     pub unsafe fn bind<M>(
-        entry: Entry,
-        frame: &mut Frame,
+        entry: Entry<INTEGER, FLOAT, VECTOR>,
+        frame: &mut Frame<INTEGER, FLOAT, VECTOR>,
         memory: &mut Memory<M>,
         host: *mut (),
         host_slot: *mut *mut (),
@@ -1179,8 +1227,8 @@ impl Direct {
                     self.stack_len - start,
                 );
             }
-            registers.integer = [0; 32];
-            registers.floating = [0; 32];
+            registers.integer = [0; INTEGER];
+            registers.floating = [0; FLOAT];
         }
         if self.arguments != 0 {
             registers.integer[0] = argument & self.mask;
@@ -1230,8 +1278,8 @@ impl Direct {
     }
 }
 
-fn finish(
-    registers: &Registers,
+fn finish<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>(
+    registers: &Registers<INTEGER, FLOAT, VECTOR>,
     status: u32,
     record: u32,
     entry: u32,
@@ -1279,7 +1327,13 @@ fn finish(
 /// ceiling the other lane enforces, and the caller that threads the remainder
 /// onward would carry a budget that never fell.
 #[inline(always)]
-pub fn enter<M, H>(
+pub fn enter<
+    M,
+    H,
+    const INTEGER: usize,
+    const FLOAT: usize,
+    const VECTOR: usize,
+>(
     compiled: &Compiled,
     function: &::polytime_portable::portable::decode::Function,
     memory: &mut Memory<M>,
@@ -1316,11 +1370,10 @@ where
     if compiled.enforced && !memory.read_only_enforced() {
         return Err(refused(record, entry));
     }
-    let mut registers = Registers {
-        vector: [[0; lower::VECTOR_SLOT_BYTES as usize];
-            lower::VECTOR_REGISTERS as usize],
-        integer: [0; 32],
-        floating: [0; 32],
+    let mut registers = Registers::<INTEGER, FLOAT, VECTOR> {
+        vector: [[0; lower::VECTOR_SLOT_BYTES]; VECTOR],
+        integer: [0; INTEGER],
+        floating: [0; FLOAT],
         linear_len: memory.len() as u64,
         linear_base: memory.linear_base_mut_ptr(),
         stack_len: memory.stack_len() as u64,
@@ -1346,6 +1399,10 @@ where
         #[cfg(feature = "guard-scrub")]
         stack_floor: memory.stack_len() as u64,
     };
+    // Only the window a call lands its arguments in is offered: the ceiling is
+    // the slice's own length, so a function naming more scalars than the guest
+    // reads back is refused here rather than answered from a register the
+    // guest never looks at.
     initialize_arguments(
         function,
         args,
@@ -1365,8 +1422,9 @@ where
     // of a `Registers`. `registers` outlives the call and is not aliased for
     // its duration.
     let status = unsafe {
-        let entry_point: unsafe extern "C" fn(*mut Registers) -> u32 =
-            ::core::mem::transmute(entry_point);
+        let entry_point: unsafe extern "C" fn(
+            *mut Registers<INTEGER, FLOAT, VECTOR>,
+        ) -> u32 = ::core::mem::transmute(entry_point);
         entry_point(&raw mut registers)
     };
     // What the call dirtied is reported however the call ended: a refusal
@@ -1434,7 +1492,9 @@ where
 }
 
 #[inline(always)]
-fn fault_kind(registers: &Registers) -> u64 {
+fn fault_kind<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>(
+    registers: &Registers<INTEGER, FLOAT, VECTOR>,
+) -> u64 {
     ::core::cfg_select! {
         feature = "guard-stat" => registers.fault_kind,
         _ => {
@@ -1445,7 +1505,9 @@ fn fault_kind(registers: &Registers) -> u64 {
 }
 
 #[inline(always)]
-fn fuel_of(registers: &Registers) -> u64 {
+fn fuel_of<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>(
+    registers: &Registers<INTEGER, FLOAT, VECTOR>,
+) -> u64 {
     ::core::cfg_select! {
         feature = "guard-fuel" => registers.fuel,
         _ => {

@@ -248,10 +248,10 @@ pub mod board;
 pub mod container;
 pub mod error;
 pub mod executable;
-pub mod limits;
 #[cfg(any(feature = "compiler-private", test))]
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod interchange;
+pub mod limits;
 mod section;
 pub mod syscall;
 pub mod work;

@@ -333,7 +333,10 @@ fn zero_demand_kernel_selection_is_retained_but_never_prepared_or_run() {
     assert_eq!(begun_kernel_regions.get(), 0);
     assert_eq!(preparations.get(), 0);
     assert_eq!(retained_kernel_regions.get(), 0);
-    assert_eq!(executor.invoke_entry_owned(&[]).unwrap(), vec![Value::u32(42)]);
+    assert_eq!(
+        executor.invoke_entry_owned(&[]).unwrap(),
+        vec![Value::u32(42)]
+    );
     assert_eq!(
         executor.region_executions()[0].fallback_engine,
         Some(FallbackEngine::PolytimeMachine),
@@ -547,7 +550,10 @@ fn bootstrap_reachability_is_canonical_bound_and_omissions_fail_closed() {
     assert_eq!(complete_independent[0].visits, 1);
     assert!(complete_independent[0].ready);
     assert!(complete_independent[0].scope.is_some());
-    assert_eq!(complete.invoke_owned(independent, &[]), Ok(vec![Value::i64(9)]));
+    assert_eq!(
+        complete.invoke_owned(independent, &[]),
+        Ok(vec![Value::i64(9)])
+    );
 }
 
 #[test]

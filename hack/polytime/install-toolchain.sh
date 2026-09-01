@@ -33,9 +33,7 @@ timeout 300 rustup toolchain link "$TOOLCHAIN" "$STAGE_ROOT"
 printf 'link_exit\t%s\n' "$?"
 printf 'installed_rustc\t'
 timeout 60 ls -la --time-style=+%m-%d.%H:%M "$STAGE_ROOT/bin/rustc"
-printf 'host_libs\t'
-timeout 60 ls "$STAGE_ROOT/lib/rustlib/x86_64-unknown-linux-gnu/lib" | wc -l
-printf 'sysroot_libs\t'
-timeout 60 ls "$STAGE_ROOT/lib/rustlib/$TARGET/lib" | wc -l
+printf 'host_libs\t%s\n' "$(timeout 60 ls "$STAGE_ROOT/lib/rustlib/x86_64-unknown-linux-gnu/lib" | wc -l)"
+printf 'sysroot_libs\t%s\n' "$(timeout 60 ls "$STAGE_ROOT/lib/rustlib/$TARGET/lib" | wc -l)"
 timeout 300 "$STAGE_ROOT/bin/rustc" --target "$TARGET" --print cfg | grep -E '^target_(arch|abi)='
 printf 'verify_exit\t%s\n' "$?"

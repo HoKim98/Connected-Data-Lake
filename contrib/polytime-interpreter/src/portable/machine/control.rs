@@ -1,12 +1,11 @@
 use ::polytime_portable::portable::abi::initialize_arguments;
 
 use super::{
-    ErrorKind, FixedMemory, Instruction, Limits, Memory, PortableHost,
-    Program, Result,
-    primary_index,
+    ErrorKind, FixedMemory, Instruction, Limits, Memory, PortableHost, Program,
+    Result, primary_index,
     state::{
-        LINK_REGISTER_SENTINEL, Machine, ResultRegister, STACK_POINTER,
-        failure, target,
+        FLOATING_REGISTERS, INTEGER_REGISTERS, LINK_REGISTER_SENTINEL, Machine,
+        ResultRegister, STACK_POINTER, failure, target,
     },
 };
 
@@ -39,8 +38,8 @@ where
                 failure(ErrorKind::InvalidArgument, u32::MAX, entry)
             })?;
         let result_register = ResultRegister::of(function, entry)?;
-        let mut floating = [0; 32];
-        let mut registers = [0; 32];
+        let mut floating = [0; FLOATING_REGISTERS];
+        let mut registers = [0; INTEGER_REGISTERS];
         initialize_arguments(
             function,
             args,
@@ -99,9 +98,8 @@ where
             self.ip = instruction.next_index;
             if self.execute(function, instruction)? {
                 self.memory.check_identity(function, instruction.pc)?;
-                let result = self
-                    .result_register
-                    .read(&self.registers, &self.floating);
+                let result =
+                    self.result_register.read(&self.registers, &self.floating);
                 return Ok((result, self.fuel));
             }
         }

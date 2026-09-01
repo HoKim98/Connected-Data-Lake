@@ -317,8 +317,14 @@ impl PortableArtifact {
                 .ok_or_else(|| unprepared(record, entry))?
                 .as_ref()
                 .map_err(|error| *error)?;
-            return ::polytime_jit::portable::native::enter(
-                compiled, function, memory, &mut host, entry, args,
+            return ::polytime_jit::portable::native::enter::<
+                _,
+                _,
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+            >(
+                compiled, function, memory, &mut host, entry, args
             );
         }
         #[cfg(not(feature = "runtime-jit"))]
@@ -413,6 +419,9 @@ impl PortableArtifact {
             ::polytime_jit::portable::native::prepare_entries::<
                 M,
                 HostAdapter<&mut H>,
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
             >(
                 &self.program,
                 &self.read_only,
@@ -554,7 +563,13 @@ where
                 .program
                 .function_by_record(compiled.record())
                 .ok_or_else(invalid)?;
-            return ::polytime_jit::portable::native::enter(
+            return ::polytime_jit::portable::native::enter::<
+                _,
+                _,
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+            >(
                 &compiled,
                 function,
                 &mut self.memory,
@@ -590,7 +605,13 @@ where
             starts.push(entry);
         }
         self.prepared = Some(::alloc::sync::Arc::new(
-            ::polytime_jit::portable::native::prepare_entries::<M, H>(
+            ::polytime_jit::portable::native::prepare_entries::<
+                M,
+                H,
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+                { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+            >(
                 &self.program,
                 self.memory.read_only_ranges(),
                 &self.addressed,

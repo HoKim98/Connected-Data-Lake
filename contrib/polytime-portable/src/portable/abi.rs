@@ -22,9 +22,25 @@ pub const LINK_REGISTER_SENTINEL: u32 = u32::MAX;
 pub const POINTER_BYTES: usize = 8;
 /// The integer register holding the guest stack pointer.
 pub const STACK_POINTER: usize = 30;
+/// How many registers one packed operand field can name in each bank.
+pub const REGISTER_SET_WIDTH: usize = u32::BITS as usize;
 
-pub const FLOAT_ARGUMENT_REGISTERS: usize = 16;
+/// How many integer arguments one call lands in registers.
+///
+/// Source: `compute_arg_locs` in cranelift-codegen
+/// `src/isa/pulley_shared/abi.rs`, which allocates x0 through `x_end = 14`
+/// and reserves x15 as the caller-saved register `ReturnCallIndirect` jumps
+/// through. The rule reads nothing about the host, so it is the same on every
+/// machine and inside every virtual machine.
 pub const INTEGER_ARGUMENT_REGISTERS: usize = 15;
+/// How many float arguments one call lands in registers.
+///
+/// Source: the same function, `f_end = 15`.
+pub const FLOAT_ARGUMENT_REGISTERS: usize = 16;
+/// How many vector arguments one call lands in registers.
+///
+/// Source: the same function, `v_end = 15`.
+pub const VECTOR_ARGUMENT_REGISTERS: usize = 16;
 
 /// Where one entered call leaves its result.
 #[derive(Copy, Clone, Debug)]
@@ -36,10 +52,7 @@ pub enum ResultRegister {
 
 impl ResultRegister {
     /// Classifies where one function's declared result is read back from.
-    pub fn of(
-        function: &Function,
-        entry: u32,
-    ) -> Result<Self> {
+    pub fn of(function: &Function, entry: u32) -> Result<Self> {
         match function.returns.as_slice() {
             [] => Ok(Self::None),
             [result] if normal_scalar(*result) => match result.ty() {
@@ -49,23 +62,23 @@ impl ResultRegister {
                 AbiType::F16 | AbiType::F32 | AbiType::F64 => {
                     Ok(Self::Float(result.ty()))
                 }
-                AbiType::I128 | AbiType::F128 => {
-                    Err(failure(ErrorKind::InvalidArgument, function.record, entry))
-                }
+                AbiType::I128 | AbiType::F128 => Err(failure(
+                    ErrorKind::InvalidArgument,
+                    function.record,
+                    entry,
+                )),
             },
-            _ => Err(failure(
-                ErrorKind::InvalidArgument,
-                function.record,
-                entry,
-            )),
+            _ => {
+                Err(failure(ErrorKind::InvalidArgument, function.record, entry))
+            }
         }
     }
 
     /// Reads this result out of the register file the call left behind.
-    pub fn read(
+    pub fn read<const INTEGER: usize, const FLOAT: usize>(
         self,
-        registers: &[u64; 32],
-        floating: &[u64; 32],
+        registers: &[u64; INTEGER],
+        floating: &[u64; FLOAT],
     ) -> u64 {
         match self {
             Self::None => 0,
@@ -75,11 +88,11 @@ impl ResultRegister {
     }
 }
 
-pub fn initialize_arguments(
+pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
     function: &Function,
     args: &[u64],
-    registers: &mut [u64; 32],
-    floating: &mut [u64; 32],
+    registers: &mut [u64; INTEGER],
+    floating: &mut [u64; FLOAT],
     entry: u32,
 ) -> Result<()> {
     if args.len() != function.params.len() {
@@ -136,10 +149,7 @@ pub fn initialize_arguments(
 }
 
 #[inline]
-pub fn canonical_argument(
-    ty: AbiType,
-    argument: u64,
-) -> u64 {
+pub fn canonical_argument(ty: AbiType, argument: u64) -> u64 {
     match ty {
         AbiType::I8 => argument as u8 as u64,
         AbiType::I16 | AbiType::F16 => argument as u16 as u64,
@@ -155,10 +165,6 @@ pub fn normal_scalar(param: AbiParam) -> bool {
 }
 
 #[inline]
-pub fn failure(
-    kind: ErrorKind,
-    function: u32,
-    pc: u32,
-) -> Error {
+pub fn failure(kind: ErrorKind, function: u32, pc: u32) -> Error {
     Error::new(kind, function, pc)
 }

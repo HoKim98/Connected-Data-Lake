@@ -68,10 +68,7 @@ const _: () = {
 /// compiled lane emits. Where it did not -- a guest whose grouped image would
 /// have reached past its own heap -- nothing is protected and the lane keeps
 /// its test.
-fn protect_read_only(
-    layout: MemoryLayout,
-    read_only: &[Range<usize>],
-) -> bool {
+fn protect_read_only(layout: MemoryLayout, read_only: &[Range<usize>]) -> bool {
     if read_only.is_empty() {
         return true;
     }
@@ -190,9 +187,8 @@ impl Drop for StackStore {
             return;
         };
         // SAFETY: this value owns the window and no borrow of it survives.
-        let _ = unsafe {
-            crate::virtual_memory::release_at(ptr.as_ptr(), *len)
-        };
+        let _ =
+            unsafe { crate::virtual_memory::release_at(ptr.as_ptr(), *len) };
     }
 }
 
@@ -203,9 +199,7 @@ impl Drop for StackStore {
 /// artifact. That is what lets one compilation be shared rather than repeated
 /// per instance.
 #[cfg(feature = "runtime-jit")]
-pub fn read_only_hull(
-    read_only: &[Range<usize>],
-) -> Option<Range<usize>> {
+pub fn read_only_hull(read_only: &[Range<usize>]) -> Option<Range<usize>> {
     Some(read_only.first()?.start..read_only.last()?.end)
 }
 
@@ -566,11 +560,7 @@ where
         Err(failure(ErrorKind::MemoryUnavailable, function, pc))
     }
 
-    pub fn check_identity(
-        &mut self,
-        function: u32,
-        pc: u32,
-    ) -> Result<()> {
+    pub fn check_identity(&mut self, function: u32, pc: u32) -> Result<()> {
         self.check_linear_identity(function, pc)?;
         // Only the PolyASM machine calls this, and it executes on the private
         // stack, so here the instance must both own that stack and still hold
@@ -638,9 +628,8 @@ where
         #[cfg(feature = "guard-scrub")]
         {
             let len = self.stack.len();
-            let start = self
-                .stack_dirty
-                .max(len.saturating_sub(STACK_RESET_WINDOW));
+            let start =
+                self.stack_dirty.max(len.saturating_sub(STACK_RESET_WINDOW));
             self.stack[start..].fill(0);
             self.stack_dirty = len;
         }
@@ -958,8 +947,7 @@ where
         pc: u32,
     ) -> Result<&mut [u8]> {
         if let Some(offset) = address.checked_sub(PORTABLE_STACK_BASE)
-            && let Some(range) =
-                offset_range(offset, len, self.stack.len())
+            && let Some(range) = offset_range(offset, len, self.stack.len())
         {
             self.stack_dirty = self.stack_dirty.min(range.start);
             return Ok(&mut self.stack[range]);

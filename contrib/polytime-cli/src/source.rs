@@ -617,7 +617,9 @@ mod tests {
         assert!(recovered.contains("pub fn polyasm_entry<M, H>"));
         assert!(recovered.contains("r0: u64"));
         assert!(recovered.contains("        r0,"));
-        assert!(recovered.contains(") -> polytime_runtime::Result<u32>\nwhere"));
+        assert!(
+            recovered.contains(") -> polytime_runtime::Result<u32>\nwhere")
+        );
         assert!(recovered.contains("pub const POLYASM_PORTABLE_FALLBACKS"));
         assert!(recovered.contains("(0, 0)"));
         assert!(recovered.contains(&::alloc::format!(

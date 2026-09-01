@@ -204,7 +204,8 @@ pub fn polyasm_entry() -> u32 {
         assert_eq!(matches.len(), 1, "wrong executable functions for {item}");
         matches[0].0
     };
-    let selected = u32::try_from(executable_index("selected_function")).unwrap();
+    let selected =
+        u32::try_from(executable_index("selected_function")).unwrap();
     let executable_calls = |item| {
         executable.functions()[executable_index(item)]
             .relocations()

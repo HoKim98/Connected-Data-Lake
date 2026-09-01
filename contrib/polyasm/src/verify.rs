@@ -266,8 +266,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
             function.code().iter().enumerate().find(|(_, instruction)| {
                 instruction.opcode == Opcode::PortableFallback
             });
-        let signature_matches =
-            portable_signature_matches(function, portable);
+        let signature_matches = portable_signature_matches(function, portable);
         let opaque_internal = !signature_matches
             && fallback.is_some()
             && function.params().is_empty()

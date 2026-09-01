@@ -55,9 +55,12 @@ pub(crate) const DEPTH_BYTES: i32 = if cfg!(feature = "guard-call-depth") {
 pub(crate) const FLOOR_BYTES: i32 =
     if cfg!(feature = "guard-scrub") { 8 } else { 0 };
 
+pub(crate) const REGISTER_BYTES: usize = size_of::<u64>();
 pub(crate) const INTEGER_OFFSET: i32 = 0;
-pub(crate) const FLOATING_OFFSET: i32 = 32 * 8;
-pub(crate) const LINEAR_BASE_OFFSET: i32 = 64 * 8;
+pub(crate) const FLOATING_OFFSET: i32 =
+    INTEGER_OFFSET + (INTEGER_REGISTERS * REGISTER_BYTES) as i32;
+pub(crate) const LINEAR_BASE_OFFSET: i32 =
+    FLOATING_OFFSET + (FLOATING_REGISTERS * REGISTER_BYTES) as i32;
 pub(crate) const LINEAR_LEN_OFFSET: i32 = LINEAR_BASE_OFFSET + 8;
 pub(crate) const STACK_BASE_OFFSET: i32 = LINEAR_LEN_OFFSET + 8;
 pub(crate) const STACK_LEN_OFFSET: i32 = STACK_BASE_OFFSET + 8;
@@ -82,12 +85,86 @@ pub(crate) const STACK_FLOOR_OFFSET: i32 = CALL_DEPTH_OFFSET + DEPTH_BYTES;
 /// 64-byte slots and a narrower vector occupies the low bytes of its slot.
 /// Keeping the bank apart from the integer file is what lets a vector operand
 /// name a register number without an alignment rule tying it to a pair.
-pub(crate) const VECTOR_SLOT_BYTES: i32 = 64;
-pub(crate) const VECTOR_REGISTERS: i32 = 32;
+pub(crate) const VECTOR_SLOT_BYTES: usize = 64;
+pub(crate) const VECTOR_REGISTERS: usize =
+    ::polytime_portable::portable::abi::REGISTER_SET_WIDTH;
 pub(crate) const VECTOR_OFFSET: i32 = STACK_FLOOR_OFFSET + FLOOR_BYTES;
 
 pub(crate) const REGISTERS_BYTES: usize =
-    (VECTOR_OFFSET + VECTOR_REGISTERS * VECTOR_SLOT_BYTES) as usize;
+    VECTOR_OFFSET as usize + VECTOR_REGISTERS * VECTOR_SLOT_BYTES;
+
+const _: () = {
+    use ::core::mem::offset_of;
+
+    use super::Registers;
+
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, integer)
+            == INTEGER_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, floating)
+            == FLOATING_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, linear_base)
+            == LINEAR_BASE_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, linear_len)
+            == LINEAR_LEN_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, stack_base)
+            == STACK_BASE_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, stack_len)
+            == STACK_LEN_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, host)
+            == HOST_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, memory)
+            == MEMORY_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, hostcall_result)
+            == HOSTCALL_RESULT_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, hostcall_args)
+            == HOSTCALL_ARGS_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, fp)
+            == FP_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, lr)
+            == LR_OFFSET as usize
+    );
+    assert!(
+        offset_of!(Registers<{ INTEGER_REGISTERS }, { FLOATING_REGISTERS }, { VECTOR_REGISTERS }>, vector)
+            == VECTOR_OFFSET as usize
+    );
+};
+
+const _: () = {
+    use super::Registers;
+
+    assert!(
+        ::core::mem::size_of::<
+            Registers<
+                { INTEGER_REGISTERS },
+                { FLOATING_REGISTERS },
+                { VECTOR_REGISTERS },
+            >,
+        >() == REGISTERS_BYTES
+    );
+};
 
 /// Access flags for the register-file record the body is handed.
 ///
@@ -218,9 +295,44 @@ pub struct LoweringOptions {
         )
     )]
     pub jump_trampoline_ceiling: usize,
+    /// How many integer registers one body holds as SSA values.
+    ///
+    /// The host has far fewer registers than the bank names, so past what it
+    /// can hold a promoted register is spilled to the host stack: the load the
+    /// register file would have charged, plus a store. A register past this
+    /// count is answered from the file, where it already lives.
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-promoted-integer-registers",
+            env = "POLYTIME_JIT_PROMOTED_INTEGER_REGISTERS",
+            default_value_t = LoweringOptions::PROMOTED_INTEGER_REGISTERS,
+        )
+    )]
+    pub promoted_integer_registers: usize,
+
+    /// How many floating registers one body holds as SSA values.
+    #[cfg_attr(
+        feature = "clap",
+        arg(
+            long = "polytime-promoted-floating-registers",
+            env = "POLYTIME_JIT_PROMOTED_FLOATING_REGISTERS",
+            default_value_t = LoweringOptions::PROMOTED_FLOATING_REGISTERS,
+        )
+    )]
+    pub promoted_floating_registers: usize,
 }
 
+/// How many integer registers the bank names.
+pub(crate) const INTEGER_REGISTERS: usize =
+    ::polytime_portable::portable::abi::REGISTER_SET_WIDTH;
+/// How many floating registers the bank names.
+pub(crate) const FLOATING_REGISTERS: usize =
+    ::polytime_portable::portable::abi::REGISTER_SET_WIDTH;
+
 impl LoweringOptions {
+    const PROMOTED_INTEGER_REGISTERS: usize = 8;
+    const PROMOTED_FLOATING_REGISTERS: usize = FLOATING_REGISTERS;
     const INLINE_INSTRUCTION_LIMIT: usize = 20000;
     const INLINE_GROWTH_BUDGET: usize = 2000;
     const INLINE_DEPTH_LIMIT: u8 = 6;
@@ -231,6 +343,8 @@ impl Default for LoweringOptions {
     #[inline]
     fn default() -> Self {
         Self {
+            promoted_integer_registers: Self::PROMOTED_INTEGER_REGISTERS,
+            promoted_floating_registers: Self::PROMOTED_FLOATING_REGISTERS,
             inline_instruction_limit: Self::INLINE_INSTRUCTION_LIMIT,
             inline_growth_budget: Self::INLINE_GROWTH_BUDGET,
             inline_depth_limit: Self::INLINE_DEPTH_LIMIT,
@@ -270,6 +384,35 @@ fn reads_link(opcode: Opcode) -> bool {
             | Opcode::PushFrameSave
             | Opcode::XmovLr
             | Opcode::CallIndirectHost
+    )
+}
+
+/// Answers whether one opcode names the vector bank rather than the integer
+/// one.
+fn vector_opcode(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::VectorSplat8X128
+            | Opcode::VectorLoadX128
+            | Opcode::VectorStoreX128
+            | Opcode::VectorCompareEq8X128
+            | Opcode::VectorAndX128
+            | Opcode::VectorOrX128
+            | Opcode::VectorBitmask8X128
+            | Opcode::VectorSplat8X256
+            | Opcode::VectorLoadX256
+            | Opcode::VectorStoreX256
+            | Opcode::VectorCompareEq8X256
+            | Opcode::VectorAndX256
+            | Opcode::VectorOrX256
+            | Opcode::VectorBitmask8X256
+            | Opcode::VectorSplat8X512
+            | Opcode::VectorLoadX512
+            | Opcode::VectorStoreX512
+            | Opcode::VectorCompareEq8X512
+            | Opcode::VectorAndX512
+            | Opcode::VectorOrX512
+            | Opcode::VectorBitmask8X512
     )
 }
 
@@ -332,8 +475,8 @@ struct Windows {
     /// callee entered through [`Lowering::resume`] shares it. Every other
     /// return hands the file to a caller that drops it unread, so nothing is
     /// written back on a refusal.
-    integer: [Variable; 32],
-    floating: [Option<Variable>; 32],
+    integer: [Variable; INTEGER_REGISTERS],
+    floating: [Option<Variable>; FLOATING_REGISTERS],
     /// Every integer register this body may write, as a bit per register.
     ///
     /// [`spill`] writes back only these. A register the body never writes
@@ -976,6 +1119,14 @@ impl<'a> Lowering<'a> {
         if inlined.is_some() {
             written |= self.callee_clobbers(instruction);
         }
+        // A vector opcode's operand slots name vector registers, which live in
+        // their own bank. Reading them as integer register numbers marks the
+        // low integer registers -- the ones a call answers in -- as written by
+        // an instruction that never touched them, and the spill that follows
+        // puts a stale variable over a live result.
+        if vector_opcode(instruction.opcode) {
+            return written;
+        }
         for slot in 0..2 {
             let register = usize::from(instruction.regs[slot]);
             if register < 32 {
@@ -1188,15 +1339,18 @@ impl<'a> Lowering<'a> {
         // edge as a block parameter rather than through memory. A register
         // this body never names loads a value nothing reads, which is a
         // `notrap` load with no side effect and goes with its variable.
-        let integer: [Variable; 32] = ::core::array::from_fn(|register| {
-            let variable = builder.declare_var(types::I64);
-            // A body only a call enters observes its arguments and the half
-            // a frame mask preserves; the rest of the low bank is scratch no
-            // caller carries across the call. Reading it would open a live
-            // range at entry for a value no guest observes, and that range
-            // is what the allocator spills.
-            let value =
-                if closed && register >= arity && register < CALLEE_SAVED_FIRST
+        let integer: [Variable; INTEGER_REGISTERS] =
+            ::core::array::from_fn(|register| {
+                let variable = builder.declare_var(types::I64);
+                // A body only a call enters observes its arguments and the half
+                // a frame mask preserves; the rest of the low bank is scratch
+                // no caller carries across the call. Reading it
+                // would open a live range at entry for a value
+                // no guest observes, and that range is what the
+                // allocator spills.
+                let value = if closed
+                    && register >= arity
+                    && register < CALLEE_SAVED_FIRST
                 {
                     builder.ins().iconst(types::I64, 0)
                 } else {
@@ -1206,9 +1360,9 @@ impl<'a> Lowering<'a> {
                         INTEGER_OFFSET + register as i32 * 8,
                     )
                 };
-            builder.def_var(variable, value);
-            variable
-        });
+                builder.def_var(variable, value);
+                variable
+            });
         // Read once, used by every access: this is what keeps the window
         // resolution loop-invariant and therefore hoistable.
         let call_depth = builder.declare_var(types::I64);
@@ -1232,7 +1386,7 @@ impl<'a> Lowering<'a> {
         // registers a float or vector opcode names are read: a body that
         // touches neither reads nothing, and one that touches two reads two
         // rather than the whole bank.
-        let mut named = [false; 32];
+        let mut named = [false; FLOATING_REGISTERS];
         for (position, instruction) in self.body.iter().enumerate() {
             if !reached[position] || !floats(instruction.opcode) {
                 continue;
@@ -1243,7 +1397,7 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
-        let mut floating = [None; 32];
+        let mut floating = [None; FLOATING_REGISTERS];
         for (register, wanted) in named.into_iter().enumerate() {
             if !wanted {
                 continue;
@@ -3321,10 +3475,15 @@ impl<'a> Lowering<'a> {
             _ => 4,
         };
         let slot = |register: u8| {
-            VECTOR_OFFSET + i32::from(register) * VECTOR_SLOT_BYTES
+            VECTOR_OFFSET + i32::from(register) * VECTOR_SLOT_BYTES as i32
         };
         let flags = context_flags();
-        let wide = MemFlags::trusted();
+        // The guest side is the same memory every scalar access names, so it
+        // carries the same region: alias analysis treats distinct regions as
+        // disjoint, and a scalar load answered from before a vector store to
+        // the same bytes is the shape that would produce. `trusted` would also
+        // promise an alignment `load_unaligned` never has.
+        let wide = guest_flags();
         match instruction.opcode {
             Opcode::VectorSplat8X128
             | Opcode::VectorSplat8X256
@@ -4678,6 +4837,11 @@ const fn ceiling_index(width: u64) -> Option<usize> {
         2 => Some(1),
         4 => Some(2),
         8 => Some(3),
+        // The vector widths a guest can name. They index nothing narrower
+        // than the scalar ceilings above; the index only gates admission.
+        16 => Some(4),
+        32 => Some(5),
+        64 => Some(6),
         _ => None,
     }
 }

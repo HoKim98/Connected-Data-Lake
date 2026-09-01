@@ -1,7 +1,5 @@
-use std::{mem, pin::Pin};
 use clap::Parser;
-#[cfg(feature = "dylib-polytime")]
-use wasm_direct_dylib_polytime as polytime;
+use std::{mem, pin::Pin};
 use wasm_direct_core::{
     RuntimeBuilder,
     dylib::{
@@ -14,6 +12,8 @@ use wasm_direct_core::{
     result::Result,
     signal::SignalFd,
 };
+#[cfg(feature = "dylib-polytime")]
+use wasm_direct_dylib_polytime as polytime;
 #[cfg(any(feature = "dylib-polytime", feature = "dylib-wasm-wasmtime"))]
 use wasm_direct_http::LazyHttpHandle;
 use wasm_direct_http::{

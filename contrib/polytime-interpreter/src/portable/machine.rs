@@ -26,11 +26,11 @@ use ::polytime_portable::portable::{
     memory::{Memory, PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES},
 };
 
+use self::state::Machine;
 #[cfg(test)]
 use crate::portable::abi::{
     FLOAT_ARGUMENT_REGISTERS, INTEGER_ARGUMENT_REGISTERS,
 };
-use self::state::Machine;
 
 pub fn invoke<M, H>(
     program: &Program,

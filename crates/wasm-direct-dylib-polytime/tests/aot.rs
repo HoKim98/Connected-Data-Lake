@@ -28,9 +28,7 @@ fn opens_through_the_native_dylib_contract() {
         output.as_str().try_into().unwrap();
     let module =
         unsafe { NativeWorkModule::new(&path) }.expect("dlopen failed");
-    let template = unsafe {
-        module.get("epipe".to_string(), "fs".to_string())
-    }
-    .expect("vtable resolution failed");
+    let template = unsafe { module.get("epipe".to_string(), "fs".to_string()) }
+        .expect("vtable resolution failed");
     println!("resolved: {template:?}");
 }

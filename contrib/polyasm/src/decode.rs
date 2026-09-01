@@ -4,6 +4,8 @@ use alloc::{string::String, vec::Vec};
 
 use polyasm_format::{decode_container, decode_sections, little_endian_cursor};
 
+#[cfg(feature = "guard-verify")]
+use crate::verify;
 use crate::{
     AlwaysScope, AlwaysScopeKind, DebugLocation, DebugProjection, DebugRange,
     DebugScope, DebugVariable, Function, Hint, HintKind, Instruction, Module,
@@ -22,8 +24,6 @@ use crate::{
     },
     result::Result,
 };
-#[cfg(feature = "guard-verify")]
-use crate::verify;
 
 /// A strict `.poly` bytecode decoder.
 #[derive(Copy, Clone, Debug)]

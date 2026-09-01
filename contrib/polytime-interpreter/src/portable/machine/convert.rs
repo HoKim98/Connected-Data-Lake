@@ -1,6 +1,4 @@
-use super::{
-    FixedMemory, Instruction, PortableHost, state::Machine,
-};
+use super::{FixedMemory, Instruction, PortableHost, state::Machine};
 
 impl<M, H> Machine<'_, M, H>
 where

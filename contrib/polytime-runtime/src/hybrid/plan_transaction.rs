@@ -560,8 +560,7 @@ where
             source_call_memo,
             portable_host_validated: false,
             #[cfg(feature = "runtime-jit")]
-            portable_frame:
-                ::polytime_jit::portable::native::Frame::new(),
+            portable_frame: ::polytime_jit::portable::native::Frame::new(),
             #[cfg(feature = "runtime-jit")]
             portable_entries: Vec::new(),
             frame_pool: Vec::new(),

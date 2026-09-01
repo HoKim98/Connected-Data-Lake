@@ -492,9 +492,7 @@ impl PreparedDeviceRuntime for PreparedEbpfRuntime {
                 context,
                 &mut out,
             )
-            .map(|count| {
-                crate::DeviceExecution::new(out[..count].to_vec())
-            })
+            .map(|count| crate::DeviceExecution::new(out[..count].to_vec()))
     }
 }
 
@@ -1460,11 +1458,11 @@ fn invalid_device_output_never_records_backend_completion() {
         .unwrap();
 
         {
-        let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
-            crate::hybrid::execution::MAX_BOUNDARY_VALUES];
-        let count = executor.invoke_entry(&[], &mut out).unwrap();
-        assert_eq!(&out[..count], [Value::u64(42)]);
-    }
+            let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
+                crate::hybrid::execution::MAX_BOUNDARY_VALUES];
+            let count = executor.invoke_entry(&[], &mut out).unwrap();
+            assert_eq!(&out[..count], [Value::u64(42)]);
+        }
         let backend = executor
             .region_executor()
             .events()

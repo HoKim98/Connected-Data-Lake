@@ -235,11 +235,9 @@ fn validate_ptx(source: &str) {
 fn validate_p4(source: &str) {
     assert!(source.starts_with("#include <core.p4>\n"));
     assert!(source.contains("struct polyasm_metadata_t {\n"));
-    assert!(
-        source.contains(
-            "control PolytimeCompute(inout polyasm_metadata_t meta) {\n"
-        )
-    );
+    assert!(source.contains(
+        "control PolytimeCompute(inout polyasm_metadata_t meta) {\n"
+    ));
     assert!(source.contains("    apply {\n        execute();\n    }\n"));
     let widths = p4_field_widths(source);
     for statement in source

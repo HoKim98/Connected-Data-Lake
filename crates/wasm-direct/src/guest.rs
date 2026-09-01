@@ -68,7 +68,10 @@ impl Build<'_> {
     ///
     /// The returned guard owns the disposable directory when no explicit one
     /// was asked for, so the caller keeps the artifacts alive by holding it.
-    pub(crate) fn run(&self, files: &mut Vec<PathBuf>) -> Result<Option<TempDir>> {
+    pub(crate) fn run(
+        &self,
+        files: &mut Vec<PathBuf>,
+    ) -> Result<Option<TempDir>> {
         // create an artifact directory
         let mut temp = None;
         let dir = match self.artifact_dir {

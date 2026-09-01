@@ -125,9 +125,7 @@ pub fn execute(command: Command) -> Result<Output> {
             release,
         } => {
             let input_text = ::polytime_runtime::linux::read_to_string(&input)
-                .map_err(|error| {
-                Error::message(format!("{input}: {error}"))
-            })?;
+                .map_err(|error| Error::message(format!("{input}: {error}")))?;
             let resolver = source::Includes::new(&input, &includes);
             write(
                 &output,

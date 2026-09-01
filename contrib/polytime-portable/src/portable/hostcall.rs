@@ -98,7 +98,10 @@ pub trait PortableHost {
 
 #[inline]
 pub const fn transfer_writes(id: u8) -> bool {
-    matches!(transfer_syscall(id), Syscall::EdmaRead | Syscall::EpipeReceive)
+    matches!(
+        transfer_syscall(id),
+        Syscall::EdmaRead | Syscall::EpipeReceive
+    )
 }
 
 #[inline]
@@ -121,9 +124,18 @@ fn transfer_request<const ID: u8>(
     let memory = offset..offset + len;
     let operation = transfer_syscall(ID);
     if ID < 2 {
-        SyscallRequest::Edma { endpoint, memory, operation, remote_offset }
+        SyscallRequest::Edma {
+            endpoint,
+            memory,
+            operation,
+            remote_offset,
+        }
     } else {
-        SyscallRequest::Epipe { memory, operation, pipe: endpoint }
+        SyscallRequest::Epipe {
+            memory,
+            operation,
+            pipe: endpoint,
+        }
     }
 }
 
@@ -319,7 +331,8 @@ where
         pc: u32,
     ) -> Result<u64> {
         unsafe {
-            self.host.portable_call_admitted(id, args, memory, function, pc)
+            self.host
+                .portable_call_admitted(id, args, memory, function, pc)
         }
     }
 

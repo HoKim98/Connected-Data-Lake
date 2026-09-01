@@ -9,8 +9,8 @@ extern crate alloc;
 use alloc::{boxed::Box, string::String};
 use core::pin::Pin;
 
-use serde::Deserialize;
 use byte_unit::Byte;
+use serde::Deserialize;
 use wasm_direct_core::{
     epipe::{AnonymousNodeInstance, EPipeBuf, StaticElement, builtins},
     export,
@@ -88,10 +88,13 @@ pub async fn handle(mut handle: HttpHandle) -> Result<HttpResponse> {
     // digest
     if sha256 {
         // sha256sum
-        pipeline = Box::pin(AnonymousNodeInstance::call::<builtins::Sha256Sum>(
-            <builtins::Sha256Sum as StaticElement>::Template { expect: None },
-            [AnonymousNodeInstance::new(pipeline)],
-        ));
+        pipeline =
+            Box::pin(AnonymousNodeInstance::call::<builtins::Sha256Sum>(
+                <builtins::Sha256Sum as StaticElement>::Template {
+                    expect: None,
+                },
+                [AnonymousNodeInstance::new(pipeline)],
+            ));
     }
 
     // complete

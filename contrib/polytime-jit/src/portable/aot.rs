@@ -1,10 +1,6 @@
 extern crate alloc;
 
-use alloc::{
-    format,
-    string::String,
-    vec::Vec,
-};
+use alloc::{format, string::String, vec::Vec};
 use core::ops::Range;
 
 use cranelift_codegen::{
@@ -29,7 +25,7 @@ use super::native::lower::Lowering;
 use super::native::lower::{
     LoweringOptions, Shims, clobber_closure, open_entries,
 };
-use super::native::{host_isa_extensions , refused};
+use super::native::{host_isa_extensions, refused};
 
 const R_X86_64_64: u32 = 1;
 const R_X86_64_PC32: u32 = 2;
@@ -201,7 +197,6 @@ pub(crate) fn compile_record_relocatable(
     Ok((code, called, addressed, relocs))
 }
 
-
 /// Emits the body every record this lane could not lower is reached through.
 ///
 /// A refusal is an answer rather than a link failure: the record keeps its
@@ -225,10 +220,9 @@ fn compile_refused(isa: &OwnedTargetIsa) -> Result<Vec<u8>> {
     builder.append_block_params_for_function_params(entry);
     builder.switch_to_block(entry);
     builder.seal_block(entry);
-    let trapped = builder.ins().iconst(
-        types::I32,
-        super::native::lower::STATUS_TRAP,
-    );
+    let trapped = builder
+        .ins()
+        .iconst(types::I32, super::native::lower::STATUS_TRAP);
     builder.ins().return_(&[trapped]);
     builder.finalize();
 
@@ -443,7 +437,11 @@ pub fn compile_object(
         }
         let record_shims = shims.clone();
         let (body, called, named, relocs) = match compile_record_relocatable(
-            program, next, &isa, record_shims, options,
+            program,
+            next,
+            &isa,
+            record_shims,
+            options,
         ) {
             Ok(emitted) => emitted,
             Err(error) => {
@@ -456,9 +454,10 @@ pub fn compile_object(
                     })
                     .unwrap_or(u32::MAX);
                 let kind = error.kind() as u32;
-                if !unlowered.iter().any(|(held, seen)| {
-                    *held == opcode && *seen == kind
-                }) {
+                if !unlowered
+                    .iter()
+                    .any(|(held, seen)| *held == opcode && *seen == kind)
+                {
                     unlowered.push((opcode, kind));
                 }
                 continue;
@@ -638,8 +637,7 @@ pub fn compile_object(
             bytes[at + 1..at + 5].copy_from_slice(&0_i32.to_le_bytes());
             sites.push((at, record_symbol));
         }
-        let offset =
-            object.add_symbol_data(symbol, jump_section, &bytes, 16);
+        let offset = object.add_symbol_data(symbol, jump_section, &bytes, 16);
         for (at, record_symbol) in sites {
             object
                 .add_relocation(
@@ -716,12 +714,7 @@ pub fn compile_object(
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    object.add_symbol_data(
-        registers_symbol,
-        data,
-        &registers_image(),
-        16,
-    );
+    object.add_symbol_data(registers_symbol, data, &registers_image(), 16);
 
     let mut used: Vec<String> = Vec::new();
     let mut compiled = 0_usize;
@@ -780,7 +773,6 @@ pub fn compile_object(
         }
     }
 
-
     let mut defined = Vec::new();
     for (position, (start, exported)) in
         entries.iter().zip(exported).enumerate()
@@ -800,8 +792,12 @@ pub fn compile_object(
         } else {
             None
         };
-        let (code, relocs) =
-            compile_entry(&isa, slot as u32, allocating, role == 1 || role == 2)?;
+        let (code, relocs) = compile_entry(
+            &isa,
+            slot as u32,
+            allocating,
+            role == 1 || role == 2,
+        )?;
         let symbol = object.add_symbol(Symbol {
             name: exported.clone().into_bytes(),
             value: 0,
@@ -880,8 +876,8 @@ fn library_name(
 
 fn registers_image() -> Vec<u8> {
     use super::native::lower::{
-        INTEGER_OFFSET, LINEAR_BASE_OFFSET, LINEAR_LEN_OFFSET,
-        REGISTERS_BYTES, STACK_BASE_OFFSET, STACK_LEN_OFFSET, STACK_POINTER,
+        INTEGER_OFFSET, LINEAR_BASE_OFFSET, LINEAR_LEN_OFFSET, REGISTERS_BYTES,
+        STACK_BASE_OFFSET, STACK_LEN_OFFSET, STACK_POINTER,
     };
 
     let mut image = ::alloc::vec![0_u8; REGISTERS_BYTES];
@@ -976,7 +972,11 @@ fn compile_memory_helper(
             let byte = builder.ins().ireduce(types::I32, held[1]);
             let count = builder.ins().ireduce(types::I32, held[2]);
             let count = builder.ins().uextend(types::I64, count);
-            (LibCall::Memset, ::alloc::vec![destination, byte, count], false)
+            (
+                LibCall::Memset,
+                ::alloc::vec![destination, byte, count],
+                false,
+            )
         }
         MemoryHelper::Compare => {
             let left = widen(&mut builder, held[0]);
@@ -1055,9 +1055,7 @@ fn compile_entry(
     };
     use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 
-    use super::native::lower::{
-        INTEGER_OFFSET, LR_OFFSET,
-    };
+    use super::native::lower::{INTEGER_OFFSET, LR_OFFSET};
 
     let call_conv = isa.default_call_conv();
     let mut signature = Signature::new(call_conv);
@@ -1107,8 +1105,7 @@ fn compile_entry(
             flags,
             top,
             frame,
-            INTEGER_OFFSET
-                + i32::from(super::native::lower::STACK_POINTER) * 8,
+            INTEGER_OFFSET + i32::from(super::native::lower::STACK_POINTER) * 8,
         );
     }
 

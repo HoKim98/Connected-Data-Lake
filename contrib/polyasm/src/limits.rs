@@ -1,9 +1,8 @@
 //! Public limits shared by `.poly` construction, encoding, and decoding.
 
 pub use polyasm_format::limits::{
-    MAX_EXECUTABLE_DATA, MAX_EXECUTABLE_FUNCTIONS,
-    MAX_EXECUTABLE_RELOCATIONS, MAX_NAME_BYTES, MAX_SECTION_BYTES,
-    MAX_SECTIONS,
+    MAX_EXECUTABLE_DATA, MAX_EXECUTABLE_FUNCTIONS, MAX_EXECUTABLE_RELOCATIONS,
+    MAX_NAME_BYTES, MAX_SECTION_BYTES, MAX_SECTIONS,
 };
 
 /// Maximum instructions in one function.

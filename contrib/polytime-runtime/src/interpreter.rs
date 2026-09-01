@@ -1183,9 +1183,7 @@ mod tests {
                     metered,
                 });
                 assert_eq!(
-                    interpreter
-                        .invoke_entry(&[])
-                        .map_err(|error| error.kind()),
+                    interpreter.invoke_entry(&[]).map_err(|error| error.kind()),
                     expected,
                     "lane {lane:?} metered {metered}",
                 );

@@ -376,13 +376,12 @@ impl<'a> FunctionLowerer<'a> {
                 .iter()
                 .find(|signature| signature.name == self.name)
                 .map_or(0, |signature| signature.index);
-            let hint =
-                LoweredHint::runtime(end, index).ok_or_else(|| {
-                    ::wasm_direct_core::error::error!(
-                        InvalidInput,
-                        "wrapped function contains no instructions"
-                    )
-                })?;
+            let hint = LoweredHint::runtime(end, index).ok_or_else(|| {
+                ::wasm_direct_core::error::error!(
+                    InvalidInput,
+                    "wrapped function contains no instructions"
+                )
+            })?;
             self.hints.push(hint);
         }
         Ok(LoweredFunction {

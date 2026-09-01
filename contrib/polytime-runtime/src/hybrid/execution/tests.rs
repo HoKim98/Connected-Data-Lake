@@ -93,7 +93,10 @@ fn verified_closed_call_executes_from_the_specialized_graph() {
                 GraphInstruction::Call { .. }
             ))
     );
-    assert_eq!(executor.invoke_entry_owned(&[]).unwrap(), vec![Value::u32(42)]);
+    assert_eq!(
+        executor.invoke_entry_owned(&[]).unwrap(),
+        vec![Value::u32(42)]
+    );
     assert_eq!(executor.last_stats().function_dispatches, 0);
 }
 
@@ -195,7 +198,10 @@ fn source_call_limit_fallback_observes_the_actual_branch() {
     }
     assert_eq!(executor.last_stats().fallback_regions, 1);
     assert_eq!(
-        executor.invoke_entry_owned(&[Value::u32(1)]).unwrap_err().kind(),
+        executor
+            .invoke_entry_owned(&[Value::u32(1)])
+            .unwrap_err()
+            .kind(),
         ErrorKind::CallDepthExceeded
     );
 }
@@ -486,7 +492,9 @@ fn creates_and_executes_an_atomic_portable_fallback() {
     {
         let mut out = [crate::hybrid::execution::BOUNDARY_ZERO;
             crate::hybrid::execution::MAX_BOUNDARY_VALUES];
-        let count = executor.invoke_entry(&[Value::u64(8), Value::u64(5)], &mut out).unwrap();
+        let count = executor
+            .invoke_entry(&[Value::u64(8), Value::u64(5)], &mut out)
+            .unwrap();
         assert_eq!(&out[..count], [Value::u64(7)]);
     }
     assert_eq!(&executor.memory().as_slice()[8..16], &12_u64.to_le_bytes());

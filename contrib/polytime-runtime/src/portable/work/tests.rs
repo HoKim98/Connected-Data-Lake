@@ -10,12 +10,6 @@ use polyasm::{
     AlwaysScope, AlwaysScopeKind, ByteOrder, Function as DomainFunction,
     Instruction, Module, UNUSED_REGISTER, ValueType,
 };
-#[cfg(feature = "compiler-graph")]
-use polytime_compiler::{
-    Workload,
-    environment::{MetricKind, MetricOrigin},
-    target::Target,
-};
 use polyasm_format::{
     Header, decode_container, decode_sections, encode_container,
     executable::{
@@ -26,6 +20,12 @@ use polyasm_format::{
     },
     syscall::Id,
     work::{self, Table},
+};
+#[cfg(feature = "compiler-graph")]
+use polytime_compiler::{
+    Workload,
+    environment::{MetricKind, MetricOrigin},
+    target::Target,
 };
 use wasm_direct_core::{
     dylib::handle::GuestWorkHandleExt, edma::result::Return,

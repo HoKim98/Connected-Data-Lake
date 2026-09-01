@@ -43,8 +43,7 @@ where
                 execution.block,
             )
             .ok_or_else(invalid_module)?;
-            let counter =
-                counters.get_mut(index).ok_or_else(invalid_module)?;
+            let counter = counters.get_mut(index).ok_or_else(invalid_module)?;
             counter.visits =
                 counter.visits.checked_add(1).ok_or_else(invalid_module)?;
         }

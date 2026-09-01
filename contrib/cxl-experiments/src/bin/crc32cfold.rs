@@ -8,7 +8,7 @@ use std::io::Read;
 #[cfg(target_arch = "x86_64")]
 #[inline]
 fn crc32c(mut crc: u32, bytes: &[u8]) -> u32 {
-    use std::arch::x86_64::{_mm_crc32_u8, _mm_crc32_u64};
+    use std::arch::x86_64::{_mm_crc32_u64, _mm_crc32_u8};
     // SAFETY: SSE4.2 is checked at runtime below; on this host it is present.
     unsafe {
         let mut c = crc as u64;

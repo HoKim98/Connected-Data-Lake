@@ -4,6 +4,8 @@ use alloc::vec::Vec;
 
 use polyasm_format::{Header, encode_container, little_endian_writer};
 
+#[cfg(feature = "guard-verify")]
+use crate::verify;
 use crate::{
     DebugProjection, Function, INSTRUCTION_SIZE, Module,
     error::{Error, ErrorKind},
@@ -14,8 +16,6 @@ use crate::{
     },
     result::Result,
 };
-#[cfg(feature = "guard-verify")]
-use crate::verify;
 
 /// A deterministic `.poly` encoder.
 #[derive(Copy, Clone, Debug, Default)]

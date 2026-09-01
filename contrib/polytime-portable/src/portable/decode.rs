@@ -213,8 +213,9 @@ impl Program {
     pub fn body_of(&self, record: u32) -> Option<(u32, &[Instruction])> {
         let function = self.function_by_record(record)?;
         let first = function.first as usize;
-        let body =
-            self.instructions.get(first..first + function.count as usize)?;
+        let body = self
+            .instructions
+            .get(first..first + function.count as usize)?;
         Some((function.first, body))
     }
 

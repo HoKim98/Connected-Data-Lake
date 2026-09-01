@@ -23,6 +23,8 @@ use core::{
     ptr,
 };
 
+use polyasm_format::syscall::Id;
+use polyasm_format::work::{Role, Work};
 #[cfg(feature = "compiler-graph")]
 use polytime_compiler::{
     BuiltinCost, CandidateAvailability, CandidateAvailabilityReason, Cost,
@@ -31,8 +33,6 @@ use polytime_compiler::{
     MetricStream, ModuleId, RegionAssignment, Workload, WorkloadGeometry,
     environment::PlacementEnvironment, target::Target,
 };
-use polyasm_format::syscall::Id;
-use polyasm_format::work::{Role, Work};
 use wasm_direct_core::dylib::{
     abi::{GuestFutureLayout, GuestPoll},
     handle::GuestWorkHandle,
@@ -42,9 +42,8 @@ use wasm_direct_core::dylib::{
 use crate::{
     AdaptiveError, AdaptiveUpdate, AutoPlacement, BackendExecution,
     ExecutionScope, ExecutionStats, HybridExecutor, LaneMeasurements,
-    MonotonicClock,
-    RegionExecution, RegionPreparation, RegionRoute, RuntimeOptimizer,
-    Tier1RegionExecutor,
+    MonotonicClock, RegionExecution, RegionPreparation, RegionRoute,
+    RuntimeOptimizer, Tier1RegionExecutor,
 };
 use crate::{
     error::{Error, ErrorKind, Result},
@@ -150,9 +149,8 @@ where
     /// A lane this build did not compile is refused here rather than answered
     /// by the other lane.
     pub fn with_lane(mut self, lane: PortableLane) -> Result<Self> {
-        self.artifact = Arc::new(
-            Arc::unwrap_or_clone(self.artifact).with_lane(lane)?,
-        );
+        self.artifact =
+            Arc::new(Arc::unwrap_or_clone(self.artifact).with_lane(lane)?);
         Ok(self)
     }
 
@@ -363,8 +361,12 @@ where
         #[cfg(feature = "compiler-graph")] workload: Workload,
         #[cfg(feature = "compiler-graph")] demand: Option<WorkDemand>,
         #[cfg(feature = "compiler-graph")] geometry: Option<WorkloadGeometry>,
-        #[cfg(feature = "compiler-graph")] snapshot: Option<&MeasuredDemandSnapshot>,
-        #[cfg(feature = "compiler-graph")] measurement_clock: Option<MonotonicClock>,
+        #[cfg(feature = "compiler-graph")] snapshot: Option<
+            &MeasuredDemandSnapshot,
+        >,
+        #[cfg(feature = "compiler-graph")] measurement_clock: Option<
+            MonotonicClock,
+        >,
     ) -> Result<PolytimeWork<H>> {
         #[cfg(feature = "compiler-graph")]
         let demand = match (&self.domain, demand, geometry, snapshot) {
@@ -423,7 +425,6 @@ where
             instance,
             self.heap_alloc,
             self.heap_dealloc,
-            
             self.work.clone(),
         )
     }

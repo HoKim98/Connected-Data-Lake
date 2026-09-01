@@ -837,11 +837,7 @@ fn fuel_stops_a_wasm_loop() {
     let artifact = WasmArtifact::compile(&module).unwrap();
     let mut memory = LinearMemory::new(1).unwrap();
     let error = artifact
-        .invoke_entry(
-            &[],
-            &mut memory,
-            Limits::metered(8, 16),
-        )
+        .invoke_entry(&[], &mut memory, Limits::metered(8, 16))
         .unwrap_err();
     assert_eq!(error.kind(), crate::ErrorKind::FuelExhausted);
 }

@@ -38,15 +38,20 @@ pub fn compile_shared_object(
     use std::process::Command;
 
     let bytes = fs::read(poly)?;
-    let artifact = map_result(
-        ::polytime_runtime::PortableArtifact::decode(&bytes),
-    )?;
-    let emitted = artifact.compile_object(exported, options).map_err(|error| {
-        ::std::eprintln!("failed to compile {}: {error}", poly.display());
-        ::wasm_direct_core::error::Error::from_kind(
-            ::wasm_direct_core::error::ErrorKind::InvalidData,
-        )
-    })?;
+    let artifact =
+        map_result(::polytime_runtime::PortableArtifact::decode(&bytes))?;
+    let emitted =
+        artifact
+            .compile_object(exported, options)
+            .map_err(|error| {
+                ::std::eprintln!(
+                    "failed to compile {}: {error}",
+                    poly.display()
+                );
+                ::wasm_direct_core::error::Error::from_kind(
+                    ::wasm_direct_core::error::ErrorKind::InvalidData,
+                )
+            })?;
 
     ::std::eprintln!(
         "compiled {}/{} records; unlowered opcodes {:?}",
@@ -69,7 +74,6 @@ pub fn compile_shared_object(
         .arg(&object);
     let status = command
         .arg("-Wl,-Bsymbolic")
-
         .arg("-lpthread")
         .arg("-ldl")
         .arg("-lm")
@@ -112,9 +116,8 @@ pub fn reserve_aot_guest_memory(
             )
         })?;
     let bytes_read = fs::read(poly)?;
-    let artifact = map_result(
-        ::polytime_runtime::PortableArtifact::decode(&bytes_read),
-    )?;
+    let artifact =
+        map_result(::polytime_runtime::PortableArtifact::decode(&bytes_read))?;
     let image = artifact.data();
     // SAFETY: the reservation covers the whole guest address space and the
     // image is smaller than it by construction.
@@ -216,7 +219,6 @@ impl PolytimeEngineBuilder {
     const fn default_interpreter() -> bool {
         cfg!(feature = "runtime-interpreter")
     }
-
 }
 
 impl Default for PolytimeEngineBuilder {

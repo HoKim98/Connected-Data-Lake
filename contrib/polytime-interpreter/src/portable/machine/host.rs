@@ -27,7 +27,8 @@ where
             ));
         }
         if matches!(id, Id::EpipeReceive | Id::EpipeSend) {
-            let args = [self.registers[0], self.registers[1], self.registers[2]];
+            let args =
+                [self.registers[0], self.registers[1], self.registers[2]];
             let result = self.host.call(
                 id,
                 &args,

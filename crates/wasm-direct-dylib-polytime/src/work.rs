@@ -39,8 +39,7 @@ pub(super) fn load(
     engine: super::PolytimeEngine,
     bytes: &[u8],
 ) -> Result<PolytimeWorkModule> {
-    let module =
-        map_result(RawWorkModule::decode(bytes))?;
+    let module = map_result(RawWorkModule::decode(bytes))?;
     let module = map_result(module.with_lane(engine.lane()))?;
 
     #[cfg(feature = "tracing")]
@@ -68,11 +67,9 @@ impl PolytimeWorkModule {
         &self,
         id: u32,
     ) -> Result<::polytime_runtime::PolytimeWorkTemplate<WorkHost>> {
-        let module = map_result(
-            self.module.clone().with_host(CorePortableHost::with_abi(
-                super::LinkedCoreAbi::new(),
-            )?),
-        )?;
+        let module = map_result(self.module.clone().with_host(
+            CorePortableHost::with_abi(super::LinkedCoreAbi::new())?,
+        ))?;
         map_result(module.get(id))
     }
 

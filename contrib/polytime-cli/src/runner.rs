@@ -799,7 +799,8 @@ mod tests {
             ::polytime_compiler::ModuleId::new("cli-linked-device-test-host")
                 .unwrap();
         placement.environment_mut().host_identity = Some(host);
-        let artifact = ::polytime_compiler::module_artifact_id(&module).unwrap();
+        let artifact =
+            ::polytime_compiler::module_artifact_id(&module).unwrap();
         let graph = ::polytime_compiler::specialize_closed_calls(
             &::polytime_compiler::lower_module(&module).unwrap(),
         )
@@ -937,7 +938,8 @@ mod tests {
         let _memory = lock_memory();
         let module = example::hello().unwrap();
         assert!(
-            ::polytime_runtime::StaticTransferArtifact::compile(&module).is_ok()
+            ::polytime_runtime::StaticTransferArtifact::compile(&module)
+                .is_ok()
         );
         let placement =
             AutoPlacement::local(::polytime_compiler::Workload::queries(1))

@@ -13,7 +13,9 @@ use polytime_runtime::{
 
 use crate::error::{Error, Result};
 
-pub fn host_identity(identity: Option<::polytime_compiler::ModuleId>) -> String {
+pub fn host_identity(
+    identity: Option<::polytime_compiler::ModuleId>,
+) -> String {
     identity
         .map(|identity| format!("{identity}"))
         .unwrap_or_else(|| String::from("None"))

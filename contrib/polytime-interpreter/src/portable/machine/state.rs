@@ -4,14 +4,14 @@ use super::{
 };
 
 pub(super) use ::polytime_portable::portable::abi::{
-    LINK_REGISTER_SENTINEL, POINTER_BYTES, ResultRegister, STACK_POINTER,
-    failure,
+    FLOATING_REGISTERS, INTEGER_REGISTERS, LINK_REGISTER_SENTINEL,
+    POINTER_BYTES, ResultRegister, STACK_POINTER, failure,
 };
 
 pub(super) struct Machine<'a, M, H> {
     pub(crate) call_depth: u32,
     pub(crate) call_limit: u32,
-    pub(crate) floating: [u64; 32],
+    pub(crate) floating: [u64; FLOATING_REGISTERS],
     pub(crate) fp: u64,
     pub(crate) fuel: u64,
     pub(crate) host: &'a mut H,
@@ -22,7 +22,13 @@ pub(super) struct Machine<'a, M, H> {
     /// Program-wide index of the instruction to retire next.
     pub(crate) ip: u32,
     pub(crate) program: &'a Program,
-    pub(crate) registers: [u64; 32],
+    /// The guest integer register file.
+    ///
+    /// Every access folds its operand into the bank with a remainder rather
+    /// than a bounds test: `decode` already refused any operand outside it,
+    /// so the fold is unreachable, and where the bank is a power of two it
+    /// is the same single `and` the ceiling used to be spelled as.
+    pub(crate) registers: [u64; INTEGER_REGISTERS],
     pub(crate) result_register: ResultRegister,
 }
 
@@ -33,12 +39,12 @@ where
 {
     #[inline]
     pub(super) fn get32(&self, register: u8) -> u32 {
-        self.registers[(register & 31) as usize] as u32
+        self.registers[usize::from(register) % INTEGER_REGISTERS] as u32
     }
 
     #[inline]
     pub(super) fn get64(&self, register: u8) -> u64 {
-        self.registers[(register & 31) as usize]
+        self.registers[usize::from(register) % INTEGER_REGISTERS]
     }
 
     #[inline]
@@ -58,12 +64,12 @@ where
 
     #[inline]
     pub(super) fn float_bits32(&self, register: u8) -> u32 {
-        self.floating[(register & 31) as usize] as u32
+        self.floating[usize::from(register) % FLOATING_REGISTERS] as u32
     }
 
     #[inline]
     pub(super) fn float_bits64(&self, register: u8) -> u64 {
-        self.floating[(register & 31) as usize]
+        self.floating[usize::from(register) % FLOATING_REGISTERS]
     }
 
     /// Writes one word-sized result, clearing the rest of the register.
@@ -77,12 +83,14 @@ where
     /// which is a value no source language names.
     #[inline]
     pub(super) fn set32(&mut self, register: u8, value: u32) {
-        self.registers[(register & 31) as usize] = u64::from(value);
+        let register =
+            &mut self.registers[usize::from(register) % INTEGER_REGISTERS];
+        *register = (*register & 0xffff_ffff_0000_0000) | u64::from(value);
     }
 
     #[inline]
     pub(super) fn set64(&mut self, register: u8, value: u64) {
-        self.registers[(register & 31) as usize] = value;
+        self.registers[usize::from(register) % INTEGER_REGISTERS] = value;
     }
 
     #[inline]
@@ -105,13 +113,14 @@ where
     /// lives, leaving the half a double-precision value would occupy alone.
     #[inline]
     pub(super) fn set_float_bits32(&mut self, register: u8, value: u32) {
-        let slot = &mut self.floating[(register & 31) as usize];
+        let slot =
+            &mut self.floating[usize::from(register) % FLOATING_REGISTERS];
         *slot = (*slot & (u64::from(u32::MAX) << 32)) | u64::from(value);
     }
 
     #[inline]
     pub(super) fn set_float_bits64(&mut self, register: u8, value: u64) {
-        self.floating[(register & 31) as usize] = value;
+        self.floating[usize::from(register) % FLOATING_REGISTERS] = value;
     }
 }
 

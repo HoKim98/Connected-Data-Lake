@@ -224,7 +224,13 @@ where
         let mut frame = self.frame_pool.pop().unwrap_or_default();
         let mut visits = self.visit_pool.pop().unwrap_or_default();
         let result = self.execute_frame(
-            function, args, depth, fuel, &mut frame, &mut visits, out,
+            function,
+            args,
+            depth,
+            fuel,
+            &mut frame,
+            &mut visits,
+            out,
         );
         frame.clear();
         visits.clear();
@@ -302,8 +308,7 @@ where
                             return Err(invalid_module());
                         }
                         call_args[..args.len()].copy_from_slice(args);
-                        call_results[..results.len()]
-                            .copy_from_slice(results);
+                        call_results[..results.len()].copy_from_slice(results);
                         Some((*function, args.len(), results.len()))
                     }
                     _ => None,
@@ -382,23 +387,23 @@ where
                     .transpose()?;
                 let started = clock.map(|clock| clock()).transpose()?;
                 #[cfg(feature = "runtime-jit")]
-                let invocation =
-                    match self.dispatch_fallback(record, arguments) {
-                        Some(invocation) => invocation,
-                        None => {
-                            let portable = self
-                                .portable
-                                .as_ref()
-                                .ok_or_else(invalid_module)?;
-                            portable.invoke_domain_record(
-                                &mut self.memory,
-                                &mut self.host,
-                                record,
-                                arguments,
-                                &mut self.portable_host_validated,
-                            )
-                        }
-                    };
+                let invocation = match self.dispatch_fallback(record, arguments)
+                {
+                    Some(invocation) => invocation,
+                    None => {
+                        let portable = self
+                            .portable
+                            .as_ref()
+                            .ok_or_else(invalid_module)?;
+                        portable.invoke_domain_record(
+                            &mut self.memory,
+                            &mut self.host,
+                            record,
+                            arguments,
+                            &mut self.portable_host_validated,
+                        )
+                    }
+                };
                 #[cfg(not(feature = "runtime-jit"))]
                 let invocation = portable.invoke_domain_record(
                     &mut self.memory,
@@ -588,21 +593,24 @@ where
                     FallbackEngine::InternalWasm,
                     &region.placement().activation,
                 )?;
-                push_execution!(self, RegionExecution {
-                    activation: region.placement().activation.clone(),
-                    block,
-                    device: None,
-                    fallback_completed: output.is_ok(),
-                    fallback_engine: Some(FallbackEngine::InternalWasm),
-                    function,
-                    identity,
-                    offload_attempted: false,
-                    offload_completed: false,
-                    prepared: true,
-                    route: RegionRoute::Backend,
-                    scope: Some(ExecutionScope::UserSpace),
-                    target: Target::Wasm,
-                });
+                push_execution!(
+                    self,
+                    RegionExecution {
+                        activation: region.placement().activation.clone(),
+                        block,
+                        device: None,
+                        fallback_completed: output.is_ok(),
+                        fallback_engine: Some(FallbackEngine::InternalWasm),
+                        function,
+                        identity,
+                        offload_attempted: false,
+                        offload_completed: false,
+                        prepared: true,
+                        route: RegionRoute::Backend,
+                        scope: Some(ExecutionScope::UserSpace),
+                        target: Target::Wasm,
+                    }
+                );
                 crate::hybrid::place_outputs(
                     &output?,
                     &mut region_values,
@@ -633,21 +641,24 @@ where
                         FallbackEngine::InternalWasm,
                         &region.placement().activation,
                     )?;
-                    push_execution!(self, RegionExecution {
-                        activation: region.placement().activation.clone(),
-                        block,
-                        device: region.placement().device.clone(),
-                        fallback_completed: output.is_ok(),
-                        fallback_engine: Some(FallbackEngine::InternalWasm),
-                        function,
-                        identity,
-                        offload_attempted: false,
-                        offload_completed: false,
-                        prepared: false,
-                        route: RegionRoute::Backend,
-                        scope: Some(scope),
-                        target: region.placement().target.clone(),
-                    });
+                    push_execution!(
+                        self,
+                        RegionExecution {
+                            activation: region.placement().activation.clone(),
+                            block,
+                            device: region.placement().device.clone(),
+                            fallback_completed: output.is_ok(),
+                            fallback_engine: Some(FallbackEngine::InternalWasm),
+                            function,
+                            identity,
+                            offload_attempted: false,
+                            offload_completed: false,
+                            prepared: false,
+                            route: RegionRoute::Backend,
+                            scope: Some(scope),
+                            target: region.placement().target.clone(),
+                        }
+                    );
                     crate::hybrid::place_outputs(
                         &output?,
                         &mut region_values,
@@ -699,53 +710,59 @@ where
                     }) {
                         Ok(output) => {
                             self.last_stats.offloaded_regions += 1;
-                            push_execution!(self, RegionExecution {
-                                activation: region
-                                    .placement()
-                                    .activation
-                                    .clone(),
-                                block,
-                                device: region.placement().device.clone(),
-                                fallback_completed: false,
-                                fallback_engine: None,
-                                function,
-                                identity,
-                                offload_attempted: true,
-                                offload_completed: true,
-                                prepared: true,
-                                route: RegionRoute::Backend,
-                                scope: Some(scope),
-                                target: region.placement().target.clone(),
-                            });
+                            push_execution!(
+                                self,
+                                RegionExecution {
+                                    activation: region
+                                        .placement()
+                                        .activation
+                                        .clone(),
+                                    block,
+                                    device: region.placement().device.clone(),
+                                    fallback_completed: false,
+                                    fallback_engine: None,
+                                    function,
+                                    identity,
+                                    offload_attempted: true,
+                                    offload_completed: true,
+                                    prepared: true,
+                                    route: RegionRoute::Backend,
+                                    scope: Some(scope),
+                                    target: region.placement().target.clone(),
+                                }
+                            );
                             output
                         }
                         Err(error) => {
                             match failure_policy {
                                 RegionFailurePolicy::FailClosed => {
-                                    push_execution!(self, RegionExecution {
-                                        activation: region
-                                            .placement()
-                                            .activation
-                                            .clone(),
-                                        block,
-                                        device: region
-                                            .placement()
-                                            .device
-                                            .clone(),
-                                        fallback_completed: false,
-                                        fallback_engine: None,
-                                        function,
-                                        identity,
-                                        offload_attempted: true,
-                                        offload_completed: false,
-                                        prepared: true,
-                                        route: RegionRoute::Backend,
-                                        scope: Some(scope),
-                                        target: region
-                                            .placement()
-                                            .target
-                                            .clone(),
-                                    });
+                                    push_execution!(
+                                        self,
+                                        RegionExecution {
+                                            activation: region
+                                                .placement()
+                                                .activation
+                                                .clone(),
+                                            block,
+                                            device: region
+                                                .placement()
+                                                .device
+                                                .clone(),
+                                            fallback_completed: false,
+                                            fallback_engine: None,
+                                            function,
+                                            identity,
+                                            offload_attempted: true,
+                                            offload_completed: false,
+                                            prepared: true,
+                                            route: RegionRoute::Backend,
+                                            scope: Some(scope),
+                                            target: region
+                                                .placement()
+                                                .target
+                                                .clone(),
+                                        }
+                                    );
                                     return Err(error);
                                 }
                                 RegionFailurePolicy::Fallback => {}
@@ -784,26 +801,29 @@ where
                                 FallbackEngine::InternalWasm,
                                 &region.placement().activation,
                             )?;
-                            push_execution!(self, RegionExecution {
-                                activation: region
-                                    .placement()
-                                    .activation
-                                    .clone(),
-                                block,
-                                device: region.placement().device.clone(),
-                                fallback_completed: output.is_ok(),
-                                fallback_engine: Some(
-                                    FallbackEngine::InternalWasm,
-                                ),
-                                function,
-                                identity,
-                                offload_attempted: true,
-                                offload_completed: false,
-                                prepared: true,
-                                route: RegionRoute::Backend,
-                                scope: Some(scope),
-                                target: region.placement().target.clone(),
-                            });
+                            push_execution!(
+                                self,
+                                RegionExecution {
+                                    activation: region
+                                        .placement()
+                                        .activation
+                                        .clone(),
+                                    block,
+                                    device: region.placement().device.clone(),
+                                    fallback_completed: output.is_ok(),
+                                    fallback_engine: Some(
+                                        FallbackEngine::InternalWasm,
+                                    ),
+                                    function,
+                                    identity,
+                                    offload_attempted: true,
+                                    offload_completed: false,
+                                    prepared: true,
+                                    route: RegionRoute::Backend,
+                                    scope: Some(scope),
+                                    target: region.placement().target.clone(),
+                                }
+                            );
                             crate::hybrid::place_outputs(
                                 &output?,
                                 &mut region_values,
@@ -887,9 +907,7 @@ where
                 return Err(invalid_module());
             }
             let mut arguments = [0_u64; MAX_BOUNDARY_VALUES];
-            for (slot, value) in
-                arguments[..args.len()].iter_mut().zip(args)
-            {
+            for (slot, value) in arguments[..args.len()].iter_mut().zip(args) {
                 *slot = value.bits();
             }
             let result = match returns.as_slice() {
@@ -947,21 +965,24 @@ where
             fallback_engine,
             &activation,
         )?;
-        push_execution!(self, RegionExecution {
-            activation,
-            block,
-            device: selected_device,
-            fallback_completed: result.is_ok(),
-            fallback_engine: Some(fallback_engine),
-            function,
-            identity,
-            offload_attempted: false,
-            offload_completed: false,
-            prepared: true,
-            route: RegionRoute::Backend,
-            scope: selected_scope,
-            target: selected_target,
-        });
+        push_execution!(
+            self,
+            RegionExecution {
+                activation,
+                block,
+                device: selected_device,
+                fallback_completed: result.is_ok(),
+                fallback_engine: Some(fallback_engine),
+                function,
+                identity,
+                offload_attempted: false,
+                offload_completed: false,
+                prepared: true,
+                route: RegionRoute::Backend,
+                scope: selected_scope,
+                target: selected_target,
+            }
+        );
         self.last_stats.fallback_regions =
             self.last_stats.fallback_regions.saturating_add(1);
         self.last_stats.regions = self.last_stats.regions.saturating_add(1);
@@ -1116,24 +1137,27 @@ where
         if identity != preparation.identity {
             return Err(invalid_module());
         }
-        push_execution!(self, RegionExecution {
-            activation: preparation.activation.clone(),
-            block,
-            device: preparation.device.clone(),
-            fallback_completed: false,
-            fallback_engine: None,
-            function,
-            identity,
-            offload_attempted: false,
-            offload_completed: false,
-            prepared: preparation.ready,
-            route: match route {
-                DispatchRoute::Call => RegionRoute::Call,
-                DispatchRoute::Control => RegionRoute::Control,
-            },
-            scope: preparation.scope,
-            target: preparation.target.clone(),
-        });
+        push_execution!(
+            self,
+            RegionExecution {
+                activation: preparation.activation.clone(),
+                block,
+                device: preparation.device.clone(),
+                fallback_completed: false,
+                fallback_engine: None,
+                function,
+                identity,
+                offload_attempted: false,
+                offload_completed: false,
+                prepared: preparation.ready,
+                route: match route {
+                    DispatchRoute::Call => RegionRoute::Call,
+                    DispatchRoute::Control => RegionRoute::Control,
+                },
+                scope: preparation.scope,
+                target: preparation.target.clone(),
+            }
+        );
         Ok(())
     }
 

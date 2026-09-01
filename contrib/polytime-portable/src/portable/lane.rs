@@ -1,6 +1,5 @@
 use crate::error::{Error, ErrorKind, Result};
 
-
 /// The lane a portable artifact retires its linked instructions on.
 ///
 /// A guest that quietly drops from a compiled lane to an interpreted one
@@ -25,7 +24,10 @@ impl Default for PortableLane {
     /// move existing callers onto it.
     #[inline]
     fn default() -> Self {
-        if cfg!(all(feature = "runtime-interpreter", not(feature = "runtime-jit"))) {
+        if cfg!(all(
+            feature = "runtime-interpreter",
+            not(feature = "runtime-jit")
+        )) {
             Self::Interpreter
         } else {
             Self::Native
@@ -39,7 +41,10 @@ impl PortableLane {
     pub const fn is_compiled(self) -> bool {
         match self {
             Self::Interpreter => {
-                cfg!(all(feature = "runtime-interpreter", not(feature = "runtime-jit")))
+                cfg!(all(
+                    feature = "runtime-interpreter",
+                    not(feature = "runtime-jit")
+                ))
             }
             Self::Native => cfg!(feature = "runtime-jit"),
         }

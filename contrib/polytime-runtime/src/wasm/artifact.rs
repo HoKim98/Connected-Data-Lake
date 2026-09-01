@@ -183,9 +183,7 @@ impl WasmArtifact {
     ) -> Result<Vec<Value>> {
         let mut profile = WasmExecutionProfile::default();
         let state = WasmExecutionState::new(fuel, &mut profile);
-        self.invoke_with_fuel_profiled(
-            function, args, memory, host, state,
-        )
+        self.invoke_with_fuel_profiled(function, args, memory, host, state)
     }
 
     fn invoke_with_fuel_profiled<H: Host + ?Sized>(

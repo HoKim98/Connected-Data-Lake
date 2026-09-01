@@ -688,10 +688,7 @@ where
     /// will invoke, and a role that fails to compile keeps its refusal until
     /// that role is actually called.
     #[cfg(feature = "runtime-jit")]
-    pub fn prepare_portable(
-        &mut self,
-        entries: &[u32],
-    ) -> Result<()> {
+    pub fn prepare_portable(&mut self, entries: &[u32]) -> Result<()> {
         match self.portable.as_mut() {
             Some(portable) => {
                 // `invoke_domain_record` is reached with `Memory<M>`, so the
@@ -730,13 +727,14 @@ where
             } => record,
             _ => return None,
         };
-        if record != function || self.requires_source_call_execution(function).ok()? {
+        if record != function
+            || self.requires_source_call_execution(function).ok()?
+        {
             return None;
         }
         self.ensure_function_demanded(function).ok()?;
         let portable = self.portable.as_ref()?;
-        let (entry, enforced) =
-            portable.fast_domain_entry::<M, H>(record)?;
+        let (entry, enforced) = portable.fast_domain_entry::<M, H>(record)?;
         frame.bind(&mut self.memory, enforced).ok()?;
         Some(entry)
     }
@@ -764,7 +762,10 @@ where
 
     #[cfg(all(test, feature = "runtime-jit"))]
     pub(crate) fn compiled_fallback_entries(&self) -> usize {
-        self.portable_entries.iter().filter(|held| held.is_some()).count()
+        self.portable_entries
+            .iter()
+            .filter(|held| held.is_some())
+            .count()
     }
 
     #[cfg(feature = "runtime-jit")]
@@ -784,9 +785,7 @@ where
                 let portable = self.portable.as_ref()?;
                 let (entry, enforced) =
                     portable.fast_domain_entry::<M, H>(record)?;
-                self.portable_frame
-                    .bind(&mut self.memory, enforced)
-                    .ok()?;
+                self.portable_frame.bind(&mut self.memory, enforced).ok()?;
                 self.portable_entries[slot] = Some(entry);
                 entry
             }

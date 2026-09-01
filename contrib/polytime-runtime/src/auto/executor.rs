@@ -573,12 +573,10 @@ impl RegionExecutor for Tier1RegionExecutor {
                 }
             }
             #[cfg(feature = "compiler-cranelift")]
-            Target::Native(_) => {
-                (
-                    None,
-                    self.native.invoke(scope, region, inputs, context, out),
-                )
-            }
+            Target::Native(_) => (
+                None,
+                self.native.invoke(scope, region, inputs, context, out),
+            ),
             _ => (None, Err(unsupported(region.block()))),
         };
         let output = output.and_then(|count| {
