@@ -372,7 +372,8 @@ pub fn compile_object(
     let jumping =
         jump_bytes_len > 0 && jump_bytes_len <= options.jump_trampoline_ceiling;
 
-    let (clobbers, indirect_union) = clobber_closure(program, addressed);
+    let (clobbers, indirect_union, called) =
+        clobber_closure(program, addressed);
     let shims = Shims {
         aot: true,
         index: 0,
@@ -380,6 +381,7 @@ pub fn compile_object(
         host: 0,
         table: 0,
         metered: false,
+        called: ::alloc::sync::Arc::from(called),
         clobbers: ::alloc::sync::Arc::from(clobbers),
         indirect: indirect_union,
         jump: jumping,

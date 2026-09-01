@@ -734,7 +734,8 @@ where
     index.sort_unstable();
     let index = index.into_boxed_slice();
     let index_address = index.as_ptr() as usize;
-    let (clobbers, indirect_union) = lower::clobber_closure(program, addressed);
+    let (clobbers, indirect_union, called) =
+        lower::clobber_closure(program, addressed);
     let shims = Shims {
         aot: false,
         index: index_address,
@@ -742,6 +743,7 @@ where
         host: host_shim::<M, H, INTEGER, FLOAT, VECTOR> as *const () as usize,
         table: table_address,
         metered: false,
+        called: ::alloc::sync::Arc::from(called),
         clobbers: ::alloc::sync::Arc::from(clobbers),
         indirect: indirect_union,
         jump: false,

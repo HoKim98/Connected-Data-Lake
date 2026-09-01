@@ -459,6 +459,16 @@ const _: () = {
 /// The memory windows and register file one body resolves addresses through.
 struct Windows {
     detached: bool,
+    /// How many low integer registers stand as SSA variables.
+    ///
+    /// A variable the host has no register for is a stack slot, and a bank
+    /// held entirely in variables opens more live ranges at entry than the
+    /// host can hold, so the entry loads them and the allocator immediately
+    /// spills them. Above this count a register is answered out of the file
+    /// where it already lives, which costs the load it is worth and no
+    /// stack at all. The stack pointer is promoted whatever this says: every
+    /// guest address names it, so it is the one register a body always holds.
+    promoted: usize,
     /// The reservation base every guest address is biased by.
     ///
     /// Held as a value rather than folded into each address: an immediate of
@@ -612,6 +622,7 @@ pub(crate) struct Shims {
     /// not carry across the call. A body a branch or an indirect transfer
     /// may also land in is handed whatever the transfer was holding, so it
     /// reads the whole bank as before.
+    pub(crate) called: ::alloc::sync::Arc<[bool]>,
     pub(crate) open: ::alloc::sync::Arc<[bool]>,
 }
 
@@ -688,7 +699,7 @@ pub(crate) fn open_entries(
 pub(crate) fn clobber_closure(
     program: &Program,
     addressed: &[u32],
-) -> (::alloc::vec::Vec<u32>, u32) {
+) -> (::alloc::vec::Vec<u32>, u32, ::alloc::vec::Vec<bool>) {
     let records: ::alloc::vec::Vec<u32> = program.records().collect();
     let mut local = ::alloc::vec![0_u32; records.len()];
     let mut callees: ::alloc::vec::Vec<::alloc::vec::Vec<usize>> =
@@ -789,7 +800,17 @@ pub(crate) fn clobber_closure(
             break;
         }
     }
-    (closed, indirect_union)
+    // A record no guest transfer names is entered only from a trampoline,
+    // whose caller reads the result out of the low bank and nothing else.
+    // Preserving the callee-saved half for it stores values no one reads,
+    // and keeping them live to the return is what spills them.
+    let mut guest_called = indirect_targets;
+    for slot in 0..callees.len() {
+        for callee in &callees[slot] {
+            guest_called[*callee] = true;
+        }
+    }
+    (closed, indirect_union, guest_called)
 }
 
 /// One record's decoded body, ready to be lowered.
@@ -1347,6 +1368,10 @@ impl<'a> Lowering<'a> {
         // edge as a block parameter rather than through memory. A register
         // this body never names loads a value nothing reads, which is a
         // `notrap` load with no side effect and goes with its variable.
+        let promotion = self
+            .options
+            .promoted_integer_registers
+            .min(INTEGER_REGISTERS);
         let mut named_integer = [false; INTEGER_REGISTERS];
         for (position, instruction) in self.body.iter().enumerate() {
             if !reached[position]
@@ -1388,9 +1413,12 @@ impl<'a> Lowering<'a> {
                 // would open a live range at entry for a value
                 // no guest observes, and that range is what the
                 // allocator spills.
-                let value = if register >= arity
-                    && register != usize::from(STACK_POINTER)
-                    && !named_integer[register]
+                let special = register == usize::from(STACK_POINTER);
+                let unpromoted = register >= promotion && !special;
+                let value = if unpromoted
+                    || (!special
+                        && register >= arity
+                        && !named_integer[register])
                 {
                     builder.ins().iconst(types::I64, 0)
                 } else {
@@ -1460,6 +1488,7 @@ impl<'a> Lowering<'a> {
         let linear_base = field(&mut builder, registers, LINEAR_BASE_OFFSET);
         let windows = Windows {
             detached: false,
+            promoted: promotion,
             linear_base,
             frame,
             link,
@@ -5049,7 +5078,20 @@ fn get(
     windows: &Windows,
     register: u8,
 ) -> Value {
-    builder.use_var(windows.integer[usize::from(register)])
+    let register = usize::from(register);
+    if !promoted(windows, register) {
+        return field(
+            builder,
+            windows.registers,
+            INTEGER_OFFSET + register as i32 * REGISTER_BYTES as i32,
+        );
+    }
+    builder.use_var(windows.integer[register])
+}
+
+/// Answers whether this register stands as a variable rather than a cell.
+fn promoted(windows: &Windows, register: usize) -> bool {
+    register < windows.promoted || register == usize::from(STACK_POINTER)
 }
 
 /// Writes one guest integer register.
@@ -5060,6 +5102,15 @@ fn set(
     value: Value,
 ) {
     let register = usize::from(register);
+    if !promoted(windows, register) {
+        builder.ins().store(
+            context_flags(),
+            value,
+            windows.registers,
+            INTEGER_OFFSET + register as i32 * REGISTER_BYTES as i32,
+        );
+        return;
+    }
     windows.observed.set(windows.observed.get() | 1 << register);
     windows.dirty.set(windows.dirty.get() | 1 << register);
     builder.def_var(windows.integer[register], value);
@@ -5086,7 +5137,7 @@ fn spill(builder: &mut FunctionBuilder<'_>, windows: &Windows, mask: u32) {
     }
     let storing = windows.written & mask & windows.dirty.get();
     for register in 0..windows.integer.len() {
-        if storing & (1 << register) == 0 {
+        if storing & (1 << register) == 0 || !promoted(windows, register) {
             continue;
         }
         let value = builder.use_var(windows.integer[register]);
@@ -5116,7 +5167,7 @@ fn reload(builder: &mut FunctionBuilder<'_>, windows: &Windows, mask: u32) {
         .dirty
         .set((windows.dirty.get() & !mask) | windows.pinned.get());
     for register in 0..windows.integer.len() {
-        if mask & (1 << register) == 0 {
+        if mask & (1 << register) == 0 || !promoted(windows, register) {
             continue;
         }
         let value = field(

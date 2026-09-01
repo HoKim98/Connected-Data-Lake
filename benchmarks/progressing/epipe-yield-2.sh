@@ -1,6 +1,6 @@
 #!/bin/bash
 
-set -eu
+set -eu -o pipefail
 set -a
 . "${WORKSPACE:-$HOME/workspace}/.env"
 . "$PROJECTS_ROOT/connected-data-lake/.env"

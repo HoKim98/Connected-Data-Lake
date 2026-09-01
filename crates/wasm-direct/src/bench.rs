@@ -432,11 +432,11 @@ impl EngineSet {
             if self
                 .namespace
                 .as_ref()
-                .is_some_and(|re| !re.is_match(&symbol.namespace))
+                .is_some_and(|re| !re.is_match(symbol.namespace))
                 || self
                     .name
                     .as_ref()
-                    .is_some_and(|re| !re.is_match(&symbol.name))
+                    .is_some_and(|re| !re.is_match(symbol.name))
             {
                 continue;
             }
