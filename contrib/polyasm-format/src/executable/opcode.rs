@@ -31,6 +31,7 @@ pub enum OperandLayout {
     RegisterU32,
     U32Register,
     ThreeRegisters,
+    ThreeRegistersU128,
     SixRegisters,
     Atomic,
     Unsupported,
@@ -707,6 +708,7 @@ macro_rules! opcode_registry {
                 VectorShiftLeft8X128 = 4808 => ThreeRegisters;
                 VectorShiftRightUnsigned8X128 = 4809 => ThreeRegisters;
                 VectorShiftRightSigned8X128 = 4810 => ThreeRegisters;
+                VectorShuffle8X128 = 4811 => ThreeRegistersU128;
                 VectorSplat8X256 = 4816 => TwoRegisters;
                 VectorLoadX256 = 4817 => AddressOffset;
                 VectorStoreX256 = 4818 => AddressOffset;
@@ -718,6 +720,7 @@ macro_rules! opcode_registry {
                 VectorShiftLeft8X256 = 4824 => ThreeRegisters;
                 VectorShiftRightUnsigned8X256 = 4825 => ThreeRegisters;
                 VectorShiftRightSigned8X256 = 4826 => ThreeRegisters;
+                VectorShuffle8X256 = 4827 => ThreeRegistersU128;
                 VectorSplat8X512 = 4832 => TwoRegisters;
                 VectorLoadX512 = 4833 => AddressOffset;
                 VectorStoreX512 = 4834 => AddressOffset;
@@ -729,6 +732,7 @@ macro_rules! opcode_registry {
                 VectorShiftLeft8X512 = 4840 => ThreeRegisters;
                 VectorShiftRightUnsigned8X512 = 4841 => ThreeRegisters;
                 VectorShiftRightSigned8X512 = 4842 => ThreeRegisters;
+                VectorShuffle8X512 = 4843 => ThreeRegistersU128;
         }
     };
 }

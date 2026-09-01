@@ -23,6 +23,13 @@ pub const NO_INDEX: u32 = u32::MAX;
 pub struct Instruction {
     pub aux: u32,
     pub immediate: i64,
+    /// Wide immediate of the byte shuffle, zero for every other opcode.
+    ///
+    /// Byte `i` of the mask names where output lane `i` reads from: zero
+    /// through fifteen index the first source, sixteen through thirty-one the
+    /// second, and a vector wider than 128 bits applies the same mask to every
+    /// 128-bit lane on its own.
+    pub mask: u128,
     /// Record number of the function this instruction was decoded from.
     ///
     /// Every diagnostic the machine raises names it, and carrying it on the
@@ -402,6 +409,7 @@ fn decode_instruction(
     let mut instruction = Instruction {
         aux: 0,
         immediate: 0,
+        mask: 0,
         function: 0,
         next,
         next_index: NO_INDEX,
@@ -548,6 +556,12 @@ fn decode_instruction(
             for register in &mut instruction.regs[..3] {
                 *register = cursor.reg()?;
             }
+        }
+        OperandLayout::ThreeRegistersU128 => {
+            for register in &mut instruction.regs[..3] {
+                *register = cursor.reg()?;
+            }
+            instruction.mask = cursor.u128()?;
         }
         OperandLayout::SixRegisters => {
             for register in &mut instruction.regs {
@@ -865,6 +879,11 @@ impl<'a> Cursor<'a> {
     #[inline]
     fn u32(&mut self) -> Result<u32> {
         Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+    }
+
+    #[inline]
+    fn u128(&mut self) -> Result<u128> {
+        Ok(u128::from_le_bytes(self.take(16)?.try_into().unwrap()))
     }
 }
 

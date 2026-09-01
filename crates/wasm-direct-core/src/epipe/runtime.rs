@@ -621,8 +621,8 @@ impl<U> EPipeBuilder<U> {
 pub struct EPipeInterpreter<U = usize> {
     builder: EPipeBuilder<U>,
     // parsers
-    parser_args: super::parser::ArgsParser,
-    parser_seq: super::parser::SeqParser,
+    parser_args: ::core::cell::OnceCell<super::parser::ArgsParser>,
+    parser_seq: ::core::cell::OnceCell<super::parser::SeqParser>,
 }
 
 #[cfg(feature = "epipe-parser")]
@@ -709,7 +709,8 @@ impl<U> EPipeInterpreter<U> {
         let args = if args.is_empty() {
             Value::Object(Default::default())
         } else {
-            match self.parser_args.parse(args) {
+            let parser = self.parser_args.get_or_init(Default::default);
+            match parser.parse(args) {
                 Ok(object) => object.to_json()?,
                 Err(error) => {
                     bail!(InvalidInput, "invalid argument format: {error}")
@@ -754,7 +755,8 @@ impl<U> EPipeInterpreter<U> {
         use crate::primitive::Primitive;
 
         // parse the command
-        let plans = match self.parser_seq.parse(command) {
+        let parser = self.parser_seq.get_or_init(Default::default);
+        let plans = match parser.parse(command) {
             Ok(plans) => plans,
             Err(error) => {
                 bail!(InvalidInput, "invalid argument format: {error}")

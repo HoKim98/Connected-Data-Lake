@@ -350,7 +350,7 @@ impl MmapBuilder {
         if capacity == 0 {
             bail!(InvalidInput, "Mmap capacity should be positive")
         }
-        let len = capacity.next_power_of_two().max(page_size);
+        let mut len = capacity.next_power_of_two().max(page_size);
 
         // Validate the flags
         if flags.contains(MmapFlags::Anonymous) && offset != 0 {
@@ -364,12 +364,21 @@ impl MmapBuilder {
         let fd = fd.map(|fd| fd.as_raw_fd()).unwrap_or(-1);
 
         // SAFETY: Valid `[u8; len]`
-        let ptr = unsafe {
+        let mut ptr = unsafe {
             let paging = paging.bits();
             let prot = prot.bits();
             let flags = flags.bits() | paging;
             ::libc::mmap64(addr, len, prot, flags, fd, offset)
         };
+
+        if ptr as isize == -1 && paging != MmapPaging::Default {
+            len = capacity.next_power_of_two().max(PAGE_SIZE);
+            ptr = unsafe {
+                let prot = prot.bits();
+                let flags = flags.bits();
+                ::libc::mmap64(addr, len, prot, flags, fd, offset)
+            };
+        }
         if ptr as isize == -1 {
             return Err(Error::last_os_error());
         }

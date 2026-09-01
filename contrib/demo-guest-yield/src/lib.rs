@@ -3,6 +3,9 @@
 #![feature(type_alias_impl_trait)]
 #![no_std]
 
+extern crate alloc;
+
+use alloc::boxed::Box;
 use core::{hint::black_box, time::Duration};
 
 use wasm_direct_core::{builtins, epipe::EPipeCommand, export, result::Result};
@@ -31,12 +34,241 @@ pub async fn yield_now_by_host() -> Result<()> {
     builtins::time::sleep(Duration::from_nanos(1)).await
 }
 
+#[export(namespace = "yield", name = "copy-8")]
+pub async fn copy_8() -> Result<()> {
+    const SRC: &[u8] = &[42; 8];
+    let mut dst = [0; 8];
+    {
+        let src = black_box(SRC);
+        let dst = black_box(&mut dst);
+        black_box(dst.copy_from_slice(src))
+    }
+    let _ = dst;
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "copy-8-1000x")]
+pub async fn copy_8_1000x() -> Result<()> {
+    const SRC: &[u8] = &[42; 8];
+    let mut dst = [0; 8];
+    for _ in 0..1000 {
+        let src = black_box(SRC);
+        let dst = black_box(&mut dst);
+        black_box(dst.copy_from_slice(src))
+    }
+    let _ = dst;
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "copy-64")]
+pub async fn copy_64() -> Result<()> {
+    const SRC: &[u8] = &[42; 64];
+    let mut dst = [0; 64];
+    {
+        let src = black_box(SRC);
+        let dst = black_box(&mut dst);
+        black_box(dst.copy_from_slice(src))
+    }
+    let _ = dst;
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "copy-64-1000x")]
+pub async fn copy_64_1000x() -> Result<()> {
+    const SRC: &[u8] = &[42; 64];
+    let mut dst = [0; 64];
+    for _ in 0..1000 {
+        let src = black_box(SRC);
+        let dst = black_box(&mut dst);
+        black_box(dst.copy_from_slice(src))
+    }
+    let _ = dst;
+    Ok(())
+}
+
 #[export(namespace = "yield", name = "copy-4kib")]
 pub async fn copy_4kib() -> Result<()> {
-    const SRC: &[u8] = &[42; 1 << 12];
-    let mut dst = [0; 1 << 12];
-    black_box(&mut dst).copy_from_slice(black_box(SRC));
+    const SRC: &[u8] = &[42; 4096];
+    let mut dst = [0; 4096];
+    {
+        let src = black_box(SRC);
+        let dst = black_box(&mut dst);
+        black_box(dst.copy_from_slice(src))
+    }
     let _ = dst;
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "copy-4kib-1000x")]
+pub async fn copy_4kib_1000x() -> Result<()> {
+    const SRC: &[u8] = &[42; 4096];
+    let mut dst = [0; 4096];
+    for _ in 0..1000 {
+        let src = black_box(SRC);
+        let dst = black_box(&mut dst);
+        black_box(dst.copy_from_slice(src))
+    }
+    let _ = dst;
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-0-uninit")]
+pub async fn malloc_0_uninit() -> Result<()> {
+    let mut slots = [const { None }; 1];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 0]>::new_uninit());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-0-uninit-1000x")]
+pub async fn malloc_0_uninit_1000x() -> Result<()> {
+    let mut slots = [const { None }; 1000];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 0]>::new_uninit());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-0-zeroed")]
+pub async fn malloc_0_zeroed() -> Result<()> {
+    let mut slots = [const { None }; 1];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 0]>::new_zeroed());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-0-zeroed-1000x")]
+pub async fn malloc_0_zeroed_1000x() -> Result<()> {
+    let mut slots = [const { None }; 1000];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 0]>::new_zeroed());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-8-uninit")]
+pub async fn malloc_8_uninit() -> Result<()> {
+    let mut slots = [const { None }; 1];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 8]>::new_uninit());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-8-uninit-1000x")]
+pub async fn malloc_8_uninit_1000x() -> Result<()> {
+    let mut slots = [const { None }; 1000];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 8]>::new_uninit());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-8-zeroed")]
+pub async fn malloc_8_zeroed() -> Result<()> {
+    let mut slots = [const { None }; 1];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 8]>::new_zeroed());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-8-zeroed-1000x")]
+pub async fn malloc_8_zeroed_1000x() -> Result<()> {
+    let mut slots = [const { None }; 1000];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 8]>::new_zeroed());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-64-uninit")]
+pub async fn malloc_64_uninit() -> Result<()> {
+    let mut slots = [const { None }; 1];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 64]>::new_uninit());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-64-uninit-1000x")]
+pub async fn malloc_64_uninit_1000x() -> Result<()> {
+    let mut slots = [const { None }; 1000];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 64]>::new_uninit());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-64-zeroed")]
+pub async fn malloc_64_zeroed() -> Result<()> {
+    let mut slots = [const { None }; 1];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 64]>::new_zeroed());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-64-zeroed-1000x")]
+pub async fn malloc_64_zeroed_1000x() -> Result<()> {
+    let mut slots = [const { None }; 1000];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 64]>::new_zeroed());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-4kib-uninit")]
+pub async fn malloc_4kib_uninit() -> Result<()> {
+    let mut slots = [const { None }; 1];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 4096]>::new_uninit());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-4kib-uninit-1000x")]
+pub async fn malloc_4kib_uninit_1000x() -> Result<()> {
+    let mut slots = [const { None }; 1000];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 4096]>::new_uninit());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-4kib-zeroed")]
+pub async fn malloc_4kib_zeroed() -> Result<()> {
+    let mut slots = [const { None }; 1];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 4096]>::new_zeroed());
+        slots[index] = Some(ptr)
+    }
+    Ok(())
+}
+
+#[export(namespace = "yield", name = "malloc-4kib-zeroed-1000x")]
+pub async fn malloc_4kib_zeroed_1000x() -> Result<()> {
+    let mut slots = [const { None }; 1000];
+    for index in 0..slots.len() {
+        let ptr = black_box(Box::<[u8; 4096]>::new_zeroed());
+        slots[index] = Some(ptr)
+    }
     Ok(())
 }
 

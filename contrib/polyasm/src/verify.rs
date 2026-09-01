@@ -595,6 +595,28 @@ fn verify_instruction(
             let address = register_type(function, instruction.src0, error)?;
             require_integer(address, error)?;
         }
+        // A vector opcode names its own bank, which this verifier does not
+        // model: the checks below are the ones that still hold, the operand
+        // shape and the integer address a load or store rides on.
+        Opcode::VectorSplat8 => {
+            let source = register_type(function, instruction.src0, error)?;
+            require_integer(source, error)?;
+        }
+        Opcode::VectorLoad => {
+            let address = register_type(function, instruction.src0, error)?;
+            require_integer(address, error)?;
+        }
+        Opcode::VectorStore => {
+            let address = register_type(function, instruction.src0, error)?;
+            require_integer(address, error)?;
+        }
+        Opcode::VectorCompareEq8
+        | Opcode::VectorAnd
+        | Opcode::VectorOr => {}
+        Opcode::VectorBitmask8 => {
+            register(function, instruction.dst, ty, error)?;
+            require_integer(ty, error)?;
+        }
         Opcode::MemoryGrow => {
             return Err(error(ErrorKind::UnsupportedInstruction));
         }
@@ -722,9 +744,17 @@ fn canonical(
         | Opcode::Neg
         | Opcode::Not
         | Opcode::ReinterpretLittle
-        | Opcode::ReinterpretBig => {
+        | Opcode::ReinterpretBig
+        | Opcode::VectorSplat8
+        | Opcode::VectorBitmask8 => {
             instruction.src1 == unused && instruction.immediate == 0
         }
+        Opcode::VectorLoad | Opcode::VectorStore => {
+            instruction.src1 == unused
+        }
+        Opcode::VectorCompareEq8
+        | Opcode::VectorAnd
+        | Opcode::VectorOr => instruction.immediate == 0,
         Opcode::Add
         | Opcode::And
         | Opcode::Div
@@ -798,6 +828,9 @@ const fn canonical_constant(ty: ValueType, immediate: i64) -> bool {
         ValueType::F32 | ValueType::U32 => immediate == immediate as u32 as i64,
         ValueType::I32 => immediate == immediate as i32 as i64,
         ValueType::F64 | ValueType::I64 | ValueType::U64 => true,
+        // A vector never carries an immediate constant: it is built by a
+        // splat or read from memory, so nothing here can be canonical.
+        ValueType::V128 | ValueType::V256 | ValueType::V512 => false,
     }
 }
 
