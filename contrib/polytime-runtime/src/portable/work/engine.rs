@@ -240,7 +240,7 @@ where
     #[cfg(feature = "runtime-jit")]
     pub(super) fn direct_role(
         &mut self,
-        function: u32,
+        #[cfg(feature = "guard-cost")] function: u32,
         frame: &mut ::polytime_jit::portable::native::Frame,
         host_slot: *mut *mut (),
     ) -> Option<::polytime_jit::portable::native::Direct> {
@@ -266,14 +266,12 @@ where
         &mut self,
         entry: ::polytime_jit::portable::native::Entry,
         frame: &mut ::polytime_jit::portable::native::Frame,
-        #[cfg(not(feature = "guard-cost"))] function: u32,
+        #[cfg(feature = "guard-cost")] function: u32,
         args: &[u64; ::polytime_jit::portable::native::MAX_ENTRY_ARGUMENTS],
     ) -> Result<u64> {
         match self {
             #[cfg(feature = "compiler-graph")]
             Self::Hybrid(state) => {
-                #[cfg(not(feature = "guard-cost"))]
-                let _ = function;
                 #[cfg(feature = "guard-cost")]
                 state.demand.charge(function)?;
                 state.executor.invoke_fast(entry, frame, args)

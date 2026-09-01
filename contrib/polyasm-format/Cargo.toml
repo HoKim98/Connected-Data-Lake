@@ -22,7 +22,15 @@ workspace = true
 [features]
 guard-verify = []
 default = []
+clap = ["dep:clap", "std"]
 compiler-private = []
 # `std` gates nothing: the crate carries no dependency to forward a
 # feature to, and every module reads `core` and `alloc` only.
 std = []
+
+[dependencies]
+clap = { version = "4", optional = true, default-features = false, features = [
+    "derive",
+    "env",
+    "std",
+] }

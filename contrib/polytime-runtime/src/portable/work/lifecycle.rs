@@ -471,7 +471,7 @@ where
                 return self.instance.invoke_fast(
                     entry,
                     &mut self.frame,
-                    #[cfg(not(feature = "guard-cost"))]
+                    #[cfg(feature = "guard-cost")]
                     function,
                     &args,
                 );
@@ -736,14 +736,22 @@ where
         ::polytime_jit::portable::native::Direct,
         ::polytime_jit::portable::native::Direct,
     )> {
+        #[cfg(feature = "guard-cost")]
         let start = self.work.function(Role::Start);
+        #[cfg(feature = "guard-cost")]
         let poll = self.work.function(Role::Poll);
-        let start =
-            self.instance
-                .direct_role(start, &mut self.frame, host_slot)?;
-        let poll =
-            self.instance
-                .direct_role(poll, &mut self.frame, host_slot)?;
+        let start = self.instance.direct_role(
+            #[cfg(feature = "guard-cost")]
+            start,
+            &mut self.frame,
+            host_slot,
+        )?;
+        let poll = self.instance.direct_role(
+            #[cfg(feature = "guard-cost")]
+            poll,
+            &mut self.frame,
+            host_slot,
+        )?;
         Some((start, poll))
     }
 

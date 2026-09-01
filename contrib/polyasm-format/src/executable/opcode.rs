@@ -703,6 +703,10 @@ macro_rules! opcode_registry {
                 VectorAndX128 = 4804 => ThreeRegisters;
                 VectorOrX128 = 4805 => ThreeRegisters;
                 VectorBitmask8X128 = 4806 => TwoRegisters;
+                VectorSwizzle8X128 = 4807 => ThreeRegisters;
+                VectorShiftLeft8X128 = 4808 => ThreeRegisters;
+                VectorShiftRightUnsigned8X128 = 4809 => ThreeRegisters;
+                VectorShiftRightSigned8X128 = 4810 => ThreeRegisters;
                 VectorSplat8X256 = 4816 => TwoRegisters;
                 VectorLoadX256 = 4817 => AddressOffset;
                 VectorStoreX256 = 4818 => AddressOffset;
@@ -710,6 +714,10 @@ macro_rules! opcode_registry {
                 VectorAndX256 = 4820 => ThreeRegisters;
                 VectorOrX256 = 4821 => ThreeRegisters;
                 VectorBitmask8X256 = 4822 => TwoRegisters;
+                VectorSwizzle8X256 = 4823 => ThreeRegisters;
+                VectorShiftLeft8X256 = 4824 => ThreeRegisters;
+                VectorShiftRightUnsigned8X256 = 4825 => ThreeRegisters;
+                VectorShiftRightSigned8X256 = 4826 => ThreeRegisters;
                 VectorSplat8X512 = 4832 => TwoRegisters;
                 VectorLoadX512 = 4833 => AddressOffset;
                 VectorStoreX512 = 4834 => AddressOffset;
@@ -717,6 +725,10 @@ macro_rules! opcode_registry {
                 VectorAndX512 = 4836 => ThreeRegisters;
                 VectorOrX512 = 4837 => ThreeRegisters;
                 VectorBitmask8X512 = 4838 => TwoRegisters;
+                VectorSwizzle8X512 = 4839 => ThreeRegisters;
+                VectorShiftLeft8X512 = 4840 => ThreeRegisters;
+                VectorShiftRightUnsigned8X512 = 4841 => ThreeRegisters;
+                VectorShiftRightSigned8X512 = 4842 => ThreeRegisters;
         }
     };
 }

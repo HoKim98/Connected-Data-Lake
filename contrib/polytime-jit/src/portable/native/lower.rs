@@ -222,10 +222,6 @@ pub(crate) const STATUS_KIND: i64 = 5;
 /// [`STATUS_OK`].
 pub(crate) const STATUS_RETURN: i64 = 6;
 
-/// The first register a frame mask saves, and so the first the guest ABI
-/// carries across a call.
-const CALLEE_SAVED_FIRST: usize = 16;
-
 /// Every choice one lowering makes that neither the ABI nor the program
 /// forces.
 ///
@@ -295,6 +291,7 @@ pub struct LoweringOptions {
         )
     )]
     pub jump_trampoline_ceiling: usize,
+
     /// How many integer registers one body holds as SSA values.
     ///
     /// The host has far fewer registers than the bank names, so past what it
@@ -399,6 +396,10 @@ fn vector_opcode(opcode: Opcode) -> bool {
             | Opcode::VectorAndX128
             | Opcode::VectorOrX128
             | Opcode::VectorBitmask8X128
+            | Opcode::VectorSwizzle8X128
+            | Opcode::VectorShiftLeft8X128
+            | Opcode::VectorShiftRightUnsigned8X128
+            | Opcode::VectorShiftRightSigned8X128
             | Opcode::VectorSplat8X256
             | Opcode::VectorLoadX256
             | Opcode::VectorStoreX256
@@ -406,6 +407,10 @@ fn vector_opcode(opcode: Opcode) -> bool {
             | Opcode::VectorAndX256
             | Opcode::VectorOrX256
             | Opcode::VectorBitmask8X256
+            | Opcode::VectorSwizzle8X256
+            | Opcode::VectorShiftLeft8X256
+            | Opcode::VectorShiftRightUnsigned8X256
+            | Opcode::VectorShiftRightSigned8X256
             | Opcode::VectorSplat8X512
             | Opcode::VectorLoadX512
             | Opcode::VectorStoreX512
@@ -413,6 +418,10 @@ fn vector_opcode(opcode: Opcode) -> bool {
             | Opcode::VectorAndX512
             | Opcode::VectorOrX512
             | Opcode::VectorBitmask8X512
+            | Opcode::VectorSwizzle8X512
+            | Opcode::VectorShiftLeft8X512
+            | Opcode::VectorShiftRightUnsigned8X512
+            | Opcode::VectorShiftRightSigned8X512
     )
 }
 
@@ -1333,12 +1342,43 @@ impl<'a> Lowering<'a> {
             .program
             .function_by_record(self.record)
             .map_or(0, |function| function.params.len());
-        let closed = self.closed();
         // One load per register, here and nowhere else: from this point the
         // variable is the register, and the frontend carries it across a back
         // edge as a block parameter rather than through memory. A register
         // this body never names loads a value nothing reads, which is a
         // `notrap` load with no side effect and goes with its variable.
+        let mut named_integer = [false; INTEGER_REGISTERS];
+        for (position, instruction) in self.body.iter().enumerate() {
+            if !reached[position]
+                || floats(instruction.opcode)
+                || vector_opcode(instruction.opcode)
+            {
+                continue;
+            }
+            for register in instruction.regs {
+                if let Some(slot) = named_integer.get_mut(usize::from(register))
+                {
+                    *slot = true;
+                }
+            }
+            let inlined = inlined[position];
+            if let Some(body) = inlined {
+                for instruction in body {
+                    if floats(instruction.opcode)
+                        || vector_opcode(instruction.opcode)
+                    {
+                        continue;
+                    }
+                    for register in instruction.regs {
+                        if let Some(slot) =
+                            named_integer.get_mut(usize::from(register))
+                        {
+                            *slot = true;
+                        }
+                    }
+                }
+            }
+        }
         let integer: [Variable; INTEGER_REGISTERS] =
             ::core::array::from_fn(|register| {
                 let variable = builder.declare_var(types::I64);
@@ -1348,9 +1388,9 @@ impl<'a> Lowering<'a> {
                 // would open a live range at entry for a value
                 // no guest observes, and that range is what the
                 // allocator spills.
-                let value = if closed
-                    && register >= arity
-                    && register < CALLEE_SAVED_FIRST
+                let value = if register >= arity
+                    && register != usize::from(STACK_POINTER)
+                    && !named_integer[register]
                 {
                     builder.ins().iconst(types::I64, 0)
                 } else {
@@ -2125,7 +2165,19 @@ impl<'a> Lowering<'a> {
             | Opcode::VectorCompareEq8X512
             | Opcode::VectorAndX512
             | Opcode::VectorOrX512
-            | Opcode::VectorBitmask8X512 => {
+            | Opcode::VectorBitmask8X512
+            | Opcode::VectorSwizzle8X128
+            | Opcode::VectorSwizzle8X256
+            | Opcode::VectorSwizzle8X512
+            | Opcode::VectorShiftLeft8X128
+            | Opcode::VectorShiftLeft8X256
+            | Opcode::VectorShiftLeft8X512
+            | Opcode::VectorShiftRightUnsigned8X128
+            | Opcode::VectorShiftRightUnsigned8X256
+            | Opcode::VectorShiftRightUnsigned8X512
+            | Opcode::VectorShiftRightSigned8X128
+            | Opcode::VectorShiftRightSigned8X256
+            | Opcode::VectorShiftRightSigned8X512 => {
                 self.vector(
                     builder,
                     windows,
@@ -3464,14 +3516,22 @@ impl<'a> Lowering<'a> {
             | Opcode::VectorCompareEq8X128
             | Opcode::VectorAndX128
             | Opcode::VectorOrX128
-            | Opcode::VectorBitmask8X128 => 1,
+            | Opcode::VectorBitmask8X128
+            | Opcode::VectorSwizzle8X128
+            | Opcode::VectorShiftLeft8X128
+            | Opcode::VectorShiftRightUnsigned8X128
+            | Opcode::VectorShiftRightSigned8X128 => 1,
             Opcode::VectorSplat8X256
             | Opcode::VectorLoadX256
             | Opcode::VectorStoreX256
             | Opcode::VectorCompareEq8X256
             | Opcode::VectorAndX256
             | Opcode::VectorOrX256
-            | Opcode::VectorBitmask8X256 => 2,
+            | Opcode::VectorBitmask8X256
+            | Opcode::VectorSwizzle8X256
+            | Opcode::VectorShiftLeft8X256
+            | Opcode::VectorShiftRightUnsigned8X256
+            | Opcode::VectorShiftRightSigned8X256 => 2,
             _ => 4,
         };
         let slot = |register: u8| {
@@ -3551,6 +3611,73 @@ impl<'a> Lowering<'a> {
                         slot(regs[1]) + half * 16,
                     );
                     builder.ins().store(wide, value, address, half * 16);
+                }
+            }
+            Opcode::VectorSwizzle8X128
+            | Opcode::VectorSwizzle8X256
+            | Opcode::VectorSwizzle8X512 => {
+                for half in 0..lanes {
+                    let table = builder.ins().load(
+                        types::I8X16,
+                        flags,
+                        windows.registers,
+                        slot(regs[1]) + half * 16,
+                    );
+                    let indices = builder.ins().load(
+                        types::I8X16,
+                        flags,
+                        windows.registers,
+                        slot(regs[2]) + half * 16,
+                    );
+                    let value = builder.ins().swizzle(table, indices);
+                    builder.ins().store(
+                        flags,
+                        value,
+                        windows.registers,
+                        slot(regs[0]) + half * 16,
+                    );
+                }
+            }
+            // The shift amount rides an integer register, not a vector one:
+            // Pulley spells these `BinaryOperands<VReg, VReg, XReg>`, so
+            // `regs[2]` names the integer bank and reading it from the vector
+            // window would take a slot no one wrote.
+            Opcode::VectorShiftLeft8X128
+            | Opcode::VectorShiftLeft8X256
+            | Opcode::VectorShiftLeft8X512
+            | Opcode::VectorShiftRightUnsigned8X128
+            | Opcode::VectorShiftRightUnsigned8X256
+            | Opcode::VectorShiftRightUnsigned8X512
+            | Opcode::VectorShiftRightSigned8X128
+            | Opcode::VectorShiftRightSigned8X256
+            | Opcode::VectorShiftRightSigned8X512 => {
+                let amount = get32(builder, windows, regs[2]);
+                for half in 0..lanes {
+                    let value = builder.ins().load(
+                        types::I8X16,
+                        flags,
+                        windows.registers,
+                        slot(regs[1]) + half * 16,
+                    );
+                    let shifted = match instruction.opcode {
+                        Opcode::VectorShiftLeft8X128
+                        | Opcode::VectorShiftLeft8X256
+                        | Opcode::VectorShiftLeft8X512 => {
+                            builder.ins().ishl(value, amount)
+                        }
+                        Opcode::VectorShiftRightUnsigned8X128
+                        | Opcode::VectorShiftRightUnsigned8X256
+                        | Opcode::VectorShiftRightUnsigned8X512 => {
+                            builder.ins().ushr(value, amount)
+                        }
+                        _ => builder.ins().sshr(value, amount),
+                    };
+                    builder.ins().store(
+                        flags,
+                        shifted,
+                        windows.registers,
+                        slot(regs[0]) + half * 16,
+                    );
                 }
             }
             Opcode::VectorBitmask8X128

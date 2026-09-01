@@ -1,5 +1,8 @@
 #![no_std]
 
+#[cfg(feature = "clap")]
+extern crate std;
+
 /// Declares a little-endian cursor over one borrowed byte slice.
 ///
 /// The container stores its integers little-endian, so every canonical
@@ -252,6 +255,7 @@ pub mod executable;
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod interchange;
 pub mod limits;
+pub mod options;
 mod section;
 pub mod syscall;
 pub mod work;
