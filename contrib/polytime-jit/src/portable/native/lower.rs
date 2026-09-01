@@ -459,16 +459,27 @@ const _: () = {
 /// The memory windows and register file one body resolves addresses through.
 struct Windows {
     detached: bool,
-    /// How many low integer registers stand as SSA variables.
+    /// The SSA variable standing for each promoted vector half.
+    ///
+    /// Indexed `register * 4 + half`. A vector opcode that read its operands
+    /// out of the file and wrote its answer back paid a sixteen-byte load and
+    /// store for every step of a chain, which is what made a Teddy body
+    /// mostly `vmovdqu`. Empty leaves every vector access on the file.
+    vector: ::alloc::vec::Vec<Variable>,
+    /// Which integer registers stand as SSA variables.
     ///
     /// A variable the host has no register for is a stack slot, and a bank
     /// held entirely in variables opens more live ranges at entry than the
     /// host can hold, so the entry loads them and the allocator immediately
-    /// spills them. Above this count a register is answered out of the file
-    /// where it already lives, which costs the load it is worth and no
-    /// stack at all. The stack pointer is promoted whatever this says: every
-    /// guest address names it, so it is the one register a body always holds.
-    promoted: usize,
+    /// spills them. A register outside this set is answered out of the file
+    /// where it already lives, which costs the load it is worth and no stack
+    /// at all.
+    ///
+    /// The set is the registers this body names most, not the lowest
+    /// numbered: a loop whose counter is `x10` reads and writes the file on
+    /// every iteration if the choice is made by number. The stack pointer is
+    /// in it whatever the counts say, since every guest address names it.
+    promoted: u32,
     /// The reservation base every guest address is biased by.
     ///
     /// Held as a value rather than folded into each address: an immediate of
@@ -1372,6 +1383,7 @@ impl<'a> Lowering<'a> {
             .options
             .promoted_integer_registers
             .min(INTEGER_REGISTERS);
+        let mut references = [0_u32; INTEGER_REGISTERS];
         let mut named_integer = [false; INTEGER_REGISTERS];
         for (position, instruction) in self.body.iter().enumerate() {
             if !reached[position]
@@ -1384,6 +1396,11 @@ impl<'a> Lowering<'a> {
                 if let Some(slot) = named_integer.get_mut(usize::from(register))
                 {
                     *slot = true;
+                }
+                if let Some(count) =
+                    references.get_mut(usize::from(register))
+                {
+                    *count += 1;
                 }
             }
             let inlined = inlined[position];
@@ -1404,6 +1421,22 @@ impl<'a> Lowering<'a> {
                 }
             }
         }
+        // The registers this body names most, so a loop counter that lives
+        // in a high register is held rather than reloaded every iteration.
+        let mut ranked: ::alloc::vec::Vec<usize> =
+            (0..INTEGER_REGISTERS).collect();
+        ranked.sort_unstable_by(|left, right| {
+            references[*right]
+                .cmp(&references[*left])
+                .then(left.cmp(right))
+        });
+        let mut promoted_mask = 1_u32 << STACK_POINTER;
+        for register in ranked.iter().take(promotion) {
+            if references[*register] == 0 {
+                break;
+            }
+            promoted_mask |= 1 << *register;
+        }
         let integer: [Variable; INTEGER_REGISTERS] =
             ::core::array::from_fn(|register| {
                 let variable = builder.declare_var(types::I64);
@@ -1414,7 +1447,8 @@ impl<'a> Lowering<'a> {
                 // no guest observes, and that range is what the
                 // allocator spills.
                 let special = register == usize::from(STACK_POINTER);
-                let unpromoted = register >= promotion && !special;
+                let unpromoted =
+                    promoted_mask & (1 << register) == 0 && !special;
                 let value = if unpromoted
                     || (!special
                         && register >= arity
@@ -1486,9 +1520,48 @@ impl<'a> Lowering<'a> {
         // register, and the displacement stays where the load already carries
         // it.
         let linear_base = field(&mut builder, registers, LINEAR_BASE_OFFSET);
+        // Only the halves a vector opcode names become variables; a body
+        // that touches no vector register declares none and pays nothing.
+        let mut named_vector = [false; VECTOR_REGISTERS];
+        for (position, instruction) in self.body.iter().enumerate() {
+            if !reached[position] || !vector_opcode(instruction.opcode) {
+                continue;
+            }
+            for register in instruction.regs {
+                if let Some(slot) = named_vector.get_mut(usize::from(register))
+                {
+                    *slot = true;
+                }
+            }
+        }
+        let vector_promotion = named_vector.iter().filter(|named| **named).count();
+        let vector: ::alloc::vec::Vec<Variable> = if vector_promotion == 0 {
+            ::alloc::vec::Vec::new()
+        } else {
+            let highest = named_vector
+                .iter()
+                .rposition(|named| *named)
+                .map_or(0, |index| index + 1);
+            (0..highest * 4)
+                .map(|index| {
+                    let variable = builder.declare_var(types::I8X16);
+                    let value = builder.ins().load(
+                        types::I8X16,
+                        context_flags(),
+                        registers,
+                        VECTOR_OFFSET
+                            + (index / 4) as i32 * VECTOR_SLOT_BYTES as i32
+                            + (index % 4) as i32 * 16,
+                    );
+                    builder.def_var(variable, value);
+                    variable
+                })
+                .collect()
+        };
         let windows = Windows {
             detached: false,
-            promoted: promotion,
+            vector,
+            promoted: promoted_mask,
             linear_base,
             frame,
             link,
@@ -3567,6 +3640,33 @@ impl<'a> Lowering<'a> {
             VECTOR_OFFSET + i32::from(register) * VECTOR_SLOT_BYTES as i32
         };
         let flags = context_flags();
+        let read = |builder: &mut FunctionBuilder<'_>, register: u8, half: i32| {
+            match vector_variable(windows, register, half) {
+                Some(variable) => builder.use_var(variable),
+                None => builder.ins().load(
+                    types::I8X16,
+                    flags,
+                    windows.registers,
+                    slot(register) + half * 16,
+                ),
+            }
+        };
+        let write = |builder: &mut FunctionBuilder<'_>,
+                     register: u8,
+                     half: i32,
+                     value: Value| {
+            match vector_variable(windows, register, half) {
+                Some(variable) => builder.def_var(variable, value),
+                None => {
+                    builder.ins().store(
+                        flags,
+                        value,
+                        windows.registers,
+                        slot(register) + half * 16,
+                    );
+                }
+            }
+        };
         // The guest side is the same memory every scalar access names, so it
         // carries the same region: alias analysis treats distinct regions as
         // disjoint, and a scalar load answered from before a vector store to
@@ -3581,12 +3681,7 @@ impl<'a> Lowering<'a> {
                 let byte = builder.ins().ireduce(types::I8, byte);
                 let value = builder.ins().splat(types::I8X16, byte);
                 for half in 0..lanes {
-                    builder.ins().store(
-                        flags,
-                        value,
-                        windows.registers,
-                        slot(regs[0]) + half * 16,
-                    );
+                    write(builder, regs[0], half, value);
                 }
             }
             Opcode::VectorLoadX128
@@ -3610,12 +3705,7 @@ impl<'a> Lowering<'a> {
                         address,
                         half * 16,
                     );
-                    builder.ins().store(
-                        flags,
-                        value,
-                        windows.registers,
-                        slot(regs[0]) + half * 16,
-                    );
+                    write(builder, regs[0], half, value);
                 }
             }
             Opcode::VectorStoreX128
@@ -3633,12 +3723,7 @@ impl<'a> Lowering<'a> {
                     pc,
                 )?;
                 for half in 0..lanes {
-                    let value = builder.ins().load(
-                        types::I8X16,
-                        flags,
-                        windows.registers,
-                        slot(regs[1]) + half * 16,
-                    );
+                    let value = read(builder, regs[1], half);
                     builder.ins().store(wide, value, address, half * 16);
                 }
             }
@@ -3646,25 +3731,10 @@ impl<'a> Lowering<'a> {
             | Opcode::VectorSwizzle8X256
             | Opcode::VectorSwizzle8X512 => {
                 for half in 0..lanes {
-                    let table = builder.ins().load(
-                        types::I8X16,
-                        flags,
-                        windows.registers,
-                        slot(regs[1]) + half * 16,
-                    );
-                    let indices = builder.ins().load(
-                        types::I8X16,
-                        flags,
-                        windows.registers,
-                        slot(regs[2]) + half * 16,
-                    );
+                    let table = read(builder, regs[1], half);
+                    let indices = read(builder, regs[2], half);
                     let value = builder.ins().swizzle(table, indices);
-                    builder.ins().store(
-                        flags,
-                        value,
-                        windows.registers,
-                        slot(regs[0]) + half * 16,
-                    );
+                    write(builder, regs[0], half, value);
                 }
             }
             // The shift amount rides an integer register, not a vector one:
@@ -3682,12 +3752,7 @@ impl<'a> Lowering<'a> {
             | Opcode::VectorShiftRightSigned8X512 => {
                 let amount = get32(builder, windows, regs[2]);
                 for half in 0..lanes {
-                    let value = builder.ins().load(
-                        types::I8X16,
-                        flags,
-                        windows.registers,
-                        slot(regs[1]) + half * 16,
-                    );
+                    let value = read(builder, regs[1], half);
                     let shifted = match instruction.opcode {
                         Opcode::VectorShiftLeft8X128
                         | Opcode::VectorShiftLeft8X256
@@ -3701,12 +3766,7 @@ impl<'a> Lowering<'a> {
                         }
                         _ => builder.ins().sshr(value, amount),
                     };
-                    builder.ins().store(
-                        flags,
-                        shifted,
-                        windows.registers,
-                        slot(regs[0]) + half * 16,
-                    );
+                    write(builder, regs[0], half, shifted);
                 }
             }
             Opcode::VectorBitmask8X128
@@ -3714,12 +3774,7 @@ impl<'a> Lowering<'a> {
             | Opcode::VectorBitmask8X512 => {
                 let mut mask = builder.ins().iconst(types::I64, 0);
                 for half in 0..lanes {
-                    let value = builder.ins().load(
-                        types::I8X16,
-                        flags,
-                        windows.registers,
-                        slot(regs[1]) + half * 16,
-                    );
+                    let value = read(builder, regs[1], half);
                     let bits = builder.ins().vhigh_bits(types::I64, value);
                     let bits = if half == 0 {
                         bits
@@ -3732,18 +3787,8 @@ impl<'a> Lowering<'a> {
             }
             _ => {
                 for half in 0..lanes {
-                    let left = builder.ins().load(
-                        types::I8X16,
-                        flags,
-                        windows.registers,
-                        slot(regs[1]) + half * 16,
-                    );
-                    let right = builder.ins().load(
-                        types::I8X16,
-                        flags,
-                        windows.registers,
-                        slot(regs[2]) + half * 16,
-                    );
+                    let left = read(builder, regs[1], half);
+                    let right = read(builder, regs[2], half);
                     let value = match instruction.opcode {
                         Opcode::VectorCompareEq8X128
                         | Opcode::VectorCompareEq8X256
@@ -3757,12 +3802,7 @@ impl<'a> Lowering<'a> {
                         }
                         _ => builder.ins().bor(left, right),
                     };
-                    builder.ins().store(
-                        flags,
-                        value,
-                        windows.registers,
-                        slot(regs[0]) + half * 16,
-                    );
+                    write(builder, regs[0], half, value);
                 }
             }
         }
@@ -5089,9 +5129,20 @@ fn get(
     builder.use_var(windows.integer[register])
 }
 
+/// Answers the variable standing for one vector half, where one stands.
+fn vector_variable(
+    windows: &Windows,
+    register: u8,
+    half: i32,
+) -> Option<Variable> {
+    let index = usize::from(register) * 4 + half as usize;
+    windows.vector.get(index).copied()
+}
+
 /// Answers whether this register stands as a variable rather than a cell.
 fn promoted(windows: &Windows, register: usize) -> bool {
-    register < windows.promoted || register == usize::from(STACK_POINTER)
+    register == usize::from(STACK_POINTER)
+        || (register < 32 && windows.promoted & (1 << register) != 0)
 }
 
 /// Writes one guest integer register.
