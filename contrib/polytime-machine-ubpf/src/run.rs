@@ -1,0 +1,279 @@
+//! Reading one eBPF instruction word back out of its fields, and doing what
+//! it says.
+//!
+//! This module is the whole of the userspace runtime's arithmetic and the
+//! whole of its decoding, and it is deliberately separate from the machine
+//! that drives it: nothing here reads a register file, a memory or a policy,
+//! so every answer is a function of the word alone and can be checked as
+//! one.
+//!
+//! Nothing here is written from a specification restated in this crate. The
+//! encodings come from [`::polytime_machine_ebpf::consts`], because the words
+//! this runtime reads are the words that crate writes, and a runtime that
+//! carried its own copy of them would be a second specification waiting to
+//! disagree with the first.
+
+use ::polytime_core::Result;
+use ::polytime_machine_ebpf::{
+    Insn,
+    consts::{
+        ALU32, ALU64, CALL_PSEUDO, JMP, JMP32, LD, LDX, MODE_ATOMIC,
+        MODE_IMM, MODE_MEM, OP_ADD, OP_AND, OP_ARSH, OP_CALL, OP_DIV, OP_END,
+        OP_EXIT, OP_JA, OP_JEQ, OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE,
+        OP_JSGE, OP_JSGT, OP_JSLE, OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL,
+        OP_NEG, OP_OR, OP_RSH, OP_SUB, OP_XOR, SIGNED, SIZE_B, SIZE_DW,
+        SIZE_H, SIZE_W, SOURCE_REGISTER, STX,
+    },
+};
+use ::wasm_direct_core::error::bail;
+
+use crate::consts::{CLASS, MODE, OPERATION, SIZE, SOURCE};
+
+/// What one instruction word asks the runtime to do.
+///
+/// Named rather than left as an opcode byte, so the fetch-execute loop reads
+/// a decision this module already made instead of masking the same byte four
+/// times over.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Shape {
+    /// A read-modify-write of memory, by the operation its immediate names.
+    Atomic,
+
+    /// A call of another record in the same program.
+    Call,
+
+    /// The upper half of a wide constant, which carries nothing of its own.
+    Continuation,
+
+    /// A read of memory of `width` bytes into the destination register.
+    Load {
+        /// How many bytes the access moves.
+        width: u32,
+    },
+
+    /// A call of the host by the helper number in the immediate.
+    HostCall,
+
+    /// An answer, and the end of this frame.
+    Leave,
+
+    /// An arithmetic or logical step.
+    Operate {
+        /// The operation, in the high nibble the word carried it in.
+        operation: u8,
+        /// Whether the right operand is a second register.
+        register: bool,
+        /// Whether the step is the signed one of its pair.
+        signed: bool,
+        /// Whether the step reads and writes the whole register.
+        wide: bool,
+    },
+
+    /// A write of `width` bytes of the source register into memory.
+    Store {
+        /// How many bytes the access moves.
+        width: u32,
+    },
+
+    /// A byte-order conversion of the low `bits` of a register.
+    Swap {
+        /// How many bits are converted.
+        bits: u32,
+        /// Whether the answer is big-endian rather than little-endian.
+        big: bool,
+    },
+
+    /// A transfer, taken when the comparison holds.
+    Transfer {
+        /// The comparison, in the high nibble the word carried it in.
+        operation: u8,
+        /// Whether the right operand is a second register.
+        register: bool,
+        /// Whether the comparison reads the whole register.
+        wide: bool,
+    },
+
+    /// A load of the whole constant this word and the next one carry.
+    Wide,
+}
+
+/// Answers what one instruction word asks for.
+///
+/// Every refusal here is a word this runtime was handed and cannot run, which
+/// for a program this tree emitted means the emitter and the runtime have
+/// drifted -- so it is refused loudly rather than skipped.
+pub fn shape(insn: Insn) -> Result<Shape> {
+    let class = insn.opcode & CLASS;
+    let operation = insn.opcode & OPERATION;
+    let register = insn.opcode & SOURCE == SOURCE_REGISTER;
+    let wide = class == ALU64 || class == JMP;
+    let answer = match class {
+        LD if insn.opcode & MODE == MODE_IMM => {
+            if insn.opcode & SIZE == SIZE_DW {
+                Shape::Wide
+            } else {
+                Shape::Continuation
+            }
+        }
+        LDX if insn.opcode & MODE == MODE_MEM => Shape::Load {
+            width: width(insn.opcode & SIZE)?,
+        },
+        STX if insn.opcode & MODE == MODE_ATOMIC => Shape::Atomic,
+        STX if insn.opcode & MODE == MODE_MEM => Shape::Store {
+            width: width(insn.opcode & SIZE)?,
+        },
+        ALU32 | ALU64 if operation == OP_END => Shape::Swap {
+            bits: insn.immediate as u32,
+            big: register,
+        },
+        ALU32 | ALU64 => Shape::Operate {
+            operation,
+            register,
+            signed: insn.offset == SIGNED,
+            wide,
+        },
+        JMP | JMP32 => match operation {
+            OP_EXIT => Shape::Leave,
+            OP_CALL if insn.source() == CALL_PSEUDO => Shape::Call,
+            OP_CALL => Shape::HostCall,
+            _ => Shape::Transfer {
+                operation,
+                register,
+                wide,
+            },
+        },
+        _ => bail!(
+            InvalidData,
+            "no eBPF instruction is spelled {:#04x}",
+            insn.opcode
+        ),
+    };
+    Ok(answer)
+}
+
+/// Answers what one arithmetic step leaves in its destination.
+///
+/// A thirty-two-bit step answers into the whole register with its upper half
+/// cleared, which is the eBPF rule and not a narrowing: it is why the
+/// thirty-two-bit class is the right spelling for a PolyASM thirty-two-bit
+/// family rather than merely a cheaper one.
+///
+/// Division by zero answers zero and a remainder by zero answers the
+/// dividend, which is what the kernel's own interpreter does. A runtime that
+/// refused instead would refuse a program the kernel runs, and the two
+/// machines are here to be the same machine.
+pub fn operate(
+    operation: u8,
+    wide: bool,
+    signed: bool,
+    left: u64,
+    right: u64,
+) -> Result<u64> {
+    let bits = if wide { u64::BITS } else { u32::BITS };
+    let (left, right) = (narrow(left, bits), narrow(right, bits));
+    let mask = (bits - 1) as u64;
+    let answer = match operation {
+        OP_ADD => left.wrapping_add(right),
+        OP_AND => left & right,
+        OP_ARSH => (extend(left, bits) >> (right & mask)) as u64,
+        OP_DIV if right == 0 => 0,
+        OP_DIV if signed => {
+            extend(left, bits).wrapping_div(extend(right, bits)) as u64
+        }
+        OP_DIV => left / right,
+        OP_LSH => left.wrapping_shl((right & mask) as u32),
+        OP_MOD if right == 0 => left,
+        OP_MOD if signed => {
+            extend(left, bits).wrapping_rem(extend(right, bits)) as u64
+        }
+        OP_MOD => left % right,
+        OP_MOV => right,
+        OP_MUL => left.wrapping_mul(right),
+        OP_NEG => left.wrapping_neg(),
+        OP_OR => left | right,
+        OP_RSH => left >> (right & mask),
+        OP_SUB => left.wrapping_sub(right),
+        OP_XOR => left ^ right,
+        _ => bail!(
+            InvalidData,
+            "no eBPF arithmetic is spelled {operation:#04x}"
+        ),
+    };
+    Ok(narrow(answer, bits))
+}
+
+/// Answers whether one transfer's comparison holds.
+pub fn taken(
+    operation: u8,
+    wide: bool,
+    left: u64,
+    right: u64,
+) -> Result<bool> {
+    let bits = if wide { u64::BITS } else { u32::BITS };
+    let (left, right) = (narrow(left, bits), narrow(right, bits));
+    let answer = match operation {
+        OP_JA => true,
+        OP_JEQ => left == right,
+        OP_JGE => left >= right,
+        OP_JGT => left > right,
+        OP_JLE => left <= right,
+        OP_JLT => left < right,
+        OP_JNE => left != right,
+        OP_JSGE => extend(left, bits) >= extend(right, bits),
+        OP_JSGT => extend(left, bits) > extend(right, bits),
+        OP_JSLE => extend(left, bits) <= extend(right, bits),
+        OP_JSLT => extend(left, bits) < extend(right, bits),
+        _ => bail!(
+            InvalidData,
+            "no eBPF transfer is spelled {operation:#04x}"
+        ),
+    };
+    Ok(answer)
+}
+
+/// Answers what one byte-order conversion leaves in its register.
+pub fn swapped(value: u64, bits: u32, big: bool) -> Result<u64> {
+    let answer = match (bits, big) {
+        (16, true) => u64::from((value as u16).to_be()),
+        (16, false) => u64::from((value as u16).to_le()),
+        (32, true) => u64::from((value as u32).to_be()),
+        (32, false) => u64::from((value as u32).to_le()),
+        (64, true) => value.to_be(),
+        (64, false) => value.to_le(),
+        (bits, _) => bail!(
+            InvalidData,
+            "eBPF converts sixteen, thirty-two or sixty-four bits, not {bits}"
+        ),
+    };
+    Ok(answer)
+}
+
+/// Answers how many bytes one access size names.
+pub fn width(size: u8) -> Result<u32> {
+    let answer = match size {
+        SIZE_B => 1,
+        SIZE_DW => 8,
+        SIZE_H => 2,
+        SIZE_W => 4,
+        size => bail!(
+            InvalidData,
+            "no eBPF access size is spelled {size:#04x}"
+        ),
+    };
+    Ok(answer)
+}
+
+/// Answers one value with every bit above `bits` dropped.
+const fn narrow(value: u64, bits: u32) -> u64 {
+    if bits >= u64::BITS {
+        value
+    } else {
+        value & ((1 << bits) - 1)
+    }
+}
+
+/// Answers one value widened by its own top bit.
+const fn extend(value: u64, bits: u32) -> i64 {
+    let slack = u64::BITS - bits;
+    ((value << slack) as i64) >> slack
+}

@@ -1,0 +1,623 @@
+//! What a compilation asks of the stage between a frontend and a backend.
+//!
+//! `.poly -> Frontend -> Plugins -> Backend -> Machine -> emit`. A plugin
+//! owns exactly one arrow of that pipeline: it reads the PolyASM IR a
+//! frontend produced, decides whether it is admitted, and may rewrite it
+//! before a backend ever sees it. It is the only stage permitted to change
+//! the IR in flight.
+//!
+//! # What this trait is
+//!
+//! Two jobs held by one object, because they are answered from the same
+//! knowledge. [`Plugin::transform`] is the write half: asked once, given the
+//! whole IR mutably, before any of it is lowered. Every `admits_*` method is
+//! the read half: a compile-time predicate about one site, asked while a body
+//! is being lowered, whose answer decides whether a test is emitted into the
+//! body -- not what the test finds.
+//!
+//! A question belongs in the read half only when a lowering can answer it
+//! truthfully out of what it already holds at the site that asks. A question
+//! whose arguments a lowering could only fill with a placeholder is a question
+//! this trait should not carry: the placeholder would read as an answer.
+//!
+//! # Why the IR is a type parameter
+//!
+//! `Ir` is the PolyASM IR a frontend produced, named through
+//! [`Program`] -- the interface `polyasm-format` defines and every
+//! frontend's own representation is required to implement -- rather than
+//! through any frontend's concrete type. It is a parameter of the trait and
+//! not of a method so that the trait stays dyn-compatible, which is what
+//! lets a runtime that must hold several unlike checks together store them.
+//! Passing one is a different matter: every stage takes a plugin by type
+//! parameter, so the chain a runtime assembled monomorphises into the walk
+//! and the boundary costs no vtable. Spelling it
+//! `fn transform(&self, ir: &mut impl Ir)` instead would make every method
+//! generic and storing one impossible.
+//!
+//! The same rule bars the rest of it: no associated const, no associated
+//! type, no generic method may be added here -- which is also why a plugin
+//! cannot declare the bytes it needs in the guest register file, and why that
+//! layout is still decided where the file is declared.
+//!
+//! # What this trait is not
+//!
+//! It is not an accumulator. Every method takes `&self`, because one plugin
+//! is shared by the whole of one lowering and by both halves of a
+//! [`ChainPlugin`]. A plugin that adds something up therefore holds its total
+//! behind interior mutability, and an atomic rather than a `Cell` where it
+//! must stay `Sync`. That is not a defect in the trait: a total is a number,
+//! and this trait answers decisions. Such a plugin is told about the sites the
+//! body actually reaches and no more, because a refusal ends the chain and
+//! ends the run, so a figure it reaches is a figure for what would have run.
+//!
+//! It is also not a window on the machine. A plugin may never name
+//! [`crate::machine::Machine`]; [`Capabilities`] is the whole of what it is
+//! told about the target, and it is told that only where it writes, because a
+//! rewrite is the one decision that can depend on what the silicon has.
+//!
+//! # What a lowering promises
+//!
+//! * [`Plugin::transform`] is asked once, before anything else, with the IR
+//!   held mutably. Nothing downstream sees the IR the frontend produced; every
+//!   later stage sees what this answered.
+//! * [`Plugin::admits_record`] is asked once, before the first instruction of a
+//!   body is lowered, and [`Plugin::settled`] once after the last, whether or
+//!   not anything was refused. Those two bracket a body.
+//! * A load asks [`Plugin::admits_access`] alone. A store asks both:
+//!   `admits_access` decides its window test and [`Plugin::admits_write`]
+//!   decides whether the cell it names may be written. They are two questions
+//!   about one instruction rather than one question asked twice.
+//! * Where a site cannot describe what it is asking about, it names the widest
+//!   thing it could be: an access at offset `0` of width [`u32::MAX`], a call
+//!   at depth `u32::MAX`, an opcode of `u32::MAX`. A plugin that admits one of
+//!   those is admitting every one of them. `u32` is deliberately wider than the
+//!   tag the PolyASM spec gives an opcode, so that "an opcode I cannot name"
+//!   has a spelling that is not also a real opcode.
+//! * [`Plugin::refuse`] is answered with the [`Refusal`] naming the question
+//!   that was not admitted, and with the record and program counter of the site
+//!   that asked it.
+
+use ::alloc::boxed::Box;
+
+use ::polyasm_format::ir::Program;
+
+use crate::Result;
+use crate::capability::Capabilities;
+
+/// The question one refusal answers.
+///
+/// A plugin that refuses is told which of its own answers the lowering acted
+/// on, so a refusal can say what was refused rather than only where.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+pub enum Refusal {
+    /// [`Plugin::admits_record`] refused the body.
+    Record,
+    /// [`Plugin::admits_opcode`] refused an opcode in it.
+    Opcode,
+    /// [`Plugin::admits_access`] refused an unguarded access.
+    Access,
+    /// [`Plugin::admits_unmetered`] refused an uncharged turn.
+    Unmetered,
+    /// [`Plugin::admits_depth`] refused an unguarded call.
+    Depth,
+    /// [`Plugin::admits_write`] refused an unguarded store.
+    Write,
+    /// [`Plugin::admits_division`] refused an untested division.
+    Division,
+    /// [`Plugin::settled`] refused the body once it had been lowered.
+    Settled,
+}
+
+/// A decision about what one guest body may do, and a rewrite of it.
+///
+/// `Ir` is the PolyASM IR the frontend produced, met through
+/// [`Program`] and never as a concrete type. A plugin never names the
+/// frontend that produced it and never names the backend that will consume
+/// it: it meets both through this one interface.
+pub trait Plugin<Ir: Program + ?Sized> {
+    /// Names this plugin, for a refusal to say which one refused.
+    fn name(&self) -> &str;
+
+    /// Rewrites the IR in place, before any of it is lowered.
+    ///
+    /// This is the whole of what a plugin may change, and the whole of when
+    /// it may change it. The IR is held mutably rather than returned, so a
+    /// rewrite is an edit of what is already there and costs no allocation
+    /// and no second copy; a plugin that has nothing to rewrite leaves this
+    /// as the default and costs nothing at all.
+    ///
+    /// `capabilities` is the only thing a plugin is ever told about the
+    /// target. A rewrite that would spell an instruction the machine does not
+    /// have is the one refusal that could not be made without it, so it is
+    /// passed here and nowhere else. A plugin may not reach further: naming
+    /// [`crate::machine::Machine`] from a plugin is forbidden, because a
+    /// plugin that could emit would be a backend.
+    ///
+    /// A plugin that must *add* work -- which is the whole of what fuel and
+    /// cost are for, since charging a body costs instructions the body did
+    /// not have -- stages its insertions through [`Program::stage`] and
+    /// applies them with [`Program::commit`]. Staging rather than inserting
+    /// is what keeps a walk in progress valid: every index the plugin holds,
+    /// and every transfer target in the program, still names what it named
+    /// when the walk began. Repairing them afterwards is the implementor's,
+    /// because only the implementor knows how it spells a target.
+    ///
+    /// An `Err` here refuses the whole compilation. It is not a
+    /// [`Refusal`]: a refusal names a site inside a body that was lowered,
+    /// and nothing has been lowered yet.
+    #[inline]
+    fn transform(
+        &self,
+        _ir: &mut Ir,
+        _capabilities: &Capabilities,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// Whether one body may be entered at all.
+    ///
+    /// Asked once, before the body's first instruction is lowered. This is
+    /// where a body begins, for a plugin that watches one.
+    #[inline]
+    fn admits_record(&self, _record: u32) -> bool {
+        true
+    }
+
+    /// Whether one opcode may appear in a body.
+    #[inline]
+    fn admits_opcode(&self, _opcode: u32) -> bool {
+        true
+    }
+
+    /// Whether one memory access may be lowered without a bound test.
+    #[inline]
+    fn admits_access(&self, _offset: i64, _width: u32) -> bool {
+        true
+    }
+
+    /// Whether one body may run without being charged for its turn.
+    ///
+    /// The record is named so that metering is decided per body rather than
+    /// for a whole image at once.
+    #[inline]
+    fn admits_unmetered(&self, _record: u32) -> bool {
+        true
+    }
+
+    /// Whether one call may be entered at the depth it would reach.
+    #[inline]
+    fn admits_depth(&self, _depth: u32) -> bool {
+        true
+    }
+
+    /// Whether one store may write the cell it names.
+    #[inline]
+    fn admits_write(&self, _offset: i64, _width: u32) -> bool {
+        true
+    }
+
+    /// Whether one division may run without a zero test.
+    #[inline]
+    fn admits_division(&self) -> bool {
+        true
+    }
+
+    /// Answers whether one body is admitted once it has been lowered.
+    ///
+    /// Asked once, after the body's last instruction, whether or not anything
+    /// in it was refused. This is where a body ends, and where a plugin that
+    /// added something up over the body acts on the figure it reached.
+    #[inline]
+    fn settled(&self, _record: u32) -> Result<()> {
+        Ok(())
+    }
+
+    /// Answers a refusal for the body this plugin rejected.
+    ///
+    /// `refusal` names the answer the lowering acted on, and `record` and
+    /// `pc` name the site that asked for it, so a refusal says what was
+    /// refused and not only where.
+    #[inline]
+    fn refuse(&self, _record: u32, _pc: u32, _refusal: Refusal) -> Result<()> {
+        Ok(())
+    }
+}
+
+/// The plugin that decides nothing and rewrites nothing.
+///
+/// Every method is the trait's own default and every one is inline, so a
+/// runtime that has not turned a plugin on carries no code for it. This is
+/// what stands where a feature is off, so nothing above needs a `cfg` to ask
+/// whether a plugin exists.
+///
+/// The unit type is that plugin. It is also the identity of
+/// [`ChainPlugin`]: chaining it with anything answers what the other one
+/// answers, so a chain has an identity and an associative composition and
+/// the code that assembles one never special-cases the empty case.
+impl<Ir: Program + ?Sized> Plugin<Ir> for () {
+    /// Names itself `"noop"` rather than the empty string, so a chain that
+    /// prints its name shows that a link is the identity instead of showing
+    /// a gap.
+    #[inline]
+    fn name(&self) -> &str {
+        "noop"
+    }
+}
+
+/// Two plugins read as one, in the order they are named.
+///
+/// **This is not commutative, and it is where [`ChainPlugin`] parts company
+/// with a chain of predicates.** `first` runs, and `second` is handed what
+/// `first` produced: [`Plugin::transform`] rewrites the IR in place, so by the
+/// time `second` sees it the IR is no longer the one the frontend emitted. A
+/// reader who assumes the pair may be swapped will write a chain that
+/// silently means something else -- a plugin that folds constants ahead of one
+/// that prices instructions prices the folded body, and the same pair reversed
+/// prices the unfolded one.
+///
+/// The read half composes as conjunction: a body is admitted when both admit
+/// it, and the refusal is the first one's. Chaining is how the runtime turns
+/// plugins on: it names the pair it wants and every other crate still sees a
+/// single [`Plugin`].
+///
+/// **The first refusal ends it.** `second.transform` is not reached when
+/// `first.transform` failed, and `second` is not consulted about a site
+/// `first` refused, because a site a plugin refuses is a site the body does
+/// not reach -- asking the rest of the chain about it would be asking what a
+/// run that never happens would have done.
+#[derive(Copy, Clone, Debug, Default)]
+pub struct ChainPlugin<T1, T2> {
+    /// The plugin run first, whose rewrite the second one receives, and whose
+    /// refusal is answered.
+    pub first: T1,
+    /// The plugin run second, over what the first one produced.
+    pub second: T2,
+}
+
+impl<T1, T2> ChainPlugin<T1, T2> {
+    /// Reads two plugins as one, `first` running before `second`.
+    #[inline]
+    pub const fn new(first: T1, second: T2) -> Self {
+        Self { first, second }
+    }
+}
+
+impl<Ir, T1, T2> Plugin<Ir> for ChainPlugin<T1, T2>
+where
+    Ir: Program + ?Sized,
+    T1: Plugin<Ir>,
+    T2: Plugin<Ir>,
+{
+    /// Answers the first plugin's name, not a joined pair.
+    ///
+    /// A chain is assembled to make several plugins look like one, and a name
+    /// that grew with every link would leak the assembly into whatever
+    /// prints it. Naming the first is a choice, not a fact about the chain
+    /// -- to see every link, walk the pair.
+    #[inline]
+    fn name(&self) -> &str {
+        self.first.name()
+    }
+
+    /// Rewrites in order, the second plugin over the first one's answer.
+    ///
+    /// A refusal by `first` ends the chain and `second` never runs, so the IR
+    /// a failed chain leaves behind is whatever `first` had written when it
+    /// gave up. Nothing downstream reads it, because the failure is answered
+    /// to the caller.
+    #[inline]
+    fn transform(
+        &self,
+        ir: &mut Ir,
+        capabilities: &Capabilities,
+    ) -> Result<()> {
+        self.first.transform(ir, capabilities)?;
+        self.second.transform(ir, capabilities)
+    }
+
+    /// Both must admit the record. Conjunction is the only composition that
+    /// keeps a chain at least as strict as either link; the same holds for
+    /// every `admits_*` below.
+    #[inline]
+    fn admits_record(&self, record: u32) -> bool {
+        self.first.admits_record(record) && self.second.admits_record(record)
+    }
+
+    /// Both must admit the opcode, so adding a link to a chain can only narrow
+    /// what the guest may spell.
+    #[inline]
+    fn admits_opcode(&self, opcode: u32) -> bool {
+        self.first.admits_opcode(opcode) && self.second.admits_opcode(opcode)
+    }
+
+    /// Both must admit the read. Note that `&&` short-circuits, so a plugin
+    /// that counts what it was asked about will not see the accesses the
+    /// first one already refused -- which is the same rule the refusal path
+    /// states.
+    #[inline]
+    fn admits_access(&self, offset: i64, width: u32) -> bool {
+        self.first.admits_access(offset, width)
+            && self.second.admits_access(offset, width)
+    }
+
+    /// Both must agree a record may go unmetered, so a chain containing any
+    /// plugin that meters meters.
+    #[inline]
+    fn admits_unmetered(&self, record: u32) -> bool {
+        self.first.admits_unmetered(record)
+            && self.second.admits_unmetered(record)
+    }
+
+    /// Both must admit the call depth, which makes the chain's effective limit
+    /// the smaller of the two without either link knowing about the other.
+    #[inline]
+    fn admits_depth(&self, depth: u32) -> bool {
+        self.first.admits_depth(depth) && self.second.admits_depth(depth)
+    }
+
+    /// Both must admit the write. Kept separate from
+    /// [`Self::admits_access`] so a plugin can be read-permissive and
+    /// write-restrictive, which a single predicate could not express.
+    #[inline]
+    fn admits_write(&self, offset: i64, width: u32) -> bool {
+        self.first.admits_write(offset, width)
+            && self.second.admits_write(offset, width)
+    }
+
+    /// Both must admit division, so a chain containing a plugin that guards it
+    /// guards it.
+    #[inline]
+    fn admits_division(&self) -> bool {
+        self.first.admits_division() && self.second.admits_division()
+    }
+
+    /// Both are told the record is settled, in chain order, and the first
+    /// refusal ends it.
+    ///
+    /// Unlike the `admits_*` reads this is a notification, so `?` rather than
+    /// `&&`: a plugin that fails to settle has a reason the caller needs, and a
+    /// `bool` would discard it.
+    #[inline]
+    fn settled(&self, record: u32) -> Result<()> {
+        self.first.settled(record)?;
+        self.second.settled(record)
+    }
+
+    /// Both are told about the refusal, in chain order, and the first one that
+    /// objects ends it.
+    ///
+    /// Both links are told, unlike the `admits_*` reads above where the second
+    /// is skipped once the first has refused. The reason for that asymmetry is
+    /// not recorded here.
+    #[inline]
+    fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
+        self.first.refuse(record, pc, refusal)?;
+        self.second.refuse(record, pc, refusal)
+    }
+}
+
+/// An exclusive borrow is the plugin it borrows.
+///
+/// This and the boxed implementation below are what keep `dyn` a means of
+/// storage rather than one of passing. A runtime that must hold several
+/// unlike checks together stores them as trait objects -- which the trait
+/// stays dyn-compatible for -- and every stage still takes its plugin by
+/// generic parameter, so the chain monomorphises into the walk and the
+/// boundary costs no vtable.
+///
+/// Every method is forwarded, including the ten the trait gives defaults for.
+/// A borrow that inherited a default would answer differently from the plugin
+/// it borrows: a plugin that refuses a division would admit one through the
+/// borrow, which is the failure this trait exists to prevent.
+impl<Ir: Program + ?Sized, T: Plugin<Ir> + ?Sized> Plugin<Ir> for &mut T {
+    /// Forwards to the value borrowed. The trait requires this method, so the
+    /// borrowed implementation always defines one and there is no default this
+    /// could accidentally inherit.
+    #[inline]
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn transform(
+        &self,
+        ir: &mut Ir,
+        capabilities: &Capabilities,
+    ) -> Result<()> {
+        (**self).transform(ir, capabilities)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_record(&self, record: u32) -> bool {
+        (**self).admits_record(record)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_opcode(&self, opcode: u32) -> bool {
+        (**self).admits_opcode(opcode)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_access(&self, offset: i64, width: u32) -> bool {
+        (**self).admits_access(offset, width)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_unmetered(&self, record: u32) -> bool {
+        (**self).admits_unmetered(record)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_depth(&self, depth: u32) -> bool {
+        (**self).admits_depth(depth)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_write(&self, offset: i64, width: u32) -> bool {
+        (**self).admits_write(offset, width)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_division(&self) -> bool {
+        (**self).admits_division()
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn settled(&self, record: u32) -> Result<()> {
+        (**self).settled(record)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
+        (**self).refuse(record, pc, refusal)
+    }
+}
+
+/// An owned box is the plugin it holds.
+///
+/// The other half of keeping `dyn` to storage: a check selected at run time is
+/// held as `Box<dyn Plugin<Ir>>` and still passed on by generic parameter.
+/// Forwarding is total for the same reason as the borrow above.
+impl<Ir: Program + ?Sized, T: Plugin<Ir> + ?Sized> Plugin<Ir> for Box<T> {
+    /// Forwards to the value borrowed. The trait requires this method, so the
+    /// borrowed implementation always defines one and there is no default this
+    /// could accidentally inherit.
+    #[inline]
+    fn name(&self) -> &str {
+        (**self).name()
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn transform(
+        &self,
+        ir: &mut Ir,
+        capabilities: &Capabilities,
+    ) -> Result<()> {
+        (**self).transform(ir, capabilities)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_record(&self, record: u32) -> bool {
+        (**self).admits_record(record)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_opcode(&self, opcode: u32) -> bool {
+        (**self).admits_opcode(opcode)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_access(&self, offset: i64, width: u32) -> bool {
+        (**self).admits_access(offset, width)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_unmetered(&self, record: u32) -> bool {
+        (**self).admits_unmetered(record)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_depth(&self, depth: u32) -> bool {
+        (**self).admits_depth(depth)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_write(&self, offset: i64, width: u32) -> bool {
+        (**self).admits_write(offset, width)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn admits_division(&self) -> bool {
+        (**self).admits_division()
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn settled(&self, record: u32) -> Result<()> {
+        (**self).settled(record)
+    }
+
+    /// Forwarded rather than inherited. The trait supplies a default for this
+    /// method, so a blanket implementation that left it out would answer the
+    /// default while the value it wraps answers its own override -- the borrow
+    /// and the borrowed would disagree.
+    #[inline]
+    fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
+        (**self).refuse(record, pc, refusal)
+    }
+}

@@ -190,6 +190,7 @@ where
 ///
 /// This program would be aborted if this function has already been called
 /// during the lifetime of the program.
+#[inline]
 pub fn entrypoint<F>(main: F) -> i32
 where
     F: FnOnce() -> i32 + ::core::panic::UnwindSafe,
@@ -234,6 +235,7 @@ impl RuntimeBuilder {
     }
 
     /// Creates a new [`crate::runtime::LocalRuntime`].
+    #[inline]
     pub fn build_local(
         self,
     ) -> crate::result::Result<crate::runtime::LocalRuntime> {
@@ -256,6 +258,7 @@ impl RuntimeBuilder {
     /// particular, an [`crate::epipe::EPipeInterpreter::try_empty`] interpreter
     /// exposes only the element builders that the caller explicitly registers.
     #[cfg(all(feature = "builtins-epipe", feature = "epipe-parser"))]
+    #[inline]
     pub fn build_local_with_epipe(
         self,
         interpreter: crate::epipe::EPipeInterpreter<crate::epipe::EPipeSize>,
@@ -280,6 +283,7 @@ impl RuntimeBuilder {
     /// In environments such as embedded systems where entrypoint is not
     /// provided by default, you must wrap it with the [`entrypoint`] function.
     #[track_caller]
+    #[inline]
     pub fn try_block_on<F, R>(self, future: F) -> crate::result::Result<R>
     where
         F: Future<Output = crate::result::Result<R>>,

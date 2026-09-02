@@ -166,10 +166,12 @@ where
 {
     type CQBuf = B;
 
+    #[inline]
     fn cq_buf(&self) -> &Self::CQBuf {
         &self.pool
     }
 
+    #[inline]
     fn cq_buf_mut(&mut self) -> &mut Self::CQBuf {
         &mut self.pool
     }

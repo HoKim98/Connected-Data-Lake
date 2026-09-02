@@ -2,7 +2,6 @@
 
 extern crate alloc;
 
-mod container;
 mod work;
 
 pub(crate) use ::polytime_portable::portable::{
@@ -13,6 +12,8 @@ use alloc::vec::Vec;
 use core::ops::Range;
 
 use polyasm_format::{Header, syscall::Id};
+
+use ::polytime_portable::limits::Limits;
 
 use crate::{
     error::{Error, ErrorKind, Result},
@@ -84,9 +85,16 @@ pub struct PortableArtifact {
 
 impl PortableArtifact {
     /// Decodes, verifies, links, and predecodes one complete `.poly` artifact.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "decode_artifact",
+        level = tracing::Level::INFO,
+        skip(bytes),
+        err(Display),
+    ))]
+    #[inline]
     pub fn decode(bytes: &[u8]) -> Result<Self> {
-        let container::ExecutableContainer { header, sections } =
-            container::decode(bytes)?;
+        let ::polytime_artifact::ExecutableContainer { header, sections } =
+            ::polytime_artifact::decode(bytes)?;
         Self::from_sections(header, &sections)
     }
 
@@ -111,6 +119,13 @@ impl PortableArtifact {
             .collect()
     }
 
+    #[cfg(feature = "runtime-jit")]
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "artifact_compile_object",
+        level = tracing::Level::INFO,
+        skip(self, exported, options),
+        err(Display),
+    ))]
     pub fn compile_object(
         &self,
         exported: &[::alloc::string::String],
@@ -168,6 +183,7 @@ impl PortableArtifact {
                     .map_or(u32::MAX, ::polyasm_format::work::Table::heap_alloc)
             }),
             options,
+            &crate::plugin::selected(),
         )
     }
 
@@ -254,6 +270,12 @@ impl PortableArtifact {
     }
 
     /// Instantiates the artifact over an exact fixed allocation.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "instantiate_artifact",
+        level = tracing::Level::INFO,
+        skip(self, memory, host),
+        err(Display),
+    ))]
     pub fn instantiate<M, H>(
         &self,
         memory: M,
@@ -277,6 +299,11 @@ impl PortableArtifact {
             program: self.program.clone(),
             #[cfg(feature = "runtime-jit")]
             prepared: None,
+            // An instance starts under no ceiling at all, so a guard build
+            // behaves exactly as an unguarded one until a caller installs a
+            // budget with `set_limits`. Choosing a ceiling here would decide
+            // for every caller whether their guest is metered.
+            limits: Limits::unmetered(u32::MAX),
         })
     }
 
@@ -287,6 +314,7 @@ impl PortableArtifact {
         host: &mut H,
         record: u32,
         args: &[u64],
+        limits: Limits,
         validated: &mut bool,
     ) -> Result<(u64, u64)>
     where
@@ -324,7 +352,13 @@ impl PortableArtifact {
                 { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
                 { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
             >(
-                compiled, function, memory, &mut host, entry, args
+                compiled,
+                function,
+                memory,
+                &mut host,
+                entry,
+                args,
+                limits,
             );
         }
         #[cfg(not(feature = "runtime-jit"))]
@@ -335,6 +369,7 @@ impl PortableArtifact {
             &self.addressed,
             entry,
             args,
+            limits,
         )
     }
 
@@ -355,6 +390,7 @@ impl PortableArtifact {
     ///
     /// An engine that offers the choice sets it here, and a lane this build
     /// did not compile is refused now rather than substituted later.
+    #[inline]
     pub fn with_lane(mut self, lane: PortableLane) -> Result<Self> {
         self.set_lane(lane)?;
         Ok(self)
@@ -422,12 +458,14 @@ impl PortableArtifact {
                 { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
                 { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
                 { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+                crate::plugin::SelectedPlugin,
             >(
                 &self.program,
                 &self.read_only,
                 &self.addressed,
                 &starts,
                 ::polytime_jit::portable::native::LoweringOptions::default(),
+                &crate::plugin::selected(),
             ),
         ));
         Ok(())
@@ -465,6 +503,7 @@ impl PortableArtifact {
         &self.data
     }
 
+    #[inline]
     fn lifecycle(&self) -> Option<&::polyasm_format::work::Table> {
         self.lifecycle.as_ref()
     }
@@ -514,6 +553,14 @@ pub struct PortableInstance<M, H> {
     #[cfg(feature = "runtime-jit")]
     prepared:
         Option<::alloc::sync::Arc<::polytime_jit::portable::native::Prepared>>,
+    /// The budget this instance executes under, across every call.
+    ///
+    /// It is state rather than an argument because fuel is spent: a budget
+    /// handed in fresh on every call would leave a guest that exhausts it
+    /// over many small invocations never tripping, so the guard could not
+    /// fire at all. Each call is given what is left and reports back what it
+    /// did not spend.
+    limits: Limits,
 }
 
 impl<M, H> PortableInstance<M, H>
@@ -534,6 +581,7 @@ where
     }
 
     /// Invokes the linked entry function.
+    #[inline]
     pub fn invoke_entry(&mut self, args: &[u64]) -> Result<u64> {
         let entry = self.entry.ok_or_else(invalid)?;
         self.run(entry, args).map(|(value, _)| value)
@@ -548,6 +596,12 @@ where
         self.run(entry, args).map(|(value, _)| value)
     }
 
+    #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(
+        name = "run_entry",
+        level = tracing::Level::INFO,
+        skip(self, args),
+        err(Display),
+    ))]
     fn run(&mut self, entry: u32, args: &[u64]) -> Result<(u64, u64)> {
         #[cfg(feature = "runtime-jit")]
         {
@@ -563,7 +617,7 @@ where
                 .program
                 .function_by_record(compiled.record())
                 .ok_or_else(invalid)?;
-            return ::polytime_jit::portable::native::enter::<
+            let outcome = ::polytime_jit::portable::native::enter::<
                 _,
                 _,
                 { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
@@ -576,17 +630,35 @@ where
                 &mut self.host,
                 entry,
                 args,
+                self.limits,
             );
+            // The remainder is kept, not discarded: this is what makes the
+            // budget span every call of the instance rather than restarting
+            // at each one.
+            #[cfg(feature = "guard-fuel")]
+            if let Ok((_, remaining)) = &outcome {
+                self.limits.fuel = *remaining;
+            }
+            return outcome;
         }
         #[cfg(not(feature = "runtime-jit"))]
-        retire(
-            &self.program,
-            &mut self.memory,
-            &mut self.host,
-            &self.addressed,
-            entry,
-            args,
-        )
+        {
+            let outcome = retire(
+                &self.program,
+                &mut self.memory,
+                &mut self.host,
+                &self.addressed,
+                entry,
+                args,
+                self.limits,
+            );
+            // The switch loop spends from the same instance budget the
+            // compiled lane does, so it reports back into it too.
+            if let Ok((_, remaining)) = &outcome {
+                self.limits.fuel = *remaining;
+            }
+            outcome
+        }
     }
 
     /// Compiles every entry point this instance will ever be called at.
@@ -595,6 +667,12 @@ where
     /// measured path compiles, and an entry point this did not reach is
     /// refused there rather than compiled there.
     #[cfg(feature = "runtime-jit")]
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "prepare_records",
+        level = tracing::Level::INFO,
+        skip(self, records),
+        err(Display),
+    ))]
     pub(crate) fn prepare(&mut self, records: &[u32]) -> Result<()> {
         let mut starts: Vec<u32> = records
             .iter()
@@ -611,12 +689,14 @@ where
                 { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
                 { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
                 { ::polytime_portable::portable::abi::REGISTER_SET_WIDTH },
+                crate::plugin::SelectedPlugin,
             >(
                 &self.program,
                 self.memory.read_only_ranges(),
                 &self.addressed,
                 &starts,
                 ::polytime_jit::portable::native::LoweringOptions::default(),
+                &crate::plugin::selected(),
             ),
         ));
         Ok(())
@@ -647,6 +727,23 @@ where
         Some(entry)
     }
 
+    /// Returns the budget this instance executes under.
+    #[inline]
+    pub const fn limits(&self) -> Limits {
+        self.limits
+    }
+
+    /// Sets the budget this instance executes under.
+    ///
+    /// An instance is built under no ceiling, so a guard build is compiled
+    /// and silent until a caller installs one here. Setting it replaces the
+    /// remainder rather than adding to it: the budget is what is left, and a
+    /// caller that wants a fresh one says so.
+    #[inline]
+    pub fn set_limits(&mut self, limits: Limits) {
+        self.limits = limits;
+    }
+
     #[cfg(feature = "runtime-jit")]
     #[inline(always)]
     pub(crate) fn invoke_fast(
@@ -662,10 +759,17 @@ where
                 &mut self.memory,
                 &mut self.host,
                 args,
-                #[cfg(feature = "guard-cost")]
-                limits.fuel,
+                #[cfg(feature = "guard-fuel")]
+                self.limits.fuel,
             )
         };
+        // The fast path spends from the same budget the general one does, so
+        // it has to report back into it: discarding the remainder here would
+        // refill the ceiling on every call and the guard would never trip.
+        #[cfg(feature = "guard-fuel")]
+        if let Ok((_, remaining)) = &outcome {
+            self.limits.fuel = *remaining;
+        }
         outcome.map(|(bits, _)| bits)
     }
 
@@ -690,6 +794,7 @@ fn retire<M, H>(
     _addressed: &[u32],
     entry: u32,
     _args: &[u64],
+    _limits: Limits,
 ) -> Result<(u64, u64)>
 where
     M: FixedMemory,
@@ -706,13 +811,14 @@ fn retire<M, H>(
     _addressed: &[u32],
     entry: u32,
     args: &[u64],
+    limits: Limits,
 ) -> Result<(u64, u64)>
 where
     M: FixedMemory,
     H: PortableHost,
 {
     ::polytime_interpreter::portable::machine::invoke_remaining(
-        program, memory, host, entry, args,
+        program, memory, host, entry, args, limits,
     )
 }
 

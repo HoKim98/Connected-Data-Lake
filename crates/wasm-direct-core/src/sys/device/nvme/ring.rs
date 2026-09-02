@@ -47,6 +47,7 @@ pub struct NvmeRing<S = SQ, C = CQ> {
 }
 
 impl<S, C> fmt::Debug for NvmeRing<S, C> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NvmeRing")
             .field("dstrd", &self.dstrd)

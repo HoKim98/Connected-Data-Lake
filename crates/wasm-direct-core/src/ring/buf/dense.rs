@@ -14,6 +14,7 @@ pub struct DenseBufChunk {
 }
 
 impl fmt::Debug for DenseBufChunk {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DenseBufChunk")
             .field("ptr", &self.ptr)
@@ -141,6 +142,7 @@ impl<U> ChunkedBufMut<U> for DenseBufPool<U>
 where
     U: ShortPrimitive,
 {
+    #[inline]
     unsafe fn chunk_mut(&mut self, index: U) -> &mut Self::Chunk {
         &mut self.indices[index.to_usize()]
     }

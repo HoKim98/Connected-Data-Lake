@@ -231,6 +231,7 @@ impl BenchmarkStat {
 }
 
 impl fmt::Debug for BenchmarkStat {
+    #[inline]
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("BenchmarkStat")
             .field("clocks", &self.clocks())

@@ -57,6 +57,7 @@ struct ProfilerBuilder {
 
 impl ProfilerBuilder {
     /// Creates a [`PProfProfiler`].
+    #[inline]
     fn build(self) -> Result<PProfProfiler<'static, 'static>> {
         let Self { frequency } = self;
 
@@ -119,6 +120,7 @@ impl CriterionBuilder {
             warmup_time,
         } = self;
 
+        #[inline]
         fn get_duration(duration: SignedDuration) -> Result<Duration> {
             match duration.as_nanos() {
                 ..0 => bail!(InvalidInput, "cannot use negative duration"),
@@ -472,6 +474,7 @@ enum WasmRuntimeType {
 impl FromStr for WasmRuntimeType {
     type Err = Error;
 
+    #[inline]
     fn from_str(s: &str) -> Result<Self> {
         match s {
             #[cfg(feature = "wasmer-compiler-cranelift")]

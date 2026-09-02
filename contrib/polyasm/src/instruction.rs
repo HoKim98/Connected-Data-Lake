@@ -1,13 +1,10 @@
 use polyasm_format::stable_enum;
 
+use crate::consts::{EDMA_PARAMETERS, EPIPE_PARAMETERS};
+pub use crate::consts::{INSTRUCTION_SIZE, UNUSED_REGISTER};
+
 /// A PolyASM virtual register index.
 pub type Register = u16;
-
-/// The encoded size of one PolyASM instruction.
-pub const INSTRUCTION_SIZE: usize = 16;
-
-/// A sentinel used when an instruction has no register operand.
-pub const UNUSED_REGISTER: Register = Register::MAX;
 
 macro_rules! value_types {
     ($($variant:ident = $tag:literal: $bytes:literal, $float:literal,
@@ -170,15 +167,6 @@ stable_enum! {
     from_number(u16), "Decodes a stable syscall number."
 }
 
-const EDMA_PARAMETERS: [ValueType; 4] = [
-    ValueType::U64,
-    ValueType::U64,
-    ValueType::U64,
-    ValueType::U64,
-];
-const EPIPE_PARAMETERS: [ValueType; 3] =
-    [ValueType::U64, ValueType::U64, ValueType::U64];
-
 impl Syscall {
     /// Returns `(memory_offset, length)` parameter indices.
     #[inline]
@@ -220,8 +208,6 @@ pub struct Instruction {
     pub src1: Register,
     pub immediate: i64,
 }
-
-const _: () = assert!(size_of::<Instruction>() == INSTRUCTION_SIZE);
 
 macro_rules! operandless_instruction {
     ($name:ident, $opcode:ident, $documentation:literal) => {
@@ -537,6 +523,10 @@ mod tests {
         ByteOrder, Instruction, Opcode, UNUSED_REGISTER, ValueType,
     };
 
+    /// Byte order is part of the opcode here and not a flag beside it, so a builder
+    /// must select a different opcode for each order. This pins that, and pins that
+    /// the unused register slot is left at the sentinel -- both are what keep an
+    /// instruction single-encoded.
     #[test]
     fn atomic_memory_instructions_carry_explicit_byte_order() {
         let little = Instruction::atomic_load(
@@ -561,6 +551,10 @@ mod tests {
         assert!(!big.opcode.is_store());
     }
 
+    /// The same rule for plain loads and stores, plus the negative case: an
+    /// arithmetic opcode has no byte order and must answer `None` rather than a
+    /// default, or a consumer would read an order into an instruction that has
+    /// none.
     #[test]
     fn guest_memory_instructions_carry_explicit_byte_order() {
         let little =
@@ -574,6 +568,9 @@ mod tests {
         assert_eq!(Opcode::Add.byte_order(), None);
     }
 
+    /// Reinterpretation is where a byte-order mistake is invisible at run time -- 
+    /// the bits are simply read as the other type -- so the order has to be fixed
+    /// by the opcode and checked here rather than trusted.
     #[test]
     fn reinterpret_instructions_carry_order_and_exact_pair_authority() {
         let little =

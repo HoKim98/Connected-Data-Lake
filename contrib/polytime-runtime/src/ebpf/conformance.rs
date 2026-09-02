@@ -29,35 +29,13 @@ use crate::{EbpfFixedMemoryExecutor, ErrorKind, GuestMemory, LinearMemory};
 #[cfg(target_os = "linux")]
 use crate::{HybridExecutor, UnsupportedHost, Value};
 
-const CORPUS: &str = corpus::CORPUS;
-const CORPUS_SOURCE: &str = "https://github.com/Alan-Jowett/bpf_conformance/tree/5ec6ba9e02fcecb568e617855578710d1fedad87/tests";
-const NEGATIVE_CORPUS: &str = negative_corpus::CORPUS;
-const NEGATIVE_CORPUS_SOURCE: &str = "https://github.com/Alan-Jowett/bpf_conformance/tree/5ec6ba9e02fcecb568e617855578710d1fedad87/negative";
+use crate::consts::{
+    CORPUS_SOURCE, KERNEL_EMITTER_ATOMICS, KERNEL_EMITTER_OPCODES,
+    NEGATIVE_CORPUS_SOURCE,
+};
 
-const KERNEL_EMITTER_OPCODES: &[u8] = &[
-    0x04, 0x05, 0x07, 0x0c, 0x0f, 0x14, 0x15, 0x16, 0x18, 0x1c, 0x1d, 0x1e,
-    0x24, 0x25, 0x26, 0x2c, 0x2d, 0x2e, 0x34, 0x35, 0x36, 0x3d, 0x3e, 0x44,
-    0x47, 0x4c, 0x4f, 0x54, 0x55, 0x56, 0x5c, 0x5d, 0x5e, 0x61, 0x63, 0x64,
-    0x65, 0x66, 0x67, 0x69, 0x6b, 0x6c, 0x6d, 0x6e, 0x73, 0x74, 0x75, 0x76,
-    0x77, 0x79, 0x7b, 0x7c, 0x7d, 0x7e, 0x84, 0x87, 0x94, 0x95, 0xa4, 0xa5,
-    0xa6, 0xa7, 0xac, 0xad, 0xae, 0xb4, 0xb5, 0xb6, 0xb7, 0xbc, 0xbd, 0xbe,
-    0xbf, 0xc3, 0xc4, 0xc5, 0xc6, 0xc7, 0xcc, 0xcd, 0xce, 0xd5, 0xd6, 0xdd,
-    0xde, 0xdb,
-];
-const KERNEL_EMITTER_ATOMICS: &[(u8, i32)] = &[
-    (0xc3, 0x01),
-    (0xc3, 0x41),
-    (0xc3, 0x51),
-    (0xc3, 0xa1),
-    (0xc3, 0xe1),
-    (0xc3, 0xf1),
-    (0xdb, 0x01),
-    (0xdb, 0x41),
-    (0xdb, 0x51),
-    (0xdb, 0xa1),
-    (0xdb, 0xe1),
-    (0xdb, 0xf1),
-];
+const CORPUS: &str = corpus::CORPUS;
+const NEGATIVE_CORPUS: &str = negative_corpus::CORPUS;
 
 struct Case {
     code: Vec<u8>,
@@ -280,8 +258,8 @@ fn accepted_corpus_covers_every_kernel_emitter_encoding() {
 
 ::polyasm_format::polyasm_supported_host! { all()
     #[test]
-    fn authoritative_kernel_verifier_rejects_every_representable_negative_case() {
-        const TEST_NAME: &str = "ebpf::conformance::authoritative_kernel_verifier_rejects_every_representable_negative_case";
+    fn authoritative_kernel_plugin_rejects_every_representable_negative_case() {
+        const TEST_NAME: &str = "ebpf::conformance::authoritative_kernel_plugin_rejects_every_representable_negative_case";
         if !run_as_root(TEST_NAME) {
             return;
         }
@@ -343,8 +321,8 @@ fn accepted_corpus_covers_every_kernel_emitter_encoding() {
 
 #[cfg(target_os = "linux")]
 #[test]
-fn emitted_tier1_objects_pass_linux_verifier_and_jit_test_run() {
-    const TEST_NAME: &str = "ebpf::conformance::emitted_tier1_objects_pass_linux_verifier_and_jit_test_run";
+fn emitted_tier1_objects_pass_linux_plugin_and_jit_test_run() {
+    const TEST_NAME: &str = "ebpf::conformance::emitted_tier1_objects_pass_linux_plugin_and_jit_test_run";
     if !run_as_root(TEST_NAME) {
         return;
     }

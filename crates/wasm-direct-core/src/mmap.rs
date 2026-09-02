@@ -460,6 +460,7 @@ pub struct Mmap {
 }
 
 impl fmt::Debug for Mmap {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Mmap")
             .field("ptr", &self.as_ptr())
@@ -476,6 +477,7 @@ impl Mmap {
     }
 
     /// Creates a new [MmapBuilder] with given file path.
+    #[inline]
     pub const fn open(path: PathBuf) -> MmapBuilder {
         MmapBuilder::open(path)
     }
@@ -510,6 +512,7 @@ const impl BufMut for Mmap {
 
 impl Mmap {
     /// Returns the total capacity.
+    #[inline]
     pub const fn capacity(&self) -> usize {
         self.capacity
     }
@@ -668,6 +671,7 @@ impl<T, U> TypedMmapBuilder<T, U> {
     }
 
     /// Returns the chunk size.
+    #[inline]
     const fn chunk_size(&self) -> usize {
         size_of::<T>()
     }
@@ -759,6 +763,7 @@ impl<T, U> fmt::Debug for TypedMmap<T, U>
 where
     U: ShortPrimitive,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("TypedMmap")
             .field("ptr", &self.as_ptr())
@@ -787,6 +792,7 @@ impl<T, U> TypedMmap<T, U> {
     /// # Panics
     ///
     /// - Panics if the chunk size is bigger than `U::MAX`.
+    #[inline]
     pub const fn open(path: PathBuf) -> TypedMmapBuilder<T, U>
     where
         U: [const] ShortPrimitive,

@@ -48,6 +48,12 @@ impl LoopbackHost {
         &self.output
     }
 
+    /// Bounds a transfer against the endpoint's own buffer.
+    ///
+    /// An offset too large for `usize` is `InvalidArgument` while one merely past
+    /// the end is `MemoryOutOfBounds`: the first is a request no endpoint of any
+    /// size could satisfy, the second depends on this endpoint's capacity, and a
+    /// guest debugging its own arithmetic needs to tell them apart.
     fn remote_range(
         &self,
         offset: u64,
@@ -80,6 +86,18 @@ impl LoopbackHost {
 }
 
 impl Host for LoopbackHost {
+    /// Matches request and buffer together, so the pairing is what selects the arm.
+    ///
+    /// Writing it as a match on the opcode with the buffer unwrapped afterwards
+    /// would need a runtime failure for every mismatched pair; here a read syscall
+    /// carrying a write borrow simply matches no arm and falls to
+    /// `UnsupportedSyscall`. The endpoint and pipe identifiers are guards for the
+    /// same reason -- a request naming a channel this host does not own is
+    /// unsupported, not an error about its contents.
+    ///
+    /// Receive returns the number of bytes actually moved rather than the requested
+    /// length, because a short read is how a drained input reports itself to the
+    /// guest; the other three cannot be short and return the full length.
     fn syscall(
         &mut self,
         request: SyscallRequest,
@@ -153,6 +171,9 @@ impl Host for LoopbackHost {
     }
 }
 
+/// Names the failure once so every arm reports the same function and program
+/// counter alongside its kind. `const` so it costs nothing on the paths that
+/// never fail.
 #[inline]
 const fn invalid(kind: ErrorKind, function: u32, pc: u32) -> Error {
     Error::new(kind, function, pc)
@@ -164,6 +185,10 @@ mod tests {
 
     use super::*;
 
+    /// Walks the full three-step path a guest actually uses -- write to the
+    /// endpoint, read it back into other guest memory, send that on the pipe -- so
+    /// that an offset error in any one step shows up as wrong output bytes rather
+    /// than passing in isolation.
     #[test]
     fn roundtrips_edma_into_an_epipe_sink() {
         let mut host = LoopbackHost::new(7, 9, 32).unwrap();
@@ -210,6 +235,8 @@ mod tests {
         assert_eq!(host.output(), message);
     }
 
+    /// Pins the short read: the second receive must return two, not three and not
+    /// zero, because a guest loops until it observes fewer bytes than it asked for.
     #[test]
     fn receives_bounded_epipe_input() {
         let mut host = LoopbackHost::new(1, 2, 8).unwrap();
@@ -222,6 +249,9 @@ mod tests {
         assert_eq!(&second[..2], b"lo");
     }
 
+    /// Spells the receive request once so the test above reads as two calls and a
+    /// comparison, keeping the assertion about lengths rather than about request
+    /// construction.
     fn receive(host: &mut LoopbackHost, memory: &mut [u8]) -> u64 {
         host.syscall(
             SyscallRequest::Epipe {

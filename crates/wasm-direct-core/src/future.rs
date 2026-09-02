@@ -161,6 +161,7 @@ pub fn yield_now_and_forget() -> impl Future<Output = ()> + Send + Unpin {
 }
 
 /// Blocks the future in the runtime.
+#[inline]
 pub fn block_on<F>(future: F) -> F::Output
 where
     F: Future,
@@ -277,6 +278,7 @@ cfg_select! {
                     impl<T> Future for Join<T> {
                         type Output = T;
 
+                        #[inline]
                         fn poll(
                             self: Pin<&mut Self>,
                             cx: &mut Context<'_>,

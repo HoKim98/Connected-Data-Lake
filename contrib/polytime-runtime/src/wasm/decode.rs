@@ -18,7 +18,8 @@ use crate::{
     },
 };
 
-const MAGIC_VERSION: &[u8; 8] = b"\0asm\x01\0\0\0";
+use crate::consts::MAGIC_VERSION;
+
 #[derive(Copy, Clone)]
 enum InternalOperation {
     Atomic {
@@ -551,6 +552,7 @@ impl<'bytes> Cursor<'bytes> {
         invalid()
     }
 
+    #[inline]
     fn read_u8(&mut self) -> Result<u8> {
         let byte = *self.bytes.get(self.offset).ok_or_else(wasm_error)?;
         self.offset += 1;

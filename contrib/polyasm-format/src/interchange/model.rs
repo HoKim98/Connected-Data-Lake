@@ -4,11 +4,8 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 
-/// The canonical interchange section version.
-pub const VERSION: u16 = 1;
-
-/// Sentinel stored by locally defined functions in the syscall-ID field.
-pub const NO_SYSCALL_ID: u16 = u16::MAX;
+use crate::consts::{ATOMIC_ADDRESS_SIZE, ATOMIC_HEADER_SIZE, ATOMIC_SPELLINGS};
+pub use crate::consts::{ATOMIC_FENCE_OPCODE, ATOMIC_OPCODE_BASE, EXTENDED_OPCODE_ESCAPE, INTERCHANGE_VERSION, NO_SYSCALL_ID, REGISTER_COUNT};
 
 stable_enum! {
     /// Interchange ABI scalar and vector types emitted by Cranelift.
@@ -587,33 +584,6 @@ impl Image {
     }
 }
 
-/// The escape byte that introduces one extended interchange opcode.
-pub const EXTENDED_OPCODE_ESCAPE: u8 = 220;
-
-/// The first extended interchange opcode PolyASM claims for its own
-/// instructions.
-///
-/// The upstream interchange fills the extended space through 322 and
-/// PolyASM claims no base opcode at all, so a later upstream release cannot
-/// collide with one.
-pub const ATOMIC_OPCODE_BASE: u16 = 323;
-
-/// The extended interchange opcode of the sequentially consistent fence.
-///
-/// The fence follows the last atomic access, so PolyASM owns exactly
-/// `ATOMIC_OPCODE_BASE..=ATOMIC_FENCE_OPCODE` and nothing else.
-pub const ATOMIC_FENCE_OPCODE: u16 =
-    ATOMIC_OPCODE_BASE + ATOMIC_OPERATIONS * ATOMIC_SPELLINGS;
-
-/// The number of interchange integer registers one instruction operand may
-/// name.
-pub const REGISTER_COUNT: u8 = 32;
-
-const ATOMIC_ADDRESS_SIZE: usize = 5;
-const ATOMIC_HEADER_SIZE: usize = 3;
-const ATOMIC_OPERATIONS: u16 = 14;
-const ATOMIC_SPELLINGS: u16 = 7;
-
 const fn atomic_index(opcode: u16) -> Option<u16> {
     if opcode < ATOMIC_OPCODE_BASE || opcode >= ATOMIC_FENCE_OPCODE {
         return None;
@@ -856,23 +826,6 @@ impl AtomicAccess {
         self.spelling
     }
 }
-
-const _: () = assert!(
-    AtomicAccess::load(AtomicSpelling::I8, 0, 0, 0).opcode()
-        == ATOMIC_OPCODE_BASE
-);
-const _: () = assert!(
-    AtomicAccess::new(
-        AtomicOperation::UnsignedMax,
-        AtomicSpelling::I64Big,
-        0,
-        0,
-        0,
-        0,
-    )
-    .opcode()
-        == ATOMIC_FENCE_OPCODE - 1
-);
 
 /// One PolyASM atomic instruction in an interchange instruction stream.
 ///

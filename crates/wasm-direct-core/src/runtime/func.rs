@@ -76,6 +76,7 @@ pub struct Func {
 }
 
 impl fmt::Debug for Func {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Func")
             .field("args", &self.args)
@@ -172,6 +173,7 @@ impl FuncBar {
 }
 
 impl Drop for FuncBar {
+    #[inline]
     fn drop(&mut self) {
         let &mut Self { ptr, layout } = self;
         unsafe { alloc::alloc::dealloc(ptr, layout) }

@@ -79,6 +79,7 @@ impl NvmeRegister {
 pub struct NvmeCapability(u64);
 
 impl fmt::Debug for NvmeCapability {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NvmeCapability")
             .field("DSTRD", &self.DSTRD())
@@ -138,6 +139,7 @@ impl NvmeCapability {
 pub struct NvmeControllerStatus(u32);
 
 impl fmt::Debug for NvmeControllerStatus {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NvmeControllerStatus")
             .field("RDY", &self.RDY())
@@ -279,6 +281,7 @@ impl NvmeControllerIdentity {
 }
 
 impl fmt::Debug for NvmeControllerIdentity {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NvmeIdentity")
             .field("SN", &self.serial_number())
@@ -314,6 +317,7 @@ impl NvmeLBAFormat {
 }
 
 impl fmt::Debug for NvmeLBAFormat {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NvmeLBAFormat")
             .field("MS", &self.metadata_size())
@@ -381,6 +385,7 @@ impl NvmeNamespaceIdentity {
 }
 
 impl fmt::Debug for NvmeNamespaceIdentity {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NvmeNamespace")
             .field("NSZE", &self.namespace_size())

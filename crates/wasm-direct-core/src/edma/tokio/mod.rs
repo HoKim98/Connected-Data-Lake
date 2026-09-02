@@ -45,6 +45,7 @@ pub struct LocalTokioBuilder {}
 
 impl LocalTokioBuilder {
     /// Creates a new [`LocalTokio`].
+    #[inline]
     pub fn build(self) -> Result<LocalTokio> {
         // Build a foreign runtime
         let options = ::tokio::runtime::LocalOptions::default();
@@ -79,6 +80,7 @@ impl LocalTokio {
 }
 
 impl fmt::Debug for LocalTokio {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalTokio")
             .field("rt", &self.rt)
@@ -126,6 +128,7 @@ impl WorkHandle for LocalTokio {
         impl Future for Blocking {
             type Output = ();
 
+            #[inline]
             fn poll(
                 mut self: Pin<&mut Self>,
                 cx: &mut Context<'_>,
@@ -144,6 +147,7 @@ impl WorkHandle for LocalTokio {
         }
 
         impl Drop for Blocking {
+            #[inline]
             fn drop(&mut self) {
                 // Unregister the waker
                 unsafe { *WAKER.as_mut_unchecked() = None }
@@ -164,6 +168,7 @@ impl WorkHandle for LocalTokio {
 impl Future for LocalTokio {
     type Output = ();
 
+    #[inline]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         // Poll once
         self.rt.block_on(::tokio::task::yield_now());
@@ -247,6 +252,7 @@ where
 }
 
 /// Wakes the current tokio module.
+#[inline]
 pub fn wake() {
     // SAFETY: The ID must not be nil.
     unsafe {

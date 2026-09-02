@@ -23,6 +23,12 @@ pub struct Encoder;
 
 impl Encoder {
     /// Encodes a verified module.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "encode_module",
+        level = tracing::Level::INFO,
+        skip(self, module),
+        err(Display),
+    ))]
     pub fn encode(&self, module: &Module) -> Result<Vec<u8>> {
         #[cfg(feature = "guard-verify")]
         verify(module)?;
@@ -66,6 +72,12 @@ pub fn encode(module: &Module) -> Result<Vec<u8>> {
     Encoder.encode(module)
 }
 
+/// Writes one function's header and body.
+///
+/// Every count is narrowed with a checked conversion and a failure is
+/// `LimitExceeded`, not a truncated field: a function with more registers than
+/// the header can name must fail to encode rather than encode to a container
+/// that decodes as a smaller function.
 fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     let name_len = u16::try_from(function.name().len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
@@ -178,6 +190,16 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     Ok(())
 }
 
+/// Writes one debug projection into its fixed-size record.
+///
+/// Unused fields are written as explicit zeros rather than skipped, because the
+/// record is fixed-width and the decoder refuses a nonzero there. The
+/// `debug_assert_eq!` on the written length is what keeps this in step with
+/// `DEBUG_PROJECTION_SIZE` -- the two are used by different code paths and
+/// nothing else would catch them diverging.
+///
+/// Infallible, unlike the rest of the encoder: every variant fits its fields by
+/// construction, so there is no limit to exceed.
 fn encode_debug_projection(writer: &mut Writer, projection: &DebugProjection) {
     let (tag, flags, value0, value1) = match projection {
         DebugProjection::Deref => (0, 0, 0, 0),
@@ -206,6 +228,11 @@ fn encode_debug_projection(writer: &mut Writer, projection: &DebugProjection) {
 }
 
 little_endian_writer! {
+    /// The little-endian writer every field of the container is written through.
+    ///
+    /// The mirror of the decoder's cursor and declared through the matching macro,
+    /// so the two cannot disagree about byte order. The accessor list matches the
+    /// widths this encoder writes.
     #[derive(Debug, Default)]
     struct Writer {
         byte,

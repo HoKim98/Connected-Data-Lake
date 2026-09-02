@@ -216,6 +216,7 @@ where
         Ok(())
     }
 
+    #[inline]
     fn call_indirect(
         &mut self,
         register: u8,
@@ -228,6 +229,7 @@ where
         Ok(())
     }
 
+    #[inline]
     fn enter_call(&mut self, function: u32, pc: u32) -> Result<()> {
         if self.call_depth >= self.call_limit() {
             return Err(failure(ErrorKind::CallDepthExceeded, function, pc));
@@ -315,6 +317,7 @@ where
     ///
     /// An indirect transfer names its destination in a register, so this is
     /// the only place besides a return where the machine searches for one.
+    #[inline]
     fn register_pc(
         &self,
         register: u8,

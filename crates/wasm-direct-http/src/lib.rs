@@ -214,6 +214,7 @@ enum HttpStatusCode {
 }
 
 const impl From<HttpStatusCode> for u16 {
+    #[inline]
     fn from(value: HttpStatusCode) -> Self {
         // SAFETY: The value is aligned by `u16`.
         unsafe { mem::transmute(value) }
@@ -570,6 +571,7 @@ const impl<T, S> ops::DerefMut for HttpState<T, S> {
 }
 
 impl<T> HttpState<T> {
+    #[inline]
     fn new(fd: RawFd) -> Self
     where
         T: Primitive,
@@ -587,6 +589,7 @@ impl<T> HttpState<T> {
         }
     }
 
+    #[inline]
     fn assert_not_broken(&self) -> Result<()> {
         // Do nothing if the pipe was already broken.
         if !self.fd.is_broken() {
@@ -1401,6 +1404,7 @@ where
     }
 
     /// Sends a given data.
+    #[inline]
     async fn send_buf<B>(&self, src: B) -> Result<()>
     where
         B: Buf<Item = u8>,

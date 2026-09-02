@@ -24,11 +24,12 @@ use polytime_compiler::{
 use crate::{
     error::{Error, ErrorKind, Result},
     memory::{DefaultMemory, GuestMemory, MemoryLayout},
-    portable::{DomainMemory, PortableArtifact, PortableLane},
+    portable::{PortableArtifact, PortableLane, memory::Memory},
     syscall::{Host, UnsupportedHost},
     value::Value,
     wasm::WasmArtifact,
 };
+use ::polytime_portable::limits::Limits;
 
 pub use self::lane_measurement::{
     LaneMeasurement, LaneMeasurements, MonotonicClock,
@@ -277,18 +278,25 @@ pub trait RegionExecutor {
 pub struct UnsupportedRegionExecutor;
 
 impl RegionExecutor for UnsupportedRegionExecutor {
+    /// Succeeds with nothing to do: this executor holds no compiled state, so there
+    /// is nothing a transaction could protect.
     #[inline]
     fn begin_plan_update(&mut self) -> Result<()> {
         Ok(())
     }
 
+    /// Empty for the same reason as the begin above.
     #[inline]
     fn commit_plan_update(&mut self) {}
 
+    /// Accepts any region set without recording it, since no region was ever
+    /// prepared and none can be dropped.
     #[inline]
     fn retain_plan_regions(&mut self, _regions: &[Region]) -> Result<()> {
         Ok(())
     }
+    /// Always `Fallback`: this executor never starts target work, so every region
+    /// reaching it must be run by the fallback lane rather than failed.
     #[inline]
     fn failure_policy(
         &self,
@@ -298,6 +306,12 @@ impl RegionExecutor for UnsupportedRegionExecutor {
         RegionFailurePolicy::Fallback
     }
 
+    /// Always fails, which is what makes this executor a pure fallback.
+    ///
+    /// The failure is what the caller's `Fallback` policy above turns into a
+    /// fallback execution; answering `Ok(0)` instead would report a region as
+    /// having run and produced nothing.
+    #[inline]
     fn invoke(
         &mut self,
         _scope: ExecutionScope,
@@ -411,7 +425,7 @@ pub struct HybridExecutor<
     last_invocation_function: Option<u32>,
     last_invocation_regions_complete: bool,
     last_stats: ExecutionStats,
-    memory: DomainMemory<M>,
+    memory: Memory<M>,
     memory_layout: MemoryLayout,
     measured_counters: Option<Vec<MeasuredRegionCounter>>,
     measurement: Option<lane_measurement::LaneMeasurementPass>,
@@ -468,6 +482,13 @@ fn build_slots<T>(
     slots
 }
 
+/// Reads back a `(function, block)` slot built by [`build_slots`], treating
+/// `u32::MAX` as absent.
+///
+/// The sentinel rather than an `Option<u32>` keeps a row at four bytes per
+/// block, which matters because these tables are indexed on the invocation path
+/// and are sized by the module's largest block ordinal rather than by the
+/// number of regions.
 fn slot_of(slots: &[Vec<u32>], function: u32, block: u32) -> Option<usize> {
     let index = *slots
         .get(function as usize)?
@@ -476,12 +497,26 @@ fn slot_of(slots: &[Vec<u32>], function: u32, block: u32) -> Option<usize> {
     Some(index as usize)
 }
 
+/// One function's planned regions, their wasm fallbacks, and whether each was
+/// prepared.
+///
+/// The three run in lockstep by index rather than being folded into one vector
+/// of structs because `prepared` is rewritten on every plan update while the
+/// other two are not; keeping them apart means a preparation pass touches one
+/// contiguous array of flags.
 struct FunctionPlan {
     fallbacks: Vec<Option<WasmArtifact>>,
     graph: GraphPlan,
     prepared: Vec<bool>,
 }
 
+/// Derives where a region will actually run from the lane the planner chose.
+///
+/// Lane and scope are not the same axis, which is why this cannot be a field
+/// read: `OtherDevice` means native scope when no device was named and the
+/// target is a native architecture, and device scope otherwise. Collapsing the
+/// two would send a region planned for this process to a device executor that
+/// has nothing to run it on.
 fn execution_scope(region: &Region) -> ExecutionScope {
     match region.placement().lane {
         ::polytime_compiler::ExecutionLane::EbpfKernel => {
@@ -509,6 +544,13 @@ where
     M: GuestMemory,
     R: RegionExecutor,
 {
+    /// Turns per-invocation evidence collection on or off.
+    ///
+    /// Crate-private because evidence is not free -- it disables the fast entry
+    /// path in [`fast_role_entry`](Self::fast_role_entry) -- so a measurement run
+    /// and a production run must be distinguishable, and only the runtime that
+    /// knows which one it is may set it.
+    #[inline]
     pub(crate) fn set_execution_evidence(&mut self, enabled: bool) {
         self.execution_evidence = enabled;
     }
@@ -519,6 +561,12 @@ where
         &self.candidate_availability
     }
 
+    /// Hands out the shared handle rather than the slice.
+    ///
+    /// A replan publishes a new `Arc` instead of mutating this one, so a holder of
+    /// the handle keeps a consistent view of the plan it was taken from. Callers
+    /// that only read this invocation take the slice through
+    /// [`candidate_availability`](Self::candidate_availability) instead.
     #[inline]
     pub(crate) fn candidate_availability_arc(
         &self,
@@ -546,6 +594,7 @@ where
 
     /// Marks a caller-selected backend as execution policy, not a measured
     /// optimum over heterogeneous alternatives.
+    #[inline]
     pub(crate) fn mark_forced_execution(&mut self) {
         self.placement_evidence.optimal = false;
         self.placement_evidence.paper = None;
@@ -608,11 +657,14 @@ where
         &mut self.host
     }
 
+    /// The guest memory as the portable lane sees it.
     #[inline]
     pub(crate) fn portable_memory(&self) -> &dyn crate::PortableGuestMemory {
         &self.memory
     }
 
+    /// The same memory under an exclusive borrow, for the portable lane's stores.
+    #[inline]
     pub(crate) fn portable_memory_mut(
         &mut self,
     ) -> &mut dyn crate::PortableGuestMemory {
@@ -628,6 +680,9 @@ where
         &self.preparations
     }
 
+    /// The shared handle behind [`preparations`](Self::preparations), published
+    /// anew on each plan update for the same reason as the availability handle: a
+    /// holder must not observe a plan half-replaced.
     #[inline]
     pub(crate) fn preparations_arc(
         &self,
@@ -667,6 +722,7 @@ where
     /// the switch loop. An engine that offers the choice must name it here
     /// too, or every fallback it measures is measured on the other lane and
     /// reported under this one's name.
+    #[inline]
     pub fn set_portable_lane(&mut self, lane: PortableLane) -> Result<()> {
         let lane = lane.compiled()?;
         match self.portable.as_mut() {
@@ -687,20 +743,34 @@ where
     /// compiles anything. The entry points are the lifecycle roles the caller
     /// will invoke, and a role that fails to compile keeps its refusal until
     /// that role is actually called.
+    ///
+    /// The lane is prepared at `M` itself and not at the `Memory<M>` wrapper.
+    /// `invoke_domain_record` is reached with `Memory<M>`, so the shims are
+    /// monomorphised on `M`; naming the wrapper here would key the preparation
+    /// on a type no call ever uses, leaving every one of them uncached and
+    /// silent about it.
     #[cfg(feature = "runtime-jit")]
     pub fn prepare_portable(&mut self, entries: &[u32]) -> Result<()> {
         match self.portable.as_mut() {
             Some(portable) => {
-                // `invoke_domain_record` is reached with `Memory<M>`, so the
-                // shims are monomorphized on `M` itself. Naming the wrapper
-                // here would key the preparation on a type no call ever uses
-                // and leave every one of them uncached and silent about it.
                 portable.prepare_domain_lane::<M, H>(entries)
             }
             None => Ok(()),
         }
     }
 
+    /// Resolves the direct JIT entry for a function that is nothing but a portable
+    /// fallback, or declines.
+    ///
+    /// Every condition here exists to make the entry safe to take without going
+    /// through the invocation machinery. Evidence, measurement, and measured
+    /// counters each require that machinery to observe the call, so any of them
+    /// present declines. The body must be a single empty block whose terminator is
+    /// a `PortableFallback` naming this very function -- anything else means the
+    /// region has work of its own that the direct entry would skip.
+    ///
+    /// Declining costs one slow invocation; taking it wrongly executes the wrong
+    /// code, which is why every check fails closed.
     #[cfg(feature = "runtime-jit")]
     pub(crate) fn fast_role_entry(
         &mut self,
@@ -739,6 +809,12 @@ where
         Some(entry)
     }
 
+    /// The same entry, bound together with the host pointer so the caller can hold
+    /// one value across many calls.
+    ///
+    /// The host is passed as a raw pointer through a slot the caller owns because
+    /// the compiled code reaches it without a Rust borrow; taking `&mut self.host`
+    /// here as well would alias that access.
     #[cfg(feature = "runtime-jit")]
     pub(crate) fn direct_role_entry(
         &mut self,
@@ -748,6 +824,17 @@ where
     ) -> Option<::polytime_jit::portable::native::Direct> {
         let entry = self.fast_role_entry(function, frame)?;
         let host = (&raw mut self.host).cast::<()>();
+        // SAFETY: `host` is a raw pointer taken with `&raw mut`, so no `&mut`
+        // to `self.host` is created and it cannot alias the `&mut self.memory`
+        // passed beside it -- the two name disjoint fields of `self`, and both
+        // live as long as `self` does. `host_slot` is the caller's own slot
+        // and this is its only writer. `frame` and `self.memory` are
+        // exclusively borrowed for the call, so nothing else reaches the
+        // register file or the memory while `bind` records pointers to them.
+        // The returned `Direct` carries no lifetime, so keeping it valid is
+        // the caller's obligation: it must not outlive `frame`, this
+        // executor's memory, or the slot, and it is held only for the
+        // invocation these were resolved for.
         Some(unsafe {
             ::polytime_jit::portable::native::Direct::bind(
                 entry,
@@ -755,12 +842,17 @@ where
                 &mut self.memory,
                 host,
                 host_slot,
-                limits.fuel,
+                self.limits.fuel,
             )
         })
     }
 
+    /// Counts the fallback entries that have actually been resolved.
+    ///
+    /// Test-only: the number is evidence that resolution is memoized rather than
+    /// repeated per call, and nothing in production has a reason to ask.
     #[cfg(all(test, feature = "runtime-jit"))]
+    #[inline]
     pub(crate) fn compiled_fallback_entries(&self) -> usize {
         self.portable_entries
             .iter()
@@ -768,6 +860,15 @@ where
             .count()
     }
 
+    /// Enters a portable record from compiled code, resolving and memoizing its
+    /// entry on first use.
+    ///
+    /// The memo table is grown to the record ordinal rather than pre-sized, because
+    /// the ordinals a run actually reaches are usually a small prefix and the table
+    /// is on the call path. Arguments are copied into a fixed array rather than
+    /// passed as a slice so the callee sees the ABI's own layout; more arguments
+    /// than `MAX_ENTRY_ARGUMENTS` declines instead of truncating, since a truncated
+    /// call would run with uninitialized parameters.
     #[cfg(feature = "runtime-jit")]
     #[inline(always)]
     pub(crate) fn dispatch_fallback(
@@ -804,11 +905,23 @@ where
                 &mut self.memory,
                 &mut host,
                 &slots,
-                limits.fuel,
+                #[cfg(feature = "guard-fuel")]
+                self.limits.fuel,
             )
         })
     }
 
+    /// Calls a resolved entry directly, with no dispatch and no bookkeeping except
+    /// fuel.
+    ///
+    /// This is the shortest path into compiled code that exists here, which is why
+    /// the arguments arrive already laid out in the ABI array -- building it inside
+    /// would put an array write between the caller and the call.
+    ///
+    /// The fuel remainder is written back rather than discarded: this lane
+    /// spends from the same instance budget every other one does, so dropping
+    /// it would refill the ceiling on each call and the guard could never
+    /// trip.
     #[cfg(feature = "runtime-jit")]
     #[inline(always)]
     pub(crate) fn invoke_fast(
@@ -825,12 +938,21 @@ where
                 &mut self.memory,
                 &mut host,
                 args,
+                #[cfg(feature = "guard-fuel")]
                 self.limits.fuel,
             )
         };
+        #[cfg(feature = "guard-fuel")]
+        if let Ok((_, remaining)) = &outcome {
+            self.limits.fuel = *remaining;
+        }
         outcome.map(|(bits, _)| bits)
     }
 
+    /// The graph as it was lowered, before any placement was applied.
+    ///
+    /// Replanning starts from this rather than from the current plan, so that a
+    /// sequence of replans cannot accumulate the effects of the plans in between.
     #[inline]
     pub(crate) const fn source_graph_module(&self) -> &GraphModule {
         &self.source_graph
@@ -843,6 +965,8 @@ where
     }
 }
 
+/// The refusal for executor state that cannot be true, with `u32::MAX`
+/// coordinates because none of those failures is about a point in the guest.
 #[inline]
 const fn invalid_module() -> Error {
     Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
@@ -861,6 +985,13 @@ pub(crate) fn place_outputs(
     Ok(values.len())
 }
 
+/// Checks a backend's results against the region's declared signature before
+/// the execution is recorded as complete.
+///
+/// Both the count and every value's type are checked. A backend that returned
+/// the right number of values with the wrong types would otherwise write them
+/// into the caller's slots and be recorded as a success, and the guest would
+/// read a float as an integer with nothing pointing at the device that did it.
 pub(crate) fn validate_outputs(
     region: &Region,
     output: &[Value],

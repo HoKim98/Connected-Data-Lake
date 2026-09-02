@@ -80,6 +80,7 @@ fn decode_chunked(buf: &[u8]) -> Result<Option<(Vec<u8>, usize)>> {
 }
 
 /// Encodes one payload chunk with its own signature.
+#[inline]
 fn encode_chunk(signature: &str, data: &[u8]) -> Vec<u8> {
     let header = format!(
         "{length:x}{CHUNK_SIGNATURE}{signature}\r\n",
@@ -95,6 +96,7 @@ fn encode_chunk(signature: &str, data: &[u8]) -> Vec<u8> {
 
 /// Encodes one body as the signed `aws-chunked` payload chunks that continue
 /// the seed signature.
+#[inline]
 fn encode_payload(
     signer: &Signer<'_>,
     seed: &str,
@@ -117,6 +119,7 @@ fn encode_payload(
 /// The signature and both `CRLF`s have a fixed width, so the length is known
 /// before any chunk is signed. That order matters: the seed signature covers
 /// the `content-length` header this returns.
+#[inline]
 fn encoded_length(body: &[u8], size: usize) -> usize {
     let terminator = hex_digits(0) + CHUNK_OVERHEAD;
     body.chunks(payload_chunk_size(body.len(), size))
@@ -126,6 +129,7 @@ fn encoded_length(body: &[u8], size: usize) -> usize {
 }
 
 /// Returns the number of hexadecimal digits one chunk length is written with.
+#[inline]
 const fn hex_digits(length: usize) -> usize {
     let mut digits = 1;
     let mut rest = length >> 4;
@@ -174,6 +178,7 @@ fn parse_head(buf: &[u8]) -> Result<Option<Head>> {
 }
 
 /// Returns the number of body bytes one payload chunk carries at most.
+#[inline]
 const fn payload_chunk_size(length: usize, size: usize) -> usize {
     if size != 0 {
         size // the size the caller asked for
@@ -323,6 +328,7 @@ impl Connection {
     }
 
     /// Reads at least one more byte into the carry-over buffer.
+    #[inline]
     fn fill(&mut self, count: u64, deadline: &Deadline) -> Result<()> {
         let mut buf = [0; READ_SIZE as usize];
         let count = count.min(READ_SIZE).to_usize_or_max();

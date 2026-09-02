@@ -17,6 +17,12 @@ use crate::interchange::model::{
 };
 
 /// Verifies canonical ordering, record consistency, and relocation bounds.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "verify_interchange",
+    level = tracing::Level::INFO,
+    skip(image),
+    err(Display),
+))]
 pub fn verify(image: &Image) -> Result<()> {
     if image.functions().len() > MAX_EXECUTABLE_FUNCTIONS
         || image.data().len() > MAX_EXECUTABLE_DATA

@@ -19,13 +19,15 @@ use polytime_compiler::{
 
 use crate::Result;
 
-use crate::auto::{
-    AutoPlacement, KERNEL_PACKET_BYTES_PER_VISIT, PAPER_OFFLOAD_ELAPSED_NS,
-    PAPER_SYNC_LATENCY_NS, PAPER_SYNC_SETUP_NS, invalid_module,
+use crate::auto::{AutoPlacement, invalid_module};
+use crate::consts::{
+    KERNEL_PACKET_BYTES_PER_VISIT, PAPER_OFFLOAD_ELAPSED_NS,
+    PAPER_SYNC_LATENCY_NS, PAPER_SYNC_SETUP_NS,
 };
 
 impl AutoPlacement {
     /// Builds the deterministic local configuration used by `polytime auto`.
+    #[inline]
     pub fn local(workload: Workload) -> Result<Self> {
         Self::local_requiring_region_telemetry(workload, true)
     }
@@ -35,6 +37,7 @@ impl AutoPlacement {
     /// Passing `false` lets a lane be placed on before it has reported region
     /// telemetry, which is the behaviour an engine compared against one that
     /// compiles unconditionally has to be given.
+    #[inline]
     pub fn local_requiring_region_telemetry(
         workload: Workload,
         region_telemetry: bool,
@@ -47,6 +50,7 @@ impl AutoPlacement {
     }
 
     /// Builds one configuration around an explicit board clock contract.
+    #[inline]
     pub fn new(
         board: ::polytime_compiler::emit::FpgaBoard,
         workload: Workload,
@@ -318,6 +322,7 @@ impl AutoPlacement {
     }
 
     /// Replaces the exact workload used by subsequent placement decisions.
+    #[inline]
     pub fn set_workload(&mut self, workload: Workload) -> Result<()> {
         if workload.queries == 0 {
             return Err(invalid_module());
@@ -380,6 +385,12 @@ pub fn local_host_bound_environment(
     Ok(placement.environment().clone())
 }
 
+/// A cost with no transfer term and no setup, carrying only a per-query time.
+///
+/// `TransferCost::LOCAL` is the boundary that costs nothing to cross, which is
+/// the truth for a lane running in this process. Setup is zero for the same
+/// reason: there is nothing to program. What remains is the only term a local
+/// lane can differ in, so a caller supplies exactly that and nothing else.
 pub(super) fn local_target_cost(
     target: Target,
     ns_per_query: u64,
@@ -405,6 +416,14 @@ fn exact_remote_region_target_cost(target: Target) -> TargetCost {
     local_target_cost(target, 0)
 }
 
+/// The wasm reference cost, both terms taken from the published measurements
+/// rather than chosen here.
+///
+/// This is the baseline a placement has to beat, so its numbers must come from
+/// the same source as the ones in the paper -- `PAPER_SYNC_SETUP_NS` and
+/// `PAPER_SYNC_LATENCY_NS` in `crate::consts`. Rewriting either value here
+/// would move every crossover in this file without any measurement having
+/// changed.
 fn sync_target_cost() -> TargetCost {
     TargetCost {
         target: Target::Wasm,

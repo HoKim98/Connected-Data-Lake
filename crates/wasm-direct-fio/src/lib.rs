@@ -210,6 +210,7 @@ struct SubmissionQueue {
 }
 
 impl SubmissionQueue {
+    #[inline]
     fn with_capacity(capacity: u16) -> Self {
         debug_assert!(capacity.is_power_of_two());
         Self {
@@ -266,6 +267,7 @@ struct CompletionQueue {
 }
 
 impl CompletionQueue {
+    #[inline]
     fn with_capacity(capacity: u16) -> Self {
         debug_assert!(capacity.is_power_of_two());
         Self {
@@ -303,6 +305,7 @@ struct WasmDirectInstance {
 }
 
 impl Drop for WasmDirectInstance {
+    #[inline]
     fn drop(&mut self) {
         self.rt.block_on(self.queue.delete())
     }

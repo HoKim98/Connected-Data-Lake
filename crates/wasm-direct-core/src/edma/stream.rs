@@ -21,6 +21,7 @@ pub struct StreamReturn<T>(*mut Return<T>);
 impl<T> Unpin for StreamReturn<T> {}
 
 impl<T> Drop for StreamReturn<T> {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: owned lifetime
         let _ = unsafe { Box::from_raw(self.0) };
@@ -118,6 +119,7 @@ pub struct WorkStream<T> {
 
 impl<T> WorkStream<T> {
     /// Creates a new [`WorkStream`].
+    #[inline]
     pub const fn new(work_id: WorkId, ret: StreamReturn<T>) -> Self {
         Self { ret, work_id }
     }
@@ -185,6 +187,7 @@ impl<T> ::futures::stream::FusedStream for WorkStream<T> {
 
 #[pinned_drop]
 impl<T> PinnedDrop for WorkStream<T> {
+    #[inline]
     fn drop(self: Pin<&mut Self>) {
         // Do nothing if the stream was already closed.
         if self.is_terminated() {

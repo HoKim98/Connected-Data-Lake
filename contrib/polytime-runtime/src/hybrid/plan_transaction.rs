@@ -28,7 +28,7 @@ use polytime_compiler::{
 use crate::{
     error::Result,
     memory::{self, DefaultMemory, GuestMemory},
-    portable::{DomainMemory, PortableArtifact},
+    portable::{PortableArtifact, memory::Memory},
     syscall::{Host, UnsupportedHost},
     wasm::WasmArtifact,
 };
@@ -38,6 +38,7 @@ use crate::hybrid::{
     RegionExecutor, RegionPreparation, RuntimePlanReplacement,
     UnsupportedRegionExecutor, execution_scope, invalid_module,
 };
+use ::polytime_portable::limits::Limits;
 
 /// Precomputes the zeroed measured-demand counters and their region index.
 fn counter_index(
@@ -64,6 +65,7 @@ fn counter_index(
 
 impl HybridExecutor<UnsupportedHost, DefaultMemory, UnsupportedRegionExecutor> {
     /// Creates a portable executor whose deterministic placement is Wasm.
+    #[inline]
     pub fn new(module: &::polyasm::Module) -> Result<Self> {
         let memory = memory::default_memory(module.memory_pages())?;
         Self::new_wasm(module, memory, UnsupportedHost)
@@ -317,7 +319,7 @@ where
         let portable = PortableArtifact::for_domain(module)?;
         let memory = match &portable {
             Some(portable) => portable.attach_preserving(memory)?,
-            None => DomainMemory::preserving(
+            None => Memory::preserving(
                 memory,
                 module.memory_pages(),
                 &[],
@@ -914,6 +916,7 @@ impl<'a> CandidateRecordCursor<'a> {
         Self { next: 0, records }
     }
 
+    #[inline]
     fn finish(self) -> Result<()> {
         if self.next != self.records.len() {
             return Err(invalid_module());

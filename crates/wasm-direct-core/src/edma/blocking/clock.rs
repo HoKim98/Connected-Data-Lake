@@ -32,6 +32,7 @@ impl crate::builtins::clock::Clock for super::Blocking {
     }
 }
 
+#[inline]
 fn fill_random(dst: &mut [u8]) -> Result<()> {
     fill_random_with(dst, read_random)
 }

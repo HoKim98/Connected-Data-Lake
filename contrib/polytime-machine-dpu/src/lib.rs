@@ -1,0 +1,60 @@
+//! The machine a data-path unit is.
+//!
+//! A [`Machine`] is where a directive stops being a decision and becomes an
+//! instruction. This one's metal is the Arm core of a data-processing unit
+//! and its instructions are AArch64: [`DpuMachine`] implements `open`,
+//! `close` and the whole `emit_*` family by writing the assembly each
+//! directive asks for, and writes one table afterwards that an indirect call
+//! reads.
+//!
+//! # It is one target among several
+//!
+//! A record is placed on a machine, not a program. What this machine needs at
+//! the seam is unlike anything the others need, and it is worth stating
+//! rather than inventing:
+//!
+//! * A body here is **triggered**. Something has to arrange that a descriptor
+//!   arriving on a queue runs this record, and that arrangement is made by
+//!   whatever loads the image, not by a directive.
+//! * A body here reads host memory through a window the driver **registered**
+//!   for the bus. A caller crossing into this machine has to hand it the base
+//!   of that window, in the register this convention reserves, and an address
+//!   outside it is unreachable rather than merely slow.
+//! * A call **out** of this machine is a bus crossing, and a record that
+//!   makes one has to be a work's `poll`
+//!   ([`::polyasm_format::work::Role::Poll`]). It returns rather than
+//!   blocking, so the unit runs another of its threads while the doorbell is
+//!   answered, and it is entered again. That is why
+//!   [`Machine::emit_host_call`] is refused here rather than spelled as a
+//!   call: the format already fixes how a record ends and resumes, and a
+//!   second convention beside it would be an invention.
+//!
+//! See [`machine`] for the four places the trait and this device disagree.
+//!
+//! # It allocates nothing
+//!
+//! Every buffer is a const-generic array or a slice the caller lends. There
+//! is no `extern crate alloc` here.
+//!
+//! The crate does name `std`, and for one reason: the policy is a `clap`
+//! struct, as every policy in this tree is. Nothing outside [`options`]
+//! touches it.
+//!
+//! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
+//! Anything said is said through `tracing`, behind the `tracing` and
+//! `tracing-debug` features. Nothing here prints.
+
+#![no_std]
+
+extern crate std;
+
+pub mod consts;
+pub mod emit;
+mod global;
+pub mod machine;
+pub mod options;
+pub mod sink;
+
+pub use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
+
+pub use self::{machine::DpuMachine, options::DpuMachineOptions};

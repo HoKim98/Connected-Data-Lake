@@ -19,6 +19,7 @@ use wasm_direct_core::{
     result::Result,
 };
 
+#[inline]
 pub(crate) fn validate_filename(path: &Path) -> Option<ModuleType> {
     match path.extension()?.to_str()? {
         "poly" => Some(ModuleType::Polyasm),

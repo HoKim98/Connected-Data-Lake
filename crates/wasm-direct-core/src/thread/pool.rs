@@ -78,6 +78,7 @@ pub struct PoolBuilder {
 }
 
 impl TryDefault for PoolBuilder {
+    #[inline]
     fn try_default() -> Result<Self> {
         Ok(Self {
             cpu_affinity: false,
@@ -86,6 +87,7 @@ impl TryDefault for PoolBuilder {
         })
     }
 
+    #[inline]
     fn try_empty() -> Result<Self> {
         Ok(Self {
             cpu_affinity: false,
@@ -94,6 +96,7 @@ impl TryDefault for PoolBuilder {
         })
     }
 
+    #[inline]
     fn try_full() -> Result<Self> {
         Ok(Self {
             cpu_affinity: false,
@@ -104,6 +107,7 @@ impl TryDefault for PoolBuilder {
 }
 
 impl PoolBuilder {
+    #[inline]
     fn default_max_local_threads() -> usize {
         CpuSet::current()
             .map(|cpuset| cpuset.len())
@@ -111,6 +115,7 @@ impl PoolBuilder {
     }
 
     /// Return the maximal local worker threads.
+    #[inline]
     pub const fn get_max_local_threads(&self) -> usize {
         self.max_local_threads
     }
@@ -271,6 +276,7 @@ impl<T> ThreadPool<T> {
 }
 
 impl<T> Drop for ThreadPool<T> {
+    #[inline]
     fn drop(&mut self) {
         // Join
         while let Some(worker) = self.workers.pop() {

@@ -1,0 +1,658 @@
+//! The machine userspace BPF is.
+//!
+//! It is one instruction set and two machines. Everything this machine emits
+//! is emitted by [`::polytime_machine_ebpf::BpfMachine`], word for word,
+//! because the words are the same words: what makes this a different machine
+//! is that nothing above it proves anything about them first, and that the
+//! program runs here, in this process, rather than being handed to a loader.
+//!
+//! So the emission half of [`Machine`] is delegation and nothing else, and
+//! the two places this machine is not the kernel's are exactly the two places
+//! a placement decision has to read: [`Machine::capabilities`], and the
+//! [`crate::options::UbpfMachineOptions`] the shared emitter is handed.
+//!
+//! Nothing here allocates. The register file is a fixed array whose width is
+//! the trait's own parameter, the return stack is a fixed array whose depth
+//! is another, and linear memory is a slice the caller lends.
+
+use ::polyasm_format::syscall::{self, Id};
+use ::polytime_core::{
+    Result,
+    capability::{
+        Arch, Capabilities, Ground, Instructions, Ordering, Windows,
+    },
+    machine::Machine,
+};
+use ::polytime_machine_ebpf::{
+    BpfMachine, Insn, Opened, consts::FRAME_POINTER,
+};
+use ::wasm_direct_core::error::{bail, error};
+
+use crate::{
+    consts::{HOST_CALL_WIDTH, STATUS},
+    options::UbpfMachineOptions,
+    run::{Shape, operate, shape, swapped, taken},
+};
+
+/// One suspended caller.
+///
+/// Two numbers, because that is all a return is here: the slot to come back
+/// to and the frame pointer to come back with.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Return {
+    /// The frame pointer the caller was running with.
+    pub pointer: u64,
+
+    /// The slot the caller resumes at.
+    pub slot: u32,
+}
+
+/// The machine userspace BPF is.
+///
+/// `REGISTERS` is the guest file, `STEPS` the arena the shared emitter writes
+/// into, and `DEPTH` how many suspended callers the return stack holds. All
+/// three are const generics because a machine may be hardware and hardware
+/// has no heap; this one is not hardware, and is written under the same
+/// constraint anyway so that the two machines sharing this instruction set
+/// are written the same way.
+pub struct UbpfMachine<
+    'a,
+    const REGISTERS: usize,
+    const STEPS: usize,
+    const DEPTH: usize,
+> {
+    bpf: BpfMachine<REGISTERS, STEPS>,
+    linear: &'a mut [u8],
+    options: UbpfMachineOptions,
+    pointer: u64,
+    registers: [u64; REGISTERS],
+    retired: u64,
+    returns: [Return; DEPTH],
+}
+
+impl<
+    'a,
+    const REGISTERS: usize,
+    const STEPS: usize,
+    const DEPTH: usize,
+> UbpfMachine<'a, REGISTERS, STEPS, DEPTH>
+{
+    /// Reads a machine that runs in `linear` and spells what `options` asks.
+    pub fn new(linear: &'a mut [u8], options: UbpfMachineOptions) -> Self {
+        let pointer = linear.len() as u64;
+        Self {
+            bpf: BpfMachine::new(options.emission()),
+            linear,
+            options,
+            pointer,
+            registers: [0; REGISTERS],
+            retired: 0,
+            returns: [Return {
+                pointer: 0,
+                slot: 0,
+            }; DEPTH],
+        }
+    }
+
+    /// Answers every instruction written, in the order it was written.
+    #[inline]
+    pub fn instructions(&self) -> &[Insn] {
+        self.bpf.instructions()
+    }
+
+    /// Answers every record that was opened, in the order it was opened.
+    #[inline]
+    pub fn opened(&self) -> &[Opened] {
+        self.bpf.opened()
+    }
+
+    /// Answers the policy this machine spells and runs by.
+    #[inline]
+    pub const fn options(&self) -> &UbpfMachineOptions {
+        &self.options
+    }
+
+    /// Answers how many instructions the last run retired.
+    #[inline]
+    pub const fn retired(&self) -> u64 {
+        self.retired
+    }
+
+    /// Forgets everything written, keeping the policy it was built with.
+    #[inline]
+    pub fn forget(&mut self) {
+        self.bpf.forget();
+        self.pointer = self.linear.len() as u64;
+        self.registers = [0; REGISTERS];
+        self.retired = 0;
+    }
+
+    /// Answers one register, the frame pointer included.
+    fn read(&self, register: u8) -> Result<u64> {
+        if register == FRAME_POINTER {
+            return Ok(self.pointer);
+        }
+        self.registers
+            .get(usize::from(register))
+            .copied()
+            .ok_or_else(|| error!(InvalidInput, "no register r{register}"))
+    }
+
+    /// Writes one register, refusing the frame pointer as the kernel does.
+    fn write(&mut self, register: u8, value: u64) -> Result<()> {
+        if register == FRAME_POINTER {
+            bail!(InvalidInput, "the frame pointer is not writable")
+        }
+        *self
+            .registers
+            .get_mut(usize::from(register))
+            .ok_or_else(|| error!(InvalidInput, "no register r{register}"))? =
+            value;
+        Ok(())
+    }
+
+    /// Answers the byte range one access names, or refuses it.
+    fn cell(&self, base: u8, offset: i16, bytes: u32) -> Result<usize> {
+        let address = i64::try_from(self.read(base)?)
+            .ok()
+            .and_then(|base| base.checked_add(i64::from(offset)))
+            .and_then(|address| usize::try_from(address).ok())
+            .ok_or_else(|| {
+                error!(InvalidInput, "the guest named an address it has not")
+            })?;
+        if address.saturating_add(bytes as usize) > self.linear.len() {
+            bail!(InvalidInput, "the guest addressed past its memory")
+        }
+        Ok(address)
+    }
+
+    /// Reads one little-endian cell of `bytes` bytes.
+    fn peek(&self, base: u8, offset: i16, bytes: u32) -> Result<u64> {
+        let address = self.cell(base, offset, bytes)?;
+        let mut value = 0;
+        for index in 0..bytes as usize {
+            value |= u64::from(self.linear[address + index]) << (index * 8);
+        }
+        Ok(value)
+    }
+
+    /// Writes one little-endian cell of `bytes` bytes.
+    #[inline]
+    fn poke(
+        &mut self,
+        base: u8,
+        offset: i16,
+        bytes: u32,
+        value: u64,
+    ) -> Result<()> {
+        let address = self.cell(base, offset, bytes)?;
+        for index in 0..bytes as usize {
+            self.linear[address + index] = (value >> (index * 8)) as u8;
+        }
+        Ok(())
+    }
+
+    /// Answers the slot one record's first instruction occupies.
+    fn entry(&self, record: u32) -> Result<u32> {
+        self.bpf
+            .opened()
+            .iter()
+            .find(|opened| opened.record == record)
+            .map(|opened| opened.first)
+            .ok_or_else(|| error!(NotFound, "no record {record} was emitted"))
+    }
+
+    /// Answers the record one call at `slot` enters.
+    fn called(&self, slot: u32) -> Result<u32> {
+        self.bpf
+            .relocations()
+            .iter()
+            .find(|relocation| relocation.at == slot)
+            .map(|relocation| relocation.record)
+            .ok_or_else(|| {
+                error!(InvalidData, "a call at slot {slot} names no record")
+            })
+    }
+
+    /// Serves one helper call, reading its arguments the way eBPF passes
+    /// them.
+    fn helper(&mut self, ordinal: i32) -> Result<()> {
+        let id = u8::try_from(ordinal)
+            .ok()
+            .and_then(syscall::by_id)
+            .ok_or_else(|| error!(Unsupported, "no host call {ordinal}"))?;
+        let mut arguments = [0; HOST_CALL_WIDTH];
+        let taken = id.params().len();
+        for index in 0..taken {
+            arguments[index] = self.read(index as u8 + 1)?;
+        }
+        let mut answers = [0; HOST_CALL_WIDTH];
+        let given = id.returns().len();
+        let answered = Machine::call(
+            self,
+            u32::from(id.id() as u8),
+            &arguments[..taken],
+            &mut answers[..given],
+        )?;
+        if answered != 0 {
+            self.write(STATUS, answers[0])?;
+        }
+        Ok(())
+    }
+}
+
+impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
+    Machine<REGISTERS> for UbpfMachine<'_, REGISTERS, STEPS, DEPTH>
+{
+    /// Answers what userspace BPF can do, which is the same instruction set
+    /// under none of the verifier's restrictions.
+    ///
+    /// Six fields differ from the kernel machine's and nothing else does.
+    /// `ground` is hosted rather than virtual, because this runs in a process
+    /// and can be handed a pointer to that process's memory. `heap` is true
+    /// for the same reason. `linear_bytes` is the window the caller lent
+    /// rather than zero, because there is no verifier to demand a proof
+    /// before it is addressed. `stack_bytes` is what a caller asked for
+    /// rather than five hundred and twelve. `call_depth_limit` is a runaway
+    /// guard rather than `MAX_CALL_FRAMES`. And `integer_divide` is true by
+    /// default, because whether a signed divide exists is a question about
+    /// which revision of the instruction set the runtime implements, and the
+    /// runtime is the one in this crate.
+    ///
+    /// Two differences have no field here and that is the finding this pair
+    /// was built to produce: nothing in [`Capabilities`] says how many
+    /// instructions a program may hold, and nothing says whether every loop
+    /// must be provably bounded. Both are real, both separate these two
+    /// machines, and both live in
+    /// [`crate::options::UbpfMachineOptions`] instead.
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            arch: Arch::Bpf,
+            ground: Ground::Hosted,
+            heap: true,
+            held_registers: u32::from(FRAME_POINTER),
+            instructions: Instructions {
+                fused_branch: true,
+                fold_immediate: true,
+                integer_divide: self.options.signed_division,
+                ..Instructions::default()
+            },
+            ordering: Ordering::Sequential,
+            windows: Windows {
+                linear_bytes: self.linear.len() as u64,
+                stack_base: 0,
+                stack_bytes: u64::from(self.options.frame_bytes),
+                read_only_bytes: 0,
+                max_access_bytes: ::core::mem::size_of::<u64>() as u32,
+                call_depth_limit: self.options.call_depth_limit,
+            },
+            ..Capabilities::BPF
+        }
+    }
+
+    #[inline]
+    fn linear(&mut self) -> &mut [u8] {
+        self.linear
+    }
+
+    #[inline]
+    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+        &mut self.registers
+    }
+
+    /// Runs one emitted record in this process and answers its status.
+    ///
+    /// This is the whole of what the kernel machine refuses. There is no
+    /// loader and no attachment: the words this machine wrote are fetched
+    /// out of its own arena and executed here, which is what "userspace BPF"
+    /// means and why no external runtime is reached for.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "ubpf_enter",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
+    fn enter(&mut self, record: u32) -> Result<u32> {
+        let mut slot = self.entry(record)? as usize;
+        let mut depth = 0_usize;
+        self.pointer = self.linear.len() as u64;
+        self.retired = 0;
+        loop {
+            if self.retired >= self.options.step_limit {
+                bail!(
+                    TimedOut,
+                    "a run retired {} steps without answering",
+                    self.retired
+                )
+            }
+            self.retired += 1;
+            let insn = *self.instructions().get(slot).ok_or_else(|| {
+                error!(InvalidData, "a run left the program at slot {slot}")
+            })?;
+            let destination = insn.destination();
+            let source = insn.source();
+            let immediate = i64::from(insn.immediate) as u64;
+            match shape(insn)? {
+                Shape::Atomic => bail!(
+                    Unsupported,
+                    "this runtime is one thread and serves no atomic step"
+                ),
+                Shape::Call => {
+                    if depth == DEPTH || depth as u32 >= self.options.call_depth_limit {
+                        bail!(
+                            StorageFull,
+                            "a run called past the {depth} frames it holds"
+                        )
+                    }
+                    let entered = self.called(slot as u32)?;
+                    self.returns[depth] = Return {
+                        pointer: self.pointer,
+                        slot: slot as u32 + 1,
+                    };
+                    depth += 1;
+                    self.pointer = self
+                        .pointer
+                        .checked_sub(u64::from(self.options.frame_bytes))
+                        .ok_or_else(|| {
+                            error!(OutOfMemory, "the guest stack ran out")
+                        })?;
+                    slot = self.entry(entered)? as usize;
+                    continue;
+                }
+                Shape::Continuation => bail!(
+                    InvalidData,
+                    "a run reached the upper half of a wide constant"
+                ),
+                Shape::HostCall => {
+                    self.helper(insn.immediate)?;
+                }
+                Shape::Leave => {
+                    if depth == 0 {
+                        return Ok(self.read(STATUS)? as u32);
+                    }
+                    depth -= 1;
+                    self.pointer = self.returns[depth].pointer;
+                    slot = self.returns[depth].slot as usize;
+                    continue;
+                }
+                Shape::Load { width } => {
+                    let value = self.peek(source, insn.offset, width)?;
+                    self.write(destination, value)?;
+                }
+                Shape::Operate {
+                    operation,
+                    register,
+                    signed,
+                    wide,
+                } => {
+                    let left = self.read(destination)?;
+                    let right = if register {
+                        self.read(source)?
+                    } else {
+                        immediate
+                    };
+                    let value =
+                        operate(operation, wide, signed, left, right)?;
+                    self.write(destination, value)?;
+                }
+                Shape::Store { width } => {
+                    let value = self.read(source)?;
+                    self.poke(destination, insn.offset, width, value)?;
+                }
+                Shape::Swap { bits, big } => {
+                    let value = self.read(destination)?;
+                    let value = swapped(value, bits, big)?;
+                    self.write(destination, value)?;
+                }
+                Shape::Transfer {
+                    operation,
+                    register,
+                    wide,
+                } => {
+                    let left = self.read(destination)?;
+                    let right = if register {
+                        self.read(source)?
+                    } else {
+                        immediate
+                    };
+                    if taken(operation, wide, left, right)? {
+                        let next = slot as i64
+                            + i64::from(insn.offset)
+                            + 1;
+                        slot = usize::try_from(next).map_err(|_| {
+                            error!(InvalidData, "a transfer left the program")
+                        })?;
+                        continue;
+                    }
+                }
+                Shape::Wide => {
+                    let upper =
+                        self.instructions().get(slot + 1).copied().ok_or_else(
+                            || {
+                                error!(
+                                    InvalidData,
+                                    "a wide constant lost its upper half"
+                                )
+                            },
+                        )?;
+                    let value = u64::from(insn.immediate as u32)
+                        | (u64::from(upper.immediate as u32) << u32::BITS);
+                    self.write(destination, value)?;
+                    slot += 1;
+                }
+            }
+            slot += 1;
+        }
+    }
+
+    /// Serves the host calls a run in this process can be served here.
+    ///
+    /// Everything else is refused, because a host call is a service of
+    /// whatever stands above this machine and inventing one here would be
+    /// answering for a host that never agreed to it.
+    fn call(
+        &mut self,
+        ordinal: u32,
+        _arguments: &[u64],
+        answers: &mut [u64],
+    ) -> Result<usize> {
+        let id = u8::try_from(ordinal)
+            .ok()
+            .and_then(syscall::by_id)
+            .map(|descriptor| descriptor.id())
+            .ok_or_else(|| error!(Unsupported, "no host call {ordinal}"))?;
+        match id {
+            Id::RuntimeCurrentWake | Id::RuntimeWake => Ok(0),
+            Id::TimeSleepRaw => {
+                if let Some(slot) = answers.first_mut() {
+                    *slot = 0;
+                }
+                Ok(answers.len().min(1))
+            }
+            Id::RuntimeAbort => {
+                bail!(Interrupted, "the guest asked this run to stop")
+            }
+            id => bail!(Unsupported, "this runtime serves no {id:?}"),
+        }
+    }
+
+    #[inline]
+    fn open(&mut self, record: u32) -> Result<()> {
+        self.bpf.open(record)
+    }
+
+    #[inline]
+    fn close(&mut self) -> Result<usize> {
+        self.bpf.close()
+    }
+
+    #[inline]
+    fn emit_const(&mut self, register: u8, value: u64) -> Result<()> {
+        self.bpf.emit_const(register, value)
+    }
+
+    #[inline]
+    fn emit_move(&mut self, into: u8, from: u8) -> Result<()> {
+        self.bpf.emit_move(into, from)
+    }
+
+    #[inline]
+    fn emit_binary(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        self.bpf.emit_binary(operation, into, left, right)
+    }
+
+    #[inline]
+    fn emit_binary_constant(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        immediate: i64,
+    ) -> Result<()> {
+        self.bpf.emit_binary_constant(operation, into, left, immediate)
+    }
+
+    #[inline]
+    fn emit_load(
+        &mut self,
+        operation: u32,
+        into: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()> {
+        self.bpf.emit_load(operation, into, base, offset)
+    }
+
+    #[inline]
+    fn emit_store(
+        &mut self,
+        operation: u32,
+        from: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()> {
+        self.bpf.emit_store(operation, from, base, offset)
+    }
+
+    #[inline]
+    fn emit_jump(&mut self, target: u32) -> Result<()> {
+        self.bpf.emit_jump(target)
+    }
+
+    #[inline]
+    fn emit_branch(
+        &mut self,
+        operation: u32,
+        left: u8,
+        right: u8,
+        immediate: i64,
+        target: u32,
+    ) -> Result<()> {
+        self.bpf.emit_branch(operation, left, right, immediate, target)
+    }
+
+    #[inline]
+    fn emit_label(&mut self, step: u32) -> Result<()> {
+        self.bpf.emit_label(step)
+    }
+
+    #[inline]
+    fn emit_frame_pointer(&mut self, into: u8) -> Result<()> {
+        self.bpf.emit_frame_pointer(into)
+    }
+
+    #[inline]
+    fn emit_call(&mut self, record: u32) -> Result<()> {
+        self.bpf.emit_call(record)
+    }
+
+    #[inline]
+    fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
+        self.bpf.emit_call_indirect(register)
+    }
+
+    #[inline]
+    fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
+        self.bpf.emit_host_call(ordinal)
+    }
+
+    #[inline]
+    fn emit_frame_open(&mut self, bytes: u32) -> Result<()> {
+        self.bpf.emit_frame_open(bytes)
+    }
+
+    #[inline]
+    fn emit_frame_close(&mut self, bytes: u32) -> Result<()> {
+        self.bpf.emit_frame_close(bytes)
+    }
+
+    #[inline]
+    fn emit_unary(
+        &mut self,
+        operation: u32,
+        into: u8,
+        from: u8,
+    ) -> Result<()> {
+        self.bpf.emit_unary(operation, into, from)
+    }
+
+    #[inline]
+    fn emit_memory(
+        &mut self,
+        helper: u32,
+        destination: u8,
+        source: u8,
+        count: u8,
+    ) -> Result<()> {
+        self.bpf.emit_memory(helper, destination, source, count)
+    }
+
+    #[inline]
+    fn emit_memory_constant(
+        &mut self,
+        helper: u32,
+        destination: u8,
+        source: u8,
+        bytes: u64,
+    ) -> Result<bool> {
+        self.bpf.emit_memory_constant(helper, destination, source, bytes)
+    }
+
+    #[inline]
+    fn emit_vector(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        self.bpf.emit_vector(operation, into, left, right)
+    }
+
+    #[inline]
+    fn emit_atomic(
+        &mut self,
+        operation: u32,
+        into: u8,
+        base: u8,
+        operand: u8,
+    ) -> Result<()> {
+        self.bpf.emit_atomic(operation, into, base, operand)
+    }
+
+    #[inline]
+    fn emit_trap(&mut self, kind: u32, pc: u32) -> Result<()> {
+        self.bpf.emit_trap(kind, pc)
+    }
+
+    #[inline]
+    fn emit_return(&mut self) -> Result<()> {
+        self.bpf.emit_return()
+    }
+}

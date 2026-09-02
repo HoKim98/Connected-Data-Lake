@@ -7,11 +7,10 @@ use polyasm_format::executable::{
     Purpose as AbiPurpose, ScalarType as AbiType,
 };
 
-use crate::{
-    PAGE_SIZE,
-    portable::{
-        PortableGuestMemory, UnsupportedPortableHost, decode, link::RawFunction,
-    },
+use ::polyasm::PAGE_SIZE;
+use ::polytime_portable::portable::{
+    decode, hostcall::UnsupportedPortableHost, link::RawFunction,
+    memory::PortableGuestMemory,
 };
 
 use super::*;
@@ -117,6 +116,8 @@ fn program_with_signature(
     decode::decode(&[RawFunction {
         code: stream.bytes().to_vec(),
         code_size: stream.code_size(),
+        memory_helper: None,
+        name: ::alloc::string::String::new(),
         params,
         record: 0,
         returns,
@@ -528,7 +529,7 @@ fn host_call_canonicalizes_descriptor_widths_in_both_directions() {
         ],
     );
     assert_eq!(
-        crate::portable::abi::canonical_argument(AbiType::I16, u64::MAX),
+        ::polytime_portable::portable::abi::canonical_argument(AbiType::I16, u64::MAX),
         u16::MAX as u64,
     );
 }

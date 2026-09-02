@@ -176,7 +176,7 @@ pub(crate) fn syscall_types(
         && args.iter().zip(syscall.parameters()).all(
             |(&register, &expected)| {
                 function.registers.get(register as usize).copied()
-                    == Some(ValueType::from(expected))
+                    == ValueType::try_from(expected).ok()
             },
         );
     let &[result] = results else {
@@ -184,7 +184,7 @@ pub(crate) fn syscall_types(
     };
     if !valid_args
         || function.registers.get(result as usize).copied()
-            != Some(ValueType::from(syscall.result()))
+            != ValueType::try_from(syscall.result()).ok()
     {
         return Err(Error::new(ErrorKind::InvalidSignature));
     }

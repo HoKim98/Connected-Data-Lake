@@ -6,15 +6,9 @@ use wasm_direct_core::{
     result::Result,
 };
 
-const MAP_ANONYMOUS: usize = 0x20;
-const MAP_FIXED_NOREPLACE: usize = 0x10_0000;
-const MAP_NORESERVE: usize = 0x4000;
-const MAP_PRIVATE: usize = 0x02;
+use crate::consts::{MAP_ANONYMOUS, MAP_FIXED_NOREPLACE, MAP_NORESERVE, MAP_PRIVATE, PROT_NONE, PROT_READ, PROT_WRITE};
 #[cfg(any(feature = "compiler-cranelift", feature = "runtime-jit"))]
-const PROT_EXEC: usize = 0x04;
-const PROT_NONE: usize = 0x00;
-const PROT_READ: usize = 0x01;
-const PROT_WRITE: usize = 0x02;
+use crate::consts::PROT_EXEC;
 
 /// Reserves one unreadable, unwritable virtual extent at exactly `addr`.
 ///
@@ -23,6 +17,12 @@ const PROT_WRITE: usize = 0x02;
 /// what a guest's whole address space is reserved as, so that the compiled
 /// lane may resolve a guest address into a host address by addition alone and
 /// let the hardware refuse the addresses no window holds.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "reserve",
+    level = tracing::Level::INFO,
+    skip(),
+    err(Display),
+))]
 pub fn reserve(len: usize) -> Result<VirtualMemory> {
     if len == 0 {
         return Err(Error::from_kind(ErrorKind::InvalidInput));
@@ -45,6 +45,12 @@ pub fn reserve(len: usize) -> Result<VirtualMemory> {
 }
 
 /// Reserves one unreadable, unwritable virtual extent at exactly `addr`.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "reserve_at",
+    level = tracing::Level::INFO,
+    skip(addr),
+    err(Display),
+))]
 pub fn reserve_at(addr: *mut u8, len: usize) -> Result<VirtualMemory> {
     if addr.is_null() || len == 0 {
         return Err(Error::from_kind(ErrorKind::InvalidInput));
@@ -232,6 +238,12 @@ impl VirtualMemory {
 
     /// Converts this writable mapping into an immutable executable mapping.
     #[cfg(any(feature = "compiler-cranelift", feature = "runtime-jit"))]
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "into_executable",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
     pub fn into_executable(self) -> Result<ExecutableMemory> {
         // SAFETY: the mapping is exclusively owned and the transition removes
         // WRITE while adding EXEC, preserving write-xor-execute.

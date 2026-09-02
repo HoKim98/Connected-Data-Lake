@@ -64,6 +64,7 @@ impl WorkId {
         impl Future for Join {
             type Output = ();
 
+            #[inline]
             fn poll(
                 self: Pin<&mut Self>,
                 cx: &mut Context<'_>,
@@ -104,6 +105,7 @@ impl WorkId {
 impl Future for WorkId {
     type Output = ();
 
+    #[inline]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         // Do nothing if the task is still running.
         if !self.is_terminated() {

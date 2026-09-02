@@ -1,0 +1,453 @@
+//! Raising one source unit into Cranelift IR, and handing it to the mid-end.
+//!
+//! Every local is a `Variable`, so `cranelift-frontend` constructs the SSA
+//! form and no local is ever given a frame cell. What the mid-end then does
+//! to that form — forwarding a load from the store that reached it, numbering
+//! two equal addresses as one, lifting an invariant out of a loop — is
+//! Cranelift's decision and not this module's, which is exactly why the
+//! emitted code is worth asserting on.
+
+use ::alloc::vec::Vec;
+use ::cranelift_codegen::{
+    Context,
+    control::ControlPlane,
+    ir::{
+        AbiParam, ExtFuncData, ExternalName, Function, InstBuilder, MemFlags,
+        Signature, UserExternalName, UserFuncName, condcodes::IntCC,
+    },
+    isa::{self, CallConv, OwnedTargetIsa},
+    settings::{self, Configurable},
+};
+use ::cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use ::polytime_core::Result;
+use ::wasm_direct_core::error::bail;
+
+use crate::{
+    options::Options,
+    source::{Record, Statement, Unit},
+};
+
+pub use crate::consts::{RECORD_NAMESPACE, WORD};
+
+fn alias_region(
+    name: &str,
+) -> Result<Option<::cranelift_codegen::ir::AliasRegion>> {
+    use ::cranelift_codegen::ir::AliasRegion;
+
+    match name {
+        "none" => Ok(None),
+        "heap" => Ok(Some(AliasRegion::Heap)),
+        "table" => Ok(Some(AliasRegion::Table)),
+        "vmctx" => Ok(Some(AliasRegion::Vmctx)),
+        _ => bail!(InvalidInput, "an alias region nothing knows was named"),
+    }
+}
+
+/// Answers the memory flags every guest access is lowered under.
+pub fn flags(options: &Options) -> Result<MemFlags> {
+    let mut flags =
+        MemFlags::new().with_alias_region(alias_region(&options.alias_region)?);
+    if options.notrap_accesses {
+        flags = flags.with_notrap();
+    }
+    Ok(flags)
+}
+
+/// Answers the ISA whose mid-end pipeline a raised function is optimized
+/// under.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "clif_target",
+    level = tracing::Level::INFO,
+    skip(options),
+    err(Display),
+))]
+pub fn target(options: &Options) -> Result<OwnedTargetIsa> {
+    if !isa::ALL_ARCHITECTURES.contains(&options.isa.as_str()) {
+        bail!(InvalidInput, "an ISA this build cannot name was asked for")
+    }
+    let mut shared = settings::builder();
+    let mut set = |name: &str, value: &str| -> Result<()> {
+        match shared.set(name, value) {
+            Ok(()) => Ok(()),
+            Err(_) => bail!(InvalidInput, "a Cranelift setting was refused"),
+        }
+    };
+    set("opt_level", &options.opt_level)?;
+    set(
+        "enable_verifier",
+        if options.verifier { "true" } else { "false" },
+    )?;
+    set(
+        "enable_probestack",
+        if options.probestack { "true" } else { "false" },
+    )?;
+    let builder = match isa::lookup_by_name(&options.isa) {
+        Ok(builder) => builder,
+        Err(_) => bail!(Unsupported, "this build carries no such ISA"),
+    };
+    match builder.finish(settings::Flags::new(shared)) {
+        Ok(isa) => Ok(isa),
+        Err(_) => {
+            bail!(Unsupported, "an ISA refused the settings it was given")
+        }
+    }
+}
+
+/// Answers the signature every record is entered through.
+pub fn signature() -> Signature {
+    let mut signature = Signature::new(CallConv::Fast);
+    signature.params.push(AbiParam::new(WORD));
+    signature.returns.push(AbiParam::new(WORD));
+    signature
+}
+
+struct Raiser<'a> {
+    builder: FunctionBuilder<'a>,
+    flags: MemFlags,
+    locals: Vec<Variable>,
+    options: &'a Options,
+    terminated: bool,
+    unit: &'a Unit,
+}
+
+impl<'a> Raiser<'a> {
+    fn local(&mut self, index: usize) -> Result<Variable> {
+        match self.locals.get(index) {
+            Some(variable) => Ok(*variable),
+            None => {
+                bail!(InvalidInput, "a statement named a local nothing defined")
+            }
+        }
+    }
+
+    #[inline]
+    fn read(&mut self, index: usize) -> Result<::cranelift_codegen::ir::Value> {
+        let variable = self.local(index)?;
+        Ok(self.builder.use_var(variable))
+    }
+
+    #[inline]
+    fn write(
+        &mut self,
+        index: usize,
+        value: ::cranelift_codegen::ir::Value,
+    ) -> Result<()> {
+        let variable = self.local(index)?;
+        self.builder.def_var(variable, value);
+        Ok(())
+    }
+
+    fn callee(
+        &mut self,
+        name: &str,
+    ) -> Result<::cranelift_codegen::ir::FuncRef> {
+        let index = match self.unit.resolve(name) {
+            Some(index) => index,
+            None => {
+                bail!(InvalidInput, "a call named a record nothing declares")
+            }
+        };
+        let signature = self.builder.func.import_signature(signature());
+        let name = self.builder.func.declare_imported_user_function(
+            UserExternalName {
+                namespace: RECORD_NAMESPACE,
+                index: index as u32,
+            },
+        );
+        Ok(self.builder.func.import_function(ExtFuncData {
+            name: ExternalName::user(name),
+            signature,
+            colocated: true,
+            patchable: false,
+        }))
+    }
+
+    fn word_copy(
+        &mut self,
+        destination: usize,
+        destination_offset: i32,
+        source: usize,
+        source_offset: i32,
+        bytes: u32,
+    ) -> Result<()> {
+        let width = self.options.copy_word_bytes;
+        if width == 0 || !bytes.is_multiple_of(width) {
+            bail!(InvalidInput, "a copy is not a whole number of words")
+        }
+        let flags = self.flags;
+        for word in 0..(bytes / width) {
+            let step = match i32::try_from(word * width) {
+                Ok(step) => step,
+                Err(_) => bail!(InvalidInput, "a copy runs past a word offset"),
+            };
+            let base = self.read(source)?;
+            let value = self.builder.ins().load(
+                WORD,
+                flags,
+                base,
+                source_offset.wrapping_add(step),
+            );
+            let into = self.read(destination)?;
+            self.builder.ins().store(
+                flags,
+                value,
+                into,
+                destination_offset.wrapping_add(step),
+            );
+        }
+        Ok(())
+    }
+
+    fn scan(
+        &mut self,
+        destination: usize,
+        address: usize,
+        offset: i32,
+        length: u32,
+        needle: u8,
+    ) -> Result<()> {
+        let index = self.builder.declare_var(WORD);
+        let count = self.builder.declare_var(WORD);
+        let zero = self.builder.ins().iconst(WORD, 0);
+        self.builder.def_var(index, zero);
+        self.builder.def_var(count, zero);
+
+        let header = self.builder.create_block();
+        let body = self.builder.create_block();
+        let exit = self.builder.create_block();
+        self.builder.ins().jump(header, &[]);
+
+        self.builder.switch_to_block(header);
+        let current = self.builder.use_var(index);
+        let carry = self.builder.ins().icmp_imm(
+            IntCC::UnsignedLessThan,
+            current,
+            i64::from(length),
+        );
+        self.builder.ins().brif(carry, body, &[], exit, &[]);
+
+        self.builder.switch_to_block(body);
+        let flags = self.flags;
+        let base = self.read(address)?;
+        let current = self.builder.use_var(index);
+        let cell = self.builder.ins().iadd(base, current);
+        let byte = self.builder.ins().uload8(WORD, flags, cell, offset);
+        let hit =
+            self.builder
+                .ins()
+                .icmp_imm(IntCC::Equal, byte, i64::from(needle));
+        let hit = self.builder.ins().uextend(WORD, hit);
+        let total = self.builder.use_var(count);
+        let total = self.builder.ins().iadd(total, hit);
+        self.builder.def_var(count, total);
+        let stepped = self.builder.ins().iadd_imm(current, 1);
+        self.builder.def_var(index, stepped);
+        self.builder.ins().jump(header, &[]);
+
+        self.builder.switch_to_block(exit);
+        let total = self.builder.use_var(count);
+        self.write(destination, total)
+    }
+
+    fn repeat(&mut self, count: u64, body: &[Statement]) -> Result<()> {
+        if count <= self.options.unroll_limit {
+            for _ in 0..count {
+                if self.terminated {
+                    break;
+                }
+                self.statements(body)?;
+            }
+            return Ok(());
+        }
+        let counter = self.builder.declare_var(WORD);
+        let zero = self.builder.ins().iconst(WORD, 0);
+        self.builder.def_var(counter, zero);
+
+        let header = self.builder.create_block();
+        let inner = self.builder.create_block();
+        let exit = self.builder.create_block();
+        self.builder.ins().jump(header, &[]);
+
+        self.builder.switch_to_block(header);
+        let current = self.builder.use_var(counter);
+        let carry = self.builder.ins().icmp_imm(
+            IntCC::UnsignedLessThan,
+            current,
+            count as i64,
+        );
+        self.builder.ins().brif(carry, inner, &[], exit, &[]);
+
+        self.builder.switch_to_block(inner);
+        self.statements(body)?;
+        if self.terminated {
+            self.terminated = false;
+        } else {
+            let current = self.builder.use_var(counter);
+            let stepped = self.builder.ins().iadd_imm(current, 1);
+            self.builder.def_var(counter, stepped);
+            self.builder.ins().jump(header, &[]);
+        }
+
+        self.builder.switch_to_block(exit);
+        Ok(())
+    }
+
+    fn statements(&mut self, body: &[Statement]) -> Result<()> {
+        for statement in body {
+            if self.terminated {
+                break;
+            }
+            self.statement(statement)?;
+        }
+        Ok(())
+    }
+
+    fn statement(&mut self, statement: &Statement) -> Result<()> {
+        match statement {
+            Statement::Constant { destination, value } => {
+                let value = self.builder.ins().iconst(WORD, *value);
+                self.write(*destination, value)
+            }
+            Statement::Add {
+                destination,
+                left,
+                right,
+            } => {
+                let left = self.read(*left)?;
+                let right = self.read(*right)?;
+                let sum = self.builder.ins().iadd(left, right);
+                self.write(*destination, sum)
+            }
+            Statement::Load {
+                destination,
+                address,
+                offset,
+            } => {
+                let flags = self.flags;
+                let base = self.read(*address)?;
+                let value = self.builder.ins().load(WORD, flags, base, *offset);
+                self.write(*destination, value)
+            }
+            Statement::Store {
+                address,
+                offset,
+                source,
+            } => {
+                let flags = self.flags;
+                let base = self.read(*address)?;
+                let value = self.read(*source)?;
+                self.builder.ins().store(flags, value, base, *offset);
+                Ok(())
+            }
+            Statement::Copy {
+                destination,
+                destination_offset,
+                source,
+                source_offset,
+                bytes,
+            } => self.word_copy(
+                *destination,
+                *destination_offset,
+                *source,
+                *source_offset,
+                *bytes,
+            ),
+            Statement::Scan {
+                destination,
+                address,
+                offset,
+                length,
+                needle,
+            } => self.scan(*destination, *address, *offset, *length, *needle),
+            Statement::Call {
+                destination,
+                callee,
+                argument,
+            } => {
+                let reference = self.callee(callee)?;
+                let argument = self.read(*argument)?;
+                let call = self.builder.ins().call(reference, &[argument]);
+                let answer = self.builder.inst_results(call)[0];
+                self.write(*destination, answer)
+            }
+            Statement::Repeat { count, body } => self.repeat(*count, body),
+            Statement::Return { source } => {
+                let value = self.read(*source)?;
+                self.builder.ins().return_(&[value]);
+                self.terminated = true;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// Raises one record into Cranelift IR and hands it to Cranelift's mid-end.
+///
+/// The answer is the optimized function, so everything a test reads from the
+/// lowered code was decided by the mid-end rather than by the raising.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "clif_raise",
+    level = tracing::Level::INFO,
+    skip(unit, record, options, isa),
+    err(Display),
+))]
+pub fn raise(
+    unit: &Unit,
+    record: &Record,
+    index: usize,
+    options: &Options,
+    isa: &dyn ::cranelift_codegen::isa::TargetIsa,
+) -> Result<Function> {
+    let mut function = Function::with_name_signature(
+        UserFuncName::user(RECORD_NAMESPACE, index as u32),
+        signature(),
+    );
+    let mut context = FunctionBuilderContext::new();
+    let flags = flags(options)?;
+    {
+        let mut builder = FunctionBuilder::new(&mut function, &mut context);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        let parameter = builder.block_params(entry)[0];
+        let mut locals = Vec::with_capacity(record.locals());
+        for _ in 0..record.locals() {
+            locals.push(builder.declare_var(WORD));
+        }
+        let mut raiser = Raiser {
+            builder,
+            flags,
+            locals,
+            options,
+            terminated: false,
+            unit,
+        };
+        raiser.write(0, parameter)?;
+        raiser.statements(record.body())?;
+        if !raiser.terminated {
+            let zero = raiser.builder.ins().iconst(WORD, 0);
+            raiser.builder.ins().return_(&[zero]);
+        }
+        raiser.builder.seal_all_blocks();
+        raiser.builder.finalize();
+    }
+    let mut context = Context::for_function(function);
+    let mut plane = ControlPlane::default();
+    match context.optimize(isa, &mut plane) {
+        Ok(()) => Ok(context.func),
+        Err(_) => bail!(Unsupported, "the mid-end refused a raised record"),
+    }
+}
+
+/// Names the record one external name reaches.
+pub fn record_of(function: &Function, name: &ExternalName) -> Option<u32> {
+    match name {
+        ExternalName::User(reference) => function
+            .params
+            .user_named_funcs()
+            .get(*reference)
+            .filter(|external| external.namespace == RECORD_NAMESPACE)
+            .map(|external| external.index),
+        _ => None,
+    }
+}

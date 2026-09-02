@@ -18,6 +18,7 @@ pub struct HttpClient {
 }
 
 impl fmt::Debug for HttpClient {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpClient").field("fd", &self.fd).finish()
     }
@@ -39,6 +40,7 @@ impl IntoRawFd for HttpClient {
 
 impl HttpClient {
     /// Connects to the HTTP server.
+    #[inline]
     pub async fn connect(addr: SocketAddr) -> Result<Self> {
         // connect
         let fd = builtins::socket::connect_tcp(addr).await?;
@@ -169,6 +171,7 @@ impl<'a> HttpRequestBuilder<'a> {
     }
 
     /// Sends an HTTP response without body.
+    #[inline]
     pub async fn send(mut self) -> Result<HttpRequest<'a>> {
         // header: content-length
         self.append_headers();
@@ -191,6 +194,7 @@ impl<'a> HttpRequestBuilder<'a> {
 pub struct HttpRequest<'a>(&'a mut HttpState);
 
 impl fmt::Debug for HttpRequest<'_> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpRequest").finish()
     }

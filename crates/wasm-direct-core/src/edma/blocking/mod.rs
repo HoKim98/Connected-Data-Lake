@@ -42,6 +42,7 @@ pub struct BlockingBuilder {}
 
 impl BlockingBuilder {
     /// Creates a new [`Blocking`].
+    #[inline]
     pub fn build(self) -> Result<Blocking> {
         // Complete building a module
         Ok(Blocking {
@@ -59,6 +60,7 @@ pub struct Blocking {
 }
 
 impl WorkModule for Blocking {
+    #[inline]
     fn start(&mut self, id: WorkId) -> Result<()> {
         // Link submodules
         self.links.link(id, self)?;

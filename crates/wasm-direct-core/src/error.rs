@@ -40,6 +40,7 @@ macro_rules! define_error_kind {
 
         #[cfg(feature = "std")]
         impl From<ErrorKind> for std::io::ErrorKind {
+            #[inline]
             fn from(kind: ErrorKind) -> Self {
                 match kind {
                     $( ErrorKind::$kind => Self::$kind , )*
@@ -49,6 +50,7 @@ macro_rules! define_error_kind {
 
         #[cfg(feature = "std")]
         impl From<std::io::ErrorKind> for ErrorKind {
+            #[inline]
             fn from(kind: std::io::ErrorKind) -> Self {
                 match kind {
                     $( std::io::ErrorKind::$kind => Self::$kind , )*
@@ -630,6 +632,7 @@ impl From<::serde_json::Error> for Error {
 
 #[cfg(feature = "serde-urlencoded")]
 impl From<::serde_urlencoded::de::Error> for Error {
+    #[inline]
     fn from(error: ::serde_urlencoded::de::Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!("{error}");
@@ -641,6 +644,7 @@ impl From<::serde_urlencoded::de::Error> for Error {
 
 #[cfg(feature = "serde-urlencoded")]
 impl From<::serde_urlencoded::ser::Error> for Error {
+    #[inline]
     fn from(error: ::serde_urlencoded::ser::Error) -> Self {
         #[cfg(feature = "tracing")]
         ::tracing::warn!("{error}");

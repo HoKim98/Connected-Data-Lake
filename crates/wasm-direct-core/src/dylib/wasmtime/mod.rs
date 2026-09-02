@@ -132,6 +132,7 @@ impl WasmtimeEngine {
     /// Compiles one WebAssembly module with this exact engine configuration and
     /// writes the resulting native artifact to `destination`.
     #[cfg(feature = "dylib-wasm-wasmtime")]
+    #[inline]
     pub fn precompile_module_file(
         &self,
         source: impl AsRef<Path> + fmt::Debug,
@@ -150,6 +151,7 @@ impl WasmtimeEngine {
         skip(),
         err(Debug, level = tracing::Level::WARN),
     ))]
+    #[inline]
     pub fn load<T>(
         &self,
         filename: impl AsRef<Path> + fmt::Debug,

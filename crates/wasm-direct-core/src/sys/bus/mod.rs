@@ -18,6 +18,7 @@ pub enum BusAddr {
 }
 
 impl fmt::Display for BusAddr {
+    #[inline]
     fn fmt(
         &self,
         #[allow(unused_variables)] f: &mut fmt::Formatter<'_>,

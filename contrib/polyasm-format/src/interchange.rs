@@ -14,7 +14,7 @@ pub use self::{
         AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
         AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,
         Function, Image, Linkage, NO_SYSCALL_ID, REGISTER_COUNT, Relocation,
-        RelocationKind, RelocationTarget, VERSION,
+        RelocationKind, RelocationTarget, INTERCHANGE_VERSION,
     },
     validation::{verify, verify_atomic},
 };

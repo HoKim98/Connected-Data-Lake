@@ -2,30 +2,7 @@ use wasm_direct_core::error::{Error, ErrorKind};
 
 use crate::linux::Result;
 
-#[cfg(target_arch = "x86_64")]
-pub const CLOCK_GET_TIME: usize = 228;
-#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
-pub const CLOCK_GET_TIME: usize = 113;
-#[cfg(target_arch = "x86_64")]
-pub const CLOSE: usize = 3;
-#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
-pub const CLOSE: usize = 57;
-#[cfg(target_arch = "x86_64")]
-pub const EXIT_GROUP: usize = 231;
-#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
-pub const EXIT_GROUP: usize = 94;
-#[cfg(target_arch = "x86_64")]
-pub const OPEN_AT: usize = 257;
-#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
-pub const OPEN_AT: usize = 56;
-#[cfg(target_arch = "x86_64")]
-pub const READ: usize = 0;
-#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
-pub const READ: usize = 63;
-#[cfg(target_arch = "x86_64")]
-pub const WRITE: usize = 1;
-#[cfg(any(target_arch = "aarch64", target_arch = "riscv64"))]
-pub const WRITE: usize = 64;
+pub use crate::consts::{CLOCK_GET_TIME, CLOSE, EXIT_GROUP, OPEN_AT, READ, WRITE};
 
 /// Invokes one Linux system call with at most six word-sized arguments.
 ///

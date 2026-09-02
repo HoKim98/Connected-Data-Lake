@@ -18,18 +18,16 @@ use crate::{
 
 pub use self::opcode::{Opcode, OperandLayout};
 
-pub const VERSION: u16 = 2;
-pub const ISA_VERSION: u16 = 2;
-pub const ABI_VERSION: u16 = 1;
-pub const RELOCATION_VERSION: u16 = 1;
+pub use crate::consts::{PACKED_REGISTER_BITS, PACKED_REGISTER_MASK};
 
-const ABI_PARAM_BYTES: usize = 8;
-const DATA_HEADER_BYTES: usize = 16;
-const FRAME_HEADER_BYTES: usize = 10;
-const FUNCTION_HEADER_BYTES: usize = 28;
-const HEADER_BYTES: usize = 24;
-const RELOCATION_HEADER_BYTES: usize = 28;
-const MAGIC: [u8; 4] = *b"PXE2";
+use crate::consts::{ABI_PARAM_BYTES, DATA_HEADER_BYTES, FRAME_HEADER_BYTES, FUNCTION_HEADER_BYTES, HEADER_BYTES, PXE2_MAGIC, RELOCATION_HEADER_BYTES};
+pub use crate::consts::{
+    ABI_VERSION, EXECUTABLE_VERSION, FIRST_ATOMIC_OPCODE, FLOATING_REGISTERS,
+    FLOAT_ARGUMENT_REGISTERS, INTEGER_ARGUMENT_REGISTERS, INTEGER_REGISTERS,
+    ISA_VERSION, LAST_ATOMIC_OPCODE, LINK_REGISTER_SENTINEL, POINTER_BYTES,
+    REGISTER_SET_WIDTH, RELOCATION_VERSION, STACK_POINTER,
+    VECTOR_ARGUMENT_REGISTERS,
+};
 
 stable_enum! {
     /// A scalar type in the public PolyASM executable ABI.
@@ -216,11 +214,6 @@ impl Relocation {
     }
 }
 
-/// First PolyASM-owned atomic instruction.
-pub const FIRST_ATOMIC_OPCODE: Opcode = Opcode::AtomicLoadI8;
-/// Last PolyASM-owned atomic instruction.
-pub const LAST_ATOMIC_OPCODE: Opcode = Opcode::AtomicFence;
-
 stable_enum! {
     /// Explicit byte order of a PolyASM executable memory operation.
     #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -381,6 +374,7 @@ impl InstructionStream {
     }
 
     /// Maps one record-local operand byte into canonical wire storage.
+    #[inline]
     pub fn operand_wire_offset(
         &self,
         record: usize,
@@ -685,12 +679,18 @@ impl Image {
 }
 
 /// Encodes one verified PolyASM executable in its independent namespaces.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "encode_executable",
+    level = tracing::Level::INFO,
+    skip(image),
+    err(Display),
+))]
 pub fn encode(image: &Image) -> Result<Section> {
     verify(image)?;
     let function_count = u32_len(image.functions().len())?;
     let data_count = u32_len(image.data().len())?;
     let mut writer = Writer::default();
-    writer.bytes(&MAGIC);
+    writer.bytes(&PXE2_MAGIC);
     writer.u16(ISA_VERSION);
     writer.u16(ABI_VERSION);
     writer.u16(RELOCATION_VERSION);
@@ -710,21 +710,27 @@ pub fn encode(image: &Image) -> Result<Section> {
     }
     Ok(Section::standardized(
         SectionKind::PolytimeExecutable,
-        VERSION,
+        EXECUTABLE_VERSION,
         writer.0,
     ))
 }
 
 /// Decodes only a PolyASM-owned section and rejects legacy interchange
 /// authority.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "decode_executable",
+    level = tracing::Level::INFO,
+    skip(section),
+    err(Display),
+))]
 pub fn decode(section: &Section) -> Result<Image> {
     if section.standardized_kind() != Some(SectionKind::PolytimeExecutable)
-        || section.version() != VERSION
+        || section.version() != EXECUTABLE_VERSION
     {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
     }
     let mut cursor = Cursor::new(section.contents(), 0);
-    if cursor.take(MAGIC.len())? != MAGIC
+    if cursor.take(PXE2_MAGIC.len())? != PXE2_MAGIC
         || cursor.u16()? != ISA_VERSION
         || cursor.u16()? != ABI_VERSION
         || cursor.u16()? != RELOCATION_VERSION
@@ -1394,7 +1400,7 @@ mod tests {
             contents[offset] ^= 0x80;
             let damaged = Section::standardized(
                 SectionKind::PolytimeExecutable,
-                VERSION,
+                EXECUTABLE_VERSION,
                 contents,
             );
             assert!(decode(&damaged).is_err());

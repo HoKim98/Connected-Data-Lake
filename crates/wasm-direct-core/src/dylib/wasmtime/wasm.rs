@@ -23,6 +23,7 @@ pub struct WasmWorkModule<T> {
 }
 
 impl<T> fmt::Debug for WasmWorkModule<T> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WasmWorkModule")
             .field("engine", &self.engine)
@@ -39,6 +40,7 @@ impl<T> WasmWorkModule<T> {
         skip(),
         err(Display, level = tracing::Level::WARN),
     ))]
+    #[inline]
     pub fn get(
         &self,
         namespace: String,
@@ -95,6 +97,7 @@ struct WasmWorkTemplateInner<T> {
 pub struct WasmWorkTemplate<T>(Arc<WasmWorkTemplateInner<T>>);
 
 impl<T> fmt::Debug for WasmWorkTemplate<T> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WasmWorkTemplate")
             .field("name", &self.0.name)
@@ -107,6 +110,7 @@ impl<T> fmt::Debug for WasmWorkTemplate<T> {
 
 impl<T> WasmWorkTemplate<T> {
     /// Creates a new [`WasmWorkPool`] on the current thread.
+    #[inline]
     pub fn create_pool(&self) -> WasmWorkPool<T>
     where
         T: ShortPrimitive + WasmTy,

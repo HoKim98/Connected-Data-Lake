@@ -20,16 +20,22 @@ use crate::interchange::{
         ATOMIC_FENCE_OPCODE, AbiExtension, AbiParam, AbiPurpose, AbiType,
         AtomicAccess, AtomicInstruction, AtomicOperation, AtomicSpelling,
         CallConv, Data, EXTENDED_OPCODE_ESCAPE, Function, Image, Linkage,
-        NO_SYSCALL_ID, Relocation, RelocationKind, RelocationTarget, VERSION,
+        NO_SYSCALL_ID, Relocation, RelocationKind, RelocationTarget, INTERCHANGE_VERSION,
     },
     validation::{verify, verify_atomic},
 };
 
 /// Decodes a canonical interchange executable section.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "decode_interchange",
+    level = tracing::Level::INFO,
+    skip(section),
+    err(Display),
+))]
 pub fn decode(section: &Section) -> Result<Image> {
     if section.standardized_kind()
         != Some(SectionKind::ReservedLegacyExecutable1)
-        || section.version() != VERSION
+        || section.version() != INTERCHANGE_VERSION
     {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
     }

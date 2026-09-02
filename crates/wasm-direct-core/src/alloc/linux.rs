@@ -46,6 +46,7 @@ struct Class {
 }
 
 impl Class {
+    #[inline]
     const fn new() -> Self {
         Self {
             head: UnsafeCell::new(ptr::null_mut()),
@@ -139,6 +140,7 @@ pub struct LinuxAllocator {
 
 impl LinuxAllocator {
     /// Answers the allocator an artifact owning the lang items installs.
+    #[inline]
     pub const fn new() -> Self {
         Self { _private: () }
     }

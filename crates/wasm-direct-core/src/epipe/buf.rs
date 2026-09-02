@@ -128,6 +128,7 @@ pub struct EPipeBuf<const MODE: AccessMode = DEFAULT_MODE> {
 }
 
 impl<const MODE: AccessMode> fmt::Debug for EPipeBuf<MODE> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EPipeBuf")
             .field("ptr", &self.as_ptr())
@@ -216,6 +217,7 @@ impl<const MODE: AccessMode> EPipeBuf<MODE> {
 pub struct EPipeBufMut<const MODE: AccessMode = DEFAULT_MODE>(EPipeBuf<MODE>);
 
 impl<const MODE: AccessMode> fmt::Debug for EPipeBufMut<MODE> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EPipeBufMut")
             .field("ptr", &self.as_ptr())
@@ -395,6 +397,7 @@ impl<const MODE: AccessMode> EPipeBufQueue<MODE> {
     }
 
     /// Creates a new [`EPipeBufQueue`] with given `raw` host buffer queue.
+    #[inline]
     pub(super) fn from_host<T>(
         chunk_size: usize,
         pool: T,
@@ -622,6 +625,7 @@ mod shared_mapping_tests {
     }
 
     impl Drop for Mapping {
+        #[inline]
         fn drop(&mut self) {
             // SAFETY: `ptr..ptr+len` is the live mapping owned by this holder.
             let result =

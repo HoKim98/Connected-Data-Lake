@@ -1,0 +1,264 @@
+//! Reading back what was emitted.
+//!
+//! A test that wants to know whether an optimization happened has to ask the
+//! bytes, not the clock. This walks a finished image the same way a loader
+//! would and answers what shape each record came out in: whether it moved the
+//! stack pointer, whether a repetition stayed a loop or was flattened, how
+//! wide the loop it kept is, and whether a call was bound to a record or left
+//! to a host trampoline.
+
+use ::polyasm_format::{
+    decode_container, decode_sections,
+    executable::{
+        Function, Instruction, Linkage, Opcode, RelocationTarget,
+        decode as decode_executable, instructions,
+    },
+};
+use ::polytime_core::Result;
+use ::wasm_direct_core::error::bail;
+
+/// What one emitted record turned out to be.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordShape {
+    /// Direct calls bound to a record in this same image.
+    pub bound_calls: u32,
+    /// Immediates materialized into a register.
+    pub constants: u32,
+    /// Frame links pushed, which is one for a body that enters another.
+    pub frame_pushes: u32,
+    /// Calls left to the host trampoline.
+    pub host_calls: u32,
+    /// Framed instructions in this record.
+    pub instructions: u32,
+    /// Loads of any width.
+    pub loads: u32,
+    /// Instructions inside the widest loop, zero when there is no loop.
+    pub loop_body: u32,
+    /// Transfers whose displacement runs backward, which is a loop.
+    pub loops: u32,
+    /// Register-to-register moves.
+    pub moves: u32,
+    /// This record's name.
+    pub name: String,
+    /// Stack reservations, which is one for a body that laid out a frame.
+    pub stack_allocations: u32,
+    /// Bytes this record reserved on the stack.
+    pub stack_bytes: u32,
+    /// Stores of any width.
+    pub stores: u32,
+    /// Conditional and unconditional transfers taken forward.
+    pub transfers: u32,
+}
+
+impl RecordShape {
+    /// Answers whether this record left the stack pointer alone.
+    #[inline]
+    pub const fn is_leaf_frame(&self) -> bool {
+        self.frame_pushes == 0 && self.stack_allocations == 0
+    }
+
+    /// Answers whether this record repeats rather than repeating its text.
+    #[inline]
+    pub const fn is_rolled(&self) -> bool {
+        self.loops != 0
+    }
+}
+
+/// What one emitted image turned out to be.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ImageShape {
+    /// Data objects the image carries.
+    pub data: u32,
+    /// The record the image is entered through, if it names one.
+    pub entry: u32,
+    /// Host operations the image imports, one record each however many
+    /// call sites name them.
+    pub imports: Vec<String>,
+    /// Every defined record, in image order.
+    pub records: Vec<RecordShape>,
+}
+
+impl ImageShape {
+    /// Answers one record by name.
+    #[inline]
+    pub fn record(&self, name: &str) -> Option<&RecordShape> {
+        self.records.iter().find(|record| record.name == name)
+    }
+
+    /// Answers how many call sites in the whole image are still unbound.
+    ///
+    /// A bound call names a record this image defines and reaches it
+    /// directly; anything else is a trampoline through the host.
+    #[inline]
+    pub fn trampolines(&self) -> u32 {
+        self.records.iter().map(|record| record.host_calls).sum()
+    }
+}
+
+/// Reads a finished PolyASM container back into its shape.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "llvm_shape",
+    level = tracing::Level::INFO,
+    skip(image),
+    err(Display),
+))]
+pub fn shape(image: &[u8]) -> Result<ImageShape> {
+    let view = match decode_container(image) {
+        Err(error) => bail!(InvalidData, "not a container: {error}"),
+        Ok(view) => view,
+    };
+    let sections = match decode_sections(view.payload()) {
+        Err(error) => bail!(InvalidData, "no section table: {error}"),
+        Ok(sections) => sections,
+    };
+    let mut answer = ImageShape {
+        entry: view.header().entry(),
+        ..ImageShape::default()
+    };
+    for section in &sections {
+        let Ok(decoded) = decode_executable(section) else {
+            continue;
+        };
+        answer.data += decoded.data().len() as u32;
+        for function in decoded.functions() {
+            if function.linkage() == Linkage::Import {
+                answer.imports.push(function.name().into());
+                continue;
+            }
+            answer.records.push(record_shape(function)?);
+        }
+    }
+    Ok(answer)
+}
+
+/// Reads one record back into the shape it came out as.
+///
+/// Walking the framed stream is the only way to answer what a selection did:
+/// the bytes are the evidence and the lowering's own account of itself is not.
+fn record_shape(function: &Function) -> Result<RecordShape> {
+    let mut shape = RecordShape {
+        name: function.name().into(),
+        ..RecordShape::default()
+    };
+    let frames = match instructions(function.code(), function.code_size()) {
+        Err(error) => bail!(InvalidData, "record does not frame: {error}"),
+        Ok(frames) => frames,
+    };
+    let mut starts = Vec::new();
+    let mut widest = 0_u32;
+    let mut pc = 0_u32;
+    for frame in frames {
+        starts.push(pc);
+        shape.instructions += 1;
+        classify(&mut shape, frame);
+        if let Some(displacement) = displacement(frame) {
+            if displacement < 0 {
+                shape.loops += 1;
+                let target = pc.saturating_add_signed(displacement);
+                let body = starts
+                    .iter()
+                    .filter(|start| **start >= target && **start <= pc)
+                    .count() as u32;
+                widest = widest.max(body);
+            } else {
+                shape.transfers += 1;
+            }
+        }
+        pc = pc.saturating_add(u32::from(frame.advance()));
+    }
+    shape.loop_body = widest;
+    for relocation in function.relocations() {
+        match relocation.target() {
+            RelocationTarget::Function => shape.bound_calls += 1,
+            RelocationTarget::Syscall => {}
+            RelocationTarget::Data | RelocationTarget::FunctionOffset => {}
+        }
+    }
+    Ok(shape)
+}
+
+/// Counts one instruction under whichever heading it belongs to.
+///
+/// The headings are the ones a test asks about -- memory traffic, frames,
+/// constants, calls -- so a question about an optimization has a number.
+fn classify(shape: &mut RecordShape, frame: Instruction<'_>) {
+    match frame.opcode() {
+        Opcode::PushFrame | Opcode::PushFrameSave => shape.frame_pushes += 1,
+        Opcode::StackAlloc32 => {
+            shape.stack_allocations += 1;
+            if let Some(bytes) = frame.operands().get(..4) {
+                shape.stack_bytes = shape
+                    .stack_bytes
+                    .saturating_add(u32::from_le_bytes(match bytes.try_into() {
+                        Err(_) => [0; 4],
+                        Ok(bytes) => bytes,
+                    }));
+            }
+        }
+        Opcode::CallIndirectHost => shape.host_calls += 1,
+        Opcode::Xmov => shape.moves += 1,
+        Opcode::Xconst8
+        | Opcode::Xconst16
+        | Opcode::Xconst32
+        | Opcode::Xconst64
+        | Opcode::Xzero
+        | Opcode::Xone => shape.constants += 1,
+        opcode if is_load(opcode) => shape.loads += 1,
+        opcode if is_store(opcode) => shape.stores += 1,
+        _ => {}
+    }
+}
+
+/// Whether one opcode reads memory.
+///
+/// Named rather than matched inline because the memory-traffic count is the
+/// measurement this lane exists to move, and it must mean one thing.
+fn is_load(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::XLoad8U32O32
+            | Opcode::XLoad8S32O32
+            | Opcode::XLoad16LeU32O32
+            | Opcode::XLoad16LeS32O32
+            | Opcode::XLoad32LeO32
+            | Opcode::XLoad64LeO32
+            | Opcode::XLoad8U32Z
+            | Opcode::XLoad8S32Z
+            | Opcode::XLoad16LeU32Z
+            | Opcode::XLoad16LeS32Z
+            | Opcode::XLoad32LeZ
+            | Opcode::XLoad64LeZ
+    )
+}
+
+/// Whether one opcode writes memory.
+///
+/// The counterpart of [`is_load`], and kept beside it for the same reason.
+fn is_store(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::XStore8O32
+            | Opcode::XStore16LeO32
+            | Opcode::XStore32LeO32
+            | Opcode::XStore64LeO32
+            | Opcode::XStore8Z
+            | Opcode::XStore16LeZ
+            | Opcode::XStore32LeZ
+            | Opcode::XStore64LeZ
+    )
+}
+
+/// Answers the branch displacement one transfer carries, if it is one.
+///
+/// A backward displacement is how a loop is recognised without decoding
+/// control flow, which is what lets a test ask whether a repetition stayed a
+/// loop.
+fn displacement(frame: Instruction<'_>) -> Option<i32> {
+    let at = match frame.opcode() {
+        Opcode::Jump | Opcode::Call => 0,
+        Opcode::BrIf | Opcode::BrIfNot => 1,
+        _ => return None,
+    };
+    let bytes = frame.operands().get(at..at + 4)?;
+    Some(i32::from_le_bytes(bytes.try_into().ok()?))
+}

@@ -25,6 +25,7 @@ pub struct WasmLinker<P> {
 }
 
 impl<P> fmt::Debug for WasmLinker<P> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.functions.fmt(f)
     }

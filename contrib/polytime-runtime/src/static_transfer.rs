@@ -28,6 +28,15 @@ pub struct StaticTransferArtifact {
     steps: Vec<Step>,
 }
 
+/// One resolved action in the plan: a store whose bytes are already laid out,
+/// or a transfer whose request is already built.
+///
+/// Everything that could be decided at compile time has been. A `Store` keeps
+/// its bytes in the order they will land in, so invocation is a `copy_from_slice`
+/// and the endianness decision is not repeated per call; a `Transfer` keeps a
+/// whole `SyscallRequest` rather than the registers it came from, so invocation
+/// never touches the register file. That is what makes this lane guard-free --
+/// there is nothing left at run time that could fail a check.
 #[derive(Clone, Debug)]
 enum Step {
     Store {
@@ -233,6 +242,12 @@ impl StaticTransferArtifact {
     }
 }
 
+/// Carries a compiler immediate across into a runtime value.
+///
+/// Written out arm by arm rather than through a bit reinterpretation because
+/// the two enums are owned by different crates and may diverge; an exhaustive
+/// match turns that divergence into a compile error here instead of a wrong
+/// float somewhere downstream.
 fn value_from(value: Immediate) -> Value {
     match value {
         Immediate::F32(value) => Value::f32(f32::from_bits(value)),
@@ -244,11 +259,20 @@ fn value_from(value: Immediate) -> Value {
     }
 }
 
+/// The refusal for a module that could not be read at all, reported with
+/// `u32::MAX` coordinates because there is no instruction to blame -- the
+/// failure is about the module, not a point inside it.
 #[inline]
 const fn invalid() -> Error {
     Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX)
 }
 
+/// The refusal for a module that was read but does not fit this lane, reported
+/// at the instruction that did not fit.
+///
+/// Distinct from [`invalid`] because a caller falls back differently: an
+/// unsupported entry is one another backend can still compile, an invalid
+/// module is one nothing can.
 #[inline]
 const fn unsupported(function: u32, pc: u32) -> Error {
     Error::new(ErrorKind::UnsupportedInstruction, function, pc)
@@ -262,8 +286,16 @@ mod tests {
 
     use super::*;
 
+    /// Eight bytes, so a single `U64` store carries the whole payload and the test
+    /// needs no loop; the width also makes a byte-order mistake visible as reversed
+    /// text rather than as a subtly wrong number.
     const MESSAGE: &[u8; 8] = b"transfer";
 
+    /// Builds a function with every capability already asserted on it.
+    ///
+    /// Compilation here refuses anything the analyzer cannot prove, so a fixture
+    /// that did not carry the partition would be rejected for the wrong reason and
+    /// the test would pass while proving nothing.
     fn explicit_function(
         name: &str,
         params: Vec<::polyasm::ValueType>,
@@ -279,6 +311,12 @@ mod tests {
         function
     }
 
+    /// The canonical shape this lane exists for: store a payload, push it out over
+    /// eDMA, read it back to a different address, then send it on the pipe.
+    ///
+    /// Reading back to offset 32 rather than to 0 is deliberate -- it makes the
+    /// round trip observable in guest memory instead of being satisfied by the
+    /// bytes that were already there.
     fn transfer_module() -> ::polyasm::Module {
         let mut module = ::polyasm::Module::new(1);
         module.push_function(explicit_function(
@@ -368,6 +406,8 @@ mod tests {
         module
     }
 
+    /// Checks both ends of the plan: the pipe saw the payload and guest memory holds
+    /// the read-back copy. Either alone would pass with half the steps resolved.
     #[test]
     fn executes_a_compiler_proven_transfer_without_interpretation() {
         let artifact =
@@ -381,6 +421,9 @@ mod tests {
         assert_eq!(&memory.as_slice()[32..32 + MESSAGE.len()], MESSAGE,);
     }
 
+    /// The store order is folded into the plan at compile time, so a mistake there
+    /// cannot be caught by anything at run time. Storing the same value in both
+    /// orders and asserting the sixteen bytes are exact mirrors is what pins it.
     #[test]
     fn preserves_both_explicit_store_orders_in_the_aot_plan() {
         let mut module = ::polyasm::Module::new(1);

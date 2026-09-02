@@ -5,17 +5,13 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use crate::{
-    FORMAT_VERSION, HAS_SECTIONS, MAGIC, Section,
+    FORMAT_VERSION, HAS_SECTIONS, POLY_MAGIC, Section,
     error::{Error, ErrorKind},
     limits::{MAX_PAYLOAD_BYTES, MAX_SECTION_BYTES, MAX_SECTIONS},
     result::Result,
 };
 
-/// Fixed byte size of a v6 container header.
-pub const HEADER_SIZE: usize = 28;
-
-/// Fixed byte size of one section-table record header.
-pub const SECTION_HEADER_SIZE: usize = 8;
+pub use crate::consts::{CONTAINER_HEADER_SIZE, SECTION_HEADER_SIZE};
 
 /// Domain-independent fields in a v6 `.poly` header.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -90,6 +86,12 @@ impl<'a> View<'a> {
 }
 
 /// Encodes a full v6 container around domain-specific record bytes.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "encode_container",
+    level = tracing::Level::INFO,
+    skip(header, domain, sections),
+    err(Display),
+))]
 pub fn encode_container(
     header: Header,
     domain: &[u8],
@@ -111,11 +113,11 @@ pub fn encode_container(
     payload.extend_from_slice(&section_table);
 
     let mut output = Writer::with_capacity(
-        HEADER_SIZE
+        CONTAINER_HEADER_SIZE
             .checked_add(payload.len())
             .ok_or_else(|| Error::module(ErrorKind::LimitExceeded))?,
     )?;
-    output.bytes(&MAGIC);
+    output.bytes(&POLY_MAGIC);
     output.u16(FORMAT_VERSION);
     output.u16(HAS_SECTIONS);
     output.u32(payload_len);
@@ -123,15 +125,21 @@ pub fn encode_container(
     output.u32(header.entry);
     output.u32(header.function_count);
     output.u32(header.source_count);
-    debug_assert_eq!(output.0.len(), HEADER_SIZE);
+    debug_assert_eq!(output.0.len(), CONTAINER_HEADER_SIZE);
     output.bytes(&payload);
     Ok(output.0)
 }
 
 /// Decodes and structurally validates a full v6 container envelope.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "decode_container",
+    level = tracing::Level::INFO,
+    skip(bytes),
+    err(Display),
+))]
 pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
     let mut cursor = Cursor::new(bytes, 0);
-    if cursor.take(4)? != MAGIC {
+    if cursor.take(4)? != POLY_MAGIC {
         return Err(Error::at_offset(ErrorKind::InvalidMagic, 0));
     }
     if cursor.u16()? != FORMAT_VERSION {
@@ -143,7 +151,7 @@ pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
     let payload_len = cursor.len()?;
     let header =
         Header::new(cursor.u32()?, cursor.u32()?, cursor.u32()?, cursor.u32()?);
-    debug_assert_eq!(cursor.position(), HEADER_SIZE);
+    debug_assert_eq!(cursor.position(), CONTAINER_HEADER_SIZE);
     let payload = cursor.take(payload_len)?;
     if cursor.remaining() != 0 {
         return Err(cursor.error(ErrorKind::TrailingData));
@@ -152,6 +160,12 @@ pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
 }
 
 /// Encodes a canonical section table, including its leading count.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "encode_sections",
+    level = tracing::Level::INFO,
+    skip(sections),
+    err(Display),
+))]
 pub fn encode_sections(sections: &[Section]) -> Result<Vec<u8>> {
     if sections.len() > MAX_SECTIONS {
         return Err(Error::module(ErrorKind::LimitExceeded));
@@ -178,6 +192,12 @@ pub fn encode_sections(sections: &[Section]) -> Result<Vec<u8>> {
 }
 
 /// Decodes a canonical section table through its exact end.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "decode_sections",
+    level = tracing::Level::INFO,
+    skip(bytes),
+    err(Display),
+))]
 pub fn decode_sections(bytes: &[u8]) -> Result<Vec<Section>> {
     let mut cursor = Cursor::new(bytes, 0);
     let section_count = cursor.count(MAX_SECTIONS)?;

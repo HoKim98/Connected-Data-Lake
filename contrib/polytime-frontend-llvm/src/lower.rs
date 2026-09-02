@@ -1,0 +1,4034 @@
+
+use std::collections::{HashMap, HashSet};
+
+use ::inkwell::{
+    IntPredicate,
+    basic_block::BasicBlock,
+    targets::TargetData,
+    types::BasicTypeEnum,
+    values::{
+        AnyValue, AsValueRef, BasicValueEnum, FunctionValue, InstructionOpcode,
+        InstructionValue, PhiValue,
+    },
+};
+use ::inkwell::{types::AsTypeRef, values::PointerValue};
+use ::polyasm_format::executable::Opcode;
+use ::polytime_core::Result;
+use ::polytime_portable::portable::abi::STACK_POINTER;
+use ::wasm_direct_core::error::bail;
+
+use crate::{emit::Body, options::LlvmFrontendOptions};
+
+
+#[derive(Copy, Clone, Debug)]
+/// What one callee resolves to.
+pub enum Callee {
+    Record(u32),
+    Host(u8),
+}
+
+#[derive(Copy, Clone, Debug)]
+/// Where one global ended up in the emitted image.
+pub struct Placed {
+    pub index: u32,
+}
+
+/// Everything one body's selection needs from the image around it.
+pub struct Environment<'a> {
+    pub callees: &'a HashMap<String, (Callee, String)>,
+    pub globals: &'a HashMap<String, Placed>,
+    pub layout: &'a TargetData,
+    pub options: &'a LlvmFrontendOptions,
+}
+
+/// The guest register file one body allocates out of.
+struct Registers {
+    assigned: HashMap<usize, u8>,
+    free: Vec<u8>,
+}
+
+impl Registers {
+    /// Opens a file over every register the machine names.
+    fn new(options: &LlvmFrontendOptions) -> Self {
+        let mut free = Vec::new();
+        let mut register = options.registers;
+        while register > options.first_allocatable() {
+            register -= 1;
+            if usize::from(register) != STACK_POINTER {
+                free.push(register);
+            }
+        }
+        Self {
+            assigned: HashMap::new(),
+            free,
+        }
+    }
+
+    /// Rebuilds the free list above a body's own argument window.
+    ///
+    /// Reserving the whole ABI argument file in every body starves the
+    /// general allocator in bodies that call nothing with that many
+    /// arguments, so the window is the widest call one body actually makes.
+    fn reserve(&mut self, window: u8, options: &LlvmFrontendOptions) {
+        self.free.clear();
+        let mut register = options.registers;
+        while register > window {
+            register -= 1;
+            if usize::from(register) != STACK_POINTER {
+                self.free.push(register);
+            }
+        }
+    }
+
+    /// Answers a free register, refusing when the file has none.
+    #[inline]
+    fn take(&mut self) -> Result<u8> {
+        match self.free.pop() {
+            None => bail!(OutOfMemory, "the guest register file is exhausted"),
+            Some(register) => Ok(register),
+        }
+    }
+
+    /// Hands one register back, ignoring a register already free.
+    #[inline]
+    fn release(&mut self, register: u8) {
+        if !self.free.contains(&register) {
+            self.free.push(register);
+        }
+    }
+}
+
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+/// What one lowered body answers about its own frame and calls.
+pub struct Shape {
+    pub frame_bytes: u32,
+    pub calls: bool,
+    pub parameter_moves: u32,
+}
+
+/// One function being selected.
+pub struct Lowering<'a, 'ctx> {
+    body: Body,
+    environment: &'a Environment<'a>,
+    function: FunctionValue<'ctx>,
+    aggregates: HashMap<usize, Vec<u8>>,
+    aggregates_held: HashSet<usize>,
+    constant_plan: Vec<i64>,
+    constants: HashMap<i64, u8>,
+    escaping: HashSet<usize>,
+    held: Vec<(usize, usize)>,
+    labels: HashMap<usize, usize>,
+    last_use: HashMap<usize, usize>,
+    pending: Option<(u8, u32, u32, bool)>,
+    pinned: HashMap<usize, u8>,
+    registers: Registers,
+    shape: Shape,
+    slots: HashMap<usize, u32>,
+    arena: u32,
+    arena_used: u32,
+    arena_limit: u32,
+    capacity: usize,
+    demand: usize,
+    classes: HashMap<usize, (u32, bool)>,
+    shapes: HashMap<usize, Vec<(u32, bool)>>,
+    strewn: HashMap<usize, Vec<(u32, u32, bool)>>,
+    edged: HashSet<usize>,
+    spilled: HashMap<usize, (u32, u32, bool)>,
+    overflow: u32,
+    window: u8,
+}
+
+impl<'a, 'ctx> Lowering<'a, 'ctx> {
+    /// Opens a selection over one LLVM function definition.
+    pub fn new(
+        function: FunctionValue<'ctx>,
+        environment: &'a Environment<'a>,
+    ) -> Self {
+        Self {
+            body: Body::new(environment.options.operand_offset),
+            environment,
+            aggregates: HashMap::new(),
+            aggregates_held: HashSet::new(),
+            constant_plan: Vec::new(),
+            constants: HashMap::new(),
+            escaping: HashSet::new(),
+            function,
+            held: Vec::new(),
+            labels: HashMap::new(),
+            last_use: HashMap::new(),
+            pending: None,
+            pinned: HashMap::new(),
+            registers: Registers::new(environment.options),
+            shape: Shape::default(),
+            slots: HashMap::new(),
+            arena: 0,
+            arena_used: 0,
+            arena_limit: 0,
+            capacity: 0,
+            demand: 0,
+            classes: HashMap::new(),
+            shapes: HashMap::new(),
+            strewn: HashMap::new(),
+            edged: HashSet::new(),
+            spilled: HashMap::new(),
+            overflow: 0,
+            window: environment.options.first_allocatable(),
+        }
+    }
+
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "llvm_lower_record",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
+    /// Selects the whole body and answers the instructions it became.
+    ///
+    /// The order is fixed: what a body needs is surveyed, the register file is
+    /// planned against it, and only then is anything emitted -- because the
+    /// frame's size is written in the prologue and cannot be revised once the
+    /// body has begun.
+    pub fn build(mut self) -> Result<(Body, Shape)> {
+        self.survey()?;
+        self.window = self.window()?;
+        self.registers.reserve(self.window, self.environment.options);
+        self.plan();
+        self.open_labels();
+        self.prologue()?;
+        self.preload()?;
+        self.blocks()?;
+        Ok((self.body, self.shape))
+    }
+
+    /// Walks the body once to learn what it needs before anything is emitted.
+    ///
+    /// Frame slots, last uses and which values escape their block are all
+    /// decided here, because the prologue is emitted before the first block and
+    /// cannot be revisited.
+    fn survey(&mut self) -> Result<()> {
+        let align = self.environment.options.frame_align.max(1);
+        let mut frame = 0_u32;
+        let mut order = 0_usize;
+        let mut blocks = HashMap::new();
+        for (index, block) in self.function.get_basic_blocks().iter().enumerate()
+        {
+            blocks.insert(key_block(*block), index);
+        }
+        let mut defined_in = HashMap::new();
+        for (index, block) in self.function.get_basic_blocks().iter().enumerate()
+        {
+            for instruction in block.get_instructions() {
+                defined_in.insert(key_value(instruction), index);
+            }
+        }
+        let mut terminators = Vec::new();
+        for (index, block) in self.function.get_basic_blocks().iter().enumerate()
+        {
+            for instruction in block.get_instructions() {
+                let opcode = instruction.get_opcode();
+                if opcode == InstructionOpcode::Call {
+                    if transparent(instruction) {
+                        order += 1;
+                        continue;
+                    }
+                    self.shape.calls = true;
+                }
+                if opcode == InstructionOpcode::Alloca {
+                    let Ok(allocated) = instruction.get_allocated_type() else {
+                        bail!(Unsupported, "an alloca names no allocated type");
+                    };
+                    let size = self.store_size(allocated)?;
+                    let rounded = size.next_multiple_of(align);
+                    self.slots.insert(key_value(instruction), frame);
+                    match frame.checked_add(rounded) {
+                        None => bail!(OutOfMemory, "the frame overflows"),
+                        Some(next) => frame = next,
+                    }
+                }
+                for operand in 0..instruction.get_num_operands() {
+                    let Some(operand) = instruction.get_operand(operand) else {
+                        continue;
+                    };
+                    if let Some(value) = operand.value() {
+                        let key = key_basic(value);
+                        self.last_use.insert(key, order);
+                        if opcode == InstructionOpcode::Phi
+                            || defined_in.get(&key).copied() != Some(index)
+                        {
+                            self.escaping.insert(key);
+                        }
+                    }
+                }
+                order += 1;
+            }
+            terminators.push(order);
+        }
+        for block in self.function.get_basic_blocks() {
+            for instruction in block.get_instructions() {
+                if instruction.get_opcode() != InstructionOpcode::Phi {
+                    continue;
+                }
+                let Ok(phi) = PhiValue::try_from(instruction) else {
+                    bail!(Unsupported, "a phi does not read as one");
+                };
+                for incoming in 0..phi.count_incoming() {
+                    let Some((value, from)) = phi.get_incoming(incoming) else {
+                        continue;
+                    };
+                    let Some(index) = blocks.get(&key_block(from)).copied()
+                    else {
+                        bail!(Unsupported, "a phi names a foreign block");
+                    };
+                    let Some(edge) = terminators.get(index).copied() else {
+                        continue;
+                    };
+                    self.escaping.insert(key_basic(value));
+                    let entry = self.last_use.entry(key_basic(value)).or_default();
+                    *entry = (*entry).max(edge);
+                }
+            }
+        }
+        let mut overflow = 0_u32;
+        for block in self.function.get_basic_blocks() {
+            for instruction in block.get_instructions() {
+                if instruction.get_opcode() != InstructionOpcode::Call
+                    || transparent(instruction)
+                {
+                    continue;
+                }
+                let count = self.flattened(instruction);
+                let window =
+                    usize::from(self.environment.options.first_allocatable());
+                let (_, spilled) = split(count, window);
+                let Ok(bytes) = u32::try_from(spilled) else {
+                    continue;
+                };
+                overflow = overflow.max(bytes.saturating_mul(crate::consts::OVERFLOW_STRIDE));
+            }
+        }
+        let align = self.environment.options.frame_align.max(1);
+        self.overflow = frame;
+        let frame = frame.saturating_add(overflow.next_multiple_of(align));
+        self.shape.frame_bytes = frame;
+        Ok(())
+    }
+
+    /// Answers how many registers one call's arguments flatten into.
+    fn flattened(&self, instruction: InstructionValue<'ctx>) -> usize {
+        let arity = instruction.get_num_operands().saturating_sub(1);
+        let mut count = 0_usize;
+        for index in 0..arity {
+            let Some(operand) =
+                instruction.get_operand(index).and_then(|held| held.value())
+            else {
+                continue;
+            };
+            count += self
+                .spread_widths(operand.get_type())
+                .map_or(1, |held| held.len());
+        }
+        count
+    }
+
+    /// Answers how many leading registers this body keeps for calls.
+    ///
+    /// Reserving the whole ABI argument file in every body starves the general
+    /// allocator, so the window is the widest call this body actually makes.
+    fn window(&self) -> Result<u8> {
+        let mut widest = 0_usize;
+        for index in 0..self.function.count_params() {
+            let Some(parameter) = self.function.get_nth_param(index) else {
+                continue;
+            };
+            widest += self
+                .spread_widths(parameter.get_type())
+                .map_or(1, |held| held.len());
+        }
+        for block in self.function.get_basic_blocks() {
+            for instruction in block.get_instructions() {
+                if instruction.get_opcode() != InstructionOpcode::Call
+                    || transparent(instruction)
+                {
+                    continue;
+                }
+                let arity = instruction.get_num_operands().saturating_sub(1);
+                let mut passed = 0_usize;
+                for index in 0..arity {
+                    let Some(operand) = instruction
+                        .get_operand(index)
+                        .and_then(|held| held.value())
+                    else {
+                        continue;
+                    };
+                    passed += self
+                        .spread_widths(operand.get_type())
+                        .map_or(1, |held| held.len());
+                }
+                let answered = BasicTypeEnum::try_from(instruction.get_type())
+                    .ok()
+                    .and_then(|ty| self.spread_widths(ty))
+                    .map_or(1, |held| held.len());
+                widest = widest.max(passed).max(answered);
+            }
+        }
+        let ceiling = self.environment.options.first_allocatable();
+        let narrowed = u8::try_from(widest).unwrap_or(u8::MAX).min(ceiling);
+        Ok(narrowed)
+    }
+
+    /// Decides what the register file holds and what the frame holds.
+    ///
+    /// There are more values that outlive their block than there are registers,
+    /// so they compete: a phi must be a register because an edge writes it, a
+    /// constant used twice earns one because it is never reloaded, and the rest
+    /// are ranked by how often they are read. Losing means a frame slot, not a
+    /// refusal.
+    fn plan(&mut self) {
+        let options = self.environment.options;
+        let mut uses = HashMap::new();
+        let mut constant_uses: HashMap<i64, u32> = HashMap::new();
+        for block in self.function.get_basic_blocks() {
+            for instruction in block.get_instructions() {
+                if instruction.get_opcode() == InstructionOpcode::Call
+                    && transparent(instruction)
+                {
+                    continue;
+                }
+                for index in 0..instruction.get_num_operands() {
+                    let Some(value) = instruction
+                        .get_operand(index)
+                        .and_then(|operand| operand.value())
+                    else {
+                        continue;
+                    };
+                    *uses.entry(key_basic(value)).or_insert(0_u32) += 1;
+                    if let BasicValueEnum::IntValue(integer) = value
+                        && integer.is_const()
+                        && !integer.is_undef()
+                        && !integer.is_poison()
+                        && let Some(constant) =
+                            integer.get_sign_extended_constant()
+                    {
+                        *constant_uses.entry(constant).or_insert(0_u32) += 1;
+                    }
+                }
+            }
+        }
+
+        let mut defines = 0_usize;
+        let mut phis = Vec::new();
+        let mut others = Vec::new();
+        for block in self.function.get_basic_blocks() {
+            for instruction in block.get_instructions() {
+                if instruction.get_type().is_void_type() {
+                    continue;
+                }
+                let key = key_value(instruction);
+                let held = BasicTypeEnum::try_from(instruction.get_type()).ok();
+                let width =
+                    held.and_then(|ty| self.measure(ty)).unwrap_or(64);
+                let fields = held.and_then(|ty| self.spread_fields(ty));
+                let spread =
+                    fields.as_ref().map(|held| held.len()).unwrap_or(1).max(1);
+                defines += spread;
+                let phi =
+                    instruction.get_opcode() == InstructionOpcode::Phi;
+                if !phi && !self.escaping.contains(&key) {
+                    continue;
+                }
+                if let Some(fields) = fields
+                    && fields.len() > 1
+                {
+                    self.shapes.insert(key, fields);
+                }
+                if phi {
+                    phis.push((key, spread));
+                } else {
+                    others.push((
+                        key,
+                        width,
+                        uses.get(&key).copied().unwrap_or(0),
+                        spread,
+                    ));
+                }
+            }
+        }
+        others.sort_by(|left, right| {
+            right.2.cmp(&left.2).then(left.0.cmp(&right.0))
+        });
+
+        let mut budget = self
+            .registers
+            .free
+            .len()
+            .saturating_sub(usize::from(options.scratch_registers));
+        if self.shape.calls {
+            budget =
+                budget.saturating_sub(self.function.count_params() as usize);
+        }
+        let capacity = budget;
+        self.edged.extend(phis.iter().map(|(key, _)| *key));
+        self.held.extend(phis);
+        let mut left = budget.saturating_sub(self.held.len());
+
+        let mut wanted: Vec<(i64, u32)> = constant_uses
+            .into_iter()
+            .filter(|(_, count)| *count > 1)
+            .collect();
+        wanted.sort_by(|left, right| {
+            right.1.cmp(&left.1).then(left.0.cmp(&right.0))
+        });
+        let room = left.min(usize::from(options.constant_registers));
+        self.constant_plan
+            .extend(wanted.into_iter().take(room).map(|(value, _)| value));
+        left = left.saturating_sub(self.constant_plan.len());
+
+        let align = options.frame_align.max(1);
+        for (index, (key, width, _, spread)) in others.into_iter().enumerate() {
+            if index < left {
+                self.held.push((key, spread));
+                continue;
+            }
+            if spread != 1 {
+                continue;
+            }
+            let bytes = (width / 8).max(1).next_multiple_of(align);
+            self.spilled.insert(key, (self.shape.frame_bytes, width, false));
+            self.shape.frame_bytes =
+                self.shape.frame_bytes.saturating_add(bytes);
+        }
+        self.arena = self.shape.frame_bytes;
+        let crowded =
+            !self.spilled.is_empty() || self.shape.frame_bytes != 0;
+        let _ = capacity;
+        self.demand = defines;
+        self.capacity = capacity;
+        if crowded {
+            let slots = u32::try_from(defines)
+                .unwrap_or(u32::MAX)
+                .min(options.spill_slots);
+            self.arena_limit = slots.saturating_mul(crate::consts::EVICTION_SLOT_BYTES);
+            let arena = self.arena_limit.next_multiple_of(align);
+            self.shape.frame_bytes =
+                self.shape.frame_bytes.saturating_add(arena);
+        }
+    }
+
+    /// Answers a free register, making one if the file has none left.
+    ///
+    /// The plan cannot see every working value a selection will need, so a
+    /// body that runs out is not a body that cannot be compiled. Something
+    /// already holding a register is written to the frame and read back at
+    /// its next use, which is what an allocator does when it runs out.
+    #[inline]
+    fn take(&mut self) -> Result<u8> {
+        if let Ok(register) = self.registers.take() {
+            return Ok(register);
+        }
+        self.evict()
+    }
+
+    /// Writes one held value to the frame and answers its register.
+    fn evict(&mut self) -> Result<u8> {
+        let mut chosen = None;
+        for (key, register) in
+            self.registers.assigned.iter().chain(self.pinned.iter())
+        {
+            if self.edged.contains(key) || self.spilled.contains_key(key) {
+                continue;
+            }
+            if usize::from(*register) < usize::from(self.window) {
+                continue;
+            }
+            let live = self.last_use.get(key).copied().unwrap_or_default();
+            if chosen.is_none_or(|(_, _, held)| live > held) {
+                chosen = Some((*key, *register, live));
+            }
+        }
+        let mut spread = None;
+        for (key, registers) in &self.aggregates {
+            if self.edged.contains(key) || self.strewn.contains_key(key) {
+                continue;
+            }
+            if registers
+                .iter()
+                .any(|held| usize::from(*held) < usize::from(self.window))
+            {
+                continue;
+            }
+            let live = self.last_use.get(key).copied().unwrap_or_default();
+            if spread.is_none_or(|(_, held)| live > held) {
+                spread = Some((*key, live));
+            }
+        }
+        let takes_more = match (chosen, spread) {
+            (None, Some(_)) => true,
+            (Some((_, _, one)), Some((_, many))) => many >= one,
+            _ => false,
+        };
+        if takes_more
+            && let Some((key, _)) = spread
+        {
+            return self.evict_spread(key);
+        }
+        let Some((key, register, _)) = chosen else {
+            bail!(OutOfMemory, "the guest register file is exhausted");
+        };
+        let (width, float) =
+            self.classes.get(&key).copied().unwrap_or((64, false));
+        let Some(offset) = self.slot()? else {
+            bail!(
+                OutOfMemory,
+                "the frame holds {} of {} eviction bytes for {} values in {} registers",
+                self.arena_used,
+                self.arena_limit,
+                self.demand,
+                self.capacity
+            );
+        };
+        let opcode = if float {
+            float_store_opcode(64)?
+        } else {
+            store_opcode(64)?
+        };
+        let Ok(displacement) = i32::try_from(offset) else {
+            bail!(OutOfMemory, "a frame slot sits past the end of a frame");
+        };
+        self.body.store(
+            opcode,
+            STACK_POINTER as u8,
+            displacement,
+            register,
+        )?;
+        self.registers.assigned.remove(&key);
+        self.pinned.remove(&key);
+        self.spilled.insert(key, (offset, width, float));
+        Ok(register)
+    }
+
+    /// Writes one aggregate to the frame and answers a register it held.
+    ///
+    /// An aggregate occupies one register per field, so evicting one frees as
+    /// many as it had. Each field is written to its own slot and read back
+    /// together, which is the same spreading the value was built by.
+    fn evict_spread(&mut self, key: usize) -> Result<u8> {
+        let Some(registers) = self.aggregates.get(&key).cloned() else {
+            bail!(OutOfMemory, "the guest register file is exhausted");
+        };
+        let shape = self.shapes.get(&key).cloned().unwrap_or_default();
+        let mut placed = Vec::new();
+        for (index, register) in registers.iter().enumerate() {
+            let (width, float) =
+                shape.get(index).copied().unwrap_or((64, false));
+            let Some(offset) = self.slot()? else {
+                bail!(
+                OutOfMemory,
+                "the frame holds {} of {} eviction bytes for {} values in {} registers",
+                self.arena_used,
+                self.arena_limit,
+                self.demand,
+                self.capacity
+            );
+            };
+            let opcode = if float {
+                float_store_opcode(64)?
+            } else {
+                store_opcode(64)?
+            };
+            let Ok(displacement) = i32::try_from(offset) else {
+                bail!(OutOfMemory, "a frame slot sits past the end of a frame");
+            };
+            self.body.store(
+                opcode,
+                STACK_POINTER as u8,
+                displacement,
+                *register,
+            )?;
+            placed.push((offset, width, float));
+        }
+        self.aggregates.remove(&key);
+        self.strewn.insert(key, placed);
+        for register in registers {
+            self.registers.release(register);
+        }
+        self.registers.take()
+    }
+
+    /// Answers the next free eviction slot's frame offset.
+    fn slot(&mut self) -> Result<Option<u32>> {
+        if self.arena_used >= self.arena_limit {
+            return Ok(None);
+        }
+        let offset = self.arena.saturating_add(self.arena_used);
+        self.arena_used = self.arena_used.saturating_add(crate::consts::EVICTION_SLOT_BYTES);
+        Ok(Some(offset))
+    }
+
+    /// Materializes the constants the plan gave a register, once, at entry.
+    fn preload(&mut self) -> Result<()> {
+        for value in ::core::mem::take(&mut self.constant_plan) {
+            let register = self.take()?;
+            match i32::try_from(value) {
+                Ok(narrow) => self.body.constant32(register, narrow)?,
+                Err(_) => self.body.constant64(register, value)?,
+            }
+            self.constants.insert(value, register);
+        }
+        Ok(())
+    }
+
+    /// Gives every block a label before any transfer needs to name one.
+    #[inline]
+    fn open_labels(&mut self) {
+        for block in self.function.get_basic_blocks() {
+            let label = self.body.label();
+            self.labels.insert(key_block(block), label);
+        }
+    }
+
+    /// Emits the frame and binds the body's parameters.
+    ///
+    /// Arguments past the register window arrive through the caller's frame, and
+    /// where they sit is read from the one function both sides of a call
+    /// consult, so neither can hold a different opinion.
+    fn prologue(&mut self) -> Result<()> {
+        if self.shape.calls || self.shape.frame_bytes != 0 {
+            self.body.nullary(Opcode::PushFrame)?;
+        }
+        if self.shape.frame_bytes != 0 {
+            self.body
+                .counted(Opcode::StackAlloc32, self.shape.frame_bytes)?;
+        }
+        let mut fields = Vec::new();
+        for index in 0..self.function.count_params() {
+            let Some(parameter) = self.function.get_nth_param(index) else {
+                continue;
+            };
+            let Some(spread) = self.spread_fields(parameter.get_type()) else {
+                bail!(Unsupported, "a parameter has no PolyASM registers");
+            };
+            fields.push((key_basic(parameter), spread));
+        }
+        let total: usize = fields.iter().map(|(_, held)| held.len()).sum();
+        let window = usize::from(self.window);
+        let (carried, spilled) = split(total, window);
+        let block = if spilled == 0 {
+            None
+        } else {
+            let register = self.take()?;
+            let slot = u8::try_from(carried).unwrap_or(u8::MAX);
+            self.body.binary(Opcode::Xmov, register, slot)?;
+            Some(register)
+        };
+        let mut incoming = 0_usize;
+        for (key, spread) in fields {
+            let mut held = Vec::new();
+            for (_, float) in &spread {
+                if incoming < carried {
+                    let slot = u8::try_from(incoming).unwrap_or(u8::MAX);
+                    if self.shape.calls {
+                        let register = self.take()?;
+                        self.shift(register, slot, *float)?;
+                        self.shape.parameter_moves += 1;
+                        held.push(register);
+                    } else {
+                        held.push(slot);
+                    }
+                } else {
+                    let Some(block) = block else {
+                        bail!(Unsupported, "an argument reaches no frame");
+                    };
+                    let step = (incoming - carried) as u32;
+                    let Ok(at) =
+                        i32::try_from(step.saturating_mul(crate::consts::OVERFLOW_STRIDE))
+                    else {
+                        bail!(OutOfMemory, "an argument sits past the frame");
+                    };
+                    let opcode = if *float {
+                        Opcode::Fload64LeO32
+                    } else {
+                        Opcode::XLoad64LeO32
+                    };
+                    let register = self.take()?;
+                    self.body.load(opcode, register, block, at)?;
+                    held.push(register);
+                }
+                incoming += 1;
+            }
+            match held[..] {
+                [register] => {
+                    self.registers.assigned.insert(key, register);
+                    self.pinned.insert(key, register);
+                }
+                _ => {
+                    self.shapes.insert(
+                        key,
+                        spread.iter().map(|(w, f)| (*w, *f)).collect(),
+                    );
+                    self.aggregates.insert(key, held);
+                    self.aggregates_held.insert(key);
+                }
+            }
+        }
+        if let Some(block) = block {
+            self.registers.release(block);
+        }
+        Ok(())
+    }
+
+    /// Selects every block, holding whatever outlives the block that made it.
+    fn blocks(&mut self) -> Result<()> {
+        for (key, spread) in ::core::mem::take(&mut self.held) {
+            if spread == 1 {
+                let register = self.take()?;
+                self.pinned.insert(key, register);
+                continue;
+            }
+            let mut fields = Vec::new();
+            for _ in 0..spread {
+                fields.push(self.take()?);
+            }
+            self.aggregates.insert(key, fields);
+            self.aggregates_held.insert(key);
+        }
+        let mut order = 0_usize;
+        for block in self.function.get_basic_blocks() {
+            let Some(label) = self.labels.get(&key_block(block)).copied() else {
+                bail!(Unsupported, "a block was never given a label");
+            };
+            self.body.bind(label)?;
+            for instruction in block.get_instructions() {
+                self.instruction(block, instruction, order)?;
+                order += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Selects one instruction and settles whatever it owes its frame slot.
+    #[inline]
+    fn instruction(
+        &mut self,
+        block: BasicBlock<'ctx>,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        self.selection(block, instruction, order)?;
+        self.flush()
+    }
+
+    /// Writes back the value the last selection left in a scratch register.
+    fn flush(&mut self) -> Result<()> {
+        let Some((register, offset, width, float)) = self.pending.take()
+        else {
+            return Ok(());
+        };
+        let opcode = if float {
+            float_store_opcode(64)?
+        } else {
+            match width {
+                8 => Opcode::XStore8O32,
+                16 => Opcode::XStore16LeO32,
+                32 => Opcode::XStore32LeO32,
+                _ => Opcode::XStore64LeO32,
+            }
+        };
+        let Ok(displacement) = i32::try_from(offset) else {
+            bail!(OutOfMemory, "a frame slot sits past the end of a frame");
+        };
+        self.body.store(
+            opcode,
+            STACK_POINTER as u8,
+            displacement,
+            register,
+        )?;
+        self.registers.release(register);
+        Ok(())
+    }
+
+    /// Selects one instruction by opcode.
+    ///
+    /// A wide type is routed before the scalar paths look at it, so a pair never
+    /// reaches a selection that would ask for its width as a single register.
+    fn selection(
+        &mut self,
+        block: BasicBlock<'ctx>,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let opcode = instruction.get_opcode();
+        if self.is_wide(instruction.get_type().try_into().ok())
+            && !matches!(
+                opcode,
+                InstructionOpcode::Phi
+                    | InstructionOpcode::Load
+                    | InstructionOpcode::Store
+                    | InstructionOpcode::Call
+                    | InstructionOpcode::Return
+                    | InstructionOpcode::ExtractValue
+                    | InstructionOpcode::InsertValue
+                    | InstructionOpcode::Add
+                    | InstructionOpcode::Sub
+                    | InstructionOpcode::And
+                    | InstructionOpcode::Or
+                    | InstructionOpcode::Xor
+                    | InstructionOpcode::Freeze
+                    | InstructionOpcode::Shl
+                    | InstructionOpcode::ZExt
+                    | InstructionOpcode::SExt
+                    | InstructionOpcode::Trunc
+                    | InstructionOpcode::BitCast
+                    | InstructionOpcode::PtrToInt
+                    | InstructionOpcode::IntToPtr
+            )
+        {
+            bail!(Unsupported, "LLVM {opcode:?} has no PolyASM pair spelling");
+        }
+        match opcode {
+            InstructionOpcode::Phi => Ok(()),
+            InstructionOpcode::Alloca => self.alloca(instruction, order),
+            InstructionOpcode::Load => self.load(instruction, order),
+            InstructionOpcode::Store => self.store(instruction, order),
+            InstructionOpcode::GetElementPtr => {
+                self.element_pointer(instruction, order)
+            }
+            InstructionOpcode::Add
+            | InstructionOpcode::Sub
+            | InstructionOpcode::Mul
+            | InstructionOpcode::And
+            | InstructionOpcode::Or
+            | InstructionOpcode::Xor
+            | InstructionOpcode::Shl
+            | InstructionOpcode::LShr
+            | InstructionOpcode::AShr
+            | InstructionOpcode::SDiv
+            | InstructionOpcode::UDiv
+            | InstructionOpcode::SRem
+            | InstructionOpcode::URem => {
+                if self.is_wide(instruction.get_type().try_into().ok()) {
+                    return self.wide_arithmetic(instruction, order);
+                }
+                self.arithmetic(instruction, order)
+            }
+            InstructionOpcode::FAdd
+            | InstructionOpcode::FSub
+            | InstructionOpcode::FMul
+            | InstructionOpcode::FDiv => self.floating(instruction, order),
+            InstructionOpcode::FNeg => self.unary_float(instruction, order),
+            InstructionOpcode::FCmp => self.compare_float(instruction, order),
+            InstructionOpcode::FPExt
+            | InstructionOpcode::FPTrunc
+            | InstructionOpcode::FPToSI
+            | InstructionOpcode::FPToUI
+            | InstructionOpcode::SIToFP
+            | InstructionOpcode::UIToFP => self.retype(instruction, order),
+            InstructionOpcode::ICmp => {
+                let compared = instruction
+                    .get_operand(0)
+                    .and_then(|held| held.value())
+                    .map(|held| held.get_type());
+                if compared.is_some_and(|ty| self.is_wide(Some(ty))) {
+                    return self.wide_compare(instruction, order);
+                }
+                self.compare(instruction, order)
+            }
+            InstructionOpcode::Select => self.select(instruction, order),
+            InstructionOpcode::ExtractValue => {
+                self.extract(instruction, order)
+            }
+            InstructionOpcode::InsertValue => {
+                self.insert(instruction, order)
+            }
+            InstructionOpcode::ZExt
+            | InstructionOpcode::SExt
+            | InstructionOpcode::Trunc
+            | InstructionOpcode::BitCast
+            | InstructionOpcode::PtrToInt
+            | InstructionOpcode::IntToPtr => {
+                let from = instruction
+                    .get_operand(0)
+                    .and_then(|held| held.value())
+                    .map(|held| held.get_type());
+                let into = instruction.get_type().try_into().ok();
+                if self.is_wide(from) || self.is_wide(into) {
+                    return self.wide_convert(instruction, order);
+                }
+                self.convert(instruction, order)
+            }
+            InstructionOpcode::Call => self.call(instruction, order),
+            InstructionOpcode::Br => self.branch(block, instruction, order),
+            InstructionOpcode::Switch => self.switch(block, instruction, order),
+            InstructionOpcode::Return => self.ret(instruction, order),
+            InstructionOpcode::Freeze => self.freeze(instruction, order),
+            InstructionOpcode::AtomicRMW => self.atomic_rmw(instruction, order),
+            InstructionOpcode::AtomicCmpXchg => {
+                self.atomic_swap(instruction, order)
+            }
+            InstructionOpcode::Fence => {
+                self.body.nullary(Opcode::AtomicFence)
+            }
+            InstructionOpcode::Unreachable => self.body.nullary(Opcode::Trap),
+            other => {
+                bail!(Unsupported, "LLVM {other:?} has no PolyASM spelling")
+            }
+        }
+    }
+
+    /// Selects one stack allocation as an offset from the frame pointer.
+    fn alloca(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let Some(offset) = self.slots.get(&key_value(instruction)).copied()
+        else {
+            bail!(Unsupported, "an alloca was never given a frame slot");
+        };
+        let destination = self.define(instruction, order)?;
+        self.body.binary_immediate(
+            Opcode::Xadd64U32,
+            destination,
+            STACK_POINTER as u8,
+            offset,
+        )
+    }
+
+    /// Selects one load, field by field when the value needs more than one
+    /// register.
+    fn load(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let address = self.operand(instruction, 0, &mut temporary)?;
+        if let Ok(ty) = BasicTypeEnum::try_from(instruction.get_type())
+            && let Some(fields) = self.placed_fields(ty)
+            && fields.len() > 1
+        {
+            let held = self.define_spread(instruction, fields.len())?;
+            for (index, (width, float, offset)) in fields.iter().enumerate() {
+                let Some(register) = held.get(index).copied() else {
+                    bail!(Unsupported, "an aggregate carries no field {index}");
+                };
+                let opcode = if *float {
+                    float_load_opcode(*width)?
+                } else {
+                    load_opcode(*width)?
+                };
+                self.body.load(opcode, register, address, *offset)?;
+            }
+            self.discard(temporary);
+            self.expire(instruction, order);
+            return Ok(());
+        }
+        let width = self.width(instruction.get_type().try_into().ok())?;
+        let held = BasicTypeEnum::try_from(instruction.get_type()).ok();
+        let opcode = match (held.is_some_and(is_float), width) {
+            (true, 32) => Opcode::Fload32LeO32,
+            (true, 64) => Opcode::Fload64LeO32,
+            (false, 8) => Opcode::XLoad8U32O32,
+            (false, 16) => Opcode::XLoad16LeU32O32,
+            (false, 32) => Opcode::XLoad32LeO32,
+            (false, 64) => Opcode::XLoad64LeO32,
+            (_, other) => bail!(Unsupported, "no {other}-bit PolyASM load"),
+        };
+        let destination = self.define(instruction, order)?;
+        self.body.load(opcode, destination, address, 0)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one store, field by field when the value needs more than one
+    /// register.
+    fn store(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let Some(kept) =
+            instruction.get_operand(0).and_then(|operand| operand.value())
+        else {
+            bail!(Unsupported, "a store names no value");
+        };
+        if let Some(fields) = self.placed_fields(kept.get_type())
+            && fields.len() > 1
+        {
+            let held = self.spread_value(kept, &mut temporary)?;
+            let address = self.operand(instruction, 1, &mut temporary)?;
+            for (index, (width, float, offset)) in fields.iter().enumerate() {
+                let Some(register) = held.get(index).copied() else {
+                    bail!(Unsupported, "an aggregate carries no field {index}");
+                };
+                let opcode = if *float {
+                    float_store_opcode(*width)?
+                } else {
+                    store_opcode(*width)?
+                };
+                self.body.store(opcode, address, *offset, register)?;
+            }
+            self.discard(temporary);
+            self.expire(instruction, order);
+            return Ok(());
+        }
+        let value = self.operand(instruction, 0, &mut temporary)?;
+        let address = self.operand(instruction, 1, &mut temporary)?;
+        let stored = Some(kept.get_type());
+        let width = self.width(stored)?;
+        let opcode = match (floating(kept), width) {
+            (true, 32) => Opcode::Fstore32LeO32,
+            (true, 64) => Opcode::Fstore64LeO32,
+            (false, 8) => Opcode::XStore8O32,
+            (false, 16) => Opcode::XStore16LeO32,
+            (false, 32) => Opcode::XStore32LeO32,
+            (false, 64) => Opcode::XStore64LeO32,
+            (_, other) => bail!(Unsupported, "no {other}-bit PolyASM store"),
+        };
+        self.body.store(opcode, address, 0, value)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one address computation, scaled the way LLVM means it.
+    ///
+    /// A GEP's indices are not byte offsets. The first strides over the
+    /// source element type and every later one descends into whatever the
+    /// previous one selected, so an index into `[n x i32]` moves four bytes
+    /// at a time and an index into a struct moves by that field's offset.
+    /// Reading an index as a byte count is what an `i8` GEP happens to make
+    /// look right and what every other GEP makes silently wrong.
+    fn element_pointer(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let base = self.operand(instruction, 0, &mut temporary)?;
+        let Ok(source) = instruction.get_gep_source_element_type() else {
+            bail!(Unsupported, "a GEP names no source element type");
+        };
+        let mut walked = source;
+        let mut constant = 0_i64;
+        let mut moving = None;
+        for index in 1..instruction.get_num_operands() {
+            let Some(operand) =
+                instruction.get_operand(index).and_then(|value| value.value())
+            else {
+                continue;
+            };
+            let BasicValueEnum::IntValue(integer) = operand else {
+                bail!(Unsupported, "a GEP index is not an integer");
+            };
+            let selected = integer.get_sign_extended_constant();
+            if index == 1 {
+                let stride = self.stride(walked)?;
+                self.scale(&mut constant, &mut moving, operand, selected, stride)?;
+                continue;
+            }
+            match walked {
+                BasicTypeEnum::ArrayType(array) => {
+                    let element = array.get_element_type();
+                    let stride = self.stride(element)?;
+                    self.scale(
+                        &mut constant,
+                        &mut moving,
+                        operand,
+                        selected,
+                        stride,
+                    )?;
+                    walked = element;
+                }
+                BasicTypeEnum::VectorType(vector) => {
+                    let element = vector.get_element_type();
+                    let stride = self.stride(element)?;
+                    self.scale(
+                        &mut constant,
+                        &mut moving,
+                        operand,
+                        selected,
+                        stride,
+                    )?;
+                    walked = element;
+                }
+                BasicTypeEnum::StructType(structure) => {
+                    let Some(field) = selected else {
+                        bail!(
+                            Unsupported,
+                            "a GEP selects a struct field by a moving index"
+                        );
+                    };
+                    let Ok(field) = u32::try_from(field) else {
+                        bail!(Unsupported, "a GEP names no field {field}");
+                    };
+                    let Some(offset) = self
+                        .environment
+                        .layout
+                        .offset_of_element(&structure, field)
+                    else {
+                        bail!(Unsupported, "a struct carries no field {field}");
+                    };
+                    let Ok(offset) = i64::try_from(offset) else {
+                        bail!(OutOfMemory, "a field offset is larger than an image");
+                    };
+                    constant = constant.saturating_add(offset);
+                    let Some(next) = structure.get_field_type_at_index(field)
+                    else {
+                        bail!(Unsupported, "a struct carries no field {field}");
+                    };
+                    walked = next;
+                }
+                other => {
+                    bail!(Unsupported, "no PolyASM GEP descends into {other:?}")
+                }
+            }
+        }
+        let held = match moving {
+            None => None,
+            Some((value, stride)) => {
+                Some((self.value(value, &mut temporary)?, value, stride))
+            }
+        };
+        let destination = self.define(instruction, order)?;
+        match held {
+            None => self.displace(destination, base, constant)?,
+            Some((register, value, stride)) => {
+                let scaled = self.take()?;
+                let widen = match self.width(Some(value.get_type()))? {
+                    8 => Opcode::Sext8,
+                    16 => Opcode::Sext16,
+                    32 => Opcode::Sext32,
+                    _ => Opcode::Xmov,
+                };
+                self.body.binary(widen, scaled, register)?;
+                if stride != 1 {
+                    let factor = self.take()?;
+                    self.body.constant64(factor, stride)?;
+                    self.body.packed(Opcode::XMul64, scaled, scaled, factor)?;
+                    self.registers.release(factor);
+                }
+                self.body.packed(Opcode::Xadd64, destination, base, scaled)?;
+                self.registers.release(scaled);
+                self.displace(destination, destination, constant)?;
+            }
+        }
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Folds one index into the displacement or the one moving index.
+    fn scale(
+        &self,
+        constant: &mut i64,
+        moving: &mut Option<(BasicValueEnum<'ctx>, i64)>,
+        operand: BasicValueEnum<'ctx>,
+        selected: Option<i64>,
+        stride: i64,
+    ) -> Result<()> {
+        match selected {
+            Some(value) => {
+                *constant =
+                    constant.saturating_add(value.saturating_mul(stride));
+                Ok(())
+            }
+            None if moving.is_none() => {
+                *moving = Some((operand, stride));
+                Ok(())
+            }
+            None => bail!(Unsupported, "a GEP names two moving indices"),
+        }
+    }
+
+    /// Adds one signed byte displacement to an address already in hand.
+    fn displace(
+        &mut self,
+        destination: u8,
+        base: u8,
+        constant: i64,
+    ) -> Result<()> {
+        if constant == 0 {
+            if destination == base {
+                return Ok(());
+            }
+            return self.body.binary(Opcode::Xmov, destination, base);
+        }
+        if let Ok(displacement) = u32::try_from(constant) {
+            return self.body.binary_immediate(
+                Opcode::Xadd64U32,
+                destination,
+                base,
+                displacement,
+            );
+        }
+        let held = self.take()?;
+        self.body.constant64(held, constant)?;
+        self.body.packed(Opcode::Xadd64, destination, base, held)?;
+        self.registers.release(held);
+        Ok(())
+    }
+
+    /// Selects one integer arithmetic instruction.
+    fn arithmetic(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        if self.environment.options.fold_immediates
+            && self.folded(instruction, order)?
+        {
+            return Ok(());
+        }
+        let mut temporary = Vec::new();
+        let left = self.operand(instruction, 0, &mut temporary)?;
+        let right = self.operand(instruction, 1, &mut temporary)?;
+        let wide = self.width(instruction.get_type().try_into().ok())? > 32;
+        let opcode = match (instruction.get_opcode(), wide) {
+            (InstructionOpcode::Add, false) => Opcode::Xadd32,
+            (InstructionOpcode::Add, true) => Opcode::Xadd64,
+            (InstructionOpcode::Sub, false) => Opcode::Xsub32,
+            (InstructionOpcode::Sub, true) => Opcode::Xsub64,
+            (InstructionOpcode::Mul, false) => Opcode::XMul32,
+            (InstructionOpcode::Mul, true) => Opcode::XMul64,
+            (InstructionOpcode::And, false) => Opcode::XBand32,
+            (InstructionOpcode::And, true) => Opcode::XBand64,
+            (InstructionOpcode::Or, false) => Opcode::XBor32,
+            (InstructionOpcode::Or, true) => Opcode::XBor64,
+            (InstructionOpcode::Xor, false) => Opcode::XBxor32,
+            (InstructionOpcode::Xor, true) => Opcode::XBxor64,
+            (InstructionOpcode::Shl, false) => Opcode::Xshl32,
+            (InstructionOpcode::Shl, true) => Opcode::Xshl64,
+            (InstructionOpcode::LShr, false) => Opcode::Xshr32U,
+            (InstructionOpcode::LShr, true) => Opcode::Xshr64U,
+            (InstructionOpcode::AShr, false) => Opcode::Xshr32S,
+            (InstructionOpcode::AShr, true) => Opcode::Xshr64S,
+            (InstructionOpcode::SDiv, false) => Opcode::XDiv32S,
+            (InstructionOpcode::SDiv, true) => Opcode::XDiv64S,
+            (InstructionOpcode::UDiv, false) => Opcode::XDiv32U,
+            (InstructionOpcode::UDiv, true) => Opcode::XDiv64U,
+            (InstructionOpcode::SRem, false) => Opcode::XRem32S,
+            (InstructionOpcode::SRem, true) => Opcode::XRem64S,
+            (InstructionOpcode::URem, false) => Opcode::XRem32U,
+            (InstructionOpcode::URem, true) => Opcode::XRem64U,
+            (other, _) => {
+                bail!(Unsupported, "LLVM {other:?} is not arithmetic here")
+            }
+        };
+        let destination = self.define(instruction, order)?;
+        self.body.packed(opcode, destination, left, right)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one arithmetic instruction with its constant operand folded in.
+    ///
+    /// PolyASM spells an immediate inside the instruction that reads it, so a
+    /// constant costs nothing rather than a register and an instruction of its
+    /// own. Answering `false` leaves the caller to select the register form.
+    fn folded(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<bool> {
+        let opcode = instruction.get_opcode();
+        let Some(left) =
+            instruction.get_operand(0).and_then(|operand| operand.value())
+        else {
+            return Ok(false);
+        };
+        let Some(right) =
+            instruction.get_operand(1).and_then(|operand| operand.value())
+        else {
+            return Ok(false);
+        };
+        let commutes = matches!(
+            opcode,
+            InstructionOpcode::Add
+                | InstructionOpcode::Mul
+                | InstructionOpcode::And
+                | InstructionOpcode::Or
+                | InstructionOpcode::Xor
+        );
+        let (varying, constant) = match (literal(left), literal(right)) {
+            (_, Some(value)) => (left, value),
+            (Some(value), None) if commutes => (right, value),
+            _ => return Ok(false),
+        };
+        let wide = self.width(instruction.get_type().try_into().ok())? > 32;
+        let Some(form) = immediate(opcode, wide, constant) else {
+            return Ok(false);
+        };
+        let mut temporary = Vec::new();
+        let source = self.value(varying, &mut temporary)?;
+        let destination = self.define(instruction, order)?;
+        match form {
+            Immediate::Byte(opcode, value) => {
+                self.body.binary_byte(opcode, destination, source, value)?
+            }
+            Immediate::Signed(opcode, value) => self
+                .body
+                .binary_signed_byte(opcode, destination, source, value)?,
+            Immediate::Word(opcode, value) => self
+                .body
+                .binary_immediate(opcode, destination, source, value)?,
+            Immediate::Shift(opcode, value) => {
+                self.body.packed_shift(opcode, destination, source, value)?
+            }
+        }
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(true)
+    }
+
+    /// Selects one floating arithmetic instruction.
+    fn floating(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let left = self.operand(instruction, 0, &mut temporary)?;
+        let right = self.operand(instruction, 1, &mut temporary)?;
+        let wide = self.width(instruction.get_type().try_into().ok())? > 32;
+        let opcode = match (instruction.get_opcode(), wide) {
+            (InstructionOpcode::FAdd, false) => Opcode::Fadd32,
+            (InstructionOpcode::FAdd, true) => Opcode::Fadd64,
+            (InstructionOpcode::FSub, false) => Opcode::Fsub32,
+            (InstructionOpcode::FSub, true) => Opcode::Fsub64,
+            (InstructionOpcode::FMul, false) => Opcode::Fmul32,
+            (InstructionOpcode::FMul, true) => Opcode::Fmul64,
+            (InstructionOpcode::FDiv, false) => Opcode::Fdiv32,
+            (InstructionOpcode::FDiv, true) => Opcode::Fdiv64,
+            (other, _) => {
+                bail!(Unsupported, "LLVM {other:?} is not floating arithmetic")
+            }
+        };
+        let destination = self.define(instruction, order)?;
+        self.body.packed(opcode, destination, left, right)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one floating negation.
+    fn unary_float(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let source = self.operand(instruction, 0, &mut temporary)?;
+        let wide = self.width(instruction.get_type().try_into().ok())? > 32;
+        let opcode = if wide { Opcode::Fneg64 } else { Opcode::Fneg32 };
+        let destination = self.define(instruction, order)?;
+        self.body.binary(opcode, destination, source)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one floating comparison.
+    ///
+    /// PolyASM offers equality, inequality and the two ordered relations, and
+    /// the rest are those with their operands the other way round. An
+    /// unordered predicate is not one of them, because a comparison that
+    /// answers true for a NaN is a different question.
+    fn compare_float(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        use ::inkwell::FloatPredicate;
+
+        let mut temporary = Vec::new();
+        let left = self.operand(instruction, 0, &mut temporary)?;
+        let right = self.operand(instruction, 1, &mut temporary)?;
+        let compared = instruction
+            .get_operand(0)
+            .and_then(|operand| operand.value())
+            .map(|operand| operand.get_type());
+        let wide = self.width(compared)? > 32;
+        let Some(predicate) = instruction.get_fcmp_predicate() else {
+            bail!(Unsupported, "a comparison names no predicate");
+        };
+        let (opcode, swap) = match (predicate, wide) {
+            (FloatPredicate::OEQ, false) => (Opcode::Feq32, false),
+            (FloatPredicate::OEQ, true) => (Opcode::Feq64, false),
+            (FloatPredicate::UNE, false) => (Opcode::Fneq32, false),
+            (FloatPredicate::UNE, true) => (Opcode::Fneq64, false),
+            (FloatPredicate::OLT, false) => (Opcode::Flt32, false),
+            (FloatPredicate::OLT, true) => (Opcode::Flt64, false),
+            (FloatPredicate::OLE, false) => (Opcode::Flteq32, false),
+            (FloatPredicate::OLE, true) => (Opcode::Flteq64, false),
+            (FloatPredicate::OGT, false) => (Opcode::Flt32, true),
+            (FloatPredicate::OGT, true) => (Opcode::Flt64, true),
+            (FloatPredicate::OGE, false) => (Opcode::Flteq32, true),
+            (FloatPredicate::OGE, true) => (Opcode::Flteq64, true),
+            (other, _) => {
+                bail!(Unsupported, "no PolyASM answers {other:?}")
+            }
+        };
+        let destination = self.define(instruction, order)?;
+        let (left, right) = if swap { (right, left) } else { (left, right) };
+        self.body.ternary(opcode, destination, left, right)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one conversion between the integer and floating banks.
+    fn retype(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let source = self.operand(instruction, 0, &mut temporary)?;
+        let from = instruction
+            .get_operand(0)
+            .and_then(|operand| operand.value())
+            .map(|operand| operand.get_type());
+        let narrow = self.width(from)?;
+        let wide = self.width(instruction.get_type().try_into().ok())? > 32;
+        let opcode = match (instruction.get_opcode(), wide, narrow) {
+            (InstructionOpcode::FPExt, _, _) => Opcode::F64FromF32,
+            (InstructionOpcode::FPTrunc, _, _) => Opcode::F32FromF64,
+            (InstructionOpcode::SIToFP, false, 64) => Opcode::F32FromX64S,
+            (InstructionOpcode::SIToFP, false, _) => Opcode::F32FromX32S,
+            (InstructionOpcode::SIToFP, true, 64) => Opcode::F64FromX64S,
+            (InstructionOpcode::SIToFP, true, _) => Opcode::F64FromX32S,
+            (InstructionOpcode::UIToFP, false, 64) => Opcode::F32FromX64U,
+            (InstructionOpcode::UIToFP, false, _) => Opcode::F32FromX32U,
+            (InstructionOpcode::UIToFP, true, 64) => Opcode::F64FromX64U,
+            (InstructionOpcode::UIToFP, true, _) => Opcode::F64FromX32U,
+            (InstructionOpcode::FPToSI, _, 64) => {
+                if wide { Opcode::X64FromF64SSat } else { Opcode::X32FromF64SSat }
+            }
+            (InstructionOpcode::FPToSI, _, _) => {
+                if wide { Opcode::X64FromF32SSat } else { Opcode::X32FromF32SSat }
+            }
+            (InstructionOpcode::FPToUI, _, 64) => {
+                if wide { Opcode::X64FromF64USat } else { Opcode::X32FromF64USat }
+            }
+            (InstructionOpcode::FPToUI, _, _) => {
+                if wide { Opcode::X64FromF32USat } else { Opcode::X32FromF32USat }
+            }
+            (other, _, _) => {
+                bail!(Unsupported, "LLVM {other:?} is no PolyASM conversion")
+            }
+        };
+        let destination = self.define(instruction, order)?;
+        self.body.binary(opcode, destination, source)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Whether one type is held as a pair of sixty-four bit halves.
+    #[inline]
+    fn is_wide(&self, ty: Option<BasicTypeEnum<'ctx>>) -> bool {
+        matches!(ty, Some(BasicTypeEnum::IntType(integer))
+            if integer.get_bit_width() > 64)
+    }
+
+    /// Selects one arithmetic instruction over a pair of halves.
+    ///
+    /// Addition and subtraction are one instruction because the ISA already
+    /// carries the carry between halves. The bitwise operations are two, one
+    /// per half. Everything else would have to be synthesised, and none of it
+    /// is built until a guest is measured needing it.
+    fn wide_arithmetic(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let opcode = instruction.get_opcode();
+        let Some(first) =
+            instruction.get_operand(0).and_then(|held| held.value())
+        else {
+            bail!(Unsupported, "a wide operation names no operand");
+        };
+        let Some(second) =
+            instruction.get_operand(1).and_then(|held| held.value())
+        else {
+            bail!(Unsupported, "a wide operation names one operand");
+        };
+        let mut temporary = Vec::new();
+        let left = self.spread_value(first, &mut temporary)?;
+        let right = self.spread_value(second, &mut temporary)?;
+        let ([low, high], [other_low, other_high]) = (
+            <[u8; 2]>::try_from(&left[..]).map_err(|_| {
+                ::wasm_direct_core::error::Error::Unsupported(format_args!(
+                    "a wide value is not two halves"
+                ))
+            })?,
+            <[u8; 2]>::try_from(&right[..]).map_err(|_| {
+                ::wasm_direct_core::error::Error::Unsupported(format_args!(
+                    "a wide value is not two halves"
+                ))
+            })?,
+        );
+        let held = self.define_spread(instruction, 2)?;
+        let ([answer_low, answer_high],) = (<[u8; 2]>::try_from(&held[..])
+            .map_err(|_| {
+                ::wasm_direct_core::error::Error::Unsupported(format_args!(
+                    "a wide value is not two halves"
+                ))
+            })?,);
+        match opcode {
+            InstructionOpcode::Add | InstructionOpcode::Sub => {
+                let wide = if opcode == InstructionOpcode::Add {
+                    Opcode::Xadd128
+                } else {
+                    Opcode::Xsub128
+                };
+                self.body.senary(
+                    wide,
+                    [
+                        answer_low, answer_high, low, high, other_low,
+                        other_high,
+                    ],
+                )?;
+            }
+            InstructionOpcode::Shl => {
+                self.wide_shift(
+                    [low, high],
+                    [other_low, other_high],
+                    [answer_low, answer_high],
+                )?;
+            }
+            InstructionOpcode::And
+            | InstructionOpcode::Or
+            | InstructionOpcode::Xor => {
+                let half = match opcode {
+                    InstructionOpcode::And => Opcode::XBand64,
+                    InstructionOpcode::Or => Opcode::XBor64,
+                    _ => Opcode::XBxor64,
+                };
+                self.body.packed(half, answer_low, low, other_low)?;
+                self.body.packed(half, answer_high, high, other_high)?;
+            }
+            other => {
+                bail!(Unsupported, "no PolyASM pair answers {other:?}")
+            }
+        }
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Emits a left shift of one pair by another's low half.
+    ///
+    /// A shift of less than sixty-four moves the low half up and carries the
+    /// bits it loses into the high one; a shift of sixty-four or more moves
+    /// the low half into the high one and leaves nothing behind. Both are
+    /// computed and the answer chosen, because a branch here would be a
+    /// branch inside an expression and the select is the cheaper shape.
+    /// The carry is chosen too, since a shift of zero would otherwise ask
+    /// for a shift of sixty-four to produce it.
+    fn wide_shift(
+        &mut self,
+        value: [u8; 2],
+        amount: [u8; 2],
+        answer: [u8; 2],
+    ) -> Result<()> {
+        let [low, high] = value;
+        let [places, _] = amount;
+        let [answer_low, answer_high] = answer;
+        let zero = self.take()?;
+        let within = self.take()?;
+        let inverse = self.take()?;
+        let carry = self.take()?;
+        let flag = self.take()?;
+        let shifted = self.take()?;
+        let raised = self.take()?;
+
+        self.body.constant32(zero, 0)?;
+        self.body
+            .binary_signed_byte(Opcode::Xband64S8, within, places, 63)?;
+        self.body.constant32(inverse, 64)?;
+        self.body.packed(Opcode::Xsub64, inverse, inverse, within)?;
+        self.body.packed(Opcode::Xshr64U, carry, low, inverse)?;
+        self.body.packed(Opcode::Xeq64, flag, within, zero)?;
+        self.body
+            .quaternary(Opcode::XSelect64, carry, zero, carry, flag)?;
+        self.body.packed(Opcode::Xshl64, shifted, low, within)?;
+        self.body.packed(Opcode::Xshl64, raised, high, within)?;
+        self.body.packed(Opcode::XBor64, raised, raised, carry)?;
+        self.body
+            .binary_signed_byte(Opcode::Xband64S8, flag, places, 64)?;
+        self.body.packed(Opcode::Xneq64, flag, flag, zero)?;
+        self.body
+            .quaternary(Opcode::XSelect64, answer_high, shifted, raised, flag)?;
+        self.body
+            .quaternary(Opcode::XSelect64, answer_low, zero, shifted, flag)?;
+
+        self.registers.release(raised);
+        self.registers.release(shifted);
+        self.registers.release(flag);
+        self.registers.release(carry);
+        self.registers.release(inverse);
+        self.registers.release(within);
+        self.registers.release(zero);
+        Ok(())
+    }
+
+    /// Selects one equality over a pair of halves.
+    fn wide_compare(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let Some(predicate) = instruction.get_icmp_predicate() else {
+            bail!(Unsupported, "a comparison names no predicate");
+        };
+        let equal = match predicate {
+            IntPredicate::EQ => true,
+            IntPredicate::NE => false,
+            other => {
+                bail!(Unsupported, "no PolyASM pair answers {other:?}")
+            }
+        };
+        let (Some(first), Some(second)) = (
+            instruction.get_operand(0).and_then(|held| held.value()),
+            instruction.get_operand(1).and_then(|held| held.value()),
+        ) else {
+            bail!(Unsupported, "a comparison names too few operands");
+        };
+        let mut temporary = Vec::new();
+        let left = self.spread_value(first, &mut temporary)?;
+        let right = self.spread_value(second, &mut temporary)?;
+        if left.len() != 2 || right.len() != 2 {
+            bail!(Unsupported, "a wide value is not two halves");
+        }
+        let opcode = if equal { Opcode::Xeq64 } else { Opcode::Xneq64 };
+        let join = if equal { Opcode::XBand32 } else { Opcode::XBor32 };
+        let other = self.take()?;
+        let destination = self.define(instruction, order)?;
+        self.body.packed(opcode, destination, left[0], right[0])?;
+        self.body.packed(opcode, other, left[1], right[1])?;
+        self.body.packed(join, destination, destination, other)?;
+        self.registers.release(other);
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one conversion into or out of a pair of halves.
+    fn wide_convert(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let opcode = instruction.get_opcode();
+        let Some(source) =
+            instruction.get_operand(0).and_then(|held| held.value())
+        else {
+            bail!(Unsupported, "a conversion names no operand");
+        };
+        let into = instruction.get_type().try_into().ok();
+        let mut temporary = Vec::new();
+        if self.is_wide(Some(source.get_type())) && !self.is_wide(into) {
+            let held = self.spread_value(source, &mut temporary)?;
+            let Some(low) = held.first().copied() else {
+                bail!(Unsupported, "a wide value is not two halves");
+            };
+            let destination = self.define(instruction, order)?;
+            self.body.binary(Opcode::Xmov, destination, low)?;
+            self.discard(temporary);
+            self.expire(instruction, order);
+            return Ok(());
+        }
+        if !matches!(
+            opcode,
+            InstructionOpcode::ZExt
+                | InstructionOpcode::SExt
+                | InstructionOpcode::BitCast
+                | InstructionOpcode::IntToPtr
+                | InstructionOpcode::PtrToInt
+        ) {
+            bail!(Unsupported, "no PolyASM pair answers {opcode:?}")
+        }
+        let low = self.value(source, &mut temporary)?;
+        let held = self.define_spread(instruction, 2)?;
+        let (Some(answer_low), Some(answer_high)) =
+            (held.first().copied(), held.get(1).copied())
+        else {
+            bail!(Unsupported, "a wide value is not two halves");
+        };
+        self.body.binary(Opcode::Xmov, answer_low, low)?;
+        if opcode == InstructionOpcode::SExt {
+            self.body.packed_shift(
+                Opcode::Xshr64SU6,
+                answer_high,
+                low,
+                63,
+            )?;
+        } else {
+            self.body.constant32(answer_high, 0)?;
+        }
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one integer comparison.
+    ///
+    /// PolyASM names the two orderings one way round, so the other two are the
+    /// same opcodes with the operands exchanged.
+    fn compare(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let left = self.operand(instruction, 0, &mut temporary)?;
+        let right = self.operand(instruction, 1, &mut temporary)?;
+        let compared = instruction
+            .get_operand(0)
+            .and_then(|operand| operand.value())
+            .map(|operand| operand.get_type());
+        let wide = self.width(compared)? > 32;
+        let Some(predicate) = instruction.get_icmp_predicate() else {
+            bail!(Unsupported, "a comparison names no predicate");
+        };
+        let (opcode, swap) = match (predicate, wide) {
+            (IntPredicate::EQ, false) => (Opcode::Xeq32, false),
+            (IntPredicate::EQ, true) => (Opcode::Xeq64, false),
+            (IntPredicate::NE, false) => (Opcode::Xneq32, false),
+            (IntPredicate::NE, true) => (Opcode::Xneq64, false),
+            (IntPredicate::SLT, false) => (Opcode::Xslt32, false),
+            (IntPredicate::SLT, true) => (Opcode::Xslt64, false),
+            (IntPredicate::SLE, false) => (Opcode::Xslteq32, false),
+            (IntPredicate::SLE, true) => (Opcode::Xslteq64, false),
+            (IntPredicate::SGT, false) => (Opcode::Xslt32, true),
+            (IntPredicate::SGT, true) => (Opcode::Xslt64, true),
+            (IntPredicate::SGE, false) => (Opcode::Xslteq32, true),
+            (IntPredicate::SGE, true) => (Opcode::Xslteq64, true),
+            (IntPredicate::ULT, false) => (Opcode::Xult32, false),
+            (IntPredicate::ULT, true) => (Opcode::Xult64, false),
+            (IntPredicate::ULE, false) => (Opcode::Xulteq32, false),
+            (IntPredicate::ULE, true) => (Opcode::Xulteq64, false),
+            (IntPredicate::UGT, false) => (Opcode::Xult32, true),
+            (IntPredicate::UGT, true) => (Opcode::Xult64, true),
+            (IntPredicate::UGE, false) => (Opcode::Xulteq32, true),
+            (IntPredicate::UGE, true) => (Opcode::Xulteq64, true),
+        };
+        let destination = self.define(instruction, order)?;
+        let (left, right) = if swap { (right, left) } else { (left, right) };
+        self.body.packed(opcode, destination, left, right)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one conditional choice, field by field for an aggregate.
+    fn select(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let condition = self.operand(instruction, 0, &mut temporary)?;
+        if let Ok(BasicTypeEnum::StructType(structure)) =
+            BasicTypeEnum::try_from(instruction.get_type())
+        {
+            let Some(first) =
+                instruction.get_operand(1).and_then(|held| held.value())
+            else {
+                bail!(Unsupported, "a selection names no taken value");
+            };
+            let Some(second) =
+                instruction.get_operand(2).and_then(|held| held.value())
+            else {
+                bail!(Unsupported, "a selection names no untaken value");
+            };
+            let taken = self.spread_value(first, &mut temporary)?;
+            let other = self.spread_value(second, &mut temporary)?;
+            let count = structure.count_fields() as usize;
+            let held = self.define_spread(instruction, count)?;
+            for index in 0..structure.count_fields() {
+                let (field, _) = self.placed_field(structure, index)?;
+                let opcode = if self.width(Some(field))? > 32 {
+                    Opcode::XSelect64
+                } else {
+                    Opcode::XSelect32
+                };
+                let slot = index as usize;
+                let (Some(one), Some(two), Some(destination)) = (
+                    taken.get(slot).copied(),
+                    other.get(slot).copied(),
+                    held.get(slot).copied(),
+                ) else {
+                    bail!(Unsupported, "an aggregate carries no field {index}");
+                };
+                self.body
+                    .quaternary(opcode, destination, one, two, condition)?;
+            }
+            self.discard(temporary);
+            self.expire(instruction, order);
+            return Ok(());
+        }
+        let taken = self.operand(instruction, 1, &mut temporary)?;
+        let other = self.operand(instruction, 2, &mut temporary)?;
+        let held = BasicTypeEnum::try_from(instruction.get_type()).ok();
+        let wide = self.width(held)? > 32;
+        let opcode = match (held.is_some_and(is_float), wide) {
+            (true, true) => Opcode::FSelect64,
+            (true, false) => Opcode::FSelect32,
+            (false, true) => Opcode::XSelect64,
+            (false, false) => Opcode::XSelect32,
+        };
+        let destination = self.define(instruction, order)?;
+        self.body
+            .quaternary(opcode, destination, taken, other, condition)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Answers one struct field's type and its byte offset.
+    fn placed_field(
+        &self,
+        structure: ::inkwell::types::StructType<'ctx>,
+        index: u32,
+    ) -> Result<(BasicTypeEnum<'ctx>, i32)> {
+        let Some(field) = structure.get_field_type_at_index(index) else {
+            bail!(Unsupported, "a struct carries no field {index}");
+        };
+        let Some(offset) =
+            self.environment.layout.offset_of_element(&structure, index)
+        else {
+            bail!(Unsupported, "a struct carries no field {index}");
+        };
+        let Ok(offset) = i32::try_from(offset) else {
+            bail!(OutOfMemory, "a field sits past the end of an image");
+        };
+        Ok((field, offset))
+    }
+
+    /// Moves one value between registers of whichever bank holds it.
+    #[inline]
+    fn shift(&mut self, destination: u8, source: u8, float: bool) -> Result<()> {
+        if destination == source {
+            return Ok(());
+        }
+        let opcode = if float { Opcode::Fmov } else { Opcode::Xmov };
+        self.body.binary(opcode, destination, source)
+    }
+
+    /// Answers the registers one aggregate result is built in.
+    fn define_spread(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        count: usize,
+    ) -> Result<Vec<u8>> {
+        let key = key_value(instruction);
+        if let Some(held) = self.aggregates.get(&key).cloned()
+            && held.len() == count
+        {
+            return Ok(held);
+        }
+        let mut held = Vec::new();
+        for _ in 0..count {
+            held.push(self.take()?);
+        }
+        if let Ok(ty) = BasicTypeEnum::try_from(instruction.get_type())
+            && let Some(fields) = self.spread_fields(ty)
+            && fields.len() == count
+        {
+            self.shapes.insert(key, fields);
+        }
+        self.aggregates.insert(key, held.clone());
+        Ok(held)
+    }
+
+    /// Answers the flattened widths, refusing a type that has none.
+    #[inline]
+    fn spread(&self, ty: BasicTypeEnum<'ctx>) -> Result<Vec<u32>> {
+        match self.spread_widths(ty) {
+            Some(held) => Ok(held),
+            None => bail!(Unsupported, "no PolyASM registers hold {ty:?}"),
+        }
+    }
+
+    /// Answers the flattened widths, or nothing when the type has none.
+    fn spread_widths(&self, ty: BasicTypeEnum<'ctx>) -> Option<Vec<u32>> {
+        Some(
+            self.spread_fields(ty)?
+                .into_iter()
+                .map(|(width, _)| width)
+                .collect(),
+        )
+    }
+
+    /// Answers each flattened field's width and whether it is floating.
+    ///
+    /// The order is the order the calling convention places them in, so a
+    /// value's fields stay adjacent wherever they land.
+    fn spread_fields(
+        &self,
+        ty: BasicTypeEnum<'ctx>,
+    ) -> Option<Vec<(u32, bool)>> {
+        Some(
+            self.placed_fields(ty)?
+                .into_iter()
+                .map(|(width, float, _)| (width, float))
+                .collect(),
+        )
+    }
+
+    /// Answers each flattened field's width, bank and byte offset.
+    ///
+    /// A wide integer is two sixty-four bit halves at zero and eight, little
+    /// end first, which is the shape `Xadd128` already takes its operands in.
+    /// Keeping it in the integer bank rather than the vector one means no
+    /// value ever crosses banks and the allocator stays one file.
+    fn placed_fields(
+        &self,
+        ty: BasicTypeEnum<'ctx>,
+    ) -> Option<Vec<(u32, bool, i32)>> {
+        match ty {
+            BasicTypeEnum::StructType(structure) => {
+                let mut held = Vec::new();
+                for index in 0..structure.count_fields() {
+                    let field = structure.get_field_type_at_index(index)?;
+                    let offset = self
+                        .environment
+                        .layout
+                        .offset_of_element(&structure, index)?;
+                    let offset = i32::try_from(offset).ok()?;
+                    for (width, float, inner) in self.placed_fields(field)? {
+                        held.push((width, float, offset.checked_add(inner)?));
+                    }
+                }
+                Some(held)
+            }
+            BasicTypeEnum::IntType(integer)
+                if integer.get_bit_width() > 64 =>
+            {
+                let halves = integer.get_bit_width().div_ceil(64);
+                (halves == 2).then(|| {
+                    vec![(64, false, 0), (64, false, crate::consts::WIDE_HALF_BYTES)]
+                })
+            }
+            other => self
+                .measure(other)
+                .map(|width| vec![(width, is_float(other), 0)]),
+        }
+    }
+
+    /// Answers the registers one value occupies, however many that is.
+    fn spread_value(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        temporary: &mut Vec<u8>,
+    ) -> Result<Vec<u8>> {
+        if let Some(held) = self.aggregates.get(&key_basic(value)).cloned() {
+            return Ok(held);
+        }
+        if let Some(placed) = self.strewn.get(&key_basic(value)).cloned() {
+            let mut held = Vec::new();
+            for (offset, _, float) in placed {
+                let opcode = if float {
+                    float_load_opcode(64)?
+                } else {
+                    load_opcode(64)?
+                };
+                let Ok(displacement) = i32::try_from(offset) else {
+                    bail!(
+                        OutOfMemory,
+                        "a frame slot sits past the end of a frame"
+                    );
+                };
+                let register = self.take()?;
+                temporary.push(register);
+                self.body.load(
+                    opcode,
+                    register,
+                    STACK_POINTER as u8,
+                    displacement,
+                )?;
+                held.push(register);
+            }
+            return Ok(held);
+        }
+        if let BasicValueEnum::IntValue(integer) = value
+            && integer.get_type().get_bit_width() > 64
+        {
+            let Some((low, high)) = wide_constant(integer) else {
+                bail!(
+                    Unsupported,
+                    "no PolyASM pair holds this wide constant"
+                );
+            };
+            let first = self.take()?;
+            temporary.push(first);
+            self.body.constant64(first, low)?;
+            let second = self.take()?;
+            temporary.push(second);
+            self.body.constant64(second, high)?;
+            return Ok(vec![first, second]);
+        }
+        let BasicValueEnum::StructValue(structure) = value else {
+            return Ok(vec![self.value(value, temporary)?]);
+        };
+        let widths = self.spread(structure.get_type().into())?;
+        if structure.is_null() || structure.is_undef() {
+            let mut held = Vec::new();
+            for _ in &widths {
+                let register = self.take()?;
+                temporary.push(register);
+                self.body.constant32(register, 0)?;
+                held.push(register);
+            }
+            return Ok(held);
+        }
+        if !structure.is_const() {
+            bail!(Unsupported, "an aggregate is held in no PolyASM register");
+        }
+        let mut held = Vec::new();
+        for index in 0..structure.count_fields() {
+            let Some(field) = structure.get_field_at_index(index) else {
+                bail!(Unsupported, "a struct carries no field {index}");
+            };
+            held.extend(self.spread_value(field, temporary)?);
+        }
+        Ok(held)
+    }
+
+    /// Selects one aggregate built by replacing a field of another.
+    fn insert(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let indices = instruction.get_indices();
+        let [field] = indices[..] else {
+            bail!(Unsupported, "no PolyASM register holds a nested field");
+        };
+        let Some(source) =
+            instruction.get_operand(0).and_then(|operand| operand.value())
+        else {
+            bail!(Unsupported, "a field insertion names no aggregate");
+        };
+        let Some(inserted) =
+            instruction.get_operand(1).and_then(|operand| operand.value())
+        else {
+            bail!(Unsupported, "a field insertion names no value");
+        };
+        let mut temporary = Vec::new();
+        let base = self.spread_value(source, &mut temporary)?;
+        let held = self.spread_value(inserted, &mut temporary)?;
+        let [held] = held[..] else {
+            bail!(Unsupported, "no PolyASM field holds an aggregate");
+        };
+        let built = self.define_spread(instruction, base.len())?;
+        for (index, register) in base.iter().enumerate() {
+            let Some(destination) = built.get(index).copied() else {
+                bail!(Unsupported, "an aggregate carries no field {index}");
+            };
+            let source = if index == field as usize { held } else { *register };
+            self.body.binary(Opcode::Xmov, destination, source)?;
+        }
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one field of a value PolyASM holds in more than one register.
+    fn extract(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let indices = instruction.get_indices();
+        let [field] = indices[..] else {
+            bail!(Unsupported, "no PolyASM register holds a nested field");
+        };
+        let Some(source) =
+            instruction.get_operand(0).and_then(|operand| operand.value())
+        else {
+            bail!(Unsupported, "a field selection names no aggregate");
+        };
+        let mut temporary = Vec::new();
+        let fields = self.spread_value(source, &mut temporary)?;
+        let Some(register) = fields.get(field as usize).copied() else {
+            bail!(Unsupported, "an aggregate carries no field {field}");
+        };
+        let destination = self.define(instruction, order)?;
+        self.body.binary(Opcode::Xmov, destination, register)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Emits one counting loop over the bits of a value.
+    ///
+    /// The four bit-counting intrinsics differ only in what one pass does and
+    /// what ends it, so they share the loop rather than four copies of it.
+    fn counted_bits(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+        stem: &str,
+    ) -> Result<bool> {
+        let span = self.width(instruction.get_type().try_into().ok())?;
+        let wide = span > 32;
+        let (and, or, shift_up, shift_down, add, sub, equal, unequal) = if wide
+        {
+            (
+                Opcode::XBand64,
+                Opcode::XBor64,
+                Opcode::Xshl64,
+                Opcode::Xshr64U,
+                Opcode::Xadd64,
+                Opcode::Xsub64,
+                Opcode::Xeq64,
+                Opcode::Xneq64,
+            )
+        } else {
+            (
+                Opcode::XBand32,
+                Opcode::XBor32,
+                Opcode::Xshl32,
+                Opcode::Xshr32U,
+                Opcode::Xadd32,
+                Opcode::Xsub32,
+                Opcode::Xeq32,
+                Opcode::Xneq32,
+            )
+        };
+        let Ok(span32) = i32::try_from(span) else {
+            return Ok(false);
+        };
+        let mut temporary = Vec::new();
+        let source = self.operand(instruction, 0, &mut temporary)?;
+        let held = self.take()?;
+        let count = self.take()?;
+        let probe = self.take()?;
+        let limit = self.take()?;
+        let zero = self.take()?;
+        self.body.binary(Opcode::Xmov, held, source)?;
+        self.body.constant32(count, 0)?;
+        self.body.constant32(zero, 0)?;
+        self.body.constant32(limit, span32)?;
+        let again = self.body.label();
+        let done = self.body.label();
+        self.body.bind(again)?;
+        match stem {
+            "ctpop" => {
+                self.body.packed(equal, probe, held, zero)?;
+                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.binary_byte(
+                    if wide { Opcode::Xsub64U8 } else { Opcode::Xsub32U8 },
+                    probe,
+                    held,
+                    1,
+                )?;
+                self.body.packed(and, held, held, probe)?;
+                self.body.binary_byte(
+                    if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
+                    count,
+                    count,
+                    1,
+                )?;
+            }
+            "ctlz" => {
+                self.body.packed(equal, probe, count, limit)?;
+                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.binary_byte(
+                    if wide { Opcode::Xsub64U8 } else { Opcode::Xsub32U8 },
+                    probe,
+                    limit,
+                    1,
+                )?;
+                self.body.packed(shift_down, probe, held, probe)?;
+                self.body.packed(unequal, probe, probe, zero)?;
+                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.packed_shift(
+                    if wide { Opcode::Xshl64U6 } else { Opcode::Xshl32U6 },
+                    held,
+                    held,
+                    1,
+                )?;
+                let _ = shift_up;
+                self.body.binary_byte(
+                    if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
+                    count,
+                    count,
+                    1,
+                )?;
+            }
+            "cttz" => {
+                self.body.packed(equal, probe, count, limit)?;
+                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.binary_signed_byte(
+                    if wide { Opcode::Xband64S8 } else { Opcode::Xband32S8 },
+                    probe,
+                    held,
+                    1,
+                )?;
+                self.body.packed(unequal, probe, probe, zero)?;
+                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.packed_shift(
+                    if wide { Opcode::Xshr64UU6 } else { Opcode::Xshr32UU6 },
+                    held,
+                    held,
+                    1,
+                )?;
+                self.body.binary_byte(
+                    if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
+                    count,
+                    count,
+                    1,
+                )?;
+            }
+            _ => {
+                self.body.packed(equal, probe, count, limit)?;
+                self.body.branch(Opcode::BrIf, probe, done)?;
+                self.body.packed_shift(
+                    if wide { Opcode::Xshl64U6 } else { Opcode::Xshl32U6 },
+                    zero,
+                    zero,
+                    1,
+                )?;
+                self.body.binary_signed_byte(
+                    if wide { Opcode::Xband64S8 } else { Opcode::Xband32S8 },
+                    probe,
+                    held,
+                    1,
+                )?;
+                self.body.packed(or, zero, zero, probe)?;
+                self.body.packed_shift(
+                    if wide { Opcode::Xshr64UU6 } else { Opcode::Xshr32UU6 },
+                    held,
+                    held,
+                    1,
+                )?;
+                self.body.binary_byte(
+                    if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
+                    count,
+                    count,
+                    1,
+                )?;
+            }
+        }
+        self.body.jump(Opcode::Jump, again)?;
+        self.body.bind(done)?;
+        let answer = if stem == "bitreverse" { zero } else { count };
+        let destination = self.define(instruction, order)?;
+        self.body.binary(Opcode::Xmov, destination, answer)?;
+        let _ = (add, sub);
+        self.registers.release(zero);
+        self.registers.release(limit);
+        self.registers.release(probe);
+        self.registers.release(count);
+        self.registers.release(held);
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(true)
+    }
+
+    /// Selects one arithmetic intrinsic that answers a value and a flag.
+    fn overflowing(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+        stem: &str,
+    ) -> Result<bool> {
+        let operand = instruction
+            .get_operand(0)
+            .and_then(|held| held.value())
+            .map(|held| held.get_type());
+        let span = self.width(operand)?;
+        let wide = span > 32;
+        let mut temporary = Vec::new();
+        let left = self.operand(instruction, 0, &mut temporary)?;
+        let right = self.operand(instruction, 1, &mut temporary)?;
+        let value = self.take()?;
+        let flag = self.take()?;
+        match stem {
+            "uadd" => {
+                self.body.packed(
+                    if wide { Opcode::Xadd64 } else { Opcode::Xadd32 },
+                    value,
+                    left,
+                    right,
+                )?;
+                self.body.packed(
+                    if wide { Opcode::Xult64 } else { Opcode::Xult32 },
+                    flag,
+                    value,
+                    left,
+                )?;
+            }
+            "usub" => {
+                self.body.packed(
+                    if wide { Opcode::Xsub64 } else { Opcode::Xsub32 },
+                    value,
+                    left,
+                    right,
+                )?;
+                self.body.packed(
+                    if wide { Opcode::Xult64 } else { Opcode::Xult32 },
+                    flag,
+                    left,
+                    right,
+                )?;
+            }
+            "umul" if !wide => {
+                let widened = self.take()?;
+                let other = self.take()?;
+                self.body.binary(Opcode::Zext32, widened, left)?;
+                self.body.binary(Opcode::Zext32, other, right)?;
+                self.body.packed(Opcode::XMul64, value, widened, other)?;
+                self.body.packed_shift(
+                    Opcode::Xshr64UU6,
+                    widened,
+                    value,
+                    32,
+                )?;
+                self.body.constant32(other, 0)?;
+                self.body.packed(Opcode::Xneq64, flag, widened, other)?;
+                self.registers.release(other);
+                self.registers.release(widened);
+            }
+            _ => {
+                self.registers.release(flag);
+                self.registers.release(value);
+                self.discard(temporary);
+                return Ok(false);
+            }
+        }
+        self.aggregates
+            .insert(key_value(instruction), vec![value, flag]);
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(true)
+    }
+
+    /// Selects one width or representation change between integers.
+    fn convert(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let source = self.operand(instruction, 0, &mut temporary)?;
+        let from = instruction
+            .get_operand(0)
+            .and_then(|operand| operand.value())
+            .map(|operand| operand.get_type());
+        let narrow = self.width(from)?;
+        let opcode = match (instruction.get_opcode(), narrow) {
+            (InstructionOpcode::ZExt, 8) => Opcode::Zext8,
+            (InstructionOpcode::ZExt, 16) => Opcode::Zext16,
+            (InstructionOpcode::ZExt, 32) => Opcode::Zext32,
+            (InstructionOpcode::SExt, 8) => Opcode::Sext8,
+            (InstructionOpcode::SExt, 16) => Opcode::Sext16,
+            (InstructionOpcode::SExt, 32) => Opcode::Sext32,
+            _ => Opcode::Xmov,
+        };
+        let destination = self.define(instruction, order)?;
+        self.body.binary(opcode, destination, source)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one call, direct or through an address.
+    ///
+    /// Arguments past the register window go to the caller's frame and their
+    /// block's address travels in the last register of the window.
+    fn call(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let arity = instruction.get_num_operands().saturating_sub(1);
+        let Some(callee) = instruction
+            .get_operand(arity)
+            .and_then(|operand| operand.value())
+        else {
+            bail!(Unsupported, "a call names no callee");
+        };
+        let BasicValueEnum::PointerValue(pointer) = callee else {
+            bail!(Unsupported, "a call names an indirect callee");
+        };
+        if let Some(template) = inline_assembly(pointer) {
+            if !template.is_empty() {
+                bail!(Unsupported, "no PolyASM spells the assembly {template}");
+            }
+            if !instruction.get_type().is_void_type() {
+                bail!(Unsupported, "an assembly barrier answers a value");
+            }
+            self.expire(instruction, order);
+            return Ok(());
+        }
+        let name = pointer.get_name().to_string_lossy().into_owned();
+        if crate::is_transparent(name.as_str()) {
+            self.expire(instruction, order);
+            return Ok(());
+        }
+        if name.starts_with("llvm.")
+            && self.intrinsic(instruction, order, name.as_str())?
+        {
+            return Ok(());
+        }
+        let name = crate::called_symbol(name);
+        let resolved = self
+            .environment
+            .callees
+            .get(&name)
+            .map(|(callee, symbol)| (*callee, symbol.clone()));
+        let mut temporary = Vec::new();
+        let through = match resolved {
+            Some(_) => None,
+            None => Some(self.value(callee, &mut temporary)?),
+        };
+        let mut placed = Vec::new();
+        for index in 0..arity {
+            let Some(operand) =
+                instruction.get_operand(index).and_then(|held| held.value())
+            else {
+                bail!(Unsupported, "a call names no operand {index}");
+            };
+            placed.extend(self.spread_value(operand, &mut temporary)?);
+        }
+        let mut classes = Vec::new();
+        for index in 0..arity {
+            let Some(operand) =
+                instruction.get_operand(index).and_then(|held| held.value())
+            else {
+                continue;
+            };
+            match self.spread_fields(operand.get_type()) {
+                None => classes.push(false),
+                Some(fields) => {
+                    classes.extend(fields.into_iter().map(|(_, held)| held))
+                }
+            }
+        }
+        let window = usize::from(self.window);
+        let (carried, spilled) = split(placed.len(), window);
+        if spilled != 0 {
+            let block = self.take()?;
+            self.body.binary_immediate(
+                Opcode::Xadd64U32,
+                block,
+                STACK_POINTER as u8,
+                self.overflow,
+            )?;
+            for step in 0..spilled {
+                let Some(value) = placed.get(carried + step).copied() else {
+                    break;
+                };
+                let float =
+                    classes.get(carried + step).copied().unwrap_or(false);
+                let opcode = if float {
+                    Opcode::Fstore64LeO32
+                } else {
+                    Opcode::XStore64LeO32
+                };
+                let Ok(at) = i32::try_from(
+                    u32::try_from(step).unwrap_or(u32::MAX)
+                        .saturating_mul(crate::consts::OVERFLOW_STRIDE),
+                ) else {
+                    bail!(OutOfMemory, "an argument sits past the frame");
+                };
+                self.body.store(opcode, block, at, value)?;
+            }
+            let slot = u8::try_from(carried).unwrap_or(u8::MAX);
+            self.body.binary(Opcode::Xmov, slot, block)?;
+            self.registers.release(block);
+        }
+        for (index, value) in placed.iter().take(carried).enumerate() {
+            let slot = u8::try_from(index).unwrap_or(u8::MAX);
+            let float = classes.get(index).copied().unwrap_or(false);
+            self.shift(slot, *value, float)?;
+        }
+        match (resolved, through) {
+            (Some((Callee::Record(record), symbol)), _) => {
+                self.body.call_record(record, symbol.as_str())?
+            }
+            (Some((Callee::Host(id), symbol)), _) => {
+                self.body.call_host(id, symbol.as_str())?
+            }
+            (None, Some(register)) => self.body.call_indirect(register)?,
+            (None, None) => {
+                bail!(Unsupported, "{name} reaches no record and no address")
+            }
+        }
+        self.discard(temporary);
+        self.expire(instruction, order);
+        if instruction.get_type().is_void_type() {
+            return Ok(());
+        }
+        let answered = instruction.get_type().try_into().ok();
+        if let Some(BasicTypeEnum::StructType(structure)) = answered {
+            let widths = self.spread(structure.into())?;
+            let held = self.define_spread(instruction, widths.len())?;
+            for (index, register) in held.iter().enumerate() {
+                self.body.binary(
+                    Opcode::Xmov,
+                    *register,
+                    u8::try_from(index).unwrap_or(u8::MAX),
+                )?;
+            }
+            return Ok(());
+        }
+        let destination = self.define(instruction, order)?;
+        if destination != 0 {
+            self.body.binary(Opcode::Xmov, destination, 0)?;
+        }
+        Ok(())
+    }
+
+    /// Selects one LLVM intrinsic that PolyASM spells without a call.
+    fn intrinsic(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+        name: &str,
+    ) -> Result<bool> {
+        let head = name.trim_start_matches("llvm.");
+        let stem = head.split('.').next().unwrap_or(head);
+        match stem {
+            "trap" | "debugtrap" => {
+                self.body.nullary(Opcode::Trap)?;
+                self.expire(instruction, order);
+                Ok(true)
+            }
+            "umin" | "umax" | "smin" | "smax" => {
+                let wide =
+                    self.width(instruction.get_type().try_into().ok())? > 32;
+                let compare = match (stem, wide) {
+                    ("umin", false) => Opcode::Xult32,
+                    ("umin", true) => Opcode::Xult64,
+                    ("umax", false) => Opcode::Xult32,
+                    ("umax", true) => Opcode::Xult64,
+                    ("smin", false) => Opcode::Xslt32,
+                    ("smin", true) => Opcode::Xslt64,
+                    (_, false) => Opcode::Xslt32,
+                    (_, true) => Opcode::Xslt64,
+                };
+                let select = if wide {
+                    Opcode::XSelect64
+                } else {
+                    Opcode::XSelect32
+                };
+                let mut temporary = Vec::new();
+                let left = self.operand(instruction, 0, &mut temporary)?;
+                let right = self.operand(instruction, 1, &mut temporary)?;
+                let answer = self.take()?;
+                let smaller = matches!(stem, "umin" | "smin");
+                let (first, second) = if smaller {
+                    (left, right)
+                } else {
+                    (right, left)
+                };
+                self.body.packed(compare, answer, first, second)?;
+                let destination = self.define(instruction, order)?;
+                self.body
+                    .quaternary(select, destination, first, second, answer)?;
+                self.registers.release(answer);
+                self.discard(temporary);
+                self.expire(instruction, order);
+                Ok(true)
+            }
+            "bitreverse" | "ctlz" | "ctpop" | "cttz" => {
+                self.counted_bits(instruction, order, stem)
+            }
+            "umul" => self.overflowing(instruction, order, stem),
+            "usub" | "uadd" => {
+                let saturating = head.starts_with("usub.sat")
+                    || head.starts_with("uadd.sat");
+                if !saturating {
+                    return self.overflowing(instruction, order, stem);
+                }
+                let wide =
+                    self.width(instruction.get_type().try_into().ok())? > 32;
+                let mut temporary = Vec::new();
+                let left = self.operand(instruction, 0, &mut temporary)?;
+                let right = self.operand(instruction, 1, &mut temporary)?;
+                let subtracting = stem == "usub";
+                let arithmetic = match (subtracting, wide) {
+                    (true, false) => Opcode::Xsub32,
+                    (true, true) => Opcode::Xsub64,
+                    (false, false) => Opcode::Xadd32,
+                    (false, true) => Opcode::Xadd64,
+                };
+                let compare = match (subtracting, wide) {
+                    (true, false) => Opcode::Xult32,
+                    (true, true) => Opcode::Xult64,
+                    (false, false) => Opcode::Xult32,
+                    (false, true) => Opcode::Xult64,
+                };
+                let select = if wide {
+                    Opcode::XSelect64
+                } else {
+                    Opcode::XSelect32
+                };
+                let raw = self.take()?;
+                let flag = self.take()?;
+                let bound = self.take()?;
+                self.body.packed(arithmetic, raw, left, right)?;
+                let (tested, other) = if subtracting {
+                    (left, right)
+                } else {
+                    (raw, left)
+                };
+                self.body.packed(compare, flag, tested, other)?;
+                let limit = if subtracting { 0 } else { -1 };
+                self.body.constant64(bound, limit)?;
+                let destination = self.define(instruction, order)?;
+                let (taken, untaken) = if subtracting {
+                    (bound, raw)
+                } else {
+                    (bound, raw)
+                };
+                self.body
+                    .quaternary(select, destination, taken, untaken, flag)?;
+                self.registers.release(bound);
+                self.registers.release(flag);
+                self.registers.release(raw);
+                self.discard(temporary);
+                self.expire(instruction, order);
+                Ok(true)
+            }
+            "abs" => {
+                let wide =
+                    self.width(instruction.get_type().try_into().ok())? > 32;
+                let (compare, subtract, select) = if wide {
+                    (Opcode::Xslt64, Opcode::Xsub64, Opcode::XSelect64)
+                } else {
+                    (Opcode::Xslt32, Opcode::Xsub32, Opcode::XSelect32)
+                };
+                let mut temporary = Vec::new();
+                let source = self.operand(instruction, 0, &mut temporary)?;
+                let zero = self.take()?;
+                let flag = self.take()?;
+                let negated = self.take()?;
+                self.body.constant32(zero, 0)?;
+                self.body.packed(compare, flag, source, zero)?;
+                self.body.packed(subtract, negated, zero, source)?;
+                let destination = self.define(instruction, order)?;
+                self.body
+                    .quaternary(select, destination, negated, source, flag)?;
+                self.registers.release(negated);
+                self.registers.release(flag);
+                self.registers.release(zero);
+                self.discard(temporary);
+                self.expire(instruction, order);
+                Ok(true)
+            }
+            "ucmp" | "scmp" => {
+                let compared = instruction
+                    .get_operand(0)
+                    .and_then(|operand| operand.value())
+                    .map(|operand| operand.get_type());
+                let wide = self.width(compared)? > 32;
+                let below = match (stem, wide) {
+                    ("ucmp", false) => Opcode::Xult32,
+                    ("ucmp", true) => Opcode::Xult64,
+                    (_, false) => Opcode::Xslt32,
+                    (_, true) => Opcode::Xslt64,
+                };
+                let answered =
+                    self.width(instruction.get_type().try_into().ok())? > 32;
+                let subtract = if answered {
+                    Opcode::Xsub64
+                } else {
+                    Opcode::Xsub32
+                };
+                let mut temporary = Vec::new();
+                let left = self.operand(instruction, 0, &mut temporary)?;
+                let right = self.operand(instruction, 1, &mut temporary)?;
+                let above = self.take()?;
+                let under = self.take()?;
+                self.body.packed(below, above, right, left)?;
+                self.body.packed(below, under, left, right)?;
+                let destination = self.define(instruction, order)?;
+                self.body.packed(subtract, destination, above, under)?;
+                self.registers.release(under);
+                self.registers.release(above);
+                self.discard(temporary);
+                self.expire(instruction, order);
+                Ok(true)
+            }
+            "fshl" | "fshr" => {
+                let span = self.width(instruction.get_type().try_into().ok())?;
+                let wide = span > 32;
+                let (left_shift, right_shift, or, subtract, equal, select) =
+                    if wide {
+                        (
+                            Opcode::Xshl64,
+                            Opcode::Xshr64U,
+                            Opcode::XBor64,
+                            Opcode::Xsub64,
+                            Opcode::Xeq64,
+                            Opcode::XSelect64,
+                        )
+                    } else {
+                        (
+                            Opcode::Xshl32,
+                            Opcode::Xshr32U,
+                            Opcode::XBor32,
+                            Opcode::Xsub32,
+                            Opcode::Xeq32,
+                            Opcode::XSelect32,
+                        )
+                    };
+                let Ok(mask) = u32::try_from(span.saturating_sub(1)) else {
+                    return Ok(false);
+                };
+                let mut temporary = Vec::new();
+                let high = self.operand(instruction, 0, &mut temporary)?;
+                let low = self.operand(instruction, 1, &mut temporary)?;
+                let raw = self.operand(instruction, 2, &mut temporary)?;
+                let amount = self.take()?;
+                let inverse = self.take()?;
+                let width = self.take()?;
+                let joined = self.take()?;
+                let flag = self.take()?;
+                self.body.binary_immediate(
+                    if wide { Opcode::Xband64S32 } else { Opcode::Xband32S32 },
+                    amount,
+                    raw,
+                    mask,
+                )?;
+                self.body.constant32(width, span as i32)?;
+                self.body.packed(subtract, inverse, width, amount)?;
+                let (up, down) = if stem == "fshl" {
+                    (high, low)
+                } else {
+                    (low, high)
+                };
+                let (up_by, down_by) = if stem == "fshl" {
+                    (amount, inverse)
+                } else {
+                    (inverse, amount)
+                };
+                self.body.packed(left_shift, joined, up, up_by)?;
+                self.body.packed(right_shift, width, down, down_by)?;
+                self.body.packed(or, joined, joined, width)?;
+                self.body.constant32(width, 0)?;
+                self.body.packed(equal, flag, amount, width)?;
+                let settled = if stem == "fshl" { high } else { low };
+                let destination = self.define(instruction, order)?;
+                self.body
+                    .quaternary(select, destination, settled, joined, flag)?;
+                self.registers.release(flag);
+                self.registers.release(joined);
+                self.registers.release(width);
+                self.registers.release(inverse);
+                self.registers.release(amount);
+                self.discard(temporary);
+                self.expire(instruction, order);
+                Ok(true)
+            }
+            "bswap" => {
+                let wide =
+                    self.width(instruction.get_type().try_into().ok())? > 32;
+                let opcode = if wide {
+                    Opcode::Bswap64
+                } else {
+                    Opcode::Bswap32
+                };
+                let mut temporary = Vec::new();
+                let source = self.operand(instruction, 0, &mut temporary)?;
+                let destination = self.define(instruction, order)?;
+                self.body.binary(opcode, destination, source)?;
+                self.discard(temporary);
+                self.expire(instruction, order);
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Selects one freeze, which is a copy.
+    ///
+    /// `freeze` answers its operand unless that operand is poison or undef,
+    /// in which case it answers some one fixed value. This selection already
+    /// refines poison to zero wherever it reads one, so by the time a value
+    /// reaches here it is an ordinary value and freezing it is copying it.
+    /// The copy is real rather than an aliasing of the operand's registers,
+    /// because the frozen value can outlive the operand that produced it.
+    fn freeze(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let Some(source) =
+            instruction.get_operand(0).and_then(|held| held.value())
+        else {
+            bail!(Unsupported, "a freeze names no operand");
+        };
+        let mut temporary = Vec::new();
+        let held = self.spread_value(source, &mut temporary)?;
+        let float = floating(source);
+        match held[..] {
+            [register] => {
+                let destination = self.define(instruction, order)?;
+                self.shift(destination, register, float)?;
+            }
+            _ => {
+                let answer = self.define_spread(instruction, held.len())?;
+                for (destination, register) in
+                    answer.iter().zip(held.iter())
+                {
+                    self.shift(*destination, *register, float)?;
+                }
+            }
+        }
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one read-modify-write.
+    fn atomic_rmw(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        use ::inkwell::AtomicRMWBinOp;
+        use ::polyasm_format::executable::AtomicOperation;
+
+        let binop = rmw_operation(instruction);
+        let operation = match binop {
+            Some(AtomicRMWBinOp::Xchg) => AtomicOperation::Exchange,
+            Some(AtomicRMWBinOp::Add) => AtomicOperation::Add,
+            Some(AtomicRMWBinOp::Sub) => AtomicOperation::Sub,
+            Some(AtomicRMWBinOp::And) => AtomicOperation::And,
+            Some(AtomicRMWBinOp::Nand) => AtomicOperation::Nand,
+            Some(AtomicRMWBinOp::Or) => AtomicOperation::Or,
+            Some(AtomicRMWBinOp::Xor) => AtomicOperation::Xor,
+            Some(AtomicRMWBinOp::Max) => AtomicOperation::SignedMax,
+            Some(AtomicRMWBinOp::Min) => AtomicOperation::SignedMin,
+            Some(AtomicRMWBinOp::UMax) => AtomicOperation::UnsignedMax,
+            Some(AtomicRMWBinOp::UMin) => AtomicOperation::UnsignedMin,
+            other => {
+                bail!(Unsupported, "no PolyASM atomic answers {other:?}")
+            }
+        };
+        let mut temporary = Vec::new();
+        let address = self.operand(instruction, 0, &mut temporary)?;
+        let source = self.operand(instruction, 1, &mut temporary)?;
+        let width = self.width(instruction.get_type().try_into().ok())?;
+        let opcode = atomic_opcode(operation, spelling(width)?)?;
+        let destination = self.define(instruction, order)?;
+        self.body.atomic(
+            opcode,
+            Some(destination),
+            address,
+            0,
+            Some(source),
+        )?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one compare-and-swap.
+    ///
+    /// PolyASM reads the expected value out of the destination register and
+    /// leaves the previous one there, so the expected value is moved in
+    /// first. The answer is the previous value and whether it matched, which
+    /// is a pair and therefore the same two-register value every other
+    /// aggregate here is.
+    fn atomic_swap(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        use ::polyasm_format::executable::AtomicOperation;
+
+        let mut temporary = Vec::new();
+        let address = self.operand(instruction, 0, &mut temporary)?;
+        let expected = self.operand(instruction, 1, &mut temporary)?;
+        let fresh = self.operand(instruction, 2, &mut temporary)?;
+        let compared = instruction
+            .get_operand(1)
+            .and_then(|held| held.value())
+            .map(|held| held.get_type());
+        let width = self.width(compared)?;
+        let opcode = atomic_opcode(AtomicOperation::CompareAndSwap, spelling(width)?)?;
+        let held = self.define_spread(instruction, 2)?;
+        let (Some(previous), Some(matched)) =
+            (held.first().copied(), held.get(1).copied())
+        else {
+            bail!(Unsupported, "a swap answers no pair");
+        };
+        self.body.binary(Opcode::Xmov, previous, expected)?;
+        self.body
+            .atomic(opcode, Some(previous), address, 0, Some(fresh))?;
+        let equal = if width > 32 { Opcode::Xeq64 } else { Opcode::Xeq32 };
+        self.body.packed(equal, matched, previous, expected)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        Ok(())
+    }
+
+    /// Selects one conditional or unconditional transfer.
+    fn branch(
+        &mut self,
+        block: BasicBlock<'ctx>,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let operands = instruction.get_num_operands();
+        if operands == 1 {
+            let Some(target) =
+                instruction.get_operand(0).and_then(|operand| operand.block())
+            else {
+                bail!(Unsupported, "a branch names no block");
+            };
+            return self.transfer(block, target);
+        }
+        let mut temporary = Vec::new();
+        let condition = self.operand(instruction, 0, &mut temporary)?;
+        let Some(taken) =
+            instruction.get_operand(2).and_then(|operand| operand.block())
+        else {
+            bail!(Unsupported, "a branch names no taken block");
+        };
+        let Some(other) =
+            instruction.get_operand(1).and_then(|operand| operand.block())
+        else {
+            bail!(Unsupported, "a branch names no untaken block");
+        };
+        let place = self.arrive(taken)?;
+        self.body.branch(Opcode::BrIf, condition, place.0)?;
+        self.discard(temporary);
+        self.expire(instruction, order);
+        self.transfer(block, other)?;
+        self.settle(block, taken, place)
+    }
+
+    /// Selects one switch as a chain of equality tests.
+    ///
+    /// PolyASM carries a jump table, but a table cannot hold the moves an edge
+    /// into a block with phis needs. A chain can, because each arm is a place of
+    /// its own.
+    fn switch(
+        &mut self,
+        block: BasicBlock<'ctx>,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        let mut temporary = Vec::new();
+        let condition = self.operand(instruction, 0, &mut temporary)?;
+        let tested = instruction
+            .get_operand(0)
+            .and_then(|operand| operand.value())
+            .map(|operand| operand.get_type());
+        let wide = self.width(tested)? > 32;
+        let compare = if wide { Opcode::Xeq64 } else { Opcode::Xeq32 };
+        let Some(default) =
+            instruction.get_operand(1).and_then(|operand| operand.block())
+        else {
+            bail!(Unsupported, "a switch names no default block");
+        };
+        let mut arms = Vec::new();
+        let mut index = 2;
+        while index + 1 < instruction.get_num_operands() {
+            let Some(value) = instruction
+                .get_operand(index)
+                .and_then(|operand| operand.value())
+            else {
+                bail!(Unsupported, "a switch arm names no value");
+            };
+            let Some(target) = instruction
+                .get_operand(index + 1)
+                .and_then(|operand| operand.block())
+            else {
+                bail!(Unsupported, "a switch arm names no block");
+            };
+            let mut scratch = Vec::new();
+            let held = self.value(value, &mut scratch)?;
+            let answer = self.take()?;
+            self.body.packed(compare, answer, condition, held)?;
+            let place = self.arrive(target)?;
+            self.body.branch(Opcode::BrIf, answer, place.0)?;
+            self.registers.release(answer);
+            self.discard(scratch);
+            arms.push((target, place));
+            index += 2;
+        }
+        self.discard(temporary);
+        self.expire(instruction, order);
+        self.transfer(block, default)?;
+        for (target, place) in arms {
+            self.settle(block, target, place)?;
+        }
+        Ok(())
+    }
+
+    /// Selects one return, releasing the frame the prologue took.
+    fn ret(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<()> {
+        if instruction.get_num_operands() != 0 {
+            let mut temporary = Vec::new();
+            let Some(operand) =
+                instruction.get_operand(0).and_then(|held| held.value())
+            else {
+                bail!(Unsupported, "a return names no operand");
+            };
+            let held = self.spread_value(operand, &mut temporary)?;
+            for (index, value) in held.iter().enumerate() {
+                let slot = u8::try_from(index).unwrap_or(u8::MAX);
+                if *value != slot {
+                    self.body.binary(Opcode::Xmov, slot, *value)?;
+                }
+            }
+            self.discard(temporary);
+        }
+        self.expire(instruction, order);
+        if self.shape.frame_bytes != 0 {
+            self.body
+                .counted(Opcode::StackFree32, self.shape.frame_bytes)?;
+        }
+        if self.shape.calls || self.shape.frame_bytes != 0 {
+            self.body.nullary(Opcode::PopFrame)?;
+        }
+        self.body.nullary(Opcode::Ret)
+    }
+
+    /// Reaches one successor, carrying whatever its phis are owed.
+    #[inline]
+    fn transfer(
+        &mut self,
+        from: BasicBlock<'ctx>,
+        to: BasicBlock<'ctx>,
+    ) -> Result<()> {
+        self.edge(from, to)?;
+        let label = self.block_label(to)?;
+        self.body.jump(Opcode::Jump, label)
+    }
+
+    /// Opens a place for one taken edge to carry its phi moves in.
+    #[inline]
+    fn arrive(&mut self, to: BasicBlock<'ctx>) -> Result<(usize, bool)> {
+        if phis(to) == 0 {
+            return Ok((self.block_label(to)?, false));
+        }
+        Ok((self.body.label(), true))
+    }
+
+    /// Fills in a place one taken edge was given.
+    #[inline]
+    fn settle(
+        &mut self,
+        from: BasicBlock<'ctx>,
+        to: BasicBlock<'ctx>,
+        place: (usize, bool),
+    ) -> Result<()> {
+        if !place.1 {
+            return Ok(());
+        }
+        self.body.bind(place.0)?;
+        self.transfer(from, to)
+    }
+
+    /// Emits the moves one edge owes the phis of the block it enters.
+    fn edge(
+        &mut self,
+        from: BasicBlock<'ctx>,
+        to: BasicBlock<'ctx>,
+    ) -> Result<()> {
+        let mut moves = Vec::new();
+        let mut temporary = Vec::new();
+        for instruction in to.get_instructions() {
+            if instruction.get_opcode() != InstructionOpcode::Phi {
+                continue;
+            }
+            let Ok(phi) = PhiValue::try_from(instruction) else {
+                bail!(Unsupported, "a phi does not read as one");
+            };
+            let key = key_value(instruction);
+            let destinations = match self.pinned.get(&key).copied() {
+                Some(register) => vec![register],
+                None => match self.aggregates.get(&key).cloned() {
+                    Some(fields) => fields,
+                    None => {
+                        bail!(Unsupported, "a phi was never given a register")
+                    }
+                },
+            };
+            for incoming in 0..phi.count_incoming() {
+                let Some((value, predecessor)) = phi.get_incoming(incoming)
+                else {
+                    continue;
+                };
+                if key_block(predecessor) != key_block(from) {
+                    continue;
+                }
+                let sources = self.spread_value(value, &mut temporary)?;
+                if sources.len() != destinations.len() {
+                    bail!(Unsupported, "a phi joins values of unlike shape");
+                }
+                for (destination, source) in
+                    destinations.iter().zip(sources)
+                {
+                    if *destination != source {
+                        moves.push((*destination, source));
+                    }
+                }
+            }
+        }
+        self.parallel(moves)?;
+        self.discard(temporary);
+        Ok(())
+    }
+
+    /// Emits a set of moves that may name each other's destinations.
+    ///
+    /// A cycle among them is broken with one scratch register, which is why the
+    /// moves are collected before any is emitted.
+    fn parallel(&mut self, mut moves: Vec<(u8, u8)>) -> Result<()> {
+        while !moves.is_empty() {
+            let ready = moves.iter().position(|(destination, _)| {
+                !moves.iter().any(|(_, source)| source == destination)
+            });
+            match ready {
+                Some(index) => {
+                    let (destination, source) = moves.remove(index);
+                    self.body.binary(Opcode::Xmov, destination, source)?;
+                }
+                None => {
+                    let (destination, source) = moves.remove(0);
+                    let scratch = self.take()?;
+                    self.body.binary(Opcode::Xmov, scratch, destination)?;
+                    for pending in &mut moves {
+                        if pending.1 == destination {
+                            pending.1 = scratch;
+                        }
+                    }
+                    self.body.binary(Opcode::Xmov, destination, source)?;
+                    self.registers.release(scratch);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Answers the label one block was given.
+    #[inline]
+    fn block_label(&self, block: BasicBlock<'ctx>) -> Result<usize> {
+        match self.labels.get(&key_block(block)).copied() {
+            None => bail!(Unsupported, "a branch names a block outside this body"),
+            Some(label) => Ok(label),
+        }
+    }
+
+    /// Answers the register one instruction's result is built in.
+    fn define(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        order: usize,
+    ) -> Result<u8> {
+        self.expire(instruction, order);
+        if let Some(register) = self.pinned.get(&key_value(instruction)).copied()
+        {
+            return Ok(register);
+        }
+        if let Some((offset, width, float)) =
+            self.spilled.get(&key_value(instruction)).copied()
+        {
+            let register = self.take()?;
+            self.pending = Some((register, offset, width, float));
+            return Ok(register);
+        }
+        if let Some(register) =
+            self.registers.assigned.get(&key_value(instruction)).copied()
+        {
+            return Ok(register);
+        }
+        let register = self.take()?;
+        let key = key_value(instruction);
+        let held = BasicTypeEnum::try_from(instruction.get_type()).ok();
+        let width = held.and_then(|ty| self.measure(ty)).unwrap_or(64);
+        let float = held.is_some_and(is_float);
+        self.classes.insert(key, (width, float));
+        self.registers.assigned.insert(key, register);
+        Ok(register)
+    }
+
+    /// Releases whatever this instruction was the last reader of.
+    fn expire(&mut self, instruction: InstructionValue<'ctx>, order: usize) {
+        if instruction.get_opcode() == InstructionOpcode::Call
+            && transparent(instruction)
+        {
+            return;
+        }
+        for index in 0..instruction.get_num_operands() {
+            let Some(value) =
+                instruction.get_operand(index).and_then(|operand| operand.value())
+            else {
+                continue;
+            };
+            let key = key_basic(value);
+            if self.pinned.contains_key(&key) || self.spilled.contains_key(&key)
+            {
+                continue;
+            }
+            if self.last_use.get(&key).copied() != Some(order) {
+                continue;
+            }
+            if let Some(register) = self.registers.assigned.remove(&key) {
+                self.registers.release(register);
+            }
+            if !self.aggregates_held.contains(&key)
+                && let Some(fields) = self.aggregates.remove(&key)
+            {
+                for register in fields {
+                    self.registers.release(register);
+                }
+            }
+        }
+    }
+
+    /// Answers the register one operand is read out of.
+    fn operand(
+        &mut self,
+        instruction: InstructionValue<'ctx>,
+        index: u32,
+        temporary: &mut Vec<u8>,
+    ) -> Result<u8> {
+        let Some(value) =
+            instruction.get_operand(index).and_then(|operand| operand.value())
+        else {
+            bail!(Unsupported, "an instruction names no operand {index}");
+        };
+        self.value(value, temporary)
+    }
+
+    /// Answers the register one value is read out of.
+    ///
+    /// `poison` and `undef` are values LLVM leaves wherever a path it proved
+    /// unreachable still has to name something -- the phis loop unrolling
+    /// writes are full of them. Any bit pattern refines them, so zero is one,
+    /// and refusing them would refuse every unrolled loop.
+    fn value(
+        &mut self,
+        value: BasicValueEnum<'ctx>,
+        temporary: &mut Vec<u8>,
+    ) -> Result<u8> {
+        let key = key_basic(value);
+        if let Some(register) = self.pinned.get(&key).copied() {
+            return Ok(register);
+        }
+        if let Some((offset, width, float)) = self.spilled.get(&key).copied() {
+            let opcode = if float {
+                float_load_opcode(64)?
+            } else {
+                match width {
+                    8 => Opcode::XLoad8U32O32,
+                    16 => Opcode::XLoad16LeU32O32,
+                    32 => Opcode::XLoad32LeO32,
+                    _ => Opcode::XLoad64LeO32,
+                }
+            };
+            let Ok(displacement) = i32::try_from(offset) else {
+                bail!(OutOfMemory, "a frame slot sits past the end of a frame");
+            };
+            let register = self.take()?;
+            temporary.push(register);
+            self.body.load(
+                opcode,
+                register,
+                STACK_POINTER as u8,
+                displacement,
+            )?;
+            return Ok(register);
+        }
+        if let Some(register) = self.registers.assigned.get(&key).copied() {
+            return Ok(register);
+        }
+        if let BasicValueEnum::IntValue(integer) = value
+            && integer.is_const()
+            && !integer.is_undef()
+            && !integer.is_poison()
+            && let Some(constant) = integer.get_sign_extended_constant()
+            && let Some(register) = self.constants.get(&constant).copied()
+        {
+            return Ok(register);
+        }
+        match value {
+            BasicValueEnum::IntValue(integer)
+                if integer.is_undef() || integer.is_poison() =>
+            {
+                let register = self.take()?;
+                temporary.push(register);
+                self.body.constant32(register, 0)?;
+                Ok(register)
+            }
+            BasicValueEnum::IntValue(integer) if integer.is_const() => {
+                let Some(constant) = integer.get_sign_extended_constant() else {
+                    let width = integer.get_type().get_bit_width();
+                    if width > 64 {
+                        bail!(
+                            Unsupported,
+                            "no PolyASM immediate is {width} bits wide"
+                        );
+                    }
+                    bail!(
+                        Unsupported,
+                        "a constant expression has no PolyASM spelling"
+                    );
+                };
+                let register = self.take()?;
+                temporary.push(register);
+                match i32::try_from(constant) {
+                    Ok(narrow) => self.body.constant32(register, narrow)?,
+                    Err(_) => self.body.constant64(register, constant)?,
+                }
+                Ok(register)
+            }
+            BasicValueEnum::PointerValue(pointer)
+                if pointer.is_null()
+                    || pointer.is_undef()
+                    || pointer.is_poison() =>
+            {
+                let register = self.take()?;
+                temporary.push(register);
+                self.body.constant32(register, 0)?;
+                Ok(register)
+            }
+            BasicValueEnum::FloatValue(float) if float.is_const() => {
+                let register = self.take()?;
+                temporary.push(register);
+                let Some((held, _)) = float.get_constant() else {
+                    bail!(Unsupported, "a floating constant is not constant");
+                };
+                match self.width(Some(float.get_type().into()))? {
+                    32 => {
+                        self.body.float32(register, (held as f32).to_bits())?
+                    }
+                    _ => self.body.float64(register, held.to_bits() as i64)?,
+                }
+                Ok(register)
+            }
+            BasicValueEnum::PointerValue(pointer)
+                if pointer.get_name().is_empty() =>
+            {
+                let (symbol, offset) = folded_address(pointer)?;
+                let register = self.take()?;
+                temporary.push(register);
+                let Some(symbol) = symbol else {
+                    self.body.constant64(register, offset)?;
+                    return Ok(register);
+                };
+                let named = crate::called_symbol(symbol.clone());
+                if let Some((Callee::Record(record), held)) =
+                    self.environment.callees.get(&named).cloned()
+                {
+                    self.body
+                        .address_of_record(register, record, held.as_str())?;
+                    return Ok(register);
+                }
+                let Some(placed) = self.environment.globals.get(&symbol) else {
+                    bail!(Unsupported, "{symbol} names no data object");
+                };
+                let index = placed.index;
+                let Ok(offset) = u32::try_from(offset) else {
+                    bail!(Unsupported, "a displacement is out of reach");
+                };
+                self.body
+                    .address_of(register, index, symbol.as_str(), offset)?;
+                Ok(register)
+            }
+            BasicValueEnum::PointerValue(pointer) => {
+                let name = pointer.get_name().to_string_lossy().into_owned();
+                let named = crate::called_symbol(name.clone());
+                if let Some((Callee::Record(record), symbol)) =
+                    self.environment.callees.get(&named).cloned()
+                {
+                    let register = self.take()?;
+                    temporary.push(register);
+                    self.body.address_of_record(
+                        register,
+                        record,
+                        symbol.as_str(),
+                    )?;
+                    return Ok(register);
+                }
+                let Some(placed) = self.environment.globals.get(&name) else {
+                    bail!(Unsupported, "{name} names no data object");
+                };
+                let index = placed.index;
+                let register = self.take()?;
+                temporary.push(register);
+                self.body.address_of(register, index, name.as_str(), 0)?;
+                Ok(register)
+            }
+            other => {
+                bail!(Unsupported, "no PolyASM register holds {other:?}")
+            }
+        }
+    }
+
+    /// Hands back every register a selection borrowed.
+    #[inline]
+    fn discard(&mut self, temporary: Vec<u8>) {
+        for register in temporary {
+            self.registers.release(register);
+        }
+    }
+
+    /// Answers one scalar's width, or nothing when it is not a scalar.
+    ///
+    /// This asks rather than refuses, so a caller with a fallback does not leave
+    /// a refusal in the log for something it went on to handle.
+    fn measure(&self, ty: BasicTypeEnum<'ctx>) -> Option<u32> {
+        match ty {
+            BasicTypeEnum::IntType(integer) => {
+                match integer.get_bit_width().max(8).next_power_of_two() {
+                    held if held > 64 => None,
+                    held => Some(held),
+                }
+            }
+            BasicTypeEnum::PointerType(_) => {
+                Some(self.environment.layout.get_pointer_byte_size(None) * 8)
+            }
+            BasicTypeEnum::FloatType(float) => {
+                match self.environment.layout.get_bit_size(&float) {
+                    32 => Some(32),
+                    64 => Some(64),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
+    /// Answers one scalar's width, refusing anything that is not one.
+    ///
+    /// The refusal carries its own call site, because the same message from
+    /// twelve callers says which type was wrong and not which question was.
+    /// That is what found a load of a wide integer reaching the scalar path.
+    #[track_caller]
+    fn width(&self, ty: Option<BasicTypeEnum<'ctx>>) -> Result<u32> {
+        match ty {
+            None => Ok(64),
+            Some(held) => match self.measure(held) {
+                Some(width) => Ok(width),
+                None => {
+                    let at = ::core::panic::Location::caller();
+                    bail!(
+                        Unsupported,
+                        "no PolyASM width for {held:?} at {}:{}",
+                        at.file(),
+                        at.line()
+                    )
+                }
+            },
+        }
+    }
+
+    /// Answers how far one index of the given type moves an address.
+    #[inline]
+    fn stride(&self, ty: BasicTypeEnum<'ctx>) -> Result<i64> {
+        let size = self.environment.layout.get_abi_size(&ty);
+        match i64::try_from(size) {
+            Err(_) => bail!(OutOfMemory, "a GEP stride is larger than an image"),
+            Ok(size) => Ok(size),
+        }
+    }
+
+    /// Answers how many bytes one frame slot of this type takes.
+    #[inline]
+    fn store_size(&self, ty: BasicTypeEnum<'ctx>) -> Result<u32> {
+        let size = self.environment.layout.get_store_size(&ty);
+        match u32::try_from(size) {
+            Err(_) => bail!(OutOfMemory, "a frame slot is larger than a frame"),
+            Ok(size) => Ok(size.max(1)),
+        }
+    }
+}
+
+/// Counts the phis one block begins with.
+fn phis(block: BasicBlock<'_>) -> usize {
+    block
+        .get_instructions()
+        .filter(|instruction| {
+            instruction.get_opcode() == InstructionOpcode::Phi
+        })
+        .count()
+}
+
+/// Whether one call names a marker the selection simply drops.
+fn transparent(instruction: InstructionValue<'_>) -> bool {
+    let arity = instruction.get_num_operands().saturating_sub(1);
+    let Some(BasicValueEnum::PointerValue(pointer)) = instruction
+        .get_operand(arity)
+        .and_then(|operand| operand.value())
+    else {
+        return false;
+    };
+    crate::is_transparent(&pointer.get_name().to_string_lossy())
+}
+
+/// Answers the identity one instruction's result is tracked by.
+fn key_value(instruction: InstructionValue<'_>) -> usize {
+    instruction.as_value_ref() as usize
+}
+
+/// Answers the identity one value is tracked by.
+fn key_basic(value: BasicValueEnum<'_>) -> usize {
+    value.as_value_ref() as usize
+}
+
+/// Answers the identity one block is tracked by.
+fn key_block(block: BasicBlock<'_>) -> usize {
+    block.as_mut_ptr() as usize
+}
+
+/// The immediate spelling one instruction was given.
+enum Immediate {
+    Byte(Opcode, u8),
+    Shift(Opcode, u8),
+    Signed(Opcode, i8),
+    Word(Opcode, u32),
+}
+
+/// Answers the constant one operand is, when it is one.
+fn literal(value: BasicValueEnum<'_>) -> Option<i64> {
+    let BasicValueEnum::IntValue(integer) = value else {
+        return None;
+    };
+    if !integer.is_const() || integer.is_undef() || integer.is_poison() {
+        return None;
+    }
+    integer.get_sign_extended_constant()
+}
+
+/// Answers how one constant fits inside the instruction reading it.
+fn immediate(
+    opcode: InstructionOpcode,
+    wide: bool,
+    constant: i64,
+) -> Option<Immediate> {
+    let negated = constant.checked_neg();
+    match opcode {
+        InstructionOpcode::Add => additive(
+            if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
+            if wide { Opcode::Xadd64U32 } else { Opcode::Xadd32U32 },
+            if wide { Opcode::Xsub64U8 } else { Opcode::Xsub32U8 },
+            if wide { Opcode::Xsub64U32 } else { Opcode::Xsub32U32 },
+            constant,
+            negated,
+        ),
+        InstructionOpcode::Sub => additive(
+            if wide { Opcode::Xsub64U8 } else { Opcode::Xsub32U8 },
+            if wide { Opcode::Xsub64U32 } else { Opcode::Xsub32U32 },
+            if wide { Opcode::Xadd64U8 } else { Opcode::Xadd32U8 },
+            if wide { Opcode::Xadd64U32 } else { Opcode::Xadd32U32 },
+            constant,
+            negated,
+        ),
+        InstructionOpcode::Mul => signed(
+            if wide { Opcode::Xmul64S8 } else { Opcode::Xmul32S8 },
+            if wide { Opcode::Xmul64S32 } else { Opcode::Xmul32S32 },
+            constant,
+        ),
+        InstructionOpcode::And => signed(
+            if wide { Opcode::Xband64S8 } else { Opcode::Xband32S8 },
+            if wide { Opcode::Xband64S32 } else { Opcode::Xband32S32 },
+            constant,
+        ),
+        InstructionOpcode::Or => signed(
+            if wide { Opcode::Xbor64S8 } else { Opcode::Xbor32S8 },
+            if wide { Opcode::Xbor64S32 } else { Opcode::Xbor32S32 },
+            constant,
+        ),
+        InstructionOpcode::Xor => signed(
+            if wide { Opcode::Xbxor64S8 } else { Opcode::Xbxor32S8 },
+            if wide { Opcode::Xbxor64S32 } else { Opcode::Xbxor32S32 },
+            constant,
+        ),
+        InstructionOpcode::Shl => shift(
+            if wide { Opcode::Xshl64U6 } else { Opcode::Xshl32U6 },
+            wide,
+            constant,
+        ),
+        InstructionOpcode::LShr => shift(
+            if wide { Opcode::Xshr64UU6 } else { Opcode::Xshr32UU6 },
+            wide,
+            constant,
+        ),
+        InstructionOpcode::AShr => shift(
+            if wide { Opcode::Xshr64SU6 } else { Opcode::Xshr32SU6 },
+            wide,
+            constant,
+        ),
+        _ => None,
+    }
+}
+
+/// Answers an addition or subtraction's immediate, trying the opposite
+/// direction when the magnitude does not fit this one.
+fn additive(
+    byte: Opcode,
+    word: Opcode,
+    opposite_byte: Opcode,
+    opposite_word: Opcode,
+    constant: i64,
+    negated: Option<i64>,
+) -> Option<Immediate> {
+    if let Ok(value) = u8::try_from(constant) {
+        return Some(Immediate::Byte(byte, value));
+    }
+    if let Ok(value) = u32::try_from(constant) {
+        return Some(Immediate::Word(word, value));
+    }
+    let negated = negated?;
+    if let Ok(value) = u8::try_from(negated) {
+        return Some(Immediate::Byte(opposite_byte, value));
+    }
+    let value = u32::try_from(negated).ok()?;
+    Some(Immediate::Word(opposite_word, value))
+}
+
+/// Answers a bitwise or multiplying immediate at whichever width holds it.
+fn signed(byte: Opcode, word: Opcode, constant: i64) -> Option<Immediate> {
+    if let Ok(value) = i8::try_from(constant) {
+        return Some(Immediate::Signed(byte, value));
+    }
+    let value = i32::try_from(constant).ok()?;
+    Some(Immediate::Word(word, value as u32))
+}
+
+/// Answers a shift's immediate when the amount is within the width.
+fn shift(opcode: Opcode, wide: bool, constant: i64) -> Option<Immediate> {
+    let limit = if wide { 64 } else { 32 };
+    let value = u8::try_from(constant).ok()?;
+    (value < limit).then_some(Immediate::Shift(opcode, value))
+}
+
+/// Answers the integer load one width is carried by.
+fn load_opcode(width: u32) -> Result<Opcode> {
+    match width {
+        8 => Ok(Opcode::XLoad8U32O32),
+        16 => Ok(Opcode::XLoad16LeU32O32),
+        32 => Ok(Opcode::XLoad32LeO32),
+        64 => Ok(Opcode::XLoad64LeO32),
+        other => bail!(Unsupported, "no {other}-bit PolyASM load"),
+    }
+}
+
+/// Answers the integer store one width is carried by.
+fn store_opcode(width: u32) -> Result<Opcode> {
+    match width {
+        8 => Ok(Opcode::XStore8O32),
+        16 => Ok(Opcode::XStore16LeO32),
+        32 => Ok(Opcode::XStore32LeO32),
+        64 => Ok(Opcode::XStore64LeO32),
+        other => bail!(Unsupported, "no {other}-bit PolyASM store"),
+    }
+}
+
+/// Answers the symbol and byte displacement one constant expression names.
+///
+/// LLVM leaves address arithmetic that folds to a constant as an expression
+/// rather than an instruction, so it never reaches the selection as work to
+/// do. Every one is a chain of casts over one symbol, which is a relocation
+/// and a displacement.
+fn folded_address(
+    pointer: PointerValue<'_>,
+) -> Result<(Option<String>, i64)> {
+    use ::llvm_sys::{
+        LLVMOpcode,
+        core::{
+            LLVMConstIntGetSExtValue, LLVMGetConstOpcode, LLVMGetNumOperands,
+            LLVMGetOperand, LLVMGetValueName2, LLVMIsAConstantExpr,
+            LLVMIsAConstantInt,
+        },
+    };
+
+    let mut held = pointer.as_value_ref();
+    let mut offset = 0_i64;
+    for _ in 0..crate::consts::LINK_DEPTH {
+        let mut len = 0;
+        // SAFETY: `held` belongs to the module this borrows, and the name
+        // it answers is read before either is dropped.
+        let name = unsafe { LLVMGetValueName2(held, &mut len) };
+        if !name.is_null() && len != 0 {
+            // SAFETY: LLVM answered a pointer to `len` bytes it owns.
+            let bytes =
+                unsafe { ::core::slice::from_raw_parts(name.cast(), len) };
+            let Ok(symbol) = ::core::str::from_utf8(bytes) else {
+                bail!(Unsupported, "a symbol is not text");
+            };
+            return Ok((Some(symbol.to_owned()), offset));
+        }
+        // SAFETY: the cast answers null rather than misreading a value of
+        // the wrong kind.
+        if !unsafe { LLVMIsAConstantInt(held) }.is_null() {
+            // SAFETY: the cast above proved this is a constant integer.
+            let literal = unsafe { LLVMConstIntGetSExtValue(held) };
+            let Some(offset) = offset.checked_add(literal) else {
+                bail!(Unsupported, "a folded address overflows");
+            };
+            return Ok((None, offset));
+        }
+        // SAFETY: the cast answers null rather than misreading a value of
+        // the wrong kind.
+        if unsafe { LLVMIsAConstantExpr(held) }.is_null() {
+            let printed = ::inkwell::values::AnyValue::print_to_string(
+                &pointer,
+            );
+            let shown = printed.to_str().unwrap_or("?");
+            bail!(Unsupported, "no PolyASM address folds {shown}");
+        }
+        // SAFETY: the cast above proved this is a constant expression.
+        let opcode = unsafe { LLVMGetConstOpcode(held) };
+        match opcode {
+            LLVMOpcode::LLVMGetElementPtr => {
+                // SAFETY: the value is a constant expression.
+                let arity = unsafe { LLVMGetNumOperands(held) };
+                if arity != 2 {
+                    bail!(
+                        Unsupported,
+                        "a folded address indexes {arity} deep"
+                    );
+                }
+                // SAFETY: the index is inside the count just read.
+                let index = unsafe { LLVMGetOperand(held, 1) };
+                // SAFETY: the cast answers null for a value of another kind.
+                if unsafe { LLVMIsAConstantInt(index) }.is_null() {
+                    bail!(Unsupported, "a folded address indexes by a value");
+                }
+                // SAFETY: the cast above proved this is a constant integer.
+                let step = unsafe { LLVMConstIntGetSExtValue(index) };
+                let Some(next) = offset.checked_add(step) else {
+                    bail!(Unsupported, "a folded address overflows");
+                };
+                offset = next;
+                // SAFETY: the index is inside the count just read.
+                held = unsafe { LLVMGetOperand(held, 0) };
+            }
+            LLVMOpcode::LLVMBitCast
+            | LLVMOpcode::LLVMIntToPtr
+            | LLVMOpcode::LLVMPtrToInt
+            | LLVMOpcode::LLVMAddrSpaceCast => {
+                // SAFETY: every one of these names exactly one operand.
+                held = unsafe { LLVMGetOperand(held, 0) };
+            }
+            other => {
+                bail!(Unsupported, "no PolyASM folds a constant {other:?}")
+            }
+        }
+    }
+    bail!(Unsupported, "a folded address is longer than the walk allows")
+}
+
+/// Whether one type lives in the floating bank.
+///
+/// PolyASM keeps integers and floats in separate register files addressed by
+/// the same field, so the opcode is what says which bank a register number
+/// means. The type decides the opcode, so it decides the bank.
+fn is_float(ty: BasicTypeEnum<'_>) -> bool {
+    matches!(ty, BasicTypeEnum::FloatType(_))
+}
+
+/// Whether one value lives in the floating bank.
+fn floating(value: BasicValueEnum<'_>) -> bool {
+    is_float(value.get_type())
+}
+
+/// Bytes one overflow argument occupies in the caller's frame.
+///
+
+/// Splits one flattened argument list between registers and the frame.
+///
+/// A call whose flattened arguments fit the window passes all of them in
+/// registers. One that does not passes the first `window - 1` in registers
+/// and, in the last register of the window, the address of a block in the
+/// caller's frame holding the rest in order at [`crate::consts::OVERFLOW_STRIDE`] each. A
+/// flattened value's fields stay adjacent because the flattening is what
+/// produced the order.
+///
+/// This is the whole convention, and both the call site and the body being
+/// entered read it from here, so neither can hold a different opinion of
+/// where the sixteenth argument lives.
+pub(crate) fn split(count: usize, window: usize) -> (usize, usize) {
+    if count <= window || window == 0 {
+        return (count, 0);
+    }
+    let carried = window - 1;
+    (carried, count - carried)
+}
+
+
+/// Answers the floating load one width is carried by.
+fn float_load_opcode(width: u32) -> Result<Opcode> {
+    match width {
+        32 => Ok(Opcode::Fload32LeO32),
+        64 => Ok(Opcode::Fload64LeO32),
+        other => bail!(Unsupported, "no {other}-bit PolyASM floating load"),
+    }
+}
+
+/// Answers the floating store one width is carried by.
+fn float_store_opcode(width: u32) -> Result<Opcode> {
+    match width {
+        32 => Ok(Opcode::Fstore32LeO32),
+        64 => Ok(Opcode::Fstore64LeO32),
+        other => bail!(Unsupported, "no {other}-bit PolyASM floating store"),
+    }
+}
+
+/// Answers the atomic spelling one width is accessed through.
+fn spelling(width: u32) -> Result<::polyasm_format::executable::AtomicSpelling> {
+    use ::polyasm_format::executable::AtomicSpelling;
+
+    match width {
+        8 => Ok(AtomicSpelling::I8),
+        16 => Ok(AtomicSpelling::I16Little),
+        32 => Ok(AtomicSpelling::I32Little),
+        64 => Ok(AtomicSpelling::I64Little),
+        other => bail!(Unsupported, "no {other}-bit PolyASM atomic"),
+    }
+}
+
+/// Answers the opcode one atomic operation and spelling name.
+///
+/// The atomic opcodes are one contiguous run of every operation crossed with
+/// every spelling, in that order, so the opcode is the run's first plus the
+/// pair's place in it. The stride is the number of spellings the ISA names,
+/// read from the enum rather than written down again here.
+fn atomic_opcode(
+    operation: ::polyasm_format::executable::AtomicOperation,
+    spelling: ::polyasm_format::executable::AtomicSpelling,
+) -> Result<Opcode> {
+    use ::polyasm_format::executable::{AtomicSpelling, FIRST_ATOMIC_OPCODE};
+
+    let stride = AtomicSpelling::I64Big as u16 + 1;
+    let index = (operation as u16)
+        .checked_mul(stride)
+        .and_then(|held| held.checked_add(spelling as u16));
+    let tag = index.and_then(|held| FIRST_ATOMIC_OPCODE.tag().checked_add(held));
+    match tag.and_then(Opcode::from_tag) {
+        Some(opcode) => Ok(opcode),
+        None => bail!(Unsupported, "no PolyASM atomic names {operation:?}"),
+    }
+}
+
+/// Answers which read-modify-write one instruction names.
+fn rmw_operation(
+    instruction: InstructionValue<'_>,
+) -> Option<::inkwell::AtomicRMWBinOp> {
+    use ::inkwell::AtomicRMWBinOp;
+    use ::llvm_sys::{LLVMAtomicRMWBinOp, core::LLVMGetAtomicRMWBinOp};
+
+    // SAFETY: the caller selects this only for an `atomicrmw`.
+    let held = unsafe { LLVMGetAtomicRMWBinOp(instruction.as_value_ref()) };
+    Some(match held {
+        LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpXchg => AtomicRMWBinOp::Xchg,
+        LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpAdd => AtomicRMWBinOp::Add,
+        LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpSub => AtomicRMWBinOp::Sub,
+        LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpAnd => AtomicRMWBinOp::And,
+        LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpNand => AtomicRMWBinOp::Nand,
+        LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpOr => AtomicRMWBinOp::Or,
+        LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpXor => AtomicRMWBinOp::Xor,
+        LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpMax => AtomicRMWBinOp::Max,
+        LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpMin => AtomicRMWBinOp::Min,
+        LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpUMax => AtomicRMWBinOp::UMax,
+        LLVMAtomicRMWBinOp::LLVMAtomicRMWBinOpUMin => AtomicRMWBinOp::UMin,
+        _ => return None,
+    })
+}
+
+/// Answers the two halves one wide integer constant is, when it has two.
+///
+/// The C API answers only the low word of a constant wider than sixty-four
+/// bits, so the high one is recovered by asking whether the constant is the
+/// one that widening the low word would produce. LLVM gives every equal
+/// constant the same identity, so that question answers exactly, and a
+/// constant that is neither widening is refused rather than truncated.
+fn wide_constant(integer: ::inkwell::values::IntValue<'_>) -> Option<(i64, i64)> {
+    use ::llvm_sys::core::{LLVMConstInt, LLVMConstIntGetZExtValue};
+
+    if integer.is_null() {
+        return Some((0, 0));
+    }
+    if !integer.is_const() {
+        return None;
+    }
+    let held = integer.as_value_ref();
+    let ty = integer.get_type().as_type_ref();
+    // SAFETY: the caller proved this is a constant integer.
+    let low = unsafe { LLVMConstIntGetZExtValue(held) };
+    // SAFETY: the type and value are this module's own.
+    if unsafe { LLVMConstInt(ty, low, 0) } == held {
+        return Some((low as i64, 0));
+    }
+    // SAFETY: the type and value are this module's own.
+    if unsafe { LLVMConstInt(ty, low, 1) } == held {
+        let high = if (low as i64) < 0 { -1 } else { 0 };
+        return Some((low as i64, high));
+    }
+    printed_halves(integer)
+}
+
+/// Answers the two halves of a constant too wide for the C API to hand back.
+///
+/// `LLVMConstIntGetZExtValue` truncates to sixty-four bits and the C API
+/// offers no second word, so the value is read from the one place LLVM does
+/// state it in full: its own printed form. Rust has a native hundred and
+/// twenty-eight bit integer to parse it into, so nothing here does arithmetic
+/// LLVM has not already done.
+fn printed_halves(
+    integer: ::inkwell::values::IntValue<'_>,
+) -> Option<(i64, i64)> {
+    use ::inkwell::values::AnyValue;
+
+    let printed = integer.print_to_string();
+    let text = printed.to_str().ok()?;
+    let digits = text.rsplit(' ').next()?;
+    let held: i128 = match digits.strip_prefix('-') {
+        Some(magnitude) => -(magnitude.parse::<i128>().ok()?),
+        None => digits.parse::<i128>().ok()?,
+    };
+    let bits = held as u128;
+    Some((bits as u64 as i64, (bits >> 64) as u64 as i64))
+}
+
+
+/// Answers the template one inline assembly callee carries, when it is one.
+///
+/// An empty template is a barrier rather than an instruction: it exists so
+/// that the optimizer cannot move work across it, and by the time a selection
+/// runs the pipeline that respected it has already finished. `black_box` is
+/// spelled this way, so every measurement loop in a guest goes through one.
+/// A non-empty template is real assembly and is refused rather than dropped.
+fn inline_assembly(pointer: PointerValue<'_>) -> Option<String> {
+    use ::llvm_sys::core::{LLVMGetInlineAsmAsmString, LLVMIsAInlineAsm};
+
+    let held = pointer.as_value_ref();
+    // SAFETY: the cast answers null rather than misreading a value of the
+    // wrong kind.
+    if unsafe { LLVMIsAInlineAsm(held) }.is_null() {
+        return None;
+    }
+    let mut len = 0;
+    // SAFETY: the cast above proved this is an inline assembly value, and the
+    // string it answers is owned by the module this borrows.
+    let text = unsafe { LLVMGetInlineAsmAsmString(held, &mut len) };
+    if text.is_null() {
+        return Some(String::new());
+    }
+    // SAFETY: LLVM answered a pointer to `len` bytes it owns.
+    let bytes = unsafe { ::core::slice::from_raw_parts(text.cast(), len) };
+    Some(String::from_utf8_lossy(bytes).into_owned())
+}

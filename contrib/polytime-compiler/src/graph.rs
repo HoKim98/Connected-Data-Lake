@@ -85,11 +85,24 @@ macro_rules! scalar_types {
             }
         }
 
-        impl From<::polyasm::ValueType> for ValueType {
+        impl TryFrom<::polyasm::ValueType> for ValueType {
+            type Error = crate::error::Error;
+
+            /// Refuses any PolyASM type this scalar IR cannot represent.
+            ///
+            /// PolyASM has vector types and this enum does not, so the
+            /// conversion is fallible: a total one would have to answer a
+            /// scalar for `V128`, which is a confident wrong answer rather
+            /// than a refusal.
             #[inline]
-            fn from(value: ::polyasm::ValueType) -> Self {
+            fn try_from(
+                value: ::polyasm::ValueType,
+            ) -> crate::error::Result<Self> {
                 match value {
-                    $(::polyasm::ValueType::$variant => Self::$variant),+
+                    $(::polyasm::ValueType::$variant => Ok(Self::$variant),)+
+                    _ => Err(crate::error::Error::new(
+                        crate::error::ErrorKind::UnsupportedValueType,
+                    )),
                 }
             }
         }

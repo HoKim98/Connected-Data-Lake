@@ -13,32 +13,7 @@ use crate::interchange::{
     verify_atomic,
 };
 
-const OPERATIONS: [AtomicOperation; 14] = [
-    AtomicOperation::Load,
-    AtomicOperation::Store,
-    AtomicOperation::CompareAndSwap,
-    AtomicOperation::Add,
-    AtomicOperation::Sub,
-    AtomicOperation::And,
-    AtomicOperation::Nand,
-    AtomicOperation::Or,
-    AtomicOperation::Xor,
-    AtomicOperation::Exchange,
-    AtomicOperation::SignedMin,
-    AtomicOperation::SignedMax,
-    AtomicOperation::UnsignedMin,
-    AtomicOperation::UnsignedMax,
-];
-
-const SPELLINGS: [AtomicSpelling; 7] = [
-    AtomicSpelling::I8,
-    AtomicSpelling::I16Little,
-    AtomicSpelling::I16Big,
-    AtomicSpelling::I32Little,
-    AtomicSpelling::I32Big,
-    AtomicSpelling::I64Little,
-    AtomicSpelling::I64Big,
-];
+use crate::consts::{OPERATIONS, SPELLINGS};
 
 fn access(
     operation: AtomicOperation,

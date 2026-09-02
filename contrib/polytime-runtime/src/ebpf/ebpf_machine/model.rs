@@ -1,13 +1,10 @@
 use crate::hybrid::RegionContext;
 
-pub(super) const MAX_INSTRUCTIONS: usize = 4_096;
-pub(super) const MAX_CALL_DEPTH: usize = 8;
-pub(super) const MAX_EXECUTED_INSTRUCTIONS: usize = 1_000_000;
-pub(super) const NUM_REGISTERS: usize = 11;
-pub(super) const STACK_BYTES: usize = 512;
-pub(super) const STACK_STORAGE_BYTES: usize = STACK_BYTES * MAX_CALL_DEPTH;
-pub(super) const GUEST_BASE: u64 = 0x0000_0001_0000_0000;
-pub(super) const STACK_BASE: u64 = 0x4000_0000_0000_0000;
+pub(super) use crate::consts::{
+    GUEST_BASE, MAX_CALL_DEPTH, MAX_EXECUTED_INSTRUCTIONS,
+    MAX_INSTRUCTIONS, NUM_REGISTERS, STACK_BASE, STACK_BYTES,
+    STACK_STORAGE_BYTES,
+};
 
 pub(in crate::ebpf) struct Machine<'code, 'context> {
     pub(crate) block: u32,

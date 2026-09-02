@@ -31,10 +31,10 @@ clap = { version = "=4.6", default-features = false, features = [
     "unicode",
     "usage",
 ] }
-polytime-host = { path = "../../polytime-host", default-features = false, optional = true, features = [
+polytime-host = { workspace = true, optional = true, features = [
     "host-linux",
 ] }
-polytime-runtime = { path = "../../polytime-runtime", default-features = false, optional = true, features = [
+polytime-runtime = { workspace = true, optional = true, features = [
     "compiler-cranelift",
     "runtime-portable",
 ] }

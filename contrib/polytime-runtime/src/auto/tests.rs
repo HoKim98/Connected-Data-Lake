@@ -25,10 +25,11 @@ use crate::{
 
 use super::*;
 
+use crate::consts::{DESELECTED_EXACT_NS, PAPER_OFFLOAD_ELAPSED_NS};
+
 fn test_device_runtime_fingerprint() -> ModuleId {
     ModuleId::new("auto-test-device-runtime").expect("valid runtime name")
 }
-const DESELECTED_EXACT_NS: u64 = 1_000_000;
 
 fn scope_explicit_function(function: &mut Function, root_capabilities: u32) {
     function.always_scopes_mut().clear();

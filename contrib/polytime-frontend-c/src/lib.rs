@@ -1,0 +1,66 @@
+//! The C and C++ frontends for PolyASM.
+//!
+//! # What a frontend is here
+//!
+//! `source -> IR -> target`, and the arrow in the middle is
+//! [`::polyasm_format::ir::Program`]. This crate reads C or C++ and builds
+//! [`CIr`], which implements that trait; it emits no bytes, allocates no
+//! target register and knows no machine. What it does own is the part of the
+//! problem that is genuinely a frontend's: mapping a C object onto PolyASM's
+//! register set and frame, and mapping a C operator onto PolyASM's
+//! instruction vocabulary.
+//!
+//! # Why clang parses and this crate lowers
+//!
+//! C++ is not a language a frontend can usefully re-parse. Overload
+//! resolution, template instantiation, implicit conversion sequences, record
+//! layout, name mangling and constant folding are the language, and clang has
+//! already done all of them by the time it answers an AST. So [`clang`]
+//! reads that AST through the index API -- opened at run time from
+//! [`Options::libclang`], never linked -- and [`lower`] turns it into
+//! [`CIr`]. Nothing between the two is a second model of C: a type's width
+//! is `clang_Type_getSizeOf`, a field's offset is
+//! `clang_Cursor_getOffsetOfField`, and `sizeof` is `clang_Cursor_Evaluate`.
+//!
+//! # The two frontends
+//!
+//! [`CFrontend`] and [`CxxFrontend`] differ in one thing: which language
+//! clang is told to read the buffer as, and which standard. They share every
+//! other line, because C is the subset of C++ this lowering already handles
+//! and the constructs C++ adds -- namespaces, overloads, references,
+//! non-virtual member functions, templates -- reduce to constructs C already
+//! had once clang has resolved them.
+//!
+//! # What is refused
+//!
+//! A frontend that guesses is worse than one that says no, so anything with
+//! no PolyASM spelling is refused at the site that wrote it, with the line:
+//! a virtual call, an exception, an aggregate passed or returned by value, a
+//! bit-field, a `long double`, a vector type, and an indirect call.
+
+#![no_std]
+
+extern crate alloc;
+extern crate std;
+
+mod consts;
+
+pub mod clang;
+pub mod frontend;
+pub mod global;
+pub mod ir;
+pub mod layout;
+pub mod lower;
+pub mod options;
+pub mod shape;
+
+pub use ::polyasm_format::ir::{Program, Record, Step};
+pub use ::wasm_direct_core::result::Result;
+
+pub use self::{
+    consts::{LANGUAGE_C, LANGUAGE_CXX},
+    frontend::{CFrontend, CxxFrontend, Frontend, Language},
+    ir::{Body, CIr, Site},
+    options::Options,
+    shape::Shape,
+};

@@ -1,0 +1,83 @@
+//! The machine WebAssembly is.
+//!
+//! A [`Machine`] is where a directive stops being a decision and becomes an
+//! instruction. This one's metal is an engine's: [`WasmMachine`] implements
+//! `open`, `close` and the whole `emit_*` family by writing the WebAssembly
+//! bytes each directive asks for, and [`WasmMachine::module`] lays every
+//! opened record out as one module an embedder can instantiate.
+//!
+//! # It is the target that is furthest from a register machine
+//!
+//! Every other machine in this tree writes instructions that name registers
+//! and jump to addresses. WebAssembly does neither, and two decisions follow
+//! that nothing else in the tree has to make.
+//!
+//! The register file is module globals. WebAssembly's locals belong to one
+//! function, and a PolyASM call passes its arguments and its answer in
+//! registers, so a file held in locals would be marshalled at every call and a
+//! file held in globals is the PolyASM calling convention spelled exactly.
+//! There are two banks, integer and float, because PolyASM names two and the
+//! trait carries one -- which bank a register belongs to is read from the
+//! opcode.
+//!
+//! A transfer is a dispatch. WebAssembly has no branch to an arbitrary
+//! instruction; it has structured blocks a branch may only leave. A record
+//! whose steps transfer is therefore written as a `loop` around a `br_table`
+//! over the segments between its landings. That spells any control flow a
+//! record can have and costs a store, a branch and a table lookup where a
+//! native machine spends one jump. A record with no landing pays none of it.
+//!
+//! # What it cannot be asked for
+//!
+//! Each of these is a property of the target rather than a gap here, and each
+//! is stated in [`Machine::capabilities`] before it is met in an emission.
+//!
+//! * There is no vector step: `simd128` is a proposal, and a module naming a
+//!   `v128` instruction is refused whole by an engine without it.
+//! * There is no atomic step and no fence, because without the threads
+//!   proposal nothing runs beside the module.
+//! * There is no fused compare and branch: `br_if` reads a condition another
+//!   instruction produced.
+//! * There is no held register, because there are no registers.
+//! * There is no memory compare, though there is a memory copy and a memory
+//!   fill, each one instruction.
+//! * There is no reachable return address and no program counter, so the
+//!   PolyASM steps that read one cannot be spelled at all.
+//!
+//! # It allocates nothing
+//!
+//! A machine may be hardware, and hardware has no heap. Every buffer is a
+//! const-generic array the caller sized and the module is written into a slice
+//! the caller lends. There is no `extern crate alloc` here and nothing in the
+//! [`Machine`] implementation reaches for a heap, a `Vec` or a `String`.
+//!
+//! The crate does name `std`, and for exactly one reason: the policy is a
+//! `clap` struct, as every policy in this tree is, and `clap`'s derive spells
+//! `std` paths. Nothing outside [`options`] touches it.
+//!
+//! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
+//! Anything said is said through `tracing`, behind the `tracing` and
+//! `tracing-debug` features. Nothing here prints.
+
+#![no_std]
+
+extern crate std;
+
+pub mod consts;
+pub mod global;
+
+pub mod emit;
+pub mod leb;
+pub mod module;
+pub mod options;
+
+pub use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
+
+pub use self::{
+    consts::{
+        ADDRESS_BITS, LINEAR_BYTES, NO_STEP, PADDED_LEB_BYTES, PAGE_BYTES,
+        STACK_BASE, STACK_BYTES, WIDE_ADDRESS_BITS,
+    },
+    emit::{Fixup, Opened, WasmMachine},
+    options::WasmMachineOptions,
+};

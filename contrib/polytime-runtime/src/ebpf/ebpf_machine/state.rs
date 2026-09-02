@@ -8,6 +8,7 @@ impl<'code, 'context> Machine<'code, 'context> {
         Error::new(kind, u32::MAX, pc as u32)
     }
 
+    #[inline]
     pub(super) fn read(&self, register: u8, pc: usize) -> Result<u64> {
         let register = usize::from(register);
         if register >= NUM_REGISTERS || !self.initialized[register] {

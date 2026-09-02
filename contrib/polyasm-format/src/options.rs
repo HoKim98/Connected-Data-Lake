@@ -10,8 +10,7 @@ extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
 
-/// How many bytes of fixed heap an image is linked with when nothing says.
-pub const DEFAULT_HEAP_BYTES: u64 = 16 * 1024 * 1024;
+pub use crate::consts::DEFAULT_HEAP_BYTES;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(::clap::Parser))]
@@ -61,6 +60,7 @@ pub struct BuildOptions {
 }
 
 impl Default for BuildOptions {
+    #[inline]
     fn default() -> Self {
         Self {
             heap_bytes: None,
@@ -72,6 +72,7 @@ impl Default for BuildOptions {
 
 #[cfg(feature = "clap")]
 impl BuildOptions {
+    #[inline]
     pub fn from_env() -> Self {
         <Self as ::clap::Parser>::parse_from([env!("CARGO_PKG_NAME")])
     }

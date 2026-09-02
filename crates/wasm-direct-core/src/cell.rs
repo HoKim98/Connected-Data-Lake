@@ -11,6 +11,7 @@ pub(crate) struct GlobalCell<T> {
 
 impl<T> GlobalCell<T> {
     /// Creates an uninitialized [`GlobalCell`].
+    #[inline]
     pub(crate) const fn uninit() -> Self {
         Self {
             cell: SyncUnsafeCell::new(mem::MaybeUninit::uninit()),
@@ -29,6 +30,7 @@ impl<T> GlobalCell<T> {
     /// `Unexpected Behavior (UB)`.
     ///
     /// We strongly recommend protecting access via a `Guard` object.
+    #[inline]
     pub(crate) unsafe fn assume_init(&self, value: T) {
         let state = self.cell.get();
         unsafe {

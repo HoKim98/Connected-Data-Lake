@@ -1,0 +1,91 @@
+[package]
+name = "polytime-cli"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = ["Cargo.toml", "build.rs", "src/**/*.rs"]
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+# See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
+
+[features]
+default = []
+std = []
+
+compiler-cranelift = ["polytime-runtime/compiler-cranelift"]
+
+host-linux = ["polytime-runtime/host-linux"]
+host-pinned-memory = ["polytime-runtime/host-pinned-memory"]
+
+runtime-interpreter = ["polytime-runtime/runtime-interpreter"]
+runtime-jit = ["polytime-runtime/runtime-jit"]
+
+tracing = [
+    "dep:tracing",
+    "polyasm-format/tracing",
+    "polyasm/tracing",
+    "polytime-frontend/tracing",
+    "polytime-runtime/tracing",
+    "wasm-direct-core/tracing",
+]
+tracing-debug = [
+    "tracing",
+    "polyasm-format/tracing-debug",
+    "polyasm/tracing-debug",
+    "polytime-frontend/tracing-debug",
+    "polytime-runtime/tracing-debug",
+    "wasm-direct-core/tracing-debug",
+]
+
+[dependencies]
+polyasm = { workspace = true }
+polytime-compiler = { workspace = true, features = ["cranelift-cross"] }
+polyasm-format = { workspace = true }
+polytime-frontend = { workspace = true }
+polytime-runtime = { workspace = true }
+tracing = { workspace = true, optional = true }
+wasm-direct-core = { workspace = true, features = [
+    "alloc",
+    "foreign-lang-items",
+] }
+
+[[bin]]
+name = "polytime"
+path = "src/main.rs"
+required-features = ["host-linux", "host-pinned-memory", "runtime-jit"]
+
+[[test]]
+name = "cargo_recovery"
+path = "tests/cargo_recovery/mod.rs"
+required-features = ["host-linux", "host-pinned-memory", "runtime-jit"]
+
+[[test]]
+name = "polytime"
+path = "tests/polytime.rs"
+required-features = ["host-linux", "host-pinned-memory", "runtime-jit"]
+
+[[test]]
+name = "tier1"
+path = "tests/tier1.rs"
+required-features = ["host-linux", "host-pinned-memory", "runtime-jit"]
+
+[[test]]
+name = "tier2"
+path = "tests/tier2.rs"
+required-features = ["host-linux", "host-pinned-memory", "runtime-jit"]
+
+[[test]]
+name = "toolchain_entry"
+path = "tests/toolchain_entry.rs"
+required-features = ["host-linux", "host-pinned-memory", "runtime-jit"]

@@ -1,0 +1,143 @@
+//! Every tuning choice this frontend makes, named once.
+//!
+//! Nothing in the lowering spells a threshold, a width or a register number
+//! as a literal: each one is a field here, each field has a long flag, an
+//! environment variable and a default, and [`Options::default`] is the
+//! parser's own answer for an empty command line so the default is stated
+//! exactly once.
+
+use ::alloc::string::String;
+use ::clap::Parser;
+
+/// The tuning choices one Cranelift translation is made under.
+#[derive(Clone, Debug, Parser)]
+#[command(name = "polytime-frontend-cranelift")]
+pub struct Options {
+    /// The Cranelift ISA whose mid-end pipeline the raised IR is optimized
+    /// under.
+    #[arg(
+        long = "cranelift-isa",
+        env = "POLYTIME_CRANELIFT_ISA",
+        default_value = crate::consts::ISA
+    )]
+    pub isa: String,
+
+    /// The Cranelift optimization level the mid-end runs at.
+    #[arg(
+        long = "cranelift-opt-level",
+        env = "POLYTIME_CRANELIFT_OPT_LEVEL",
+        default_value = crate::consts::OPT_LEVEL
+    )]
+    pub opt_level: String,
+
+    /// Whether Cranelift's own IR verifier runs over the raised function.
+    #[arg(
+        long = "cranelift-verifier",
+        env = "POLYTIME_CRANELIFT_VERIFIER",
+        default_value_t = crate::consts::VERIFIER
+    )]
+    pub verifier: bool,
+
+    /// Whether the ISA is asked for a stack probe on entry.
+    #[arg(
+        long = "cranelift-probestack",
+        env = "POLYTIME_CRANELIFT_PROBESTACK",
+        default_value_t = crate::consts::PROBESTACK
+    )]
+    pub probestack: bool,
+
+    /// The record index the emitted image is entered at.
+    #[arg(
+        long = "cranelift-entry-record",
+        env = "POLYTIME_CRANELIFT_ENTRY_RECORD",
+        default_value_t = crate::consts::ENTRY_RECORD
+    )]
+    pub entry_record: u32,
+
+    /// How many guest pages the emitted container declares.
+    ///
+    /// The header carries this and a loader reads it before any record runs,
+    /// so it is a translation-time choice rather than something the runtime
+    /// can settle afterwards.
+    #[arg(
+        long = "cranelift-memory-pages",
+        env = "POLYTIME_CRANELIFT_MEMORY_PAGES",
+        default_value_t = crate::consts::MEMORY_PAGES
+    )]
+    pub memory_pages: u32,
+
+    /// The alignment every emitted record declares.
+    #[arg(
+        long = "cranelift-record-alignment",
+        env = "POLYTIME_CRANELIFT_RECORD_ALIGNMENT",
+        default_value_t = crate::consts::RECORD_ALIGNMENT
+    )]
+    pub record_alignment: u32,
+
+    /// Bytes moved by one lowered word copy.
+    #[arg(
+        long = "cranelift-copy-word-bytes",
+        env = "POLYTIME_CRANELIFT_COPY_WORD_BYTES",
+        default_value_t = crate::consts::COPY_WORD_BYTES
+    )]
+    pub copy_word_bytes: u32,
+
+    /// The largest repeat count still raised as straight-line IR.
+    ///
+    /// A repeat above this is raised as a loop, so the record's length stops
+    /// following its trip count.
+    #[arg(
+        long = "cranelift-unroll-limit",
+        env = "POLYTIME_CRANELIFT_UNROLL_LIMIT",
+        default_value_t = crate::consts::UNROLL_LIMIT
+    )]
+    pub unroll_limit: u64,
+
+    /// The register one record answers its result in, and passes its first
+    /// argument in.
+    #[arg(
+        long = "cranelift-result-register",
+        env = "POLYTIME_CRANELIFT_RESULT_REGISTER",
+        default_value_t = crate::consts::RESULT_REGISTER
+    )]
+    pub result_register: u8,
+
+    /// How many registers at the top of the file the lowering keeps back.
+    ///
+    /// The topmost breaks a cycle between two edge moves and the one beneath
+    /// it carries an immediate a PolyASM spelling wants in a register, so a
+    /// record that needs neither still never allocates over them.
+    #[arg(
+        long = "cranelift-scratch-registers",
+        env = "POLYTIME_CRANELIFT_SCRATCH_REGISTERS",
+        default_value_t = crate::consts::SCRATCH_REGISTERS
+    )]
+    pub scratch_registers: u8,
+
+    /// The alias region every guest access is lowered into.
+    ///
+    /// Cranelift's alias analysis forwards a load only from a store it can
+    /// prove reached it, and what it may prove is decided by the region an
+    /// access names.
+    #[arg(
+        long = "cranelift-alias-region",
+        env = "POLYTIME_CRANELIFT_ALIAS_REGION",
+        default_value = crate::consts::ALIAS_REGION
+    )]
+    pub alias_region: String,
+
+    /// Whether a guest access is lowered as one the machine may not trap on.
+    #[arg(
+        long = "cranelift-notrap-accesses",
+        env = "POLYTIME_CRANELIFT_NOTRAP_ACCESSES",
+        default_value_t = crate::consts::NOTRAP_ACCESSES
+    )]
+    pub notrap_accesses: bool,
+}
+
+impl Default for Options {
+    #[inline]
+    fn default() -> Self {
+        Self::parse_from([env!("CARGO_PKG_NAME")])
+    }
+}

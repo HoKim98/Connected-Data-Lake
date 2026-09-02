@@ -111,6 +111,7 @@ pub enum Value {
 }
 
 impl fmt::Debug for Value {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Null => "null".fmt(f),
@@ -122,6 +123,7 @@ impl fmt::Debug for Value {
 }
 
 impl fmt::Display for Value {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Null => "null".fmt(f),
@@ -207,10 +209,12 @@ macro_rules! impl_atomic_integer_deserialize {
 impl de::Visitor<'_> for ValueVisitor {
     type Value = Value;
 
+    #[inline]
     fn expecting(&self, formatter: &mut fmt::Formatter) -> fmt::Result {
         formatter.write_str("a map object")
     }
 
+    #[inline]
     fn visit_none<E>(self) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -218,6 +222,7 @@ impl de::Visitor<'_> for ValueVisitor {
         Ok(Value::Null)
     }
 
+    #[inline]
     fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -235,6 +240,7 @@ impl de::Visitor<'_> for ValueVisitor {
     impl_atomic_integer_deserialize!(u32 => visit_u32);
     impl_atomic_integer_deserialize!(u64 => visit_u64);
 
+    #[inline]
     fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -242,6 +248,7 @@ impl de::Visitor<'_> for ValueVisitor {
         Ok(Value::String(v.into()))
     }
 
+    #[inline]
     fn visit_string<E>(self, v: String) -> Result<Self::Value, E>
     where
         E: de::Error,
@@ -278,6 +285,7 @@ impl fmt::Debug for Number {
 }
 
 impl fmt::Display for Number {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Number::Fixed(v) => v.fmt(f),

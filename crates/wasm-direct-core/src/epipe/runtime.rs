@@ -191,6 +191,7 @@ where
     ///
     /// Panics if runtime-state allocation fails. Guest-controlled construction
     /// uses [`Self::try_new`], which returns a typed error instead.
+    #[inline]
     pub fn new(
         graph: G,
         elements: E,
@@ -549,6 +550,7 @@ impl<U> TryDefault for EPipeBuilder<U>
 where
     U: BigPrimitive + 'static,
 {
+    #[inline]
     fn try_default() -> Result<Self> {
         #[allow(unused_mut)]
         let mut this = Self::try_empty()?;
@@ -610,6 +612,7 @@ impl<U> EPipeBuilder<U> {
         self.register_dyn(Box::new(builder))
     }
 
+    #[inline]
     fn register_dyn(&mut self, builder: Box<dyn ElementBuilder<U>>) {
         let name = builder.name().into();
         self.builders.insert(name, builder);
@@ -630,6 +633,7 @@ impl<U> TryDefault for EPipeInterpreter<U>
 where
     U: BigPrimitive + 'static,
 {
+    #[inline]
     fn try_default() -> Result<Self> {
         Ok(Self {
             builder: EPipeBuilder::try_default()?,
@@ -638,6 +642,7 @@ where
         })
     }
 
+    #[inline]
     fn try_empty() -> Result<Self> {
         Ok(Self {
             builder: EPipeBuilder::try_empty()?,
@@ -646,6 +651,7 @@ where
         })
     }
 
+    #[inline]
     fn try_full() -> Result<Self> {
         Ok(Self {
             builder: EPipeBuilder::try_full()?,
@@ -689,6 +695,7 @@ impl<U> EPipeInterpreter<U> {
     }
 
     /// Creates a new [`EPipeInterpreter`] with given `builder`.
+    #[inline]
     pub fn new(builder: EPipeBuilder<U>) -> Self {
         Self {
             builder,
@@ -927,6 +934,7 @@ pub(super) mod tests {
     where
         U: BigPrimitive + ShortPrimitive,
     {
+        #[inline]
         fn instantiate(
             &self,
             args: Value,
@@ -957,6 +965,7 @@ pub(super) mod tests {
     where
         U: Primitive,
     {
+        #[inline]
         fn feed(
             self: Pin<&mut Self>,
             index: U,
@@ -1038,6 +1047,7 @@ pub(super) mod tests {
     where
         U: BigPrimitive + ShortPrimitive,
     {
+        #[inline]
         fn instantiate(
             &self,
             args: Value,
@@ -1070,6 +1080,7 @@ pub(super) mod tests {
     where
         U: Primitive,
     {
+        #[inline]
         fn feed(
             self: Pin<&mut Self>,
             index: U,
@@ -1149,6 +1160,7 @@ pub(super) mod tests {
     where
         U: BigPrimitive + ShortPrimitive,
     {
+        #[inline]
         fn instantiate(
             &self,
             args: Value,
@@ -1181,6 +1193,7 @@ pub(super) mod tests {
     where
         U: Primitive,
     {
+        #[inline]
         fn feed(
             mut self: Pin<&mut Self>,
             index: U,
@@ -1208,6 +1221,7 @@ pub(super) mod tests {
     impl Future for DelayElement {
         type Output = Result<ElementResult>;
 
+        #[inline]
         fn poll(
             mut self: Pin<&mut Self>,
             cx: &mut Context<'_>,
@@ -1267,6 +1281,7 @@ pub(super) mod tests {
     where
         U: Primitive,
     {
+        #[inline]
         fn instantiate(
             &self,
             args: Value,
@@ -1301,6 +1316,7 @@ pub(super) mod tests {
     where
         U: Primitive,
     {
+        #[inline]
         fn feed(
             mut self: Pin<&mut Self>,
             index: U,
@@ -1327,6 +1343,7 @@ pub(super) mod tests {
     impl Future for CountElement {
         type Output = Result<ElementResult>;
 
+        #[inline]
         fn poll(
             mut self: Pin<&mut Self>,
             cx: &mut Context<'_>,
@@ -1345,6 +1362,7 @@ pub(super) mod tests {
     }
 
     impl Drop for CountElement {
+        #[inline]
         fn drop(&mut self) {
             let &mut Self {
                 src: _,

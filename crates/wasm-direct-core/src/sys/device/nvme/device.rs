@@ -114,6 +114,7 @@ impl<T> fmt::Debug for NvmeDeviceContext<T>
 where
     T: Device + fmt::Debug,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NvmeDeviceContext")
             .field("buf", &self.buf)
@@ -252,6 +253,7 @@ impl<T> fmt::Debug for NvmeDeviceInner<T>
 where
     T: Device + fmt::Debug,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.ctx.try_lock() {
             Some(ctx) => (*ctx).fmt(f),
@@ -585,6 +587,7 @@ where
         ctx.identify().await.copied()
     }
 
+    #[inline]
     pub async fn namespace(
         &self,
         nsid: u32,
@@ -621,6 +624,7 @@ impl<T> fmt::Debug for NvmeQueue<T>
 where
     T: Device,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NvmeQueue")
             .field("namespaces", &self.namespaces)
@@ -773,6 +777,7 @@ where
     ///
     /// The buffer should be large enough to load/store **ALL** blocks.
     /// The submission queue should not be full.
+    #[inline]
     pub unsafe fn request_io_unchecked(
         &mut self,
         opcode: super::squeue::NvmeCommandOpcode,
@@ -819,6 +824,7 @@ where
     /// # Safety
     ///
     /// The buffer should be large enough to load/store **ALL** blocks.
+    #[inline]
     pub async unsafe fn submit_io_unchecked(
         &mut self,
         opcode: super::squeue::NvmeCommandOpcode,
@@ -966,6 +972,7 @@ impl<T> Drop for NvmeQueue<T>
 where
     T: Device,
 {
+    #[inline]
     fn drop(&mut self) {
         #[cfg(debug_assertions)]
         if self.is_active {

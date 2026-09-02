@@ -2,6 +2,7 @@
 impl ::criterion::async_executor::AsyncExecutor
     for crate::runtime::LocalRuntime
 {
+    #[inline]
     fn block_on<T>(&self, future: impl Future<Output = T>) -> T {
         self.block_on(future)
     }
@@ -11,6 +12,7 @@ impl ::criterion::async_executor::AsyncExecutor
 impl ::criterion::async_executor::AsyncExecutor
     for &crate::runtime::LocalRuntime
 {
+    #[inline]
     fn block_on<T>(&self, future: impl Future<Output = T>) -> T {
         (*self).block_on(future)
     }

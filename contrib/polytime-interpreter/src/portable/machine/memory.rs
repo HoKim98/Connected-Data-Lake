@@ -148,6 +148,7 @@ where
     /// as the allocation bound. Returning the raw offset only after this
     /// second check keeps `g32` out of the private-stack namespace without a
     /// virtual-base tag that could alias a raw offset on a 32-bit host.
+    #[inline]
     fn linear_address(
         &self,
         offset: u64,
@@ -159,6 +160,7 @@ where
         Ok(offset)
     }
 
+    #[inline]
     fn offset_address(
         &self,
         instruction: &Instruction,
@@ -175,6 +177,7 @@ where
     /// A single-precision destination is written the one way a
     /// single-precision value is ever written, so a narrow load and a narrow
     /// constant leave the register alike.
+    #[inline]
     fn extend_float(&mut self, register: u8, len: usize, value: u64) {
         if len == FLOAT32_BYTES {
             self.set_float_bits32(register, value as u32);
@@ -184,6 +187,7 @@ where
     }
 
     /// Reads the float bank at the width one store names.
+    #[inline]
     fn float_operand(&self, register: u8, len: usize) -> u64 {
         if len == FLOAT32_BYTES {
             u64::from(self.float_bits32(register))

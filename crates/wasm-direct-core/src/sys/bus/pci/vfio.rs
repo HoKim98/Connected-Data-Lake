@@ -115,6 +115,7 @@ pub(super) struct VfioRegionInfo {
 }
 
 impl fmt::Debug for VfioRegionInfo {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("VfioRegionInfo")
             .field("flags", &self.flags)
@@ -321,6 +322,7 @@ impl VfioDevice {
     }
 
     /// Returns the device [fd::RawFd].
+    #[inline]
     pub(super) fn device_fd(&self) -> fd::RawFd {
         self.device.as_raw_fd()
     }

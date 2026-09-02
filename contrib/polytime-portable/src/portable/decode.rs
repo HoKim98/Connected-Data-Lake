@@ -3,7 +3,10 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use polyasm_format::{
-    executable::{self, AbiParam, AtomicOperation, Opcode, OperandLayout},
+    executable::{
+        self, AbiParam, AtomicOperation, Opcode, OperandLayout,
+        PACKED_REGISTER_BITS, PACKED_REGISTER_MASK,
+    },
     syscall::{self, Id},
 };
 
@@ -12,12 +15,15 @@ use crate::{
     portable::link::RawFunction,
 };
 
-/// The absent slot in every resolved control-transfer index.
-///
-/// A transfer that names no decoded instruction keeps this value, and the
-/// fetch that consumes it fails exactly where the pre-resolution binary
-/// search returned `None`.
-pub const NO_INDEX: u32 = u32::MAX;
+use polyasm_format::{
+    error::{Error as FormatError, ErrorKind as FormatErrorKind},
+    ir::{Program as IrProgram, Record as IrRecord, Step as IrStep},
+    result::Result as FormatResult,
+};
+
+use crate::consts::BUCKET_SHIFT;
+use crate::portable::abi::REGISTER_SET_WIDTH;
+pub use crate::consts::NO_INDEX;
 
 #[derive(Clone, Debug)]
 pub struct Instruction {
@@ -94,13 +100,6 @@ pub struct Function {
 /// once, in [`decode`] -- so one binary search over it answers exactly what
 /// the per-function search nested inside a per-function search answered, and
 /// every transfer whose target is known at decode time never performs it.
-/// Program counter bits one bucket of [`Program::buckets`] covers.
-///
-/// A PolyASM instruction occupies a handful of bytes, so a bucket this wide
-/// holds a few instructions: the index answers where to start reading and the
-/// flat vector answers the rest by walking forward over adjacent memory.
-const BUCKET_SHIFT: u32 = 6;
-
 #[derive(Clone, Debug)]
 pub struct Program {
     /// For each `pc >> BUCKET_SHIFT`, the first instruction index whose
@@ -261,6 +260,12 @@ pub const fn secondary_index(opcode: Opcode) -> Option<u32> {
     }
 }
 
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "decode_program",
+    level = tracing::Level::INFO,
+    skip(functions),
+    err(Display),
+))]
 pub fn decode(functions: &[RawFunction]) -> Result<Program> {
     let mut decoded = Vec::new();
     decoded
@@ -762,9 +767,9 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
 
 fn packed_registers(bits: u16) -> [u8; 6] {
     [
-        (bits & 0x1f) as u8,
-        ((bits >> 5) & 0x1f) as u8,
-        ((bits >> 10) & 0x1f) as u8,
+        (bits & PACKED_REGISTER_MASK) as u8,
+        ((bits >> PACKED_REGISTER_BITS) & PACKED_REGISTER_MASK) as u8,
+        ((bits >> (2 * PACKED_REGISTER_BITS)) & PACKED_REGISTER_MASK) as u8,
         0,
         0,
         0,
@@ -842,7 +847,7 @@ impl<'a> Cursor<'a> {
     fn reg(&mut self) -> Result<u8> {
         let pc = self.pc();
         let register = self.byte()?;
-        if register >= 32 {
+        if usize::from(register) >= REGISTER_SET_WIDTH {
             return Err(invalid(self.function, pc));
         }
         Ok(register)
@@ -885,6 +890,207 @@ impl<'a> Cursor<'a> {
     fn u128(&mut self) -> Result<u128> {
         Ok(u128::from_le_bytes(self.take(16)?.try_into().unwrap()))
     }
+}
+
+/// The decoded program answered through the one interface every stage after
+/// a frontend reads.
+///
+/// This is the whole of what makes the shipping pipeline a composition rather
+/// than a chain of concrete types: the artifact already decodes a `.poly`
+/// container into this struct and every lane already walks it, so answering
+/// [`IrProgram`] here costs one indexed accessor per method and hands a
+/// backend the same instructions the machine executes. Nothing is copied and
+/// nothing is re-decoded, which is why the trait is implemented on the
+/// decoded form rather than on a second representation beside it.
+///
+/// The ordinal every method is indexed by is the **record number** the image
+/// gave a body, not this program's dense position for it, because that is the
+/// number a transfer, a relocation and a placement all name.
+impl IrProgram for Program {
+    /// Answers the record a run begins at.
+    ///
+    /// A decoded program carries no single entry -- a work artifact is
+    /// entered at whichever record its lifecycle table names -- so this
+    /// answers [`::polyasm_format::ir::NO_STEP`], which is the ordinal no
+    /// record has. A backend that walks every record never reads it, and one
+    /// that wants a single entry is told there is none rather than being
+    /// given the first body by accident.
+    #[inline]
+    fn entry(&self) -> u32 {
+        ::polyasm_format::ir::NO_STEP
+    }
+
+    /// Answers one past the highest record number this program defines.
+    ///
+    /// The record table is sparse -- the image numbers records and this
+    /// program keeps a slot for every number up to the highest -- so the
+    /// count is the span a walk of `0..records()` has to cover, and an
+    /// ordinal naming no body answers `None` from [`IrProgram::record`].
+    #[inline]
+    fn records(&self) -> u32 {
+        self.by_record.len() as u32
+    }
+
+    /// Answers what one record is, apart from the steps in it.
+    ///
+    /// `pc` is the linked program counter the record's first instruction was
+    /// given and `code_size` is how far one fetch of the whole body advances
+    /// it, read off the last instruction's own `next` rather than summed, so
+    /// a body whose steps are not contiguous still answers its true span.
+    fn record(&self, ordinal: u32) -> Option<IrRecord> {
+        let function = self.function_by_record(ordinal)?;
+        let last = function.first.checked_add(function.count)?.checked_sub(1);
+        let end = last
+            .and_then(|index| self.instructions.get(index as usize))
+            .map_or(function.start, |instruction| instruction.next);
+        Some(IrRecord {
+            ordinal: function.record,
+            steps: function.count,
+            pc: function.start,
+            code_size: end.saturating_sub(function.start),
+        })
+    }
+
+    /// Answers the name the image gave one record.
+    ///
+    /// Borrowed from the name the decode already kept for emitted symbols, so
+    /// naming a record costs nothing. An ordinal naming no body answers the
+    /// empty string, which is a name no image gives.
+    #[inline]
+    fn record_name(&self, ordinal: u32) -> &str {
+        self.function_by_record(ordinal)
+            .map_or("", |function| function.name.as_str())
+    }
+
+    /// Answers how many steps one record carries.
+    #[inline]
+    fn steps(&self, record: u32) -> u32 {
+        self.function_by_record(record)
+            .map_or(0, |function| function.count)
+    }
+
+    /// Answers one step by its index in one record.
+    ///
+    /// Every transfer is answered as an index **within the record**, because
+    /// that is what the trait names and what survives a plugin rewriting the
+    /// steps around it, while this program resolves transfers to program-wide
+    /// indices for the machine's sake. The subtraction here is the whole of
+    /// the difference between the two, and a target that leaves the record is
+    /// answered as no target at all rather than as a step of some other body.
+    fn step(&self, record: u32, index: u32) -> Option<IrStep> {
+        let function = self.function_by_record(record)?;
+        if index >= function.count {
+            return None;
+        }
+        let instruction = self.instructions.get((function.first + index) as usize)?;
+        let mut registers = [0_u8; ::polyasm_format::ir::STEP_REGISTERS];
+        let held = registers.len().min(instruction.regs.len());
+        registers[..held].copy_from_slice(&instruction.regs[..held]);
+        Some(IrStep {
+            opcode: instruction.opcode,
+            registers,
+            immediate: instruction.immediate,
+            auxiliary: instruction.aux,
+            target: local_target(function, instruction.target_index),
+            pc: instruction.pc,
+        })
+    }
+
+    /// Refuses to write one step back over another.
+    ///
+    /// A decoded instruction carries resolved program-wide transfer indices
+    /// and a bucket table addressed by program counter, both derived by
+    /// [`decode`] from the whole program at once. A step written back through
+    /// this door would carry a record-local target that nothing re-resolves,
+    /// so the refusal is at the site that asked rather than in a body that
+    /// transfers to the wrong instruction.
+    #[inline]
+    fn replace_step(
+        &mut self,
+        _record: u32,
+        _index: u32,
+        _step: IrStep,
+    ) -> FormatResult<()> {
+        Err(FormatError::module(FormatErrorKind::InvalidSection))
+    }
+
+    /// Refuses to stage an insertion.
+    ///
+    /// Every index this program holds -- the flat instruction vector, the
+    /// per-record ranges and the program-counter buckets -- is a position in
+    /// one array, so an inserted step moves all of them at once. Repairing
+    /// that is the decode's work and not a plugin's, which is why the answer
+    /// here is a refusal and not a silent partial rewrite.
+    #[inline]
+    fn stage(
+        &mut self,
+        _record: u32,
+        _index: u32,
+        _step: IrStep,
+    ) -> FormatResult<()> {
+        Err(FormatError::module(FormatErrorKind::InvalidSection))
+    }
+
+    /// Answers success, because nothing can have been staged.
+    #[inline]
+    fn commit(&mut self) -> FormatResult<()> {
+        Ok(())
+    }
+
+    /// Writes one step's jump-table arms into `arms`, as record-local indices.
+    ///
+    /// The caller owns the buffer and its length bounds the answer, so
+    /// reading a table allocates nothing. An arm that leaves the record is
+    /// written as no target, for the same reason a transfer that does is.
+    fn table(&self, record: u32, index: u32, arms: &mut [u32]) -> usize {
+        let Some(function) = self.function_by_record(record) else {
+            return 0;
+        };
+        if index >= function.count {
+            return 0;
+        }
+        let Some(instruction) =
+            self.instructions.get((function.first + index) as usize)
+        else {
+            return 0;
+        };
+        let written = instruction.targets.len().min(arms.len());
+        for (slot, target) in
+            arms.iter_mut().zip(instruction.targets.iter()).take(written)
+        {
+            *slot = local_target(function, *target);
+        }
+        written
+    }
+
+    /// Answers no linked read-only data.
+    ///
+    /// The constants a guest addresses belong to the artifact that holds the
+    /// image, not to the decoded instructions, and this struct is only the
+    /// latter. Answering an empty slice says so rather than handing back
+    /// bytes that would be some other section's.
+    #[inline]
+    fn constants(&self) -> &[u8] {
+        &[]
+    }
+}
+
+/// Answers one program-wide transfer index as an index within its record.
+///
+/// [`::polyasm_format::ir::NO_STEP`] where the transfer was never resolved or
+/// where it leaves the record, because the trait's target is an index into
+/// one record and a number that is not one would be read as if it were.
+fn local_target(function: &Function, resolved: u32) -> u32 {
+    if resolved == NO_INDEX {
+        return ::polyasm_format::ir::NO_STEP;
+    }
+    let Some(local) = resolved.checked_sub(function.first) else {
+        return ::polyasm_format::ir::NO_STEP;
+    };
+    if local >= function.count {
+        return ::polyasm_format::ir::NO_STEP;
+    }
+    local
 }
 
 #[cfg(test)]

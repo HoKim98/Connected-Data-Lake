@@ -14,22 +14,10 @@ use polyasm_format::{
 
 use crate::error::{Error, ErrorKind, Result};
 
-const NULL_DATA_BYTES: u32 = 1;
-
-/// Alignment the guest's non-writable data is grouped and padded to.
-///
-/// Non-writable data is a property of each data object, and the objects are
-/// interleaved with writable ones in the order the image declares them. A
-/// page cannot be made non-writable while it still holds a writable object,
-/// so the objects are placed rather than taken in order: every non-writable
-/// one first, in one extent that begins and ends on this boundary, and every
-/// other one after it. That extent is what the host makes non-writable, and
-/// it is why the compiled lane emits no read-only test at all.
-///
-/// The value is the smallest page a supported host uses. A host with larger
-/// pages refuses the protection and the instance is answered on the lane that
-/// tests in software.
-pub const PROTECT_ALIGNMENT: u32 = 4_096;
+use crate::consts::NULL_DATA_BYTES;
+pub use crate::consts::{
+    GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES, PROTECT_ALIGNMENT,
+};
 
 #[derive(Clone, Debug)]
 pub struct RawFunction {
@@ -64,6 +52,12 @@ pub struct LinkedImage {
     pub read_only: Vec<Range<usize>>,
 }
 
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "link_image",
+    level = tracing::Level::INFO,
+    skip(sections, header),
+    err(Display),
+))]
 pub fn link(sections: &[Section], header: Header) -> Result<LinkedImage> {
     let mut executable_section = None;
     for section in sections {
@@ -265,6 +259,7 @@ fn verify_work_abi(image: &Image, table: &Table) -> Result<()> {
     use polyasm_format::executable::{
         AbiParam, Extension, Purpose, ScalarType,
     };
+    use polyasm_format::work::Role;
 
     let i32 = AbiParam::normal(ScalarType::I32);
     let guest_poll =

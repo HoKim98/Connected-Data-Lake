@@ -2,7 +2,7 @@
 
 extern crate alloc;
 
-#[cfg(feature = "guard-cost")]
+#[cfg(feature = "compiler-graph")]
 mod demand;
 mod engine;
 #[cfg(feature = "compiler-graph")]
@@ -19,7 +19,6 @@ use core::fmt;
 use core::{
     alloc::Layout,
     ffi::{CStr, c_void},
-    mem::size_of,
     ptr,
 };
 
@@ -72,9 +71,11 @@ pub use self::lifecycle::PolytimeWork;
 #[cfg(test)]
 use self::lifecycle::decode_layout;
 
-const GUEST_LAYOUT_ALIGN: usize = 4;
-const GUEST_LAYOUT_BYTES: usize = 6 * size_of::<u32>();
-const NO_LOCATION: u32 = u32::MAX;
+use ::polytime_portable::portable::link::{
+    GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES,
+};
+
+use crate::consts::NO_LOCATION;
 
 /// A single provider shared by graph regions and PolyASM-machine fallbacks.
 pub trait WorkHost: Host + PortableHost {}
@@ -96,6 +97,12 @@ pub struct PolytimeWorkModule<H = UnsupportedPortableHost> {
 
 impl PolytimeWorkModule<UnsupportedPortableHost> {
     /// Decodes a `POLY` v6 artifact and requires a work-lifecycle section.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "decode_work_module",
+        level = tracing::Level::INFO,
+        skip(bytes),
+        err(Display),
+    ))]
     pub fn decode(bytes: &[u8]) -> Result<Self> {
         let artifact = PortableArtifact::decode(bytes)?;
         if artifact.lifecycle().is_none() {
@@ -148,6 +155,7 @@ where
     ///
     /// A lane this build did not compile is refused here rather than answered
     /// by the other lane.
+    #[inline]
     pub fn with_lane(mut self, lane: PortableLane) -> Result<Self> {
         self.artifact =
             Arc::new(Arc::unwrap_or_clone(self.artifact).with_lane(lane)?);
@@ -197,6 +205,7 @@ where
     }
 
     /// Iterates every execution-authoritative numeric work identity.
+    #[inline]
     pub fn ids(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
         let works = self
             .artifact
@@ -211,6 +220,12 @@ where
     H: Clone + WorkHost,
 {
     /// Selects one work exclusively by its execution-authoritative numeric ID.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "get_work_template",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
     pub fn get(&self, id: u32) -> Result<PolytimeWorkTemplate<H>> {
         let table = self.artifact.lifecycle().ok_or_else(invalid)?;
         let work = table.get(id).cloned().ok_or_else(invalid)?;
@@ -262,6 +277,12 @@ where
     }
 
     /// Creates one work over a newly allocated, permanently fixed memory.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "instantiate_work",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
     pub fn instantiate(&self) -> Result<PolytimeWork<H>> {
         self.instantiate_inner(
             #[cfg(feature = "compiler-graph")]
@@ -279,6 +300,7 @@ where
 
     /// Creates one work planned for an exact repeated-query byte workload.
     #[cfg(feature = "compiler-graph")]
+    #[inline]
     pub fn instantiate_with_workload(
         &self,
         workload: Workload,
@@ -291,6 +313,7 @@ where
 
     /// Creates one work with an enforced complete-lifecycle demand bound.
     #[cfg(feature = "compiler-graph")]
+    #[inline]
     pub fn instantiate_with_workload_and_demand(
         &self,
         workload: Workload,
@@ -309,6 +332,7 @@ where
     /// [`PolytimeWork::complete_lane_measurement`], publish the returned epoch,
     /// and discard this work before constructing the reported optimal work.
     #[cfg(feature = "compiler-graph")]
+    #[inline]
     pub fn instantiate_for_lane_measurement(
         &self,
         workload: Workload,
@@ -327,6 +351,7 @@ where
     /// complete representative query and atomically publishes the first
     /// optimal plan with [`PolytimeWork::complete_measured_bootstrap`].
     #[cfg(feature = "compiler-graph")]
+    #[inline]
     pub fn instantiate_for_measured_bootstrap(
         &self,
         workload: Workload,

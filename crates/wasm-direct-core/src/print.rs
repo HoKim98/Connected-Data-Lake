@@ -125,6 +125,7 @@ mod macros {
             }
 
             /// Prints a byte message to the `stdout`.
+            #[inline]
             pub async fn printb(src: &[u8]) {
                 let dst = super::STDOUT.0;
                 let count = src.len().to_u64();
@@ -139,6 +140,7 @@ mod macros {
             }
 
             /// Prints a byte message to the `stderr`.
+            #[inline]
             pub async fn eprintb(src: &[u8]) {
                 let dst = super::STDERR.0;
                 let count = src.len().to_u64();

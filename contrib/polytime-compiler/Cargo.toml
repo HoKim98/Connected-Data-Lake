@@ -32,13 +32,13 @@ cranelift-cross = [
 ]
 
 guard-cost = []
-guard-verify = []
+guard-verify = ["polyasm/guard-verify"]
 
 [dependencies]
 cranelift-codegen = { workspace = true, features = ["core"] }
-polyasm = { path = "../polyasm", default-features = false }
-polyasm-format = { path = "../polyasm-format", default-features = false }
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+polyasm = { workspace = true }
+polyasm-format = { workspace = true }
+wasm-direct-core = { workspace = true, features = [
     "alloc",
     "foreign-lang-items",
 ] }

@@ -17,11 +17,14 @@ version = { workspace = true }
 [lints]
 workspace = true
 
+[features]
+default = []
+
 [dependencies]
-polyasm = { path = "../polyasm", default-features = false }
-polyasm-format = { path = "../polyasm-format", default-features = false }
-polytime-portable = { path = "../polytime-portable", default-features = false }
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+polyasm = { workspace = true }
+polyasm-format = { workspace = true }
+polytime-portable = { workspace = true }
+wasm-direct-core = { workspace = true, features = [
     "alloc",
     "foreign-lang-items",
 ] }

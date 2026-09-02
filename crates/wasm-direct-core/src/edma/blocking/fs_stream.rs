@@ -104,6 +104,7 @@ pub(crate) fn listdir_raw(
     impl WorkHandle for Listdir {}
 
     impl Drop for Listdir {
+        #[inline]
         fn drop(&mut self) {
             // Close, ignoring the errors.
             // SAFETY: The pointer must be alive.

@@ -1,0 +1,178 @@
+//! The [`Frontend`] this crate answers, and the pipeline behind it.
+
+use ::alloc::vec::Vec;
+use ::polyasm_format::{
+    Header, SectionKind, encode_container,
+    executable::{
+        AbiParam, CallingConvention, Function, Image, InstructionStream,
+        Linkage, Relocation, ScalarType, encode,
+    },
+};
+use ::polytime_core::{Result, frontend::Frontend, ir::Image as ProgramImage};
+use ::wasm_direct_core::error::bail;
+
+use crate::{build, lower, lower::wire, options::Options, shape::Shape};
+
+pub use crate::consts::{DEFAULT_REGISTERS, LANGUAGE};
+
+/// A frontend that raises one source unit through Cranelift and answers
+/// PolyASM.
+///
+/// `REGISTERS` is the width of the file a record may name, held as a
+/// parameter so the allocator's pool is a fixed array rather than a growable
+/// one, in the same shape [`::polytime_core::machine::Machine`] holds it.
+#[derive(Clone, Debug, Default)]
+pub struct CraneliftFrontend<const REGISTERS: usize = DEFAULT_REGISTERS> {
+    options: Options,
+}
+
+impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
+    /// Answers a frontend that translates under the given choices.
+    #[inline]
+    pub fn new(options: Options) -> Self {
+        Self { options }
+    }
+
+    /// Answers the choices this frontend translates under.
+    #[inline]
+    pub const fn options(&self) -> &Options {
+        &self.options
+    }
+
+    /// Raises, optimizes and lowers one source unit into a PolyASM image.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "clif_compile",
+        level = tracing::Level::INFO,
+        skip(self, source),
+        err(Display),
+    ))]
+    pub fn compile(&self, source: &[u8]) -> Result<Image> {
+        let unit = crate::source::read(source)?;
+        let isa = build::target(&self.options)?;
+        let mut order: Vec<usize> = (0..unit.records().len()).collect();
+        order.sort_by_key(|index| unit.records()[*index].name());
+        let mut placed = ::alloc::vec![0_usize; order.len()];
+        for (slot, index) in order.iter().enumerate() {
+            placed[*index] = slot;
+        }
+        let mut image = Image::new(self.options.entry_record);
+        for index in &order {
+            let record = &unit.records()[*index];
+            let function = build::raise(
+                &unit,
+                record,
+                *index,
+                &self.options,
+                isa.as_ref(),
+            )?;
+            let answer = lower::lower::<REGISTERS>(&function, &self.options)?;
+            let mut relocations = Vec::with_capacity(answer.relocations.len());
+            for relocation in &answer.relocations {
+                let target =
+                    match placed.get(relocation.target_index() as usize) {
+                        Some(target) => *target,
+                        None => bail!(
+                            InvalidData,
+                            "a call names a record the unit never declared"
+                        ),
+                    };
+                relocations.push(Relocation::new(
+                    relocation.offset(),
+                    relocation.place_offset(),
+                    relocation.kind(),
+                    relocation.target(),
+                    relocation.name(),
+                    relocation.addend(),
+                    target as u32,
+                    relocation.target_offset(),
+                ));
+            }
+            let stream = wire(InstructionStream::new(&answer.records))?;
+            image.push_function(Function::defined(
+                record.name(),
+                Linkage::Export,
+                CallingConvention::Fast,
+                ::alloc::vec![AbiParam::normal(ScalarType::I64)],
+                ::alloc::vec![AbiParam::normal(ScalarType::I64)],
+                self.options.record_alignment,
+                stream,
+                relocations,
+            ));
+        }
+        Ok(image)
+    }
+
+    /// Reads what every record of one source unit turned out to be.
+    #[inline]
+    pub fn shapes(&self, source: &[u8], shapes: &mut [Shape]) -> Result<usize> {
+        crate::shape::read(&self.compile(source)?, shapes)
+    }
+
+    /// Reads what one whole source unit turned out to be.
+    #[inline]
+    pub fn shape(&self, source: &[u8]) -> Result<Shape> {
+        crate::shape::total(&self.compile(source)?)
+    }
+
+    /// Names the section kind an answered image is carried in.
+    #[inline]
+    pub const fn section_kind(&self) -> SectionKind {
+        SectionKind::PolytimeExecutable
+    }
+}
+
+impl<const REGISTERS: usize> Frontend for CraneliftFrontend<REGISTERS> {
+    /// The container this frontend already produces, read as a program.
+    ///
+    /// Lowering ends with bytes because it lays out the frame and allocates
+    /// the register set itself, so the cheapest shape to answer in is the one
+    /// it already built. The type is `polytime-core`'s rather than this
+    /// crate's: the LLVM frontend ends the same way, and two readings of one
+    /// container format would drift apart.
+    type Output = ProgramImage;
+
+    #[inline]
+    fn language(&self) -> &str {
+        LANGUAGE
+    }
+
+    /// Answers the PolyASM program one source unit means.
+    ///
+    /// The executable section is wrapped in a container before it is read
+    /// back, because a section alone carries no entry, no record count and no
+    /// page declaration -- and [`ProgramImage`] links what it is given, which
+    /// needs all three. Wrapping here rather than leaving it to a caller is
+    /// what makes the answer a whole program rather than a fragment that only
+    /// becomes one if someone remembers to finish it.
+    ///
+    /// # Errors
+    ///
+    /// Answers `Err` where the source does not parse, where a record names a
+    /// call the unit never declared, or where the emitted image does not
+    /// encode or link.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "clif_translate",
+        level = tracing::Level::INFO,
+        skip(self, source),
+        err(Display),
+    ))]
+    fn translate(&self, source: &[u8]) -> Result<Self::Output> {
+        let compiled = self.compile(source)?;
+        let records = match u32::try_from(compiled.functions().len()) {
+            Err(_) => bail!(
+                InvalidData,
+                "the unit carries more records than a container names"
+            ),
+            Ok(records) => records,
+        };
+        let header = Header::new(
+            self.options.memory_pages,
+            compiled.entry(),
+            records,
+            0,
+        );
+        let section = wire(encode(&compiled))?;
+        let bytes = wire(encode_container(header, &[], &[section]))?;
+        ProgramImage::new(bytes)
+    }
+}

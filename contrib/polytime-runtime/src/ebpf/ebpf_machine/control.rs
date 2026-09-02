@@ -135,6 +135,7 @@ impl<'code, 'context> Machine<'code, 'context> {
         Ok(())
     }
 
+    #[inline]
     pub(super) fn complete_conformance_call(
         &mut self,
         pc: usize,

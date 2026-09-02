@@ -10,18 +10,10 @@ use wasm_direct_core::{
     path::PathBuf,
 };
 
+use crate::consts::{AT_FDCWD, CLOCK_MONOTONIC, NANOSECONDS_PER_SECOND, O_CLOEXEC, O_CREAT, O_RDONLY, O_TRUNC, O_WRONLY, WRITE_MODE};
+
 /// A Linux host operation result.
 pub type Result<T> = ::core::result::Result<T, Error>;
-
-const AT_FDCWD: usize = (-100_isize) as usize;
-const CLOCK_MONOTONIC: usize = 1;
-const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
-const O_CLOEXEC: usize = 0o2_000_000;
-const O_CREAT: usize = 0o100;
-const O_RDONLY: usize = 0;
-const O_TRUNC: usize = 0o1_000;
-const O_WRONLY: usize = 1;
-const WRITE_MODE: usize = 0o666;
 
 /// The Linux `struct timespec` written by `clock_gettime`.
 #[repr(C)]
@@ -131,6 +123,12 @@ pub fn monotonic_ns() -> Result<u64> {
 }
 
 /// Reads the complete contents of a Linux host file.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "read_file",
+    level = tracing::Level::INFO,
+    skip(),
+    err(Display),
+))]
 pub fn read(path: &str) -> Result<Vec<u8>> {
     let descriptor = Descriptor::open(path, O_RDONLY | O_CLOEXEC, 0)?;
     let mut output = Vec::new();
@@ -175,6 +173,12 @@ pub fn read_to_string(path: &str) -> Result<String> {
 }
 
 /// Replaces a Linux host file with `bytes`.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "write_file",
+    level = tracing::Level::INFO,
+    skip(bytes),
+    err(Display),
+))]
 pub fn write(path: &str, bytes: &[u8]) -> Result<()> {
     let descriptor = Descriptor::open(
         path,

@@ -7,44 +7,9 @@ use polytime_runtime::{
         syscall::{self, Id},
     },
 };
-use wasm_direct_core::result::Result as CoreResult;
+use wasm_direct_core::{error::bail, result::Result as CoreResult};
 
-/// The complete non-transport core import inventory.
-///
-/// Transport calls use [`Host::syscall`] and are intentionally absent. A
-/// provider cannot make those calls appear as portable core calls.
-pub(crate) const CORE_IDS: &[Id] = &[
-    Id::RuntimeAbort,
-    Id::RuntimeWake,
-    Id::RuntimeCurrentWake,
-    Id::RuntimeCurrentId,
-    Id::PipePreadRaw,
-    Id::PipePwriteRaw,
-    Id::PipeCopyPiped,
-    Id::PipeClose,
-    Id::PipeGetMaxPipeSize,
-    Id::PipeGetPipeSize,
-    Id::PipeReadRaw,
-    Id::PipeWriteRaw,
-    Id::SocketRecvRaw,
-    Id::SocketSendRaw,
-    Id::SocketAcceptMultishotRaw,
-    Id::SocketBindTcpRaw,
-    Id::SocketConnectTcpRaw,
-    Id::SocketListen,
-    Id::FilesystemOpenFileRaw,
-    Id::FilesystemOpenFileWithStatxRaw,
-    Id::FilesystemStatxRaw,
-    Id::FilesystemMkdirRaw,
-    Id::FilesystemUnlinkRaw,
-    Id::FilesystemFsync,
-    Id::FilesystemRmdirRaw,
-    Id::FilesystemStreamListdirRaw,
-    Id::ClockWallClockNowRaw,
-    Id::ClockFillRandomRaw,
-    Id::EpipeRunHostRaw,
-    Id::EpipeSpawnRaw,
-];
+use crate::consts::CORE_IDS;
 
 /// An implementation of the closed numeric core ABI.
 ///
@@ -154,6 +119,12 @@ impl CorePortableHost<UnavailableCoreAbi> {
 
 impl<A> CorePortableHost<A> {
     /// Builds a gateway around an explicit core ABI provider.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "core_host_with_abi",
+        level = tracing::Level::INFO,
+        skip(abi),
+        err(Display),
+    ))]
     pub fn with_abi(abi: A) -> CoreResult<Self> {
         #[cfg(feature = "guard-verify")]
         validate_inventory()?;
@@ -200,6 +171,12 @@ where
     }
 
     #[inline(always)]
+    #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(
+        name = "core_host_call",
+        level = tracing::Level::INFO,
+        skip(self, args, memory),
+        err(Display),
+    ))]
     fn call(
         &mut self,
         id: Id,
@@ -311,6 +288,12 @@ where
     A: CoreAbi,
 {
     #[inline]
+    #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(
+        name = "core_finalize_work",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
     fn finalize_work(
         &mut self,
         cancelled: bool,
@@ -336,6 +319,12 @@ where
 }
 
 #[cfg(feature = "guard-verify")]
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "validate_core_inventory",
+    level = tracing::Level::INFO,
+    skip(),
+    err(Display),
+))]
 fn validate_inventory() -> CoreResult<()> {
     for (index, id) in CORE_IDS.iter().copied().enumerate() {
         if syscall::by_id(id as u8).is_none() || CORE_IDS[..index].contains(&id)

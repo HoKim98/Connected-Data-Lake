@@ -168,6 +168,7 @@ where
     }
 
     /// Allocates an uninitialized host-visible region through the guest heap.
+    #[inline]
     pub fn alloc_raw(
         &mut self,
         size: u32,
@@ -303,6 +304,13 @@ where
     /// conservative single-query work is then reinitialized under the same
     /// plan with a fresh execution-enforced demand budget.
     #[cfg(feature = "compiler-graph")]
+    #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(
+        name = "complete_execution",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
+    #[inline]
     pub fn complete_execution(&mut self) -> Result<WorkExecutionSummary> {
         self.complete_execution_inner(
             CompletionRequirement::ConservativeOrMeasured,
@@ -364,6 +372,7 @@ where
     /// Finalizes one optimized query and proves its roots and region visits
     /// are exactly the complete bootstrap profile used by the solver.
     #[cfg(feature = "compiler-graph")]
+    #[inline]
     pub fn complete_measured_execution(&mut self) -> Result<()> {
         self.complete_execution_inner(CompletionRequirement::Measured)
             .map(|_| ())
@@ -433,11 +442,13 @@ where
     }
 
     #[cfg(all(test, feature = "runtime-jit"))]
+    #[inline]
     pub(crate) fn compiled_fallback_entries(&self) -> usize {
         self.instance.compiled_fallback_entries()
     }
 
     #[cfg(all(test, feature = "runtime-jit"))]
+    #[inline]
     pub(crate) fn uses_compiled_role_entry(&mut self, role: Role) -> bool {
         let slot = role as u8 as usize;
         let function = self.work.function(role);
@@ -447,6 +458,7 @@ where
     }
 
     #[cfg(all(test, feature = "runtime-jit"))]
+    #[inline]
     pub(crate) fn entered_compiled_role(&self, role: Role) -> bool {
         matches!(self.fast[role as u8 as usize], Some(Some(_)))
     }
@@ -756,6 +768,7 @@ where
     }
 
     #[cfg(feature = "runtime-jit")]
+    #[inline]
     pub fn adopt_direct_lifecycle(&mut self, poll: GuestPoll) {
         self.lifecycle = match poll {
             GuestPoll::Pending => Lifecycle::Pending,

@@ -23,6 +23,7 @@ impl<'code, 'context> Machine<'code, 'context> {
     }
 
     /// Creates a machine with compiler-validated closed-region parameters.
+    #[inline]
     pub(in crate::ebpf) fn region(
         code: &'code [u8],
         context: RegionContext<'context>,
@@ -73,6 +74,7 @@ impl<'code, 'context> Machine<'code, 'context> {
         Self::with_abi(code, context, block, None, Some(abi), true)
     }
 
+    #[inline]
     pub(in crate::ebpf) fn conformance(
         code: &'code [u8],
         context: RegionContext<'context>,

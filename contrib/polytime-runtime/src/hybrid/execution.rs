@@ -27,12 +27,11 @@ use crate::hybrid::{
     RegionFailurePolicy, RegionRoute, execution_scope, invalid_module,
     validate_outputs,
 };
+use ::polytime_portable::limits::Limits;
 
-/// The widest argument, result, or live-value vector one boundary carries.
-pub(crate) const MAX_BOUNDARY_VALUES: usize = 64;
-
-pub(crate) const BOUNDARY_ZERO: Value =
-    Value::from_bits(::polyasm::ValueType::U64, 0);
+pub(crate) use crate::consts::{
+    BOUNDARY_ZERO, MAX_BOUNDARY_VALUES,
+};
 
 macro_rules! push_execution {
     ($executor:expr, $execution:expr) => {
@@ -1102,6 +1101,7 @@ where
         Ok(invocation_id)
     }
 
+    #[inline]
     fn execution_identity(
         &self,
         function: u32,

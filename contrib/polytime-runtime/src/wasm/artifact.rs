@@ -36,6 +36,7 @@ struct Signature {
 
 impl WasmArtifact {
     /// Lowers a `.poly` module and retains its validated Wasm byte stream.
+    #[inline]
     pub fn compile(source: &::polyasm::Module) -> Result<Self> {
         Self::compile_with_memory_protection(
             source,
@@ -44,6 +45,7 @@ impl WasmArtifact {
     }
 
     /// Compiles with automatic proof use or explicitly retained guards.
+    #[inline]
     pub fn compile_with_memory_protection(
         source: &::polyasm::Module,
         protection: WasmMemoryProtection,
@@ -55,6 +57,7 @@ impl WasmArtifact {
         Self::compile_graph_with_memory_protection(&graph, entry, protection)
     }
 
+    #[inline]
     pub(crate) fn compile_graph(
         source: &graph::Module,
         entry: u32,
@@ -126,6 +129,7 @@ impl WasmArtifact {
     }
 
     /// Invokes a compiled function through the internal Wasm engine.
+    #[inline]
     pub fn invoke(
         &self,
         function: u32,
@@ -137,6 +141,7 @@ impl WasmArtifact {
     }
 
     /// Invokes the internal entry through the export-free Wasm engine.
+    #[inline]
     pub fn invoke_entry(
         &self,
         args: &[Value],
@@ -163,6 +168,7 @@ impl WasmArtifact {
     }
 
     /// Invokes the internal entry with the canonical eDMA/ePipe Host ABI.
+    #[inline]
     pub fn invoke_entry_with_host<H: Host + ?Sized>(
         &self,
         args: &[Value],
@@ -173,6 +179,7 @@ impl WasmArtifact {
         self.invoke_with_fuel(self.entry, args, memory, host, &mut fuel)
     }
 
+    #[inline]
     pub(crate) fn invoke_with_fuel<H: Host + ?Sized>(
         &self,
         function: u32,
@@ -226,6 +233,7 @@ impl WasmArtifact {
     }
 
     /// Invokes a compiled function with the canonical eDMA/ePipe Host ABI.
+    #[inline]
     pub fn invoke_with_host<H: Host + ?Sized>(
         &self,
         function: u32,

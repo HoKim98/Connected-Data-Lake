@@ -855,6 +855,7 @@ const impl Buf for PageBuf {
         self.0.as_ptr()
     }
 
+    #[inline]
     fn as_slice(&self) -> &[Self::Item] {
         &self.0
     }
@@ -926,6 +927,7 @@ impl<A> From<PagedBytesMut<A>> for Vec<u8, A>
 where
     A: Allocator,
 {
+    #[inline]
     fn from(value: PagedBytesMut<A>) -> Self {
         let PagedBytesMut { inner, len: length } = value;
         let (ptr, _, capacity, alloc) = inner.into_raw_parts_with_alloc();
@@ -976,6 +978,7 @@ impl<A> fmt::Debug for PagedBytesMut<A>
 where
     A: Allocator,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PagedBytesMut")
             .field("len", &self.len)
@@ -1074,6 +1077,7 @@ unsafe impl<A> ::bytes::BufMut for PagedBytesMut<A>
 where
     A: Allocator + Copy,
 {
+    #[inline]
     unsafe fn advance_mut(&mut self, cnt: usize) {
         let len = self.len();
         if cfg!(debug_assertions) {
@@ -1085,6 +1089,7 @@ where
         unsafe { self.set_len(new_len) };
     }
 
+    #[inline]
     fn chunk_mut(&mut self) -> &mut ::bytes::buf::UninitSlice {
         self.reserve(page::PAGE_SIZE);
 
@@ -1138,12 +1143,14 @@ where
     }
 
     /// Creates a new [PagedBytesMut] with given allocator.
+    #[inline]
     pub fn with_capacity_in(capacity: usize, alloc: A) -> Self {
         let capacity = capacity.div_ceil(page::PAGE_SIZE);
         let inner = Vec::with_capacity_in(capacity, alloc);
         Self { inner, len: 0 }
     }
 
+    #[inline]
     fn from_slice(value: &[u8], alloc: A) -> Self {
         let len = value.len();
         let capacity = len.div_ceil(page::PAGE_SIZE);
@@ -1237,6 +1244,7 @@ pub struct DynBox {
 #[cfg(feature = "alloc")]
 impl DynBox {
     /// Creates a new [`DynBox`] with given `layout`.
+    #[inline]
     pub fn new(layout: Layout) -> Self {
         // allocate
         // SAFETY: valid layout
@@ -1270,6 +1278,7 @@ impl DynBox {
 
 #[cfg(feature = "alloc")]
 impl Drop for DynBox {
+    #[inline]
     fn drop(&mut self) {
         let &mut Self { ptr, layout } = self;
 
@@ -1295,6 +1304,7 @@ impl<T, B, U> fmt::Debug for DMABuf<'_, T, B, U>
 where
     U: ShortPrimitive,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DMABuf")
             .field("phys", &self.phys)
@@ -1324,6 +1334,7 @@ impl DMABuf<'static, u8, DynBox> {
     }
 
     /// Creates a new [DMABuf] with a heap memory, aligned with the chunk size.
+    #[inline]
     pub fn new_heap(layout: Layout) -> Self {
         // allocate
         let data = DynBox::new(layout);
@@ -1432,6 +1443,7 @@ impl<'a, T, B, U> DMABuf<'a, T, B, U> {
         &mut self.phys
     }
 
+    #[inline]
     const fn total_bytes(&self) -> usize
     where
         U: [const] ShortPrimitive,

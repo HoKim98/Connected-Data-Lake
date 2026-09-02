@@ -20,7 +20,7 @@ workspace = true
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
-default = ["epipe-runtime"]
+default = []
 std = []
 
 epipe-runtime = ["host-linux"]
@@ -32,9 +32,17 @@ host-linux = ["polytime-runtime/host-linux"]
 runtime-interpreter = ["polytime-runtime/runtime-interpreter"]
 runtime-jit = ["polytime-runtime/runtime-jit"]
 
+tracing = ["dep:tracing", "polytime-runtime/tracing", "wasm-direct-core/tracing"]
+tracing-debug = [
+    "tracing",
+    "polytime-runtime/tracing-debug",
+    "wasm-direct-core/tracing-debug",
+]
+
 [dependencies]
-polytime-runtime = { path = "../polytime-runtime", default-features = false }
-wasm-direct-core = { path = "../../crates/wasm-direct-core", default-features = false, features = [
+polytime-runtime = { workspace = true }
+tracing = { workspace = true, optional = true }
+wasm-direct-core = { workspace = true, features = [
     "alloc",
     "foreign-lang-items",
 ] }

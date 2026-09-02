@@ -1,0 +1,993 @@
+//! The [`Machine`] a synthesized Verilog design is.
+//!
+//! The emitted design is one always-block per record over a `case (pc)`,
+//! with a combinational block driving the memory port and the host-call
+//! handshake. This is that design evaluated in software: one pass of the
+//! loop below is one clock edge of the emitted block, so what the counter
+//! answers is the cycle count the design would take.
+//!
+//! Nothing here allocates. Every buffer is a fixed array or a slice the
+//! caller lends, which is the same discipline the hardware works under.
+
+use ::polyasm_format::{
+    executable::{Instruction, Opcode},
+    syscall::{self, Id},
+};
+use ::polytime_core::{
+    Result,
+    capability::{
+        Capabilities, Design as VerilogDesign, Instructions as Available,
+        Timing,
+    },
+    machine::Machine,
+};
+use ::wasm_direct_core::error::{bail, error};
+
+use crate::{
+    decode::{
+        Comparison, Fields, Relation, access, comparison, fields, frames,
+        seek,
+    },
+    emit,
+    options::VerilogMachineOptions,
+    sink::Sink,
+};
+
+pub use crate::consts::HOST_CALL_WIDTH;
+
+/// Where one record's instructions live and how far its program counter runs.
+///
+/// Three numbers -- the byte the record's frames start at, how many bytes
+/// they take, and the virtual size its program counters advance over -- so
+/// the machine is handed a table of them without either side naming a type
+/// the other owns. This is the instruction memory image the design is
+/// loaded with.
+pub type Body = [u32; 3];
+
+/// What one clock edge settled the program counter on.
+enum Edge {
+    /// The design raised `done`, answering with `status`.
+    Done(u32),
+    /// The program counter the next edge reads.
+    Pc(u32),
+}
+
+/// Which port one instruction drove, which is what decides its stall.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Port {
+    /// Nothing outside the register file was touched.
+    None,
+    /// The memory port was driven.
+    Memory,
+    /// The host handshake was driven.
+    Host,
+    /// A transfer was taken, so the fetch ahead of it was thrown away.
+    Taken,
+}
+
+/// The machine a Verilog image is.
+///
+/// `REGISTERS` is the width of the file the design was synthesized with.
+/// Linear memory is the block RAM behind the memory port, lent by the
+/// caller, and the guest stack descends from its top by no more than the
+/// options allow.
+///
+/// Starting a record is the design's reset: the file goes to zero, the stack
+/// pointer to the top of memory and the cycle counter to nothing, so what
+/// the counter answers is the cost of that record alone.
+pub struct VerilogMachine<'a, const REGISTERS: usize> {
+    bodies: &'a [Body],
+    code: &'a [u8],
+    cycles: u64,
+    emitted: usize,
+    linear: &'a mut [u8],
+    object: &'a mut [u8],
+    opened: Option<u32>,
+    opened_at: usize,
+    options: VerilogMachineOptions,
+    position: u32,
+    records: u32,
+    registers: [u64; REGISTERS],
+    retired: u64,
+    stack: u64,
+}
+
+impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
+    /// Loads this design with one instruction image and its memory.
+    pub fn new(
+        code: &'a [u8],
+        bodies: &'a [Body],
+        linear: &'a mut [u8],
+        object: &'a mut [u8],
+        options: VerilogMachineOptions,
+    ) -> Result<Self> {
+        for body in bodies {
+            let end = usize::try_from(body[0])
+                .ok()
+                .and_then(|start| {
+                    start.checked_add(usize::try_from(body[1]).ok()?)
+                })
+                .ok_or_else(|| error!(InvalidInput, "a body overflowed"))?;
+            if end > code.len() {
+                bail!(InvalidInput, "a body ran past the image")
+            }
+        }
+        if !matches!(options.register_bits, 8 | 16 | 32 | 64) {
+            bail!(
+                InvalidInput,
+                "a design holds a word of eight, sixteen, thirty-two or \
+                 sixty-four bits"
+            )
+        }
+        if options.address_bits == 0 || options.address_bits > u64::BITS {
+            bail!(InvalidInput, "a design drives an address of one to sixty-four bits")
+        }
+        let stack = linear.len() as u64;
+        Ok(Self {
+            bodies,
+            code,
+            cycles: 0,
+            emitted: 0,
+            linear,
+            object,
+            opened: None,
+            opened_at: 0,
+            options,
+            position: 0,
+            records: 0,
+            registers: [0; REGISTERS],
+            retired: 0,
+            stack,
+        })
+    }
+
+    /// Answers the Verilog emitted so far.
+    #[inline]
+    pub fn emitted(&self) -> &[u8] {
+        &self.object[..self.emitted]
+    }
+
+    /// Answers how many records have been emitted.
+    #[inline]
+    pub const fn emitted_records(&self) -> u32 {
+        self.records
+    }
+
+    /// Writes the module every emitted record is reached through.
+    ///
+    /// A record is a module of its own, so what selects between them is
+    /// written once every record has been closed rather than by any one of
+    /// them.
+    pub fn emit_top(&mut self) -> Result<usize> {
+        if self.opened.is_some() {
+            bail!(InvalidInput, "a record is still open for emission")
+        }
+        let stack_top = self.linear.len() as u64;
+        let records = self.records;
+        let Self {
+            emitted,
+            object,
+            options,
+            ..
+        } = self;
+        let before = *emitted;
+        let mut sink = Sink::new(&mut object[before..]);
+        emit::top(&mut sink, options, records, REGISTERS as u32, stack_top)?;
+        *emitted += sink.written();
+        Ok(*emitted - before)
+    }
+
+    /// Writes one arm of the record being emitted.
+    fn arm(
+        &mut self,
+        write: impl FnOnce(
+            &mut Sink<'_>,
+            &VerilogMachineOptions,
+            u32,
+        ) -> Result<()>,
+    ) -> Result<()> {
+        if self.opened.is_none() {
+            bail!(InvalidInput, "no record is open for emission")
+        }
+        let Self {
+            emitted,
+            object,
+            options,
+            position,
+            ..
+        } = self;
+        let mut sink = Sink::new(&mut object[*emitted..]);
+        write(&mut sink, options, *position)?;
+        *emitted += sink.written();
+        *position += 1;
+        Ok(())
+    }
+
+    /// Answers how many clock cycles the last record took.
+    #[inline]
+    pub const fn cycles(&self) -> u64 {
+        self.cycles
+    }
+
+    /// Answers how many instructions the last record retired.
+    #[inline]
+    pub const fn retired(&self) -> u64 {
+        self.retired
+    }
+
+    /// Answers where the stack pointer register stands.
+    #[inline]
+    pub const fn stack(&self) -> u64 {
+        self.stack
+    }
+
+    /// Answers what one instruction costs on the port it drove.
+    fn cost(&self, port: Port) -> u64 {
+        let stall = match port {
+            Port::None => 0,
+            Port::Memory => self.options.memory_cycles,
+            Port::Host => self.options.host_call_cycles,
+            Port::Taken => self.options.branch_cycles,
+        };
+        self.options.instruction_cycles.saturating_add(stall)
+    }
+
+    #[inline]
+    fn floor(&self) -> u64 {
+        let length = self.linear.len() as u64;
+        length - self.options.stack_bytes.min(length)
+    }
+
+    fn body(&self, record: u32) -> Result<(&'a [u8], u32)> {
+        let body = usize::try_from(record)
+            .ok()
+            .and_then(|record| self.bodies.get(record))
+            .ok_or_else(|| error!(NotFound, "no record {record}"))?;
+        let start = body[0] as usize;
+        let end = start + body[1] as usize;
+        Ok((&self.code[start..end], body[2]))
+    }
+
+    #[inline]
+    fn register(&self, index: u8) -> Result<u64> {
+        self.registers
+            .get(usize::from(index))
+            .copied()
+            .ok_or_else(|| error!(InvalidInput, "no register x{index}"))
+    }
+
+    fn set_register(&mut self, index: u8, value: u64) -> Result<()> {
+        *self
+            .registers
+            .get_mut(usize::from(index))
+            .ok_or_else(|| error!(InvalidInput, "no register x{index}"))? =
+            value;
+        Ok(())
+    }
+
+    /// Answers what the combinational block would drive on `mem_address`.
+    fn port_address(&self, fields: Fields) -> Result<usize> {
+        let base = self.register(fields.regs[1])?;
+        i64::try_from(base)
+            .ok()
+            .and_then(|base| base.checked_add(fields.immediate))
+            .and_then(|address| usize::try_from(address).ok())
+            .ok_or_else(|| {
+                error!(InvalidInput, "the guest named an address it has not")
+            })
+    }
+
+    fn port_read(&self, fields: Fields, width: usize) -> Result<u64> {
+        let address = self.port_address(fields)?;
+        let cell = self
+            .linear
+            .get(address..address.saturating_add(width))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the guest addressed past its memory")
+            })?;
+        let mut value = 0;
+        for (index, byte) in cell.iter().enumerate() {
+            value |= u64::from(*byte) << (index * 8);
+        }
+        Ok(value)
+    }
+
+    fn port_write(
+        &mut self,
+        fields: Fields,
+        width: usize,
+        value: u64,
+    ) -> Result<()> {
+        let address = self.port_address(fields)?;
+        let cell = self
+            .linear
+            .get_mut(address..address.saturating_add(width))
+            .ok_or_else(|| {
+                error!(InvalidInput, "the guest addressed past its memory")
+            })?;
+        for (index, byte) in cell.iter_mut().enumerate() {
+            *byte = (value >> (index * 8)) as u8;
+        }
+        Ok(())
+    }
+
+    /// Drives the host handshake the way the emitted design drives it.
+    fn handshake(&mut self, fields: Fields) -> Result<()> {
+        let id = u8::try_from(fields.aux)
+            .map_err(|_| error!(Unsupported, "no host call {}", fields.aux))?;
+        let descriptor = syscall::by_id(id)
+            .ok_or_else(|| error!(Unsupported, "no host call {id}"))?;
+        let mut arguments = [0; HOST_CALL_WIDTH];
+        let taken = descriptor.params().len();
+        for index in 0..taken {
+            arguments[index] = self.register(index as u8)?;
+        }
+        let mut answers = [0; HOST_CALL_WIDTH];
+        let given = descriptor.returns().len();
+        let answered = Machine::call(
+            self,
+            u32::from(id),
+            &arguments[..taken],
+            &mut answers[..given],
+        )?;
+        for index in 0..answered {
+            self.set_register(index as u8, answers[index])?;
+        }
+        Ok(())
+    }
+
+    /// Evaluates one clock edge of the emitted always-block.
+    fn edge(
+        &mut self,
+        frame: Instruction<'_>,
+        pc: u32,
+        next: u32,
+    ) -> Result<(Edge, Port)> {
+        let fields = fields(frame, pc)?;
+        let [first, second, third] = fields.regs;
+        let taken = |taken: bool| {
+            if taken {
+                (Edge::Pc(fields.target), Port::Taken)
+            } else {
+                (Edge::Pc(next), Port::None)
+            }
+        };
+        match frame.opcode() {
+            Opcode::Nop => Ok((Edge::Pc(next), Port::None)),
+            Opcode::Ret => Ok((Edge::Done(self.register(0)? as u32), Port::None)),
+            Opcode::Trap => bail!(Interrupted, "the record trapped"),
+            Opcode::Xzero => {
+                self.set_register(first, 0)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Xone => {
+                self.set_register(first, 1)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Xmov => {
+                let value = self.register(second)?;
+                self.set_register(first, value)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Xconst32 | Opcode::Xconst64 => {
+                self.set_register(first, fields.immediate as u64)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Xadd64U32 => {
+                let value =
+                    self.register(second)?.wrapping_add(u64::from(fields.aux));
+                self.set_register(first, value)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Xsub64U32 => {
+                let value =
+                    self.register(second)?.wrapping_sub(u64::from(fields.aux));
+                self.set_register(first, value)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Xadd64 => {
+                let value =
+                    self.register(second)?.wrapping_add(self.register(third)?);
+                self.set_register(first, value)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Xult64 => {
+                let value =
+                    u64::from(self.register(second)? < self.register(third)?);
+                self.set_register(first, value)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::Jump => Ok((Edge::Pc(fields.target), Port::Taken)),
+            Opcode::StackAlloc32 => {
+                let floor = self.floor();
+                self.stack = self
+                    .stack
+                    .checked_sub(u64::from(fields.aux))
+                    .filter(|stack| *stack >= floor)
+                    .ok_or_else(|| {
+                        error!(OutOfMemory, "the guest stack ran out")
+                    })?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::StackFree32 => {
+                let ceiling = self.linear.len() as u64;
+                self.stack = self
+                    .stack
+                    .checked_add(u64::from(fields.aux))
+                    .filter(|stack| *stack <= ceiling)
+                    .ok_or_else(|| {
+                        error!(InvalidInput, "the guest freed what it had not")
+                    })?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::XmovFp => {
+                let stack = self.stack;
+                self.set_register(first, stack)?;
+                Ok((Edge::Pc(next), Port::None))
+            }
+            Opcode::CallIndirectHost => {
+                self.handshake(fields)?;
+                Ok((Edge::Pc(next), Port::Host))
+            }
+            opcode => {
+                if let Some(shape) = access(opcode) {
+                    let width = shape.width as usize;
+                    if shape.load {
+                        let read = self.port_read(fields, width)?;
+                        self.set_register(
+                            first,
+                            widen(read, shape.width * 8, shape.signed),
+                        )?;
+                    } else {
+                        let value = self.register(first)?;
+                        self.port_write(fields, width, value)?;
+                    }
+                    return Ok((Edge::Pc(next), Port::Memory));
+                }
+                if let Some(shape) = comparison(opcode) {
+                    let left = self.register(first)?;
+                    let right = if shape.second {
+                        self.register(second)?
+                    } else {
+                        fields.immediate as u64
+                    };
+                    return Ok(taken(relates(shape, left, right)));
+                }
+                bail!(Unsupported, "this design has no {opcode:?}")
+            }
+        }
+    }
+}
+
+/// Answers one narrow value widened into the whole register word.
+///
+/// The design widens on the wire the load answers on, so the software
+/// evaluation of it widens here rather than at every site that reads one.
+const fn widen(value: u64, bits: u32, signed: bool) -> u64 {
+    if bits >= u64::BITS {
+        return value;
+    }
+    let slack = u64::BITS - bits;
+    if signed {
+        (((value << slack) as i64) >> slack) as u64
+    } else {
+        value & ((1 << bits) - 1)
+    }
+}
+
+/// Answers whether one comparison holds of two register words.
+///
+/// The width and the signedness are the tag's rather than the file's, so a
+/// thirty-two-bit comparison reads the low half of both operands and a
+/// signed one reads both of them through their own top bit -- which is
+/// exactly what the comparator the emitter writes does.
+const fn relates(shape: Comparison, left: u64, right: u64) -> bool {
+    let left = widen(left, shape.bits, shape.signed);
+    let right = widen(right, shape.bits, shape.signed);
+    if shape.signed {
+        let (left, right) = (left as i64, right as i64);
+        match shape.relation {
+            Relation::Equal | Relation::Zero => left == right,
+            Relation::Greater => left > right,
+            Relation::GreaterOrEqual => left >= right,
+            Relation::Less => left < right,
+            Relation::LessOrEqual => left <= right,
+            Relation::NotEqual | Relation::NotZero => left != right,
+        }
+    } else {
+        match shape.relation {
+            Relation::Equal | Relation::Zero => left == right,
+            Relation::Greater => left > right,
+            Relation::GreaterOrEqual => left >= right,
+            Relation::Less => left < right,
+            Relation::LessOrEqual => left <= right,
+            Relation::NotEqual | Relation::NotZero => left != right,
+        }
+    }
+}
+
+impl<const REGISTERS: usize> Machine<REGISTERS>
+    for VerilogMachine<'_, REGISTERS>
+{
+    /// Answers what this design can be asked for.
+    ///
+    /// The preset for a synthesized design is the starting point and every
+    /// correction below is one this emitter earns: it spells a divide as one
+    /// arm, it has no fused compare-and-branch because a transfer here reads
+    /// a register a comparison already answered into, and its file is as
+    /// wide as the parameter it was built with rather than as wide as some
+    /// other design's.
+    ///
+    /// The timing is not a second opinion about the design -- it is the same
+    /// options the cycle counter charges, so what a backend schedules for
+    /// and what [`VerilogMachine::cycles`] answers cannot disagree.
+    fn capabilities(&self) -> Capabilities {
+        let scalar = self.options.instruction_cycles as u32;
+        let memory = scalar + self.options.memory_cycles as u32;
+        Capabilities {
+            design: VerilogDesign {
+                address_bits: self.options.address_bits,
+                data_bits: self.options.register_bits,
+                memory_latency: self.options.memory_cycles as u32,
+                reset_low: !self.options.reset_active_high,
+                ..Capabilities::VERILOG.design
+            },
+            held_registers: REGISTERS as u32,
+            instructions: Available {
+                fused_branch: false,
+                integer_divide: true,
+                ..Capabilities::VERILOG.instructions
+            },
+            pointer_width: if self.options.address_bits > 32 { 64 } else { 32 },
+            timing: Timing {
+                call: 0,
+                divide: scalar,
+                host: scalar + self.options.host_call_cycles as u32,
+                load: memory,
+                multiply: scalar,
+                scalar,
+                store: memory,
+                taken_branch: self.options.branch_cycles as u32,
+                ..Capabilities::VERILOG.timing
+            },
+            word_bytes: self.options.register_bits / u8::BITS,
+            ..Capabilities::VERILOG
+        }
+    }
+
+    #[inline]
+    fn linear(&mut self) -> &mut [u8] {
+        self.linear
+    }
+
+    #[inline]
+    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+        &mut self.registers
+    }
+
+    fn enter(&mut self, record: u32) -> Result<u32> {
+        #[cfg(feature = "tracing-debug")]
+        ::tracing::debug!(record, "starting a record");
+
+        let (body, code_size) = self.body(record)?;
+        self.cycles = 0;
+        self.registers = [0; REGISTERS];
+        self.retired = 0;
+        self.stack = self.linear.len() as u64;
+        let mut cursor = frames(body, code_size)?;
+        let mut pc: u32 = 0;
+        loop {
+            if self.cycles >= self.options.cycle_limit {
+                bail!(TimedOut, "record {record} outran its cycle limit")
+            }
+            let frame = cursor.next().ok_or_else(|| {
+                error!(InvalidData, "record {record} ran off its own end")
+            })?;
+            let next = pc.checked_add(u32::from(frame.advance())).ok_or_else(
+                || error!(InvalidData, "record {record} outran its counter"),
+            )?;
+            let (edge, port) = self.edge(frame, pc, next)?;
+            self.cycles = self.cycles.saturating_add(self.cost(port));
+            self.retired += 1;
+            match edge {
+                Edge::Done(status) => return Ok(status),
+                Edge::Pc(target) => {
+                    if target != next {
+                        cursor = seek(body, code_size, target)?;
+                    }
+                    pc = target;
+                }
+            }
+        }
+    }
+
+    fn call(
+        &mut self,
+        ordinal: u32,
+        arguments: &[u64],
+        answers: &mut [u64],
+    ) -> Result<usize> {
+        let id = u8::try_from(ordinal)
+            .map_err(|_| error!(Unsupported, "no host call {ordinal}"))?;
+        let descriptor = syscall::by_id(id)
+            .ok_or_else(|| error!(Unsupported, "no host call {ordinal}"))?;
+        if arguments.len() != descriptor.params().len() {
+            bail!(
+                InvalidInput,
+                "{} takes {} arguments",
+                descriptor.name(),
+                descriptor.params().len()
+            )
+        }
+        if answers.len() < descriptor.returns().len() {
+            bail!(
+                InvalidInput,
+                "{} answers {} values",
+                descriptor.name(),
+                descriptor.returns().len()
+            )
+        }
+        match descriptor.id() {
+            Id::RuntimeCurrentId => {
+                answers[0] = u64::from(self.options.identity);
+                Ok(1)
+            }
+            Id::RuntimeCurrentWake | Id::RuntimeWake => Ok(0),
+            Id::TimeSleepRaw => {
+                answers[0] = 0;
+                Ok(1)
+            }
+            Id::RuntimeAbort => {
+                bail!(Interrupted, "the guest asked this design to stop")
+            }
+            id => bail!(Unsupported, "this design serves no {id:?}"),
+        }
+    }
+
+    /// Opens one record for emission.
+    ///
+    /// A record becomes a module of its own, and the position of a directive
+    /// within it becomes a state of that module's `case (pc)`. A transfer
+    /// therefore names a position, which is what the backend already counts.
+    fn open(&mut self, record: u32) -> Result<()> {
+        if self.opened.is_some() {
+            bail!(InvalidInput, "a record is already open for emission")
+        }
+        self.body(record)?;
+        let stack_top = self.linear.len() as u64;
+        let Self {
+            emitted,
+            object,
+            options,
+            ..
+        } = self;
+        let mut sink = Sink::new(&mut object[*emitted..]);
+        emit::module_open(
+            &mut sink,
+            options,
+            record,
+            REGISTERS as u32,
+            stack_top,
+        )?;
+        let written = sink.written();
+        *emitted += written;
+        self.opened = Some(record);
+        self.opened_at = self.emitted - written;
+        self.position = 0;
+        Ok(())
+    }
+
+    fn close(&mut self) -> Result<usize> {
+        if self.opened.take().is_none() {
+            bail!(InvalidInput, "no record is open for emission")
+        }
+        let Self {
+            emitted, object, ..
+        } = self;
+        let mut sink = Sink::new(&mut object[*emitted..]);
+        emit::module_close(&mut sink)?;
+        *emitted += sink.written();
+        self.records += 1;
+        Ok(self.emitted - self.opened_at)
+    }
+
+    fn emit_const(&mut self, register: u8, value: u64) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::constant(
+                sink,
+                options,
+                position,
+                REGISTERS as u32,
+                register,
+                value,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_move(&mut self, into: u8, from: u8) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::moved(sink, options, position, REGISTERS as u32, into, from)
+        })
+    }
+
+    fn emit_binary(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        right: u8,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary(
+                sink,
+                options,
+                position,
+                REGISTERS as u32,
+                operation,
+                into,
+                left,
+                right,
+            )
+        })
+    }
+
+    /// Folds a constant into the expression the arm assigns.
+    ///
+    /// A literal costs a design nothing -- there is no immediate field to
+    /// overflow and no register to stage it in -- which is why
+    /// [`Machine::capabilities`] answers that this design folds and why this
+    /// is never declined.
+    fn emit_binary_constant(
+        &mut self,
+        operation: u32,
+        into: u8,
+        left: u8,
+        immediate: i64,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::binary_constant(
+                sink,
+                options,
+                position,
+                REGISTERS as u32,
+                operation,
+                into,
+                left,
+                immediate,
+            )
+        })
+    }
+
+    fn emit_load(
+        &mut self,
+        operation: u32,
+        into: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::load(
+                sink,
+                options,
+                position,
+                REGISTERS as u32,
+                operation,
+                into,
+                base,
+                offset,
+            )
+        })
+    }
+
+    fn emit_store(
+        &mut self,
+        operation: u32,
+        from: u8,
+        base: u8,
+        offset: i64,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::store(
+                sink,
+                options,
+                position,
+                REGISTERS as u32,
+                operation,
+                from,
+                base,
+                offset,
+            )
+        })
+    }
+
+    #[inline]
+    fn emit_jump(&mut self, target: u32) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::jump(sink, options, position, target)
+        })
+    }
+
+    fn emit_branch(
+        &mut self,
+        operation: u32,
+        left: u8,
+        right: u8,
+        immediate: i64,
+        target: u32,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::branch(
+                sink,
+                options,
+                position,
+                REGISTERS as u32,
+                operation,
+                left,
+                right,
+                immediate,
+                target,
+            )
+        })
+    }
+
+    /// Answers a landing without writing an arm for it.
+    ///
+    /// A transfer here names the `case` arm it lands on, and an arm is
+    /// written for every directed step and for nothing else, so the position
+    /// a landing occupies is already the ordinal the backend counted. What
+    /// is left is to say so: a label that names anything but the step about
+    /// to be written would mean the two counts had drifted, and that is
+    /// refused here rather than emitted as a design that transfers to the
+    /// wrong arm.
+    fn emit_label(&mut self, step: u32) -> Result<()> {
+        if self.opened.is_none() {
+            bail!(InvalidInput, "a landing arrived with no record open")
+        }
+        if step != self.position {
+            bail!(
+                InvalidInput,
+                "a landing names step {step} while standing before arm {}",
+                self.position
+            )
+        }
+        Ok(())
+    }
+
+    /// Reads the stack pointer the module holds into a guest register.
+    fn emit_frame_pointer(&mut self, into: u8) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::frame_pointer(
+                sink,
+                options,
+                position,
+                REGISTERS as u32,
+                into,
+            )
+        })
+    }
+
+    /// Refuses a call of another record.
+    ///
+    /// Every record is a module of its own here, and a module has no return
+    /// stack to come back through, so a design that answered this would be
+    /// answering something it cannot run.
+    #[inline]
+    fn emit_call(&mut self, _record: u32) -> Result<()> {
+        bail!(Unsupported, "this design has no call stack")
+    }
+
+    #[inline]
+    fn emit_call_indirect(&mut self, _register: u8) -> Result<()> {
+        bail!(Unsupported, "this design has no call stack")
+    }
+
+    fn emit_host_call(&mut self, ordinal: u32) -> Result<()> {
+        let id = u8::try_from(ordinal)
+            .ok()
+            .and_then(syscall::by_id)
+            .ok_or_else(|| error!(Unsupported, "no host call {ordinal}"))?;
+        let ordinal = u32::from(id.id() as u8);
+        self.arm(|sink, options, position| {
+            emit::host_call(sink, options, position, ordinal)
+        })
+    }
+
+    #[inline]
+    fn emit_frame_open(&mut self, bytes: u32) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::frame(sink, options, position, bytes, true)
+        })
+    }
+
+    #[inline]
+    fn emit_frame_close(&mut self, bytes: u32) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::frame(sink, options, position, bytes, false)
+        })
+    }
+
+    fn emit_unary(
+        &mut self,
+        operation: u32,
+        into: u8,
+        from: u8,
+    ) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::unary(
+                sink,
+                options,
+                position,
+                REGISTERS as u32,
+                operation,
+                into,
+                from,
+            )
+        })
+    }
+
+    /// Refuses the bulk step.
+    ///
+    /// This design carries one memory port and no engine behind it, so a
+    /// copy is the loads and stores a backend already knows how to direct.
+    #[inline]
+    fn emit_memory(
+        &mut self,
+        _helper: u32,
+        _destination: u8,
+        _source: u8,
+        _count: u8,
+    ) -> Result<()> {
+        bail!(Unsupported, "this design has no bulk memory engine")
+    }
+
+    /// Declines the constant form.
+    ///
+    /// A design with a transfer engine would take the length and spell one
+    /// port transaction; this one has none, so it passes and lets the
+    /// backend direct the step it can spell.
+    #[inline]
+    fn emit_memory_constant(
+        &mut self,
+        _helper: u32,
+        _destination: u8,
+        _source: u8,
+        _bytes: u64,
+    ) -> Result<bool> {
+        Ok(false)
+    }
+
+    #[inline]
+    fn emit_vector(
+        &mut self,
+        _operation: u32,
+        _into: u8,
+        _left: u8,
+        _right: u8,
+    ) -> Result<()> {
+        bail!(Unsupported, "this design has no vector lane")
+    }
+
+    #[inline]
+    fn emit_atomic(
+        &mut self,
+        _operation: u32,
+        _into: u8,
+        _base: u8,
+        _operand: u8,
+    ) -> Result<()> {
+        bail!(Unsupported, "this design has no atomic lane")
+    }
+
+    #[inline]
+    fn emit_trap(&mut self, kind: u32, _pc: u32) -> Result<()> {
+        self.arm(|sink, options, position| {
+            emit::trap(sink, options, position, kind)
+        })
+    }
+
+    #[inline]
+    fn emit_return(&mut self) -> Result<()> {
+        self.arm(|sink, options, position| emit::ret(sink, options, position))
+    }
+}

@@ -17,8 +17,10 @@ pub extern crate polytime_compiler;
 pub extern crate wasm_direct_core;
 #[cfg(feature = "compiler-auto")]
 mod auto;
+mod global;
 #[cfg(feature = "compiler-device")]
 mod device;
+mod consts;
 mod direct;
 #[cfg(feature = "compiler-ebpf")]
 mod ebpf;
@@ -26,8 +28,6 @@ mod ebpf;
 mod feedback;
 #[cfg(feature = "compiler-hybrid")]
 mod hybrid;
-#[cfg(feature = "runtime-interpreter")]
-mod interpreter;
 ::polyasm_format::polyasm_supported_host! { all(feature = "compiler-cranelift")
     mod jit;
 }
@@ -39,6 +39,7 @@ mod memory;
 ::polyasm_format::polyasm_supported_host! { all(feature = "compiler-cranelift")
     mod native_region;
 }
+mod plugin;
 mod portable;
 #[cfg(feature = "compiler-graph")]
 mod static_transfer;
@@ -49,38 +50,51 @@ mod verilog;
 }
 #[cfg(feature = "compiler-wasm")]
 mod wasm;
-#[cfg(feature = "runtime-interpreter")]
-pub use self::interpreter::Interpreter;
+pub use self::plugin::{ChainPlugin, Plugin, SelectedPlugin};
+/// The automatic placement lane's public names.
+///
+/// This re-export and every one below it carries the gate of the module it
+/// names, not the gate of the lane they all belong to. Every `compiler-*`
+/// lane implies `compiler-graph`, so one shared `compiler-graph` gate here
+/// would publish names out of modules that are still compiled out.
+#[cfg(feature = "compiler-auto")]
+pub use self::auto::{
+    AUTO_FPGA_TARGET, AUTO_VERILOG_EMULATOR_DEVICE, AutoPlacement,
+    BackendExecution, Tier1RegionExecutor, local_host_bound_environment,
+    local_host_identity,
+};
+#[cfg(feature = "compiler-device")]
+pub use self::device::{
+    DeviceExecution, DevicePreparation, PreparedDeviceRuntime,
+};
+#[cfg(feature = "compiler-ebpf")]
+pub use self::ebpf::{EbpfFixedMemoryExecutor, EbpfUserSpaceExecutor};
+#[cfg(feature = "compiler-feedback")]
+pub use self::feedback::{AdaptiveError, AdaptiveUpdate, RuntimeOptimizer};
+#[cfg(feature = "compiler-hybrid")]
+pub use self::hybrid::{
+    ExecutionIdentity, ExecutionScope, ExecutionStats, FallbackEngine,
+    HybridExecutor, LaneMeasurement, LaneMeasurements, MonotonicClock,
+    RegionContext, RegionExecution, RegionExecutor, RegionFailurePolicy,
+    RegionPreparation, RegionRoute, UnsupportedRegionExecutor,
+    publish_lane_measurements,
+};
 #[cfg(feature = "compiler-graph")]
-pub use self::{
-    auto::{
-        AUTO_FPGA_TARGET, AUTO_VERILOG_EMULATOR_DEVICE, AutoPlacement,
-        BackendExecution, Tier1RegionExecutor, local_host_bound_environment,
-        local_host_identity,
-    },
-    device::{DeviceExecution, DevicePreparation, PreparedDeviceRuntime},
-    ebpf::{EbpfFixedMemoryExecutor, EbpfUserSpaceExecutor},
-    feedback::{AdaptiveError, AdaptiveUpdate, RuntimeOptimizer},
-    hybrid::{
-        ExecutionIdentity, ExecutionScope, ExecutionStats, FallbackEngine,
-        HybridExecutor, LaneMeasurement, LaneMeasurements, MonotonicClock,
-        RegionContext, RegionExecution, RegionExecutor, RegionFailurePolicy,
-        RegionPreparation, RegionRoute, UnsupportedRegionExecutor,
-        publish_lane_measurements,
-    },
-    portable::{
-        WorkDemand, WorkExecutionEvidence, WorkExecutionSummary,
-        WorkInvocationEvidence, WorkLaneReceipt, WorkOutputIdentity,
-        WorkOutputKind, WorkOutputReceipt, WorkPollDemand,
-        WorkSelectedExecutionEngine, WorkSelectedExecutionReceipt,
-        WorkSelectedOutputReceipt,
-    },
-    static_transfer::StaticTransferArtifact,
-    verilog::{VerilogEmulator, VerilogExecution},
-    wasm::{
-        WasmArtifact, WasmExecutionProfile, WasmMemoryProtection,
-        WasmProtectionPlan,
-    },
+pub use self::portable::{
+    WorkDemand, WorkExecutionEvidence, WorkExecutionSummary,
+    WorkInvocationEvidence, WorkLaneReceipt, WorkOutputIdentity,
+    WorkOutputKind, WorkOutputReceipt, WorkPollDemand,
+    WorkSelectedExecutionEngine, WorkSelectedExecutionReceipt,
+    WorkSelectedOutputReceipt,
+};
+#[cfg(feature = "compiler-graph")]
+pub use self::static_transfer::StaticTransferArtifact;
+#[cfg(feature = "compiler-verilog")]
+pub use self::verilog::{VerilogEmulator, VerilogExecution};
+#[cfg(feature = "compiler-wasm")]
+pub use self::wasm::{
+    WasmArtifact, WasmExecutionProfile, WasmMemoryProtection,
+    WasmProtectionPlan,
 };
 pub use self::{
     direct::{

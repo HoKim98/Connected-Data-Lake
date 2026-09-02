@@ -8,6 +8,7 @@ impl crate::builtins::time::Time for super::LocalIoUring {
         skip(),
         err(Display),
     ))]
+    #[inline]
     async fn sleep_raw(&self, secs: u64, nsecs: u32) -> Result<()> {
         let timespec = types::Timespec::new().sec(secs).nsec(nsecs);
         let entry = opcode::Timeout::new(&timespec).build();

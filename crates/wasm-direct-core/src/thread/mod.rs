@@ -26,6 +26,7 @@ pub struct UnknownThread {
 }
 
 impl fmt::Display for UnknownThread {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = "<unnamed>";
         let pid = "???";
@@ -46,6 +47,7 @@ pub struct StdThread(std::thread::Thread);
 
 #[cfg(feature = "std")]
 impl fmt::Display for StdThread {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let name = self.0.name().unwrap_or("<unknown>");
         let pid = std::process::id();
@@ -62,6 +64,7 @@ impl Thread for StdThread {
 }
 
 /// Gets a handle to the thread that invokes it.
+#[inline]
 pub fn current() -> impl Thread {
     cfg_select! {
         feature = "std" => crate::thread::StdThread::current(),

@@ -9,6 +9,7 @@ where
     M: FixedMemory,
     H: PortableHost,
 {
+    #[inline]
     pub(super) fn push_frame(&mut self, function: u32, pc: u32) -> Result<()> {
         self.push(u64::from(self.lr), function, pc)?;
         self.push(self.fp, function, pc)?;
@@ -16,6 +17,7 @@ where
         Ok(())
     }
 
+    #[inline]
     pub(super) fn pop_frame(&mut self, function: u32, pc: u32) -> Result<()> {
         self.set_sp(self.fp, function, pc)?;
         self.fp = self.pop(function, pc)?;
@@ -123,6 +125,7 @@ where
         self.set_sp(sp, function, pc)
     }
 
+    #[inline]
     fn pop(&mut self, function: u32, pc: u32) -> Result<u64> {
         let sp = self.registers[STACK_POINTER];
         let value = self.memory.load_little(sp, POINTER_BYTES, function, pc)?;

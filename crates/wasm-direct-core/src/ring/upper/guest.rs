@@ -291,6 +291,7 @@ where
     T: fmt::Debug,
     U: fmt::Debug,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GuestRing")
             .field("guest", &self.guest)

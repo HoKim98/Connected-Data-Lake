@@ -53,6 +53,7 @@ impl Error {
 impl ::core::error::Error for Error {}
 
 impl fmt::Display for Error {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "PolyASM wire {:?}", self.kind)?;
         if let Some(offset) = self.offset {

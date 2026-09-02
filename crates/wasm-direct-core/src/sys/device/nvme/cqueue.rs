@@ -43,6 +43,7 @@ impl Entry {
         self.cid
     }
 
+    #[inline]
     pub fn handle_error(self) -> Result<Self> {
         // TODO: Handle errors
         match self.status() & !(0x0001) {

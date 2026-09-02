@@ -89,6 +89,7 @@ cfg_select! {
         pub(crate) static GLOBAL_ALLOC: GlobalAlloc = Default::default();
 
         const impl Default for GlobalAlloc {
+            #[inline]
             fn default() -> Self {
                 Self(UnsafeCell::new(Allocator::new()))
             }
@@ -259,6 +260,7 @@ mod exports {
     const impl FromResidual<::core::result::Result<Infallible, LayoutError>>
         for AllocResult
     {
+        #[inline]
         fn from_residual(
             residual: ::core::result::Result<Infallible, LayoutError>,
         ) -> Self {

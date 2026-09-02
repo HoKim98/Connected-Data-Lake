@@ -16,6 +16,7 @@ pub struct Siginfo {}
 
 #[cfg(feature = "sys")]
 const impl From<&::libc::signalfd_siginfo> for Siginfo {
+    #[inline]
     fn from(_info: &::libc::signalfd_siginfo) -> Self {
         Self {}
     }

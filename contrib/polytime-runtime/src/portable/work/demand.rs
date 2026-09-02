@@ -61,6 +61,7 @@ struct WorkRootBound {
 
 #[cfg(feature = "compiler-graph")]
 impl WorkRootBound {
+    #[inline]
     fn invocations_per_query(self) -> Result<u64> {
         self.input_units
             .checked_mul(self.calls_per_unit)
@@ -372,6 +373,7 @@ pub(super) enum WorkDemandState {
 
 #[cfg(feature = "compiler-graph")]
 impl WorkDemandState {
+    #[inline]
     pub(super) fn charge(&mut self, function: u32) -> Result<()> {
         match self {
             Self::Bootstrap { .. } => Ok(()),
@@ -394,6 +396,7 @@ impl WorkDemandState {
         Ok(())
     }
 
+    #[inline]
     pub(super) fn roots(&self) -> &[DemandRoot] {
         match self {
             Self::Bootstrap { .. } => &[],

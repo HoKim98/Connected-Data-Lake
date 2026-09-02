@@ -28,6 +28,7 @@ enum WasmRuntimeType {
 impl FromStr for WasmRuntimeType {
     type Err = Error;
 
+    #[inline]
     fn from_str(s: &str) -> Result<Self> {
         match s {
             #[cfg(feature = "dylib-wasm-wasmtime")]
@@ -39,8 +40,6 @@ impl FromStr for WasmRuntimeType {
 
 /// The engines one verification run may load a guest onto.
 struct EngineSet {
-    #[cfg(feature = "dylib-polytime")]
-    measure_lanes: bool,
     name: Option<String>,
     namespace: Option<String>,
     #[cfg(feature = "dylib-polytime")]
@@ -53,6 +52,7 @@ struct EngineSet {
 
 impl EngineSet {
     /// Returns whether one symbol survives the declared filters.
+    #[inline]
     fn accepts(&self, namespace: &str, name: &str) -> bool {
         !self.namespace.as_ref().is_some_and(|it| it != namespace)
             && !self.name.as_ref().is_some_and(|it| it != name)
@@ -65,11 +65,13 @@ impl EngineSet {
     /// it out. Applying the same ordinal to every engine keeps one artifact
     /// addressable on all of them, which is what lets a comparison run the
     /// same bytes rather than one artifact per case.
+    #[inline]
     fn selects(&self, index: usize) -> bool {
         self.work.is_none_or(|work| work == index)
     }
 
     /// Drives one already instantiated work to completion, exactly once.
+    #[inline]
     fn run_with<T: dylib::handle::GuestWorkHandle>(
         &self,
         mut instance: dylib::handle::TypedGuestWork<(), (), T>,
@@ -244,15 +246,6 @@ pub(super) struct Builder {
     #[arg(long, value_name = "FEATURE")]
     features: Option<String>,
 
-    /// Prices every Polytime lane with one disposable query before placement
-    ///
-    /// An unmeasured environment leaves every region on its reference-only
-    /// internal-Wasm candidate, so without this the Cranelift-compiled lane
-    /// is never reached however the engine was built.
-    #[cfg(feature = "dylib-polytime")]
-    #[arg(long)]
-    measure_lanes: bool,
-
     /// Target module path
     #[arg(value_name = "PATH")]
     files: Vec<::std::path::PathBuf>,
@@ -306,8 +299,6 @@ impl Builder {
         let Self {
             artifact_dir,
             features,
-            #[cfg(feature = "dylib-polytime")]
-            measure_lanes,
             mut files,
             name,
             namespace,

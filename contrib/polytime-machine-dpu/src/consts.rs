@@ -1,0 +1,82 @@
+//! Every constant this crate defines.
+//!
+//! All of it is the register convention the emitted assembly holds to, the
+//! shape of the text it writes, and the numbers a data-path unit needs that
+//! PolyASM never states. Nothing here restates a PolyASM number; every
+//! PolyASM constant this machine reads comes from `polyasm-format`, which is
+//! where the bytecode specification lives.
+
+/// The register the linear window's base address is held in.
+///
+/// `x19`, the first callee-saved register. A guest address is an offset into
+/// a window the unit was handed, so every access adds this to it, and it has
+/// to survive a call the way the window does.
+pub const BASE: u8 = 19;
+
+/// How many bytes of frame one record reserves.
+///
+/// Four kibibytes. A data-path unit has a small stack per thread and many
+/// threads, so this is spent once for every one of them, which is why it is a
+/// default a caller lowers rather than a number anything here insists on.
+pub const FRAME_BYTES: u32 = 4 << 10;
+
+/// The register a guest's frame pointer is held in.
+///
+/// `x29`, which is the frame pointer in the procedure call standard, so a
+/// debugger and an unwinder read the emitted body the way they read any
+/// other.
+pub const FRAME_POINTER: u8 = 29;
+
+/// The widest immediate an arithmetic instruction carries.
+///
+/// Four thousand and ninety-five: an `add` or a `sub` takes twelve unsigned
+/// bits. A constant past it is materialised into a scratch register first,
+/// which costs an instruction rather than a refusal.
+pub const IMMEDIATE_CEILING: i64 = (1 << 12) - 1;
+
+/// What every emitted procedure and the table that reaches them begin with.
+///
+/// The project's own name, so that an image linked beside somebody else's
+/// object does not collide with it.
+pub const MODULE_PREFIX: &str = "polytime";
+
+/// Whether the window a guest addresses is registered for the bus.
+///
+/// True, because a machine handed an unregistered window cannot address it at
+/// all and there would be nothing to emit for. It is stated here because
+/// [`::polytime_core::capability::Windows`] carries a size and a base and
+/// nothing about registration, so a placement decision cannot tell a window
+/// this unit can reach from one it cannot.
+pub const REGISTERED_WINDOW: bool = true;
+
+/// How many guest registers the convention leaves room for.
+///
+/// Nineteen, `x0` through `x18`. Everything at [`BASE`] and above is spoken
+/// for -- the window, the two scratch registers and the frame pointer -- so a
+/// file wider than this is refused rather than overlapped.
+pub const REGISTERS: u8 = 19;
+
+/// The first register a directive may use when it needs one of its own.
+///
+/// `x20`. An address is computed into it before every access, and a constant
+/// too wide for an immediate is materialised into it, so it holds nothing
+/// across two directives and a guest may never name it.
+pub const SCRATCH: u8 = 20;
+
+/// The second register a directive may use when it needs two.
+///
+/// `x21`. A remainder is a divide and a multiply-subtract, which is the one
+/// step here that needs a second register of its own.
+pub const SECOND: u8 = 21;
+
+/// How deep one instruction inside a procedure is indented.
+///
+/// One level, which is what an assembler reads as the body of a label.
+pub(crate) const BODY: u32 = 1;
+
+/// How many characters the widest number the sink spells takes.
+///
+/// Twenty, which is the decimal width of `u64::MAX`. Every number is spelled
+/// into a stack buffer of this size, which is what keeps the writer free of a
+/// heap.
+pub(crate) const DIGITS: usize = 20;

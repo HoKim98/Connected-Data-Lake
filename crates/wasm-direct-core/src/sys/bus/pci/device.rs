@@ -26,6 +26,7 @@ impl<FD> fmt::Debug for PciConfig<FD>
 where
     FD: fmt::Debug,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("PciConfig").field("fd", &self.fd).finish()
     }
@@ -337,6 +338,7 @@ const impl super::super::DeviceInfo for PciDevice {
 
 impl PciDevice {
     /// Configures the PCI command register.
+    #[inline]
     fn set_command(
         &mut self,
         reg: u8,
@@ -371,12 +373,14 @@ impl super::super::Device for PciDevice {
         }
     }
 
+    #[inline]
     fn set_bus_master(&mut self, enable: bool) -> DynFuture<'_, Result<()>> {
         let reg = 2; // Bus Master
         let value = enable;
         Box::pin(self.set_command(reg, value))
     }
 
+    #[inline]
     fn set_driver<'a>(
         &'a mut self,
         name: Option<&'a str>,
@@ -386,12 +390,14 @@ impl super::super::Device for PciDevice {
         Box::pin(self.driver.set(addr, name, r#override))
     }
 
+    #[inline]
     fn set_interrupts(&mut self, enable: bool) -> DynFuture<'_, Result<()>> {
         let reg = 10; // Interrupt Disable
         let value = !enable;
         Box::pin(self.set_command(reg, value))
     }
 
+    #[inline]
     fn set_io_space_access(
         &mut self,
         enable: bool,
@@ -401,6 +407,7 @@ impl super::super::Device for PciDevice {
         Box::pin(self.set_command(reg, value))
     }
 
+    #[inline]
     fn set_memory_space_access(
         &mut self,
         enable: bool,
@@ -410,6 +417,7 @@ impl super::super::Device for PciDevice {
         Box::pin(self.set_command(reg, value))
     }
 
+    #[inline]
     fn set_parity_error_response(
         &mut self,
         enable: bool,
@@ -419,6 +427,7 @@ impl super::super::Device for PciDevice {
         Box::pin(self.set_command(reg, value))
     }
 
+    #[inline]
     fn set_serr(&mut self, enable: bool) -> DynFuture<'_, Result<()>> {
         let reg = 8; // SERR Enable
         let value = enable;

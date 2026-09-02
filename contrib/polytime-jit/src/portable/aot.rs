@@ -11,6 +11,7 @@ use cranelift_codegen::{
     settings::{self, Configurable},
 };
 
+use ::polytime_core::plugin::Plugin;
 use ::polytime_portable::{error::Result, portable::decode::Program};
 
 use object::write::{
@@ -27,10 +28,17 @@ use super::native::lower::{
 };
 use super::native::{host_isa_extensions, refused};
 
-const R_X86_64_64: u32 = 1;
-const R_X86_64_PC32: u32 = 2;
-const R_X86_64_PLT32: u32 = 4;
-const R_X86_64_GOTPCREL: u32 = 9;
+use ::polytime_portable::portable::link::{
+    GUEST_LAYOUT_ALIGN, GUEST_LAYOUT_BYTES,
+};
+
+use crate::consts::{
+    INDEX_ALIGNMENT, INDEX_KEY_SHIFT, INDEX_SLOT_MASK, NAMESPACE_INDEX,
+    NAMESPACE_INDIRECT, NAMESPACE_JUMP, NAMESPACE_RECORD,
+    NAMESPACE_REGISTERS, NAMESPACE_STACK, NAMESPACE_TABLE, R_X86_64_64,
+    R_X86_64_GOTPCREL, R_X86_64_PC32, R_X86_64_PLT32, STUB_ALIGNMENT,
+    TEXT_ALIGNMENT, TRAMPOLINE_STRIDE,
+};
 
 pub struct AotObject {
     pub object: Vec<u8>,
@@ -119,15 +127,22 @@ pub struct AotReloc {
     pub addend: i64,
 }
 
-pub(crate) fn compile_record_relocatable(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "aot_compile_record",
+    level = tracing::Level::INFO,
+    skip(program, isa, shims, options, plugin),
+    err(Display),
+))]
+pub(crate) fn compile_record_relocatable<G: Plugin<()> + ?Sized>(
     program: &Program,
     record: u32,
     isa: &OwnedTargetIsa,
     shims: Shims,
     options: LoweringOptions,
+    plugin: &G,
 ) -> Result<(::alloc::vec::Vec<u8>, Vec<u32>, Vec<u32>, Vec<AotReloc>)> {
     let (body, called, addressed) =
-        Lowering::new(program, record, shims, options)?.build(isa)?;
+        Lowering::new(program, record, shims, options, plugin)?.build(isa)?;
     let mut context = ClifContext::for_function(body);
     let mut control = ControlPlane::default();
     let (code, raw) = {
@@ -160,17 +175,17 @@ pub(crate) fn compile_record_relocatable(
                     let name = names
                         .get(reference)
                         .ok_or_else(|| refused(record, u32::MAX))?;
-                    if name.namespace == 1 {
+                    if name.namespace == NAMESPACE_RECORD {
                         AotSymbol::Record(name.index)
-                    } else if name.namespace == 2 {
+                    } else if name.namespace == NAMESPACE_TABLE {
                         AotSymbol::Table
-                    } else if name.namespace == 3 {
+                    } else if name.namespace == NAMESPACE_INDEX {
                         AotSymbol::Index
-                    } else if name.namespace == 4 {
+                    } else if name.namespace == NAMESPACE_INDIRECT {
                         AotSymbol::Indirect
                     } else if name.namespace == 5 {
                         AotSymbol::Stack
-                    } else if name.namespace == 7 {
+                    } else if name.namespace == NAMESPACE_JUMP {
                         AotSymbol::Jump
                     } else {
                         AotSymbol::Syscall(
@@ -288,9 +303,9 @@ fn compile_indirect(isa: &OwnedTargetIsa) -> Result<Vec<u8>> {
     let step = builder.ins().imul_imm(mid, 8);
     let at = builder.ins().iadd(index, step);
     let packed = builder.ins().load(types::I64, MemFlags::trusted(), at, 0);
-    let key = builder.ins().ushr_imm(packed, 32);
+    let key = builder.ins().ushr_imm(packed, INDEX_KEY_SHIFT);
     let hit = builder.ins().icmp(IntCC::Equal, key, wanted);
-    let slot = builder.ins().band_imm(packed, 0xffff_ffff);
+    let slot = builder.ins().band_imm(packed, INDEX_SLOT_MASK);
     builder
         .ins()
         .brif(hit, found, &[BlockArg::Value(slot)], lower, &[]);
@@ -333,7 +348,13 @@ fn compile_indirect(isa: &OwnedTargetIsa) -> Result<Vec<u8>> {
     Ok(emitted.code_buffer().to_vec())
 }
 
-pub fn compile_object(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "aot_compile_object",
+    level = tracing::Level::INFO,
+    skip(program, _read_only, addressed, entries, exported, pointers, options, plugin),
+    err(Display),
+))]
+pub fn compile_object<G: Plugin<()> + ?Sized>(
     program: &Program,
     _read_only: &[Range<usize>],
     addressed: &[u32],
@@ -342,6 +363,7 @@ pub fn compile_object(
     pointers: &[(u32, u32)],
     heap: u32,
     options: LoweringOptions,
+    plugin: &G,
 ) -> Result<AotObject> {
     let isa = object_isa()?;
     let slots = program.record_count();
@@ -355,13 +377,11 @@ pub fn compile_object(
             .function_by_record(record)
             .ok_or_else(|| refused(record, u32::MAX))?
             .start;
-        index[slot] = (u64::from(start) << 32) | slot as u64;
+        index[slot] =
+            (u64::from(start) << INDEX_KEY_SHIFT) | slot as u64;
     }
     index.sort_unstable();
 
-    // One slot per counter holds one absolute address, which is what the
-    // lowering indexes it by: `jump_base + counter * 8`.
-    const TRAMPOLINE_STRIDE: usize = 8;
     let span = program
         .records()
         .filter_map(|record| program.function_by_record(record))
@@ -444,6 +464,7 @@ pub fn compile_object(
             &isa,
             record_shims,
             options,
+            plugin,
         ) {
             Ok(emitted) => emitted,
             Err(error) => {
@@ -533,7 +554,8 @@ pub fn compile_object(
             section: SymbolSection::Undefined,
             flags: SymbolFlags::None,
         });
-        let offset = object.add_symbol_data(symbol, text, body, 32);
+        let offset =
+            object.add_symbol_data(symbol, text, body, TEXT_ALIGNMENT);
         record_symbols[slot] = Some((symbol, offset));
     }
 
@@ -568,7 +590,12 @@ pub fn compile_object(
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    object.add_symbol_data(index_symbol, rodata, &index_bytes, 8);
+    object.add_symbol_data(
+        index_symbol,
+        rodata,
+        &index_bytes,
+        INDEX_ALIGNMENT,
+    );
 
     let table_section = object.section_id(StandardSection::ReadOnlyDataWithRel);
     let table_symbol = object.add_symbol(Symbol {
@@ -639,7 +666,12 @@ pub fn compile_object(
             bytes[at + 1..at + 5].copy_from_slice(&0_i32.to_le_bytes());
             sites.push((at, record_symbol));
         }
-        let offset = object.add_symbol_data(symbol, jump_section, &bytes, 16);
+        let offset = object.add_symbol_data(
+            symbol,
+            jump_section,
+            &bytes,
+            STUB_ALIGNMENT,
+        );
         for (at, record_symbol) in sites {
             object
                 .add_relocation(
@@ -670,7 +702,12 @@ pub fn compile_object(
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    object.add_symbol_data(indirect_symbol, text, &indirect_code, 16);
+    object.add_symbol_data(
+        indirect_symbol,
+        text,
+        &indirect_code,
+        STUB_ALIGNMENT,
+    );
 
     let refused_code = compile_refused(&isa)?;
     let refused_symbol = object.add_symbol(Symbol {
@@ -683,7 +720,12 @@ pub fn compile_object(
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    object.add_symbol_data(refused_symbol, text, &refused_code, 16);
+    object.add_symbol_data(
+        refused_symbol,
+        text,
+        &refused_code,
+        STUB_ALIGNMENT,
+    );
 
     let data = object.section_id(StandardSection::Data);
     let stack_symbol = object.add_symbol(Symbol {
@@ -888,7 +930,10 @@ fn registers_image() -> Vec<u8> {
         image[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
     };
     place(LINEAR_BASE_OFFSET, ::polyasm::LINEAR_MEMORY_BASE as u64);
-    place(LINEAR_LEN_OFFSET, 1_u64 << 32);
+    place(
+        LINEAR_LEN_OFFSET,
+        ::polytime_portable::portable::memory::GUEST_ADDRESS_BYTES as u64,
+    );
     place(
         STACK_BASE_OFFSET,
         ::polyasm::LINEAR_MEMORY_BASE as u64
@@ -1078,7 +1123,10 @@ fn compile_entry(
 
     let held = builder
         .func
-        .declare_imported_user_function(UserExternalName::new(6, 0));
+        .declare_imported_user_function(UserExternalName::new(
+            NAMESPACE_REGISTERS,
+            0,
+        ));
     let file = builder.func.create_global_value(GlobalValueData::Symbol {
         name: ExternalName::user(held),
         offset: 0.into(),
@@ -1118,7 +1166,10 @@ fn compile_entry(
         let reference = builder.import_signature(callee);
         let name = builder
             .func
-            .declare_imported_user_function(UserExternalName::new(1, slot));
+            .declare_imported_user_function(UserExternalName::new(
+            NAMESPACE_RECORD,
+            slot,
+        ));
         builder.func.import_function(ExtFuncData {
             name: ExternalName::user(name),
             signature: reference,
@@ -1129,9 +1180,13 @@ fn compile_entry(
 
     let placed = match heap {
         Some(heap) => {
-            let bytes = builder.ins().iconst(types::I64, 24);
+            let bytes = builder
+                .ins()
+                .iconst(types::I64, GUEST_LAYOUT_BYTES as i64);
             builder.ins().store(flags, bytes, frame, INTEGER_OFFSET);
-            let align = builder.ins().iconst(types::I64, 4);
+            let align = builder
+                .ins()
+                .iconst(types::I64, GUEST_LAYOUT_ALIGN as i64);
             builder.ins().store(flags, align, frame, INTEGER_OFFSET + 8);
             let callee = import(&mut builder, heap);
             builder.ins().call(callee, &[frame]);
@@ -1206,11 +1261,11 @@ fn compile_entry(
             return Err(refused(u32::MAX, u32::MAX));
         };
         let name = names.get(reference).ok_or_else(|| refused(u32::MAX, 0))?;
-        let symbol = if name.namespace == 5 {
+        let symbol = if name.namespace == NAMESPACE_STACK {
             AotSymbol::Stack
-        } else if name.namespace == 6 {
+        } else if name.namespace == NAMESPACE_REGISTERS {
             AotSymbol::Registers
-        } else if name.namespace == 7 {
+        } else if name.namespace == NAMESPACE_JUMP {
             AotSymbol::Jump
         } else {
             AotSymbol::Record(name.index)

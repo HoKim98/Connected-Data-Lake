@@ -16,31 +16,11 @@ use polyasm_format::executable::{
     AbiParam, Purpose as AbiPurpose, ScalarType as AbiType,
 };
 
-/// The absent link register, meaning a return leaves the entered call.
-pub const LINK_REGISTER_SENTINEL: u32 = u32::MAX;
-/// Width of one pushed machine word on the guest stack.
-pub const POINTER_BYTES: usize = 8;
-/// The integer register holding the guest stack pointer.
-pub const STACK_POINTER: usize = 30;
-/// How many registers one packed operand field can name in each bank.
-pub const REGISTER_SET_WIDTH: usize = u32::BITS as usize;
-
-/// How many integer arguments one call lands in registers.
-///
-/// Source: `compute_arg_locs` in cranelift-codegen
-/// `src/isa/pulley_shared/abi.rs`, which allocates x0 through `x_end = 14`
-/// and reserves x15 as the caller-saved register `ReturnCallIndirect` jumps
-/// through. The rule reads nothing about the host, so it is the same on every
-/// machine and inside every virtual machine.
-pub const INTEGER_ARGUMENT_REGISTERS: usize = 15;
-/// How many float arguments one call lands in registers.
-///
-/// Source: the same function, `f_end = 15`.
-pub const FLOAT_ARGUMENT_REGISTERS: usize = 16;
-/// How many vector arguments one call lands in registers.
-///
-/// Source: the same function, `v_end = 15`.
-pub const VECTOR_ARGUMENT_REGISTERS: usize = 16;
+pub use ::polyasm_format::executable::{
+    FLOATING_REGISTERS, FLOAT_ARGUMENT_REGISTERS, INTEGER_ARGUMENT_REGISTERS,
+    INTEGER_REGISTERS, LINK_REGISTER_SENTINEL, POINTER_BYTES,
+    REGISTER_SET_WIDTH, STACK_POINTER, VECTOR_ARGUMENT_REGISTERS,
+};
 
 /// Where one entered call leaves its result.
 #[derive(Copy, Clone, Debug)]

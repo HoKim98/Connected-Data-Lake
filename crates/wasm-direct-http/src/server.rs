@@ -325,11 +325,13 @@ where
     }
 
     /// Returns an HTTP [`Url`].
+    #[inline]
     pub fn url(&self) -> Url<'_> {
         Url::from_parts(self.scheme(), self.host(), self.path_raw())
     }
 
     /// Returns an HTTP URL as a string.
+    #[inline]
     pub fn url_string(&self) -> String {
         let scheme = self.scheme();
         let host = self.host();
@@ -482,6 +484,7 @@ enum WebSocketOpcodeType {
 struct WebSocketOpcode(u8);
 
 impl fmt::Debug for WebSocketOpcode {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebSocketOpcode")
             .field("fin", &self.is_fin())
@@ -520,6 +523,7 @@ impl WebSocketOpcode {
 struct WebSocketPayload(u8);
 
 impl fmt::Debug for WebSocketPayload {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebSocketPayload")
             .field("bits", &self.0)
@@ -579,6 +583,7 @@ pub struct WebSocketFrame {
 }
 
 impl fmt::Debug for WebSocketFrame {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebSocketFrame")
             .field("opcode", &self.header.opcode.ty())
@@ -904,6 +909,7 @@ impl<T> WebSocketHandle<T> {
     }
 
     /// Splits the websocket into receiver and sender.
+    #[inline]
     pub fn split<'a>(
         &'a mut self,
     ) -> (impl Stream<Item = WebSocketFrame> + 'a, WebSocketSender<'a>) {
@@ -923,6 +929,7 @@ pub struct WebSocketSender<'a> {
 }
 
 impl fmt::Debug for WebSocketSender<'_> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WebSocketSender").finish()
     }
@@ -952,6 +959,7 @@ where
     T: Primitive,
 {
     /// Appends a custom header to the buffer.
+    #[inline]
     pub fn append_header(&mut self, key: &str, value: &str) {
         self.0.buf.extend_from_slice(key.trim_ascii().as_bytes());
         self.0.buf.extend_from_slice(b": ");
@@ -1044,6 +1052,7 @@ where
     }
 
     /// Sends an HTTP response without body.
+    #[inline]
     pub async fn send(mut self) -> Result<HttpResponse> {
         // header: content-length
         let use_content_length = true;
@@ -1141,6 +1150,7 @@ pub struct HttpResponse {
 }
 
 impl fmt::Debug for HttpResponse {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpResponse").finish()
     }
@@ -1158,6 +1168,7 @@ struct HttpHandlerPoolInner {
 }
 
 impl fmt::Debug for HttpHandlerPoolInner {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpHandlerPool").finish()
     }
@@ -1304,6 +1315,7 @@ impl Future for HttpHandlerInstance {
 }
 
 impl Drop for HttpHandlerInstance {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: The handler is in the heap.
         let handler = unsafe { Box::from_raw(self.handler) };
@@ -1391,6 +1403,7 @@ struct StaticHttpRoute {
 }
 
 impl fmt::Debug for StaticHttpRoute {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("StaticHttpRoute")
             .field("path", &self.path)
@@ -1423,6 +1436,7 @@ where
 }
 
 impl<K> Default for StaticHttpRouter<K> {
+    #[inline]
     fn default() -> Self {
         Self(Default::default())
     }
@@ -1517,6 +1531,7 @@ impl<R> Clone for HttpConnectionPool<R> {
 }
 
 impl<R> HttpConnectionPool<R> {
+    #[inline]
     fn new(router: R) -> Self {
         Self(Rc::new(UnsafeCell::new(HttpConnectionPoolInner {
             handles: Default::default(),
@@ -1524,6 +1539,7 @@ impl<R> HttpConnectionPool<R> {
         })))
     }
 
+    #[inline]
     fn pop(&self, fd: RawFd) -> Box<HttpState> {
         match self.with(|pool| pool.handles.pop()) {
             Some(mut state) => {
@@ -1834,6 +1850,7 @@ struct HttpHandleGuard<R> {
 }
 
 impl<R> HttpHandleGuard<R> {
+    #[inline]
     fn new(pool: &HttpConnectionPool<R>, state: Box<HttpState>) -> Self {
         #[allow(clippy::redundant_field_names)]
         Self {
@@ -1856,6 +1873,7 @@ impl<R> HttpHandleGuard<R> {
 }
 
 impl<R> fmt::Display for HttpHandleGuard<R> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             f,
@@ -1884,6 +1902,7 @@ const impl<R> ops::DerefMut for HttpHandleGuard<R> {
 }
 
 impl<R> Drop for HttpHandleGuard<R> {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: The handle is in the heap.
         let handle = unsafe { Box::from_raw(&raw mut *self.0) };
@@ -1900,6 +1919,7 @@ pub struct HttpServer<R = StaticHttpRouter> {
 }
 
 impl<R> fmt::Debug for HttpServer<R> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("HttpServer").field("fd", &self.fd).finish()
     }
@@ -1921,6 +1941,7 @@ impl<R> IntoRawFd for HttpServer<R> {
 
 impl HttpServer {
     /// Creates a new [`HttpServer`] with given arguments.
+    #[inline]
     pub async fn bind(addr: SocketAddr, backlog: i32) -> Result<Self> {
         let router = Default::default();
         Self::bind_with_router(addr, backlog, router).await
@@ -1968,6 +1989,7 @@ where
     }
 
     /// Closes the server.
+    #[inline]
     pub async fn close(self) -> Result<()> {
         self.fd.close().await
     }
@@ -2085,6 +2107,7 @@ where
     }
 
     /// Tries to handle all incoming connections.
+    #[inline]
     pub async fn try_loop_forever(&mut self) -> Result<()>
     where
         R: 'static,
@@ -2192,6 +2215,7 @@ where
     R::Key: Clone + Send + Unpin,
 {
     /// Closes the server pool.
+    #[inline]
     pub async fn close(self) -> Result<()> {
         // terminate
         let event = HttpConnectionEvent::Terminate;

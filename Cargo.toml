@@ -36,13 +36,31 @@ members = [
     "contrib/indis26-lakehouse-q6/runner",
     "contrib/jit",
     "contrib/polyasm",
-    "contrib/polyasm-cargo-example",
-    "contrib/polytime-cli",
+    "contrib/polytime-analysis",
+    "contrib/polytime-artifact",
+    "contrib/polytime-backend-aot",
+    "contrib/polytime-backend-interpret",
+    "contrib/polytime-backend-jit",
+    "contrib/polytime-backend-pulley",
     "contrib/polytime-compiler",
-    "contrib/polytime-frontend",
+    "contrib/polytime-core",
+    "contrib/polytime-frontend-c",
+    "contrib/polytime-frontend-cranelift",
+    "contrib/polytime-frontend-llvm",
     "contrib/polytime-host",
     "contrib/polytime-interpreter",
     "contrib/polytime-jit",
+    "contrib/polytime-machine-dpu",
+    "contrib/polytime-machine-ebpf",
+    "contrib/polytime-machine-gpu",
+    "contrib/polytime-machine-host",
+    "contrib/polytime-machine-pulley",
+    "contrib/polytime-machine-ubpf",
+    "contrib/polytime-machine-verilog",
+    "contrib/polytime-machine-wasm",
+    "contrib/polytime-plugin-bounds",
+    "contrib/polytime-plugin-cost",
+    "contrib/polytime-plugin-fuel",
     "contrib/polytime-portable",
     "contrib/polytime-runtime",
     "contrib/poolmap",
@@ -117,11 +135,24 @@ fio-ioengine = { path = "contrib/fio-ioengine" }
 fio-sys = { path = "contrib/fio-sys" }
 polyasm = { path = "contrib/polyasm" }
 polyasm-format = { path = "contrib/polyasm-format" }
+polytime-analysis = { path = "contrib/polytime-analysis" }
+polytime-artifact = { path = "contrib/polytime-artifact" }
+polytime-backend-aot = { path = "contrib/polytime-backend-aot" }
+polytime-backend-jit = { path = "contrib/polytime-backend-jit" }
 polytime-compiler = { path = "contrib/polytime-compiler" }
-polytime-frontend = { path = "contrib/polytime-frontend" }
+polytime-core = { path = "contrib/polytime-core" }
+polytime-frontend-c = { path = "contrib/polytime-frontend-c" }
 polytime-host = { path = "contrib/polytime-host" }
 polytime-interpreter = { path = "contrib/polytime-interpreter" }
 polytime-jit = { path = "contrib/polytime-jit" }
+polytime-machine-dpu = { path = "contrib/polytime-machine-dpu" }
+polytime-machine-ebpf = { path = "contrib/polytime-machine-ebpf" }
+polytime-machine-gpu = { path = "contrib/polytime-machine-gpu" }
+polytime-machine-host = { path = "contrib/polytime-machine-host" }
+polytime-machine-ubpf = { path = "contrib/polytime-machine-ubpf" }
+polytime-plugin-bounds = { path = "contrib/polytime-plugin-bounds" }
+polytime-plugin-cost = { path = "contrib/polytime-plugin-cost" }
+polytime-plugin-fuel = { path = "contrib/polytime-plugin-fuel" }
 polytime-portable = { path = "contrib/polytime-portable" }
 polytime-runtime = { path = "contrib/polytime-runtime" }
 wasm-direct-bindgen = { path = "crates/wasm-direct-bindgen" }
@@ -259,6 +290,7 @@ arrow-array = { path = "./3rd/contrib/arrow-array" }
 arrow-buffer = { path = "./3rd/contrib/arrow-buffer" }
 arrow-data = { path = "./3rd/contrib/arrow-data" }
 arrow-schema = { path = "./3rd/contrib/arrow-schema" }
+arrayvec = { path = "./3rd/contrib/arrayvec" }
 # aya = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-build = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
 # aya-ebpf = { git = "https://github.com/epheo/aya.git", branch = "BPF_PROG_TYPE_SK_REUSEPORT" }
@@ -267,19 +299,35 @@ arrow-schema = { path = "./3rd/contrib/arrow-schema" }
 cranelift-codegen = { path = "./3rd/contrib/wasmtime/cranelift/codegen" }
 cranelift-frontend = { path = "./3rd/contrib/wasmtime/cranelift/frontend" }
 # darling = { git = "https://github.com/TedDriggs/darling.git", branch = "master" }
+dlmalloc = { path = "./3rd/contrib/dlmalloc" }
+equivalent = { path = "./3rd/contrib/equivalent" }
+foldhash = { path = "./3rd/contrib/foldhash" }
+futures = { path = "./3rd/contrib/futures" }
+futures-channel = { path = "./3rd/contrib/futures-channel" }
+futures-core = { path = "./3rd/contrib/futures-core" }
+futures-io = { path = "./3rd/contrib/futures-io" }
+futures-sink = { path = "./3rd/contrib/futures-sink" }
+futures-task = { path = "./3rd/contrib/futures-task" }
+futures-util = { path = "./3rd/contrib/futures-util" }
 getrandom = { path = "./3rd/contrib/getrandom" }
-httparse = { path = "./3rd/contrib/httparse" }
+indexmap = { path = "./3rd/contrib/indexmap" }
 # io-uring = { path = "./3rd/io-uring" }
 jiff = { path = "./3rd/contrib/jiff" }
+lalrpop-util = { path = "./3rd/contrib/lalrpop-util" }
 memchr = { path = "./3rd/contrib/memchr" }
 num-bigint = { path = "./3rd/contrib/num-bigint" }
 num-traits = { path = "./3rd/contrib/num-traits" }
 parquet = { path = "./3rd/contrib/parquet" }
+pin-project = { path = "./3rd/contrib/pin-project" }
+pin-project-lite = { path = "./3rd/contrib/pin-project-lite" }
 portable-atomic = { path = "./3rd/contrib/portable-atomic" }
 pprof = { path = "./3rd/contrib/pprof" }
+regex = { path = "./3rd/contrib/regex" }
 regex-automata = { path = "./3rd/contrib/regex-automata" }
 regex-syntax = { path = "./3rd/contrib/regex-syntax" }
 ring = { path = "./3rd/contrib/ring" }
+slab = { path = "./3rd/contrib/slab" }
+smallvec = { path = "./3rd/contrib/smallvec" }
 snap = { path = "./3rd/contrib/snap" }
 wamr-rust-sdk = { path = "./3rd/contrib/wamr-rust-sdk" }
 wasmtime = { path = "./3rd/contrib/wasmtime/crates/wasmtime" }

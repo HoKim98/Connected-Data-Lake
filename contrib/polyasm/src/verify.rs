@@ -4,6 +4,7 @@ use alloc::{vec, vec::Vec};
 
 use polyasm_format::work;
 
+use crate::block::{always_block_starts, terminates_block};
 use crate::{
     AlwaysScope, AlwaysScopeKind, Function, HintKind, INSTRUCTION_SIZE,
     Instruction, Module, Opcode, SectionKind, Syscall, UNUSED_REGISTER,
@@ -25,6 +26,12 @@ use crate::{
 };
 
 /// Verifies all structural, type, control-flow, and debug invariants.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "verify_module",
+    level = tracing::Level::INFO,
+    skip(module),
+    err(Display),
+))]
 pub fn verify(module: &Module) -> Result<()> {
     if module.memory_pages() == 0 || module.memory_pages() > MAX_MEMORY_PAGES {
         return Err(Error::module(ErrorKind::InvalidMemory));
@@ -79,6 +86,13 @@ pub fn verify(module: &Module) -> Result<()> {
     Ok(())
 }
 
+/// Checks one function against every structural limit before looking inside it.
+///
+/// The limits are checked first and all at once, so that the per-instruction
+/// pass below can index with counts it knows are bounded. Every bound comes
+/// from `crate::limits`, never from a number written here -- the spec owns
+/// them, and a second copy would let this verifier accept what a decoder
+/// rejects.
 fn verify_function(
     module: &Module,
     function_index: u32,
@@ -178,6 +192,13 @@ fn verify_function(
     Ok(())
 }
 
+/// Checks that the debug scope tree is well-formed and that every variable's
+/// ranges lie inside the code.
+///
+/// A scope's parent must come strictly before it, which makes the tree
+/// unambiguous and makes a walk from any scope to the root terminate; without
+/// that a cyclic parent chain would hang every consumer of the debug
+/// information rather than being rejected here.
 fn verify_debug_variables(
     function: &Function,
     function_index: u32,
@@ -223,6 +244,17 @@ fn verify_debug_variables(
     Ok(())
 }
 
+/// Checks that a module using portable fallbacks carries exactly the executable
+/// section they need, and no legacy one.
+///
+/// The reserved legacy section kind is refused outright: it named an execution
+/// authority that this format no longer grants, so accepting a module carrying
+/// it would mean honouring a claim nothing checks any more.
+///
+/// Presence is checked in both directions -- a fallback instruction without the
+/// section, and the section without any fallback -- because either mismatch
+/// means the module and its executable image were built from different
+/// sources.
 fn verify_portable_fallbacks(module: &Module) -> Result<()> {
     if module.sections().iter().any(|section| {
         section.standardized_kind()
@@ -293,6 +325,11 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
     Ok(())
 }
 
+/// Whether any function issues a direct call to `target`.
+///
+/// A linear scan over the whole module rather than a precomputed call graph,
+/// because verification runs once per module and building the graph would cost
+/// more than the scans it saves.
 fn has_domain_caller(module: &Module, target: u32) -> bool {
     module.functions().iter().any(|function| {
         function.code().iter().any(|instruction| {
@@ -302,6 +339,14 @@ fn has_domain_caller(module: &Module, target: u32) -> bool {
     })
 }
 
+/// Whether a domain function and its portable image agree on the boundary they
+/// share.
+///
+/// Both directions of the signature are compared, and the absent result is a
+/// case of its own rather than an empty list on one side only: a domain
+/// function with no result must meet a portable one that returns nothing, and
+/// treating a one-element return list as compatible with `None` would let a
+/// caller read an uninitialised value.
 fn portable_signature_matches(
     function: &Function,
     portable: &crate::executable::Function,
@@ -322,6 +367,18 @@ fn portable_signature_matches(
         && returns_match
 }
 
+/// Whether one domain type may be passed as one portable ABI parameter.
+///
+/// A non-normal purpose or a nonzero struct size is refused before the type is
+/// even looked at: those describe an indirect or aggregate passing convention
+/// that PolyASM's register-passed types cannot express, and admitting one would
+/// mean the two sides disagreed about where the value lives rather than about
+/// what it is.
+///
+/// The pairs are enumerated rather than derived from widths, because signedness
+/// is part of the boundary: an unsigned domain type may meet a signed portable
+/// scalar only under the matching extension, and letting width alone decide
+/// would silently sign-extend an unsigned value.
 fn compatible_abi(
     domain: ValueType,
     portable: crate::executable::AbiParam,
@@ -358,6 +415,13 @@ fn compatible_abi(
     )
 }
 
+/// Checks the `Always` proof scopes a function carries.
+///
+/// An empty scope list is accepted and returns immediately: a function that
+/// proves nothing is not an error, it is a function no placement may rely on.
+/// That is the same rule the whole proof system rests on -- not knowing and not
+/// being able are the same answer -- so a frontend that emits no proofs still
+/// produces valid modules.
 fn verify_always_scopes(
     function: &Function,
     function_index: u32,
@@ -421,35 +485,6 @@ fn verify_always_scopes(
     Ok(())
 }
 
-/// Returns the program counter beginning each `Always` statement-scope block.
-///
-/// This is the only partition a serialized [`crate::AlwaysScope`] coordinate
-/// names, so a consumer refining it restates its own proofs in these
-/// coordinates before they are written back.
-pub fn always_block_starts(function: &Function) -> Option<Vec<u32>> {
-    let mut starts = vec![0_u32];
-    for (pc, instruction) in function.code().iter().enumerate() {
-        let next = pc.checked_add(1)?;
-        if matches!(instruction.opcode, Opcode::Branch | Opcode::BranchIf) {
-            starts.push(u32::try_from(instruction.immediate).ok()?);
-        }
-        if next < function.code().len() && terminates_block(instruction.opcode)
-        {
-            starts.push(u32::try_from(next).ok()?);
-        }
-    }
-    starts.sort_unstable();
-    starts.dedup();
-    if starts
-        .last()
-        .is_some_and(|&start| start as usize >= function.code().len())
-    {
-        None
-    } else {
-        Some(starts)
-    }
-}
-
 /// Returns the automatic `Always` scope sequence a producer records.
 ///
 /// One scope is derived for the callable itself and one for every normalized
@@ -487,6 +522,13 @@ pub fn always_scopes(
     (scopes.len() <= MAX_ALWAYS_SCOPES).then_some(scopes)
 }
 
+/// Counts the statements in each `Always` block, excluding a terminator.
+///
+/// The terminator is subtracted because a block's statement count is what the
+/// proof is about and a branch or return is the block ending rather than a
+/// statement in it. Every arithmetic step is checked and answers `None` on
+/// underflow, so a malformed block boundary is a rejection rather than a
+/// wrapped count that would pass a later comparison.
 fn always_statement_counts(function: &Function) -> Option<Vec<u32>> {
     let starts = always_block_starts(function)?;
     let mut counts = Vec::with_capacity(starts.len());
@@ -510,18 +552,20 @@ fn always_statement_counts(function: &Function) -> Option<Vec<u32>> {
     Some(counts)
 }
 
+/// Checks one instruction: its operand types, its targets, and its canonical
+/// encoding.
+///
+/// The error closure captures the function and program counter once, so every
+/// refusal below names the instruction without each site having to thread the
+/// coordinates through. Marked `#[inline]` because it is called once per
+/// instruction of the whole module and the closure would otherwise be built
+/// behind a call boundary.
+///
+/// The vector opcodes are checked more loosely than the rest. A vector opcode
+/// names its own register bank, which this verifier does not model, so what is
+/// checked for them is what still holds without that model: the operand shape,
+/// and the integer address a vector load or store rides on.
 #[inline]
-const fn terminates_block(opcode: Opcode) -> bool {
-    matches!(
-        opcode,
-        Opcode::Branch
-            | Opcode::BranchIf
-            | Opcode::PortableFallback
-            | Opcode::Return
-            | Opcode::Trap
-    )
-}
-
 fn verify_instruction(
     module: &Module,
     function_index: u32,
@@ -595,9 +639,6 @@ fn verify_instruction(
             let address = register_type(function, instruction.src0, error)?;
             require_integer(address, error)?;
         }
-        // A vector opcode names its own bank, which this verifier does not
-        // model: the checks below are the ones that still hold, the operand
-        // shape and the integer address a load or store rides on.
         Opcode::VectorSplat8 => {
             let source = register_type(function, instruction.src0, error)?;
             require_integer(source, error)?;
@@ -715,6 +756,13 @@ fn verify_instruction(
     Ok(())
 }
 
+/// Checks that an instruction's unused fields hold their canonical values.
+///
+/// This is what makes a module's bytes its identity: if an unused register or
+/// immediate could hold anything, two different byte sequences would describe
+/// the same program, and the `encoded()` pass-through path -- where a `.poly`
+/// is copied through rather than re-emitted -- would no longer be an identity.
+/// Rejecting here is what lets every other layer treat the bytes as canonical.
 fn canonical(
     instruction: &Instruction,
     error: impl Fn(ErrorKind) -> Error,
@@ -822,18 +870,34 @@ fn canonical(
     }
 }
 
+/// Whether a constant's 64-bit immediate is the canonical spelling for its
+/// type.
+///
+/// A 32-bit type must carry an immediate that round-trips through its own
+/// width, so that `-1` as an `i32` and `0xffff_ffff` as a `u32` have exactly
+/// one encoding each. The 64-bit types accept anything because the field is
+/// already their width and there is nothing to normalise.
+///
+/// A vector type is never canonical here, because a vector never carries an
+/// immediate constant at all: it is built by a splat or read from memory, so
+/// there is no spelling for this function to accept.
 #[inline]
 const fn canonical_constant(ty: ValueType, immediate: i64) -> bool {
     match ty {
         ValueType::F32 | ValueType::U32 => immediate == immediate as u32 as i64,
         ValueType::I32 => immediate == immediate as i32 as i64,
         ValueType::F64 | ValueType::I64 | ValueType::U64 => true,
-        // A vector never carries an immediate constant: it is built by a
-        // splat or read from memory, so nothing here can be canonical.
         ValueType::V128 | ValueType::V256 | ValueType::V512 => false,
     }
 }
 
+/// Computes what this module will occupy once encoded, or `None` on overflow.
+///
+/// Every addition and multiplication is checked through the local macro, so a
+/// module whose declared sizes overflow `usize` is refused here rather than
+/// producing a buffer smaller than what will be written into it. The size is
+/// derived from the same constants the encoder writes with, which is what lets
+/// the encoder's `debug_assert`s on record lengths mean anything.
 fn encoded_payload_len(module: &Module) -> Option<usize> {
     let mut length = 0_usize;
     macro_rules! add {
@@ -882,6 +946,14 @@ fn encoded_payload_len(module: &Module) -> Option<usize> {
     Some(length)
 }
 
+/// Checks that a run of registers starting at `first` has exactly the expected
+/// types.
+///
+/// An empty expectation requires the unused sentinel rather than accepting any
+/// register: an instruction that takes no arguments must not carry a live
+/// register name, or two encodings of the same call would exist. The end index
+/// is computed with a checked add so a `first` near `u16::MAX` is a rejection
+/// and not a wrapped range.
 fn arguments(
     function: &Function,
     first: u16,
@@ -909,6 +981,12 @@ fn arguments(
     Ok(())
 }
 
+/// Checks the three registers of a binary instruction against the instruction's
+/// own type.
+///
+/// All three must be the same type, which is what makes PolyASM's binary
+/// operations closed: there is no implicit widening, so a mixed-width operation
+/// has to be spelled as an explicit conversion and cannot hide in an add.
 fn binary(
     function: &Function,
     instruction: &crate::Instruction,
@@ -919,6 +997,11 @@ fn binary(
     register(function, instruction.src1, instruction.ty, error)
 }
 
+/// Checks that a branch target names an instruction of this function.
+///
+/// The target is stored as a signed immediate but must be a valid index, so the
+/// conversion failure and the range failure both report `InvalidBranch` -- from
+/// the guest's side they are the same mistake.
 fn branch(
     function: &Function,
     target: i64,
@@ -932,6 +1015,7 @@ fn branch(
     Ok(())
 }
 
+/// Checks that one register exists and has the expected type.
 fn register(
     function: &Function,
     register: u16,
@@ -944,6 +1028,12 @@ fn register(
     Ok(())
 }
 
+/// Reads one register's declared type, or reports that no such register
+/// exists.
+///
+/// Split from [`register`] because several checks need the type itself rather
+/// than a comparison against a known one -- a conversion instruction, for
+/// instance, whose two registers must differ.
 fn register_type(
     function: &Function,
     register: u16,
@@ -956,6 +1046,11 @@ fn register_type(
         .ok_or_else(|| error(ErrorKind::InvalidRegister))
 }
 
+/// Refuses a floating-point or vector type where only an integer will do.
+///
+/// Named as a requirement rather than a predicate so the failure carries the
+/// same `InvalidType` every other type mismatch does, and the caller does not
+/// have to invent an error for it.
 fn require_integer(
     ty: ValueType,
     error: impl Fn(ErrorKind) -> Error,
@@ -980,6 +1075,10 @@ mod tests {
         ValueType, verify,
     };
 
+    /// A call with no arguments must carry the unused sentinel and be accepted with
+    /// it. This is the pairing that keeps zero-argument calls single-encoded --
+    /// the check in [`arguments`] is easy to write as "anything goes when the list
+    /// is empty", which would break the canonical form.
     #[test]
     fn accepts_the_canonical_zero_argument_call_sentinel() {
         let mut module = Module::new(1);
@@ -1007,6 +1106,9 @@ mod tests {
         assert!(verify(&module).is_ok());
     }
 
+    /// The reserved legacy section is refused. It once granted an execution
+    /// authority nothing verifies any more, so a module carrying it must not load;
+    /// this test is what stops the check from being dropped as unused.
     #[test]
     fn rejects_legacy_interchange_public_execution_authority() {
         let mut module = Module::new(1);
@@ -1025,6 +1127,9 @@ mod tests {
         assert!(verify(&module).is_err());
     }
 
+    /// Builds a module with no entry and one work lifecycle, which is the shape the
+    /// test below needs and which is easy to get subtly wrong by leaving an entry
+    /// at zero rather than absent.
     fn entryless_work_module() -> Module {
         let mut module = Module::new(1);
         module.push_function(Function::new(
@@ -1041,6 +1146,10 @@ mod tests {
         module
     }
 
+    /// A module without an entry is a library, and the only thing that makes it
+    /// runnable is a work lifecycle. Pinning that requirement is what stops an
+    /// entryless module with no lifecycle from loading and then having nothing to
+    /// call.
     #[test]
     fn absent_entry_requires_one_verified_work_lifecycle() {
         let module = entryless_work_module();

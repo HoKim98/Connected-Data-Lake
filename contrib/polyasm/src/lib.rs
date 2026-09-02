@@ -8,6 +8,9 @@ extern crate alloc;
 pub extern crate polyasm_format;
 
 // Bytecode
+mod global;
+mod block;
+mod consts;
 mod decode;
 mod disassemble;
 mod encode;
@@ -21,6 +24,11 @@ mod verify;
 // Errors & Result
 pub mod error;
 pub mod result {
+    /// The result every PolyASM boundary answers with.
+    ///
+    /// Aliased in its own module rather than at the crate root so a caller writes
+    /// `polyasm::result::Result` and does not shadow `core::result::Result` by
+    /// importing the crate's prelude.
     pub type Result<T> = ::core::result::Result<T, super::error::Error>;
 }
 
@@ -28,7 +36,7 @@ pub mod result {
 pub mod property;
 
 pub use polyasm_format::{
-    FORMAT_VERSION, HAS_SECTIONS, MAGIC, Section, SectionKind, executable,
+    FORMAT_VERSION, HAS_SECTIONS, POLY_MAGIC, Section, SectionKind, executable,
 };
 
 pub use self::{
@@ -48,29 +56,9 @@ pub use self::{
     result::Result,
 };
 
+pub use self::block::always_block_starts;
 #[cfg(feature = "guard-verify")]
-pub use self::verify::{always_block_starts, always_scopes, verify};
+pub use self::verify::{always_scopes, verify};
 
-/// Stable report bits allowed in serialized [`AlwaysScope`] metadata.
-///
-/// This mask validates the format only; it does not make reported bits trusted
-/// proof evidence for execution or target admission.
-pub const ALWAYS_CAPABILITY_MASK: u32 = u16::MAX as u32;
+pub use crate::consts::{ALWAYS_CAPABILITY_MASK, LINEAR_MEMORY_BASE, PAGE_SIZE};
 
-/// The fixed address used for hosted PolyASM guest memory.
-///
-/// The 64-bit address lies in the low canonical range of x86-64, AArch64
-/// with a 39-bit userspace VA, and RISC-V Sv39.
-pub const LINEAR_MEMORY_BASE: usize = if usize::BITS >= 64 {
-    0x0000_0020_0000_0000_u64 as usize
-} else {
-    0x4000_0000
-};
-
-/// The WebAssembly-compatible virtual page size.
-pub const PAGE_SIZE: usize = 65_536;
-
-const _: () = {
-    assert!(LINEAR_MEMORY_BASE.is_multiple_of(PAGE_SIZE));
-    assert!(usize::BITS < 64 || LINEAR_MEMORY_BASE < 1_usize << 38);
-};

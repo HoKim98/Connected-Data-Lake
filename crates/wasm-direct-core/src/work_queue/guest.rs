@@ -16,6 +16,7 @@ pub struct GuestWorkQueue<'a, T, U>(GuestRing<'a, T, U>);
 
 impl<'a, T, U> GuestWorkQueue<'a, T, U> {
     /// Creates a new [`GuestWorkQueue`] with given `ring`.
+    #[inline]
     pub const fn new(ring: GuestRing<'a, T, U>) -> Self {
         Self(ring)
     }

@@ -107,6 +107,7 @@ fn canonical_query_string(url: &Url<'_>) -> String {
     pairs.join("&")
 }
 
+#[inline]
 fn scope_string(datetime: &Timestamp, region: &str, service: &str) -> String {
     format!(
         "{date}/{region}/{service}/aws4_request",
@@ -114,6 +115,7 @@ fn scope_string(datetime: &Timestamp, region: &str, service: &str) -> String {
     )
 }
 
+#[inline]
 fn string_to_sign(
     datetime: &Timestamp,
     region: &str,
@@ -153,6 +155,7 @@ fn signing_key(
     hmac::sign(&signing_key, b"aws4_request").as_ref().into()
 }
 
+#[inline]
 fn canonical_request(
     url: &Url<'_>,
     method: &HttpMethod,
@@ -248,6 +251,7 @@ impl Signer<'_> {
     ///
     /// `previous` is the seed signature for the first chunk and the preceding
     /// chunk signature afterwards, so the chunks form one chain.
+    #[inline]
     pub fn sign_chunk(&self, previous: &str, chunk: &[u8]) -> String {
         let zoned = self.datetime.to_zoned(TimeZone::UTC);
         let string_to_sign = format!(

@@ -14,6 +14,7 @@ const impl<const N: usize, T> Default for Array<N, T>
 where
     [(); N.div_ceil(8)]:,
 {
+    #[inline]
     fn default() -> Self {
         Self {
             array: [const { mem::MaybeUninit::uninit() }; N],

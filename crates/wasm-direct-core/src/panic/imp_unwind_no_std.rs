@@ -45,6 +45,7 @@ unsafe extern "C" {
 ///
 /// This program would be aborted if this function has already been called
 /// during the lifetime of the program.
+#[inline]
 pub(super) fn setup_eh_frame_finder() {
     // TODO: To be implemented! ("fde-custom" feature)
 }

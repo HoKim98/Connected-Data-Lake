@@ -26,6 +26,12 @@ pub enum ErrorKind {
     UnsupportedEbpfAbiType,
     UnsupportedEbpfArity,
     UnsupportedOpcode,
+    /// The graph lane has no representation for a PolyASM value type.
+    ///
+    /// PolyASM carries vector types the graph IR is scalar-only over, so a
+    /// guest naming one is refused by name here rather than silently becoming
+    /// a scalar of some other width.
+    UnsupportedValueType,
 }
 
 /// A location-aware compiler error.

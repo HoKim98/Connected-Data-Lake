@@ -10,7 +10,7 @@ mod state;
 mod tests;
 
 use polyasm_format::{
-    executable::{AbiParam, Purpose as AbiPurpose, ScalarType as AbiType},
+    executable::ScalarType as AbiType,
     syscall::{self, Id},
 };
 
@@ -28,7 +28,7 @@ use ::polytime_portable::portable::{
 
 use self::state::Machine;
 #[cfg(test)]
-use crate::portable::abi::{
+use ::polytime_portable::portable::abi::{
     FLOAT_ARGUMENT_REGISTERS, INTEGER_ARGUMENT_REGISTERS,
 };
 

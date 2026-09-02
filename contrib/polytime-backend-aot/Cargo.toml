@@ -1,0 +1,52 @@
+[package]
+name = "polytime-backend-aot"
+
+authors = { workspace = true }
+description = { workspace = true }
+documentation = { workspace = true }
+edition = { workspace = true }
+include = [
+    "Cargo.toml",
+    "benches/**/*.rs",
+    "fixtures/**/*.ll",
+    "src/**/*.rs",
+    "tests/**/*.rs",
+]
+keywords = { workspace = true }
+license = { workspace = true }
+readme = { workspace = true }
+rust-version = { workspace = true }
+homepage = { workspace = true }
+repository = { workspace = true }
+version = { workspace = true }
+
+[lints]
+workspace = true
+
+[features]
+default = []
+std = []
+tracing = ["wasm-direct-core/tracing"]
+tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
+
+[dependencies]
+polyasm-format = { workspace = true }
+polytime-backend-jit = { workspace = true }
+polytime-core = { workspace = true }
+polytime-jit = { workspace = true }
+polytime-portable = { workspace = true, features = ["runtime-jit"] }
+polytime-runtime = { workspace = true, features = [
+    "runtime-jit",
+    "runtime-portable",
+] }
+wasm-direct-core = { workspace = true }
+
+clap = { workspace = true, features = ["derive", "env", "std"] }
+
+[dev-dependencies]
+criterion = { workspace = true }
+polytime-machine-host = { workspace = true }
+
+[[bench]]
+harness = false
+name = "scenarios"

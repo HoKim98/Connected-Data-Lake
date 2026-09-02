@@ -206,6 +206,7 @@ impl Work {
 }
 
 impl fmt::Debug for Work {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Work")
             .field("work_id", &self.work_id())
@@ -220,6 +221,7 @@ impl fmt::Debug for Work {
 
 #[cfg(feature = "alloc")]
 impl Drop for Work {
+    #[inline]
     fn drop(&mut self) {
         // Do nothing if the handle is not owned.
         if !self.is_handle_owned() {

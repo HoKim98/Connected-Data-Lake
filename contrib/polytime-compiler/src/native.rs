@@ -97,21 +97,21 @@ impl Default for NativeAotCompiler {
     }
 }
 
-#[cfg(feature = "verifier")]
+#[cfg(feature = "guard-verify")]
 #[inline]
 fn verify(
     validated: &crate::bridge::ValidatedClif,
-    isa: &dyn TargetIsa,
+    isa: &(impl TargetIsa + ?Sized),
 ) -> Result<()> {
     ::cranelift_codegen::verify_function(validated.function(), isa)
         .map_err(|_| Error::new(ErrorKind::NativeCompilation))
 }
 
-#[cfg(not(feature = "verifier"))]
+#[cfg(not(feature = "guard-verify"))]
 #[inline(always)]
 fn verify(
     _validated: &crate::bridge::ValidatedClif,
-    _isa: &dyn TargetIsa,
+    _isa: &(impl TargetIsa + ?Sized),
 ) -> Result<()> {
     Ok(())
 }

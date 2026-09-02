@@ -74,6 +74,7 @@ impl PolytimeWorkModule {
     }
 
     /// Creates a new [`PolytimeWorkTemplate`] with its own host provider.
+    #[inline]
     pub fn get(&self, id: u32) -> Result<PolytimeWorkTemplate> {
         #[cfg(feature = "tracing")]
         ::tracing::debug!("Solving a Polytime placement: id={id:#010x}");

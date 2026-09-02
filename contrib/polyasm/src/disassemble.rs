@@ -6,6 +6,11 @@ use core::fmt::Write;
 use crate::{Module, Opcode, SectionKind, UNUSED_REGISTER, ValueType};
 
 /// Produces a deterministic, AI-readable PolyASM disassembly.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "disassemble_module",
+    level = tracing::Level::INFO,
+    skip(module),
+))]
 pub fn disassemble(module: &Module) -> String {
     let mut output = String::new();
     let _ = writeln!(
@@ -24,7 +29,7 @@ pub fn disassemble(module: &Module) -> String {
                     let _ = writeln!(
                         output,
                         "poly.executable version={} isa={} abi={} relocations={} entry={} functions={} data={}",
-                        crate::executable::VERSION,
+                        crate::executable::EXECUTABLE_VERSION,
                         crate::executable::ISA_VERSION,
                         crate::executable::ABI_VERSION,
                         crate::executable::RELOCATION_VERSION,
@@ -287,6 +292,11 @@ fn executable_image(output: &mut String, image: &crate::executable::Image) {
     }
 }
 
+/// Writes one register operand, spelling the unused sentinel as `_`.
+///
+/// Printing `r65535` instead would read as a real register that happens to be
+/// out of range, and a reader comparing two disassemblies would not see that
+/// the slot is empty by design.
 fn register(output: &mut String, register: u16) {
     if register == UNUSED_REGISTER {
         output.push_str(" _");
@@ -295,6 +305,11 @@ fn register(output: &mut String, register: u16) {
     }
 }
 
+/// Spells a value type the way the textual form does.
+///
+/// Written out rather than derived from the `Debug` name, so that renaming a
+/// variant does not silently change the disassembly text that tests and tools
+/// compare against.
 const fn type_name(ty: ValueType) -> &'static str {
     match ty {
         ValueType::F32 => "f32",
@@ -319,6 +334,9 @@ mod tests {
 
     use super::*;
 
+    /// Pins the two things a reader orients by -- which function is the entry and
+    /// which registers an instruction touches -- because a disassembly that gets
+    /// either wrong is worse than none.
     #[test]
     fn disassembly_names_registers_and_entry() {
         let mut module = Module::new(1);
@@ -338,6 +356,9 @@ mod tests {
         assert!(text.contains("Add r2 r0 r1 i64"));
     }
 
+    /// The debug information is only useful if the program counter it names is the
+    /// one the instruction actually has. This pins that correspondence, which no
+    /// amount of well-formed output would otherwise demonstrate.
     #[test]
     fn disassembly_correlates_program_counters_with_source_locations() {
         let mut module = Module::new(1);

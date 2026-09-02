@@ -152,6 +152,7 @@ const impl<T> Default for NonZeroSeed<T>
 where
     T: Primitive,
 {
+    #[inline]
     fn default() -> Self {
         Self(OffsetSeed::new(T::ONE))
     }
@@ -204,6 +205,7 @@ pub struct BTreeSeed<T> {
 
 #[cfg(feature = "alloc")]
 impl<T> BTreeSeed<T> {
+    #[inline]
     pub fn new(free: VecDeque<T>, max: Option<T>) -> Self {
         Self {
             alloc: Default::default(),
@@ -212,6 +214,7 @@ impl<T> BTreeSeed<T> {
         }
     }
 
+    #[inline]
     pub fn with_capacity(max: Option<T>) -> Self {
         let free = Default::default();
         Self::new(free, max)
@@ -220,6 +223,7 @@ impl<T> BTreeSeed<T> {
 
 #[cfg(feature = "alloc")]
 impl<T> Default for BTreeSeed<T> {
+    #[inline]
     fn default() -> Self {
         let max = None;
         Self::with_capacity(max)
@@ -334,6 +338,7 @@ where
 const impl<K, V, M, S> ops::Deref for MapSeed<K, V, M, S> {
     type Target = M;
 
+    #[inline]
     fn deref(&self) -> &Self::Target {
         &self.map
     }

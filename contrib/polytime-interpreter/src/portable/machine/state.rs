@@ -1,6 +1,6 @@
 use super::{
-    AbiType, Error, ErrorKind, FixedMemory, Instruction, Memory, NO_INDEX,
-    PortableHost, Program, Result,
+    ErrorKind, FixedMemory, Instruction, Memory, NO_INDEX, PortableHost,
+    Program, Result,
 };
 
 pub(super) use ::polytime_portable::portable::abi::{

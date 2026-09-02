@@ -50,6 +50,7 @@ where
 
     /// Enqueues a work entry if not full.
     #[must_use]
+    #[inline]
     fn enqueue(self: Pin<&mut Self>, entry: T) -> Option<T> {
         // do nothing if the queue is full
         if self.is_full() {

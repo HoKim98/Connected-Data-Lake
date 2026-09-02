@@ -36,12 +36,14 @@ pub struct WorkTree {
 }
 
 impl Default for WorkTree {
+    #[inline]
     fn default() -> Self {
         Self::with_capacity(32)
     }
 }
 
 impl WorkTree {
+    #[inline]
     fn with_capacity(capacity: RawWorkId) -> Self {
         Self {
             entries: Slab::with_capacity(capacity.to_usize()),
@@ -255,6 +257,7 @@ impl WorkTree {
 }
 
 impl Drop for WorkTree {
+    #[inline]
     fn drop(&mut self) {
         self.clear()
     }

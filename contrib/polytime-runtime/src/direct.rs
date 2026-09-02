@@ -15,9 +15,27 @@ pub enum TransferDirection {
 /// Stable metadata for a validated, directly borrowed guest buffer.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct TransferDescriptor {
+    /// The host address of the borrowed pages, not a guest offset.
+    ///
+    /// A provider hands this to a device, and a device does not speak guest
+    /// addresses. Under [`PinnedMemory`](crate::PinnedMemory) the two happen to
+    /// differ by a constant, which is exactly why the value has to be spelled
+    /// separately from `memory_offset` -- a provider that reconstructed it by
+    /// adding a base would be right on the pinned lane and wrong everywhere else.
     pub address: usize,
+    /// Which way the bytes move, recovered from the buffer's own mutability rather
+    /// than from the syscall number, so a provider cannot be handed a read-only
+    /// borrow with a descriptor that claims the device may write into it.
     pub direction: TransferDirection,
+    /// The transfer length in bytes, already validated against guest memory before
+    /// the descriptor was built. A provider does not re-derive it from the request
+    /// because the request's own bounds check is what proved the borrow legal.
     pub length: usize,
+    /// Where the borrow starts inside guest memory.
+    ///
+    /// Kept beside the host address because a provider that has to report or log
+    /// the transfer needs the guest's own coordinates, and recovering them from the
+    /// host address would require it to know where the memory was mapped.
     pub memory_offset: usize,
 }
 
@@ -62,6 +80,14 @@ impl<T> Host for DirectHost<T>
 where
     T: DirectTransfer,
 {
+    /// Turns the syscall into a descriptor over the pages the guest already owns,
+    /// and hands both to the provider.
+    ///
+    /// The direction comes from which `SyscallBuffer` variant arrived, not from the
+    /// opcode: the borrow's mutability is the fact that is checked, and reading the
+    /// opcode instead would let the two disagree. Nothing is copied and nothing is
+    /// reserved, which is the whole reason this host exists -- the payload the
+    /// device sees is the guest's own memory.
     fn syscall(
         &mut self,
         request: SyscallRequest,
@@ -96,12 +122,18 @@ mod tests {
 
     use super::*;
 
+    /// Records the descriptor it was given so a test can assert on the address,
+    /// which is the only part of the contract that cannot be observed from the
+    /// guest side.
     #[derive(Default)]
     struct Probe {
         descriptor: Option<TransferDescriptor>,
     }
 
     impl DirectTransfer for Probe {
+        /// Asserts the descriptor's address is the borrowed slice's own address before
+        /// recording it. Checking inside the provider rather than after the call is
+        /// what makes the test fail at the point the contract broke.
         fn transfer(
             &mut self,
             _request: SyscallRequest,
@@ -124,6 +156,9 @@ mod tests {
         }
     }
 
+    /// Builds a well-formed request per syscall, because eDMA and ePipe order their
+    /// parameters differently and hard-coding one shape would silently test only
+    /// half the ABI.
     fn request(operation: Syscall) -> SyscallRequest {
         let parameters = match operation {
             Syscall::EdmaRead | Syscall::EdmaWrite => {
@@ -143,6 +178,9 @@ mod tests {
         .unwrap()
     }
 
+    /// Pins the no-copy property in both directions: a send must present the
+    /// guest's own bytes, and a receive must have written into the guest's own
+    /// pages rather than into a staging buffer that was then discarded.
     #[test]
     fn forwards_the_original_directional_slice() {
         let mut memory = [0_u8; 64];
@@ -167,6 +205,9 @@ mod tests {
     }
 
     ::polyasm_format::polyasm_supported_host! { all(feature = "host-pinned-memory")
+        /// On the pinned lane the descriptor's address is predictable, and a device
+        /// programmed from it must land inside guest memory. Asserting the exact value
+        /// catches a mapping that moved, which no functional test would notice.
         #[test]
         fn descriptor_uses_the_fixed_pinned_guest_address() {
             use crate::{GuestMemory, LINEAR_MEMORY_BASE, PinnedMemory};

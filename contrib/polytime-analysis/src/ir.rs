@@ -1,0 +1,266 @@
+//! The step form on both sides of [`Program`].
+//!
+//! [`Bodies`] is what every pass in this crate reads, and this file is the
+//! only place it meets the trait the pipeline is written against. It answers
+//! the trait, so anything downstream may take an opened program as an
+//! `&dyn Program`; and it is built from the trait, so a backend can walk a
+//! program a frontend never encoded.
+//!
+//! # Why the second direction is the one that matters
+//!
+//! A backend that takes `&[u8]` is not a backend that takes PolyASM. It is a
+//! backend that takes a `.poly` file, and a frontend that holds its own
+//! representation has to serialise into one before anything downstream will
+//! look at it -- which is exactly the round trip
+//! [`Program::encoded`] exists to let a pipeline skip.
+//! [`Bodies::from_ir`] is the other end of that: an implementor answers steps
+//! and this reads them, so `.rs -> IR -> backend` and `.poly -> IR -> backend`
+//! are one path with two beginnings rather than two paths.
+//!
+//! # What is lost and what is not
+//!
+//! Nothing a pass reads is lost. A [`Step`] here carries what a
+//! [`::polyasm_format::ir::Step`] carries, plus three fields the passes own --
+//! whether the step survived, whether anything lands on it, and where its
+//! jump table sits -- and all three are derived rather than read, because they
+//! are decisions this crate makes and not facts the program stated.
+
+use ::polyasm_format::{
+    error::{Error, ErrorKind},
+    ir::{Program, Record, Step as IrStep},
+    result::Result as FormatResult,
+};
+use ::polytime_core::Result;
+use ::wasm_direct_core::error::bail;
+
+use crate::steps::{Bodies, Body, Step};
+
+/// How many arms of one jump table are read at a time.
+///
+/// A table's length is the program's to decide and the trait writes into a
+/// buffer the caller owns, so a caller has to name a bound. This one is the
+/// widest table a `switch` over a byte can produce, which is the widest thing
+/// a frontend in this tree emits; a table past it is refused rather than
+/// truncated, because a truncated table is a transfer that reaches the wrong
+/// body.
+const TABLE_ARMS: usize = 256;
+
+impl Bodies {
+    /// Reads one program out of whatever implements the trait.
+    ///
+    /// Ordinals are `0..records()`, which is what the trait's own
+    /// [`Program::record`] is indexed by. An ordinal that names no record is
+    /// skipped rather than refused: a program with a gap in its numbering is
+    /// one this crate can still shape.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "open_bodies_from_ir",
+        level = tracing::Level::INFO,
+        skip(program),
+        err(Display),
+    ))]
+    pub fn from_ir(program: &(impl Program + ?Sized)) -> Result<Self> {
+        let mut opened = Self::empty(program.entry(), program.constants());
+        let mut arms = [0_u32; TABLE_ARMS];
+        for ordinal in 0..program.records() {
+            let Some(record) = program.record(ordinal) else {
+                continue;
+            };
+            let first = opened.step_count();
+            let name = opened.push_name(program.record_name(ordinal));
+            for index in 0..program.steps(ordinal) {
+                let Some(step) = program.step(ordinal, index) else {
+                    bail!(
+                        InvalidData,
+                        "a record ends before the count it answered"
+                    )
+                };
+                let written = program.table(ordinal, index, &mut arms);
+                if written == TABLE_ARMS {
+                    bail!(
+                        InvalidData,
+                        "a jump table carries more arms than one read holds"
+                    )
+                }
+                let table = opened.push_table(&arms[..written]);
+                opened.push_step(Step {
+                    opcode: step.opcode,
+                    regs: widened(step.registers),
+                    immediate: step.immediate,
+                    aux: step.auxiliary,
+                    target: step.target,
+                    table,
+                    table_len: written as u32,
+                    live: true,
+                    landed: false,
+                    pc: step.pc,
+                });
+            }
+            if opened.step_count() == first {
+                bail!(InvalidData, "a defined record carries no step at all")
+            }
+            let count = opened.step_count() - first;
+            opened.push_body(Body {
+                record: record.ordinal,
+                name,
+                name_len: program.record_name(ordinal).len() as u32,
+                first,
+                count,
+                pc: record.pc,
+                code_size: record.code_size,
+                frame_elided: false,
+            });
+        }
+        Ok(opened)
+    }
+
+    /// Answers the body one ordinal names.
+    fn body_of(&self, ordinal: u32) -> Option<&Body> {
+        self.bodies().iter().find(|body| body.record == ordinal)
+    }
+}
+
+impl Program for Bodies {
+    #[inline]
+    fn entry(&self) -> u32 {
+        Bodies::entry(self)
+    }
+
+    #[inline]
+    fn records(&self) -> u32 {
+        self.bodies().len() as u32
+    }
+
+    fn record(&self, ordinal: u32) -> Option<Record> {
+        let body = self.body_of(ordinal)?;
+        Some(Record {
+            ordinal: body.record,
+            steps: body.count,
+            pc: body.pc,
+            code_size: body.code_size,
+        })
+    }
+
+    fn record_name(&self, ordinal: u32) -> &str {
+        let Some(body) = self.body_of(ordinal) else {
+            return "";
+        };
+        ::core::str::from_utf8(self.name(body)).unwrap_or("")
+    }
+
+    fn steps(&self, record: u32) -> u32 {
+        self.body_of(record).map_or(0, |body| body.count)
+    }
+
+    fn step(&self, record: u32, index: u32) -> Option<IrStep> {
+        let body = self.body_of(record)?;
+        if index >= body.count {
+            return None;
+        }
+        let step = self.steps().get((body.first + index) as usize)?;
+        Some(IrStep {
+            opcode: step.opcode,
+            registers: narrowed(step.regs),
+            immediate: step.immediate,
+            auxiliary: step.aux,
+            target: step.target,
+            pc: step.pc,
+        })
+    }
+
+    /// Writes one step back over the one at that index.
+    ///
+    /// What a pass owns is not written back: liveness, landings and the jump
+    /// table stay as this crate left them, because a plugin that could clear a
+    /// step's liveness by writing a step over it would be undoing a pass
+    /// through a door meant for rewriting one instruction.
+    fn replace_step(
+        &mut self,
+        record: u32,
+        index: u32,
+        step: IrStep,
+    ) -> FormatResult<()> {
+        let Some(body) = self.body_of(record) else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
+        if index >= body.count {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
+        let at = (body.first + index) as usize;
+        let Some(held) = self.steps_mut().get_mut(at) else {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        };
+        held.opcode = step.opcode;
+        held.regs = widened(step.registers);
+        held.immediate = step.immediate;
+        held.aux = step.auxiliary;
+        held.target = step.target;
+        held.pc = step.pc;
+        Ok(())
+    }
+
+    /// Refuses to stage an insertion.
+    ///
+    /// This form exists to be rewritten in place: every index a pass holds and
+    /// every `target` in the program is an index into one flat array, so a
+    /// step inserted anywhere moves every index after it. That repair belongs
+    /// to whatever owns the array, and this crate deliberately does not do it
+    /// -- a pass that means to add work writes it over a `Nop` the frontend
+    /// left, and a plugin that cannot is told so here rather than being
+    /// half-applied.
+    fn stage(
+        &mut self,
+        _record: u32,
+        _index: u32,
+        _step: IrStep,
+    ) -> FormatResult<()> {
+        Err(Error::module(ErrorKind::InvalidSection))
+    }
+
+    #[inline]
+    fn commit(&mut self) -> FormatResult<()> {
+        Ok(())
+    }
+
+    fn table(&self, record: u32, index: u32, arms: &mut [u32]) -> usize {
+        let Some(body) = self.body_of(record) else {
+            return 0;
+        };
+        if index >= body.count {
+            return 0;
+        }
+        let Some(step) = self.steps().get((body.first + index) as usize)
+        else {
+            return 0;
+        };
+        let read = Bodies::table(self, step);
+        let written = read.len().min(arms.len());
+        arms[..written].copy_from_slice(&read[..written]);
+        written
+    }
+
+    #[inline]
+    fn constants(&self) -> &[u8] {
+        self.data()
+    }
+}
+
+/// Answers a register array the trait's width in this crate's width.
+///
+/// The trait carries [`::polyasm_format::ir::STEP_REGISTERS`] and this crate
+/// carries six. Where the two agree this is a copy; where they do not, the
+/// registers past the narrower one are dropped, and a step that named one is
+/// refused by the walk rather than silently renamed.
+fn widened(registers: [u8; ::polyasm_format::ir::STEP_REGISTERS]) -> [u8; 6] {
+    let mut answer = [0_u8; 6];
+    let held = answer.len().min(registers.len());
+    answer[..held].copy_from_slice(&registers[..held]);
+    answer
+}
+
+/// Answers this crate's register array in the trait's width.
+fn narrowed(registers: [u8; 6]) -> [u8; ::polyasm_format::ir::STEP_REGISTERS] {
+    let mut answer = [0_u8; ::polyasm_format::ir::STEP_REGISTERS];
+    let held = answer.len().min(registers.len());
+    answer[..held].copy_from_slice(&registers[..held]);
+    answer
+}

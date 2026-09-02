@@ -11,13 +11,12 @@ use crate::{
     result::Result,
 };
 
-/// The work-lifecycle section-local format version.
-pub const VERSION: u16 = 1;
-
-const HEADER_SIZE: usize = 12;
-const WORK_HEADER_SIZE: usize = 28;
+use crate::consts::{WORK_HEADER_SIZE, WORK_TABLE_HEADER_SIZE};
+pub use crate::consts::WORK_TABLE_VERSION;
 #[cfg(any(feature = "guard-verify", test))]
-const NO_FUNCTION: u32 = u32::MAX;
+use crate::consts::NO_FUNCTION;
+#[cfg(test)]
+use crate::consts::WORK_ID;
 
 stable_enum! {
     /// A required function in the guest-work lifecycle.
@@ -183,12 +182,18 @@ pub fn compiler_id(namespace: &str, name: &str) -> u32 {
     state
 }
 
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "encode_work",
+    level = tracing::Level::INFO,
+    skip(table),
+    err(Display),
+))]
 pub fn encode(table: &Table) -> Result<Section> {
     #[cfg(feature = "guard-verify")]
     verify(table)?;
     let work_count = u32::try_from(table.works.len())
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
-    let capacity = table.works.iter().try_fold(HEADER_SIZE, |len, work| {
+    let capacity = table.works.iter().try_fold(WORK_TABLE_HEADER_SIZE, |len, work| {
         len.checked_add(WORK_HEADER_SIZE)
             .and_then(|len| len.checked_add(work.manifest.len()))
             .filter(|len| *len <= MAX_SECTION_BYTES)
@@ -198,7 +203,7 @@ pub fn encode(table: &Table) -> Result<Section> {
     writer.u32(table.heap_alloc);
     writer.u32(table.heap_dealloc);
     writer.u32(work_count);
-    debug_assert_eq!(writer.0.len(), HEADER_SIZE);
+    debug_assert_eq!(writer.0.len(), WORK_TABLE_HEADER_SIZE);
     for work in &table.works {
         let manifest_len = u32::try_from(work.manifest.len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
@@ -215,15 +220,21 @@ pub fn encode(table: &Table) -> Result<Section> {
     }
     Ok(Section::standardized(
         SectionKind::WorkLifecycle,
-        VERSION,
+        WORK_TABLE_VERSION,
         writer.0,
     ))
 }
 
 /// Decodes and structurally verifies one numeric work-lifecycle section.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "decode_work",
+    level = tracing::Level::INFO,
+    skip(section),
+    err(Display),
+))]
 pub fn decode(section: &Section) -> Result<Table> {
     if section.standardized_kind() != Some(SectionKind::WorkLifecycle)
-        || section.version() != VERSION
+        || section.version() != WORK_TABLE_VERSION
     {
         return Err(Error::at_offset(ErrorKind::InvalidSection, 0));
     }
@@ -258,6 +269,12 @@ pub fn decode(section: &Section) -> Result<Table> {
 /// Finds the unique work lifecycle in a module and verifies every referenced
 /// function index. This is the authority that lets a surrounding module use
 /// the absent-entry sentinel without inventing an ordinary start function.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "decode_work_for_module",
+    level = tracing::Level::INFO,
+    skip(sections),
+    err(Display),
+))]
 pub fn decode_for_module(
     sections: &[Section],
     function_count: u32,
@@ -282,6 +299,12 @@ pub fn decode_for_module(
 
 /// Verifies canonical identities, indexes, and manifest representation.
 #[cfg(feature = "guard-verify")]
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "verify_work",
+    level = tracing::Level::INFO,
+    skip(table),
+    err(Display),
+))]
 pub fn verify(table: &Table) -> Result<()> {
     if table.works.is_empty() || table.works.len() > MAX_WORKS {
         return Err(Error::module(ErrorKind::LimitExceeded));
@@ -289,7 +312,7 @@ pub fn verify(table: &Table) -> Result<()> {
     verify_function(table.heap_alloc)?;
     verify_function(table.heap_dealloc)?;
     let mut previous = None;
-    let mut encoded_len = HEADER_SIZE;
+    let mut encoded_len = WORK_TABLE_HEADER_SIZE;
     for work in &table.works {
         if previous.is_some_and(|previous| previous >= work.id) {
             return Err(Error::module(ErrorKind::InvalidSection));
@@ -380,8 +403,6 @@ mod tests {
     use alloc::vec;
 
     use super::*;
-
-    const WORK_ID: u32 = 7;
 
     fn work(id: u32) -> Work {
         Work::new(id, 9, 10, 11, 12, 13, b"{\"path\":\"/\"}\0".to_vec())
@@ -518,7 +539,7 @@ mod tests {
         contents.push(0);
         let section = Section::standardized(
             SectionKind::WorkLifecycle,
-            VERSION,
+            WORK_TABLE_VERSION,
             contents,
         );
         assert_eq!(
@@ -534,7 +555,7 @@ mod tests {
         contents[8..12].copy_from_slice(&(MAX_WORKS as u32 + 1).to_le_bytes());
         let section = Section::standardized(
             SectionKind::WorkLifecycle,
-            VERSION,
+            WORK_TABLE_VERSION,
             contents,
         );
         assert_eq!(
@@ -548,7 +569,7 @@ mod tests {
         let section = encode(&table()).unwrap();
         let truncated = Section::standardized(
             SectionKind::WorkLifecycle,
-            VERSION,
+            WORK_TABLE_VERSION,
             &section.contents()[..section.contents().len() - 1],
         );
         assert_eq!(
@@ -560,7 +581,7 @@ mod tests {
     #[test]
     fn unknown_section_fails_closed() {
         assert_eq!(
-            decode(&Section::new(0x8000, VERSION, vec![0; HEADER_SIZE]))
+            decode(&Section::new(0x8000, WORK_TABLE_VERSION, vec![0; WORK_TABLE_HEADER_SIZE]))
                 .unwrap_err()
                 .kind(),
             ErrorKind::InvalidSection

@@ -1,0 +1,322 @@
+//! The check that decides which memory accesses need a bound test.
+//!
+//! A refusal here is not a rejected body. An access this check refuses is one
+//! that must carry a bound test when it is lowered; an access it admits is
+//! one whose cell is already known to lie inside a window, so the test would
+//! compare two constants and the lowering may leave it out. That is what the
+//! native lowering's `guard-bounds` decides at every displaced access, and
+//! what its `guard-read-only` decides at every store.
+//!
+//! Two windows and nothing else are addressable. The linear window starts at
+//! guest zero and runs for as many bytes as the image was linked with. The
+//! private stack sits at the top of the guest space, at its own base, for its
+//! own length. An offset in neither, an offset that cannot be placed at all,
+//! or a width no test can be built at is refused, and the lowering emits the
+//! test.
+//!
+//! Nothing here accumulates, so [`Plugin::settled`] is left as the trait
+//! wrote it: this check answers one site at a time and has no figure to act
+//! on once a body ends.
+//!
+//! Reached through [`Plugin`] like every other check, so a runtime turns
+//! this on by naming [`BoundsPlugin`] in a
+//! [`::polytime_core::plugin::ChainPlugin`] pair rather than by asking
+//! with a `cfg` whether the check exists.
+//!
+//! Never linked into a benchmark, in any form. No bench target may name this
+//! crate, no `benches` directory may reference it, and it must stay out of
+//! `benchmarks/progressing` entirely. A measurement that carries a check is
+//! measuring the check.
+
+#![no_std]
+
+extern crate std;
+
+pub use ::polytime_core::plugin::{Refusal, Plugin};
+
+use ::std::string::String;
+
+use ::clap::{ArgAction, Parser, builder::BoolishValueParser};
+use ::polyasm_format::{
+    executable::{Opcode, OperandLayout},
+    ir::Program,
+    options::DEFAULT_HEAP_BYTES,
+};
+use ::polytime_core::Result;
+use ::polytime_portable::portable::memory::{
+    PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES,
+};
+use ::wasm_direct_core::error::bail;
+
+/// The windows a guest address is admitted into without a test.
+///
+/// One type is both the declaration of what may be tuned and the check that
+/// reads it, so there is no second place a geometry could drift to. The
+/// defaults are the geometry the rest of the project already agreed on:
+/// `polyasm_format`'s linked heap and `polytime_portable`'s private stack,
+/// imported rather than restated.
+#[derive(Copy, Clone, Debug, PartialEq, Eq, Parser)]
+#[command(next_help_heading = "PolyASM bounds")]
+pub struct BoundsPlugin {
+    /// Whether an access may be asked to carry a bound test at all.
+    ///
+    /// Off means no test is ever emitted, so every access is lowered bare
+    /// and this check admits all of them. On is the ordinary case, where
+    /// only an access already inside a window escapes the test.
+    #[arg(
+        long = "bounds-tested",
+        env = "POLYTIME_BOUNDS_TESTED",
+        default_value_t = true,
+        action = ArgAction::Set,
+        num_args = 0..=1,
+        require_equals = true,
+        default_missing_value = "true",
+        value_parser = BoolishValueParser::new(),
+    )]
+    pub tested: bool,
+
+    /// How many bytes of the linear window a guest may address.
+    ///
+    /// The window starts at guest zero, so this is both its length and the
+    /// first address past it.
+    #[arg(
+        long = "bounds-linear-bytes",
+        env = "POLYTIME_BOUNDS_LINEAR_BYTES",
+        default_value_t = DEFAULT_HEAP_BYTES,
+    )]
+    pub linear_bytes: u64,
+
+    /// The lowest guest address the private stack occupies.
+    #[arg(
+        long = "bounds-stack-base",
+        env = "POLYTIME_BOUNDS_STACK_BASE",
+        default_value_t = PORTABLE_STACK_BASE,
+    )]
+    pub stack_base: u64,
+
+    /// How many bytes of private stack a guest may address.
+    #[arg(
+        long = "bounds-stack-bytes",
+        env = "POLYTIME_BOUNDS_STACK_BYTES",
+        default_value_t = PORTABLE_STACK_BYTES as u64,
+    )]
+    pub stack_bytes: u64,
+
+    /// The widest access one bound test can be built at.
+    ///
+    /// A test compares a cell's last byte against a window's end, so a width
+    /// the lowering has no ceiling for is one no test can be built at. Such
+    /// an access is refused rather than admitted bare.
+    #[arg(
+        long = "bounds-max-access-bytes",
+        env = "POLYTIME_BOUNDS_MAX_ACCESS_BYTES",
+        default_value_t = 64
+    )]
+    pub max_access_bytes: u32,
+
+    /// How many bytes at the foot of the linear window a store may not reach.
+    ///
+    /// This is the read-only span: constant data the image was linked with,
+    /// which a load may name and a store may not. Zero names no such span,
+    /// which is what a runtime that has not turned the read-only end on asks
+    /// for.
+    #[arg(
+        long = "bounds-read-only-bytes",
+        env = "POLYTIME_BOUNDS_READ_ONLY_BYTES",
+        default_value_t = 0
+    )]
+    pub read_only_bytes: u64,
+}
+
+impl Default for BoundsPlugin {
+    fn default() -> Self {
+        Self {
+            tested: true,
+            linear_bytes: DEFAULT_HEAP_BYTES,
+            stack_base: PORTABLE_STACK_BASE,
+            stack_bytes: PORTABLE_STACK_BYTES as u64,
+            max_access_bytes: 64,
+            read_only_bytes: 0,
+        }
+    }
+}
+
+impl BoundsPlugin {
+    /// Reads the geometry out of the environment the build was started under.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "bounds_from_env",
+        level = tracing::Level::INFO,
+        skip(),
+    ))]
+    #[inline]
+    pub fn from_env() -> Self {
+        <Self as Parser>::parse_from([env!("CARGO_PKG_NAME")])
+    }
+
+    /// Whether a bound test can be built at `width`.
+    ///
+    /// A test names a cell's last byte, which only a positive power-of-two
+    /// width up to the widest one the lowering has a ceiling for can be
+    /// placed at.
+    #[inline]
+    pub const fn testable(&self, width: u32) -> bool {
+        width > 0 && width.is_power_of_two() && width <= self.max_access_bytes
+    }
+
+    /// Whether one opcode is one this check has anything to say about.
+    ///
+    /// Not a [`Plugin`] method: refusing an opcode rejects a body, and an
+    /// opcode is never what this check refuses. It is here so a lowering
+    /// knows which instructions to ask [`Plugin::admits_access`] about,
+    /// and the answer is read out of the PolyASM registry rather than out of
+    /// a table restated here. Both displaced addressing suites carry an
+    /// address in their operands and nothing else does.
+    #[inline]
+    pub fn addresses(&self, opcode: u32) -> bool {
+        let Ok(tag) = u16::try_from(opcode) else {
+            return false;
+        };
+        let Some(named) = Opcode::from_tag(tag) else {
+            return false;
+        };
+        matches!(
+            named.operand_layout(),
+            OperandLayout::AddressOffset | OperandLayout::AddressGuarded,
+        )
+    }
+
+    /// Whether a cell lies wholly inside the linear window.
+    #[inline]
+    fn inside_linear(&self, offset: i64, width: u32) -> bool {
+        let Ok(at) = u64::try_from(offset) else {
+            return false;
+        };
+        match at.checked_add(u64::from(width)) {
+            Some(end) => end <= self.linear_bytes,
+            None => false,
+        }
+    }
+
+    /// Whether a cell lies wholly inside the private stack.
+    #[inline]
+    fn inside_stack(&self, offset: i64, width: u32) -> bool {
+        let Ok(at) = u64::try_from(offset) else {
+            return false;
+        };
+        let Some(from) = at.checked_sub(self.stack_base) else {
+            return false;
+        };
+        match from.checked_add(u64::from(width)) {
+            Some(end) => end <= self.stack_bytes,
+            None => false,
+        }
+    }
+
+    /// Whether a cell reaches any byte of the read-only span.
+    ///
+    /// An offset this check cannot place is treated as reaching it, so an
+    /// address it cannot reason about is never handed a store.
+    #[inline]
+    fn reaches_read_only(&self, offset: i64, width: u32) -> bool {
+        let Ok(at) = u64::try_from(offset) else {
+            return true;
+        };
+        width > 0 && at < self.read_only_bytes
+    }
+
+    /// Whether one memory access may be lowered without a bound test.
+    ///
+    /// The inherent spelling of [`Plugin::admits_access`]. The trait method
+    /// and [`BoundsPlugin::refused_accesses`] both read it, so what this
+    /// geometry admits cannot come to mean two things -- and neither of them
+    /// has to name an IR type to ask a question that does not depend on one.
+    #[inline]
+    fn access_admitted(&self, offset: i64, width: u32) -> bool {
+        if !self.tested {
+            return true;
+        }
+        if !self.testable(width) {
+            return false;
+        }
+        self.inside_linear(offset, width) || self.inside_stack(offset, width)
+    }
+
+    /// Reports which of `accesses` still need a bound test.
+    ///
+    /// Each access is an offset and a width. The index of every refused one
+    /// is written into `refused` and the number written is answered, so a
+    /// lowering asks once for a whole body and nothing allocates. Writing
+    /// stops when `refused` is full, so the caller's slice is the bound on
+    /// the answer.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "refused_accesses",
+        level = tracing::Level::INFO,
+        skip(self, accesses, refused),
+    ))]
+    pub fn refused_accesses(
+        &self,
+        accesses: &[(i64, u32)],
+        refused: &mut [usize],
+    ) -> usize {
+        let mut written = 0;
+        for (index, (offset, width)) in accesses.iter().enumerate() {
+            if self.access_admitted(*offset, *width) {
+                continue;
+            }
+            if written == refused.len() {
+                break;
+            }
+            refused[written] = index;
+            written += 1;
+        }
+        written
+    }
+}
+
+impl<Ir: Program + ?Sized> Plugin<Ir> for BoundsPlugin {
+    #[inline]
+    fn name(&self) -> &str {
+        "bounds"
+    }
+
+    #[inline]
+    fn admits_access(&self, offset: i64, width: u32) -> bool {
+        self.access_admitted(offset, width)
+    }
+
+    #[inline]
+    fn admits_write(&self, offset: i64, width: u32) -> bool {
+        if !self.tested {
+            return true;
+        }
+        if !self.testable(width) {
+            return false;
+        }
+        !self.reaches_read_only(offset, width)
+    }
+
+    /// Answers a refusal for the two questions this check answers.
+    ///
+    /// A refusal of anything else was some other check's, and answering it
+    /// here would name this one in a pair that consults both.
+    #[inline]
+    #[cfg_attr(feature = "tracing-debug", ::tracing::instrument(
+        name = "refuse_bounds",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
+    fn refuse(&self, record: u32, pc: u32, refusal: Refusal) -> Result<()> {
+        match refusal {
+            Refusal::Access | Refusal::Write => bail!(
+                InvalidInput,
+                "{name} refused {refusal:?} in record {record} at pc {pc}",
+                name = Plugin::<Ir>::name(self),
+            ),
+            _ => Ok(()),
+        }
+    }
+}
+
+mod global;
+mod consts;

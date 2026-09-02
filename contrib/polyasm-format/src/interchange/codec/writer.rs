@@ -12,18 +12,24 @@ use crate::{
 };
 
 use crate::interchange::codec::{
-    ABI_PARAM_SIZE, DATA_HEADER_SIZE, FUNCTION_HEADER_SIZE, HEADER_SIZE,
+    ABI_PARAM_SIZE, DATA_HEADER_SIZE, FUNCTION_HEADER_SIZE, INTERCHANGE_HEADER_SIZE,
     RELOCATION_HEADER_SIZE,
 };
 use crate::interchange::{
     model::{
         AbiParam, AtomicInstruction, Data, EXTENDED_OPCODE_ESCAPE, Function,
-        Image, NO_SYSCALL_ID, Relocation, VERSION,
+        Image, NO_SYSCALL_ID, Relocation, INTERCHANGE_VERSION,
     },
     validation::{verify, verify_atomic, verify_name_or_empty},
 };
 
 /// Encodes a canonical interchange executable section.
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
+    name = "encode_interchange",
+    level = tracing::Level::INFO,
+    skip(image),
+    err(Display),
+))]
 pub fn encode(image: &Image) -> Result<Section> {
     verify(image)?;
     let function_count = u32::try_from(image.functions().len())
@@ -37,7 +43,7 @@ pub fn encode(image: &Image) -> Result<Section> {
     writer.u32(function_count);
     writer.u32(data_count);
     writer.u32(image.entry());
-    debug_assert_eq!(writer.0.len(), HEADER_SIZE);
+    debug_assert_eq!(writer.0.len(), INTERCHANGE_HEADER_SIZE);
     for function in image.functions() {
         encode_function(&mut writer, function)?;
     }
@@ -49,7 +55,7 @@ pub fn encode(image: &Image) -> Result<Section> {
     }
     Ok(Section::standardized(
         SectionKind::ReservedLegacyExecutable1,
-        VERSION,
+        INTERCHANGE_VERSION,
         writer.0,
     ))
 }
@@ -167,6 +173,7 @@ little_endian_writer! {
 }
 
 impl Writer {
+    #[inline]
     fn name_len(&self, name: &str) -> Result<u16> {
         verify_name_or_empty(name)?;
         u16::try_from(name.len())

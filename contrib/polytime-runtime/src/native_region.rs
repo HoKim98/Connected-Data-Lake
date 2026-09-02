@@ -30,6 +30,10 @@ use crate::{
     virtual_memory::{ExecutableMemory, VirtualMemory},
 };
 
+use crate::consts::{
+    NATIVE_ABI_SLOTS, UNPREPARED,
+};
+
 /// A Cranelift/W^X executor for ABI-safe local native regions.
 pub struct NativeRegionExecutor {
     cache: Vec<CachedRegion>,
@@ -39,16 +43,29 @@ pub struct NativeRegionExecutor {
     transaction: Option<NativeCacheCheckpoint>,
 }
 
-const UNPREPARED: u32 = u32::MAX;
-
-const NATIVE_ABI_SLOTS: usize = 8;
-
+/// A mark in the append-only compile history, enough to undo everything after
+/// it.
+///
+/// Two numbers rather than a copy of the cache, because the cache only ever
+/// grows within a transaction: truncating to `regions` restores it exactly, and
+/// `compile_count` is restored alongside so the compile counter cannot drift
+/// upward across a rolled-back replan. A counter that kept climbing would make
+/// a rollback look like work that happened.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NativeCacheCheckpoint {
     compile_count: u64,
     regions: usize,
 }
 
+/// One compiled region: its CLIF, its executable pages, and the key it was
+/// compiled for.
+///
+/// The CLIF is retained rather than regenerated because it is the only
+/// human-readable record of what was actually emitted, and regenerating it
+/// later would recompile against whatever the compiler does then rather than
+/// what it did here. `hidden_guest_memory` is stored beside the code because
+/// it changes the ABI the code expects, and reading it from the artifact at
+/// call time would mean trusting a second derivation of the same fact.
 struct CachedRegion {
     clif: String,
     code: ExecutableMemory,
@@ -56,6 +73,12 @@ struct CachedRegion {
     key: CacheKey,
 }
 
+/// A test-only copy of the cache with the executable pages read out as bytes.
+///
+/// Exists so a test can compare two cache states for exact equality, which is
+/// how a rollback is shown to be byte-identical rather than merely the right
+/// length. `ExecutableMemory` cannot be compared, so the bytes have to be
+/// lifted out.
 #[cfg(test)]
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct NativeCacheSnapshot {
@@ -65,6 +88,15 @@ pub(crate) struct NativeCacheSnapshot {
     key: CacheKey,
 }
 
+/// Everything a compilation's output depends on, so that two regions sharing a
+/// key share their code.
+///
+/// The whole `Function` graph is part of the key rather than a hash of it: a
+/// hash collision here would execute the wrong machine code, and the graph is
+/// already held for other reasons. Architecture and `memory_pages` are in the
+/// key because both change the emitted code; `owner` and `block` are in it
+/// because two regions with identical bodies in different functions must still
+/// bind to their own slots.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct CacheKey {
     activation: ActivationIdentity,
@@ -98,6 +130,11 @@ impl NativeRegionExecutor {
         }
     }
 
+    /// Lifts the whole cache into comparable values for a test.
+    ///
+    /// Kept out of the shipping build because reading executable pages back as data
+    /// exists only to prove rollback is exact, and nothing in production has a
+    /// reason to.
     #[cfg(test)]
     pub(crate) fn cache_snapshot(&self) -> Vec<NativeCacheSnapshot> {
         self.cache
@@ -150,6 +187,13 @@ impl NativeRegionExecutor {
         (index != UNPREPARED).then_some(index as usize)
     }
 
+    /// Points one (function, block) pair at a cache index, growing the table as
+    /// needed.
+    ///
+    /// The table is a dense two-level `Vec` rather than a map because `invoke` is
+    /// on the hot path and does two bounds-checked indexes instead of a hash. Rows
+    /// are filled with `UNPREPARED` rather than left short, so a lookup for a block
+    /// that exists but was never prepared is a value check and not a length check.
     fn bind_slot(&mut self, owner: u32, block: u32, index: usize) {
         let (owner, block) = (owner as usize, block as usize);
         if self.slots.len() <= owner {
@@ -162,6 +206,12 @@ impl NativeRegionExecutor {
         row[block] = index as u32;
     }
 
+    /// Rebuilds the whole slot table from the cache.
+    ///
+    /// Called after any operation that removes cache entries, because every index
+    /// past a removal has moved. Clearing to `UNPREPARED` first is what makes a
+    /// region that was dropped stop resolving, rather than resolving to whatever
+    /// slid into its old index.
     fn rebind_slots(&mut self) {
         for row in &mut self.slots {
             row.fill(UNPREPARED);
@@ -173,6 +223,16 @@ impl NativeRegionExecutor {
         }
     }
 
+    /// Compiles a region, or reuses the identical one already cached.
+    ///
+    /// The lookup is by full key equality, so reuse only happens when the emitted
+    /// code would have been the same. `compile_count` is incremented only on an
+    /// actual compilation, which is what lets a test distinguish a cache hit from
+    /// a recompile -- the count is evidence about the cache, so counting reuses
+    /// would destroy it.
+    ///
+    /// Code is copied into a fresh anonymous mapping and only then made executable,
+    /// so no page is ever writable and executable at once.
     fn compile(
         &mut self,
         owner: u32,
@@ -271,6 +331,7 @@ impl HybridExecutor<UnsupportedHost, DefaultMemory, NativeRegionExecutor> {
     }
 
     /// Plans current-host Cranelift regions with a selected cost equation.
+    #[inline]
     pub fn new_native_with_cost<C>(
         module: &::polyasm::Module,
         cost: &C,
@@ -317,6 +378,9 @@ where
 }
 
 impl Default for NativeRegionExecutor {
+    /// An empty cache, identical to [`NativeRegionExecutor::new`]. Present so the
+    /// executor can sit in a `#[derive(Default)]` struct; there is no other default
+    /// state it could have.
     #[inline]
     fn default() -> Self {
         Self::new()
@@ -324,6 +388,13 @@ impl Default for NativeRegionExecutor {
 }
 
 impl fmt::Debug for NativeRegionExecutor {
+    /// Prints the two counts and nothing else.
+    ///
+    /// Hand-written because the derived form would try to format executable
+    /// mappings and cached CLIF, producing megabytes of output for a value whose
+    /// interesting state is how many regions are cached and how many compilations
+    /// produced them.
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NativeRegionExecutor")
             .field("cached_regions", &self.cache.len())
@@ -333,6 +404,11 @@ impl fmt::Debug for NativeRegionExecutor {
 }
 
 impl RegionExecutor for NativeRegionExecutor {
+    /// Marks the cache and refuses a nested or already-narrowed transaction.
+    ///
+    /// `retained` being set means a `retain_plan_regions` is pending from a
+    /// transaction that was never committed or rolled back; beginning on top of it
+    /// would apply that retention to the wrong plan.
     fn begin_plan_update(&mut self) -> Result<()> {
         if self.transaction.is_some() || self.retained.is_some() {
             return Err(Error::new(
@@ -345,6 +421,13 @@ impl RegionExecutor for NativeRegionExecutor {
         Ok(())
     }
 
+    /// Applies the pending retention and drops the checkpoint.
+    ///
+    /// Retention is deferred to commit rather than performed in
+    /// `retain_plan_regions` so that a transaction abandoned after retaining still
+    /// has every region it started with. Slots are rebound because retention moves
+    /// cache indices.
+    #[inline]
     fn commit_plan_update(&mut self) {
         if let Some(retained) = self.retained.take() {
             self.cache.retain(|cached| retained.contains(&cached.key));
@@ -353,6 +436,13 @@ impl RegionExecutor for NativeRegionExecutor {
         self.transaction = None;
     }
 
+    /// Discards the pending retention and truncates back to the checkpoint.
+    ///
+    /// The retention is dropped first: it describes the plan being abandoned, and
+    /// applying it after truncation would remove regions that predate the
+    /// transaction. The truncation error is discarded because there is no state
+    /// left worth protecting once the transaction is being abandoned.
+    #[inline]
     fn rollback_plan_update(&mut self) {
         self.retained = None;
         if let Some(checkpoint) = self.transaction.take() {
@@ -360,6 +450,14 @@ impl RegionExecutor for NativeRegionExecutor {
         }
     }
 
+    /// Records which cached regions the new plan still uses, without removing
+    /// anything yet.
+    ///
+    /// A region is kept when its activation, block, and function graph all match --
+    /// the same three fields the cache key compares, minus architecture and page
+    /// count, which cannot differ within one executor. Recording rather than
+    /// removing is what lets [`rollback_plan_update`](Self::rollback_plan_update)
+    /// be a no-op on the cache contents.
     fn retain_plan_regions(
         &mut self,
         regions: &[::polytime_compiler::Region],
@@ -380,6 +478,15 @@ impl RegionExecutor for NativeRegionExecutor {
         Ok(())
     }
 
+    /// Answers whether this lane could take the region, checking the three things
+    /// that make native execution possible at all.
+    ///
+    /// The architecture must be this host's -- code for another one cannot be run
+    /// here even though it can be emitted -- and `native_abi_admits` must accept
+    /// the signature, because the invocation thunks below only cover all-`u64`
+    /// parameters with a void or single `u64` result. Wasm answers `InternalWasm`
+    /// rather than a rejection so the caller can tell a lane that declines from a
+    /// lane that is not being asked.
     fn probe_candidate(
         &self,
         scope: ExecutionScope,
@@ -398,6 +505,14 @@ impl RegionExecutor for NativeRegionExecutor {
         }
     }
 
+    /// Compiles the region if this lane admits it.
+    ///
+    /// The same three admission checks as `probe_candidate` are repeated rather
+    /// than assumed, because `prepare` is reachable without a probe. An
+    /// `UnsupportedInstruction` from the compiler becomes `Ok(false)` -- a region
+    /// Cranelift cannot lower is one another lane may still take, so it must not
+    /// fail the plan -- while any other error propagates, since a failed mapping or
+    /// a W^X refusal is about the host and not about the region.
     fn prepare(
         &mut self,
         function: u32,
@@ -423,6 +538,12 @@ impl RegionExecutor for NativeRegionExecutor {
         }
     }
 
+    /// A native region's failure is judged by the function itself; anything else
+    /// falls back.
+    ///
+    /// A region this lane would not have run cannot have a meaningful policy here,
+    /// and `Fallback` is the answer that leaves the decision to whoever does run
+    /// it.
     fn failure_policy(
         &self,
         scope: ExecutionScope,
@@ -437,6 +558,15 @@ impl RegionExecutor for NativeRegionExecutor {
         }
     }
 
+    /// Enters compiled native code for a prepared region.
+    ///
+    /// Every admission check is repeated here and each failure is the same
+    /// `unsupported`, because this is the last point before an indirect call into
+    /// machine code: the checks are what make the two `unsafe` invocations sound,
+    /// so they cannot be inherited from an earlier call that may not have happened.
+    /// The prepared slot is consulted rather than the cache searched, so that a
+    /// region that was never prepared is refused instead of running code compiled
+    /// for a different plan.
     fn invoke(
         &mut self,
         scope: ExecutionScope,
@@ -497,6 +627,9 @@ impl RegionExecutor for NativeRegionExecutor {
     }
 }
 
+/// The single refusal this lane returns, so that every reason a region cannot
+/// be entered natively is indistinguishable to the caller -- all of them mean
+/// the same thing, run it somewhere else.
 fn unsupported(block: u32) -> Result<usize> {
     Err(Error::new(
         ErrorKind::UnsupportedInstruction,
@@ -505,6 +638,13 @@ fn unsupported(block: u32) -> Result<usize> {
     ))
 }
 
+/// A model in which wasm and native both cost nothing.
+///
+/// This is the model for a run that has already decided to use native code, so
+/// the numbers exist only to make the model well-formed. Putting real
+/// measurements here would make the choice look cost-driven when it is not, and
+/// the measured models live in `auto::defaults` where they can be traced to
+/// their source.
 fn native_cost_model(architecture: NativeArchitecture) -> Result<CostModel> {
     let invalid = Error::new(ErrorKind::InvalidModule, u32::MAX, u32::MAX);
     let mut model =
@@ -513,6 +653,11 @@ fn native_cost_model(architecture: NativeArchitecture) -> Result<CostModel> {
     Ok(model)
 }
 
+/// Builds a cost with a free boundary and the two execution terms supplied.
+///
+/// `TransferCost::LOCAL` is fixed rather than a parameter because every target
+/// this file constructs runs in this process, where there is no boundary to
+/// pay for.
 fn target_cost(target: Target, setup_ns: u64, ns_per_query: u64) -> TargetCost {
     TargetCost {
         target,
@@ -524,6 +669,18 @@ fn target_cost(target: Target, setup_ns: u64, ns_per_query: u64) -> TargetCost {
     }
 }
 
+/// Lays the guest's values into the platform ABI's register slots, prepending
+/// the guest memory base when the compiled code expects it.
+///
+/// A fixed `[u64; NATIVE_ABI_SLOTS]` rather than a `Vec` because this runs per
+/// invocation and an allocation here would be the dominant cost of entering a
+/// region. Overflow is refused rather than truncated: a call with more
+/// arguments than the ABI passes in registers would otherwise enter the code
+/// with garbage in the slots it did read.
+///
+/// The hidden base occupies slot zero when present, which is why the count
+/// includes it -- it consumes an ABI slot exactly as a declared parameter
+/// does.
 fn native_arguments(
     hidden_guest_memory: bool,
     inputs: &[Value],

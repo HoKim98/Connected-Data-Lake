@@ -11,6 +11,7 @@ use serde::{
 
 use crate::codec::Error;
 
+#[inline]
 pub(crate) fn from_str<T>(input: &str) -> Result<T, Error>
 where
     T: DeserializeOwned,
@@ -256,6 +257,7 @@ impl<'de> de::EnumAccess<'de> for ValueEnumAccess {
     type Error = Error;
     type Variant = UnitOnlyVariantAccess;
 
+    #[inline]
     fn variant_seed<V>(
         self,
         seed: V,
@@ -278,6 +280,7 @@ impl<'de> de::VariantAccess<'de> for UnitOnlyVariantAccess {
         Ok(())
     }
 
+    #[inline]
     fn newtype_variant_seed<T>(self, _seed: T) -> Result<T::Value, Self::Error>
     where
         T: DeserializeSeed<'de>,
@@ -285,6 +288,7 @@ impl<'de> de::VariantAccess<'de> for UnitOnlyVariantAccess {
         Err(de::Error::custom("expected unit variant"))
     }
 
+    #[inline]
     fn tuple_variant<V>(
         self,
         _len: usize,
@@ -296,6 +300,7 @@ impl<'de> de::VariantAccess<'de> for UnitOnlyVariantAccess {
         Err(de::Error::custom("expected unit variant"))
     }
 
+    #[inline]
     fn struct_variant<V>(
         self,
         _fields: &'static [&'static str],

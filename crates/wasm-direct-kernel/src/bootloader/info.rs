@@ -34,6 +34,7 @@ pub(crate) const trait SerialPort: [const] SerialPortInfo {
     fn flush_tx(&self);
 
     /// Send a string.
+    #[inline]
     fn send(&self, s: &str) {
         let mut index = 0;
         while index < s.len() {
@@ -124,6 +125,7 @@ impl SerialPort for X86SerialPort {
 
 #[cfg(target_arch = "x86_64")]
 impl SerialPortBuilder for X86SerialPort {
+    #[inline]
     fn init(port: u16) -> Self {
         unsafe {
             outb(port + 1, 0x00); // 인터럽트 비활성화

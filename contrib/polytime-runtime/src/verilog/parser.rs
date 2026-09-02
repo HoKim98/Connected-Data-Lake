@@ -60,6 +60,7 @@ impl<'source> Parser<'source> {
         Ok(Design { modules })
     }
 
+    #[inline]
     fn parse_complete_expression(mut self) -> Result<Expression> {
         let expression = self.parse_expression()?;
         if self.peek().is_some() {
@@ -258,6 +259,7 @@ impl<'source> Parser<'source> {
         Ok(Connection { name, value })
     }
 
+    #[inline]
     fn parse_always(&mut self) -> Result<Item> {
         self.expect(Token::Always)?;
         let event = self.parse_event()?;
@@ -296,6 +298,7 @@ impl<'source> Parser<'source> {
         }
     }
 
+    #[inline]
     fn parse_else_body(&mut self) -> Result<Statement> {
         if self.peek() == Some(Token::If) {
             self.parse_if_statement()
@@ -387,6 +390,7 @@ impl<'source> Parser<'source> {
         }))
     }
 
+    #[inline]
     fn parse_optional_range(&mut self) -> Result<Option<Range>> {
         if self.peek() == Some(Token::LeftBracket) {
             self.parse_range().map(Some)
@@ -404,6 +408,7 @@ impl<'source> Parser<'source> {
         Ok(Range { lower, upper })
     }
 
+    #[inline]
     fn parse_lvalue(&mut self) -> Result<Expression> {
         let name = self.parse_identifier()?;
         let expression = Expression::Identifier(name);
@@ -430,6 +435,7 @@ impl<'source> Parser<'source> {
         })
     }
 
+    #[inline]
     fn parse_logical_or_expression(&mut self) -> Result<Expression> {
         self.parse_binary_expression(
             Self::parse_logical_and_expression,
@@ -437,6 +443,7 @@ impl<'source> Parser<'source> {
         )
     }
 
+    #[inline]
     fn parse_logical_and_expression(&mut self) -> Result<Expression> {
         self.parse_binary_expression(
             Self::parse_bit_or_expression,
@@ -444,6 +451,7 @@ impl<'source> Parser<'source> {
         )
     }
 
+    #[inline]
     fn parse_bit_or_expression(&mut self) -> Result<Expression> {
         self.parse_binary_expression(
             Self::parse_bit_xor_expression,
@@ -451,6 +459,7 @@ impl<'source> Parser<'source> {
         )
     }
 
+    #[inline]
     fn parse_bit_xor_expression(&mut self) -> Result<Expression> {
         self.parse_binary_expression(
             Self::parse_bit_and_expression,
@@ -458,6 +467,7 @@ impl<'source> Parser<'source> {
         )
     }
 
+    #[inline]
     fn parse_bit_and_expression(&mut self) -> Result<Expression> {
         self.parse_binary_expression(
             Self::parse_equality_expression,
@@ -465,6 +475,7 @@ impl<'source> Parser<'source> {
         )
     }
 
+    #[inline]
     fn parse_equality_expression(&mut self) -> Result<Expression> {
         self.parse_binary_expression(
             Self::parse_relational_expression,
@@ -472,6 +483,7 @@ impl<'source> Parser<'source> {
         )
     }
 
+    #[inline]
     fn parse_relational_expression(&mut self) -> Result<Expression> {
         self.parse_binary_expression(
             Self::parse_shift_expression,
@@ -479,6 +491,7 @@ impl<'source> Parser<'source> {
         )
     }
 
+    #[inline]
     fn parse_shift_expression(&mut self) -> Result<Expression> {
         self.parse_binary_expression(
             Self::parse_additive_expression,
@@ -486,6 +499,7 @@ impl<'source> Parser<'source> {
         )
     }
 
+    #[inline]
     fn parse_additive_expression(&mut self) -> Result<Expression> {
         self.parse_binary_expression(
             Self::parse_multiplicative_expression,
@@ -493,6 +507,7 @@ impl<'source> Parser<'source> {
         )
     }
 
+    #[inline]
     fn parse_multiplicative_expression(&mut self) -> Result<Expression> {
         self.parse_binary_expression(
             Self::parse_unary_expression,
@@ -533,6 +548,7 @@ impl<'source> Parser<'source> {
         })
     }
 
+    #[inline]
     fn parse_postfix_expression(&mut self) -> Result<Expression> {
         let expression = self.parse_primary_expression()?;
         self.parse_postfix_suffix(expression)
@@ -611,11 +627,13 @@ impl<'source> Parser<'source> {
         }
     }
 
+    #[inline]
     fn parse_identifier(&mut self) -> Result<::alloc::string::String> {
         let (start, _, end) = self.expect(Token::Identifier)?;
         Ok(self.source[start..end].to_string())
     }
 
+    #[inline]
     fn parse_number(&mut self) -> Result<Number> {
         let (start, _, end) = self.expect(Token::Number)?;
         Number::parse(&self.source[start..end], start)
@@ -626,6 +644,7 @@ impl<'source> Parser<'source> {
         self.tokens.get(self.cursor).map(|token| token.1)
     }
 
+    #[inline]
     fn take(&mut self, expected: Token) -> bool {
         if self.peek() != Some(expected) {
             return false;

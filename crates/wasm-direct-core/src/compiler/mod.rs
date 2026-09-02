@@ -26,6 +26,7 @@ impl CustomSymbols {
             .map(|(_, (_, name))| name.as_str())
     }
 
+    #[inline]
     pub(crate) unsafe fn with<F, R>(f: F) -> R
     where
         F: FnOnce(Pin<&mut Self>) -> R + UnwindSafe,
@@ -64,6 +65,7 @@ impl GlobalGuard {
 }
 
 impl Drop for GlobalGuard {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: The global variables below are definitely initialized.
         unsafe { GLOBAL_CUSTOM_SYMBOLS.assume_init_drop() }

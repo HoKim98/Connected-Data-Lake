@@ -4,61 +4,17 @@ use alloc::{boxed::Box, vec::Vec};
 use core::{mem, ops::Range};
 
 use polyasm_format::executable::AtomicOperation;
-use wasm_direct_core::atomic::{self, AccessMode};
+use wasm_direct_core::atomic;
 
 use crate::{
     error::{Error, ErrorKind, Result},
     fixed::{FixedMemory, MemoryLayout},
 };
 
-/// Fixed byte length of the private PolyASM execution stack.
-pub const PORTABLE_STACK_BYTES: usize = 8 * 1024 * 1024;
-
-/// Largest linear-memory page count that leaves the private stack disjoint.
-pub const PORTABLE_MAX_MEMORY_PAGES: u32 = 65_407;
-
-/// Virtual base used only for the private PolyASM execution stack.
-pub const PORTABLE_STACK_BASE: u64 = 0xff7f_0000;
-
-/// Exclusive stack end, with one virtual page left above it as a guard.
-const PORTABLE_STACK_TOP: u64 = 0xffff_0000;
-
-/// Byte size of the whole PolyASM guest address space.
-///
-/// Every address a guest can name lies below this: the private stack ends at
-/// [`PORTABLE_STACK_TOP`], the linear extent ends where the stack begins, and
-/// the second spelling of a linear cell only sets one high bit that the
-/// compiled lane masks off. Reserving the whole of it and admitting only what
-/// the guest owns is what lets an address be resolved by addition alone.
-pub const GUEST_ADDRESS_BYTES: usize = 1 << 32;
-
-/// The single discipline every atomic PolyASM access shares: one sequentially
-/// consistent total order over the whole fixed guest memory.
-const SEQ_CST: AccessMode = AccessMode::AtomicSeqCst;
-
-/// The host alignment one indivisible access of the widest PolyASM atomic width
-/// needs, and therefore the alignment both memory bases already carry.
-const ATOMIC_ALIGNMENT: usize = mem::size_of::<u64>();
-
-const STACK_RESET_WINDOW: usize = 4 * 1024;
-
-const _: () = {
-    // One guest cell is named three ways: as an offset, as
-    // `LINEAR_MEMORY_BASE + offset`, and as `PORTABLE_STACK_BASE + offset`.
-    // The three spellings agree on alignment only while both virtual bases are
-    // multiples of the widest width, which is what lets the guest address
-    // alone decide an atomic's alignment.
-    assert!(::polyasm::LINEAR_MEMORY_BASE.is_multiple_of(ATOMIC_ALIGNMENT));
-    assert!(PORTABLE_STACK_BASE.is_multiple_of(ATOMIC_ALIGNMENT as u64));
-    assert!(
-        PORTABLE_STACK_BASE
-            == PORTABLE_MAX_MEMORY_PAGES as u64 * ::polyasm::PAGE_SIZE as u64
-    );
-    assert!(
-        PORTABLE_STACK_BASE + PORTABLE_STACK_BYTES as u64 == PORTABLE_STACK_TOP
-    );
-    assert!(PORTABLE_STACK_TOP <= u32::MAX as u64);
-};
+use crate::consts::{ATOMIC_ALIGNMENT, PORTABLE_STACK_TOP, SEQ_CST};
+#[cfg(any(feature = "guard-scrub", feature = "runtime-jit"))]
+use crate::consts::STACK_RESET_WINDOW;
+pub use crate::consts::{GUEST_ADDRESS_BYTES, PORTABLE_MAX_MEMORY_PAGES, PORTABLE_STACK_BASE, PORTABLE_STACK_BYTES};
 
 /// Returns whether one guest's non-writable extent is one the host refuses.
 ///
@@ -459,6 +415,12 @@ where
         Self::build(linear, pages, initialized, read_only, false, with_stack)
     }
 
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "build_memory",
+        level = tracing::Level::INFO,
+        skip(linear, initialized, read_only),
+        err(Display),
+    ))]
     fn build(
         linear: M,
         pages: u32,

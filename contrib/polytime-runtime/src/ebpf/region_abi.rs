@@ -56,6 +56,7 @@ impl UserRegionAbi {
     }
 
     /// Restores the optional typed result from eBPF `r0`.
+    #[inline]
     pub(super) fn decode(&self, bits: u64) -> Vec<Value> {
         self.result
             .map(|ty| Value::from_bits(ty, bits))

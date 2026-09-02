@@ -126,6 +126,9 @@ macro_rules! portable_host_override {
 }
 
 #[cfg(feature = "host-linux")]
+mod global;
+mod consts;
+#[cfg(feature = "host-linux")]
 mod core_host;
 mod error;
 

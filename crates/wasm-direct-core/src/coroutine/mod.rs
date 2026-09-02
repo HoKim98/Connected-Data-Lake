@@ -84,6 +84,7 @@ impl Coroutine {
 impl Future for Coroutine {
     type Output = ();
 
+    #[inline]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         // SAFETY: The context's lifetime was bound into the closure.
         let cx =
@@ -106,6 +107,7 @@ impl FusedFuture for Coroutine {
 }
 
 impl WorkHandle for Coroutine {
+    #[inline]
     fn terminate(&mut self) -> Poll<()> {
         // Do nothing if the work has already been terminated.
         if self.is_terminated() {

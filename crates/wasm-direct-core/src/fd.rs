@@ -10,6 +10,7 @@ use zerocopy::{FromBytes, Immutable, IntoBytes, KnownLayout};
 
 /// Validates the given [`RawFd`].
 #[allow(dead_code)]
+#[inline]
 pub(crate) fn validate(fd: RawFd) -> Result<RawFd> {
     unsafe { Ok(Fd::from_raw_fd(fd)?.into_raw_fd()) }
 }
@@ -24,6 +25,7 @@ pub const trait AsRawFd {
     fn as_raw_fd(&self) -> RawFd;
 
     /// Returns `true` if the [`RawFd`] was broken.
+    #[inline]
     fn is_broken(&self) -> bool {
         self.as_raw_fd() == RawFd::MINUS_ONE
     }
@@ -354,6 +356,7 @@ mod tests {
     impl WorkHandle for CloseOnlyPipe {}
 
     impl WorkModule for CloseOnlyPipe {
+        #[inline]
         fn start(&mut self, id: WorkId) -> Result<()> {
             let guard = unsafe { pipe::__link_runtime(id, self)? };
             self.guard = Some(guard);
@@ -362,12 +365,14 @@ mod tests {
     }
 
     impl Pipe for CloseOnlyPipe {
+        #[inline]
         async fn close(&self, fd: RawFd) -> Result<()> {
             LAST_CLOSED.store(fd, Ordering::SeqCst);
             CLOSE_COUNT.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
 
+        #[inline]
         async fn copy_piped(
             &self,
             _src: RawFd,
@@ -379,18 +384,22 @@ mod tests {
             unsupported()
         }
 
+        #[inline]
         async fn get_max_pipe_size(&self) -> Result<i32> {
             unsupported()
         }
 
+        #[inline]
         async fn get_pipe_size(&self, _fd: RawFd) -> Result<i32> {
             unsupported()
         }
 
+        #[inline]
         async fn pipe2_raw(&self, _size: i32) -> Result<Pipe2<RawFd, RawFd>> {
             unsupported()
         }
 
+        #[inline]
         async unsafe fn pread_raw(
             &self,
             _src: RawFd,
@@ -402,6 +411,7 @@ mod tests {
             unsupported()
         }
 
+        #[inline]
         async unsafe fn pwrite_raw(
             &self,
             _src: *const c_void,
@@ -413,6 +423,7 @@ mod tests {
             unsupported()
         }
 
+        #[inline]
         async unsafe fn read_raw(
             &self,
             _src: RawFd,
@@ -423,6 +434,7 @@ mod tests {
             unsupported()
         }
 
+        #[inline]
         async fn splice(
             &self,
             _src: RawFd,
@@ -435,6 +447,7 @@ mod tests {
             unsupported()
         }
 
+        #[inline]
         async unsafe fn write_raw(
             &self,
             _src: *const c_void,

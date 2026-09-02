@@ -40,15 +40,11 @@ use crate::{
 
 use super::*;
 
-const ALLOC_EVENT: u8 = 10;
-const HEAP_DEALLOC_EVENT: u8 = 11;
-const START_EVENT: u8 = 20;
-const POLL_EVENT: u8 = 21;
-const DROP_EVENT: u8 = 22;
-const DEALLOC_EVENT: u8 = 23;
-const FINALIZE_CANCELLED_EVENT: u8 = 24;
-const FINALIZE_READY_EVENT: u8 = 25;
-const WORK_ID: u32 = 7;
+use crate::consts::{
+    ALLOC_EVENT, DEALLOC_EVENT, DROP_EVENT, FINALIZE_CANCELLED_EVENT,
+    FINALIZE_READY_EVENT, HEAP_DEALLOC_EVENT, POLL_EVENT, START_EVENT,
+    TEST_WORK_DEMAND, WORK_ID,
+};
 
 #[cfg(feature = "compiler-graph")]
 static LANE_MEASUREMENT_TICKS: AtomicU64 = AtomicU64::new(0);
@@ -57,10 +53,6 @@ static LANE_MEASUREMENT_TICKS: AtomicU64 = AtomicU64::new(0);
 fn lane_measurement_ticks() -> Result<u64> {
     Ok(LANE_MEASUREMENT_TICKS.fetch_add(1, Ordering::Relaxed))
 }
-
-#[cfg(feature = "compiler-graph")]
-const TEST_WORK_DEMAND: WorkDemand =
-    WorkDemand::input_chunks("test-work-poll-budget", 1, 1024, 1, 1, 1, 1);
 
 #[derive(Clone)]
 struct CountingHost {

@@ -562,6 +562,7 @@ impl Module {
     }
 
     /// Appends a function and returns its stable index.
+    #[inline]
     pub fn push_function(&mut self, function: Function) -> u32 {
         let index = self.functions.len() as u32;
         self.functions.push(function);
@@ -569,6 +570,7 @@ impl Module {
     }
 
     /// Appends an executable or metadata section.
+    #[inline]
     pub fn push_section(&mut self, section: Section) -> u32 {
         let index = self.sections.len() as u32;
         self.sections.push(section);
@@ -576,6 +578,7 @@ impl Module {
     }
 
     /// Appends source debug information and returns its stable index.
+    #[inline]
     pub fn push_source(&mut self, source: Source) -> u32 {
         let index = self.sources.len() as u32;
         self.sources.push(source);

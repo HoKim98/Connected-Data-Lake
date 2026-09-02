@@ -72,6 +72,7 @@ pub(super) fn loadable_signature(function: &Function) -> bool {
 
 ::polyasm_format::polyasm_supported_host! { not(feature = "host-linux")
     impl PreparedKernelProgram {
+        #[inline]
         pub(super) fn execute(&self, block: u32) -> Result<u64> {
             Err(Error::new(
                 ErrorKind::UnsupportedInstruction,
@@ -243,6 +244,7 @@ mod build_contract_tests {
                 Ok(Self { descriptor })
             }
 
+            #[inline]
             pub(in crate::ebpf) fn execute(&self, block: u32) -> Result<u64> {
                 test_run(self.descriptor)
                     .map(u64::from)

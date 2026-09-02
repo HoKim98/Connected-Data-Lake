@@ -1,0 +1,64 @@
+//! Every constant this crate defines.
+//!
+//! Isolated here so that a value has one declaration and one place to read why
+//! it holds. Every one of them is the default of a flag in [`crate::options`]:
+//! a tuning value is a constant like any other, so it is declared here and
+//! pointed at from the flag rather than written into the flag as a literal.
+
+/// Whether a call naming a record in this image is bound directly.
+///
+/// True, because binding is the one thing an ahead-of-time image knows that a
+/// just-in-time one cannot -- every callee is already compiled, so the
+/// trampoline a lazy backend has to leave behind is unnecessary. It is a flag
+/// rather than a fact so that the just-in-time shape can be produced from the
+/// same walk and the two compared.
+pub const BIND_DIRECT_CALLS: bool = true;
+
+/// Byte alignment each record's compiled body is placed at.
+///
+/// Sixteen is the host instruction fetch granularity every target in this
+/// tree shares, so a body never begins in the middle of a fetch line. It is
+/// not a cache line: aligning to one would pad every small record for a
+/// locality a call already destroys.
+pub const CODE_ALIGN: u32 = 16;
+
+/// Names how this backend reaches a body.
+///
+/// "eager" and not the target, because a backend is hardware-neutral and has
+/// no target to name. It is the one word that distinguishes this policy from
+/// the lazy one it is built on.
+pub const NAME: &str = "eager";
+
+/// Version stamped into the emitted object.
+///
+/// One, because the object layout has had exactly one shape. A reader checks
+/// it before it trusts an offset, so this rises whenever a field moves.
+pub const OBJECT_VERSION: u16 = 1;
+
+/// Records one image may carry.
+///
+/// Four thousand ninety-six bounds the index a caller has to size before the
+/// first record is opened, and is far past what any guest in this tree
+/// carries, so the ceiling refuses a malformed image rather than a real one.
+pub const RECORD_CAPACITY: u32 = 4096;
+
+/// Bytes of scratch one record's compilation is given.
+///
+/// One mebibyte is more than the widest record any guest here lowers to, and
+/// it is a bound rather than an allocation: what is not written is not
+/// occupied.
+pub const RECORD_SCRATCH: usize = 1_048_576;
+
+/// Virtual bytes the body of an uncompiled record occupies.
+///
+/// Two, which is what the one instruction that refuses to be entered frames
+/// to: an opcode tag and its terminator. A record left out of one pass still
+/// has to be a record, and this is how wide that stand-in is spelled.
+pub const STUB_ADVANCE: u16 = 2;
+
+/// Target triple the records are compiled for.
+///
+/// The host this tree is measured on. It is a string rather than a type
+/// because it is carried into an object header for a reader to check, and a
+/// reader that disagrees has to be able to say which triple it wanted.
+pub const TRIPLE: &str = "x86_64-unknown-linux-gnu";

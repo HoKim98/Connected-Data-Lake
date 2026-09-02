@@ -10,6 +10,7 @@ pub struct Try {}
 impl StaticElement for Try {
     const NUM_SRCS: usize = 1;
 
+    #[inline]
     async fn call(
         &mut self,
         srcs: [Option<EPipeBuf>; Self::NUM_SRCS],

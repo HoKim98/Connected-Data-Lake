@@ -420,6 +420,7 @@ impl<'module, M: GuestMemory, H: Host + ?Sized> Machine<'module, '_, M, H> {
             .ok_or_else(|| error(ErrorKind::InvalidWasm, u32::MAX))
     }
 
+    #[inline]
     fn spend(&mut self, function: u32) -> Result<()> {
         if *self.fuel == 0 {
             return Err(error(ErrorKind::FuelExhausted, function));
@@ -488,12 +489,14 @@ struct Frame {
 }
 
 impl Frame {
+    #[inline]
     fn pop(&mut self) -> Result<Scalar> {
         self.stack
             .pop()
             .ok_or_else(|| error(ErrorKind::InvalidWasm, self.function))
     }
 
+    #[inline]
     fn pop_i32(&mut self) -> Result<u32> {
         match self.pop()? {
             Scalar::I32(value) => Ok(value),
@@ -501,6 +504,7 @@ impl Frame {
         }
     }
 
+    #[inline]
     fn pop_integer(&mut self, width: u8) -> Result<u64> {
         match (width, self.pop()?) {
             (4, Scalar::I32(value)) => Ok(u64::from(value)),

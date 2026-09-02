@@ -6,7 +6,6 @@ extern crate std;
 mod abi;
 mod work;
 
-#[cfg(feature = "clap")]
 use alloc::string::String;
 
 pub use ::polyasm_format::work::Work;
@@ -40,9 +39,14 @@ pub fn compile_shared_object(
     let bytes = fs::read(poly)?;
     let artifact =
         map_result(::polytime_runtime::PortableArtifact::decode(&bytes))?;
+    // The path a guest takes is the composition and not a call into a
+    // lowering: the ahead-of-time backend states the policy -- every record
+    // compiled before any is entered -- and the emission underneath is the
+    // implementation that is already measured, unchanged.
+    let backend = ::polytime_backend_aot::AheadOfTime::default();
     let emitted =
-        artifact
-            .compile_object(exported, options)
+        backend
+            .compile_object(&artifact, exported, options)
             .map_err(|error| {
                 ::std::eprintln!(
                     "failed to compile {}: {error}",
@@ -304,6 +308,7 @@ impl PolytimeEngine {
     }
 
     /// Creates a new [`PolytimeWorkModule`] with given file.
+    #[inline]
     pub fn load(
         &self,
         filename: impl AsRef<Path> + fmt::Debug,
@@ -313,6 +318,7 @@ impl PolytimeEngine {
     }
 
     /// Creates a new [`PolytimeWorkModule`] from exact loaded bytes.
+    #[inline]
     pub fn load_bytes(&self, bytes: &[u8]) -> Result<PolytimeWorkModule> {
         self::work::load(*self, bytes)
     }

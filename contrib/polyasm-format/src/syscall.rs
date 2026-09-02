@@ -1,37 +1,8 @@
 //! Closed numeric eDMA/ePipe and wasm-direct syscall namespace.
 
-use crate::executable::{AbiParam, Extension, Purpose, ScalarType};
+use crate::executable::AbiParam;
 
-const I8_U: AbiParam =
-    AbiParam::new(ScalarType::I8, Extension::Unsigned, Purpose::Normal, 0);
-const I32: AbiParam = AbiParam::normal(ScalarType::I32);
-const I64: AbiParam = AbiParam::normal(ScalarType::I64);
-
-const NONE: &[AbiParam] = &[];
-const I32_RESULT: &[AbiParam] = &[I32];
-const I64_RESULT: &[AbiParam] = &[I64];
-const ONE_I32: &[AbiParam] = &[I32];
-const THREE_I64: &[AbiParam] = &[I64, I64, I64];
-const FOUR_I64: &[AbiParam] = &[I64, I64, I64, I64];
-const EIGHT_I64: &[AbiParam] = &[I64, I64, I64, I64, I64, I64, I64, I64];
-const EIGHT_EPIPE_SPAWN: &[AbiParam] =
-    &[I32, I32, I64, I32, I64, I32, I32, I32];
-const RET: &[AbiParam] = &[I32];
-const RET_ADDR: &[AbiParam] = &[I32, I64];
-const RET_FD: &[AbiParam] = &[I32, I32];
-const RET_FD_BACKLOG: &[AbiParam] = &[I32, I32, I32];
-const RET_PATH: &[AbiParam] = &[I32, I32, I64];
-const RET_PATH_OPTIONS: &[AbiParam] = &[I32, I32, I64, I32];
-const RET_PATH_MODE_RECURSIVE: &[AbiParam] = &[I32, I32, I64, I32, I8_U];
-const RET_PIPE_COPY: &[AbiParam] = &[I32, I32, I64, I32, I64, I64];
-const RET_PIPE_READ: &[AbiParam] = &[I32, I32, I64, I32, I64, I8_U];
-const RET_PIPE_SEQUENTIAL: &[AbiParam] = &[I32, I32, I32, I64, I8_U];
-const RET_PIPE_WRITE: &[AbiParam] = &[I32, I32, I32, I64, I64, I8_U];
-const RET_SOCKET_READ: &[AbiParam] = &[I32, I32, I32, I64, I8_U];
-const RET_SOCKET_WRITE: &[AbiParam] = &[I32, I32, I32, I64, I8_U];
-const RET_EPIPE_COMMAND: &[AbiParam] = &[I32, I32, I64];
-const RET_RANDOM_FILL: &[AbiParam] = &[I32, I32, I64];
-const RET_SLEEP: &[AbiParam] = &[I32, I64, I32];
+use crate::consts::{EIGHT_EPIPE_SPAWN, EIGHT_I64, FOUR_I64, I32_RESULT, I64_RESULT, NONE, ONE_I32, RET, RET_ADDR, RET_EPIPE_COMMAND, RET_FD, RET_FD_BACKLOG, RET_PATH, RET_PATH_MODE_RECURSIVE, RET_PATH_OPTIONS, RET_PIPE_COPY, RET_PIPE_READ, RET_PIPE_SEQUENTIAL, RET_PIPE_WRITE, RET_RANDOM_FILL, RET_SLEEP, RET_SOCKET_READ, RET_SOCKET_WRITE, THREE_I64};
 
 /// A stable host operation embedded directly in PolyASM/native instructions.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -264,6 +235,7 @@ fn private_param_matches(
         AbiExtension as PrivateExtension, AbiPurpose as PrivatePurpose,
         AbiType as PrivateType,
     };
+    use crate::executable::{Extension, Purpose, ScalarType};
 
     let (private, public) = pair;
     let ty = match private.ty() {

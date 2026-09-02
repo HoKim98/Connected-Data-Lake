@@ -33,6 +33,7 @@ const unsafe fn get_or_abort<'a, T>(item: *mut T) -> Result<&'a mut T> {
     unsafe { item.as_mut() }.ok_or(EfiStatus::Aborted)
 }
 
+#[inline]
 const fn to_cstr16<const N: usize>(bytes: &[u8; N]) -> [u16; N + 1]
 where
     [(); N + 1]:,

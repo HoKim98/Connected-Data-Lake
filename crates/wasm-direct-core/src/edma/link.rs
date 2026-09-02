@@ -140,11 +140,13 @@ pub struct LinkOptions(u8);
 
 impl LinkOptions {
     /// Returns `true` whether to block the target module future.
+    #[inline]
     pub const fn force_blocking(&self) -> bool {
         self.contains(Self::FORCE_BLOCKING)
     }
 
     /// Returns `true` whether to block the target module future.
+    #[inline]
     pub const fn poll_once(&self) -> bool {
         self.contains(Self::POLL_ONCE)
     }
@@ -188,6 +190,7 @@ macro_rules! link_builtins {
         ),* }
 
         impl $crate::edma::link::core::fmt::Debug for $ident {
+            #[inline]
             fn fmt(
                 &self,
                 f: &mut $crate::edma::link::core::fmt::Formatter<'_>,

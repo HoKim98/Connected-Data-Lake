@@ -1,0 +1,64 @@
+//! The machine eBPF is.
+//!
+//! A [`Machine`] is where a directive stops being a decision and becomes an
+//! instruction. This one's metal is the kernel's virtual machine:
+//! [`BpfMachine`] implements `open`, `close` and the whole `emit_*` family by
+//! writing the eBPF instruction words each directive asks for.
+//!
+//! # It is the target whose refusals matter most
+//!
+//! Every other machine in this tree can spell most of what a directive asks
+//! for. eBPF cannot, and the refusals are not gaps in this crate:
+//!
+//! * There is no vector unit and no floating step.
+//! * There is no bulk copy, fill or compare.
+//! * There is no signed divide below the newer instruction set.
+//! * There is no indirect call that returns.
+//! * There is no trap; a refusal is a status and an exit.
+//! * There is no stack pointer a program may move: the frame is a fixed five
+//!   hundred and twelve bytes.
+//! * There is no linear window at all. Everything outside the frame needs a
+//!   pointer the kernel verifier proved, and that proof is not something the
+//!   trait can carry or this machine can make.
+//!
+//! Two more are limits rather than absences and neither has a field in
+//! [`Capabilities`]: a program may hold no more instructions than the
+//! verifier's budget, and every loop must be provably bounded. The first is
+//! an option here and a refusal at emission; the second cannot be checked at
+//! this boundary at all, because a machine is directed one step at a time and
+//! never sees the shape of the body it is writing.
+//!
+//! # It allocates nothing
+//!
+//! A machine may be hardware, and hardware has no heap. Every buffer is a
+//! const-generic array the caller sized and every answer is written into one.
+//! There is no `extern crate alloc` here and nothing in the [`Machine`]
+//! implementation reaches for a heap, a `Vec` or a `String`.
+//!
+//! The crate does name `std`, and for exactly one reason: the policy is a
+//! `clap` struct, as every policy in this tree is, and `clap`'s derive spells
+//! `std` paths. Nothing outside [`options`] touches it.
+//!
+//! Errors are `wasm_direct_core`'s, raised through its `error!` and `bail!`.
+//! Anything said is said through `tracing`, behind the `tracing` and
+//! `tracing-debug` features. Nothing here prints.
+
+#![no_std]
+
+extern crate std;
+
+pub mod consts;
+mod global;
+
+pub mod emit;
+pub mod options;
+
+pub use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
+
+pub use self::{
+    emit::{
+        BpfMachine, CALL_DEPTH_LIMIT, Fixup, INSTRUCTION_BYTES, Insn,
+        MAX_STACK_BYTES, NO_STEP, Opened, Relocation,
+    },
+    options::BpfMachineOptions,
+};

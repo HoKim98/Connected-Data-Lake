@@ -44,6 +44,18 @@ impl Tier1RegionExecutor {
         }
     }
 
+    /// Opens a plan update across every lane at once, or leaves nothing open.
+    ///
+    /// `selected` narrows the set: with `Some`, a device is begun only if it is
+    /// already committed or the new regions actually name it, which is what keeps
+    /// an unselected expensive device from being touched by a replan it has no part
+    /// in. With `None` every transactional device is begun.
+    ///
+    /// A device that is already committed but cannot transact fails the whole
+    /// begin, because committing a replan across it would leave state that cannot
+    /// be rolled back. When one `begin_plan_update` fails, the failing runtime and
+    /// every runtime already begun are rolled back before returning -- a partially
+    /// begun transaction is the one state no later call could repair.
     fn begin_transaction(&mut self, selected: Option<&[Region]>) -> Result<()> {
         if self.updating {
             return Err(invalid_module());
@@ -91,9 +103,6 @@ impl Tier1RegionExecutor {
                 continue;
             }
             if let Err(error) = self.devices[index].begin_plan_update() {
-                // A failed begin is not allowed to leave tentative device
-                // state behind. Roll back the failing runtime as well as
-                // every runtime whose begin already succeeded.
                 self.devices[index].rollback_plan_update();
                 for &begun in self.transactional_devices.iter().rev() {
                     self.devices[begun].rollback_plan_update();
@@ -113,6 +122,13 @@ impl Tier1RegionExecutor {
         Ok(())
     }
 
+    /// Finds the registered runtime that matches a placement exactly.
+    ///
+    /// All three of device identity, runtime fingerprint, and target support must
+    /// agree. The fingerprint is what stops a device re-prepared under a different
+    /// runtime from silently receiving a region planned for the old one;
+    /// `ModuleId::NONE` is filtered first so an unfingerprinted placement matches
+    /// nothing rather than matching everything.
     fn device_runtime(
         &self,
         device_id: &str,
@@ -131,6 +147,11 @@ impl Tier1RegionExecutor {
             .map(Box::as_ref)
     }
 
+    /// The same match returning a position rather than a borrow.
+    ///
+    /// Separate because the mutating paths need to reach back into `self.devices`
+    /// after the lookup, which a live borrow of the runtime would forbid. The two
+    /// must apply identical criteria; they are kept adjacent for that reason.
     fn device_runtime_index(
         &self,
         device_id: &str,
@@ -187,16 +208,30 @@ impl Tier1RegionExecutor {
 }
 
 impl RegionExecutor for Tier1RegionExecutor {
+    /// Begins across every transactional device, since no region set is known yet.
+    /// Wider than [`begin_plan_update_for`](Self::begin_plan_update_for) on
+    /// purpose: without the regions there is no way to tell which devices the
+    /// update will touch.
     #[inline]
     fn begin_plan_update(&mut self) -> Result<()> {
         self.begin_transaction(None)
     }
 
+    /// Begins only across the devices the incoming regions name, plus those already
+    /// committed. Narrowing here is what makes an unselected device observably
+    /// untouched, which the placement evidence relies on.
     #[inline]
     fn begin_plan_update_for(&mut self, regions: &[Region]) -> Result<()> {
         self.begin_transaction(Some(regions))
     }
 
+    /// Commits every lane and installs the staged device set.
+    ///
+    /// Returns silently when no transaction is open rather than failing, because
+    /// commit is called on paths that may not have begun one and a failure there
+    /// would be indistinguishable from a real commit failure. The cache
+    /// checkpoints are dropped only here: holding them past the commit would let a
+    /// later rollback restore code that has already been executed.
     fn commit_plan_update(&mut self) {
         if !self.updating {
             return;
@@ -219,6 +254,13 @@ impl RegionExecutor for Tier1RegionExecutor {
         self.updating = false;
     }
 
+    /// Restores every lane to its pre-transaction state.
+    ///
+    /// Devices are rolled back first and the local caches second, so that a device
+    /// is never left holding a plan whose compiled code has already been evicted.
+    /// Cache rollback failures are discarded: there is no state left to protect
+    /// once the transaction is being abandoned, and propagating the error would
+    /// leave `updating` set.
     fn rollback_plan_update(&mut self) {
         for &runtime in &self.transactional_devices {
             self.devices[runtime].rollback_plan_update();
@@ -239,6 +281,14 @@ impl RegionExecutor for Tier1RegionExecutor {
         self.updating = false;
     }
 
+    /// Narrows every lane to the regions the new plan keeps, and stages the device
+    /// set that results.
+    ///
+    /// A device is staged only if some retained region still names it and its
+    /// fingerprint still matches, so a device that lost its last region drops out
+    /// of the committed set at commit time instead of lingering. The staged list is
+    /// sorted so the committed set is comparable byte for byte across replans,
+    /// which is what makes an unchanged plan observably unchanged.
     fn retain_plan_regions(&mut self, regions: &[Region]) -> Result<()> {
         self.ebpf.retain_plan_regions(regions)?;
         #[cfg(feature = "compiler-cranelift")]
@@ -266,6 +316,16 @@ impl RegionExecutor for Tier1RegionExecutor {
         Ok(())
     }
 
+    /// Answers whether a placed region could actually be entered, without preparing
+    /// it.
+    ///
+    /// Kernel eBPF is the strict case: emission succeeding says nothing about the
+    /// loader being usable or the process being privileged, and a generation-two
+    /// plan additionally binds the exact loader it was planned against, so a host
+    /// whose loader changed underneath the plan reports `PrepareRejected` rather
+    /// than being allowed to try. The eBPF and native lanes are asked rather than
+    /// re-judged here, because each owns its own admission rules and a second copy
+    /// in this file would drift from them.
     fn probe_candidate(
         &self,
         scope: ExecutionScope,
@@ -273,9 +333,6 @@ impl RegionExecutor for Tier1RegionExecutor {
     ) -> CandidateAvailabilityReason {
         match &region.placement().target {
             Target::Wasm => CandidateAvailabilityReason::InternalWasm,
-            // Emission alone is not kernel verifier/privilege readiness. The
-            // raw loader must be usable, and generation-2 plans must bind the
-            // exact loader implementation selected by placement.
             Target::Ebpf | Target::Xdp
                 if scope == ExecutionScope::LinuxKernel =>
             {
@@ -292,8 +349,6 @@ impl RegionExecutor for Tier1RegionExecutor {
                     && available_fingerprint.is_some()
                     && identity_matches
                 {
-                    // The eBPF lane owns loader and ABI admission; a second
-                    // copy here would offer a region it cannot enter.
                     self.ebpf.probe_candidate(scope, region)
                 } else {
                     CandidateAvailabilityReason::PrepareRejected
@@ -329,8 +384,6 @@ impl RegionExecutor for Tier1RegionExecutor {
                     CandidateAvailabilityReason::NonTransactionalRuntime
                 }
             }
-            // The native lane owns its own architecture and ABI admission;
-            // a second copy here would offer a region it cannot enter.
             #[cfg(feature = "compiler-cranelift")]
             Target::Native(_) if scope == ExecutionScope::Native => {
                 self.native.probe_candidate(scope, region)
@@ -339,6 +392,14 @@ impl RegionExecutor for Tier1RegionExecutor {
         }
     }
 
+    /// Prepares a region on the lane its placement names.
+    ///
+    /// A device is prepared only if its transaction was begun -- the
+    /// `transactional_devices` check -- so that preparation can never leave state
+    /// outside a transaction that a rollback would then fail to undo. The Verilog
+    /// emulator prepares by emitting and discarding: emission is the only failure
+    /// mode it has, and keeping the output would duplicate what `invoke` produces
+    /// anyway.
     fn prepare(
         &mut self,
         function: u32,
@@ -390,6 +451,14 @@ impl RegionExecutor for Tier1RegionExecutor {
         }
     }
 
+    /// Explains a device candidate that `prepare` turned down.
+    ///
+    /// Only device scope has an interesting answer; everything else is a plain
+    /// rejection. The distinction that matters is between a runtime that is not
+    /// registered (`MissingRuntime`), one that cannot transact or was not begun
+    /// (`NonTransactionalRuntime`), and one that was asked and said no
+    /// (`PrepareRejected`) -- placement uses the three differently, and collapsing
+    /// them would make a missing registration look like a device that refused.
     fn candidate_unavailable_reason(
         &self,
         scope: ExecutionScope,
@@ -423,6 +492,13 @@ impl RegionExecutor for Tier1RegionExecutor {
         }
     }
 
+    /// Arms the executor with the identity the next single invocation will carry.
+    ///
+    /// Setting it twice without an intervening invocation clears it instead of
+    /// overwriting, and a zero invocation or plan epoch clears it too. Both are
+    /// deliberate: `invoke` and `observe_wasm` take the identity, so an unarmed or
+    /// double-armed executor fails closed rather than attributing a receipt to the
+    /// wrong epoch.
     #[inline]
     fn set_execution_identity(&mut self, identity: ExecutionIdentity) {
         if identity.invocation_id == 0
@@ -435,6 +511,13 @@ impl RegionExecutor for Tier1RegionExecutor {
         }
     }
 
+    /// Records a wasm-lane execution that this executor did not itself run.
+    ///
+    /// The wasm lane executes elsewhere, so its receipt has to be handed in; taking
+    /// the armed identity here is what makes it a receipt for one invocation rather
+    /// than a free-floating claim. Cycles are `None` because the wasm lane does not
+    /// count them, and the function name is ignored -- the ordinal is the identity
+    /// and the name would only give a second, driftable one.
     fn observe_wasm(
         &mut self,
         function: u32,
@@ -460,6 +543,11 @@ impl RegionExecutor for Tier1RegionExecutor {
         Ok(())
     }
 
+    /// Asks the lane that would run the region what a failure there should mean.
+    ///
+    /// An unregistered device answers `Fallback` rather than propagating: a region
+    /// whose device disappeared is one the host can still run, and treating it as
+    /// fatal would turn a hot-unplug into a guest trap.
     fn failure_policy(
         &self,
         scope: ExecutionScope,
@@ -499,6 +587,12 @@ impl RegionExecutor for Tier1RegionExecutor {
         }
     }
 
+    /// Runs the region on its placed lane and records a receipt for the attempt.
+    ///
+    /// The identity is taken before dispatch, so a failing lane still produces a
+    /// receipt tied to the invocation that failed. Target and device are cloned out
+    /// of the placement up front because the dispatch borrows `self` mutably and
+    /// the receipt built afterwards still needs them.
     fn invoke(
         &mut self,
         scope: ExecutionScope,

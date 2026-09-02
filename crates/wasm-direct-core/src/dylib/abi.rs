@@ -121,6 +121,7 @@ impl<T, U> fmt::Debug for GuestSlice<T, U>
 where
     U: fmt::Debug,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("GuestSlice")
             .field("data", &self.data)
@@ -389,6 +390,7 @@ impl<T> GuestLayout<T> {
     }
 
     /// Returns the memory size.
+    #[inline]
     pub const fn size(&self) -> &T {
         &self.size
     }
@@ -422,6 +424,7 @@ impl<T> GuestFutureLayout<T> {
     /// # Safety
     ///
     /// The memory layout must be validated ahead.
+    #[inline]
     pub const unsafe fn params_unchecked<U>(&self, base: *mut c_void) -> *mut U
     where
         T: [const] ShortPrimitive,
@@ -441,6 +444,7 @@ impl<T> GuestFutureLayout<T> {
     /// # Safety
     ///
     /// The memory layout must be validated ahead.
+    #[inline]
     pub const unsafe fn ret_unchecked<U>(&self, base: *mut c_void) -> *mut U
     where
         T: [const] ShortPrimitive,
@@ -469,6 +473,7 @@ impl<T> GuestFutureLayout<T> {
         }
     }
 
+    #[inline]
     pub const fn validate(&self) -> Result<Layout, LayoutError>
     where
         T: [const] ShortPrimitive,

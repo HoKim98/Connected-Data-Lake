@@ -42,7 +42,11 @@ runtime-interpreter = [
     "polytime-host/runtime-interpreter",
     "polytime-runtime/runtime-interpreter",
 ]
-runtime-jit = ["polytime-host/runtime-jit", "polytime-runtime/runtime-jit"]
+runtime-jit = [
+    "dep:polytime-backend-aot",
+    "polytime-host/runtime-jit",
+    "polytime-runtime/runtime-jit",
+]
 
 tracing = ["dep:tracing", "std", "wasm-direct-core/tracing"]
 tracing-debug = ["tracing", "wasm-direct-core/tracing-debug"]
@@ -52,6 +56,7 @@ wasm-direct-core = { workspace = true, features = ["alloc"] }
 
 clap = { workspace = true, optional = true, features = ["derive", "env"] }
 polyasm-format = { workspace = true }
+polytime-backend-aot = { workspace = true, optional = true }
 polytime-host = { workspace = true, features = ["epipe-runtime", "host-linux"] }
 polytime-runtime = { workspace = true, features = ["runtime-portable"] }
 serde = { workspace = true }

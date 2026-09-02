@@ -1,5 +1,7 @@
 #![no_std]
 
+pub use crate::consts::{CLIF_SHARED_SETTINGS, FORMAT_VERSION, HAS_SECTIONS, POLY_MAGIC};
+
 #[cfg(feature = "clap")]
 extern crate std;
 
@@ -247,10 +249,13 @@ macro_rules! stable_enum {
     };
 }
 
+mod global;
 pub mod board;
+mod consts;
 pub mod container;
 pub mod error;
 pub mod executable;
+pub mod ir;
 #[cfg(any(feature = "compiler-private", test))]
 #[cfg_attr(not(test), allow(dead_code, unused_imports))]
 mod interchange;
@@ -272,7 +277,7 @@ pub mod compiler_private {
         AbiPurpose, AbiType, AtomicAccess, AtomicInstruction, AtomicOperation,
         AtomicSpelling, ByteOrder, CallConv, Data, EXTENDED_OPCODE_ESCAPE,
         Function, Image, Linkage, NO_SYSCALL_ID, REGISTER_COUNT, Relocation,
-        RelocationKind, RelocationTarget, VERSION, decode_atomic,
+        RelocationKind, RelocationTarget, INTERCHANGE_VERSION, decode_atomic,
         encode_atomic, verify, verify_atomic,
     };
 }
@@ -285,32 +290,9 @@ pub mod result {
 
 pub use self::{
     container::{
-        HEADER_SIZE, Header, SECTION_HEADER_SIZE, View, decode_container,
-        decode_sections, encode_container, encode_sections,
+        CONTAINER_HEADER_SIZE, Header, SECTION_HEADER_SIZE, View,
+        decode_container, decode_sections, encode_container, encode_sections,
     },
     error::{Error, ErrorKind},
     section::{Section, SectionKind},
 };
-
-/// The Cranelift shared settings every PolyASM lane compiles under.
-///
-/// These are the complete set the engine this project is measured against
-/// gives its own Cranelift: `enable_verifier` and `opt_level` in
-/// `crates/cranelift/src/builder.rs` and `enable_probestack` in
-/// `crates/cranelift/src/isa_builder.rs`. Every other shared setting is left
-/// at the Cranelift default there, so it is left at the default here too, and
-/// one table serves both lanes so the two cannot drift apart.
-pub const CLIF_SHARED_SETTINGS: [(&str, &str); 3] = [
-    ("enable_probestack", "false"),
-    ("enable_verifier", "false"),
-    ("opt_level", "speed"),
-];
-
-/// The `.poly` container format version.
-pub const FORMAT_VERSION: u16 = 6;
-
-/// Header flag declaring the canonical section table in a v6 payload.
-pub const HAS_SECTIONS: u16 = 1;
-
-/// The `.poly` file magic.
-pub const MAGIC: [u8; 4] = *b"POLY";

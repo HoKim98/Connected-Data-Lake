@@ -1,0 +1,590 @@
+//! Representative body shapes, lowered and then read back.
+//!
+//! Every assertion here is about the bytes this frontend emitted -- how many
+//! loads a copy became, whether a repetition stayed a loop, whether a body
+//! that needs no frame moved the stack pointer, whether a call was bound to a
+//! record or left to a host trampoline. None of it is a measurement, so none
+//! of it can pass because the machine was quiet.
+
+use ::polyasm_format::{
+    decode_container, decode_sections,
+    executable::{Opcode, decode as decode_executable, instructions},
+};
+use ::polytime_portable::portable::{decode::decode, link::link};
+use ::polyasm_format::ir::Program;
+use ::polytime_frontend_llvm::{
+    Frontend, LlvmFrontend,
+    analysis::{ImageShape, RecordShape, shape},
+    options::LlvmFrontendOptions,
+};
+
+const EMPTY_BODY: &str = include_str!("fixtures/empty-body.ll");
+
+const COPY_ONE_WORD: &str = include_str!("fixtures/copy-one-word.ll");
+
+const COPY_ONE_CACHE_LINE: &str = include_str!("fixtures/copy-one-cache-line.ll");
+
+const COPY_ONE_PAGE: &str = include_str!("fixtures/copy-one-page.ll");
+
+const COPY_ONE_WORD_IN_LOOP: &str = include_str!("fixtures/copy-one-word-in-loop.ll");
+
+const ALLOCATE_ONE_WORD: &str = include_str!("fixtures/allocate-one-word.ll");
+
+const ALLOCATE_ONE_WORD_IN_LOOP: &str = include_str!("fixtures/allocate-one-word-in-loop.ll");
+
+const PATTERN_BUILD: &str = include_str!("fixtures/pattern-build.ll");
+
+const PATTERN_MATCH: &str = include_str!("fixtures/pattern-match.ll");
+
+const PIPELINE_BUILD: &str = include_str!("fixtures/pipeline-build.ll");
+
+const PIPELINE_RUN: &str = include_str!("fixtures/pipeline-run.ll");
+
+const GEP_SCALED: &str = include_str!("fixtures/gep-scaled.ll");
+
+const GEP_STRUCT: &str = include_str!("fixtures/gep-struct.ll");
+
+const DATA_STRUCT: &str = include_str!("fixtures/data-struct.ll");
+
+const POISON_PHI: &str = include_str!("fixtures/poison-phi.ll");
+
+const IMMEDIATES: &str = include_str!("fixtures/immediates.ll");
+
+const LIFECYCLE: &str = include_str!("fixtures/lifecycle.ll");
+
+/// Lowers one scenario and answers the container it became.
+///
+/// The frontend answers a program rather than bytes, and the bytes are that
+/// program's own encoding, so a test asking about emitted code asks the
+/// program for them rather than passing a buffer in.
+fn translated(source: &str, options: LlvmFrontendOptions) -> Vec<u8> {
+    let frontend = LlvmFrontend::new(options);
+    let program = frontend
+        .translate(source.as_bytes())
+        .expect("the scenario lowers");
+    let bytes = Program::encoded(&program)
+        .expect("the program carries its own encoding")
+        .to_vec();
+    assert!(!bytes.is_empty(), "an image was written");
+    bytes
+}
+
+/// Lowers one scenario under the default tuning and reads the image back.
+fn lowered(source: &str) -> ImageShape {
+    lowered_with(source, LlvmFrontendOptions::default())
+}
+
+/// Lowers one scenario under an explicit tuning and reads the image back.
+fn lowered_with(source: &str, options: LlvmFrontendOptions) -> ImageShape {
+    shape(&translated(source, options)).expect("the image reads back")
+}
+
+/// Lowers one scenario and answers the exact bytes of its image.
+fn emitted(source: &str, entry: &str) -> Vec<u8> {
+    let mut options = LlvmFrontendOptions::default();
+    options.entry = entry.into();
+    translated(source, options)
+}
+
+/// Answers one record by name, failing loudly when it is missing.
+fn record<'a>(image: &'a ImageShape, name: &str) -> &'a RecordShape {
+    image
+        .record(name)
+        .unwrap_or_else(|| panic!("{name} was emitted"))
+}
+
+#[test]
+fn the_frontend_names_the_language_it_accepts() {
+    assert_eq!(LlvmFrontend::default().language(), "llvm-ir");
+}
+
+#[test]
+fn a_body_that_does_nothing_never_touches_the_stack_pointer() {
+    let image = lowered(EMPTY_BODY);
+    let empty_body = record(&image, "empty_body");
+
+    assert!(empty_body.is_leaf_frame(), "{empty_body:?} left the frame alone");
+    assert_eq!(empty_body.instructions, 1, "{empty_body:?} is one return");
+    assert_eq!(empty_body.loads, 0);
+    assert_eq!(empty_body.stores, 0);
+    assert_eq!(empty_body.stack_bytes, 0);
+}
+
+#[test]
+fn an_eight_byte_copy_is_one_load_and_one_store_without_a_loop() {
+    let image = lowered(COPY_ONE_WORD);
+    let copy = record(&image, "copy_one_word");
+
+    assert_eq!(copy.loads, 1, "{copy:?}");
+    assert_eq!(copy.stores, 1, "{copy:?}");
+    assert_eq!(copy.loops, 0, "{copy:?} kept no loop");
+    assert!(copy.is_leaf_frame(), "{copy:?} needs no frame");
+}
+
+#[test]
+fn a_sixty_four_byte_copy_is_unrolled_into_eight_pairs() {
+    let image = lowered(COPY_ONE_CACHE_LINE);
+    let copy = record(&image, "copy_one_cache_line");
+
+    assert_eq!(copy.loops, 0, "{copy:?} was flattened");
+    assert_eq!(copy.stores, 8, "{copy:?} wrote eight words");
+    assert!(copy.loads >= 8, "{copy:?} read at least as many");
+    assert!(copy.is_leaf_frame(), "{copy:?} needs no frame");
+}
+
+#[test]
+fn turning_unrolling_off_leaves_the_same_copy_a_loop() {
+    let mut options = LlvmFrontendOptions::default();
+    options.loop_unrolling = false;
+    let rolled = lowered_with(COPY_ONE_CACHE_LINE, options);
+    let rolled = record(&rolled, "copy_one_cache_line");
+
+    assert!(rolled.is_rolled(), "{rolled:?} stayed a loop");
+    assert_eq!(rolled.stores, 1, "{rolled:?} copies once per turn");
+}
+
+#[test]
+fn a_four_kibibyte_copy_stays_a_loop_rather_than_becoming_a_transcript() {
+    let image = lowered(COPY_ONE_PAGE);
+    let copy = record(&image, "copy_one_page");
+
+    assert!(copy.is_rolled(), "{copy:?} stayed a loop");
+    assert!(copy.stores < 64, "{copy:?} did not unroll five hundred times");
+    assert!(copy.loop_body != 0, "{copy:?} has a loop body");
+    assert!(
+        copy.loop_body <= copy.instructions,
+        "{copy:?} loop body fits its record"
+    );
+}
+
+#[test]
+fn a_thousand_copies_are_a_loop_and_not_a_thousand_copies() {
+    let image = lowered(COPY_ONE_WORD_IN_LOOP);
+    let copy = record(&image, "copy_one_word_in_loop");
+
+    assert!(copy.is_rolled(), "{copy:?} stayed a loop");
+    assert!(copy.stores < 64, "{copy:?} was not replicated a thousand times");
+    assert_eq!(copy.loads, copy.stores, "{copy:?} pairs its accesses");
+    assert!(copy.instructions < 256, "{copy:?} stayed small");
+}
+
+#[test]
+fn an_allocation_binds_straight_to_the_allocator_record() {
+    let image = lowered(ALLOCATE_ONE_WORD);
+    let caller = record(&image, "allocate_one_word");
+
+    assert_eq!(caller.bound_calls, 1, "{caller:?} reaches the record");
+    assert_eq!(caller.host_calls, 0, "{caller:?} needs no trampoline");
+    assert_eq!(image.trampolines(), 0, "{image:?} carries no trampoline");
+    assert_eq!(caller.frame_pushes, 1, "{caller:?} links one frame");
+    assert_eq!(
+        caller.stack_allocations, 0,
+        "{caller:?} reserved nothing it does not use"
+    );
+}
+
+#[test]
+fn a_thousand_allocations_keep_one_call_site() {
+    let image = lowered(ALLOCATE_ONE_WORD_IN_LOOP);
+    let caller = record(&image, "allocate_one_word_in_loop");
+
+    assert!(caller.is_rolled(), "{caller:?} stayed a loop");
+    assert!(caller.bound_calls >= 1, "{caller:?} still calls");
+    assert!(
+        caller.bound_calls <= 16,
+        "{caller:?} was not written out a thousand times"
+    );
+    assert_eq!(image.trampolines(), 0, "{image:?} carries no trampoline");
+}
+
+#[test]
+fn a_short_scan_is_flattened_and_a_long_one_is_not() {
+    let short = lowered(PATTERN_BUILD);
+    let short = record(&short, "pattern_build");
+    let long = lowered(PATTERN_MATCH);
+    let long = record(&long, "pattern_search");
+
+    assert_eq!(short.loops, 0, "{short:?} was flattened");
+    assert!(short.loads != 0, "{short:?} reads");
+    assert_eq!(short.stores, 0, "{short:?} writes nothing");
+    assert!(short.is_leaf_frame(), "{short:?} needs no frame");
+    assert!(long.is_rolled(), "{long:?} stayed a loop");
+    assert!(
+        long.loads < short.loads * 8,
+        "{long:?} reads far less text than {short:?} scaled up"
+    );
+}
+
+#[test]
+fn two_scans_share_one_record_and_two_bound_calls() {
+    let image = lowered(PATTERN_MATCH);
+    let driver = record(&image, "pattern_match");
+    let matcher = record(&image, "pattern_search");
+
+    assert_eq!(driver.bound_calls, 2, "{driver:?} enters the matcher twice");
+    assert_eq!(driver.host_calls, 0, "{driver:?} needs no trampoline");
+    assert!(matcher.is_rolled(), "{matcher:?} stayed a loop");
+    assert_eq!(image.trampolines(), 0, "{image:?} carries no trampoline");
+}
+
+#[test]
+fn one_host_operation_is_imported_once_however_often_it_is_named() {
+    let once = lowered(PIPELINE_BUILD);
+    let twice = lowered(PIPELINE_RUN);
+    let first = record(&once, "pipeline_build");
+    let second = record(&twice, "pipeline_run");
+
+    assert_eq!(once.imports.len(), 1, "{once:?}");
+    assert_eq!(twice.imports.len(), 1, "{twice:?} imports it once");
+    assert_eq!(first.host_calls, 1, "{first:?}");
+    assert_eq!(second.host_calls, 2, "{second:?} names it twice");
+    assert_eq!(second.bound_calls, 0, "{second:?} binds no record");
+    assert_eq!(first.frame_pushes, 1, "{first:?} links one frame");
+}
+
+#[test]
+fn a_body_with_no_call_never_shuffles_its_arguments() {
+    let scan = lowered(PATTERN_BUILD);
+    let scan = record(&scan, "pattern_build");
+    let driver = lowered(PATTERN_MATCH);
+    let matcher = record(&driver, "pattern_search");
+
+    assert!(
+        matcher.moves >= scan.moves,
+        "a body that is entered holds its argument: {matcher:?} against {scan:?}"
+    );
+}
+
+#[test]
+fn an_emitted_image_links_and_decodes_the_way_a_loader_reads_it() {
+    let image = emitted(COPY_ONE_WORD, "copy_one_word");
+    let view = decode_container(&image).expect("the container decodes");
+    let sections = decode_sections(view.payload()).expect("the table decodes");
+    let linked = link(&sections, view.header()).expect("the image links");
+    let program = decode(&linked.functions).expect("the image decodes");
+
+    assert_eq!(view.header().entry(), 0, "the named record is the entry");
+    assert!(linked.entry.is_some(), "the entry was placed");
+    assert!(
+        program.function_by_record(0).is_some(),
+        "the record was decoded"
+    );
+}
+
+#[test]
+fn an_emitted_call_resolves_to_the_record_it_names() {
+    let image = emitted(ALLOCATE_ONE_WORD, "allocate_one_word");
+    let view = decode_container(&image).expect("the container decodes");
+    let sections = decode_sections(view.payload()).expect("the table decodes");
+    let linked = link(&sections, view.header()).expect("the image links");
+    let program = decode(&linked.functions).expect("the image decodes");
+    let caller = program
+        .function_by_record(0)
+        .expect("the caller was decoded");
+    let mut bound = 0;
+    for index in caller.first..caller.first + caller.count {
+        let step = program.at(index).expect("every step is decoded");
+        if step.opcode != ::polyasm_format::executable::Opcode::Call {
+            continue;
+        }
+        assert!(
+            step.target_index != ::polytime_portable::portable::decode::NO_INDEX,
+            "{step:?} reaches a decoded instruction"
+        );
+        bound += 1;
+    }
+    assert_eq!(bound, 1, "one call was bound");
+}
+
+#[test]
+fn source_that_is_not_llvm_is_refused() {
+    let frontend = LlvmFrontend::default();
+
+    assert!(
+        frontend.translate(b"this is not a module").is_err(),
+        "a non-module is refused"
+    );
+}
+
+/// Answers every framed instruction of one record in an emitted image.
+fn frames(image: &[u8], name: &str) -> Vec<(Opcode, Vec<u8>)> {
+    let view = decode_container(image).expect("the image is a container");
+    let sections =
+        decode_sections(view.payload()).expect("the image has a section table");
+    for section in &sections {
+        let Ok(decoded) = decode_executable(section) else {
+            continue;
+        };
+        for function in decoded.functions() {
+            if function.name() != name {
+                continue;
+            }
+            let held = instructions(function.code(), function.code_size())
+                .expect("the record frames");
+            return held
+                .map(|frame| (frame.opcode(), frame.operands().to_vec()))
+                .collect();
+        }
+    }
+    panic!("the image defines no record named {name}");
+}
+
+/// Answers the 64-bit immediates one record materializes.
+fn immediates(frames: &[(Opcode, Vec<u8>)]) -> Vec<i64> {
+    frames
+        .iter()
+        .filter_map(|(opcode, operands)| match opcode {
+            Opcode::Xconst32 => operands
+                .get(1..5)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(|bytes| i64::from(i32::from_le_bytes(bytes))),
+            Opcode::Xconst64 => operands
+                .get(1..9)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(i64::from_le_bytes),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Answers the displacements one record adds to an address.
+fn displacements(frames: &[(Opcode, Vec<u8>)]) -> Vec<u32> {
+    frames
+        .iter()
+        .filter(|(opcode, _)| *opcode == Opcode::Xadd64U32)
+        .filter_map(|(_, operands)| {
+            operands
+                .get(2..6)
+                .and_then(|bytes| bytes.try_into().ok())
+                .map(u32::from_le_bytes)
+        })
+        .collect()
+}
+
+#[test]
+fn a_moving_index_moves_by_the_element_size_and_not_by_one() {
+    let image = emitted(GEP_SCALED, "element");
+    let frames = frames(&image, "element");
+    assert!(
+        frames.iter().any(|(opcode, _)| *opcode == Opcode::XMul64),
+        "an index into a four-byte element is scaled before it is added"
+    );
+    assert!(
+        immediates(&frames).contains(&4),
+        "the scale an index is multiplied by is the element's own size"
+    );
+}
+
+#[test]
+fn a_struct_field_is_reached_at_the_offset_the_layout_gives_it() {
+    let mut options = LlvmFrontendOptions::default();
+    options.entry = "second".into();
+    options.opt_level = 0;
+    let image = translated(GEP_STRUCT, options);
+    let image = image.as_slice();
+
+    let second = frames(image, "second");
+    assert!(
+        displacements(&second).contains(&8),
+        "field one of {{ i32, i64 }} sits eight bytes in, not one"
+    );
+
+    let third = frames(image, "third");
+    assert!(
+        displacements(&third).contains(&24),
+        "element three of [4 x i64] sits twenty-four bytes in, not three"
+    );
+}
+
+/// Lowers one scenario at a named pipeline level and answers its image.
+fn emitted_at(source: &str, entry: &str, opt_level: u8) -> Vec<u8> {
+    let mut options = LlvmFrontendOptions::default();
+    options.entry = entry.into();
+    options.opt_level = opt_level;
+    translated(source, options)
+}
+
+/// Answers the bytes one data object came out as.
+fn object(image: &[u8], name: &str) -> Vec<u8> {
+    let view = decode_container(image).expect("the image is a container");
+    let sections =
+        decode_sections(view.payload()).expect("the image has a section table");
+    for section in &sections {
+        let Ok(decoded) = decode_executable(section) else {
+            continue;
+        };
+        for data in decoded.data() {
+            if data.name() == name {
+                return data.bytes().to_vec();
+            }
+        }
+    }
+    panic!("the image carries no data object named {name}");
+}
+
+#[test]
+fn a_struct_initializer_keeps_its_fields_and_its_padding() {
+    let image = emitted_at(DATA_STRUCT, "second", 0);
+    assert_eq!(
+        object(&image, "pair"),
+        vec![7, 0, 0, 0, 3, 2, 1, 0],
+        "{{ i8 7, i32 66051 }} is one byte, three of padding and four of value"
+    );
+}
+
+#[test]
+fn a_phi_that_names_poison_lowers_rather_than_being_refused() {
+    let image = emitted_at(POISON_PHI, "choose", 0);
+    let shape = shape(&image).expect("the image reads back");
+    let record = record(&shape, "choose");
+    assert!(
+        record.instructions != 0,
+        "a body whose unreachable edge names poison is still a body"
+    );
+}
+
+#[test]
+fn a_constant_operand_is_spelled_inside_the_instruction_reading_it() {
+    let image = emitted_at(IMMEDIATES, "plus", 0);
+
+    let plus = frames(&image, "plus");
+    assert!(
+        plus.iter().any(|(opcode, operands)| *opcode
+            == Opcode::Xadd32U8
+            && operands.get(2) == Some(&5)),
+        "adding five is one instruction naming five, not a materialized five"
+    );
+
+    let minus = frames(&image, "minus");
+    assert!(
+        minus.iter().any(|(opcode, operands)| *opcode
+            == Opcode::Xsub32U8
+            && operands.get(2) == Some(&1)),
+        "adding minus one is subtracting one, which an immediate can spell"
+    );
+
+    let masked = frames(&image, "masked");
+    assert!(
+        masked
+            .iter()
+            .any(|(opcode, _)| *opcode == Opcode::Xband64S32),
+        "a mask too wide for a signed byte still fits the word form"
+    );
+
+    let shifted = frames(&image, "shifted");
+    assert!(
+        shifted.iter().any(|(opcode, operands)| {
+            *opcode == Opcode::Xshl32U6
+                && operands
+                    .get(..2)
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .map(|bytes| u16::from_le_bytes(bytes) >> 10)
+                    == Some(3)
+        }),
+        "a shift names its amount in the instruction itself"
+    );
+
+    assert!(
+        !plus
+            .iter()
+            .chain(&minus)
+            .chain(&masked)
+            .chain(&shifted)
+            .any(|(opcode, _)| matches!(
+                opcode,
+                Opcode::Xconst8
+                    | Opcode::Xconst16
+                    | Opcode::Xconst32
+                    | Opcode::Xconst64
+            )),
+        "a folded constant is never also materialized into a register"
+    );
+}
+
+#[test]
+fn an_exported_work_becomes_a_lifecycle_the_runtime_can_drive() {
+    use ::polyasm_format::work::{Role, compiler_id, decode_for_module};
+
+    let image = emitted_at(LIFECYCLE, "", 0);
+    let view = decode_container(&image).expect("the container decodes");
+    let sections =
+        decode_sections(view.payload()).expect("the table decodes");
+    let count = view.header().function_count();
+    let table = decode_for_module(&sections, count)
+        .expect("the lifecycle decodes")
+        .expect("the image carries a lifecycle");
+
+    assert_eq!(table.works().len(), 1, "one export is one work");
+    let work = &table.works()[0];
+    assert_eq!(
+        work.id(),
+        compiler_id("yield", "empty_body"),
+        "a work is identified by its namespace and its name"
+    );
+    assert_eq!(
+        work.manifest(),
+        b"yield::empty_body\0",
+        "the manifest is the label the wire form terminates"
+    );
+
+    let named = |record: u32| -> String {
+        for section in &sections {
+            let Ok(decoded) = decode_executable(section) else {
+                continue;
+            };
+            if let Some(function) = decoded.functions().get(record as usize) {
+                return function.name().into();
+            }
+        }
+        panic!("the image defines no record {record}");
+    };
+    for (role, suffix) in [
+        (Role::Alloc, "alloc"),
+        (Role::Start, "start"),
+        (Role::Poll, "poll"),
+        (Role::Drop, "drop"),
+        (Role::Dealloc, "dealloc"),
+    ] {
+        assert_eq!(
+            named(work.function(role)),
+            format!("wasm-direct::guest::yield::empty_body::{suffix}"),
+            "the {suffix} role names the record the guest exported for it"
+        );
+    }
+    assert_eq!(named(table.heap_alloc()), "wasm-direct::alloc::alloc");
+    assert_eq!(named(table.heap_dealloc()), "wasm-direct::alloc::dealloc");
+
+    let linked = link(&sections, view.header()).expect("the image links");
+    assert!(
+        linked.lifecycle.is_some(),
+        "a linked image keeps the lifecycle the loader drives it through"
+    );
+}
+
+#[test]
+fn the_memory_helpers_are_named_what_the_loader_looks_for() {
+    use ::polyasm_format::work::Work;
+    use ::polytime_frontend_llvm::helper::Helper;
+    use ::polytime_portable::portable::decode::MemoryHelper;
+
+    for helper in Helper::all() {
+        assert!(
+            MemoryHelper::named(helper.symbol()).is_some(),
+            "the loader recognizes {} as one of its own",
+            helper.symbol()
+        );
+        assert_eq!(
+            Helper::named(helper.symbol()),
+            Some(helper),
+            "{} reads back as the helper it names",
+            helper.symbol()
+        );
+    }
+
+    let named: Vec<&str> = Work::roles().iter().map(|role| Work::kind(*role)).collect();
+    assert_eq!(
+        named,
+        vec!["alloc", "start", "poll", "drop", "dealloc"],
+        "the lifecycle roles are the five the format names, in its order"
+    );
+}

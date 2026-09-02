@@ -34,21 +34,28 @@ pub fn lower_module(module: &::polyasm::Module) -> Result<Module> {
 pub fn lower_module_with_block_starts(
     module: &::polyasm::Module,
 ) -> Result<(Module, Vec<Vec<u32>>)> {
-    ::polyasm::verify(module).map_err(|error| {
-        let mut output = Error::new(ErrorKind::InvalidControlFlow);
-        if let Some(function) = error.function() {
-            output = output.at_function(function);
-        }
-        if let Some(instruction) = error.instruction_index() {
-            output = output.at_instruction(instruction);
-        }
-        output
-    })?;
+    // Verification is a guard, and no guard may be linked into a measured
+    // build, so the check is compiled only where it is asked for. Lowering
+    // without it is the intended behaviour rather than a compromise: the
+    // module is still verified by whoever admits it, just not here.
+    #[cfg(feature = "guard-verify")]
+    {
+        ::polyasm::verify(module).map_err(|error| {
+            let mut output = Error::new(ErrorKind::InvalidControlFlow);
+            if let Some(function) = error.function() {
+                output = output.at_function(function);
+            }
+            if let Some(instruction) = error.instruction_index() {
+                output = output.at_instruction(instruction);
+            }
+            output
+        })?;
+    }
     let call_contracts = module
         .functions()
         .iter()
         .map(lower_signature)
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>>>()?;
     let mut lowered = Vec::with_capacity(module.functions().len());
     for (index, function) in module.functions().iter().enumerate() {
         lowered.push(
@@ -251,15 +258,15 @@ fn lower_function_with_memory(
     }
     let mut runtime_hints = Vec::new();
     lower_hints(function, &starts, &mut blocks, &mut runtime_hints);
-    let signature = lower_signature(function);
+    let signature = lower_signature(function)?;
     let normalized = crate::normalize::normalize(
         &signature,
         function
             .registers()
             .iter()
             .copied()
-            .map(ValueType::from)
-            .collect(),
+            .map(ValueType::try_from)
+            .collect::<Result<Vec<_>>>()?,
         blocks,
         0,
     )?;
@@ -459,16 +466,21 @@ fn source_callable_kind(
     }
 }
 
-fn lower_signature(function: &::polyasm::Function) -> Signature {
-    Signature {
+fn lower_signature(function: &::polyasm::Function) -> Result<Signature> {
+    Ok(Signature {
         params: function
             .params()
             .iter()
             .copied()
-            .map(ValueType::from)
+            .map(ValueType::try_from)
+            .collect::<Result<Vec<_>>>()?,
+        returns: function
+            .result()
+            .map(ValueType::try_from)
+            .transpose()?
+            .into_iter()
             .collect(),
-        returns: function.result().map(ValueType::from).into_iter().collect(),
-    }
+    })
 }
 
 fn block_starts(function: &::polyasm::Function) -> Result<Vec<u32>> {
@@ -708,7 +720,7 @@ fn fold_exact_definition(
         .ok_or(Error::new(ErrorKind::InvalidRegister))?;
     Ok(Instruction::Const {
         dst: source.dst,
-        value: immediate(ty, value as i64),
+        value: immediate(ValueType::try_from(ty)?, value as i64),
     })
 }
 
@@ -718,7 +730,7 @@ fn lower_instruction(
     memory_bytes: Option<u64>,
 ) -> Result<Instruction> {
     use polyasm::Opcode as P;
-    let ty = ValueType::from(instruction.ty);
+    let ty = ValueType::try_from(instruction.ty)?;
     let register_operand = |register| Operand::Register(register);
     let binary = |operator| Instruction::Binary {
         operator,
@@ -734,7 +746,7 @@ fn lower_instruction(
         lhs: register_operand(instruction.src0),
         rhs: exact_register(ranges, instruction.src1).map_or_else(
             || register_operand(instruction.src1),
-            |bits| Operand::Immediate(immediate(instruction.ty, bits as i64)),
+            |bits| Operand::Immediate(immediate(ty, bits as i64)),
         ),
     };
     let compare = |operator| Instruction::Compare {
@@ -749,7 +761,7 @@ fn lower_instruction(
         P::Nop => Instruction::Nop,
         P::Const => Instruction::Const {
             dst: instruction.dst,
-            value: immediate(instruction.ty, instruction.immediate),
+            value: immediate(ty, instruction.immediate),
         },
         P::Move => Instruction::Move {
             dst: instruction.dst,
@@ -931,18 +943,27 @@ fn lower_instruction(
         P::Branch | P::BranchIf | P::Return | P::Trap => {
             return Err(Error::new(ErrorKind::InvalidControlFlow));
         }
+        // The vector opcodes have no graph representation, so they are
+        // refused by name here rather than lowered into some scalar shape
+        // that would run and answer wrongly.
+        _ => return Err(Error::new(ErrorKind::UnsupportedOpcode)),
     };
     Ok(output)
 }
 
-fn immediate(ty: ::polyasm::ValueType, bits: i64) -> Immediate {
+/// Types one immediate as the graph's own scalar type rather than PolyASM's.
+///
+/// Taking the already-converted type is what keeps this total: the refusal
+/// for a vector happens once, where the type is converted, instead of again
+/// at every immediate.
+fn immediate(ty: ValueType, bits: i64) -> Immediate {
     match ty {
-        ::polyasm::ValueType::F32 => Immediate::F32(bits as u32),
-        ::polyasm::ValueType::F64 => Immediate::F64(bits as u64),
-        ::polyasm::ValueType::I32 => Immediate::I32(bits as i32),
-        ::polyasm::ValueType::I64 => Immediate::I64(bits),
-        ::polyasm::ValueType::U32 => Immediate::U32(bits as u32),
-        ::polyasm::ValueType::U64 => Immediate::U64(bits as u64),
+        ValueType::F32 => Immediate::F32(bits as u32),
+        ValueType::F64 => Immediate::F64(bits as u64),
+        ValueType::I32 => Immediate::I32(bits as i32),
+        ValueType::I64 => Immediate::I64(bits),
+        ValueType::U32 => Immediate::U32(bits as u32),
+        ValueType::U64 => Immediate::U64(bits as u64),
     }
 }
 

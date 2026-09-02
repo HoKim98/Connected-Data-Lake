@@ -330,6 +330,7 @@ where
     }
 
     /// Returns whether this region still owes one measurement.
+    #[inline]
     pub(super) fn measures_region(&self, function: u32, block: u32) -> bool {
         self.measurement
             .as_ref()
@@ -401,6 +402,7 @@ where
     }
 
     /// Returns the clock supplied for this measurement guest.
+    #[inline]
     pub(super) fn measurement_clock(&self) -> Result<MonotonicClock> {
         self.measurement
             .as_ref()

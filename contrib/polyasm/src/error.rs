@@ -99,6 +99,12 @@ impl Error {
 impl ::core::error::Error for Error {}
 
 impl fmt::Display for Error {
+    /// Prints the kind, then whichever coordinates are known.
+    ///
+    /// Each coordinate is optional and printed only when present, because a module
+    /// level failure has no instruction to name and printing a placeholder would
+    /// read as instruction zero. The order is widening -- function, instruction,
+    /// byte -- so a reader narrows down the location as the line goes on.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "PolyASM {:?}", self.kind)?;
         if let Some(function) = self.function {
@@ -115,6 +121,12 @@ impl fmt::Display for Error {
 }
 
 impl From<::polyasm_format::Error> for Error {
+    /// Folds a wire-format failure into this crate's error kinds.
+    ///
+    /// The mapping is many-to-one in places -- a bad header and a bad section both
+    /// become `InvalidSection` -- because a caller of this crate acts on the kind
+    /// and cannot do anything different about the two. The conversion exists so
+    /// that `?` works across the boundary without every call site restating it.
     fn from(error: ::polyasm_format::Error) -> Self {
         use polyasm_format::ErrorKind as WireErrorKind;
 

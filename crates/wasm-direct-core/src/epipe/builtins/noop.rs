@@ -37,6 +37,7 @@ impl StaticElement for Noop {
         Ok(Self {})
     }
 
+    #[inline]
     async fn call(
         &mut self,
         srcs: [Option<EPipeBuf>; Self::NUM_SRCS],

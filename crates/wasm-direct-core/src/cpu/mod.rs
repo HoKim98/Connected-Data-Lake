@@ -131,12 +131,14 @@ const impl AsRef<Self> for CpuSet {
 }
 
 impl fmt::Debug for CpuSet {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_list().entries(self).finish()
     }
 }
 
 impl FromIterator<usize> for CpuSet {
+    #[inline]
     fn from_iter<T: IntoIterator<Item = usize>>(iter: T) -> Self {
         let mut this = Self::default();
         for cpu in iter {

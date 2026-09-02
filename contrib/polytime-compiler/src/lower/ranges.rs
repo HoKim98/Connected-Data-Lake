@@ -303,6 +303,10 @@ pub(super) fn transfer_ranges(
         | P::PortableFallback
         | P::Return
         | P::Trap => None,
+        // A range is a scalar fact, so a vector opcode has none to state.
+        // Answering "unknown" is the sound direction: it withholds an
+        // optimization rather than authorizing a wrong one.
+        _ => None,
     };
     if let Some(result) = result {
         let output = ranges

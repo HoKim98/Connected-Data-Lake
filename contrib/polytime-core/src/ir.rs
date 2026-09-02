@@ -1,0 +1,312 @@
+//! One finished `.poly` container, read as the [`Program`] it spells.
+//!
+//! # Why it is shared
+//!
+//! A frontend that already produces a container is the common case, not a
+//! special one: selection lays out the frame, allocates the register set and
+//! emits through `polyasm-format`'s own encoders, so by the time a translation
+//! finishes the bytes exist. The design names exactly that case -- such a
+//! frontend answers a type that wraps the bytes -- and every frontend in that
+//! position needs the same type. It lives here rather than in any one of them
+//! because a second copy would be a second reading of the container format,
+//! and the two would drift.
+//!
+//! This crate is where it costs nothing to put: it already depends on
+//! `polyasm-format` for the container and on `polytime-portable` for the
+//! loader, and every frontend already depends on this crate, so no frontend
+//! takes a new dependency to reach it.
+//!
+//! # Why it links
+//!
+//! A transfer's target is a relocation until it is linked, so an unlinked
+//! record carrying a call decodes to nothing a reader can follow. Linking is
+//! therefore part of answering a program rather than something a loader adds
+//! afterwards, and it is why an image that names no entry is refused here --
+//! the same refusal a loader would raise later and further from the cause.
+//!
+//! The link and the decode are the loader's own, so what this answers is what
+//! the runtime would see rather than a second opinion about it. That is the
+//! whole reason the type belongs beside the loader's crate graph and not
+//! inside a frontend.
+//!
+//! # Why it also holds the decoded form
+//!
+//! A plugin reads steps and a placement reads records, and neither should pay
+//! to decode a container that was decoded once already. So the bytes are kept
+//! for the identity path and the linked, decoded form is kept beside them for
+//! everyone else. Decoding happens once, when the image is built, rather than
+//! on every query.
+//!
+//! # Why it refuses to be rewritten
+//!
+//! The steps here are a reading of bytes that are already laid out: a record's
+//! program counters, its `code_size` and every relocation in it were settled
+//! when the container was encoded. Inserting a step would invalidate all
+//! three, and this type has no way to re-encode. The design provides for that
+//! -- a fixed-arena implementation refuses at [`Program::stage`] -- so a
+//! rewriting plugin meets a refusal rather than an image that is half
+//! rewritten.
+
+use ::alloc::{string::String, vec::Vec};
+use ::polyasm_format::{
+    Header, decode_container, decode_sections,
+    error::{Error, ErrorKind},
+    ir::{Program, Record, STEP_REGISTERS, Step},
+    result::Result as WireResult,
+};
+use ::polytime_portable::portable::{decode::decode, link::link};
+use ::wasm_direct_core::error::bail;
+
+use crate::Result;
+
+/// One finished PolyASM image, as bytes and as the program they spell.
+#[derive(Clone, Debug, Default)]
+pub struct Image {
+    /// The container exactly as it was encoded.
+    ///
+    /// Kept whole rather than rebuilt on demand because this is the identity
+    /// path: a PolyASM machine takes these bytes unchanged.
+    bytes: Vec<u8>,
+
+    /// The read-only data the linker placed.
+    constants: Vec<u8>,
+
+    /// The record each ordinal is entered through.
+    entry: u32,
+
+    /// Where each record's steps begin in [`Image::steps`].
+    ///
+    /// Held beside the records because [`Record`] carries a program counter
+    /// rather than an index, and a reader asking for one step should not have
+    /// to search for the record that holds it.
+    firsts: Vec<u32>,
+
+    /// The linker name of each record, in ordinal order.
+    names: Vec<String>,
+
+    /// Every record, in ordinal order.
+    records: Vec<Record>,
+
+    /// Every record's steps, end to end in ordinal order.
+    steps: Vec<Step>,
+
+    /// The jump-table arms each step names, parallel to [`Image::steps`].
+    ///
+    /// Held apart from the step because a table is the one operand whose
+    /// length belongs to the program rather than to the opcode, and folding
+    /// it into [`Step`] would make every step as large as the widest table.
+    tables: Vec<Vec<u32>>,
+}
+
+impl Image {
+    /// Reads one finished container back into the program it spells.
+    ///
+    /// The linking and decoding are the loader's own, so what this answers is
+    /// what the runtime would see rather than a second opinion about it.
+    pub fn new(bytes: Vec<u8>) -> Result<Self> {
+        let view = match decode_container(&bytes) {
+            Err(error) => bail!(InvalidData, "not a container: {error}"),
+            Ok(view) => view,
+        };
+        let header: Header = view.header();
+        let sections = match decode_sections(view.payload()) {
+            Err(error) => bail!(InvalidData, "no section table: {error}"),
+            Ok(sections) => sections,
+        };
+        let linked = match link(&sections, header) {
+            Err(error) => {
+                bail!(InvalidData, "the image does not link: {error}")
+            }
+            Ok(linked) => linked,
+        };
+        let raw = linked.functions;
+        let constants = linked.data;
+        let program = match decode(&raw) {
+            Err(error) => {
+                bail!(InvalidData, "the image does not decode: {error}")
+            }
+            Ok(program) => program,
+        };
+
+        let mut image = Self {
+            constants,
+            entry: header.entry(),
+            ..Self::default()
+        };
+        for held in &raw {
+            let ordinal = held.record;
+            let Some(function) = program.function_by_record(ordinal) else {
+                bail!(InvalidData, "a record decoded to no body");
+            };
+            let Ok(first) = u32::try_from(image.steps.len()) else {
+                bail!(
+                    OutOfMemory,
+                    "an image carries more steps than a program"
+                );
+            };
+            let count = function.count;
+            for step in 0..count {
+                let Some(decoded) = program.at(function.first + step) else {
+                    bail!(InvalidData, "a record names a step it has not got");
+                };
+                let mut registers = [0_u8; STEP_REGISTERS];
+                for (slot, value) in
+                    registers.iter_mut().zip(decoded.regs.iter())
+                {
+                    *slot = *value;
+                }
+                image.steps.push(Step {
+                    opcode: decoded.opcode,
+                    registers,
+                    immediate: decoded.immediate,
+                    auxiliary: decoded.aux,
+                    target: decoded.target_index,
+                    pc: decoded.pc,
+                });
+                image.tables.push(decoded.targets.clone());
+            }
+            image.records.push(Record {
+                ordinal,
+                steps: count,
+                pc: held.start,
+                code_size: held.code_size,
+            });
+            image.firsts.push(first);
+            image.names.push(held.name.clone());
+        }
+        image.bytes = bytes;
+        Ok(image)
+    }
+
+    /// Answers where one record's steps begin.
+    #[inline]
+    fn first(&self, record: u32) -> Option<usize> {
+        usize::try_from(record)
+            .ok()
+            .and_then(|record| self.firsts.get(record))
+            .and_then(|first| usize::try_from(*first).ok())
+    }
+}
+
+impl Program for Image {
+    /// Answers the record the image is entered through.
+    #[inline]
+    fn entry(&self) -> u32 {
+        self.entry
+    }
+
+    /// Answers how many records the image defines.
+    #[inline]
+    fn records(&self) -> u32 {
+        u32::try_from(self.records.len()).unwrap_or(u32::MAX)
+    }
+
+    /// Answers one record by ordinal.
+    #[inline]
+    fn record(&self, ordinal: u32) -> Option<Record> {
+        usize::try_from(ordinal)
+            .ok()
+            .and_then(|ordinal| self.records.get(ordinal))
+            .copied()
+    }
+
+    /// Answers one record's linker name.
+    ///
+    /// An ordinal past the end answers the empty name rather than refusing,
+    /// because a name is used for diagnosis and a diagnostic that panics is
+    /// worse than one that says nothing.
+    #[inline]
+    fn record_name(&self, ordinal: u32) -> &str {
+        usize::try_from(ordinal)
+            .ok()
+            .and_then(|ordinal| self.names.get(ordinal))
+            .map(String::as_str)
+            .unwrap_or_default()
+    }
+
+    /// Answers how many steps one record carries.
+    #[inline]
+    fn steps(&self, record: u32) -> u32 {
+        self.record(record)
+            .map(|held| held.steps)
+            .unwrap_or_default()
+    }
+
+    /// Answers one step of one record.
+    fn step(&self, record: u32, index: u32) -> Option<Step> {
+        let first = self.first(record)?;
+        let count = self.record(record)?.steps;
+        if index >= count {
+            return None;
+        }
+        let index = usize::try_from(index).ok()?;
+        self.steps.get(first + index).copied()
+    }
+
+    /// Refuses to replace a step.
+    ///
+    /// The bytes are laid out, so every program counter and relocation in
+    /// them is settled; this type cannot re-encode and will not pretend to.
+    /// The refusal is `LimitExceeded` because that is what a fixed arena has
+    /// to say: there is no room, and there never will be.
+    #[inline]
+    fn replace_step(
+        &mut self,
+        _record: u32,
+        _index: u32,
+        _step: Step,
+    ) -> WireResult<()> {
+        Err(Error::module(ErrorKind::LimitExceeded))
+    }
+
+    /// Refuses to stage a step, for the same reason as
+    /// [`Program::replace_step`].
+    #[inline]
+    fn stage(
+        &mut self,
+        _record: u32,
+        _index: u32,
+        _step: Step,
+    ) -> WireResult<()> {
+        Err(Error::module(ErrorKind::LimitExceeded))
+    }
+
+    /// Answers `Ok`, because nothing was ever staged.
+    #[inline]
+    fn commit(&mut self) -> WireResult<()> {
+        Ok(())
+    }
+
+    /// Copies the jump-table arms one step names, answering how many there
+    /// are.
+    fn table(&self, record: u32, index: u32, arms: &mut [u32]) -> usize {
+        let Some(first) = self.first(record) else {
+            return 0;
+        };
+        let Ok(index) = usize::try_from(index) else {
+            return 0;
+        };
+        let Some(held) = self.tables.get(first + index) else {
+            return 0;
+        };
+        let taken = held.len().min(arms.len());
+        arms[..taken].copy_from_slice(&held[..taken]);
+        held.len()
+    }
+
+    /// Answers the read-only data the image carries.
+    #[inline]
+    fn constants(&self) -> &[u8] {
+        &self.constants
+    }
+
+    /// Answers the container unchanged.
+    ///
+    /// This is the identity path: a PolyASM machine takes these bytes without
+    /// walking a single step, and that the path exists is what shows the trait
+    /// carries the whole program rather than a summary of it.
+    #[inline]
+    fn encoded(&self) -> Option<&[u8]> {
+        Some(&self.bytes)
+    }
+}

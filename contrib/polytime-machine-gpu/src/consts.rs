@@ -1,0 +1,108 @@
+//! Every constant this crate defines.
+//!
+//! All of it is the shape of the PTX this machine writes: how a register is
+//! named, how wide the file is, and the numbers a launch needs that PolyASM
+//! never states. Nothing here restates a PolyASM number; every PolyASM
+//! constant this machine reads comes from `polyasm-format`, which is where
+//! the bytecode specification lives.
+
+/// Whether a branch is written as if the lanes of a warp may disagree.
+///
+/// True, and it has to be: nothing in a PolyASM step says whether the lanes
+/// agree, so the machine must assume the form that is correct either way. It
+/// is the default of
+/// [`crate::options::GpuMachineOptions::divergent_branches`], which a caller
+/// turns off only where it has proved uniformity itself.
+pub const DIVERGENT_BRANCHES: bool = true;
+
+/// How many bytes one thread's frame reserves.
+///
+/// Four kibibytes. A `.local` array is per-thread and is what a guest's own
+/// locals land in, so this is multiplied by every resident thread and is the
+/// one number here a caller most often has to lower.
+pub const FRAME_BYTES: u32 = 4 << 10;
+
+/// What every emitted function and the entry that reaches them begin with.
+///
+/// The project's own name, so that an image linked beside somebody else's PTX
+/// does not collide with it.
+pub const MODULE_PREFIX: &str = "polytime";
+
+/// How many predicate registers one emitted body declares.
+///
+/// Thirty-two. A predicate is where a comparison lands, and PTX predicates
+/// are a file of their own rather than the general one, so a body that
+/// branches needs both declared.
+pub const PREDICATES: u32 = 32;
+
+/// The bytes one guest register occupies.
+///
+/// Eight. Every guest register is a `.u64` in the emitted file, because
+/// PolyASM's register is sixty-four bits wide and narrowing it would make a
+/// thirty-two-bit step and a sixty-four-bit one indistinguishable.
+pub const REGISTER_BYTES: u32 = 8;
+
+/// How far an atomic step's ordering reaches.
+///
+/// `gpu`, which is every thread of one device and not the host beside it.
+/// PTX names a scope on every atomic and every fence, PolyASM carries none,
+/// and [`::polytime_core::capability::Ordering`] says only whether fences are
+/// needed -- so this is an answer to a question the program never asked, and
+/// the middle of the three is the one that is neither wrong nor free.
+pub const SCOPE: &str = "gpu";
+
+/// The architecture the emitted image names.
+///
+/// `sm_70`, the first generation with independent thread scheduling, which is
+/// what makes a divergent branch behave the way this machine writes it.
+pub const TARGET: &str = "sm_70";
+
+/// How many threads one launched block holds.
+///
+/// Two hundred and fifty-six. It is not a property of the instruction set and
+/// PolyASM does not carry it: a record is a sequence of steps for one thread
+/// and says nothing about how many threads take it. It is stated here because
+/// a design that emits PTX has to name a launch geometry somewhere, and this
+/// is the honest place to admit that the geometry did not come from the
+/// program.
+pub const THREADS: u32 = 256;
+
+/// The register an address is computed into before every access.
+///
+/// A guest address is an offset into the window the entry was handed, so
+/// every access adds the base to it first, and the sum needs somewhere to
+/// live that no guest register named.
+pub(crate) const ADDRESS: &str = "%addr";
+
+/// The register the linear window's base address is held in.
+///
+/// Loaded once from the function's own parameter, because a body is handed a
+/// window rather than owning one.
+pub(crate) const BASE: &str = "%base";
+
+/// How deep one instruction inside a body is indented.
+///
+/// One level: a PTX function's body is one brace deep and nothing inside it
+/// nests except the braces a call opens.
+pub(crate) const BODY: u32 = 1;
+
+/// How many characters the widest number the sink spells takes.
+///
+/// Twenty, which is the decimal width of `u64::MAX`. Every number is spelled
+/// into a stack buffer of this size, which is what keeps the writer free of a
+/// heap.
+pub(crate) const DIGITS: usize = 20;
+
+/// The register a shift amount is narrowed into.
+///
+/// PTX takes a shift amount as a `.u32` however wide the value shifted is, so
+/// a shift is the one arithmetic step that needs a conversion written before
+/// it, and the conversion needs a thirty-two-bit register of its own.
+pub(crate) const NARROW: &str = "%shift";
+
+/// The register the guest's frame pointer is held in.
+///
+/// It starts at the top of the per-thread `.local` array and descends, which
+/// is what a guest reads wherever it takes the address of one of its own
+/// locals.
+pub(crate) const POINTER: &str = "%sp";

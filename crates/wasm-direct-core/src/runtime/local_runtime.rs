@@ -95,6 +95,7 @@ pub struct LocalRuntimeGuard<'a> {
 }
 
 impl Drop for LocalRuntimeGuard<'_> {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: The runtime must had been entered.
         unsafe { LOCAL_RUNTIME.exit() }
@@ -139,6 +140,7 @@ impl<WQ> fmt::Debug for LocalRuntime<WQ>
 where
     WQ: fmt::Debug,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalRuntime")
             .field("bar", unsafe { self.bar.as_ref_unchecked() })
@@ -167,6 +169,7 @@ where
     WQ: WorkQueue + 'static,
 {
     /// Creates a new [`LocalRuntime`] with given global work queue.
+    #[inline]
     pub fn from_static(wq: &'static mut WQ) -> Result<Self> {
         let wq = SBox::from_static(wq);
         Self::new_inner(wq)
@@ -184,6 +187,7 @@ where
 impl LocalRuntime {
     /// Executes the given future till the end.
     #[track_caller]
+    #[inline]
     pub fn block_on<F>(&self, future: F) -> F::Output
     where
         F: Future,
@@ -341,6 +345,7 @@ where
         impl Future for Idle {
             type Output = ();
 
+            #[inline]
             fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
                 Poll::Pending
             }
@@ -384,6 +389,7 @@ where
         impl Future for LocalRuntime {
             type Output = ();
 
+            #[inline]
             fn poll(self: Pin<&mut Self>, _cx: &mut Context<'_>) -> Poll<()> {
                 Poll::Pending
             }
@@ -454,6 +460,7 @@ where
         {
             type Output = ();
 
+            #[inline]
             fn poll(
                 self: Pin<&mut Self>,
                 cx: &mut Context<'_>,
@@ -903,6 +910,7 @@ impl<WQ> Drop for LocalRuntime<WQ>
 where
     WQ: ?Sized,
 {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: There must not be an already running runtime.
         unsafe {

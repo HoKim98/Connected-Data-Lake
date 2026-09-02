@@ -235,6 +235,7 @@ cfg_select! {
 
         impl Path {
             /// Creates a cloned [`PathBuf`].
+            #[inline]
             pub fn to_path_buf(&self) -> PathBuf {
                 PathBuf {
                     slice: self.slice.into(),

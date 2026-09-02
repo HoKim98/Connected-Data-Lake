@@ -2,47 +2,14 @@
 
 use core::mem;
 
-pub(super) const BPF_ADD: u8 = 0x00;
-pub(super) const BPF_ALU: u8 = 0x04;
-pub(super) const BPF_ALU64: u8 = 0x07;
-pub(super) const BPF_AND: u8 = 0x50;
-pub(super) const BPF_ATOMIC: u8 = 0xc0;
-pub(super) const BPF_CALL: u8 = 0x80;
-pub(super) const BPF_CLASS: u8 = 0x07;
-pub(super) const BPF_CMPXCHG: i32 = 0xf1;
-pub(super) const BPF_DIV: u8 = 0x30;
-pub(super) const BPF_DW: u8 = 0x18;
-pub(super) const BPF_EXIT: u8 = 0x90;
-pub(super) const BPF_FETCH: i32 = 0x01;
-pub(super) const BPF_IMM: u8 = 0x00;
-pub(super) const BPF_JA: u8 = 0x00;
-pub(super) const BPF_JEQ: u8 = 0x10;
-pub(super) const BPF_JGE: u8 = 0x30;
-pub(super) const BPF_JGT: u8 = 0x20;
-pub(super) const BPF_JLE: u8 = 0xb0;
-pub(super) const BPF_JLT: u8 = 0xa0;
-pub(super) const BPF_JMP: u8 = 0x05;
-pub(super) const BPF_JMP32: u8 = 0x06;
-pub(super) const BPF_JNE: u8 = 0x50;
-pub(super) const BPF_JSET: u8 = 0x40;
-pub(super) const BPF_JSGE: u8 = 0x70;
-pub(super) const BPF_JSGT: u8 = 0x60;
-pub(super) const BPF_JSLE: u8 = 0xd0;
-pub(super) const BPF_JSLT: u8 = 0xc0;
-pub(super) const BPF_LD: u8 = 0x00;
-pub(super) const BPF_LDX: u8 = 0x01;
-pub(super) const BPF_MEM: u8 = 0x60;
-pub(super) const BPF_MEMSX: u8 = 0x80;
-pub(super) const BPF_MOD: u8 = 0x90;
-pub(super) const BPF_MOV: u8 = 0xb0;
-pub(super) const BPF_NEG: u8 = 0x80;
-pub(super) const BPF_OR: u8 = 0x40;
-pub(super) const BPF_ST: u8 = 0x02;
-pub(super) const BPF_STX: u8 = 0x03;
-pub(super) const BPF_X: u8 = 0x08;
-pub(super) const BPF_XCHG: i32 = 0xe1;
-pub(super) const BPF_XOR: u8 = 0xa0;
-pub(super) const INSTRUCTION_BYTES: usize = 8;
+pub(super) use crate::consts::{
+    BPF_ADD, BPF_ALU, BPF_ALU64, BPF_AND, BPF_ATOMIC, BPF_CALL, BPF_CLASS,
+    BPF_CMPXCHG, BPF_DIV, BPF_DW, BPF_EXIT, BPF_FETCH, BPF_IMM, BPF_JA,
+    BPF_JEQ, BPF_JGE, BPF_JGT, BPF_JLE, BPF_JLT, BPF_JMP, BPF_JMP32,
+    BPF_JNE, BPF_JSET, BPF_JSGE, BPF_JSGT, BPF_JSLE, BPF_JSLT, BPF_LD,
+    BPF_LDX, BPF_MEM, BPF_MEMSX, BPF_MOD, BPF_MOV, BPF_NEG, BPF_OR, BPF_ST,
+    BPF_STX, BPF_X, BPF_XCHG, BPF_XOR, INSTRUCTION_BYTES,
+};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) struct Instruction {

@@ -138,6 +138,7 @@ struct LocalSubmissionQueue {
 }
 
 impl Default for LocalSubmissionQueue {
+    #[inline]
     fn default() -> Self {
         Self {
             num_linked: Default::default(),
@@ -192,6 +193,7 @@ impl LocalSubmissionQueue {
         level = tracing::Level::INFO,
         skip(self, sq),
     ))]
+    #[inline]
     fn drain(&mut self, mut sq: squeue::SubmissionQueue) {
         let len = (sq.capacity() - sq.len()).min(self.queue.len());
         for entry in self.queue.drain(..len) {
@@ -292,6 +294,7 @@ impl LocalSubmissionQueue {
         key
     }
 
+    #[inline]
     fn submit_abort(&mut self, key: u64) {
         // create a task
         let builder = types::CancelBuilder::user_data(key);
@@ -363,6 +366,7 @@ pub struct LocalIoUringBuilder {
 }
 
 impl Default for LocalIoUringBuilder {
+    #[inline]
     fn default() -> Self {
         Self {
             capacity: Self::DEFAULT_CAPACITY,
@@ -473,6 +477,7 @@ impl LocalIoUring {
 }
 
 impl fmt::Debug for LocalIoUring {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("LocalIoUring")
             .field("is_started", &self.is_started)
@@ -504,6 +509,7 @@ impl WorkModule for LocalIoUring {
 }
 
 impl WorkHandle for LocalIoUring {
+    #[inline]
     fn block(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
         // Block once
         self.submit_and_wait(cx, 1)
@@ -513,6 +519,7 @@ impl WorkHandle for LocalIoUring {
 impl Future for LocalIoUring {
     type Output = ();
 
+    #[inline]
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         // Poll once
         self.submit_and_wait(cx, 0)
@@ -610,6 +617,7 @@ impl State {
         })
     }
 
+    #[inline]
     fn submit(mut self: Pin<&mut Self>, multishot: bool) -> Option<u64> {
         match self.key {
             Some(key) => Some(key),
@@ -626,6 +634,7 @@ impl State {
 impl Future for State {
     type Output = i32;
 
+    #[inline]
     fn poll(
         mut self: Pin<&mut Self>,
         _cx: &mut Context<'_>,
@@ -649,6 +658,7 @@ impl Future for State {
 impl Stream for State {
     type Item = i32;
 
+    #[inline]
     fn poll_next(
         self: Pin<&mut Self>,
         _cx: &mut Context<'_>,
@@ -666,6 +676,7 @@ impl Stream for State {
 }
 
 impl Drop for State {
+    #[inline]
     fn drop(&mut self) {
         // Do nothing if the task is not submitted yet.
         let key = match self.key.take() {
@@ -686,6 +697,7 @@ fn block_on(entry: squeue::Entry) -> State {
 
 /// Spawns a linked io-uring task.
 #[cfg(feature = "builtins-socket")]
+#[inline]
 fn spawn_link(entry: squeue::Entry) {
     SQUEUE.with(|sq| sq.submit_link(entry))
 }

@@ -15,6 +15,7 @@ impl crate::builtins::pipe::Pipe for super::LocalIoUring {
         level = tracing::Level::INFO,
         skip(),
     ))]
+    #[inline]
     async fn close(&self, fd: RawFd) -> Result<()> {
         let fd = types::Fd(crate::fd::validate(fd)?);
         let entry = opcode::Close::new(fd).build();

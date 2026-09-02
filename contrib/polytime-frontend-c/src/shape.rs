@@ -1,0 +1,145 @@
+//! What one lowering turned out to be, read without running anything.
+//!
+//! A test that only asserted a program runs correctly would pass on a
+//! lowering that took a frame for a leaf, spilled a register that was never
+//! live, or turned a `switch` into a chain a thousand comparisons long.
+//! These counts are what makes those assertions writable: they are read
+//! straight off [`::polyasm_format::ir::Program`], so they say what a
+//! machine will be handed rather than what this crate believes it built.
+
+use ::polyasm_format::{
+    executable::{Opcode, OperandLayout},
+    ir::Program,
+};
+
+/// What one record, or one whole program, turned out to be.
+#[derive(Copy, Clone, Debug, Default, PartialEq, Eq)]
+pub struct Shape {
+    /// How many steps were emitted.
+    pub steps: u32,
+
+    /// How many of them do nothing.
+    ///
+    /// A prologue step that turned out to be unnecessary is one of these, so
+    /// a test that insists a leaf takes no frame reads this rather than
+    /// guessing at an absence.
+    pub nops: u32,
+
+    /// How many read guest memory.
+    pub loads: u32,
+
+    /// How many write guest memory.
+    pub stores: u32,
+
+    /// How many transfer control within the record.
+    pub transfers: u32,
+
+    /// How many reach another record or a host operation.
+    pub calls: u32,
+
+    /// How many carry a jump table.
+    pub tables: u32,
+
+    /// How many bytes of frame the record allocates.
+    pub frame: u32,
+}
+
+impl Shape {
+    /// Reads what one record turned out to be.
+    ///
+    /// The program arrives by `impl Program` rather than behind a `dyn`, so
+    /// a caller reading the shape of a program it built pays no vtable and
+    /// the whole read monomorphises into that program's own accessors.
+    #[must_use]
+    pub fn of(program: &impl Program, record: u32) -> Self {
+        let mut shape = Self::default();
+        let steps = program.steps(record);
+        shape.steps = steps;
+        let mut arms = [0_u32; 1];
+        for index in 0..steps {
+            let Some(step) = program.step(record, index) else {
+                continue;
+            };
+            match step.opcode {
+                Opcode::Nop => shape.nops += 1,
+                Opcode::StackAlloc32 => shape.frame = step.auxiliary,
+                Opcode::Call
+                | Opcode::Call1
+                | Opcode::Call2
+                | Opcode::Call3
+                | Opcode::Call4
+                | Opcode::CallIndirect
+                | Opcode::CallIndirectHost => shape.calls += 1,
+                _ => {}
+            }
+            if step.transfers() {
+                shape.transfers += 1;
+            }
+            if matches!(
+                step.opcode.operand_layout(),
+                OperandLayout::JumpTable
+            ) && program.table(record, index, &mut arms) > 0
+            {
+                shape.tables += 1;
+            }
+            if reads(step.opcode) {
+                shape.loads += 1;
+            }
+            if writes(step.opcode) {
+                shape.stores += 1;
+            }
+        }
+        shape
+    }
+
+    /// Reads what a whole program turned out to be.
+    ///
+    /// The frame is the widest any one record takes, because a sum of frames
+    /// is a figure no run ever occupies.
+    #[must_use]
+    pub fn total(program: &impl Program) -> Self {
+        let mut total = Self::default();
+        for record in 0..program.records() {
+            let shape = Self::of(program, record);
+            total.steps += shape.steps;
+            total.nops += shape.nops;
+            total.loads += shape.loads;
+            total.stores += shape.stores;
+            total.transfers += shape.transfers;
+            total.calls += shape.calls;
+            total.tables += shape.tables;
+            total.frame = total.frame.max(shape.frame);
+        }
+        total
+    }
+}
+
+/// Answers whether one opcode reads guest memory.
+#[must_use]
+pub const fn reads(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::XLoad8U32O32
+            | Opcode::XLoad8S32O32
+            | Opcode::XLoad16LeU32O32
+            | Opcode::XLoad16LeS32O32
+            | Opcode::XLoad32LeO32
+            | Opcode::XLoad64LeO32
+            | Opcode::Fload32LeO32
+            | Opcode::Fload64LeO32
+    )
+}
+
+/// Answers whether one opcode writes guest memory.
+#[must_use]
+pub const fn writes(opcode: Opcode) -> bool {
+    matches!(
+        opcode,
+        Opcode::XStore8O32
+            | Opcode::XStore16LeO32
+            | Opcode::XStore32LeO32
+            | Opcode::XStore64LeO32
+            | Opcode::Fstore32LeO32
+            | Opcode::Fstore64LeO32
+    )
+}

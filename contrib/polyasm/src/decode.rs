@@ -13,7 +13,7 @@ use crate::{
     error::{Error, ErrorKind},
     format::{
         ALWAYS_SCOPE_SIZE, DEBUG_PROJECTION_SIZE, DEBUG_RANGE_SIZE,
-        DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, HEADER_SIZE, HINT_SIZE,
+        DEBUG_SCOPE_SIZE, DEBUG_VARIABLE_HEADER_SIZE, CONTAINER_HEADER_SIZE, HINT_SIZE,
         LOCATION_SIZE,
     },
     limits::{
@@ -39,6 +39,12 @@ impl<'a> Decoder<'a> {
     }
 
     /// Decodes and verifies the module.
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
+        name = "decode_module",
+        level = tracing::Level::INFO,
+        skip(self),
+        err(Display),
+    ))]
     pub fn decode(self) -> Result<Module> {
         let container = decode_container(self.bytes)?;
         let header = container.header();
@@ -51,7 +57,7 @@ impl<'a> Decoder<'a> {
         if function_count > MAX_FUNCTIONS || source_count > MAX_SOURCES {
             return Err(Error::at_offset(ErrorKind::LimitExceeded, 28));
         }
-        let mut cursor = Cursor::new(container.payload(), HEADER_SIZE);
+        let mut cursor = Cursor::new(container.payload(), CONTAINER_HEADER_SIZE);
         let mut module = Module::new(memory_pages);
         module.set_entry(entry);
 
@@ -92,6 +98,13 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
     Decoder::new(bytes).decode()
 }
 
+/// Reads one function's header and body out of the container.
+///
+/// Every count is read before anything is allocated for it, and the reserved
+/// byte after the result type must be zero: a container that sets it is from a
+/// newer format whose fields this decoder would misread, so it is rejected
+/// rather than ignored. A result type of `u8::MAX` is the encoding for "no
+/// result", which is why it is checked before the type table is consulted.
 fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     let name_len = cursor.u16()? as usize;
     let param_count = cursor.u16()? as usize;
@@ -261,6 +274,14 @@ fn decode_function(cursor: &mut Cursor<'_>) -> Result<Function> {
     Ok(function)
 }
 
+/// Reads one debug projection, refusing every non-canonical spelling of it.
+///
+/// The two reserved fields must be zero and each tag admits exactly the flag
+/// and value combinations its variant uses -- a `Deref` carrying a field
+/// number, for instance, is rejected rather than having the extra value
+/// dropped. That strictness is what makes the encoding round-trip: if two byte
+/// sequences decoded to the same projection, re-encoding would not reproduce
+/// the input and a container's bytes would stop being its identity.
 fn decode_debug_projection(cursor: &mut Cursor<'_>) -> Result<DebugProjection> {
     let tag = cursor.byte()?;
     let flags = cursor.byte()?;
@@ -303,6 +324,11 @@ fn function_body_size(sections: &[(usize, usize)]) -> Option<usize> {
     Some(size)
 }
 
+/// Reads `count` value types, refusing any byte that names none.
+///
+/// `with_capacity` is safe here only because the caller has already checked
+/// `count` against the format's limits; this function is never handed a count
+/// straight out of the container.
 fn decode_types(
     cursor: &mut Cursor<'_>,
     count: usize,
@@ -318,6 +344,13 @@ fn decode_types(
 }
 
 little_endian_cursor! {
+    /// The little-endian reader every field of the container is read through.
+    ///
+    /// Declared through the shared macro rather than written out, so the decoders
+    /// in this crate and in `polyasm-format` cannot disagree about byte order or
+    /// about how a short read is reported. The accessor list is exactly the widths
+    /// this decoder uses -- naming one it does not use would compile a reader that
+    /// nothing checks.
     #[derive(Copy, Clone, Debug)]
     struct Cursor {
         byte,
@@ -341,6 +374,10 @@ mod tests {
 
     use super::*;
 
+    /// The allocation is the attack: a container that declares a body larger than
+    /// the bytes it carries must be refused from the declared counts alone, before
+    /// anything is reserved for it. A decoder that allocated first and discovered
+    /// the truncation afterwards would be a memory bomb with a valid header.
     #[test]
     fn rejects_limit_and_impossible_body_before_allocation() {
         let mut module = Module::new(1);
@@ -352,7 +389,7 @@ mod tests {
             vec![Instruction::return_void()],
         ));
         let mut bytes = encode(&module).unwrap();
-        let code_len = HEADER_SIZE + 8..HEADER_SIZE + 12;
+        let code_len = CONTAINER_HEADER_SIZE + 8..CONTAINER_HEADER_SIZE + 12;
         bytes[code_len.clone()]
             .copy_from_slice(&(MAX_CODE as u32 + 1).to_le_bytes());
         assert_eq!(
@@ -367,6 +404,9 @@ mod tests {
         );
     }
 
+    /// Pins the strictness of the projection decoder: reserved bytes and unused
+    /// value fields must be zero, so that a projection has exactly one byte
+    /// spelling and re-encoding reproduces the input.
     #[test]
     fn rejects_noncanonical_debug_projection_records() {
         let mut module = Module::new(1);
@@ -389,14 +429,14 @@ mod tests {
         module.push_function(function);
         let bytes = encode(&module).unwrap();
         assert_eq!(
-            &bytes[HEADER_SIZE + 28..HEADER_SIZE + 32],
+            &bytes[CONTAINER_HEADER_SIZE + 28..CONTAINER_HEADER_SIZE + 32],
             &1_u32.to_le_bytes()
         );
         assert_eq!(
-            &bytes[HEADER_SIZE + 32..HEADER_SIZE + 36],
+            &bytes[CONTAINER_HEADER_SIZE + 32..CONTAINER_HEADER_SIZE + 36],
             &1_u32.to_le_bytes()
         );
-        let projection = HEADER_SIZE
+        let projection = CONTAINER_HEADER_SIZE
             + crate::format::FUNCTION_HEADER_SIZE
             + "debug".len()
             + crate::INSTRUCTION_SIZE

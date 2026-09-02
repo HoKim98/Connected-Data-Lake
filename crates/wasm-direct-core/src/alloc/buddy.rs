@@ -28,6 +28,7 @@ pub struct BuddyGuard<T = Box<dyn Any>> {
 }
 
 impl<T> Drop for BuddyGuard<T> {
+    #[inline]
     fn drop(&mut self) {
         let &mut Self {
             ref mut alloc,
@@ -56,6 +57,7 @@ struct BuddyAllocInner<T> {
 
 #[cfg(debug_assertions)]
 impl<T> Drop for BuddyAllocInner<T> {
+    #[inline]
     fn drop(&mut self) {
         let root_list = self.free_lists.last().unwrap();
         debug_assert!(root_list.len() == 1, "still being allocated");

@@ -8,8 +8,4 @@ pub use self::{
     writer::{encode, encode_atomic},
 };
 
-pub(super) const ABI_PARAM_SIZE: usize = 8;
-pub(super) const DATA_HEADER_SIZE: usize = 16;
-pub(super) const FUNCTION_HEADER_SIZE: usize = 24;
-pub(super) const HEADER_SIZE: usize = 16;
-pub(super) const RELOCATION_HEADER_SIZE: usize = 24;
+pub(super) use crate::consts::{ABI_PARAM_SIZE, DATA_HEADER_SIZE, FUNCTION_HEADER_SIZE, INTERCHANGE_HEADER_SIZE, RELOCATION_HEADER_SIZE};

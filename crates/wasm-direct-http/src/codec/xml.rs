@@ -52,6 +52,7 @@ where
     }
 }
 
+#[inline]
 pub(crate) fn to_string<T>(value: &T) -> Result<String, Error>
 where
     T: Serialize + ?Sized,
@@ -355,6 +356,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[inline]
     fn expect(&mut self, value: &[u8]) -> Result<(), Error> {
         if self.consume(value) {
             Ok(())
@@ -363,6 +365,7 @@ impl<'a> Parser<'a> {
         }
     }
 
+    #[inline]
     fn take_until(
         &mut self,
         delimiter: &[u8],
@@ -515,6 +518,7 @@ fn is_windows_1252_label(label: &str) -> bool {
     .any(|candidate| label.eq_ignore_ascii_case(candidate))
 }
 
+#[inline]
 fn push_text(children: &mut Vec<Node>, value: String) {
     if value.is_empty() {
         return;
@@ -625,12 +629,14 @@ fn validate_name(name: &str) -> Result<(), Error> {
     Ok(())
 }
 
+#[inline]
 fn validate_serialized_name(name: &str) -> Result<(), Error> {
     validate_name(name).map_err(|_| {
         Error::unsupported(format!("{name:?} is not a valid XML name"))
     })
 }
 
+#[inline]
 fn escape_text(output: &mut String, value: &str) {
     for value in value.chars() {
         match value {
@@ -642,6 +648,7 @@ fn escape_text(output: &mut String, value: &str) {
     }
 }
 
+#[inline]
 fn write_empty(output: &mut String, name: &str) -> Result<(), Error> {
     validate_serialized_name(name)?;
     output.push('<');
@@ -669,6 +676,7 @@ fn write_text_element(
     Ok(())
 }
 
+#[inline]
 fn display(value: impl fmt::Display) -> Result<String, Error> {
     let mut output = String::new();
     write!(output, "{value}")
@@ -731,6 +739,7 @@ impl<'a> ser::Serializer for RootSerializer<'a> {
         value.serialize(self)
     }
 
+    #[inline]
     fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
         Err(Error::unsupported("unit has no XML root name"))
     }
@@ -798,6 +807,7 @@ impl<'a> ser::Serializer for RootSerializer<'a> {
         }
     }
 
+    #[inline]
     fn serialize_seq(
         self,
         _len: Option<usize>,
@@ -805,6 +815,7 @@ impl<'a> ser::Serializer for RootSerializer<'a> {
         Err(Error::unsupported("a sequence has no XML root name"))
     }
 
+    #[inline]
     fn serialize_tuple(
         self,
         _len: usize,
@@ -846,6 +857,7 @@ impl<'a> ser::Serializer for RootSerializer<'a> {
         }
     }
 
+    #[inline]
     fn serialize_map(
         self,
         _len: Option<usize>,
@@ -927,6 +939,7 @@ impl<'a, 'k> ser::Serializer for ElementSerializer<'a, 'k> {
         write_text_element(self.output, self.key, value)
     }
 
+    #[inline]
     fn serialize_bytes(self, _value: &[u8]) -> Result<Self::Ok, Self::Error> {
         Err(Error::unsupported("XML byte serialization"))
     }
@@ -983,6 +996,7 @@ impl<'a, 'k> ser::Serializer for ElementSerializer<'a, 'k> {
         value.serialize(self)
     }
 
+    #[inline]
     fn serialize_newtype_variant<T>(
         self,
         name: &'static str,
@@ -1035,6 +1049,7 @@ impl<'a, 'k> ser::Serializer for ElementSerializer<'a, 'k> {
         })
     }
 
+    #[inline]
     fn serialize_tuple_variant(
         self,
         _name: &'static str,
@@ -1045,6 +1060,7 @@ impl<'a, 'k> ser::Serializer for ElementSerializer<'a, 'k> {
         Err(Error::unsupported("XML tuple variant in a named field"))
     }
 
+    #[inline]
     fn serialize_map(
         self,
         _len: Option<usize>,
@@ -1064,6 +1080,7 @@ impl<'a, 'k> ser::Serializer for ElementSerializer<'a, 'k> {
         StructSerializer::new(self.output, self.key)
     }
 
+    #[inline]
     fn serialize_struct_variant(
         self,
         _name: &'static str,
@@ -1191,6 +1208,7 @@ impl SerializeMap for ElementMapSerializer<'_, '_> {
     type Ok = ();
     type Error = Error;
 
+    #[inline]
     fn serialize_key<T>(&mut self, key: &T) -> Result<(), Self::Error>
     where
         T: Serialize + ?Sized,
@@ -1204,6 +1222,7 @@ impl SerializeMap for ElementMapSerializer<'_, '_> {
         Ok(())
     }
 
+    #[inline]
     fn serialize_value<T>(&mut self, value: &T) -> Result<(), Self::Error>
     where
         T: Serialize + ?Sized,
@@ -1215,6 +1234,7 @@ impl SerializeMap for ElementMapSerializer<'_, '_> {
         self.serializer.field(&key, value)
     }
 
+    #[inline]
     fn serialize_entry<K, V>(
         &mut self,
         key: &K,
@@ -1228,6 +1248,7 @@ impl SerializeMap for ElementMapSerializer<'_, '_> {
         self.serializer.field(&key, value)
     }
 
+    #[inline]
     fn end(self) -> Result<Self::Ok, Self::Error> {
         if let Some(key) = self.key {
             return Err(Error::invalid(format!(
@@ -1286,6 +1307,7 @@ impl ser::Serializer for NameSerializer {
         Ok(self.output)
     }
 
+    #[inline]
     fn serialize_bytes(self, _value: &[u8]) -> Result<Self::Ok, Self::Error> {
         Err(Error::unsupported("XML byte map key"))
     }
@@ -1303,10 +1325,12 @@ impl ser::Serializer for NameSerializer {
         value.serialize(self)
     }
 
+    #[inline]
     fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
         Err(Error::unsupported("unit cannot be an XML map key"))
     }
 
+    #[inline]
     fn serialize_unit_struct(
         self,
         _name: &'static str,
@@ -1337,6 +1361,7 @@ impl ser::Serializer for NameSerializer {
         value.serialize(self)
     }
 
+    #[inline]
     fn serialize_newtype_variant<T>(
         self,
         _name: &'static str,
@@ -1352,6 +1377,7 @@ impl ser::Serializer for NameSerializer {
         ))
     }
 
+    #[inline]
     fn serialize_seq(
         self,
         _len: Option<usize>,
@@ -1359,6 +1385,7 @@ impl ser::Serializer for NameSerializer {
         Err(Error::unsupported("sequence cannot be an XML map key"))
     }
 
+    #[inline]
     fn serialize_tuple(
         self,
         _len: usize,
@@ -1366,6 +1393,7 @@ impl ser::Serializer for NameSerializer {
         Err(Error::unsupported("tuple cannot be an XML map key"))
     }
 
+    #[inline]
     fn serialize_tuple_struct(
         self,
         _name: &'static str,
@@ -1374,6 +1402,7 @@ impl ser::Serializer for NameSerializer {
         Err(Error::unsupported("tuple struct cannot be an XML map key"))
     }
 
+    #[inline]
     fn serialize_tuple_variant(
         self,
         _name: &'static str,
@@ -1384,6 +1413,7 @@ impl ser::Serializer for NameSerializer {
         Err(Error::unsupported("tuple variant cannot be an XML map key"))
     }
 
+    #[inline]
     fn serialize_map(
         self,
         _len: Option<usize>,
@@ -1391,6 +1421,7 @@ impl ser::Serializer for NameSerializer {
         Err(Error::unsupported("map cannot be an XML map key"))
     }
 
+    #[inline]
     fn serialize_struct(
         self,
         _name: &'static str,
@@ -1399,6 +1430,7 @@ impl ser::Serializer for NameSerializer {
         Err(Error::unsupported("struct cannot be an XML map key"))
     }
 
+    #[inline]
     fn serialize_struct_variant(
         self,
         _name: &'static str,
@@ -1420,6 +1452,7 @@ struct StructSerializer<'a, 'n> {
 }
 
 impl<'a, 'n> StructSerializer<'a, 'n> {
+    #[inline]
     fn new(output: &'a mut String, name: &'n str) -> Result<Self, Error> {
         validate_serialized_name(name)?;
         Ok(Self {
@@ -1605,6 +1638,7 @@ impl<'a> ser::Serializer for SimpleSerializer<'a> {
         Ok(())
     }
 
+    #[inline]
     fn serialize_bytes(self, _value: &[u8]) -> Result<Self::Ok, Self::Error> {
         Err(Error::unsupported("XML byte serialization"))
     }
@@ -1657,6 +1691,7 @@ impl<'a> ser::Serializer for SimpleSerializer<'a> {
         value.serialize(self)
     }
 
+    #[inline]
     fn serialize_newtype_variant<T>(
         self,
         _name: &'static str,
@@ -1695,6 +1730,7 @@ impl<'a> ser::Serializer for SimpleSerializer<'a> {
         Ok(SimpleSequence::new(self.output, self.target))
     }
 
+    #[inline]
     fn serialize_tuple_variant(
         self,
         _name: &'static str,
@@ -1705,6 +1741,7 @@ impl<'a> ser::Serializer for SimpleSerializer<'a> {
         Err(Error::unsupported("XML simple tuple variant"))
     }
 
+    #[inline]
     fn serialize_map(
         self,
         _len: Option<usize>,
@@ -1712,6 +1749,7 @@ impl<'a> ser::Serializer for SimpleSerializer<'a> {
         Err(Error::unsupported("XML simple map"))
     }
 
+    #[inline]
     fn serialize_struct(
         self,
         _name: &'static str,
@@ -1720,6 +1758,7 @@ impl<'a> ser::Serializer for SimpleSerializer<'a> {
         Err(Error::unsupported("XML simple struct"))
     }
 
+    #[inline]
     fn serialize_struct_variant(
         self,
         _name: &'static str,
@@ -1790,6 +1829,7 @@ impl ser::Serializer for AtomicSerializer<'_> {
         self.serialize_str(value.encode_utf8(&mut [0; 4]))
     }
 
+    #[inline]
     fn serialize_str(mut self, value: &str) -> Result<Self::Ok, Self::Error> {
         if value.is_empty() {
             return Ok(false);
@@ -1799,6 +1839,7 @@ impl ser::Serializer for AtomicSerializer<'_> {
         Ok(true)
     }
 
+    #[inline]
     fn serialize_bytes(self, _value: &[u8]) -> Result<Self::Ok, Self::Error> {
         Err(Error::unsupported("XML byte list item"))
     }
@@ -1816,10 +1857,12 @@ impl ser::Serializer for AtomicSerializer<'_> {
         value.serialize(self)
     }
 
+    #[inline]
     fn serialize_unit(self) -> Result<Self::Ok, Self::Error> {
         Err(Error::unsupported("unit cannot be an XML list item"))
     }
 
+    #[inline]
     fn serialize_unit_struct(
         self,
         _name: &'static str,
@@ -1849,6 +1892,7 @@ impl ser::Serializer for AtomicSerializer<'_> {
         value.serialize(self)
     }
 
+    #[inline]
     fn serialize_newtype_variant<T>(
         self,
         _name: &'static str,
@@ -1864,6 +1908,7 @@ impl ser::Serializer for AtomicSerializer<'_> {
         ))
     }
 
+    #[inline]
     fn serialize_seq(
         self,
         _len: Option<usize>,
@@ -1871,6 +1916,7 @@ impl ser::Serializer for AtomicSerializer<'_> {
         Err(Error::unsupported("sequence cannot be an XML list item"))
     }
 
+    #[inline]
     fn serialize_tuple(
         self,
         _len: usize,
@@ -1878,6 +1924,7 @@ impl ser::Serializer for AtomicSerializer<'_> {
         Err(Error::unsupported("tuple cannot be an XML list item"))
     }
 
+    #[inline]
     fn serialize_tuple_struct(
         self,
         _name: &'static str,
@@ -1888,6 +1935,7 @@ impl ser::Serializer for AtomicSerializer<'_> {
         ))
     }
 
+    #[inline]
     fn serialize_tuple_variant(
         self,
         _name: &'static str,
@@ -1900,6 +1948,7 @@ impl ser::Serializer for AtomicSerializer<'_> {
         ))
     }
 
+    #[inline]
     fn serialize_map(
         self,
         _len: Option<usize>,
@@ -1907,6 +1956,7 @@ impl ser::Serializer for AtomicSerializer<'_> {
         Err(Error::unsupported("map cannot be an XML list item"))
     }
 
+    #[inline]
     fn serialize_struct(
         self,
         _name: &'static str,
@@ -1915,6 +1965,7 @@ impl ser::Serializer for AtomicSerializer<'_> {
         Err(Error::unsupported("struct cannot be an XML list item"))
     }
 
+    #[inline]
     fn serialize_struct_variant(
         self,
         _name: &'static str,
@@ -1944,6 +1995,7 @@ impl<'a> SimpleSequence<'a> {
         }
     }
 
+    #[inline]
     fn item<T>(&mut self, value: &T) -> Result<(), Error>
     where
         T: Serialize + ?Sized,
@@ -2061,6 +2113,7 @@ impl<'a> ser::Serializer for ContentSerializer<'a> {
         Ok(())
     }
 
+    #[inline]
     fn serialize_bytes(self, _value: &[u8]) -> Result<Self::Ok, Self::Error> {
         Err(Error::unsupported("XML byte serialization"))
     }
@@ -2193,6 +2246,7 @@ impl<'a> ser::Serializer for ContentSerializer<'a> {
         }
     }
 
+    #[inline]
     fn serialize_map(
         self,
         _len: Option<usize>,
@@ -2391,6 +2445,7 @@ impl Element {
     }
 }
 
+#[inline]
 fn push_entry(entries: &mut Vec<(String, Value)>, key: String, value: Value) {
     entries.push((key, value));
 }
@@ -2422,6 +2477,7 @@ fn push_element(
     }
 }
 
+#[inline]
 fn push_content(entries: &mut Vec<(String, Value)>, key: String, node: Node) {
     if let Some((_, Value::Content(nodes))) =
         entries.iter_mut().find(|(name, _)| name == &key)
@@ -2432,6 +2488,7 @@ fn push_content(entries: &mut Vec<(String, Value)>, key: String, node: Node) {
     }
 }
 
+#[inline]
 fn push_text_value(
     entries: &mut Vec<(String, Value)>,
     key: String,
@@ -2549,6 +2606,7 @@ impl<'de> de::Deserializer<'de> for Value {
         }
     }
 
+    #[inline]
     fn deserialize_bool<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
@@ -2639,6 +2697,7 @@ impl<'de> de::Deserializer<'de> for Value {
         visitor.visit_some(self)
     }
 
+    #[inline]
     fn deserialize_unit<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
@@ -2678,6 +2737,7 @@ impl<'de> de::Deserializer<'de> for Value {
         visitor.visit_newtype_struct(self)
     }
 
+    #[inline]
     fn deserialize_seq<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
@@ -2710,6 +2770,7 @@ impl<'de> de::Deserializer<'de> for Value {
         self.deserialize_seq(visitor)
     }
 
+    #[inline]
     fn deserialize_map<V>(self, visitor: V) -> Result<V::Value, Self::Error>
     where
         V: Visitor<'de>,
@@ -2725,6 +2786,7 @@ impl<'de> de::Deserializer<'de> for Value {
         }
     }
 
+    #[inline]
     fn deserialize_struct<V>(
         self,
         _name: &'static str,
@@ -2844,6 +2906,7 @@ impl ElementMap {
 impl<'de> MapAccess<'de> for ElementMap {
     type Error = Error;
 
+    #[inline]
     fn next_key_seed<K>(
         &mut self,
         seed: K,
@@ -2862,6 +2925,7 @@ impl<'de> MapAccess<'de> for ElementMap {
         }
     }
 
+    #[inline]
     fn next_value_seed<V>(&mut self, seed: V) -> Result<V::Value, Self::Error>
     where
         V: DeserializeSeed<'de>,
@@ -2890,6 +2954,7 @@ impl ValueSequence {
 impl<'de> SeqAccess<'de> for ValueSequence {
     type Error = Error;
 
+    #[inline]
     fn next_element_seed<T>(
         &mut self,
         seed: T,
@@ -2913,6 +2978,7 @@ impl<'de> de::EnumAccess<'de> for XmlEnumAccess {
     type Error = Error;
     type Variant = XmlVariantAccess;
 
+    #[inline]
     fn variant_seed<V>(
         self,
         seed: V,
@@ -2934,6 +3000,7 @@ struct XmlVariantAccess {
 impl<'de> de::VariantAccess<'de> for XmlVariantAccess {
     type Error = Error;
 
+    #[inline]
     fn unit_variant(self) -> Result<(), Self::Error> {
         match self.value {
             Some(value) => {
@@ -2944,6 +3011,7 @@ impl<'de> de::VariantAccess<'de> for XmlVariantAccess {
         }
     }
 
+    #[inline]
     fn newtype_variant_seed<T>(self, seed: T) -> Result<T::Value, Self::Error>
     where
         T: DeserializeSeed<'de>,
@@ -2951,6 +3019,7 @@ impl<'de> de::VariantAccess<'de> for XmlVariantAccess {
         seed.deserialize(self.value.unwrap_or(Value::Empty))
     }
 
+    #[inline]
     fn tuple_variant<V>(
         self,
         _len: usize,
@@ -2965,6 +3034,7 @@ impl<'de> de::VariantAccess<'de> for XmlVariantAccess {
         )
     }
 
+    #[inline]
     fn struct_variant<V>(
         self,
         fields: &'static [&'static str],

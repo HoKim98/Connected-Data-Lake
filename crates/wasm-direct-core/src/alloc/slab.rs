@@ -278,6 +278,7 @@ struct AllocInner<T, const MODE: AccessMode = DEFAULT_MODE> {
 }
 
 impl<T, const MODE: AccessMode> fmt::Debug for AllocInner<T, MODE> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SlabAlloc")
             .field("metadata", &self.metadata_ptr())
@@ -514,6 +515,7 @@ impl<T, const MODE: AccessMode> AllocInner<T, MODE> {
 }
 
 impl<T, const MODE: AccessMode> Drop for AllocInner<T, MODE> {
+    #[inline]
     fn drop(&mut self) {
         // free
         if self.is_owned {
@@ -572,6 +574,7 @@ impl<T, const MODE: AccessMode> Clone for SlabAlloc<T, MODE> {
 }
 
 impl<T, const MODE: AccessMode> fmt::Debug for SlabAlloc<T, MODE> {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         // SAFETY: thread-local access
         let this = unsafe { self.0.as_ref_unchecked() };

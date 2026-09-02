@@ -221,6 +221,7 @@ pub(crate) union SocketAddr {
 }
 
 impl fmt::Debug for SocketAddr {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("SocketAddr").finish()
     }

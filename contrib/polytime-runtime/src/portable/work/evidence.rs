@@ -12,6 +12,8 @@ use crate::portable::work::{
     invalid,
 };
 
+pub use crate::consts::MAX_WORK_OUTPUT_BYTES;
+
 /// Actual target activity accumulated by one work lifecycle.
 #[cfg(feature = "compiler-graph")]
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -50,10 +52,6 @@ pub struct WorkExecutionSummary {
     /// Completed directly selected internal-Wasm regions.
     pub wasm: usize,
 }
-
-/// Maximum bytes in one exact host-visible workload result.
-#[cfg(feature = "compiler-graph")]
-pub const MAX_WORK_OUTPUT_BYTES: usize = 32;
 
 /// Typed exact identity of one host-visible workload result.
 ///
@@ -158,6 +156,7 @@ impl Default for WorkInvocationEvidence {
 
 #[cfg(feature = "compiler-graph")]
 impl fmt::Display for WorkExecutionSummary {
+    #[inline]
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,

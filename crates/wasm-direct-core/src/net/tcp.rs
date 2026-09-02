@@ -57,6 +57,7 @@ where
     T: fd::AsRawFd,
 {
     /// Stream new accepted connections.
+    #[inline]
     pub fn accept(
         &self,
     ) -> impl FusedFuture<Output = Result<TcpStream>> + use<T> {

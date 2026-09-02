@@ -204,6 +204,7 @@ struct NativeWorkTemplateInner {
 pub struct NativeWorkTemplate(Arc<NativeWorkTemplateInner>);
 
 impl fmt::Debug for NativeWorkTemplate {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("NativeWorkTemplate")
             .field("name", &self.0.name)
@@ -215,6 +216,7 @@ impl fmt::Debug for NativeWorkTemplate {
 
 impl NativeWorkTemplate {
     /// Creates a new [`NativeWorkPool`] on the current thread.
+    #[inline]
     pub fn create_pool(&self) -> NativeWorkPool {
         NativeWorkPool {
             store: Default::default(),

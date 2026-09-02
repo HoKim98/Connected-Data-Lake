@@ -58,6 +58,7 @@ pub struct PanicHookOptions {
 }
 
 const impl Default for PanicHookOptions {
+    #[inline]
     fn default() -> Self {
         Self {
             backtrace: true,
@@ -109,6 +110,7 @@ where
             }
 
             impl Drop for PanicHookGuard {
+                #[inline]
                 fn drop(&mut self) {
                     // It must be called once
                     debug_assert!(self.prev_hook.is_some());

@@ -606,6 +606,7 @@ pub struct ElementState<U = usize> {
 }
 
 impl<U> Default for ElementState<U> {
+    #[inline]
     fn default() -> Self {
         Self {
             ctx: ElementContext {
@@ -706,6 +707,7 @@ impl<U> ElementState<U> {
 
     /// Attempts to construct an empty state with the requested buffer-table
     /// capacity.
+    #[inline]
     pub fn try_with_capacity(capacity: usize) -> Result<Self> {
         let mut bufs = Vec::new();
         if bufs.try_reserve_exact(capacity).is_err() {

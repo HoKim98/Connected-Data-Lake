@@ -19,6 +19,7 @@ pub trait WeakMutex {
 /// A derived mutex interface.
 pub trait Mutex: WeakMutex {
     /// Request exclusive access to the resource.
+    #[inline]
     fn lock(&self) -> MutexGuard<'_, Self> {
         // SAFETY: When guard is dropped, `unlock_unchecked` is called.
         unsafe { self.lock_unchecked() };
@@ -51,6 +52,7 @@ impl<T> Drop for MutexGuard<'_, T>
 where
     T: WeakMutex + ?Sized,
 {
+    #[inline]
     fn drop(&mut self) {
         // SAFETY: `lock_unchecked` was already called.
         unsafe { self.unlock_unchecked() }

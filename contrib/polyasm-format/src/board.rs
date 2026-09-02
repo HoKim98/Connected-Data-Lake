@@ -1,7 +1,6 @@
 //! Immutable FPGA board ABI shared by language and compiler layers.
 
-/// Number of timing classes in one board ABI profile.
-pub const INSTRUCTION_CLASS_COUNT: usize = 8;
+pub use crate::consts::INSTRUCTION_CLASS_COUNT;
 
 /// A deterministic instruction class used by static board schedules.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

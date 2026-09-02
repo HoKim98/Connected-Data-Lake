@@ -89,6 +89,7 @@ pub struct DirEntry {
 
 #[cfg(all(feature = "sys", unix))]
 const impl From<&::libc::dirent> for DirEntry {
+    #[inline]
     fn from(value: &::libc::dirent) -> Self {
         use core::mem;
 
@@ -103,6 +104,7 @@ const impl From<&::libc::dirent> for DirEntry {
 }
 
 impl fmt::Debug for DirEntry {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DirEntry")
             .field("name", &self.name())
@@ -113,36 +115,43 @@ impl fmt::Debug for DirEntry {
 
 impl DirEntry {
     /// Returns `true` if the entry refers to a FIFO pipe.
+    #[inline]
     pub const fn is_pipe(&self) -> bool {
         self.ty == libc!(DT_FIFO = 1)
     }
 
     /// Returns `true` if the entry refers to a character device.
+    #[inline]
     pub const fn is_cdev(&self) -> bool {
         self.ty == libc!(DT_CHR = 2)
     }
 
     /// Returns `true` if the entry refers to a directory.
+    #[inline]
     pub const fn is_dir(&self) -> bool {
         self.ty == libc!(DT_DIR = 4)
     }
 
     /// Returns `true` if the entry refers to a block device.
+    #[inline]
     pub const fn is_bdev(&self) -> bool {
         self.ty == libc!(DT_BLK = 6)
     }
 
     /// Returns `true` if the entry refers to a regular file.
+    #[inline]
     pub const fn is_file(&self) -> bool {
         self.ty == libc!(DT_REG = 8)
     }
 
     /// Returns `true` if the entry refers to a symbolic link.
+    #[inline]
     pub const fn is_symlink(&self) -> bool {
         self.ty == libc!(DT_LNK = 10)
     }
 
     /// Returns `true` if the entry refers to a socket.
+    #[inline]
     pub const fn is_socket(&self) -> bool {
         self.ty == libc!(DT_SOCK = 12)
     }
@@ -203,6 +212,7 @@ pub struct FileMetadata {
 
 #[cfg(all(feature = "sys", unix))]
 impl From<::libc::stat64> for FileMetadata {
+    #[inline]
     fn from(value: ::libc::stat64) -> Self {
         use crate::primitive::SignedPrimitive;
 
@@ -220,6 +230,7 @@ impl From<::libc::stat64> for FileMetadata {
 
 #[cfg(all(feature = "sys", unix))]
 impl From<&::libc::statx> for FileMetadata {
+    #[inline]
     fn from(value: &::libc::statx) -> Self {
         use crate::primitive::UnsignedPrimitive;
 
@@ -293,6 +304,7 @@ impl FileMetadata {
     }
 
     /// Returns the last-modified timestamp.
+    #[inline]
     pub fn last_modified(
         &self,
     ) -> ::core::result::Result<Timestamp, ::jiff::Error> {
@@ -546,6 +558,7 @@ where
     }
 
     /// Write the whole data from the given offset.
+    #[inline]
     pub async fn write_to<B>(&self, offset: i64, src: B) -> Result<u64>
     where
         B: crate::buf::Buf<Item = u8>,
@@ -688,6 +701,7 @@ pub enum UnlinkOptions {
 
 /// Reads a file's binary data.
 #[cfg(all(feature = "alloc", feature = "builtins-fs"))]
+#[inline]
 pub async fn read(path: &Path) -> Result<alloc::vec::Vec<u8>> {
     let options = FileOptions::default().read_only();
     let file = File::open(path, options).await?;
@@ -698,6 +712,7 @@ pub async fn read(path: &Path) -> Result<alloc::vec::Vec<u8>> {
 
 /// Reads a file's `JSON` data.
 #[cfg(all(feature = "alloc", feature = "builtins-fs", feature = "serde-json"))]
+#[inline]
 pub async fn read_to_json<T>(path: &Path) -> Result<T>
 where
     T: ::serde::de::DeserializeOwned,
@@ -711,6 +726,7 @@ where
 
 /// Reads a file's string data.
 #[cfg(all(feature = "alloc", feature = "builtins-fs"))]
+#[inline]
 pub async fn read_to_string(path: &Path) -> Result<alloc::string::String> {
     let options = FileOptions::default().read_only();
     let file = File::open(path, options).await?;

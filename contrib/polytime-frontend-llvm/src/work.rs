@@ -1,0 +1,202 @@
+//! The lifecycle table a guest is driven through.
+//!
+//! An image that decodes and links still exposes nothing to call: the runtime
+//! reaches a guest through works, and a work is five records -- allocate,
+//! start, poll, drop, deallocate -- named by one identity. The `#[export]`
+//! macro already emits those five as ordinary symbols under one prefix, so
+//! this reads the prefix back out of the record names and rebuilds the table
+//! from them. Nothing here invents an index; every one is a record the image
+//! already defines.
+
+use std::collections::{BTreeMap, HashMap};
+
+use ::polyasm_format::{
+    Section,
+    executable::{AbiParam, Extension, Purpose, ScalarType},
+    work::{Role, Table, Work, compiler_id, encode, verify_functions},
+};
+use ::polytime_core::Result;
+use ::wasm_direct_core::error::bail;
+
+use crate::options::LlvmFrontendOptions;
+
+/// Answers the suffix each of the five roles is named by.
+///
+/// The roles and their order are the table's, so they are read from the type
+/// that defines the table rather than restated here, and a role added to the
+/// format cannot be one this quietly stops looking for.
+fn roles() -> [(Role, &'static str); 5] {
+    Work::roles().map(|role| (role, Work::kind(role)))
+}
+
+/// One record's place in the ABI the lifecycle is verified against.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum Contract {
+    /// Answers a state pointer for a state size.
+    Alloc,
+    /// Answers a poll outcome for a state pointer.
+    Advance,
+    /// Answers nothing for a state pointer.
+    Release,
+    /// Answers a pointer for a size and an alignment.
+    HeapAlloc,
+    /// Answers nothing for a pointer, a size and an alignment.
+    HeapDealloc,
+}
+
+impl Contract {
+    /// Answers the exact signature the linker checks this record against.
+    pub fn signature(self) -> (Vec<AbiParam>, Vec<AbiParam>) {
+        let word = AbiParam::normal(ScalarType::I32);
+        let outcome = AbiParam::new(
+            ScalarType::I8,
+            Extension::Unsigned,
+            Purpose::Normal,
+            0,
+        );
+        match self {
+            Self::Alloc => (vec![word], vec![word]),
+            Self::Advance => (vec![word], vec![outcome]),
+            Self::Release => (vec![word], Vec::new()),
+            Self::HeapAlloc => (vec![word, word], vec![word]),
+            Self::HeapDealloc => (vec![word, word, word], Vec::new()),
+        }
+    }
+}
+
+/// Answers the contract one record name is held to, when it is held to one.
+///
+/// A record the lifecycle names is called by the runtime rather than by the
+/// guest, so its signature is the runtime's to decide and not something to be
+/// read off the module. Every other record keeps the signature its own body
+/// declares.
+pub fn contract(
+    name: &str,
+    options: &LlvmFrontendOptions,
+) -> Option<Contract> {
+    if name == options.heap_alloc {
+        return Some(Contract::HeapAlloc);
+    }
+    if name == options.heap_dealloc {
+        return Some(Contract::HeapDealloc);
+    }
+    let label = name.strip_prefix(options.guest_prefix.as_str())?;
+    let (_, role) = label.rsplit_once("::")?;
+    let (role, _) = roles().into_iter().find(|(_, held)| *held == role)?;
+    match role {
+        Role::Alloc => Some(Contract::Alloc),
+        Role::Start | Role::Poll => Some(Contract::Advance),
+        Role::Drop | Role::Dealloc => Some(Contract::Release),
+    }
+}
+
+/// Builds the lifecycle section one image's records describe.
+///
+/// The table names its works in ascending identity, which is the order the
+/// section is verified in and not the order the records were found in.
+///
+/// Answers `None` when the image names no guest heap or no complete work,
+/// which is what a library of records rather than a loadable guest is.
+pub fn section(
+    index_of: &HashMap<String, u32>,
+    options: &LlvmFrontendOptions,
+) -> Result<Option<Section>> {
+    let (Some(heap_alloc), Some(heap_dealloc)) = (
+        index_of.get(options.heap_alloc.as_str()).copied(),
+        index_of.get(options.heap_dealloc.as_str()).copied(),
+    ) else {
+        return Ok(None);
+    };
+
+    let mut found: BTreeMap<String, [Option<u32>; 5]> = BTreeMap::new();
+    for (name, index) in index_of {
+        let Some(label) = name.strip_prefix(options.guest_prefix.as_str())
+        else {
+            continue;
+        };
+        let Some((prefix, role)) = label.rsplit_once("::") else {
+            continue;
+        };
+        let Some(slot) =
+            roles().iter().position(|(_, held)| *held == role)
+        else {
+            continue;
+        };
+        found.entry(prefix.into()).or_insert([None; 5])[slot] = Some(*index);
+    }
+    if found.is_empty() {
+        return Ok(None);
+    }
+
+    let mut table = Table::new(heap_alloc, heap_dealloc);
+    let mut built = Vec::new();
+    let mut seen = BTreeMap::new();
+    for (label, roles) in &found {
+        let [alloc, start, poll, drop, dealloc] = roles;
+        let (
+            Some(alloc),
+            Some(start),
+            Some(poll),
+            Some(drop),
+            Some(dealloc),
+        ) = (alloc, start, poll, drop, dealloc)
+        else {
+            bail!(
+                Unsupported,
+                "the work {label} names fewer than {} lifecycle records",
+                Work::roles().len()
+            );
+        };
+        let Some((namespace, name)) = label.split_once("::") else {
+            bail!(Unsupported, "the work {label} names no namespace");
+        };
+        let id = compiler_id(namespace, name);
+        if let Some(other) = seen.insert(id, label.clone())
+            && &other != label
+        {
+            bail!(
+                InvalidData,
+                "the works {other} and {label} share one identity"
+            );
+        }
+        let Some(manifest) = manifest(namespace, name) else {
+            bail!(InvalidData, "the work {label} names a manifest with a NUL");
+        };
+        built.push(Work::new(
+            id, *alloc, *start, *poll, *drop, *dealloc, manifest,
+        ));
+    }
+    built.sort_by_key(Work::id);
+    for work in built {
+        table.push(work);
+    }
+
+    let count = index_of.len();
+    let Ok(count) = u32::try_from(count) else {
+        bail!(OutOfMemory, "an image carries more records than a table can");
+    };
+    if let Err(error) = verify_functions(&table, count) {
+        bail!(InvalidData, "the lifecycle names no such record: {error}");
+    }
+    match encode(&table) {
+        Err(error) => {
+            bail!(InvalidData, "the lifecycle does not encode: {error}")
+        }
+        Ok(section) => Ok(Some(section)),
+    }
+}
+
+/// Answers the wire manifest one work is identified by.
+///
+/// The wire form is NUL-terminated and may carry no NUL of its own, so a
+/// label containing one has no manifest rather than a truncated manifest.
+fn manifest(namespace: &str, name: &str) -> Option<Vec<u8>> {
+    let mut bytes = format!("{namespace}::{name}").into_bytes();
+    if bytes.contains(&0) {
+        return None;
+    }
+    if !bytes.is_empty() {
+        bytes.push(0);
+    }
+    Some(bytes)
+}

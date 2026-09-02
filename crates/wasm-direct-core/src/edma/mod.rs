@@ -206,6 +206,7 @@ impl EDMABuilder {
     }
 
     #[cfg(all(feature = "builtins-epipe", feature = "epipe-parser"))]
+    #[inline]
     pub(crate) fn boot_with_epipe(
         self,
         rt: &mut crate::runtime::LocalRuntime,

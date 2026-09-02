@@ -1,0 +1,854 @@
+//! What a body becomes when something emits it for a GPU.
+//!
+//! One record becomes one PTX `.func`, its guest registers become virtual
+//! `.b64` registers, and every directive becomes one or two PTX instructions.
+//! A separate `.entry` is written once every record has been closed, and it
+//! is what a launch reaches -- a record cannot be launched directly, because
+//! a record is a body and a launch needs a geometry the body does not carry.
+//!
+//! # What a GPU cannot be asked for through this trait
+//!
+//! Three refusals here are properties of the target and one is a property of
+//! the trait.
+//!
+//! There is no host call: a kernel that is running cannot ask the process
+//! that launched it for anything, and the answer -- end the kernel, serve the
+//! call, launch the rest -- is a second kernel, which is not something a
+//! directive can become. There is no indirect call without a prototype the
+//! trait has no way to hand over. And there is no vector step, not because
+//! the hardware lacks width but because the width is the *threads*: a
+//! PolyASM vector directive asks for one lane to do four things at once,
+//! which is the opposite of how this machine is fast.
+//!
+//! The fourth is the one worth naming. A transfer here is written as though
+//! the lanes of a warp may disagree about it, because nothing in a
+//! [`::polyasm_format::ir::Step`] says whether they do. A uniform branch is
+//! one instruction and a divergent one is a reconvergence, and the difference
+//! is the difference between fast and not; but it is a property of the
+//! *values* flowing through the branch across the whole warp, and the trait
+//! hands one step at a time for one thread.
+
+use ::polyasm_format::executable::{AtomicOperation, Opcode, OperandLayout};
+use ::polytime_core::Result;
+use ::wasm_direct_core::error::{bail, error};
+
+use crate::{
+    consts::{ADDRESS, BASE, BODY, NARROW, POINTER, PREDICATES},
+    options::GpuMachineOptions,
+    sink::Sink,
+};
+
+/// Answers the opcode one tag names.
+fn named(operation: u32) -> Result<Opcode> {
+    u16::try_from(operation)
+        .ok()
+        .and_then(Opcode::from_tag)
+        .ok_or_else(|| error!(Unsupported, "no opcode is tagged {operation}"))
+}
+
+/// What one arithmetic opcode becomes.
+///
+/// The mnemonic and the type suffix travel together because PTX carries them
+/// together: `add.s32` and `add.s64` are one instruction at two widths and
+/// `and.b64` is a third type entirely.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Operation {
+    /// The PTX mnemonic, with its type suffix.
+    pub mnemonic: &'static str,
+
+    /// Whether the right operand is narrowed to thirty-two bits first.
+    ///
+    /// PTX takes a shift amount as a `.u32` however wide the value shifted
+    /// is, so a shift is the one arithmetic step that needs a conversion
+    /// written before it.
+    pub narrows: bool,
+
+    /// The predicate comparison this step lands on, where it is one.
+    ///
+    /// A PolyASM comparison writes a register and PTX comparisons write a
+    /// predicate, so a comparison is a `setp` and a `selp` rather than one
+    /// instruction.
+    pub predicate: Option<&'static str>,
+}
+
+/// Answers what one arithmetic or comparison opcode becomes.
+pub fn operation(operation: u32) -> Result<Operation> {
+    let plain = |mnemonic| Operation {
+        mnemonic,
+        narrows: false,
+        predicate: None,
+    };
+    let shift = |mnemonic| Operation {
+        mnemonic,
+        narrows: true,
+        predicate: None,
+    };
+    let compare = |suffix| Operation {
+        mnemonic: "",
+        narrows: false,
+        predicate: Some(suffix),
+    };
+    let answer = match named(operation)? {
+        Opcode::Xadd32 | Opcode::Xadd32U8 | Opcode::Xadd32U32 => {
+            plain("add.s32")
+        }
+        Opcode::Xadd64 | Opcode::Xadd64U8 | Opcode::Xadd64U32 => {
+            plain("add.s64")
+        }
+        Opcode::Xsub32 | Opcode::Xsub32U8 | Opcode::Xsub32U32 => {
+            plain("sub.s32")
+        }
+        Opcode::Xsub64 | Opcode::Xsub64U8 | Opcode::Xsub64U32 => {
+            plain("sub.s64")
+        }
+        Opcode::XMul32 | Opcode::Xmul32S8 | Opcode::Xmul32S32 => {
+            plain("mul.lo.s32")
+        }
+        Opcode::XMul64 | Opcode::Xmul64S8 | Opcode::Xmul64S32 => {
+            plain("mul.lo.s64")
+        }
+        Opcode::XBand32 | Opcode::Xband32S8 | Opcode::Xband32S32 => {
+            plain("and.b32")
+        }
+        Opcode::XBand64 | Opcode::Xband64S8 | Opcode::Xband64S32 => {
+            plain("and.b64")
+        }
+        Opcode::XBor32 | Opcode::Xbor32S8 | Opcode::Xbor32S32 => {
+            plain("or.b32")
+        }
+        Opcode::XBor64 | Opcode::Xbor64S8 | Opcode::Xbor64S32 => {
+            plain("or.b64")
+        }
+        Opcode::XBxor32 | Opcode::Xbxor32S8 | Opcode::Xbxor32S32 => {
+            plain("xor.b32")
+        }
+        Opcode::XBxor64 | Opcode::Xbxor64S8 | Opcode::Xbxor64S32 => {
+            plain("xor.b64")
+        }
+        Opcode::XDiv32S => plain("div.s32"),
+        Opcode::XDiv32U => plain("div.u32"),
+        Opcode::XDiv64S => plain("div.s64"),
+        Opcode::XDiv64U => plain("div.u64"),
+        Opcode::XRem32S => plain("rem.s32"),
+        Opcode::XRem32U => plain("rem.u32"),
+        Opcode::XRem64S => plain("rem.s64"),
+        Opcode::XRem64U => plain("rem.u64"),
+        Opcode::Xshl32 | Opcode::Xshl32U6 => shift("shl.b32"),
+        Opcode::Xshl64 | Opcode::Xshl64U6 => shift("shl.b64"),
+        Opcode::Xshr32S | Opcode::Xshr32SU6 => shift("shr.s32"),
+        Opcode::Xshr32U | Opcode::Xshr32UU6 => shift("shr.u32"),
+        Opcode::Xshr64S | Opcode::Xshr64SU6 => shift("shr.s64"),
+        Opcode::Xshr64U | Opcode::Xshr64UU6 => shift("shr.u64"),
+        Opcode::Xeq32 => compare("setp.eq.u32"),
+        Opcode::Xeq64 => compare("setp.eq.u64"),
+        Opcode::Xneq32 => compare("setp.ne.u32"),
+        Opcode::Xneq64 => compare("setp.ne.u64"),
+        Opcode::Xslt32 => compare("setp.lt.s32"),
+        Opcode::Xslt64 => compare("setp.lt.s64"),
+        Opcode::Xslteq32 => compare("setp.le.s32"),
+        Opcode::Xslteq64 => compare("setp.le.s64"),
+        Opcode::Xult32 => compare("setp.lt.u32"),
+        Opcode::Xult64 => compare("setp.lt.u64"),
+        Opcode::Xulteq32 => compare("setp.le.u32"),
+        Opcode::Xulteq64 => compare("setp.le.u64"),
+        opcode => bail!(Unsupported, "PTX spells no {opcode:?}"),
+    };
+    Ok(answer)
+}
+
+/// The comparison one branch tag carries.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Comparison {
+    /// Whether the right operand is the step's own immediate.
+    pub immediate: bool,
+
+    /// The PTX `setp` that decides the transfer.
+    pub setp: &'static str,
+
+    /// Whether the right operand is a second register.
+    pub second: bool,
+}
+
+/// Answers the comparison one branch tag carries.
+pub fn comparison(operation: u32) -> Result<Comparison> {
+    let one = |setp| Comparison {
+        immediate: false,
+        setp,
+        second: false,
+    };
+    let two = |setp| Comparison {
+        immediate: false,
+        setp,
+        second: true,
+    };
+    let with = |setp| Comparison {
+        immediate: true,
+        setp,
+        second: false,
+    };
+    let answer = match named(operation)? {
+        Opcode::BrIf => one("setp.ne.u64"),
+        Opcode::BrIfNot => one("setp.eq.u64"),
+        Opcode::BrIfXeq32 => two("setp.eq.u32"),
+        Opcode::BrIfXneq32 => two("setp.ne.u32"),
+        Opcode::BrIfXslt32 => two("setp.lt.s32"),
+        Opcode::BrIfXslteq32 => two("setp.le.s32"),
+        Opcode::BrIfXult32 => two("setp.lt.u32"),
+        Opcode::BrIfXulteq32 => two("setp.le.u32"),
+        Opcode::BrIfXeq64 => two("setp.eq.u64"),
+        Opcode::BrIfXneq64 => two("setp.ne.u64"),
+        Opcode::BrIfXslt64 => two("setp.lt.s64"),
+        Opcode::BrIfXslteq64 => two("setp.le.s64"),
+        Opcode::BrIfXult64 => two("setp.lt.u64"),
+        Opcode::BrIfXulteq64 => two("setp.le.u64"),
+        Opcode::BrIfXeq32I8 | Opcode::BrIfXeq32I32 => with("setp.eq.u32"),
+        Opcode::BrIfXneq32I8 | Opcode::BrIfXneq32I32 => with("setp.ne.u32"),
+        Opcode::BrIfXslt32I8 | Opcode::BrIfXslt32I32 => with("setp.lt.s32"),
+        Opcode::BrIfXsgt32I8 | Opcode::BrIfXsgt32I32 => with("setp.gt.s32"),
+        Opcode::BrIfXslteq32I8 | Opcode::BrIfXslteq32I32 => {
+            with("setp.le.s32")
+        }
+        Opcode::BrIfXsgteq32I8 | Opcode::BrIfXsgteq32I32 => {
+            with("setp.ge.s32")
+        }
+        Opcode::BrIfXult32U8 | Opcode::BrIfXult32U32 => with("setp.lt.u32"),
+        Opcode::BrIfXugt32U8 | Opcode::BrIfXugt32U32 => with("setp.gt.u32"),
+        Opcode::BrIfXulteq32U8 | Opcode::BrIfXulteq32U32 => {
+            with("setp.le.u32")
+        }
+        Opcode::BrIfXugteq32U8 | Opcode::BrIfXugteq32U32 => {
+            with("setp.ge.u32")
+        }
+        Opcode::BrIfXeq64I8 | Opcode::BrIfXeq64I32 => with("setp.eq.u64"),
+        Opcode::BrIfXneq64I8 | Opcode::BrIfXneq64I32 => with("setp.ne.u64"),
+        Opcode::BrIfXslt64I8 | Opcode::BrIfXslt64I32 => with("setp.lt.s64"),
+        Opcode::BrIfXsgt64I8 | Opcode::BrIfXsgt64I32 => with("setp.gt.s64"),
+        Opcode::BrIfXslteq64I8 | Opcode::BrIfXslteq64I32 => {
+            with("setp.le.s64")
+        }
+        Opcode::BrIfXsgteq64I8 | Opcode::BrIfXsgteq64I32 => {
+            with("setp.ge.s64")
+        }
+        Opcode::BrIfXult64U8 | Opcode::BrIfXult64U32 => with("setp.lt.u64"),
+        Opcode::BrIfXugt64U8 | Opcode::BrIfXugt64U32 => with("setp.gt.u64"),
+        Opcode::BrIfXulteq64U8 | Opcode::BrIfXulteq64U32 => {
+            with("setp.le.u64")
+        }
+        Opcode::BrIfXugteq64U8 | Opcode::BrIfXugteq64U32 => {
+            with("setp.ge.u64")
+        }
+        opcode => bail!(Unsupported, "{opcode:?} is not a transfer PTX takes"),
+    };
+    Ok(answer)
+}
+
+/// The access one memory opcode names.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Access {
+    /// Whether the step reads memory rather than writing it.
+    pub load: bool,
+
+    /// The PTX type the access moves, with its sign.
+    pub kind: &'static str,
+
+    /// How many bytes the access moves.
+    pub width: u32,
+}
+
+/// Answers the access one load or store tag names.
+///
+/// The two register-plus-offset families sit in one run of tags, ten wide
+/// each, so the shape is read by position within that run rather than out of
+/// a table this crate would have to keep agreeing with the registry.
+pub fn access(operation: u32) -> Result<Access> {
+    let opcode = named(operation)?;
+    let tag = opcode.tag();
+    let first = Opcode::XLoad8U32O32.tag();
+    let last = Opcode::XLoad8U32G32.tag();
+    if tag < first || tag >= last {
+        bail!(
+            Unsupported,
+            "{opcode:?} is not an access this machine addresses: a guarded \
+             one carries a bound no PTX instruction checks"
+        )
+    }
+    let local = (tag - first) % 10;
+    Ok(Access {
+        load: local < 6,
+        kind: match local {
+            0 | 6 => "u8",
+            1 => "s8",
+            2 | 7 => "u16",
+            3 => "s16",
+            4 | 8 => "u32",
+            _ => "u64",
+        },
+        width: match local {
+            0 | 1 | 6 => 1,
+            2 | 3 | 7 => 2,
+            4 | 8 => 4,
+            _ => 8,
+        },
+    })
+}
+
+/// Writes the module header every emitted image opens with.
+pub fn header(
+    sink: &mut Sink<'_>,
+    options: &GpuMachineOptions,
+) -> Result<()> {
+    sink.text(".version 8.0\n.target ")?;
+    sink.text(&options.target)?;
+    sink.text("\n.address_size 64\n\n")
+}
+
+/// Writes the head of one record's function, up to its first instruction.
+pub fn open(
+    sink: &mut Sink<'_>,
+    options: &GpuMachineOptions,
+    record: u32,
+    registers: u32,
+) -> Result<()> {
+    sink.text(".visible .func (.param .b64 ")?;
+    name(sink, options, record)?;
+    sink.text("_answer) ")?;
+    name(sink, options, record)?;
+    sink.text(" (\n")?;
+    sink.indent(BODY)?;
+    sink.text(".param .b64 ")?;
+    name(sink, options, record)?;
+    sink.text("_memory\n)\n{\n")?;
+    sink.indent(BODY)?;
+    sink.text(".reg .b64 %r<")?;
+    sink.decimal(u64::from(registers))?;
+    sink.text(">;\n")?;
+    sink.indent(BODY)?;
+    sink.text(".reg .pred %p<")?;
+    sink.decimal(u64::from(PREDICATES))?;
+    sink.text(">;\n")?;
+    for declaration in [
+        (".reg .b64 ", BASE),
+        (".reg .b64 ", POINTER),
+        (".reg .b64 ", ADDRESS),
+        (".reg .b32 ", NARROW),
+    ] {
+        sink.indent(BODY)?;
+        sink.text(declaration.0)?;
+        sink.text(declaration.1)?;
+        sink.text(";\n")?;
+    }
+    sink.indent(BODY)?;
+    sink.text(".local .align 8 .b8 ")?;
+    name(sink, options, record)?;
+    sink.text("_frame[")?;
+    sink.decimal(u64::from(options.frame_bytes))?;
+    sink.text("];\n")?;
+    sink.indent(BODY)?;
+    sink.text("ld.param.u64 ")?;
+    sink.text(BASE)?;
+    sink.text(", [")?;
+    name(sink, options, record)?;
+    sink.text("_memory];\n")?;
+    sink.indent(BODY)?;
+    sink.text("cvta.local.u64 ")?;
+    sink.text(POINTER)?;
+    sink.text(", ")?;
+    name(sink, options, record)?;
+    sink.text("_frame;\n")?;
+    sink.indent(BODY)?;
+    sink.text("add.s64 ")?;
+    sink.text(POINTER)?;
+    sink.text(", ")?;
+    sink.text(POINTER)?;
+    sink.text(", ")?;
+    sink.decimal(u64::from(options.frame_bytes))?;
+    sink.text(";\n")
+}
+
+/// Writes everything after the last instruction of one record's function.
+pub fn close(sink: &mut Sink<'_>) -> Result<()> {
+    sink.text("}\n\n")
+}
+
+/// Writes one constant into a register.
+pub fn constant(sink: &mut Sink<'_>, into: u8, value: u64) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text("mov.u64 ")?;
+    sink.register(into)?;
+    sink.text(", ")?;
+    sink.decimal(value)?;
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes one register-to-register move.
+pub fn moved(sink: &mut Sink<'_>, into: u8, from: u8) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text("mov.u64 ")?;
+    sink.register(into)?;
+    sink.text(", ")?;
+    sink.register(from)?;
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes one arithmetic or comparison step over two registers.
+pub fn binary(
+    sink: &mut Sink<'_>,
+    shape: Operation,
+    into: u8,
+    left: u8,
+    right: u8,
+) -> Result<()> {
+    if let Some(setp) = shape.predicate {
+        return compared(sink, setp, into, |sink| sink.register(right));
+    }
+    if shape.narrows {
+        sink.indent(BODY)?;
+        sink.text("cvt.u32.u64 ")?;
+        sink.text(NARROW)?;
+        sink.text(", ")?;
+        sink.register(right)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
+    sink.indent(BODY)?;
+    sink.text(shape.mnemonic)?;
+    sink.text(" ")?;
+    sink.register(into)?;
+    sink.text(", ")?;
+    sink.register(left)?;
+    sink.text(", ")?;
+    if shape.narrows {
+        sink.text(NARROW)?;
+    } else {
+        sink.register(right)?;
+    }
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes one arithmetic step whose right operand is a constant.
+pub fn binary_constant(
+    sink: &mut Sink<'_>,
+    shape: Operation,
+    into: u8,
+    left: u8,
+    immediate: i64,
+) -> Result<()> {
+    if shape.predicate.is_some() {
+        bail!(Unsupported, "a comparison carries no folded constant in PTX")
+    }
+    sink.indent(BODY)?;
+    sink.text(shape.mnemonic)?;
+    sink.text(" ")?;
+    sink.register(into)?;
+    sink.text(", ")?;
+    sink.register(left)?;
+    sink.text(", ")?;
+    sink.signed(immediate)?;
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes one comparison into a register, through the predicate file.
+fn compared(
+    sink: &mut Sink<'_>,
+    setp: &str,
+    into: u8,
+    right: impl FnOnce(&mut Sink<'_>) -> Result<()>,
+) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text(setp)?;
+    sink.text(" ")?;
+    sink.predicate(0)?;
+    sink.text(", ")?;
+    sink.register(into)?;
+    sink.text(", ")?;
+    right(sink)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(BODY)?;
+    sink.text("selp.u64 ")?;
+    sink.register(into)?;
+    sink.text(", 1, 0, ")?;
+    sink.predicate(0)?;
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes the address one access is driven with.
+fn address(sink: &mut Sink<'_>, base: u8, offset: i64) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text("add.s64 ")?;
+    sink.text(ADDRESS)?;
+    sink.text(", ")?;
+    sink.text(BASE)?;
+    sink.text(", ")?;
+    sink.register(base)?;
+    sink.text(";")?;
+    sink.newline()?;
+    if offset != 0 {
+        sink.indent(BODY)?;
+        sink.text("add.s64 ")?;
+        sink.text(ADDRESS)?;
+        sink.text(", ")?;
+        sink.text(ADDRESS)?;
+        sink.text(", ")?;
+        sink.signed(offset)?;
+        sink.text(";")?;
+        sink.newline()?;
+    }
+    Ok(())
+}
+
+/// Writes one load out of the global window.
+pub fn load(
+    sink: &mut Sink<'_>,
+    shape: Access,
+    into: u8,
+    base: u8,
+    offset: i64,
+) -> Result<()> {
+    address(sink, base, offset)?;
+    sink.indent(BODY)?;
+    sink.text("ld.global.")?;
+    sink.text(shape.kind)?;
+    sink.text(" ")?;
+    sink.register(into)?;
+    sink.text(", [")?;
+    sink.text(ADDRESS)?;
+    sink.text("];")?;
+    sink.newline()
+}
+
+/// Writes one store into the global window.
+pub fn store(
+    sink: &mut Sink<'_>,
+    shape: Access,
+    from: u8,
+    base: u8,
+    offset: i64,
+) -> Result<()> {
+    address(sink, base, offset)?;
+    sink.indent(BODY)?;
+    sink.text("st.global.")?;
+    sink.text(shape.kind)?;
+    sink.text(" [")?;
+    sink.text(ADDRESS)?;
+    sink.text("], ")?;
+    sink.register(from)?;
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes one unconditional transfer.
+///
+/// It is always the uniform form: a transfer no comparison decided is one
+/// every lane of the warp takes, so there is nothing to diverge about.
+pub fn jump(sink: &mut Sink<'_>, target: u32) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text("bra.uni ")?;
+    sink.label(target)?;
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes one conditional transfer, comparator and all.
+pub fn branch(
+    sink: &mut Sink<'_>,
+    options: &GpuMachineOptions,
+    shape: Comparison,
+    left: u8,
+    right: u8,
+    immediate: i64,
+    target: u32,
+) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text(shape.setp)?;
+    sink.text(" ")?;
+    sink.predicate(0)?;
+    sink.text(", ")?;
+    sink.register(left)?;
+    sink.text(", ")?;
+    if shape.second {
+        sink.register(right)?;
+    } else if shape.immediate {
+        sink.signed(immediate)?;
+    } else {
+        sink.text("0")?;
+    }
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(BODY)?;
+    sink.text("@")?;
+    sink.predicate(0)?;
+    sink.text(if options.divergent_branches {
+        " bra "
+    } else {
+        " bra.uni "
+    })?;
+    sink.label(target)?;
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes the landing a transfer names.
+pub fn landing(sink: &mut Sink<'_>, step: u32) -> Result<()> {
+    sink.label(step)?;
+    sink.text(":")?;
+    sink.newline()
+}
+
+/// Writes one read of the frame pointer.
+pub fn frame_pointer(sink: &mut Sink<'_>, into: u8) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text("mov.u64 ")?;
+    sink.register(into)?;
+    sink.text(", ")?;
+    sink.text(POINTER)?;
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes one move of the frame pointer.
+pub fn frame(
+    sink: &mut Sink<'_>,
+    bytes: u32,
+    opening: bool,
+) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text(if opening { "sub.s64 " } else { "add.s64 " })?;
+    sink.text(POINTER)?;
+    sink.text(", ")?;
+    sink.text(POINTER)?;
+    sink.text(", ")?;
+    sink.decimal(u64::from(bytes))?;
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes one call of another record.
+pub fn call(
+    sink: &mut Sink<'_>,
+    options: &GpuMachineOptions,
+    record: u32,
+    within: u32,
+) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text("{ .param .b64 %answer; .param .b64 %given;")?;
+    sink.newline()?;
+    sink.indent(BODY + 1)?;
+    sink.text("st.param.b64 [%given], ")?;
+    sink.text(BASE)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(BODY + 1)?;
+    sink.text("call.uni (%answer), ")?;
+    name(sink, options, record)?;
+    sink.text(", (%given);")?;
+    sink.newline()?;
+    sink.indent(BODY + 1)?;
+    sink.text("ld.param.b64 ")?;
+    sink.register(0)?;
+    sink.text(", [%answer];")?;
+    sink.newline()?;
+    sink.indent(BODY)?;
+    sink.text("}")?;
+    sink.newline()?;
+    let _ = within;
+    Ok(())
+}
+
+/// Writes one atomic read-modify-write.
+pub fn atomic(
+    sink: &mut Sink<'_>,
+    options: &GpuMachineOptions,
+    operation: u32,
+    into: u8,
+    base: u8,
+    operand: u8,
+) -> Result<()> {
+    let opcode = named(operation)?;
+    if !matches!(opcode.operand_layout(), OperandLayout::Atomic) {
+        bail!(Unsupported, "{opcode:?} is not an atomic step")
+    }
+    if opcode == Opcode::AtomicFence {
+        sink.indent(BODY)?;
+        sink.text("membar.")?;
+        sink.text(&options.scope)?;
+        sink.text(";")?;
+        return sink.newline();
+    }
+    let Some(atomic) = AtomicOperation::from_opcode(opcode) else {
+        bail!(Unsupported, "{opcode:?} names no atomic operation")
+    };
+    let mnemonic = match atomic {
+        AtomicOperation::Add => "add.u64",
+        AtomicOperation::And => "and.b64",
+        AtomicOperation::CompareAndSwap => "cas.b64",
+        AtomicOperation::Exchange => "exch.b64",
+        AtomicOperation::Or => "or.b64",
+        AtomicOperation::Xor => "xor.b64",
+        atomic => bail!(Unsupported, "PTX has no atomic {atomic:?}"),
+    };
+    address(sink, base, 0)?;
+    sink.indent(BODY)?;
+    sink.text("atom.")?;
+    sink.text(&options.scope)?;
+    sink.text(".global.")?;
+    sink.text(mnemonic)?;
+    sink.text(" ")?;
+    sink.register(into)?;
+    sink.text(", [")?;
+    sink.text(ADDRESS)?;
+    sink.text("], ")?;
+    sink.register(operand)?;
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes one refusal.
+pub fn trap(sink: &mut Sink<'_>) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text("trap;")?;
+    sink.newline()
+}
+
+/// Writes one unary step.
+pub fn unary(
+    sink: &mut Sink<'_>,
+    operation: u32,
+    into: u8,
+    from: u8,
+) -> Result<()> {
+    let opcode = named(operation)?;
+    let (mnemonic, mask) = match opcode {
+        Opcode::Xneg32 => ("neg.s32", None),
+        Opcode::Xneg64 => ("neg.s64", None),
+        Opcode::XBnot32 => ("not.b32", None),
+        Opcode::XBnot64 => ("not.b64", None),
+        Opcode::Sext8 => ("cvt.s64.s8", None),
+        Opcode::Sext16 => ("cvt.s64.s16", None),
+        Opcode::Sext32 => ("cvt.s64.s32", None),
+        Opcode::Zext8 => ("and.b64", Some(0xff)),
+        Opcode::Zext16 => ("and.b64", Some(0xffff)),
+        Opcode::Zext32 => ("and.b64", Some(0xffff_ffff)),
+        Opcode::Xpopcnt32 => ("popc.b32", None),
+        Opcode::Xpopcnt64 => ("popc.b64", None),
+        Opcode::Xclz32 => ("clz.b32", None),
+        Opcode::Xclz64 => ("clz.b64", None),
+        opcode => bail!(Unsupported, "PTX spells no {opcode:?}"),
+    };
+    sink.indent(BODY)?;
+    sink.text(mnemonic)?;
+    sink.text(" ")?;
+    sink.register(into)?;
+    sink.text(", ")?;
+    sink.register(from)?;
+    if let Some(mask) = mask {
+        sink.text(", ")?;
+        sink.decimal(mask)?;
+    }
+    sink.text(";")?;
+    sink.newline()
+}
+
+/// Writes one answer out of a record's function.
+pub fn ret(
+    sink: &mut Sink<'_>,
+    options: &GpuMachineOptions,
+    record: u32,
+) -> Result<()> {
+    sink.indent(BODY)?;
+    sink.text("st.param.b64 [")?;
+    name(sink, options, record)?;
+    sink.text("_answer], ")?;
+    sink.register(0)?;
+    sink.text(";")?;
+    sink.newline()?;
+    sink.indent(BODY)?;
+    sink.text("ret;")?;
+    sink.newline()
+}
+
+/// Writes the name one record's function carries.
+fn name(
+    sink: &mut Sink<'_>,
+    options: &GpuMachineOptions,
+    record: u32,
+) -> Result<()> {
+    sink.text(&options.module_prefix)?;
+    sink.text("_r")?;
+    sink.decimal(u64::from(record))
+}
+
+/// Writes the entry a launch reaches, once every record has been closed.
+///
+/// It exists because a record cannot be launched. A launch needs a geometry
+/// -- how many threads, in how many blocks -- and a PolyASM record is a
+/// sequence of steps for one thread and carries none of it. So the geometry
+/// is named here, out of the options a caller set, and this is the one place
+/// in the emitted image whose content did not come from the program.
+pub fn entry(
+    sink: &mut Sink<'_>,
+    options: &GpuMachineOptions,
+    records: u32,
+) -> Result<()> {
+    if records == 0 {
+        bail!(InvalidInput, "no record has been emitted")
+    }
+    sink.text(".visible .entry ")?;
+    sink.text(&options.module_prefix)?;
+    sink.text("_entry (\n")?;
+    sink.indent(BODY)?;
+    sink.text(".param .b64 memory,\n")?;
+    sink.indent(BODY)?;
+    sink.text(".param .u32 record\n)\n")?;
+    sink.indent(BODY)?;
+    sink.text(".maxntid ")?;
+    sink.decimal(u64::from(options.threads))?;
+    sink.text(", 1, 1\n{\n")?;
+    sink.indent(BODY)?;
+    sink.text(".reg .b64 %m;\n")?;
+    sink.indent(BODY)?;
+    sink.text(".reg .b32 %which;\n")?;
+    sink.indent(BODY)?;
+    sink.text(".reg .pred %q;\n")?;
+    sink.indent(BODY)?;
+    sink.text("ld.param.u64 %m, [memory];\n")?;
+    sink.indent(BODY)?;
+    sink.text("ld.param.u32 %which, [record];\n")?;
+    for record in 0..records {
+        sink.indent(BODY)?;
+        sink.text("setp.ne.u32 %q, %which, ")?;
+        sink.decimal(u64::from(record))?;
+        sink.text(";")?;
+        sink.newline()?;
+        sink.indent(BODY)?;
+        sink.text("@%q bra $E")?;
+        sink.decimal(u64::from(record))?;
+        sink.text(";")?;
+        sink.newline()?;
+        sink.indent(BODY)?;
+        sink.text("{ .param .b64 %answer; .param .b64 %given;")?;
+        sink.newline()?;
+        sink.indent(BODY + 1)?;
+        sink.text("st.param.b64 [%given], %m;")?;
+        sink.newline()?;
+        sink.indent(BODY + 1)?;
+        sink.text("call.uni (%answer), ")?;
+        name(sink, options, record)?;
+        sink.text(", (%given);")?;
+        sink.newline()?;
+        sink.indent(BODY)?;
+        sink.text("}")?;
+        sink.newline()?;
+        sink.text("$E")?;
+        sink.decimal(u64::from(record))?;
+        sink.text(":")?;
+        sink.newline()?;
+    }
+    sink.indent(BODY)?;
+    sink.text("ret;\n}\n")
+}

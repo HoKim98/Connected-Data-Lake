@@ -70,6 +70,7 @@ const impl<T> ops::DerefMut for SBox<T>
 where
     T: ?Sized,
 {
+    #[inline]
     fn deref_mut(&mut self) -> &mut Self::Target {
         // SAFETY: An owned reference
         unsafe { self.ptr.as_mut_unchecked() }
@@ -111,6 +112,7 @@ impl<T> Drop for SBox<T>
 where
     T: ?Sized,
 {
+    #[inline]
     fn drop(&mut self) {
         // Do nothing if the data is not bound to the heap space.
         if !self.is_owned {

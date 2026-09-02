@@ -18,6 +18,7 @@ use super::abi::{GuestFutureLayout, GuestPoll};
     feature = "dylib-wasm-wasmer",
     feature = "dylib-wasm-wasmtime",
 ))]
+#[inline]
 pub(super) unsafe fn write_err_unchecked(ptr: *mut Return<()>) {
     unsafe {
         ptr.as_mut_unchecked()

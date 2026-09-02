@@ -325,6 +325,7 @@ where
 {
     /// Plans eligible regions for user-space eBPF and retains exact Wasm
     /// fallbacks for every other region.
+    #[inline]
     pub fn new_user_ebpf(
         module: &::polyasm::Module,
         memory: M,
@@ -361,6 +362,7 @@ where
 }
 
 impl fmt::Debug for EbpfUserSpaceExecutor {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("EbpfUserSpaceExecutor")
             .field("cached_programs", &self.cache.len())
@@ -403,6 +405,7 @@ impl RegionExecutor for EbpfUserSpaceExecutor {
         self.transaction = None;
     }
 
+    #[inline]
     fn rollback_plan_update(&mut self) {
         self.retained = None;
         if let Some(checkpoint) = self.transaction.take() {

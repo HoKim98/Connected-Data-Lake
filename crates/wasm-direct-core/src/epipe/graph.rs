@@ -220,6 +220,7 @@ impl<Src, Sink, U> fmt::Debug for Graph<Src, Sink, U>
 where
     U: fmt::Debug,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Graph")
             .field("data", &self.data)
@@ -546,6 +547,7 @@ impl<Src, Sink, T, U> Clone for RawGraph<Src, Sink, T, U>
 where
     U: Clone,
 {
+    #[inline]
     fn clone(&self) -> Self {
         let &Self {
             ref data,
@@ -565,6 +567,7 @@ impl<Src, Sink, T, U> fmt::Debug for RawGraph<Src, Sink, T, U>
 where
     U: fmt::Debug,
 {
+    #[inline]
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RawGraph")
             .field("data", &self.data)
@@ -579,6 +582,7 @@ where
     U: ShortPrimitive,
 {
     /// Maps memory space to the host.
+    #[inline]
     pub fn to_host(
         &self,
     ) -> Result<RawGraph<Src, Sink, U, crate::dylib::abi::AssertHost<U>>> {

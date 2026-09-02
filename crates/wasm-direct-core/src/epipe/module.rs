@@ -536,6 +536,7 @@ impl EPipeModule {
 }
 
 impl crate::runtime::WorkModule for EPipeModule {
+    #[inline]
     fn start(&mut self, id: crate::runtime::WorkId) -> Result<()> {
         unsafe {
             let guard = crate::builtins::epipe::__link_runtime(id, self)?;
