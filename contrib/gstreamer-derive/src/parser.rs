@@ -47,7 +47,6 @@ impl ToTokens for Struct {
             .clone()
             .unwrap_or_else(|| Ident::new("gst", ident.span()));
         let mod_glib = quote! { ::#mod_gst::glib };
-        let _ = module_gstreamer;
 
         let (imp, ty, wher) = generics.split_for_impl();
         let fields = data

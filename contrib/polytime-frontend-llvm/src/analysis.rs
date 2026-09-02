@@ -7,14 +7,16 @@
 //! wide the loop it kept is, and whether a call is bound to a record or left
 //! to a host trampoline.
 
-use ::polyasm_format::{
-    decode_container, decode_sections,
-    executable::{
-        Function, Instruction, Linkage, Opcode, RelocationTarget,
-        decode as decode_executable, instructions,
+use ::polyasm_format::executable::{
+    Function, Instruction, Linkage, Opcode, RelocationTarget,
+    decode as decode_executable, instructions,
+};
+use ::polytime_core::{
+    Result,
+    portable::container::{
+        ExecutableContainer, decode as container_of,
     },
 };
-use ::polytime_core::Result;
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
 /// What one emitted record is.
@@ -96,6 +98,15 @@ impl ImageShape {
 }
 
 /// Reads a finished PolyASM container back into its shape.
+///
+/// The envelope is opened through [`::polytime_core::portable::container`]
+/// and never by taking the payload as a section table, which is the same
+/// reader `Bodies::open` reaches for and for the same reason: a payload
+/// carries domain records before its section table whenever the artifact came
+/// from a source language, and only an artifact that has none begins with the
+/// table. Reading the payload as a table directly answers every guest this
+/// lane actually emits with "no section table", so what stood here could read
+/// back the fixtures written beside it and nothing else.
 #[::tracing::instrument(
     name = "llvm_shape",
     level = tracing::Level::INFO,
@@ -103,16 +114,12 @@ impl ImageShape {
     err(Display),
 )]
 pub fn shape(image: &[u8]) -> Result<ImageShape> {
-    let view = match decode_container(image) {
+    let ExecutableContainer { header, sections } = match container_of(image) {
         Err(error) => bail!(InvalidData, "not a container: {error}"),
-        Ok(view) => view,
-    };
-    let sections = match decode_sections(view.payload()) {
-        Err(error) => bail!(InvalidData, "no section table: {error}"),
-        Ok(sections) => sections,
+        Ok(decoded) => decoded,
     };
     let mut answer = ImageShape {
-        entry: view.header().entry(),
+        entry: header.entry(),
         ..ImageShape::default()
     };
     for section in &sections {

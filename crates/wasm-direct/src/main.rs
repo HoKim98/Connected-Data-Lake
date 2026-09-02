@@ -6,7 +6,6 @@ mod bench;
 #[cfg(feature = "bench-http")]
 mod bench_http;
 mod build;
-mod build;
 mod gateway;
 mod guest;
 mod pipe;
