@@ -464,6 +464,7 @@ pub(crate) fn compile_shared_object(
             "the guest stack window reaches past what a guest address holds"
         )
     };
+    #[cfg(feature = "tracing")]
     ::tracing::info!(
         "machine-host compiled {compiled}/{records} records; {} refused, by \
          cause {refused:?}; {} bytes emitted, {} call sites left open",
@@ -487,6 +488,7 @@ pub(crate) fn compile_shared_object(
         out,
     )?;
 
+    #[cfg(feature = "tracing")]
     ::tracing::info!(
         "machine-host bound {} call sites by relocation, {} of them to a \
          record no body stands for; {} records a computed call reaches \

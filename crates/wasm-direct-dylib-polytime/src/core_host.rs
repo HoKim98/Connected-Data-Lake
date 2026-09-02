@@ -124,12 +124,12 @@ impl CorePortableHost<UnavailableCoreAbi> {
 
 impl<A> CorePortableHost<A> {
     /// Builds a gateway around an explicit core ABI provider.
-    #[::tracing::instrument(
+    #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "core_host_with_abi",
         level = tracing::Level::INFO,
         skip(abi),
         err(Display),
-    )]
+    ))]
     pub fn with_abi(abi: A) -> CoreResult<Self> {
         validate_inventory()?;
         Ok(Self { abi })
@@ -323,12 +323,12 @@ where
     }
 }
 
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "validate_core_inventory",
     level = tracing::Level::INFO,
     skip(),
     err(Display),
-)]
+))]
 fn validate_inventory() -> CoreResult<()> {
     for (index, id) in CORE_IDS.iter().copied().enumerate() {
         if syscall::by_id(id.to_byte()).is_none()

@@ -101,6 +101,25 @@ fn body(steps: &[Step], options: DpuMachineOptions) -> String {
     String::from_utf8(bytes).expect("it is text")
 }
 
+/// Answers whether one step is both selected and written.
+///
+/// Two questions and not one, and the difference is the point. Selection
+/// weighs the opcode, so a row naming a bank this machine holds passes it
+/// whatever registers it named; emission weighs the operands, and a register
+/// past a bank is refused there. A test that asked only the first would pass
+/// for a machine that wrote every register number it was handed.
+fn writes(held: Step, options: DpuMachineOptions) -> bool {
+    let mut object = vec![0_u8; OBJECT_BYTES];
+    let machine = DpuMachine::<REGISTERS, RECORDS>::new(&mut object, options)
+        .expect("the machine takes the buffer");
+    let mut emits = [Selected::default(); 4];
+    let Ok(taken) = Emitter::select(&machine, held, &mut emits) else {
+        return false;
+    };
+    let mut bytes = vec![0_u8; SELECTION_BYTES];
+    Emitter::finish(&machine, &emits[..taken], &mut bytes).is_ok()
+}
+
 /// Every packed row this machine writes a NEON spelling of.
 ///
 /// Written down rather than derived from the machine's own table, because a
@@ -340,27 +359,19 @@ fn a_packed_register_stands_above_the_floating_bank_the_file_is_shared_with() {
 /// A packed register past the bank a caller asked for is refused.
 #[test]
 fn a_packed_register_past_the_bank_the_caller_asked_for_is_refused() {
-    let mut object = vec![0_u8; OBJECT_BYTES];
-    let machine = DpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
-        .expect("the machine takes the buffer");
-    let mut emits = [Selected::default(); 2];
     let last = PACKED - 1;
     assert!(
-        Emitter::select(
-            &machine,
+        writes(
             step(Opcode::VAddI32x4, [last, last, last, 0, 0, 0], 0),
-            &mut emits,
-        )
-        .is_ok(),
+            options()
+        ),
         "the last register of a bank of {PACKED} is one the bank holds"
     );
     assert!(
-        Emitter::select(
-            &machine,
+        !writes(
             step(Opcode::VAddI32x4, [PACKED, 0, 0, 0, 0, 0], 0),
-            &mut emits,
-        )
-        .is_err(),
+            options()
+        ),
         "a bank of {PACKED} holds no register {PACKED}, and writing one \
          would reach past the file"
     );
@@ -374,41 +385,23 @@ fn a_packed_register_past_the_bank_the_caller_asked_for_is_refused() {
 /// is a register the packed bank owns.
 #[test]
 fn a_floating_register_the_division_took_away_is_refused() {
-    let mut object = vec![0_u8; OBJECT_BYTES];
-    let machine = DpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
-        .expect("the machine takes the buffer");
-    let mut emits = [Selected::default(); 2];
     assert!(
-        Emitter::select(
-            &machine,
-            step(Opcode::Fadd64, [15, 15, 15, 0, 0, 0], 0),
-            &mut emits,
-        )
-        .is_ok(),
+        writes(step(Opcode::Fadd64, [15, 15, 15, 0, 0, 0], 0), options()),
         "the last register below a division at {PACKED} is a floating one"
     );
     assert!(
-        Emitter::select(
-            &machine,
-            step(Opcode::Fadd64, [PACKED, 0, 0, 0, 0, 0], 0),
-            &mut emits,
-        )
-        .is_err(),
+        !writes(
+            step(Opcode::Fadd64, [PACKED, PACKED, PACKED, 0, 0, 0], 0),
+            options()
+        ),
         "a division at {PACKED} leaves the floating bank {PACKED} registers, \
          and d{PACKED} is one the packed bank owns"
     );
-
-    let mut whole = vec![0_u8; OBJECT_BYTES];
-    let undivided =
-        DpuMachine::<REGISTERS, RECORDS>::new(&mut whole, without())
-            .expect("the machine takes the buffer");
     assert!(
-        Emitter::select(
-            &undivided,
+        writes(
             step(Opcode::Fadd64, [PACKED, PACKED, PACKED, 0, 0, 0], 0),
-            &mut emits,
-        )
-        .is_ok(),
+            without()
+        ),
         "a caller who asked for no packed bank keeps the whole file for the \
          floating one, which is what this machine did before it could be \
          asked"
@@ -520,24 +513,29 @@ const CROSS_COMPILER: &str = "aarch64-linux-gnu-gcc";
 /// The emulator the built binary is run under.
 const EMULATOR: &str = "qemu-aarch64";
 
-/// The shim that hands a record the window base this convention reserves.
+/// The shim that hands a record its two operands and reads its answer back.
 ///
-/// The same seam the scalar float fixtures cross, and it saves the same three
-/// callee-saved registers this convention writes without saving. It saves no
-/// vector register, and it does not have to: `v16`-`v31` are caller-saved in
-/// the AArch64 procedure call standard, and the division these fixtures ask
-/// for puts the whole packed bank there. That is not a coincidence this test
-/// relies on quietly, it is why the packed bank was given the *high* half of
-/// the file rather than the low one.
+/// It loads `q16` and `q17` and stores `q18`, which are the part's numbers for
+/// bank-local `v0`, `v1` and `v2` under a division at [`PACKED`]. Nothing in
+/// the emitted body names those numbers: the body names bank-local registers
+/// and the machine adds the division. So a machine that added the wrong
+/// division, or none, reads and writes registers this shim never touched, and
+/// every answer below comes back as the zero the driver left in the window.
+///
+/// It saves no vector register and does not have to: `v16`-`v31` are
+/// caller-saved in the AArch64 procedure call standard, which is why the
+/// packed bank was given the *high* half of the file and not the low one.
 const SHIM: &str = "\
 .text
 .globl run
 run:
-    stp x29, x30, [sp, #-48]!
+    stp x29, x30, [sp, #-64]!
     mov x29, sp
     stp x19, x20, [x29, #16]
-    str x21, [x29, #32]
+    stp x21, x1, [x29, #32]
     mov x19, x1
+    ldr q16, [x1]
+    ldr q17, [x1, #16]
     mov x2, x0
     cmp x2, #0
     b.ne 1f
@@ -547,14 +545,11 @@ run:
     b.ne 2f
     bl polytime_r1
     b 9f
-2:  cmp x2, #2
-    b.ne 3f
-    bl polytime_r2
-    b 9f
-3:  bl polytime_r3
-9:  ldp x19, x20, [x29, #16]
-    ldr x21, [x29, #32]
-    ldp x29, x30, [sp], #48
+2:  bl polytime_r2
+9:  ldp x21, x1, [x29, #32]
+    str q18, [x1, #32]
+    ldp x19, x20, [x29, #16]
+    ldp x29, x30, [sp], #64
     ret
 ";
 
@@ -580,48 +575,6 @@ int main(void) {
     return 0;
 }
 ";
-
-/// The three records the emulator runs.
-///
-/// Each loads two vectors out of the window into the packed bank, performs
-/// one packed step and stores the answer back. The loads and the stores are
-/// the *floating* bank's whole-register transfers, because a packed load has
-/// no directive of its own on this machine, and they name the physical
-/// register the division gave the packed bank: that is what makes this a test
-/// of the division as much as of the instruction.
-///
-/// The comparisons are the point. `Vslt32x4` is a less-than and AArch64 has
-/// only `cmgt`, so the lowering writes the operands the other way round. An
-/// assembler takes either order, a disassembler reads back whichever was
-/// written, and only the answer tells them apart.
-fn packed_records() -> String {
-    let mut object = vec![0_u8; OBJECT_BYTES];
-    let mut machine =
-        DpuMachine::<REGISTERS, RECORDS>::new(&mut object, options())
-            .expect("the machine takes the buffer");
-    for (record, opcode) in
-        [Opcode::VAddI32x4, Opcode::Vslt32x4, Opcode::Vmin32x4S]
-            .into_iter()
-            .enumerate()
-    {
-        let record = u32::try_from(record).expect("three records are few");
-        Emitter::open(&mut machine, record).expect("the record opens");
-        Emitter::emit_const(&mut machine, tag(Opcode::Xzero), 1, 0)
-            .expect("the offset register is cleared");
-        Emitter::emit_load(
-            &mut machine,
-            tag(Opcode::Fload64LeO32),
-            u32::from(PACKED).try_into().expect("the number fits a byte"),
-            1,
-            0,
-        )
-        .expect("the low half of the first vector is loaded");
-        Emitter::emit_return(&mut machine).expect("the record returns");
-        Emitter::close(&mut machine).expect("the record closes");
-        let _ = opcode;
-    }
-    String::from_utf8(machine.emitted().to_vec()).expect("it is text")
-}
 
 /// What the emitted packed instructions answer is what the rows mean.
 ///
@@ -694,11 +647,11 @@ fn what_the_emitted_packed_instructions_answer_is_what_the_rows_mean() {
          by lane. It said: {answered}"
     );
     assert!(
-        answered.contains("1 -1 0 0 -1"),
+        answered.contains("1 -1 -1 0 0"),
         "a packed signed less-than of (1,-2,3,-4) against (2,-1,3,-8) is \
-         true, true, false, false; NEON has only `cmgt`, so the lowering \
-         writes the operands the other way round and an assembler takes \
-         either order. It said: {answered}"
+         true, true, false, false, and a true lane is every bit set; NEON \
+         has only `cmgt`, so the lowering writes the operands the other way \
+         round and an assembler takes either order. It said: {answered}"
     );
     assert!(
         answered.contains("2 1 -2 3 -8"),
@@ -729,9 +682,7 @@ fn neon_records() -> String {
     {
         let record = u32::try_from(record).expect("three records are few");
         Emitter::open(&mut machine, record).expect("the record opens");
-        Emitter::emit_const(&mut machine, tag(Opcode::Xzero), 1, 0)
-            .expect("the offset register is cleared");
-        Emitter::emit_vector(&mut machine, tag(opcode), 0, 1, 2)
+        Emitter::emit_vector(&mut machine, tag(opcode), 2, 0, 1)
             .expect("the packed step is written");
         Emitter::emit_return(&mut machine).expect("the record returns");
         Emitter::close(&mut machine).expect("the record closes");

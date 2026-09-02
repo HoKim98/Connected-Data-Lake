@@ -193,6 +193,7 @@ impl CoreAbi for LinkedCoreAbi {
         memory: &mut dyn PortableGuestMemory,
         site: Option<::polytime_core::portable::site::Site>,
     ) -> Result<u64> {
+        #[cfg(feature = "tracing")]
         ::tracing::debug!(
             "Polytime guest raised a core call: id={id:?} args={} site={site:?}",
             args.len(),
@@ -241,6 +242,7 @@ impl CoreAbi for LinkedCoreAbi {
 
     #[inline]
     fn supports(&self, id: Id) -> bool {
+        #[cfg(feature = "tracing")]
         ::tracing::debug!("Polytime module asks for a core call: {id:?}");
 
         matches!(

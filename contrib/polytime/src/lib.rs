@@ -170,7 +170,10 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
     /// is the whole point of that type living in `polytime-core` rather than
     /// in either end.
     #[inline]
-    #[::tracing::instrument(name = "runtime_image", level = "debug", skip_all)]
+    #[cfg_attr(
+        feature = "tracing",
+        ::tracing::instrument(name = "runtime_image", level = "debug", skip_all)
+    )]
     pub fn image(
         &self,
         bytes: &[u8],
@@ -317,7 +320,10 @@ where
     /// a rewrite be checked against a target that is not the one the backend
     /// then emits for.
     #[inline]
-    #[::tracing::instrument(name = "runtime_run", level = "debug", skip_all)]
+    #[cfg_attr(
+        feature = "tracing",
+        ::tracing::instrument(name = "runtime_run", level = "debug", skip_all)
+    )]
     pub fn run<M>(
         &self,
         source: &[u8],

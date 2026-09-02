@@ -131,12 +131,12 @@ pub(crate) struct Image<'a> {
 /// The order is the one the object writer requires: a relocation may only name
 /// a symbol that stands defined, so every body, every stub and the register
 /// file are laid down before the first call site is bound.
-#[::tracing::instrument(
+#[cfg_attr(feature = "tracing", ::tracing::instrument(
     name = "polytime_write_object",
     level = tracing::Level::INFO,
     skip(image, names),
     err(Display),
-)]
+))]
 pub(crate) fn write(
     image: Image<'_>,
     names: &[(u32, u32, String)],
