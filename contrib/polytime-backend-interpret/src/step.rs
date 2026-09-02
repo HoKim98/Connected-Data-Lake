@@ -565,6 +565,9 @@ where
     if floated::<E>(opcode, step, environment)? {
         return Ok(());
     }
+    if wide_scalar::<E>(opcode, step, environment)? {
+        return Ok(());
+    }
     let left = read(environment, step.regs[1])?;
     if let Some(answer) = single(opcode, left) {
         write(environment, step.regs[0], answer)?;
@@ -631,12 +634,108 @@ where
     let product = if reads_signed {
         i128::from(signed(left)).wrapping_mul(i128::from(signed(right)))
     } else {
-        u128::from(left).wrapping_mul(u128::from(right)).cast_signed()
+        u128::from(left)
+            .wrapping_mul(u128::from(right))
+            .cast_signed()
     };
     let [low, high] = halves(product);
     write(environment, step.regs[0], low)?;
     write(environment, step.regs[1], high)?;
     Ok(true)
+}
+
+/// Performs one step that works a value wider than a register, and says
+/// whether it is one.
+///
+/// Four shapes, and what each one means is read off the machine that emits
+/// it rather than off its spelling. `Xadd128` names six registers because a
+/// hundred-and-twenty-eight bit sum takes two halves in and two halves out,
+/// and the order is the one `emit_add_wide` declares: the two answers first,
+/// then the left pair, then the right pair. `XMulHi64S` forms the same wide
+/// product [`multiplied_wide`] does and keeps only its high half, which is
+/// what makes it the one step that says whether a sixty-four bit
+/// multiplication carried anything.
+///
+/// The LLVM lane emits three of these for every `i128` addition, subtraction
+/// and multiplication a guest carries. Nothing walked any of them, which
+/// leaves all three unjudged.
+///
+/// `Xbmask32`, `Xbmask64` and the two overflow-trapping additions are absent,
+/// and stay absent: no machine in this tree emits one, so nothing here states
+/// what they mean, and a reading invented at this end would be this judge
+/// deciding the answer it exists to check.
+fn wide_scalar<E>(
+    opcode: Opcode,
+    step: &Step,
+    environment: &mut E,
+) -> Result<bool>
+where
+    E: Environment + ?Sized,
+{
+    match opcode {
+        Opcode::Xadd128 | Opcode::Xsub128 => {
+            let left = joined(
+                read(environment, step.regs[2])?,
+                read(environment, step.regs[3])?,
+            );
+            let right = joined(
+                read(environment, step.regs[4])?,
+                read(environment, step.regs[5])?,
+            );
+            let answer = if opcode == Opcode::Xadd128 {
+                left.wrapping_add(right)
+            } else {
+                left.wrapping_sub(right)
+            };
+            let [low, high] = halves(answer.cast_signed());
+            write(environment, step.regs[0], low)?;
+            write(environment, step.regs[1], high)?;
+            Ok(true)
+        }
+        Opcode::XMulHi64S | Opcode::XMulHi64U => {
+            let left = read(environment, step.regs[1])?;
+            let right = read(environment, step.regs[2])?;
+            let product = if opcode == Opcode::XMulHi64S {
+                i128::from(signed(left)).wrapping_mul(i128::from(signed(right)))
+            } else {
+                u128::from(left)
+                    .wrapping_mul(u128::from(right))
+                    .cast_signed()
+            };
+            let [_, high] = halves(product);
+            write(environment, step.regs[0], high)?;
+            Ok(true)
+        }
+        Opcode::Xmadd32 | Opcode::Xmadd64 => {
+            let left = read(environment, step.regs[1])?;
+            let right = read(environment, step.regs[2])?;
+            let addend = read(environment, step.regs[3])?;
+            let answer = if opcode == Opcode::Xmadd32 {
+                wide(
+                    low(left)
+                        .wrapping_mul(low(right))
+                        .wrapping_add(low(addend)),
+                )
+            } else {
+                left.wrapping_mul(right).wrapping_add(addend)
+            };
+            write(environment, step.regs[0], answer)?;
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+/// Answers one value wider than a register from its low and its high half.
+///
+/// The bytes are taken rather than shifted, for the reason [`halves`] takes
+/// them: the amount that moves a high half into place is the one amount the
+/// narrower type cannot name, and arithmetic written to avoid it is
+/// arithmetic a reader has to check.
+fn joined(low: u64, high: u64) -> u128 {
+    let [a, b, c, d, e, f, g, h] = low.to_le_bytes();
+    let [i, j, k, l, m, n, o, p] = high.to_le_bytes();
+    u128::from_le_bytes([a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p])
 }
 
 /// Answers one wide product as its low and its high half.
@@ -646,9 +745,7 @@ where
 /// avoids it is arithmetic a reader has to check.
 fn halves(product: i128) -> [u64; 2] {
     let bytes = product.to_le_bytes();
-    let [
-        a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p,
-    ] = bytes;
+    let [a, b, c, d, e, f, g, h, i, j, k, l, m, n, o, p] = bytes;
     [
         u64::from_le_bytes([a, b, c, d, e, f, g, h]),
         u64::from_le_bytes([i, j, k, l, m, n, o, p]),
@@ -670,11 +767,7 @@ fn halves(product: i128) -> [u64; 2] {
 /// is what the ordered comparisons mean. PolyASM spells the four ordered ones
 /// and leaves the unordered ones to be built out of them, so a lowering that
 /// wants `UNO` writes the negation itself.
-fn floated<E>(
-    opcode: Opcode,
-    step: &Step,
-    environment: &mut E,
-) -> Result<bool>
+fn floated<E>(opcode: Opcode, step: &Step, environment: &mut E) -> Result<bool>
 where
     E: Environment + ?Sized,
 {
@@ -802,10 +895,7 @@ fn binary_float(opcode: Opcode) -> Option<(BinaryFloat, Precision)> {
 /// bit, and flipping or clearing it is exact for every value including the
 /// NaNs and the zeroes. A subtraction from zero answers something else at a
 /// negative zero and at every NaN.
-fn performed_unary_float(
-    kind: (UnaryFloat, Precision),
-    source: u64,
-) -> u64 {
+fn performed_unary_float(kind: (UnaryFloat, Precision), source: u64) -> u64 {
     let (operation, precision) = kind;
     let sign = match precision {
         Precision::Narrow => crate::consts::NARROW_FLOAT_SIGN,
@@ -1201,11 +1291,7 @@ where
 /// is asked per slot, here, and a step that names a floating slot in an
 /// environment carrying no floating file is refused by name rather than
 /// served the integer register at the same number.
-fn read_slot<E>(
-    environment: &mut E,
-    step: &Step,
-    slot: usize,
-) -> Result<u64>
+fn read_slot<E>(environment: &mut E, step: &Step, slot: usize) -> Result<u64>
 where
     E: Environment + ?Sized,
 {

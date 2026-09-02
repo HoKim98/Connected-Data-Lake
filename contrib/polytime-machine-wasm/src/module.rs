@@ -231,7 +231,11 @@ impl<
             at = leb::signed(
                 into,
                 at,
-                if pointer { top.cast_signed() } else { INITIAL_REGISTER },
+                if pointer {
+                    top.cast_signed()
+                } else {
+                    INITIAL_REGISTER
+                },
             )?;
             at = leb::byte(into, at, OP_END)?;
         }

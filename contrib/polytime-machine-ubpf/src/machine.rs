@@ -688,7 +688,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         right: u8,
         addend: u8,
     ) -> Result<()> {
-        self.bpf.emit_multiply_add(operation, into, left, right, addend)
+        self.bpf
+            .emit_multiply_add(operation, into, left, right, addend)
     }
 
     #[inline]
@@ -700,7 +701,8 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize> Emitter
         left: u8,
         right: u8,
     ) -> Result<()> {
-        self.bpf.emit_multiply_wide(operation, low, high, left, right)
+        self.bpf
+            .emit_multiply_wide(operation, low, high, left, right)
     }
 
     #[inline]

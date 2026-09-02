@@ -185,9 +185,14 @@ pub fn envelope(built: &Image, memory_bytes: u64) -> Result<Vec<u8>> {
 /// writer has to say which width it is writing, and the capability the machine
 /// publishes is the one statement of that in this crate.
 fn pointer_width(bits: u32) -> Result<PointerWidth> {
-    match u8::try_from(bits).ok().and_then(|bits| PointerWidth::try_from(bits).ok()) {
+    match u8::try_from(bits)
+        .ok()
+        .and_then(|bits| PointerWidth::try_from(bits).ok())
+    {
         Some(width) => Ok(width),
-        None => bail!(InvalidInput, "pointer width {bits} names no PolyASM target"),
+        None => {
+            bail!(InvalidInput, "pointer width {bits} names no PolyASM target")
+        }
     }
 }
 
@@ -218,8 +223,16 @@ pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
         built.push_function(Function::syscall(
             descriptor.name(),
             CallingConvention::Fast,
-            descriptor.params().iter().map(|slot| slot.at(width)).collect(),
-            descriptor.returns().iter().map(|slot| slot.at(width)).collect(),
+            descriptor
+                .params()
+                .iter()
+                .map(|slot| slot.at(width))
+                .collect(),
+            descriptor
+                .returns()
+                .iter()
+                .map(|slot| slot.at(width))
+                .collect(),
             descriptor.id().to_byte(),
         ));
     }

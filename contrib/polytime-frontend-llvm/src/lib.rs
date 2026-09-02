@@ -533,7 +533,7 @@ impl LlvmFrontend {
             image.push_data(Data::new(
                 name.as_str(),
                 Linkage::Local,
-                alignment.next_power_of_two(),
+                Some(alignment.next_power_of_two()),
                 !global.is_constant(),
                 global.is_thread_local(),
                 bytes,
@@ -1152,6 +1152,18 @@ fn constant_bytes(
 /// element goes through this same function, which is what lets a table of
 /// addresses carry its relocations rather than be refused for not being text.
 ///
+/// Whether an array is text is asked before it is read as text, and the
+/// asking is not redundant. `as_const_string` answers an `Option`, but the
+/// `None` it can answer is a null pointer and nothing else: it calls
+/// `LLVMGetAsString` on whatever it is handed, and that entry point is
+/// declared only for a constant LLVM already knows to be a string. Against a
+/// released LLVM the check inside it is compiled out, so an array of anything
+/// wider than a byte answers a length and a pointer that belong to neither,
+/// and the copy that follows reads memory the array never owned. That is a
+/// segmentation fault in the middle of writing a data object, with no refusal
+/// and nothing said, which is how this arrived. `is_const_string` is the
+/// predicate LLVM states for it.
+///
 /// A named pointer is the symbol itself. An unnamed one is a constant
 /// expression LLVM folded (a field's address, or one past a table), and what it
 /// folded to is a symbol and a displacement, which is the pair a relocation
@@ -1210,7 +1222,11 @@ fn write_constant(
             }
         }
         BasicValueEnum::ArrayValue(array) => {
-            if let Some(text) = array.as_const_string() {
+            if let Some(text) = array
+                .is_const_string()
+                .then(|| array.as_const_string())
+                .flatten()
+            {
                 out.extend_from_slice(text);
                 out.resize(start + size, 0);
             } else {

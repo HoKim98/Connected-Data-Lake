@@ -468,7 +468,8 @@ reader to pair the two by position",
         assert!(
             !GUEST_EXPORTS.contains(&scenario.record),
             "the fixture `{}` names the guest export `{}` as its record",
-            scenario.name, scenario.record,
+            scenario.name,
+            scenario.record,
         );
     }
 }

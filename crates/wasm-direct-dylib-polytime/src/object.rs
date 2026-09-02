@@ -49,8 +49,8 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{
-        BORROW_FRAME, CALL_DISPLACEMENT, INDEX_ADDRESS_OFFSET,
-        INDEX_ALIGNMENT, INDEX_ENTRY_BYTES, INDEX_SYMBOL, INDIRECT_SYMBOL,
+        BORROW_FRAME, CALL_DISPLACEMENT, INDEX_ADDRESS_OFFSET, INDEX_ALIGNMENT,
+        INDEX_ENTRY_BYTES, INDEX_SYMBOL, INDIRECT_SYMBOL,
         LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS, LINKER_PROGRAM,
         MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND, MANIFEST_POINTER_KIND,
         MANIFEST_SYMBOL_PREFIX, OBJECT_EXTENSION, RECORD_SYMBOL_PREFIX,
@@ -297,10 +297,13 @@ pub(crate) fn write(
         flags: SymbolFlags::None,
     });
     let thread = object.section_id(StandardSection::UninitializedTls);
-    let Some(width) = u64::try_from_usize(self::register_file_bytes(
-        image.options,
-    )?) else {
-        bail!(InvalidData, "a register file wider than this host addresses")
+    let Some(width) =
+        u64::try_from_usize(self::register_file_bytes(image.options)?)
+    else {
+        bail!(
+            InvalidData,
+            "a register file wider than this host addresses"
+        )
     };
     object.add_symbol_bss(file, thread, width, REGISTER_FILE_ALIGNMENT);
 
@@ -359,10 +362,8 @@ pub(crate) fn write(
         };
         let symbol = match site.entered {
             Entered::Host(named) => {
-                let Some((_, symbol)) = operations
-                    .iter()
-                    .find(|(held, _)| *held == named)
-                    .copied()
+                let Some((_, symbol)) =
+                    operations.iter().find(|(held, _)| *held == named).copied()
                 else {
                     bail!(
                         NotFound,

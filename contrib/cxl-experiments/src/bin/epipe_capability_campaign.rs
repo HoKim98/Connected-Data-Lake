@@ -27,8 +27,8 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, ExitStatus, Stdio},
     sync::{
-        Arc,
         atomic::{AtomicBool, AtomicI32, Ordering},
+        Arc,
     },
     thread,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -3311,15 +3311,15 @@ fn parse_local_path_closure(
         })?;
         let manifest_relative = manifest
             .strip_prefix(repo)
-            .map_err(
-                |_| "canonical local manifest lost repository containment",
-            )?
+            .map_err(|_| {
+                "canonical local manifest lost repository containment"
+            })?
             .to_owned();
         let root_relative = root
             .strip_prefix(repo)
-            .map_err(
-                |_| "canonical local package root lost repository containment",
-            )?
+            .map_err(|_| {
+                "canonical local package root lost repository containment"
+            })?
             .to_owned();
         let source_roots = collect_package_source_roots(repo, package)?;
         let support_paths = collect_package_support_paths(repo, root, package)?;
@@ -6972,42 +6972,34 @@ mod tests {
             assert!(validate_cleanup_interval_ms(option, 60_001).is_err());
             assert!(validate_cleanup_interval_ms(option, 0).is_err());
         }
-        assert!(
-            validate_supervised_budget_ms(
-                "positive",
-                1_740_000,
-                12_000,
-                POSITIVE_PAIR_CLEANUP_PHASES,
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_supervised_budget_ms(
-                "positive",
-                1_740_000,
-                12_001,
-                POSITIVE_PAIR_CLEANUP_PHASES,
-            )
-            .is_err()
-        );
-        assert!(
-            validate_supervised_budget_ms(
-                "single",
-                1_740_000,
-                20_000,
-                SINGLE_GROUP_CLEANUP_PHASES,
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_supervised_budget_ms(
-                "single",
-                1_740_000,
-                20_001,
-                SINGLE_GROUP_CLEANUP_PHASES,
-            )
-            .is_err()
-        );
+        assert!(validate_supervised_budget_ms(
+            "positive",
+            1_740_000,
+            12_000,
+            POSITIVE_PAIR_CLEANUP_PHASES,
+        )
+        .is_ok());
+        assert!(validate_supervised_budget_ms(
+            "positive",
+            1_740_000,
+            12_001,
+            POSITIVE_PAIR_CLEANUP_PHASES,
+        )
+        .is_err());
+        assert!(validate_supervised_budget_ms(
+            "single",
+            1_740_000,
+            20_000,
+            SINGLE_GROUP_CLEANUP_PHASES,
+        )
+        .is_ok());
+        assert!(validate_supervised_budget_ms(
+            "single",
+            1_740_000,
+            20_001,
+            SINGLE_GROUP_CLEANUP_PHASES,
+        )
+        .is_err());
     }
 
     #[test]
@@ -7177,23 +7169,19 @@ mod tests {
         assert!(validate_absent_external_cargo_configs(&focused).is_err());
         fs::remove_dir_all(directory).unwrap();
 
-        assert!(
-            external_cargo_config_candidates(
-                Path::new("relative/repo"),
-                Some(PathBuf::from("/home/test").into_os_string()),
-            )
-            .is_err()
-        );
+        assert!(external_cargo_config_candidates(
+            Path::new("relative/repo"),
+            Some(PathBuf::from("/home/test").into_os_string()),
+        )
+        .is_err());
         assert!(
             external_cargo_config_candidates(Path::new("/repo"), None).is_err()
         );
-        assert!(
-            external_cargo_config_candidates(
-                Path::new("/repo"),
-                Some(PathBuf::from("relative/home").into_os_string()),
-            )
-            .is_err()
-        );
+        assert!(external_cargo_config_candidates(
+            Path::new("/repo"),
+            Some(PathBuf::from("relative/home").into_os_string()),
+        )
+        .is_err());
     }
 
     #[test]
@@ -7263,30 +7251,24 @@ mod tests {
 
     #[test]
     fn ordinary_failure_excludes_timeout_and_signal() {
-        assert!(
-            ProcessOutcome {
-                code: Some(1),
-                signal: None,
-                timed_out: false
-            }
-            .ordinary_failure()
-        );
-        assert!(
-            !ProcessOutcome {
-                code: None,
-                signal: Some(::libc::SIGTERM),
-                timed_out: false
-            }
-            .ordinary_failure()
-        );
-        assert!(
-            !ProcessOutcome {
-                code: Some(1),
-                signal: None,
-                timed_out: true
-            }
-            .ordinary_failure()
-        );
+        assert!(ProcessOutcome {
+            code: Some(1),
+            signal: None,
+            timed_out: false
+        }
+        .ordinary_failure());
+        assert!(!ProcessOutcome {
+            code: None,
+            signal: Some(::libc::SIGTERM),
+            timed_out: false
+        }
+        .ordinary_failure());
+        assert!(!ProcessOutcome {
+            code: Some(1),
+            signal: None,
+            timed_out: true
+        }
+        .ordinary_failure());
     }
 
     const SUPERVISOR_HELPER_MODE: &str = "EPIPE_SUPERVISOR_HELPER_MODE";
@@ -7612,8 +7594,8 @@ mod tests {
     }
 
     #[test]
-    fn negative_terminal_oracle_rejects_cross_channel_success_duplicate_and_forged_markers()
-     {
+    fn negative_terminal_oracle_rejects_cross_channel_success_duplicate_and_forged_markers(
+    ) {
         let expected = b"EPIPE_REJECTION v=1 kind=NotFound reason=capability_not_found stage=capability_lookup\nError: Error { kind: NotFound }\n";
         let passes = |stdout: &[u8], stderr: &[u8]| {
             negative_terminal_oracle(
@@ -7645,8 +7627,8 @@ mod tests {
     }
 
     #[test]
-    fn positive_terminal_oracle_rejects_duplicate_malformed_stale_and_truncated_records()
-     {
+    fn positive_terminal_oracle_rejects_duplicate_malformed_stale_and_truncated_records(
+    ) {
         let producer = b"EPIPE_TERMINAL v=1 role=producer origin=host run_tag=41 observed_bytes=4096 fold=crc32c fold_value=77 terminal=success\n";
         let consumer = b"EPIPE_TERMINAL v=1 role=consumer origin=guest run_tag=41 observed_bytes=4096 fold=crc32c fold_value=77 terminal=success\n";
         let evidence =
@@ -7833,11 +7815,9 @@ mod tests {
             .iter()
             .find(|package| package.name == "wasmtime-internal-core")
             .unwrap();
-        assert!(
-            vendored
-                .support_paths
-                .contains(&PathBuf::from("3rd/wasmtime/Cargo.toml"))
-        );
+        assert!(vendored
+            .support_paths
+            .contains(&PathBuf::from("3rd/wasmtime/Cargo.toml")));
         let bindgen = closure
             .iter()
             .find(|package| package.name == "wasm-direct-bindgen")
@@ -7902,12 +7882,10 @@ mod tests {
         let report = watch.finish().unwrap();
         assert!(report.detected);
         assert!(!report.events.is_empty());
-        assert!(
-            report
-                .events
-                .iter()
-                .any(|event| event.contains("src/lib.rs"))
-        );
+        assert!(report
+            .events
+            .iter()
+            .any(|event| event.contains("src/lib.rs")));
         assert_eq!(self_inotify_watch_count().unwrap(), 0);
         fs::remove_dir_all(root).unwrap();
     }
@@ -7942,23 +7920,19 @@ mod tests {
             source_roots: vec!["contrib/demo-epipe-guest/src".into()],
             support_paths: vec![REQUIRED_GUEST_MANIFEST.into()],
         };
-        assert!(
-            validate_capability_package_identity(::std::slice::from_ref(
-                &scalar_package
-            ))
-            .is_ok()
-        );
+        assert!(validate_capability_package_identity(::std::slice::from_ref(
+            &scalar_package
+        ))
+        .is_ok());
         let mut legacy_package = scalar_package.clone();
         legacy_package.id = "legacy".to_owned();
         legacy_package.name = "demo-cxl-guest".to_owned();
         legacy_package.root_relative = LEGACY_GUEST_ROOT.into();
-        assert!(
-            validate_capability_package_identity(&[
-                scalar_package,
-                legacy_package,
-            ])
-            .is_err()
-        );
+        assert!(validate_capability_package_identity(&[
+            scalar_package,
+            legacy_package,
+        ])
+        .is_err());
 
         let scalar_entries = vec![
             SourceEntry {
@@ -8002,15 +7976,13 @@ mod tests {
         let frozen = render_source_manifest(
             &collect_snapshot_entries(&snapshot).unwrap(),
         );
-        assert!(
-            validate_pre_build_bracket(
-                "injected-persistent",
-                &initial,
-                &persistent_live,
-                &frozen,
-            )
-            .is_err()
-        );
+        assert!(validate_pre_build_bracket(
+            "injected-persistent",
+            &initial,
+            &persistent_live,
+            &frozen,
+        )
+        .is_err());
 
         fs::write(&source, b"pub const VALUE: u8 = 1;\n").unwrap();
         let pre_live = render_source_manifest(
@@ -8033,17 +8005,15 @@ mod tests {
         let post_snapshot = render_source_manifest(
             &collect_snapshot_entries(&snapshot).unwrap(),
         );
-        assert!(
-            validate_post_build_bracket(
-                "injected-during",
-                &initial,
-                &pre_live,
-                &pre_snapshot,
-                &post_live,
-                &post_snapshot,
-            )
-            .is_err()
-        );
+        assert!(validate_post_build_bracket(
+            "injected-during",
+            &initial,
+            &pre_live,
+            &pre_snapshot,
+            &post_live,
+            &post_snapshot,
+        )
+        .is_err());
 
         thaw_snapshot(&snapshot);
         fs::remove_dir_all(directory).unwrap();

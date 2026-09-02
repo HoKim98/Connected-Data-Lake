@@ -80,7 +80,7 @@ pub struct BoundsPlugin {
     #[arg(
         long = "bounds-linear-bytes",
         env = "POLYTIME_BOUNDS_LINEAR_BYTES",
-        required = true,
+        required = true
     )]
     pub linear_bytes: u64,
 

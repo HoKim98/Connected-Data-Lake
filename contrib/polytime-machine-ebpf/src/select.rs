@@ -44,13 +44,13 @@ use crate::{
         ADDRESS_BYTES, ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_FETCH, ATOMIC_XCHG,
         CALL_PSEUDO, CARRY, FIRST_SCRATCH, FOURTH_SCRATCH, FRAME_POINTER,
         HALF_WORD_BITS, INSTRUCTION_BYTES, JMP, JMP32, LD, LDX, LOW_WORD_MASK,
-        MODE_ATOMIC, MODE_IMM, MODE_MEM, NO_FRAME_BYTES, OP_ADD,
-        OP_AND, OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT, OP_JA, OP_JEQ,
-        OP_JGE, OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE, OP_JSGT, OP_JSLE,
-        OP_JSLT, OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB,
-        OP_XOR, REFUSED_STATUS, SECOND_SCRATCH, SIGN_SHIFT, SIGNED, SIZE_B,
-        SIZE_DW, SIZE_H, SIZE_W, SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER,
-        STX, THIRD_SCRATCH, WORD_BITS,
+        MODE_ATOMIC, MODE_IMM, MODE_MEM, NO_FRAME_BYTES, OP_ADD, OP_AND,
+        OP_ARSH, OP_CALL, OP_DIV, OP_END, OP_EXIT, OP_JA, OP_JEQ, OP_JGE,
+        OP_JGT, OP_JLE, OP_JLT, OP_JNE, OP_JSGE, OP_JSGT, OP_JSLE, OP_JSLT,
+        OP_LSH, OP_MOD, OP_MOV, OP_MUL, OP_NEG, OP_OR, OP_RSH, OP_SUB, OP_XOR,
+        REFUSED_STATUS, SECOND_SCRATCH, SIGN_SHIFT, SIGNED, SIZE_B, SIZE_DW,
+        SIZE_H, SIZE_W, SKIPS_ONE, SOURCE_IMMEDIATE, SOURCE_REGISTER, STX,
+        THIRD_SCRATCH, WORD_BITS,
     },
     emit::Insn,
     options::BpfMachineOptions,
@@ -1357,13 +1357,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
         self.combined(ALU64, OP_MUL, low, high)?;
         self.stage(middle, low)?;
         self.shifted(middle, OP_RSH, HALF_WORD_BITS)?;
-        self.put(Insn::new(
-            ALU64 | OP_MOV | SOURCE_IMMEDIATE,
-            upper,
-            0,
-            0,
-            0,
-        ))?;
+        self.put(Insn::new(ALU64 | OP_MOV | SOURCE_IMMEDIATE, upper, 0, 0, 0))?;
 
         for upper_left in [true, false] {
             self.stage(low, held_left)?;
@@ -1943,9 +1937,8 @@ impl<'a, S: Sink> Assembler<'a, S> {
                     folded(selected, opcode)?,
                 ),
                 OperandLayout::FourRegisters => match opcode {
-                    Opcode::XSelect32 | Opcode::XSelect64 => self.selected(
-                        operation, *first, *second, *third, *fourth,
-                    ),
+                    Opcode::XSelect32 | Opcode::XSelect64 => self
+                        .selected(operation, *first, *second, *third, *fourth),
                     Opcode::Xmadd32 | Opcode::Xmadd64 => self.multiply_add(
                         operation, *first, *second, *third, *fourth,
                     ),
@@ -1960,8 +1953,7 @@ impl<'a, S: Sink> Assembler<'a, S> {
                     ),
                 },
                 OperandLayout::SixRegisters => self.add_wide(
-                    operation, *first, *second, *third, *fourth, *fifth,
-                    *sixth,
+                    operation, *first, *second, *third, *fourth, *fifth, *sixth,
                 ),
                 layout => bail!(
                     Unsupported,

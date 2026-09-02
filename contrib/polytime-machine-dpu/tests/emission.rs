@@ -871,13 +871,17 @@ fn a_conversion_that_ends_the_record_is_refused_and_its_saturating_twin_is_not()
         Opcode::X64FromF64USat,
         Opcode::X32FromF64USat,
     ] {
-        Emitter::select(&machine, step(opcode, [1, 2, 0, 0, 0, 0], 0), &mut emits)
-            .unwrap_or_else(|error| {
-                panic!(
-                    "{opcode:?} is the saturating row `fcvtzs` exactly is, \
+        Emitter::select(
+            &machine,
+            step(opcode, [1, 2, 0, 0, 0, 0], 0),
+            &mut emits,
+        )
+        .unwrap_or_else(|error| {
+            panic!(
+                "{opcode:?} is the saturating row `fcvtzs` exactly is, \
                      and it was refused: {error:?}"
-                )
-            });
+            )
+        });
     }
 }
 
@@ -1322,16 +1326,17 @@ fn what_the_emitted_comparisons_answer_for_a_nan_is_what_the_format_says() {
         String::from_utf8_lossy(&built.stderr)
     );
 
-    let ran = Command::new(EMULATOR)
-        .arg(&binary)
-        .output()
-        .unwrap_or_else(|error| {
-            panic!(
-                "this assertion needs {EMULATOR} and it is not on this \
+    let ran =
+        Command::new(EMULATOR)
+            .arg(&binary)
+            .output()
+            .unwrap_or_else(|error| {
+                panic!(
+                    "this assertion needs {EMULATOR} and it is not on this \
                  machine ({error}); the emitted comparisons cannot be run \
                  without it"
-            )
-        });
+                )
+            });
     assert!(
         ran.status.success(),
         "the emitted body did not run: {}",

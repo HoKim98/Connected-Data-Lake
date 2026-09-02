@@ -105,7 +105,8 @@ pub struct NativeMachineOptions {
     )]
     pub status_trapped: u32,
 
-    /// Whether a held guest register survives the branch it is written back at.
+    /// Whether a held guest register survives the branch it is written back
+    /// at.
     ///
     /// A conditional transfer leaves on one edge and falls through on the
     /// other. The register file is what the leaving edge reads, so every held

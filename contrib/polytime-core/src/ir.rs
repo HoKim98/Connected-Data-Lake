@@ -49,7 +49,6 @@
 use crate::portable::{decode::decode, link::link};
 use ::alloc::{string::String, vec::Vec};
 use ::polyasm_format::{
-    Header, decode_container, decode_sections,
     error::{Error, ErrorKind},
     ir::{Program, Record, STEP_REGISTERS, Step},
     register::Register,
@@ -137,15 +136,21 @@ impl Image {
     ///
     /// The linking and decoding are the loader's own, so what this answers is
     /// what the runtime would see, and no second opinion about it.
+    ///
+    /// The envelope is read the loader's way too, which it was not. Taking the
+    /// payload and looking for a section table in it reads only a container
+    /// whose payload begins with that table, and a source-language artifact
+    /// writes its domain records ahead of it; every guest a real compilation
+    /// produced was therefore refused here as `InvalidData` while the loader
+    /// opened the same bytes. That is the second opinion the sentence above
+    /// says there is none of, and it was three lines below the sentence.
     pub fn new(bytes: Vec<u8>) -> Result<Self> {
-        let view = match decode_container(&bytes) {
-            Err(error) => bail!(InvalidData, "not a container: {error}"),
-            Ok(view) => view,
-        };
-        let header: Header = view.header();
-        let sections = match decode_sections(view.payload()) {
-            Err(error) => bail!(InvalidData, "no section table: {error}"),
-            Ok(sections) => sections,
+        let Ok(crate::portable::container::ExecutableContainer {
+            header,
+            sections,
+        }) = crate::portable::container::decode(&bytes)
+        else {
+            bail!(InvalidData, "not a container")
         };
         let linked = match link(&sections, header) {
             Err(error) => {

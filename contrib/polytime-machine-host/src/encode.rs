@@ -1895,8 +1895,7 @@ impl<'a> Assembler<'a> {
 
     /// Refuses a step this assembler has no instruction for.
     #[inline]
-    pub fn refuse(&self, what: &str) -> Result<()> {
-        let _ = what;
+    pub fn refuse(&self) -> Result<()> {
         bail!(Unsupported, "this machine spells no such step")
     }
 }

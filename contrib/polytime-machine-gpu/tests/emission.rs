@@ -1098,8 +1098,11 @@ fn a_float_body_compiles_to_machine_code_that_adds_floats_and_not_integers() {
         step(Opcode::X64FromF64SSat, [0, 7, 0, 0, 0, 0], 6),
         step(Opcode::Ret, [0; STEP_REGISTERS], 7),
     ];
-    let sass =
-        machine_code(&module_around(&body(&steps)), &options().target, "float-body");
+    let sass = machine_code(
+        &module_around(&body(&steps)),
+        &options().target,
+        "float-body",
+    );
 
     for held in ["FADD", "FMUL", "DADD"] {
         assert!(

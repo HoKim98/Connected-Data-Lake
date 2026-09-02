@@ -8,13 +8,13 @@
 //! the boundary, and is tested there.
 
 use ::polyasm_format::ir::Program;
+use ::polytime::Runtime;
 use ::polytime_core::{
     backend::{Extent, Reach, Reacher},
     capability::Capabilities,
     placement::Placement,
     plugin::Guard,
 };
-use ::polytime::Runtime;
 
 /// The baseline combination is four no-ops, and each one says so by name.
 ///

@@ -235,13 +235,9 @@ where
                 )
             })?;
             if args.len() != descriptor.params().len()
-                || descriptor
-                    .params()
-                    .iter()
-                    .zip(args)
-                    .any(|(param, value)| {
-                        !value_matches(param.at(ADDRESS_SLOT_WIDTH), *value)
-                    })
+                || descriptor.params().iter().zip(args).any(|(param, value)| {
+                    !value_matches(param.at(ADDRESS_SLOT_WIDTH), *value)
+                })
             {
                 return Err(failure(
                     ::polytime_core::portable::error::ErrorKind::InvalidArgument,

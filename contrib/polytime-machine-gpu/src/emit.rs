@@ -37,8 +37,8 @@ use ::wasm_direct_core::error::{bail, error};
 
 use crate::{
     consts::{
-        ADDRESS, ADDRESSED_BYTES, ANSWER, BASE, BODY, FRAME, MEMORY, NARROW,
-        FLOAT_SLOTS, POINTER, PREDICATES,
+        ADDRESS, ADDRESSED_BYTES, ANSWER, BASE, BODY, FLOAT_SLOTS, FRAME,
+        MEMORY, NARROW, POINTER, PREDICATES,
     },
     float,
     options::GpuMachineOptions,
@@ -746,7 +746,6 @@ pub fn call(
     sink: &mut Sink<'_>,
     options: &GpuMachineOptions,
     record: u32,
-    within: u32,
 ) -> Result<()> {
     sink.indent(BODY)?;
     sink.text("{ .param .b64 %answer; .param .b64 %given;")?;
@@ -769,7 +768,6 @@ pub fn call(
     sink.indent(BODY)?;
     sink.text("}")?;
     sink.newline()?;
-    let _ = within;
     Ok(())
 }
 

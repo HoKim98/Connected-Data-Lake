@@ -220,15 +220,8 @@ const ATOMIC_OPERAND: u8 = 2;
 /// decodes as a thirty-two-bit one, reads as an ordinary instruction and
 /// exchanges half of what the guest named.
 const SPELLINGS: [&str; 9] = [
-    "xchgb",
-    "xchgw",
-    "xaddl",
-    "xaddq",
-    "cmpxchgb",
-    "cmpxchgl",
-    "cmpxchgq",
-    "lock",
-    "mfence",
+    "xchgb", "xchgw", "xaddl", "xaddq", "cmpxchgb", "cmpxchgl", "cmpxchgq",
+    "lock", "mfence",
 ];
 
 /// The displacement the fixture below adds to every atomic's base.
@@ -392,9 +385,10 @@ const SHUFFLE_MASK: u128 = 0x0f_1e_0d_1c_0b_1a_09_18_07_16_05_14_03_12_01_10;
 /// Answers the bytes of one record whose only step is a byte shuffle.
 ///
 /// Apart from [`body`] because a vector access to the register file is not a
-/// whole-word move, and [`a_write_back_stores_into_the_slot_the_guest_register_numbers`]
-/// reads every access to that file and asserts it is one. Both claims are
-/// true of their own fixture and neither is true of the other's.
+/// whole-word move, and
+/// [`a_write_back_stores_into_the_slot_the_guest_register_numbers`] reads every
+/// access to that file and asserts it is one. Both claims are true of their own
+/// fixture and neither is true of the other's.
 fn shuffled() -> Vec<u8> {
     let mut code = vec![0_u8; 1 << 16];
     let mut map = vec![Entry::EMPTY; 1 << 12];

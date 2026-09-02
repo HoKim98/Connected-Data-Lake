@@ -555,8 +555,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
             float::admits(register)?;
         }
         emit::admits(Self::held_registers(), condition)?;
-        let slots: [u8; FLOAT_SLOTS] =
-            [into, condition, when_true, when_false];
+        let slots: [u8; FLOAT_SLOTS] = [into, condition, when_true, when_false];
         self.write(|sink, _| emit::floating(sink, shape, slots, 0))
     }
 

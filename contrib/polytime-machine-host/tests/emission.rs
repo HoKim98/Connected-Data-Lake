@@ -2183,8 +2183,10 @@ fn an_atomic_this_silicon_has_no_instruction_for_repeats_until_it_takes() {
     let branch = entries
         .iter()
         .find(|entry| entry.kind == Kind::Branch)
-        .expect("a fold that never repeats, so a lost race answers a value \
-                 no thread ever stored");
+        .expect(
+            "a fold that never repeats, so a lost race answers a value \
+                 no thread ever stored",
+        );
     let distance = branch
         .distance()
         .expect("a branch inside one directive that was left unresolved");
@@ -2217,9 +2219,8 @@ fn an_atomic_this_silicon_has_no_instruction_for_repeats_until_it_takes() {
 /// shuffles, or the same mask twice, answers a different vector; and the lane
 /// naming neither is what says an index outside both sources is zeroed rather
 /// than wrapped into one of them.
-const SHUFFLE_MASK: [u8; 16] = [
-    16, 1, 18, 3, 20, 5, 22, 7, 24, 9, 26, 11, 28, 13, 30, 200,
-];
+const SHUFFLE_MASK: [u8; 16] =
+    [16, 1, 18, 3, 20, 5, 22, 7, 24, 9, 26, 11, 28, 13, 30, 200];
 
 #[test]
 fn a_call_places_every_argument_it_carries_before_it_writes_any_of_them() {
@@ -2233,9 +2234,7 @@ fn a_call_places_every_argument_it_carries_before_it_writes_any_of_them() {
 
     let touched: Vec<(Kind, Option<u8>)> = at_step(&machine, 0, 0)
         .iter()
-        .filter(|entry| {
-            matches!(entry.kind, Kind::FileLoad | Kind::FileStore)
-        })
+        .filter(|entry| matches!(entry.kind, Kind::FileLoad | Kind::FileStore))
         .map(|entry| (entry.kind, entry.names))
         .collect();
     assert_eq!(
@@ -2260,22 +2259,29 @@ fn a_shuffle_splits_its_mask_so_no_output_lane_is_written_twice() {
         .expect("a mask this machine spells");
     assert_eq!(
         first.to_le_bytes(),
-        [0x80, 1, 0x80, 3, 0x80, 5, 0x80, 7, 0x80, 9, 0x80, 11, 0x80, 13,
-         0x80, 0x80],
+        [
+            0x80, 1, 0x80, 3, 0x80, 5, 0x80, 7, 0x80, 9, 0x80, 11, 0x80, 13,
+            0x80, 0x80
+        ],
         "the mask the first source is shuffled by selects a lane the second \
          source supplies, so their union writes that lane twice and answers \
          the two ored together rather than the one the guest named",
     );
     assert_eq!(
         second.to_le_bytes(),
-        [0, 0x80, 2, 0x80, 4, 0x80, 6, 0x80, 8, 0x80, 10, 0x80, 12, 0x80, 14,
-         0x80],
+        [
+            0, 0x80, 2, 0x80, 4, 0x80, 6, 0x80, 8, 0x80, 10, 0x80, 12, 0x80,
+            14, 0x80
+        ],
         "the mask the second source is shuffled by does not rebase its \
          indices onto that source, so every lane it supplies is read from \
          sixteen lanes below the one the guest named",
     );
-    for (lane, (left, right)) in
-        first.to_le_bytes().iter().zip(second.to_le_bytes()).enumerate()
+    for (lane, (left, right)) in first
+        .to_le_bytes()
+        .iter()
+        .zip(second.to_le_bytes())
+        .enumerate()
     {
         assert!(
             *left == 0x80 || right == 0x80,
@@ -2334,9 +2340,7 @@ fn a_shuffle_reads_both_sources_and_ors_what_each_supplied() {
     }
     let touched: Vec<Option<u8>> = entries
         .iter()
-        .filter(|entry| {
-            matches!(entry.kind, Kind::FileLoad | Kind::FileStore)
-        })
+        .filter(|entry| matches!(entry.kind, Kind::FileLoad | Kind::FileStore))
         .map(|entry| entry.names)
         .collect();
     assert_eq!(
@@ -2436,7 +2440,9 @@ fn a_doubled_width_difference_borrows_where_the_sum_carries() {
          subtracting one wide value from another is answered their sum",
     );
     assert_eq!(
-        sum.iter().map(|bytes| bytes.get(1).copied()).collect::<Vec<_>>(),
+        sum.iter()
+            .map(|bytes| bytes.get(1).copied())
+            .collect::<Vec<_>>(),
         [Some(0x01), Some(0x11)],
         "a doubled-width sum's halves are not the plain add and the add that \
          reads the carry",

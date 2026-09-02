@@ -10,9 +10,9 @@
 #![feature(const_trait_impl)]
 #![no_std]
 
+extern crate alloc;
 #[cfg(feature = "std")]
 extern crate std;
-extern crate alloc;
 
 extern crate wasm_direct_core;
 
@@ -123,8 +123,8 @@ pub fn translate() -> Result<()> {
             .len(code_len)
             .map_anon()
             .map_err(|error| {
-                error!(Other, "failed to map {code_len} anonymous bytes: {error}")
-            })?;
+            error!(Other, "failed to map {code_len} anonymous bytes: {error}")
+        })?;
         mmap.copy_from_slice(code_bytes);
         let mmap_exec = mmap.make_exec().map_err(|error| {
             error!(Other, "failed to make the mapping executable: {error}")
@@ -141,11 +141,8 @@ pub fn translate() -> Result<()> {
         #[cfg(feature = "unwind")]
         let _frames = register_frames(&*isa, &unwind_info, entry_address)?;
 
-        let _symbol = gdb::JitRegistration::new(
-            FUNCTION_NAME,
-            entry_address,
-            code_size,
-        )?;
+        let _symbol =
+            gdb::JitRegistration::new(FUNCTION_NAME, entry_address, code_size)?;
         install_panic_hook();
 
         // SAFETY: `mmap_exec` maps exactly the bytes Cranelift emitted for a
@@ -451,11 +448,7 @@ mod gdb {
         /// names is still mapped.
         ///
         /// [`ErrorKind::Other`]: wasm_direct_core::error::ErrorKind::Other
-        pub(crate) fn new(
-            name: &str,
-            address: u64,
-            size: u64,
-        ) -> Result<Self> {
+        pub(crate) fn new(name: &str, address: u64, size: u64) -> Result<Self> {
             /// The section the symbol is declared in.
             ///
             /// The body stays empty: the code the symbol names holds its
@@ -492,9 +485,7 @@ mod gdb {
                     error!(Other, "the naming image exceeds 64 bits: {error}")
                 })?;
 
-            let image = NonNull::from(Box::leak(
-                elf_bytes.into_boxed_slice(),
-            ));
+            let image = NonNull::from(Box::leak(elf_bytes.into_boxed_slice()));
             let entry = NonNull::from(Box::leak(Box::new(JitCodeEntry {
                 next_entry: ptr::null_mut(),
                 prev_entry: ptr::null_mut(),
@@ -596,9 +587,8 @@ struct JitSymbol {
 #[cfg(feature = "std")]
 struct JitSymbolTable {
     /// Every emitted function, keyed by the address it is mapped at.
-    entries: ::std::sync::RwLock<
-        ::alloc::collections::BTreeMap<u64, JitSymbol>,
-    >,
+    entries:
+        ::std::sync::RwLock<::alloc::collections::BTreeMap<u64, JitSymbol>>,
 }
 
 #[cfg(feature = "std")]

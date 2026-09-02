@@ -139,7 +139,7 @@ impl Bodies {
             })?;
         }
         for (at, callee) in calls {
-            let Some(body) = opened.body_of(callee) else {
+            let Some(body) = opened.body_named(callee) else {
                 bail!(InvalidData, "a call names a record this program has not")
             };
             let first = body.first;
@@ -154,19 +154,48 @@ impl Bodies {
         Ok(opened)
     }
 
-    /// Answers the body one ordinal names.
-    fn body_of(&self, ordinal: u32) -> Option<&Body> {
-        self.bodies().iter().find(|body| body.record == ordinal)
+    /// Answers the body standing at one position of this program.
+    ///
+    /// A position and not a name. [`Program::records`] answers how many
+    /// bodies there are and every method of that trait taking an ordinal is
+    /// indexed by `0..records()`, so this is the lookup those methods use.
+    ///
+    /// One function served both questions once, and it searched by name while
+    /// being called with a position. The two agree only while an image
+    /// numbers its records densely from zero, and a real guest does not: the
+    /// same image opened from bytes carried five thousand five hundred and
+    /// eighty-two bodies and opened again through this trait carried five
+    /// thousand five hundred and seventy-six. Six records were not lost by a
+    /// pass. They were never looked up, because a walk over positions asked
+    /// for names.
+    fn body_at(&self, position: u32) -> Option<&Body> {
+        self.bodies().get(position.to_usize())
+    }
+
+    /// Answers the body one record *name* belongs to.
+    ///
+    /// The name the image gave a record, which is what a call carries and
+    /// what [`Body::record`] holds. It is a search and not an index because
+    /// nothing says an image numbers its records in the order it writes them,
+    /// and the one time that was assumed is the paragraph above.
+    fn body_named(&self, record: u32) -> Option<&Body> {
+        self.bodies().iter().find(|body| body.record == record)
     }
 }
 
 impl Bodies {
-    /// Answers the record one step enters, by ordinal.
+    /// Answers the record one step enters, by the *name* the image gave it.
     ///
     /// A transfer here is a program-wide step index, so a call names
-    /// the callee's first step and this is the lookup back to the ordinal that
+    /// the callee's first step and this is the lookup back to the record that
     /// owns it. A call landing anywhere but a body's own first step answers
     /// `None`, because entering a body part-way through is a jump.
+    ///
+    /// A name and not a position, and [`Bodies::from_ir`] reads it back
+    /// through [`Bodies::body_named`] for that reason. The two are the same
+    /// number only while an image numbers its records densely from zero, and
+    /// the whole of the defect this pair of lookups was split over is that
+    /// one function answered both questions.
     fn entered(&self, step: &Step) -> Option<u32> {
         if !::polyasm_format::transfer::calls_direct(step.opcode) {
             return None;
@@ -194,7 +223,7 @@ impl Program for Bodies {
     }
 
     fn record(&self, ordinal: u32) -> Option<Record> {
-        let body = self.body_of(ordinal)?;
+        let body = self.body_at(ordinal)?;
         Some(Record {
             ordinal: body.record,
             steps: body.count,
@@ -204,18 +233,18 @@ impl Program for Bodies {
     }
 
     fn record_name(&self, ordinal: u32) -> &str {
-        let Some(body) = self.body_of(ordinal) else {
+        let Some(body) = self.body_at(ordinal) else {
             return "";
         };
         ::core::str::from_utf8(self.name(body)).unwrap_or("")
     }
 
     fn steps(&self, record: u32) -> u32 {
-        self.body_of(record).map_or(0, |body| body.count)
+        self.body_at(record).map_or(0, |body| body.count)
     }
 
     fn step(&self, record: u32, index: u32) -> Option<IrStep> {
-        let body = self.body_of(record)?;
+        let body = self.body_at(record)?;
         if index >= body.count {
             return None;
         }
@@ -244,7 +273,7 @@ impl Program for Bodies {
     /// statements of what a call enters, and a machine reading one while a
     /// plugin read the other would be told two things about one step.
     fn callee(&self, record: u32, index: u32) -> Option<u32> {
-        let body = self.body_of(record)?;
+        let body = self.body_at(record)?;
         if index >= body.count {
             return None;
         }
@@ -272,7 +301,7 @@ impl Program for Bodies {
         index: u32,
         step: IrStep,
     ) -> FormatResult<()> {
-        let Some(body) = self.body_of(record) else {
+        let Some(body) = self.body_at(record) else {
             return Err(Error::module(ErrorKind::InvalidSection));
         };
         if index >= body.count {
@@ -329,7 +358,7 @@ impl Program for Bodies {
         index: u32,
         arms: &mut [Option<u32>],
     ) -> usize {
-        let Some(body) = self.body_of(record) else {
+        let Some(body) = self.body_at(record) else {
             return 0;
         };
         if index >= body.count {
@@ -359,7 +388,7 @@ impl Program for Bodies {
     /// source's first lane, which is a mask and not an absence.
     #[inline]
     fn mask(&self, record: u32, index: u32) -> u128 {
-        let Some(body) = self.body_of(record) else {
+        let Some(body) = self.body_at(record) else {
             return 0;
         };
         if index >= body.count {

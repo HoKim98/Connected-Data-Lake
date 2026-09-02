@@ -3,9 +3,9 @@
 
 #[cfg(feature = "bench")]
 mod bench;
-mod build;
 #[cfg(feature = "bench-http")]
 mod bench_http;
+mod build;
 mod build;
 mod gateway;
 mod guest;
@@ -78,5 +78,5 @@ fn report(error: &impl ::std::fmt::Display) -> ! {
             eprintln!("wasm-direct: {error}");
         }
     }
-                ::std::process::exit(101)
+    ::std::process::exit(101)
 }

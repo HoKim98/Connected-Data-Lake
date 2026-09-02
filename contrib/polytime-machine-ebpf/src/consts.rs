@@ -403,7 +403,6 @@ pub const FOURTH_SCRATCH: u8 = 3;
 /// counts two.
 pub const SKIPS_TWO: i16 = 2;
 
-
 /// How many bits one eBPF register holds.
 ///
 /// Sixty-four. A sign extension is spelled as a shift up and back down, and

@@ -95,9 +95,9 @@ impl<'a> Sink<'a> {
         let mut place = digits;
         while let Some(next) = place.checked_sub(1) {
             place = next;
-            let Some(nibble) = u8::try_from_usize(
-                (rest % HEXADECIMAL).to_usize_or_max(),
-            ) else {
+            let Some(nibble) =
+                u8::try_from_usize((rest % HEXADECIMAL).to_usize_or_max())
+            else {
                 bail!(InvalidInput, "a hexadecimal digit is not a digit")
             };
             let (Some(slot), Some(spelling)) = (

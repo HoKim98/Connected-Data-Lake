@@ -51,7 +51,7 @@ impl TraitFn<'_> {
                 #[allow(
                     clippy::too_many_arguments,
                     reason = "the generated wrapper copies the annotated \
-argument list, whose length the declaring interface method fixes"
+            argument list, whose length the declaring interface method fixes"
                 )]
             }
         } else {
@@ -605,9 +605,9 @@ argument list, whose length the declaring interface method fixes"
             #[expect(
                 async_fn_in_trait,
                 reason = "`TraitFn` holds a mandatory `async` token, so \
-every emitted method is an async trait method, and this runtime drives \
-the returned future on the executor that owns the guest, which fixes \
-the auto-trait bounds the lint asks a caller to spell out"
+        every emitted method is an async trait method, and this runtime drives \
+        the returned future on the executor that owns the guest, which fixes \
+        the auto-trait bounds the lint asks a caller to spell out"
             )]
             #(#attrs)*
             #asyncness #unsafety #fn_token #ident #generics (#inputs) #output

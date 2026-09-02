@@ -274,10 +274,8 @@ impl Bodies {
                     )
                 };
                 let table = opened.push_table(&arms)?;
-                let mask = opened.push_mask(
-                    instruction.opcode,
-                    instruction.mask,
-                )?;
+                let mask =
+                    opened.push_mask(instruction.opcode, instruction.mask)?;
                 opened.push_step(Step {
                     opcode: instruction.opcode,
                     regs: instruction.regs,

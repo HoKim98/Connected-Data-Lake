@@ -41,8 +41,7 @@ use ::wasm_direct_core::{
 use crate::consts::{
     COMPARE_EXTENSION, ENTRY_FIRST_SCRATCH, ENTRY_SAVED_ARGUMENT,
     ENTRY_SAVED_FRAME, ENTRY_SAVED_SCRATCH, ENTRY_SECOND_SCRATCH,
-    GUEST_FIRST_ARGUMENT,
-    GUEST_POLL_TRAP, GUEST_RESULT, GUEST_SECOND_ARGUMENT,
+    GUEST_FIRST_ARGUMENT, GUEST_POLL_TRAP, GUEST_RESULT, GUEST_SECOND_ARGUMENT,
     HOST_LAYOUT_FIELD_BYTES, INDEX_ADDRESS_OFFSET, INDEX_WORD_SCALE,
     INDIRECT_HIGH, INDIRECT_INDEX, INDIRECT_LOW, INDIRECT_PROBE,
     JUMP_EXTENSION, MODRM_ADDRESSED, MODRM_DIRECT, MODRM_INDEXED,
@@ -661,12 +660,8 @@ pub(crate) fn entry(
 ) -> Result<Stub> {
     let (Some(stack), Some(layout_bytes), Some(layout_align)) = (
         stack.try_to_u32(),
-        u32::try_from_usize(::polytime_core::consts::guest_layout_bytes(
-            width,
-        )),
-        u32::try_from_usize(::polytime_core::consts::guest_layout_align(
-            width,
-        )),
+        u32::try_from_usize(::polytime_core::consts::guest_layout_bytes(width)),
+        u32::try_from_usize(::polytime_core::consts::guest_layout_align(width)),
     ) else {
         bail!(
             InvalidData,
@@ -676,9 +671,7 @@ pub(crate) fn entry(
     };
     let (Ok(fields), Ok(guest_field)) = (
         u8::try_from(::polytime_core::consts::GUEST_LAYOUT_FIELDS),
-        u8::try_from(::polytime_core::consts::guest_layout_field_bytes(
-            width,
-        )),
+        u8::try_from(::polytime_core::consts::guest_layout_field_bytes(width)),
     ) else {
         bail!(
             InvalidData,

@@ -105,9 +105,10 @@ pub struct UnwindRegistration {
     /// Every address published to the unwinder, in walk order.
     ///
     /// libgcc keeps its frame entries as a linked list sorted by decreasing
-    /// program counter, so withdrawing them in the order the walk adds them pops
-    /// the far end of that list each time and costs `O(n^2)`. Recording the
-    /// walk order lets [`Drop`] run it backwards and pop the head instead.
+    /// program counter, so withdrawing them in the order the walk adds them
+    /// pops the far end of that list each time and costs `O(n^2)`.
+    /// Recording the walk order lets [`Drop`] run it backwards and pop the
+    /// head instead.
     ///
     /// Declared first so that it is dropped first: every description is
     /// withdrawn before `section` frees the bytes those descriptions name.
@@ -354,8 +355,9 @@ mod tests {
 
         // SAFETY: `bytes` holds `body_len + ENTRY_LENGTH_FIELD` initialised
         // bytes and outlives the call.
-        let fdes = unsafe { UnwindRegistration::walk_fdes(bytes.as_ptr(), body_len) }
-            .expect("a well-formed section should walk");
+        let fdes =
+            unsafe { UnwindRegistration::walk_fdes(bytes.as_ptr(), body_len) }
+                .expect("a well-formed section should walk");
 
         let base = bytes.as_ptr().addr();
         let offsets: Vec<usize> =
@@ -370,8 +372,9 @@ mod tests {
         let body_len = bytes.len() - ENTRY_LENGTH_FIELD;
 
         // SAFETY: `bytes` holds the whole section and outlives the call.
-        let fdes = unsafe { UnwindRegistration::walk_fdes(bytes.as_ptr(), body_len) }
-            .expect("a section of one entry should walk");
+        let fdes =
+            unsafe { UnwindRegistration::walk_fdes(bytes.as_ptr(), body_len) }
+                .expect("a section of one entry should walk");
 
         assert!(fdes.is_empty());
     }

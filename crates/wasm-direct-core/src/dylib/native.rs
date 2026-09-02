@@ -1,7 +1,7 @@
 extern crate alloc;
 
 use alloc::{rc::Rc, string::String, sync::Arc, vec::Vec};
-use core::{any::Any, cell::UnsafeCell, ffi::c_void, fmt, mem, pin::Pin, ptr};
+use core::{cell::UnsafeCell, ffi::c_void, fmt, mem, pin::Pin, ptr};
 
 use libloading::os::unix::Library;
 use pin_project::{pin_project, pinned_drop};

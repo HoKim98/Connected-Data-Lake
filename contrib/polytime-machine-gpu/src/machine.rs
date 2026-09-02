@@ -82,8 +82,7 @@ use ::wasm_direct_core::{
 
 use crate::{
     consts::{FLOAT_SLOTS, REGISTER_BYTES},
-    emit,
-    float,
+    emit, float,
     options::GpuMachineOptions,
     select::{self, Selected},
     sink::Sink,
@@ -609,8 +608,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Emitter
                  conditional move for; the float files have `selp`"
             )
         };
-        let slots: [u8; FLOAT_SLOTS] =
-            [into, condition, when_true, when_false];
+        let slots: [u8; FLOAT_SLOTS] = [into, condition, when_true, when_false];
         self.write(|sink, _| emit::floating(sink, shape, slots, 0))
     }
 

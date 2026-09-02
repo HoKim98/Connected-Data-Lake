@@ -21,32 +21,13 @@
 //! where the count comes from, and once against a real compiled guest, which
 //! is where the shape comes from.
 
-use std::{env, fs, path::PathBuf};
-
 use ::polyasm_format::executable::{Opcode, OperandLayout};
 use ::polytime_backend_jit::analysis::{
     Metrics, ShapeOptions, shape,
     steps::{Bodies, Step},
 };
 
-/// The variable naming the compiled guest the shape assertions read.
-///
-/// A path and not a checked-in file. The guest is a real artifact of a real
-/// compilation, so it is built by the same script that builds it for a
-/// measurement and handed here by name; a copy kept beside this file would be
-/// the second statement this whole module exists to avoid.
-const GUEST: &str = "POLYTIME_GUEST_POLY";
-
-/// What to run when the variable names nothing.
-///
-/// Written out because a test that cannot find its subject has to say how to
-/// produce one. A test that quietly passed instead would be a place that is
-/// green whether or not the thing it guards is true, which is the failure
-/// this module was written to end.
-const HOW: &str =
-    "set POLYTIME_GUEST_POLY to a compiled guest, which \
-     `benchmarks/progressing/agent-slot-guest.sh` leaves at \
-     `<artifacts>/poly/<tag>/demo_guest_yield.poly`";
+mod common;
 
 /// One step carrying nothing but the opcode a predicate is asked about.
 ///
@@ -67,17 +48,6 @@ fn stepped(opcode: Opcode) -> Step {
         landed: false,
         pc: 0,
     }
-}
-
-/// Reads the guest the shape assertions are made against.
-fn guest() -> Vec<u8> {
-    let Some(named) = env::var_os(GUEST).map(PathBuf::from) else {
-        panic!("{GUEST} names no guest: {HOW}")
-    };
-    let Ok(bytes) = fs::read(&named) else {
-        panic!("{GUEST} names {} and nothing reads it: {HOW}", named.display())
-    };
-    bytes
 }
 
 /// Answers every live entry of one shaped program, by the counter the guest's
@@ -156,7 +126,7 @@ fn the_numbered_entries_name_registers_and_the_bare_one_does_not() {
 /// pass that learns to drop a different entry is caught by the same words.
 #[test]
 fn no_pass_drops_an_entry_that_names_registers() {
-    let bytes = guest();
+    let bytes = common::guest();
     let mut inert = Metrics::default();
     let untouched = match shape(&bytes, &ShapeOptions::inert(), &mut inert) {
         Ok(bodies) => bodies,
@@ -206,7 +176,7 @@ fn no_pass_drops_an_entry_that_names_registers() {
 /// something that answers what it was given.
 #[test]
 fn the_guest_carries_an_entry_naming_registers_into_a_body_that_returns() {
-    let bytes = guest();
+    let bytes = common::guest();
     let mut metrics = Metrics::default();
     let bodies = match shape(&bytes, &ShapeOptions::inert(), &mut metrics) {
         Ok(bodies) => bodies,

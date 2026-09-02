@@ -16,8 +16,8 @@ use polyasm_format::{
 };
 
 pub use crate::consts::{
-    GUEST_LAYOUT_FIELDS, PROTECT_ALIGNMENT, guest_layout_align,
-    guest_layout_bytes, guest_layout_field_bytes,
+    GUEST_LAYOUT_FIELDS, guest_layout_align, guest_layout_bytes,
+    guest_layout_field_bytes,
 };
 use crate::{
     consts::{NULL_BYTE, NULL_DATA_BYTES},
@@ -145,7 +145,7 @@ fn link_image(image: &Image, allow_absent_entry: bool) -> Result<LinkedImage> {
     let plain = place(image, false)?;
     let grouped = place(image, true)?;
     let Placement {
-        mut data_starts,
+        data_starts,
         data_len,
         protected,
     } = if grouped.protected.is_some() && grouped.data_len <= plain.data_len {
@@ -153,7 +153,7 @@ fn link_image(image: &Image, allow_absent_entry: bool) -> Result<LinkedImage> {
     } else {
         plain
     };
-    let boundaries = place_heap_boundaries(image, &mut data_starts, data_len)?;
+    let boundaries = place_heap_boundaries(image)?;
 
     let mut addressed = Vec::new();
     let mut pointers = Vec::new();
@@ -519,12 +519,16 @@ struct Placement {
 
 /// Assigns one address to every data object of `image`.
 ///
-/// With `group`, every non-writable object is placed first, in one extent
-/// beginning and ending on [`PROTECT_ALIGNMENT`], so that the host can make
-/// exactly that extent non-writable and the compiled lane can stop testing.
-/// Without it the objects keep the order the image declares them in, which is
-/// the placement to fall back to when grouping does not fit the guest's own
-/// declared memory.
+/// With `group`, every non-writable object is placed first, in one unbroken
+/// extent, so that the host can make one range non-writable and the compiled
+/// lane can stop testing. The extent ends where the last such object ends and
+/// is rounded to nothing here: what a page is belongs to the host that maps
+/// it, and a linker that rounded to a page of its own would either hand the
+/// host a range reaching over writable bytes or one the host has to shrink
+/// anyway. The host narrows the extent to its own pages when it protects.
+/// Without `group` the objects keep the order the image declares them in,
+/// which is the placement to fall back to when grouping does not fit the
+/// guest's own declared memory.
 ///
 /// The first byte of the data image belongs to no object. The portable ABI
 /// uses zero as the Rust null-pointer representation, so a byte is left
@@ -573,7 +577,7 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
             .any(|data| !data.is_writable() && !data.bytes().is_empty());
     let mut protected = None;
     if protectable {
-        let mut order: Vec<(u32, usize)> = image
+        let mut order: Vec<(Option<u32>, usize)> = image
             .data()
             .iter()
             .enumerate()
@@ -605,7 +609,9 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
                 *slot = at;
                 continue;
             }
-            data_len = align(data_len, data.alignment())?;
+            if let Some(alignment) = data.alignment() {
+                data_len = align(data_len, alignment)?;
+            }
             let slot =
                 data_starts.get_mut(record).ok_or_else(|| invalid(record))?;
             *slot = data_len;
@@ -615,7 +621,11 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
                 data_len.checked_add(len).ok_or_else(|| overflow(record))?;
             distinct.push((digest, record));
         }
-        data_len = align(data_len, PROTECT_ALIGNMENT)?;
+        data_len = align(
+            data_len,
+            u32::try_from(::wasm_direct_core::page::PAGE_SIZE)
+                .map_err(|_| module(ErrorKind::NumericOverflow))?,
+        )?;
         let (Ok(start), Ok(end)) =
             (usize::try_from(start), usize::try_from(data_len))
         else {
@@ -627,7 +637,9 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
         if protectable && !data.is_writable() && !data.bytes().is_empty() {
             continue;
         }
-        data_len = align(data_len, data.alignment())?;
+        if let Some(alignment) = data.alignment() {
+            data_len = align(data_len, alignment)?;
+        }
         let slot =
             data_starts.get_mut(record).ok_or_else(|| invalid(record))?;
         *slot = data_len;
@@ -651,13 +663,15 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
 /// needs no more than to make a mismatch cheap: a full comparison against
 /// every placed constant is what it exists to avoid on an image whose
 /// non-writable objects number in the thousands.
-fn fingerprint(bytes: &[u8], alignment: u32) -> u64 {
+fn fingerprint(bytes: &[u8], alignment: Option<u32>) -> u64 {
     let mut digest = 0xcbf2_9ce4_8422_2325_u64;
     for byte in bytes {
         digest ^= u64::from(*byte);
         digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    digest ^= u64::from(alignment);
+    digest ^= u64::from(alignment.is_some());
+    digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+    digest ^= u64::from(alignment.unwrap_or_default());
     digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
     digest ^= u64::from_usize(bytes.len());
     digest.wrapping_mul(0x0000_0100_0000_01b3)
@@ -679,52 +693,33 @@ fn fingerprint(bytes: &[u8], alignment: u32) -> u64 {
 /// past the end of the memory it holds, which nothing here would otherwise
 /// catch.
 ///
-/// The end is the top of the linear extent this host lends, and never a figure
-/// the image carries. A `.poly` is read at zero trust, so a size stated inside
-/// one would be the image fixing how much memory every thread that runs it
-/// reserves; the host maps the extent and therefore the host says where it
-/// stops. [`PORTABLE_STACK_BASE`] is that stop: the private execution stack
-/// begins there, the loader's reservation covers the stack as well, and a heap
-/// that ended anywhere higher would hand the allocator bytes the guest's own
-/// stack stands on.
+/// The end is refused here, because at this moment nobody knows it.
+///
+/// A `.poly` is read at zero trust, so a size stated inside one would be the
+/// image fixing how much memory every thread that runs it reserves. The extent
+/// is the host's: it is the length `mmap` answered on the thread that mapped,
+/// on that run, and that value exists only once the mapping stands. Linking
+/// happens before and sometimes without any mapping at all, so an address
+/// written here would be a guess dressed as a placement, and an allocator
+/// handed it would hand out bytes no reservation covers.
+///
+/// So an image that names either boundary is refused rather than placed. The
+/// two are reaching the guest as values the host hands over, the way the base
+/// of linear memory already does, and until that path stands there is no
+/// answer to give. A refusal names the missing half; a placement would hide
+/// it.
 ///
 /// The answer names which records this takes, so the placement loop can pass
-/// over them: their start is an address in the guest's heap and the byte
-/// buffer it fills reaches only to the end of the initialized data.
-fn place_heap_boundaries(
-    image: &Image,
-    data_starts: &mut [u32],
-    data_len: u32,
-) -> Result<Vec<usize>> {
-    let mut taken = Vec::new();
-    let names = image
+/// over them.
+fn place_heap_boundaries(image: &Image) -> Result<Vec<usize>> {
+    match image
         .data()
         .iter()
-        .any(|object| is_heap_boundary(object.name()));
-    if !names {
-        return Ok(taken);
+        .position(|object| is_heap_boundary(object.name()))
+    {
+        Some(record) => Err(invalid(record)),
+        None => Ok(Vec::new()),
     }
-    let heap_base = data_len.max(1);
-    let heap_end = u32::try_from(crate::consts::PORTABLE_STACK_BASE)
-        .map_err(|_| module(ErrorKind::NumericOverflow))?;
-    if heap_end < heap_base {
-        return Err(module(ErrorKind::InvalidModule));
-    }
-    for (record, object) in image.data().iter().enumerate() {
-        let address = match object.name() {
-            HEAP_BASE_SYMBOL => heap_base,
-            HEAP_END_SYMBOL => heap_end,
-            _ => continue,
-        };
-        if !object.bytes().is_empty() {
-            return Err(invalid(record));
-        }
-        let slot =
-            data_starts.get_mut(record).ok_or_else(|| invalid(record))?;
-        *slot = address;
-        taken.push(record);
-    }
-    Ok(taken)
 }
 
 /// Whether one data record names a boundary of the heap the linker fixes.
@@ -863,10 +858,8 @@ mod tests {
 
     #[test]
     fn audit_names_never_select_a_link_target() {
-        let left =
-            link_image(&image("left", 0), false, MAX_MEMORY_BYTES).unwrap();
-        let right =
-            link_image(&image("right", 0), false, MAX_MEMORY_BYTES).unwrap();
+        let left = link_image(&image("left", 0), false).unwrap();
+        let right = link_image(&image("right", 0), false).unwrap();
 
         assert_eq!(left.functions[0].code, right.functions[0].code);
     }
@@ -874,7 +867,7 @@ mod tests {
     #[test]
     fn relocation_overflow_fails_closed() {
         assert_eq!(
-            link_image(&image("audit", i64::MAX), false, MAX_MEMORY_BYTES)
+            link_image(&image("audit", i64::MAX), false)
                 .unwrap_err()
                 .kind(),
             ErrorKind::NumericOverflow
@@ -902,11 +895,8 @@ mod tests {
             vec![],
         ));
 
-        assert!(link_image(&image, false, MAX_MEMORY_BYTES).is_err());
-        assert_eq!(
-            link_image(&image, true, MAX_MEMORY_BYTES).unwrap().entry,
-            None
-        );
+        assert!(link_image(&image, false).is_err());
+        assert_eq!(link_image(&image, true).unwrap().entry, None);
     }
 
     #[test]
@@ -983,7 +973,7 @@ mod tests {
         image.push_data(Data::new(
             "pointer",
             Linkage::Local,
-            1,
+            Some(1),
             true,
             false,
             vec![0; 8],
@@ -999,7 +989,7 @@ mod tests {
             )],
         ));
 
-        let linked = link_image(&image, false, MAX_MEMORY_BYTES).unwrap();
+        let linked = link_image(&image, false).unwrap();
         let immediate =
             usize::try_from(immediate).expect("a fixture offset fits a length");
 
@@ -1055,7 +1045,7 @@ mod tests {
         image.push_data(Data::new(
             "vtable",
             Linkage::Local,
-            4,
+            Some(4),
             false,
             false,
             vec![0; 4],
@@ -1071,7 +1061,7 @@ mod tests {
             )],
         ));
 
-        let linked = link_image(&image, false, MAX_MEMORY_BYTES).unwrap();
+        let linked = link_image(&image, false).unwrap();
         let target = linked.functions[1].start;
         assert!(
             linked.addressed.contains(&target),
@@ -1105,14 +1095,14 @@ mod tests {
         image.push_data(Data::new(
             "first",
             Linkage::Local,
-            1,
+            Some(1),
             false,
             false,
             vec![7],
             vec![],
         ));
 
-        let linked = link_image(&image, false, MAX_MEMORY_BYTES).unwrap();
+        let linked = link_image(&image, false).unwrap();
         let immediate =
             usize::try_from(immediate).expect("a fixture offset fits a length");
 

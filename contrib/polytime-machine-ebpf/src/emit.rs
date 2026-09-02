@@ -756,7 +756,6 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         record: u32,
         machine: ::polytime_core::placement::Placed,
     ) -> Result<()> {
-        let _ = machine;
         bail!(
             Unsupported,
             "record {record} is placed on another machine, and eBPF reaches \
@@ -776,9 +775,8 @@ impl<const REGISTERS: usize, const STEPS: usize> Emitter
         when_false: u8,
     ) -> Result<()> {
         self.assemble(|assembler| {
-            assembler.selected(
-                operation, into, condition, when_true, when_false,
-            )
+            assembler
+                .selected(operation, into, condition, when_true, when_false)
         })?;
         self.stepped()
     }

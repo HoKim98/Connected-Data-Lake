@@ -57,21 +57,6 @@ pub const MINIMUM_SWEEPS: usize = 1;
 /// reading alike, the same reason [`SAVES_NOTHING`] is named.
 pub const NO_FRAME_BYTES: u32 = 0;
 
-/// The bytes one instruction's opcode tag occupies ahead of its operands.
-///
-/// `polyasm_format`'s instruction stream writes the opcode tag as a
-/// little-endian `u16` and the operands directly after it, so every program
-/// counter advance is the operand length plus this. It is named because it is
-/// an encoding fact and not a tuning choice.
-pub const OPCODE_BYTES: u32 = 2;
-
-/// [`OPCODE_BYTES`] in the width the record constructor takes.
-///
-/// `InstructionRecord::new` takes the advance and the operand offset as
-/// `u16`, so the same encoding fact is declared once in each width rather
-/// than converted at every call site.
-pub const OPCODE_BYTES_U16: u16 = 2;
-
 /// The trap code a site the check would not admit is directed as by default.
 ///
 /// A refused site still emits a trap, and the guest is shown this code as the

@@ -19,6 +19,7 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
+use crate::consts::ARGUMENT_WINDOW;
 use ::polyasm_format::ir::Program;
 use ::polytime_core::{
     Result,
@@ -26,7 +27,6 @@ use ::polytime_core::{
     environment::Environment,
     machine::{Emitter, Machine},
 };
-use crate::consts::ARGUMENT_WINDOW;
 use ::wasm_direct_core::{
     error::bail,
     primitive::{Primitive, ShortPrimitive},

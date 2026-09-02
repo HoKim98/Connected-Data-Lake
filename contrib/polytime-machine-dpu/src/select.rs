@@ -141,7 +141,8 @@ impl Selected {
 /// [`Bank::Float`] and [`Bank::Vector`] as two banks that a guest indexes
 /// independently, so a machine writing both onto one physical file has to
 /// partition thirty-two registers between them, and nothing says how: the
-/// capabilities carry one [`::polytime_core::capability::Capabilities::held_registers`]
+/// capabilities carry one
+/// [`::polytime_core::capability::Capabilities::held_registers`]
 /// and no per-bank width, so there is no way to answer how wide either bank
 /// is or to refuse a guest that named more of one than the split left.
 ///
@@ -404,8 +405,7 @@ pub fn lower(
                 "a selection carries fewer registers than a float step names"
             )
         };
-        let slots: [u8; FLOAT_SLOTS] =
-            [first, second, third, fourth.number()];
+        let slots: [u8; FLOAT_SLOTS] = [first, second, third, fourth.number()];
         return emit::floating(
             sink,
             shape,

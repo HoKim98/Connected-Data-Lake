@@ -39,24 +39,28 @@ fn protect_read_only(layout: MemoryLayout, read_only: &[Range<usize>]) -> bool {
     let Some(range) = read_only.first() else {
         return false;
     };
-    let Some(alignment) =
-        ::polytime_core::portable::link::PROTECT_ALIGNMENT.try_to_usize()
-    else {
-        return false;
-    };
-    if !range.start.is_multiple_of(alignment)
-        || !range.end.is_multiple_of(alignment)
-        || range.end > layout.bytes()
-    {
+    if range.end > layout.bytes() {
         return false;
     }
-    let Some(address) = layout.address().checked_add(range.start) else {
+    // The linker records where the guest's non-writable objects actually end
+    // and rounds to nothing, because a page belongs to the host that maps.
+    // Narrowing inward is what keeps the two answers safe together: the start
+    // climbs to the next page and the end falls to the one below, so every
+    // byte protected is one the image forbids writing, and a range too short
+    // to hold a whole page protects nothing and leaves the compiled lane its
+    // own test.
+    let start = ::wasm_direct_core::page::page_size_upper(range.start);
+    let end = ::wasm_direct_core::page::page_size(range.end);
+    let Some(bytes) = end.checked_sub(start).filter(|bytes| *bytes > 0) else {
+        return false;
+    };
+    let Some(address) = layout.address().checked_add(start) else {
         return false;
     };
     let ptr = ::core::ptr::without_provenance_mut::<u8>(address);
     // SAFETY: the layout heads a live reservation and the window lies inside
     // the extent it captured.
-    unsafe { crate::virtual_memory::protect_read_at(ptr, range.len()) }.is_ok()
+    unsafe { crate::virtual_memory::protect_read_at(ptr, bytes) }.is_ok()
 }
 
 /// Where one instance keeps its private PolyASM execution stack.

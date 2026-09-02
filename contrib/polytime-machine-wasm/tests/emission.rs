@@ -438,25 +438,13 @@ fn an_atomic_and_a_vector_wider_than_the_format_has_are_refused() {
         "this machine writes no threads-proposal instruction"
     );
     assert!(
-        Emitter::emit_vector(
-            &mut machine,
-            tag(Opcode::VectorAndX256),
-            0,
-            1,
-            2
-        )
-        .is_err(),
+        Emitter::emit_vector(&mut machine, tag(Opcode::VectorAndX256), 0, 1, 2)
+            .is_err(),
         "`simd128` has one width and it is not two hundred and fifty-six"
     );
     assert!(
-        Emitter::emit_vector(
-            &mut machine,
-            tag(Opcode::VectorAndX128),
-            0,
-            1,
-            2
-        )
-        .is_ok(),
+        Emitter::emit_vector(&mut machine, tag(Opcode::VectorAndX128), 0, 1, 2)
+            .is_ok(),
         "the width the format has is written, so the refusal above is about \
          the width and not about vectors"
     );
@@ -896,8 +884,7 @@ fn ran_words(module: &[u8], name: &str, count: usize) -> Vec<u64> {
     memory
         .read(&store, 0, &mut held)
         .expect("the words a record stored are inside the memory it declared");
-    held
-        .chunks_exact(size_of::<u64>())
+    held.chunks_exact(size_of::<u64>())
         .map(|word| {
             let mut bytes = [0_u8; size_of::<u64>()];
             bytes.copy_from_slice(word);
@@ -1155,8 +1142,7 @@ fn a_doubled_width_difference_borrows_out_of_its_high_half() {
 /// corrected it answers the unsigned high half for both, and a machine that
 /// dropped the carry between the middle partial products answers neither.
 #[test]
-fn a_widening_multiply_answers_both_halves_and_reads_the_sign_it_was_told_to()
-{
+fn a_widening_multiply_answers_both_halves_and_reads_the_sign_it_was_told_to() {
     /// Both operands, which read minus one when signed.
     const ALL_ONES: u64 = u64::MAX;
     /// The low half of the product, which the two spellings agree on.
@@ -1278,26 +1264,28 @@ fn a_vector_body_this_machine_wrote_computes_what_its_body_spelled() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     Emitter::open(&mut machine, 0).expect("a record opened");
     place(&mut machine, BASE, 0);
-    place(&mut machine, 1, u64::from_le_bytes([
-        LANES[0], LANES[1], LANES[2], LANES[3], LANES[4], LANES[5], LANES[6],
-        LANES[7],
-    ]));
-    place(&mut machine, 2, u64::from_le_bytes([
-        LANES[8], LANES[9], LANES[10], LANES[11], LANES[12], LANES[13],
-        LANES[14], LANES[15],
-    ]));
+    place(
+        &mut machine,
+        1,
+        u64::from_le_bytes([
+            LANES[0], LANES[1], LANES[2], LANES[3], LANES[4], LANES[5],
+            LANES[6], LANES[7],
+        ]),
+    );
+    place(
+        &mut machine,
+        2,
+        u64::from_le_bytes([
+            LANES[8], LANES[9], LANES[10], LANES[11], LANES[12], LANES[13],
+            LANES[14], LANES[15],
+        ]),
+    );
     store(&mut machine, 1, 0);
     store(&mut machine, 2, 1);
     place(&mut machine, 3, SOUGHT);
 
-    Emitter::emit_load(
-        &mut machine,
-        tag(Opcode::VectorLoadX128),
-        0,
-        BASE,
-        0,
-    )
-    .expect("a vector load is written");
+    Emitter::emit_load(&mut machine, tag(Opcode::VectorLoadX128), 0, BASE, 0)
+        .expect("a vector load is written");
     Emitter::emit_unary(&mut machine, tag(Opcode::VectorSplat8X128), 1, 3)
         .expect("a splat is written");
     Emitter::emit_binary(
@@ -1369,34 +1357,34 @@ fn a_shuffle_permutes_by_its_constant_and_a_swizzle_by_its_register() {
     store(&mut machine, 1, 0);
     store(&mut machine, 2, 1);
     let reversed_low = u64::from_le_bytes([
-        REVERSED[0], REVERSED[1], REVERSED[2], REVERSED[3], REVERSED[4],
-        REVERSED[5], REVERSED[6], REVERSED[7],
+        REVERSED[0],
+        REVERSED[1],
+        REVERSED[2],
+        REVERSED[3],
+        REVERSED[4],
+        REVERSED[5],
+        REVERSED[6],
+        REVERSED[7],
     ]);
     let reversed_high = u64::from_le_bytes([
-        REVERSED[8], REVERSED[9], REVERSED[10], REVERSED[11], REVERSED[12],
-        REVERSED[13], REVERSED[14], REVERSED[15],
+        REVERSED[8],
+        REVERSED[9],
+        REVERSED[10],
+        REVERSED[11],
+        REVERSED[12],
+        REVERSED[13],
+        REVERSED[14],
+        REVERSED[15],
     ]);
     place(&mut machine, 1, reversed_low);
     place(&mut machine, 2, reversed_high);
     store(&mut machine, 1, 2);
     store(&mut machine, 2, 3);
 
-    Emitter::emit_load(
-        &mut machine,
-        tag(Opcode::VectorLoadX128),
-        0,
-        BASE,
-        0,
-    )
-    .expect("a vector load is written");
-    Emitter::emit_load(
-        &mut machine,
-        tag(Opcode::VectorLoadX128),
-        1,
-        BASE,
-        16,
-    )
-    .expect("a vector load is written");
+    Emitter::emit_load(&mut machine, tag(Opcode::VectorLoadX128), 0, BASE, 0)
+        .expect("a vector load is written");
+    Emitter::emit_load(&mut machine, tag(Opcode::VectorLoadX128), 1, BASE, 16)
+        .expect("a vector load is written");
     let mask = u128::from_le_bytes(REVERSED);
     Emitter::emit_shuffle(
         &mut machine,
@@ -1512,9 +1500,10 @@ fn a_shuffle_lane_past_the_two_operands_is_refused() {
 #[test]
 fn every_lanewise_step_this_target_spells_computes_what_its_opcode_names() {
     /// The bytes every lanewise step reads.
-    const LANES: [u8; 16] =
-        [0x81, 0x02, 0x83, 0x04, 0x85, 0x06, 0x87, 0x08, 0x89, 0x0a, 0x8b,
-         0x0c, 0x8d, 0x0e, 0x8f, 0x10];
+    const LANES: [u8; 16] = [
+        0x81, 0x02, 0x83, 0x04, 0x85, 0x06, 0x87, 0x08, 0x89, 0x0a, 0x8b, 0x0c,
+        0x8d, 0x0e, 0x8f, 0x10,
+    ];
     /// What the and keeps of every lane.
     const KEPT: u64 = 0x0f;
     /// What the or sets in every lane.
@@ -1601,11 +1590,15 @@ fn every_lanewise_step_this_target_spells_computes_what_its_opcode_names() {
         LANES.map(|lane| lane.cast_signed().wrapping_shr(by).cast_unsigned()),
         LANES.map(|lane| lane.wrapping_shr(by)),
     ];
-    let named = ["and", "or", "shift left", "signed shift right",
-        "unsigned shift right"];
+    let named = [
+        "and",
+        "or",
+        "shift left",
+        "signed shift right",
+        "unsigned shift right",
+    ];
 
-    for (index, (bytes, what)) in
-        expected.iter().zip(named.iter()).enumerate()
+    for (index, (bytes, what)) in expected.iter().zip(named.iter()).enumerate()
     {
         let mut answered = [0_u8; 16];
         answered[..8].copy_from_slice(&held[2 + index * 2].to_le_bytes());

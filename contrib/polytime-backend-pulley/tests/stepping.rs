@@ -76,8 +76,7 @@ impl Guard for Refuses {
 impl<P: Program + ?Sized> Plugin<P> for Refuses {}
 
 fn program(name: &str) -> (Vec<u8>, u32) {
-    let scenario =
-        named(name).expect("no scenario mirrors that guest body");
+    let scenario = named(name).expect("no scenario mirrors that guest body");
     (scenario.program, scenario.record)
 }
 

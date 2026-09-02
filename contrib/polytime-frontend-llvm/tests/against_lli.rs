@@ -96,6 +96,22 @@ const WIDE_MULTIPLY_OVERFLOW: &str =
 /// operand, or an unordered pair answered as ordered shows at one of them.
 const FLOATING: &str = include_str!("fixtures/floating.ll");
 
+/// Arithmetic on a value two registers wide.
+///
+/// The three steps PolyASM spells for it, reached the way a guest reaches
+/// them: `Xadd128` and `Xsub128` take two halves in each hand and answer two,
+/// and `XMulHi64U` keeps the half of a product that a single register has no
+/// room for. The lane emits all three for every `i128` a guest adds,
+/// subtracts or multiplies, and nothing walks any of them, which leaves every
+/// one of those green for want of anything that runs it.
+///
+/// Each body takes its operands a register wide and widens them, so the cases
+/// remain the arguments this harness passes while the arithmetic underneath is
+/// twice that. Both halves of each answer are asked for, because
+/// a lowering that dropped the carry answers the low half correctly and the
+/// high half as zero.
+const WIDE_SCALAR: &str = include_str!("fixtures/wide-scalar.ll");
+
 /// The bits of `1.0`.
 const ONE: u64 = 0x3ff0_0000_0000_0000;
 
@@ -398,8 +414,7 @@ fn lli_answer(subject: &Subject, case: &[u64]) -> u64 {
             driver.push_str("  %widened = add i64 %answered, 0\n");
         }
         Width::Double => {
-            driver
-                .push_str("  %widened = bitcast double %answered to i64\n");
+            driver.push_str("  %widened = bitcast double %answered to i64\n");
         }
         _ => driver.push_str(&format!(
             "  %widened = zext {answer} %answered to i64\n"
@@ -734,13 +749,7 @@ const SUBJECTS: &[Subject] = &[
         entry: "magnitude",
         widths: &[Width::Narrow],
         answer: Width::Narrow,
-        cases: &[
-            &[0],
-            &[1],
-            &[0xffff_ffff],
-            &[0x8000_0000],
-            &[0x7fff_ffff],
-        ],
+        cases: &[&[0], &[1], &[0xffff_ffff], &[0x8000_0000], &[0x7fff_ffff]],
     },
     Subject {
         source: CHOSEN_AND_SATURATED,
@@ -1086,6 +1095,98 @@ const SUBJECTS: &[Subject] = &[
             &[NOT_A_NUMBER, ONE],
             &[NOT_A_NUMBER, NOT_A_NUMBER],
             &[MINUS_ZERO, 0],
+        ],
+    },
+    Subject {
+        source: WIDE_SCALAR,
+        entry: "wide_sum_low",
+        widths: &[Width::Wide, Width::Wide],
+        answer: Width::Wide,
+        cases: &[
+            &[0, 0],
+            &[3, 7],
+            &[0xffff_ffff_ffff_ffff, 1],
+            &[0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff],
+            &[0x8000_0000_0000_0000, 0x8000_0000_0000_0000],
+        ],
+    },
+    Subject {
+        source: WIDE_SCALAR,
+        entry: "wide_sum_high",
+        widths: &[Width::Wide, Width::Wide],
+        answer: Width::Wide,
+        cases: &[
+            &[0, 0],
+            &[3, 7],
+            &[0xffff_ffff_ffff_ffff, 1],
+            &[0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff],
+            &[0x8000_0000_0000_0000, 0x8000_0000_0000_0000],
+        ],
+    },
+    Subject {
+        source: WIDE_SCALAR,
+        entry: "wide_difference_low",
+        widths: &[Width::Wide, Width::Wide],
+        answer: Width::Wide,
+        cases: &[
+            &[0, 0],
+            &[7, 3],
+            &[3, 7],
+            &[0, 1],
+            &[0x8000_0000_0000_0000, 0xffff_ffff_ffff_ffff],
+        ],
+    },
+    Subject {
+        source: WIDE_SCALAR,
+        entry: "wide_difference_high",
+        widths: &[Width::Wide, Width::Wide],
+        answer: Width::Wide,
+        cases: &[
+            &[0, 0],
+            &[7, 3],
+            &[3, 7],
+            &[0, 1],
+            &[0x8000_0000_0000_0000, 0xffff_ffff_ffff_ffff],
+        ],
+    },
+    Subject {
+        source: WIDE_SCALAR,
+        entry: "wide_signed_sum_high",
+        widths: &[Width::Wide, Width::Wide],
+        answer: Width::Wide,
+        cases: &[
+            &[0, 0],
+            &[3, 7],
+            &[0xffff_ffff_ffff_ffff, 1],
+            &[0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff],
+            &[0x8000_0000_0000_0000, 1],
+        ],
+    },
+    Subject {
+        source: WIDE_SCALAR,
+        entry: "wide_product_low",
+        widths: &[Width::Wide, Width::Wide],
+        answer: Width::Wide,
+        cases: &[
+            &[0, 0],
+            &[3, 7],
+            &[0xffff_ffff, 0xffff_ffff],
+            &[0x1_0000_0000, 0x1_0000_0000],
+            &[0xffff_ffff_ffff_ffff, 2],
+        ],
+    },
+    Subject {
+        source: WIDE_SCALAR,
+        entry: "wide_product_high",
+        widths: &[Width::Wide, Width::Wide],
+        answer: Width::Wide,
+        cases: &[
+            &[0, 0],
+            &[3, 7],
+            &[0xffff_ffff, 0xffff_ffff],
+            &[0x1_0000_0000, 0x1_0000_0000],
+            &[0xffff_ffff_ffff_ffff, 2],
+            &[0xffff_ffff_ffff_ffff, 0xffff_ffff_ffff_ffff],
         ],
     },
     Subject {

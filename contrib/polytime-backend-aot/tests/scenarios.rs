@@ -171,11 +171,15 @@ fn program() -> Vec<u8> {
         CallingConvention::SystemV,
         host.params()
             .iter()
-            .map(|slot| slot.at(::polyasm_format::syscall::PointerWidth::Bits64))
+            .map(|slot| {
+                slot.at(::polyasm_format::syscall::PointerWidth::Bits64)
+            })
             .collect(),
         host.returns()
             .iter()
-            .map(|slot| slot.at(::polyasm_format::syscall::PointerWidth::Bits64))
+            .map(|slot| {
+                slot.at(::polyasm_format::syscall::PointerWidth::Bits64)
+            })
             .collect(),
         host.id().to_byte(),
     ));

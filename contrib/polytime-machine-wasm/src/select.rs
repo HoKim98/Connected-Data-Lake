@@ -389,9 +389,8 @@ pub fn lower(assembler: &mut Assembler<'_>, selected: &Selected) -> Result<()> {
                 Opcode::XSelect32
                 | Opcode::XSelect64
                 | Opcode::FSelect32
-                | Opcode::FSelect64 => assembler.emit_select(
-                    operation, *first, *second, *third, *fourth,
-                ),
+                | Opcode::FSelect64 => assembler
+                    .emit_select(operation, *first, *second, *third, *fourth),
                 Opcode::Xmadd32 | Opcode::Xmadd64 => assembler
                     .emit_multiply_add(
                         operation, *first, *second, *third, *fourth,

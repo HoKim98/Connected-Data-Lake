@@ -41,9 +41,9 @@
 //!   expanded them would report the wider flag and then run at a fraction of
 //!   the rate a caller reading it had planned for.
 //! * There is no vector step at all where the module declares no vector file.
-//!   That is [`WasmMachineOptions::simd`]'s answer and not the step's,
-//!   because a `v128` global is refused *whole* by an engine without the
-//!   proposal and would take every record in the module down with it.
+//!   That is [`WasmMachineOptions::simd`]'s answer and not the step's, because
+//!   a `v128` global is refused *whole* by an engine without the proposal and
+//!   would take every record in the module down with it.
 //! * There is no atomic step and no fence, because without the threads proposal
 //!   nothing runs beside the module.
 //! * There is no fused compare and branch: `br_if` reads a condition another

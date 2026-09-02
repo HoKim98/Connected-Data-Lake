@@ -53,12 +53,12 @@ pub use crate::consts::SAVES_NOTHING;
 use crate::{
     consts::{
         ADD_EXTENSION, ADDRESSED_BYTES, AND_EXTENSION, ATOMIC_ADDRESS,
-        ATOMIC_FOLD, ATOMIC_OPERAND, DOUBLE_SIGN_MASK, FLOOR,
-        NEGATE_EXTENSION, NOT_EXTENSION, OR_EXTENSION, PAIRED_HIGH_HALF,
-        PAIRED_OPERAND, POINTER_BYTES, ROTATE_LEFT_EXTENSION,
-        ROTATE_RIGHT_EXTENSION, SAVED_BANK_FIRST, SAVED_BANK_WIDTH,
-        SCAN_ANSWER_FOR_ZERO, SELECTED_REGISTERS, SELECTIONS_PER_STEP,
-        SHIFT_COUNT, SHIFT_LEFT_EXTENSION, SHIFT_RIGHT_ARITHMETIC_EXTENSION,
+        ATOMIC_FOLD, ATOMIC_OPERAND, DOUBLE_SIGN_MASK, FLOOR, NEGATE_EXTENSION,
+        NOT_EXTENSION, OR_EXTENSION, PAIRED_HIGH_HALF, PAIRED_OPERAND,
+        POINTER_BYTES, ROTATE_LEFT_EXTENSION, ROTATE_RIGHT_EXTENSION,
+        SAVED_BANK_FIRST, SAVED_BANK_WIDTH, SCAN_ANSWER_FOR_ZERO,
+        SELECTED_REGISTERS, SELECTIONS_PER_STEP, SHIFT_COUNT,
+        SHIFT_LEFT_EXTENSION, SHIFT_RIGHT_ARITHMETIC_EXTENSION,
         SHIFT_RIGHT_LOGICAL_EXTENSION, SINGLE_SIGN_MASK, SUBTRACT_EXTENSION,
         VECTOR_BYTES, VECTOR_COUNT, VECTOR_LANE_BITS, VECTOR_LANE_SLOTS,
         VECTOR_LANE_ZEROED, VECTOR_LANES, VECTOR_MASK, VECTOR_OPERAND,
@@ -1520,8 +1520,13 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
                 self.assembler.extend(destination, source, guest)?;
             }
             _ => {
-                self.assembler
-                    .widen(destination, source, bytes, signed, guest)?;
+                self.assembler.widen(
+                    destination,
+                    source,
+                    bytes,
+                    signed,
+                    guest,
+                )?;
             }
         }
         Ok(())
@@ -1555,8 +1560,12 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
                     into,
                 )?;
                 if matches!(operation, AtomicOperation::Nand) {
-                    self.assembler
-                        .rewrite(NOT_EXTENSION, ATOMIC_FOLD, true, into)?;
+                    self.assembler.rewrite(
+                        NOT_EXTENSION,
+                        ATOMIC_FOLD,
+                        true,
+                        into,
+                    )?;
                 }
                 return Ok(());
             }
@@ -1586,10 +1595,9 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
             AtomicOperation::SignedMax => Condition::Less,
             AtomicOperation::UnsignedMin => Condition::Above,
             AtomicOperation::UnsignedMax => Condition::Below,
-            operation => bail!(
-                Unsupported,
-                "this machine folds no atomic {operation:?}"
-            ),
+            operation => {
+                bail!(Unsupported, "this machine folds no atomic {operation:?}")
+            }
         };
         let signed = matches!(
             operation,
@@ -1753,8 +1761,12 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
             LaneShift::Left => {
                 self.assembler
                     .vector_from_bits(VECTOR_COUNT, SCRATCH, into)?;
-                self.assembler
-                    .rewrite(NEGATE_EXTENSION, SCRATCH, true, into)?;
+                self.assembler.rewrite(
+                    NEGATE_EXTENSION,
+                    SCRATCH,
+                    true,
+                    into,
+                )?;
                 self.assembler.add_constant(
                     SCRATCH,
                     VECTOR_PACKED_SHIFT_BITS,
@@ -3207,10 +3219,9 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
             let Ok(amount) = i32::try_from(bytes) else {
                 bail!(InvalidData, "a frame is wider than one displacement")
             };
-            let (stack, pinned) =
+            let (_stack, pinned) =
                 self.cache
                     .read(GUEST_STACK_POINTER, 0, &mut self.assembler)?;
-            let _ = stack;
             let moved = self.cache.write(
                 GUEST_STACK_POINTER,
                 pinned,
@@ -3621,8 +3632,12 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
             AtomicOperation::Add | AtomicOperation::Sub => {
                 self.assembler.file_load(SCRATCH, operand)?;
                 if matches!(atomic, AtomicOperation::Sub) {
-                    self.assembler
-                        .rewrite(NEGATE_EXTENSION, SCRATCH, true, into)?;
+                    self.assembler.rewrite(
+                        NEGATE_EXTENSION,
+                        SCRATCH,
+                        true,
+                        into,
+                    )?;
                 }
                 self.assembler.indivisible(
                     Indivisible::ExchangeAdd,
@@ -3756,7 +3771,8 @@ impl<const REGISTERS: usize> Emitter for NativeMachine<'_, REGISTERS> {
                 high,
             )?;
         } else {
-            self.assembler.subtract(SCRATCH, PAIRED_OPERAND, true, low)?;
+            self.assembler
+                .subtract(SCRATCH, PAIRED_OPERAND, true, low)?;
             self.assembler.subtract_borrowing(
                 PAIRED_HIGH_HALF,
                 WIDE_HIGH_OPERAND,

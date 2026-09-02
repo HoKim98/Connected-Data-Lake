@@ -248,7 +248,7 @@ impl EngineSet {
         let f = |b: &mut Bencher<'_>| {
             let mut b = b.to_async(runner);
             let routine = || {
-                // SAFETY: The lifetime was bound to the closure.
+                // SAFETY: The lifetime is bound to the closure.
                 let instance = unsafe {
                     transmute::<
                         &mut TypedGuestWork<(), (), T>,
@@ -418,7 +418,7 @@ impl EngineSet {
         //
         // SAFETY: a precompiled artifact is one `precompile_module_file`
         // wrote from this binary's own engine configuration into a directory
-        // this run was given.
+        // this run is given.
         let module = match precompiled {
             true => unsafe {
                 self.wasmtime.load_precompiled::<Arch>(&filename)?
@@ -560,7 +560,7 @@ impl Builder {
         for filename in files {
             // A precompiled artifact is asked for by name rather than found
             // beside the module, exactly as `run` asks for it: preferring a
-            // sibling whenever one existed would make "did this process
+            // sibling whenever one exists would make "did this process
             // compile?" depend on what an earlier one left behind.
             #[cfg(feature = "dylib-wasm-wasmtime")]
             if filename.extension().is_some_and(|ext| ext == "cwasm") {

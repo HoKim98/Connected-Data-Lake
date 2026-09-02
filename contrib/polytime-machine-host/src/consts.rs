@@ -847,14 +847,6 @@ pub const WORD_BYTES: u8 = 8;
 /// Six, from the same group-1 table as [`ADD_EXTENSION`].
 pub const XOR_EXTENSION: u8 = 6;
 
-/// The guest register an inner loop compares its byte offset against.
-///
-/// The byte length of the region being walked, held opposite [`OFFSET`]
-/// exactly as [`LIMIT`] is held opposite [`COUNTER`]. Keeping the bound in a
-/// register rather than re-materialising it each turn is what makes the
-/// inner loop a compare and a branch and nothing else.
-pub(crate) const EXTENT: u8 = 3;
-
 /// How a comparison answers when it does not hold.
 ///
 /// Zero. Every comparison this machine executes answers into a guest
@@ -877,14 +869,6 @@ pub(crate) const FLOOR: usize = 3;
 /// One. PolyASM spells a byte load and a byte store as their own opcodes, so
 /// the width is fixed by the instruction rather than read off an operand.
 pub(crate) const NARROW_ACCESS_BYTES: usize = 1;
-
-/// The guest register an inner loop keeps its byte offset in.
-///
-/// The distance walked into the region, in bytes rather than in
-/// elements, so the cursor arithmetic is an addition and the bound check
-/// against [`EXTENT`] is a comparison of two byte counts with no scaling in
-/// between.
-pub(crate) const OFFSET: u8 = 2;
 
 /// The guest register a record answers through.
 ///
@@ -917,13 +901,6 @@ pub(crate) const STEP_REGISTERS: usize = 3;
 /// exactly this value, so a guest reading the register back sees one of two
 /// values rather than one of `2^64`.
 pub(crate) const TRUE: u64 = 1;
-
-/// The guest register one copied or stored word passes through.
-///
-/// A copy loads into this register and stores out of it, so it is the single
-/// point where the moved bytes are live. Naming it once keeps the load and
-/// the store of a copy from having to agree by coincidence.
-pub(crate) const VALUE: u8 = 4;
 
 /// Holds the linear extent, the guest page and the stack base to one
 /// arithmetic: the extent is exactly the whole run of pages below the stack.

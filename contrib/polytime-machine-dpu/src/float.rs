@@ -28,10 +28,10 @@
 //!   answers false.
 //! * `mi` is `N == 1`, which unordered does not satisfy, so it is the ordered
 //!   less-than the format means.
-//! * `ls` is `C == 0 || Z == 1`, which unordered does not satisfy, so it is
-//!   the ordered less-or-equal.
-//! * `ne` is `Z == 0`, which unordered *does* satisfy, so it is the
-//!   unordered not-equal [`Opcode::Fneq32`] means.
+//! * `ls` is `C == 0 || Z == 1`, which unordered does not satisfy, so it is the
+//!   ordered less-or-equal.
+//! * `ne` is `Z == 0`, which unordered *does* satisfy, so it is the unordered
+//!   not-equal [`Opcode::Fneq32`] means.
 //!
 //! Every line of that was run rather than reasoned: the obvious `lt` and `le`
 //! are the wrong instructions, an assembler takes all six alike, and only

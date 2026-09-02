@@ -935,13 +935,7 @@ where
 
     let mut arriving = Vec::new();
     let mut leaving = Vec::new();
-    self::liveness(
-        bodies,
-        scratch,
-        M::REGISTERS,
-        &mut arriving,
-        &mut leaving,
-    )?;
+    self::liveness(bodies, scratch, M::REGISTERS, &mut arriving, &mut leaving)?;
 
     machine.open(body.record)?;
     let mut directives = 0_u32;
@@ -960,8 +954,7 @@ where
             machine.emit_label(ordinal)?;
             directives += 1;
         }
-        machine
-            .live(leaving.get(position).copied().unwrap_or(EVERY_REGISTER));
+        machine.live(leaving.get(position).copied().unwrap_or(EVERY_REGISTER));
         let operation = u32::from(step.opcode.tag());
         match shape {
             Shape::Folded => {}
@@ -1185,16 +1178,16 @@ const LIVENESS_ROUNDS: usize = 64;
 ///   these two is worth the most and needs the answer to one question: which
 ///   registers a stopped body's caller is entitled to read.
 /// * [`Shape::Refused`] ends a body the same way a trap does.
-/// * [`Shape::Call`], [`Shape::CallIndirect`] and [`Shape::HostCall`] leave
-///   the body. What the entered side reads is its own business and no part of
-///   this plan, so the file is current before every one of them.
-/// * [`Shape::FrameOpen`] and [`Shape::FrameClose`] move the callee-saved
-///   bank between the file and the frame. The set they move is carried as a
-///   bit set the machine expands, so naming it here would be a second
-///   statement of a layout only the machine holds.
-/// * [`Shape::Table`] transfers to arms this walk would have to resolve one
-///   by one. Every other transfer is resolved below; a table is left out
-///   because nothing measured yet reaches one.
+/// * [`Shape::Call`], [`Shape::CallIndirect`] and [`Shape::HostCall`] leave the
+///   body. What the entered side reads is its own business and no part of this
+///   plan, so the file is current before every one of them.
+/// * [`Shape::FrameOpen`] and [`Shape::FrameClose`] move the callee-saved bank
+///   between the file and the frame. The set they move is carried as a bit set
+///   the machine expands, so naming it here would be a second statement of a
+///   layout only the machine holds.
+/// * [`Shape::Table`] transfers to arms this walk would have to resolve one by
+///   one. Every other transfer is resolved below; a table is left out because
+///   nothing measured yet reaches one.
 /// * [`Shape::Atomic`], [`Shape::Fence`], [`Shape::MultiplyWide`] and
 ///   [`Shape::AddWide`] name registers in slots whose direction this walk has
 ///   no separate statement of. Each is one reading of `banks` away from being

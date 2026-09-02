@@ -144,10 +144,7 @@ impl Error {
     /// names the branch that answered rather than the helper every branch
     /// shares.
     #[inline]
-    pub const fn from_origin(
-        self,
-        origin: &'static Location<'static>,
-    ) -> Self {
+    pub const fn from_origin(self, origin: &'static Location<'static>) -> Self {
         Self {
             origin: Some(origin),
             ..self
@@ -207,9 +204,7 @@ impl From<Error> for ::wasm_direct_core::error::Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match (self.function, self.pc) {
-            (None, _) => {
-                write!(f, "PolyASM {:?} in this module", self.kind)?
-            }
+            (None, _) => write!(f, "PolyASM {:?} in this module", self.kind)?,
             (Some(record), None) => {
                 write!(f, "PolyASM {:?} in record {record}", self.kind)?
             }

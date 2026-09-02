@@ -104,8 +104,8 @@ use crate::{
         OP_I64_STORE, OP_I64_STORE8, OP_I64_STORE16, OP_I64_STORE32,
         OP_I64_SUB, OP_I64_TRUNC_F32_S, OP_I64_TRUNC_F32_U, OP_I64_TRUNC_F64_S,
         OP_I64_TRUNC_F64_U, OP_I64_XOR, OP_LOCAL_GET, OP_LOCAL_SET, OP_LOOP,
-        OP_PREFIX_MISC, OP_RETURN, OP_SELECT, OP_UNREACHABLE, PAGE_BYTES,
-        OP_PREFIX_VECTOR, REGISTER_BANKS_NARROW, REGISTER_BYTES,
+        OP_PREFIX_MISC, OP_PREFIX_VECTOR, OP_RETURN, OP_SELECT, OP_UNREACHABLE,
+        PAGE_BYTES, REGISTER_BANKS_NARROW, REGISTER_BYTES,
         SELECT_CONDITION_SLOT, SELECT_FALSE_SLOT, SELECT_TRUE_SLOT,
         SHUFFLE_LANE_BITS, SHUFFLE_LANES, SHUFFLE_REACH, SHUFFLE_RIGHT_SLOT,
         SIGN_SHIFT, SOURCE_SLOT, VECTOR_AND, VECTOR_BITMASK_BYTE, VECTOR_BYTES,
@@ -604,8 +604,7 @@ impl<
                 .union(Instructions::INTEGER_DIVIDE)
                 .union(Instructions::FLOATING)
                 .union(if self.options.simd {
-                    Instructions::VECTOR128
-                        .union(Instructions::VECTOR_BITMASK)
+                    Instructions::VECTOR128.union(Instructions::VECTOR_BITMASK)
                 } else {
                     Instructions::empty()
                 }),
@@ -995,9 +994,8 @@ impl<
         when_false: u8,
     ) -> Result<()> {
         self.assemble(|assembler| {
-            assembler.emit_select(
-                operation, into, condition, when_true, when_false,
-            )
+            assembler
+                .emit_select(operation, into, condition, when_true, when_false)
         })
     }
 
@@ -1685,9 +1683,7 @@ const fn vector(opcode: Opcode) -> Option<VectorRule> {
             VectorRule::shifted(VECTOR_SHIFT_RIGHT_UNSIGNED_BYTE)
         }
         Opcode::VectorSplat8X128 => VectorRule::splat(VECTOR_SPLAT_BYTE),
-        Opcode::VectorBitmask8X128 => {
-            VectorRule::bitmask(VECTOR_BITMASK_BYTE)
-        }
+        Opcode::VectorBitmask8X128 => VectorRule::bitmask(VECTOR_BITMASK_BYTE),
         _ => return None,
     })
 }

@@ -10,12 +10,13 @@
 //!
 //! # Two files and not one
 //!
-//! PolyASM has one floating-point bank ([`::polyasm_format::bank::Bank::Float`])
-//! holding one scalar of the opcode's own width. PTX has no such register: a
-//! `.f32` and a `.f64` are different declarations and an instruction takes the
-//! one its type suffix names. So an emitted body declares both files at the
-//! guest's width, `%f<N>` and `%fd<N>`, and guest float register `N` is
-//! `%fN` in a thirty-two-bit step and `%fdN` in a sixty-four-bit one.
+//! PolyASM has one floating-point bank
+//! ([`::polyasm_format::bank::Bank::Float`]) holding one scalar of the opcode's
+//! own width. PTX has no such register: a `.f32` and a `.f64` are different
+//! declarations and an instruction takes the one its type suffix names. So an
+//! emitted body declares both files at the guest's width, `%f<N>` and `%fd<N>`,
+//! and guest float register `N` is `%fN` in a thirty-two-bit step and `%fdN` in
+//! a sixty-four-bit one.
 //!
 //! Every floating-point opcode in the registry names its width except one.
 //! [`Opcode::Fmov`] is a copy and says nothing about what it copies, so it is

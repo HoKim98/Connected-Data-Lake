@@ -183,12 +183,16 @@ fn a_host_call_carries_the_relocation_the_loader_reads_it_through() {
         descriptor
             .params()
             .iter()
-            .map(|slot| slot.at(::polyasm_format::syscall::PointerWidth::Bits64))
+            .map(|slot| {
+                slot.at(::polyasm_format::syscall::PointerWidth::Bits64)
+            })
             .collect(),
         descriptor
             .returns()
             .iter()
-            .map(|slot| slot.at(::polyasm_format::syscall::PointerWidth::Bits64))
+            .map(|slot| {
+                slot.at(::polyasm_format::syscall::PointerWidth::Bits64)
+            })
             .collect(),
         ordinal,
     ));

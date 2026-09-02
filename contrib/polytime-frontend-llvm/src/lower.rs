@@ -1648,8 +1648,11 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let equal = if wide { Opcode::Feq64 } else { Opcode::Feq32 };
         let unequal = if wide { Opcode::Fneq64 } else { Opcode::Fneq32 };
         let below = if wide { Opcode::Flt64 } else { Opcode::Flt32 };
-        let at_or_below =
-            if wide { Opcode::Flteq64 } else { Opcode::Flteq32 };
+        let at_or_below = if wide {
+            Opcode::Flteq64
+        } else {
+            Opcode::Flteq32
+        };
         let plan = match predicate {
             FloatPredicate::OEQ => plan_of(Some((equal, false)), false, false),
             FloatPredicate::UNE => {
@@ -1701,8 +1704,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
                 let (first, second) =
                     if swap { (right, left) } else { (left, right) };
                 self.body.ternary(opcode, destination, first, second)?;
-                self.body
-                    .packed(Opcode::XBor32, destination, destination, held)?;
+                self.body.packed(
+                    Opcode::XBor32,
+                    destination,
+                    destination,
+                    held,
+                )?;
             }
             (None, Some(held)) => {
                 self.body.binary(Opcode::Xmov, destination, held)?;
@@ -3357,14 +3364,22 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let adding = stem == "sadd";
         let (arithmetic, exclusive, conjunction, select) = if wide {
             (
-                if adding { Opcode::Xadd64 } else { Opcode::Xsub64 },
+                if adding {
+                    Opcode::Xadd64
+                } else {
+                    Opcode::Xsub64
+                },
                 Opcode::XBxor64,
                 Opcode::XBand64,
                 Opcode::XSelect64,
             )
         } else {
             (
-                if adding { Opcode::Xadd32 } else { Opcode::Xsub32 },
+                if adding {
+                    Opcode::Xadd32
+                } else {
+                    Opcode::Xsub32
+                },
                 Opcode::XBxor32,
                 Opcode::XBand32,
                 Opcode::XSelect32,
@@ -3391,12 +3406,12 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
         let held = self.take()?;
         let bound = self.take()?;
         self.body.packed(arithmetic, raw, left, right)?;
-        let (first, second) =
-            if adding { (right, raw) } else { (right, left) };
+        let (first, second) = if adding { (right, raw) } else { (right, left) };
         self.body.packed(exclusive, held, left, raw)?;
         self.body.packed(exclusive, bound, first, second)?;
         self.body.packed(conjunction, held, held, bound)?;
-        self.body.packed_shift(unsigned_shift, flag, held, sign_shift)?;
+        self.body
+            .packed_shift(unsigned_shift, flag, held, sign_shift)?;
         self.body
             .packed_shift(signed_shift, bound, left, sign_shift)?;
         if wide {
@@ -3865,8 +3880,7 @@ impl<'a, 'ctx> Lowering<'a, 'ctx> {
             "umul" => self.overflowing(instruction, order, stem),
             "sadd" | "ssub" | "smul" => {
                 let tail = head.strip_prefix(stem);
-                if tail.is_some_and(|rest| rest.starts_with(".with.overflow"))
-                {
+                if tail.is_some_and(|rest| rest.starts_with(".with.overflow")) {
                     return self.overflowing(instruction, order, stem);
                 }
                 if stem != "smul"

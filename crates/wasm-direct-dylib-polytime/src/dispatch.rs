@@ -137,7 +137,6 @@ impl<const NAMED: u8> Operation<NAMED> {
     /// Nothing where the number names no registered operation, which is what
     /// refuses the call rather than reading an arity of zero for it.
     const ARITY: Option<usize> = syscall::arity(NAMED);
-
     /// Which operation of the closed table this is.
     const ID: Option<Id> = Id::from_byte(NAMED);
 }

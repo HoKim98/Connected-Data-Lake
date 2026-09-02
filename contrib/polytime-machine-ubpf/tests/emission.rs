@@ -916,7 +916,7 @@ fn a_conditional_move_runs_and_answers_the_side_its_whole_condition_names() {
 /// and the fixture runs both so neither path is only compiled.
 #[test]
 fn a_multiply_that_accumulates_into_its_own_answer_runs_and_so_does_one_that_does_not()
-{
+ {
     /// What the accumulator holds before the step.
     const HELD: u64 = 10;
     /// The left factor.
@@ -1027,7 +1027,8 @@ fn a_doubled_width_sum_carries_and_a_difference_borrows_while_they_accumulate()
 
     user.enter(0).expect("the record runs");
     let held = user.registers();
-    let summed = u128::from(FULL) + (u128::from(HIGH) << 64) + u128::from(ONE_AND_TWO);
+    let summed =
+        u128::from(FULL) + (u128::from(HIGH) << 64) + u128::from(ONE_AND_TWO);
     let differed =
         (u128::from(HIGH) << 64).wrapping_sub(u128::from(ONE_AND_TWO));
 
@@ -1101,7 +1102,8 @@ fn a_widening_multiply_runs_and_reads_the_sign_the_opcode_names() {
     user.enter(0).expect("the record runs");
     let held = user.registers();
     let unsigned = u128::from(LEFT) * u128::from(RIGHT);
-    let signed = i128::from(LEFT.cast_signed()) * i128::from(RIGHT.cast_signed());
+    let signed =
+        i128::from(LEFT.cast_signed()) * i128::from(RIGHT.cast_signed());
     let signed = signed.cast_unsigned();
 
     assert_eq!(

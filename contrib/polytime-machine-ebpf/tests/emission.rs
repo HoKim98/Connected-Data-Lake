@@ -1125,8 +1125,7 @@ fn the_verifier_refuses_a_frame_reached_past_the_stack_it_was_lent() {
 /// `Xconst64` beside them is what keeps the refusal from being a machine that
 /// declines every constant.
 #[test]
-fn a_step_naming_a_file_ebpf_has_not_got_is_refused_before_a_word_is_written()
-{
+fn a_step_naming_a_file_ebpf_has_not_got_is_refused_before_a_word_is_written() {
     let mut machine = narrow();
     Emitter::open(&mut machine, 0).expect("a record refused to open");
 
@@ -1191,9 +1190,8 @@ fn a_step_naming_a_file_ebpf_has_not_got_is_refused_before_a_word_is_written()
 /// is the only thing in this tree that says so.
 #[test]
 fn the_words_a_wide_step_becomes_are_words_the_kernel_verifier_admits() {
-    let mut machine = Box::new(BpfMachine::<6, 256>::new(
-        BpfMachineOptions::default(),
-    ));
+    let mut machine =
+        Box::new(BpfMachine::<6, 256>::new(BpfMachineOptions::default()));
     Emitter::open(&mut machine, 0).expect("a record refused to open");
     for register in 1..5 {
         Emitter::emit_const(&mut machine, tag(Opcode::Xconst64), register, 7)
@@ -1249,9 +1247,8 @@ fn the_words_a_wide_step_becomes_are_words_the_kernel_verifier_admits() {
 /// signature, exactly like a machine that had been finished.
 #[test]
 fn every_directive_the_trait_defaults_is_answered_in_this_targets_own_words() {
-    let mut machine = Box::new(BpfMachine::<6, 256>::new(
-        BpfMachineOptions::default(),
-    ));
+    let mut machine =
+        Box::new(BpfMachine::<6, 256>::new(BpfMachineOptions::default()));
     Emitter::open(&mut machine, 0).expect("a record refused to open");
 
     let shuffle = Emitter::emit_shuffle(
@@ -1269,8 +1266,14 @@ fn every_directive_the_trait_defaults_is_answered_in_this_targets_own_words() {
     );
     let select =
         Emitter::emit_select(&mut machine, tag(Opcode::XSelect64), 1, 2, 3, 4);
-    let accumulate =
-        Emitter::emit_multiply_add(&mut machine, tag(Opcode::Xmadd64), 1, 2, 3, 1);
+    let accumulate = Emitter::emit_multiply_add(
+        &mut machine,
+        tag(Opcode::Xmadd64),
+        1,
+        2,
+        3,
+        1,
+    );
     let sum = Emitter::emit_add_wide(
         &mut machine,
         tag(Opcode::Xadd128),
@@ -1300,7 +1303,10 @@ fn every_directive_the_trait_defaults_is_answered_in_this_targets_own_words() {
         "an eBPF `call` is a displacement inside one program, and the helper \
          table it reaches out through belongs to the running kernel"
     );
-    assert!(select.is_ok(), "a conditional move is a jump over one answer");
+    assert!(
+        select.is_ok(),
+        "a conditional move is a jump over one answer"
+    );
     assert!(accumulate.is_ok(), "an accumulating multiply is written");
     assert!(sum.is_ok(), "a doubled-width sum is a jump over its carry");
     assert!(
