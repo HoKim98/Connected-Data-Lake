@@ -30,6 +30,7 @@
 //! of any machine drives the same work through each of them.
 
 #![feature(const_trait_impl)]
+#![feature(thread_local)]
 #![no_std]
 
 extern crate alloc;

@@ -11,4 +11,4 @@
 //! The module stands although it is empty because the workspace convention
 //! places every `static` in exactly one file per crate. A static that appears
 //! in this crate later appears here, so a reader looking for one never has to
-//! establish that the file was simply never written.
+//! ask whether the file simply goes unwritten.

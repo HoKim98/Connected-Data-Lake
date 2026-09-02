@@ -12,7 +12,7 @@ use wasm_direct_core::primitive::{
 ///
 /// Every interface symbol shares one shape: the guest's `Return` slot, the
 /// operation's own arguments, then a work identity telling the guest whether
-/// the result is already stored. Writing that shape once leaves the table
+/// the result is stored. Writing that shape once leaves the table
 /// below carrying only the two facts that actually vary, and the argument
 /// kinds are exactly what separates a guest offset from a plain scalar:
 ///
@@ -42,7 +42,7 @@ macro_rules! linked_calls {
                     // SAFETY: the arity and the scalar domain of every
                     // argument are validated against the closed numeric
                     // descriptor before this dispatch, so a slot declared
-                    // thirty-two bits wide holds a value the guest already
+                    // thirty-two bits wide holds a value the guest
                     // zero-extended and its upper half is clear, which is
                     // what makes the narrowing below exact. Each offset is
                     // resolved inside the fixed guest memory.
@@ -184,7 +184,7 @@ impl CoreAbi for LinkedCoreAbi {
     /// A work identity the guest holds is one this provider handed back from
     /// a link-stage call, so aborting, waking and reading it all address the
     /// same host work tree the operation is spawned onto. A nil identity is
-    /// the answer that says the result already reached the guest's slot.
+    /// the answer that says the result reached the guest's slot.
     fn call(
         &mut self,
         id: Id,

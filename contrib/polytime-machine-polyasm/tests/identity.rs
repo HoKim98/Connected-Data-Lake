@@ -33,7 +33,11 @@
 //! body for exactly that reason.
 
 use ::polyasm_format::{
-    decode_container, decode_sections, executable::Opcode, ir::Program,
+    bank::{Bank, banks},
+    decode_container, decode_sections,
+    executable::Opcode,
+    immediate::{Immediate, immediate},
+    ir::Program,
 };
 use ::polytime_core::portable::abi::REGISTER_SET_WIDTH;
 use ::polytime_core::portable::{
@@ -311,4 +315,112 @@ fn the_round_trip_keeps_the_bits_a_float_constant_was_given() {
 
     assert_eq!(constant.regs[0], 2);
     assert_eq!(f64::from_bits(i64::cast_unsigned(constant.immediate)), 1.5);
+}
+
+/// What each directive in [`body`] places, and into which file.
+///
+/// The fixture's own statement of intent, written by hand: the opcode, the
+/// bank its registers name, how many slots it names, and how its immediate
+/// reaches its width. Nothing here is read from the registry, which is the
+/// point of the assertion below, and a table filled in from the registry
+/// would agree with the registry whatever either of them said.
+const INTENDED: [(Opcode, Option<Bank>, usize, Option<Immediate>); 6] = [
+    (Opcode::Xconst64, Some(Bank::Integer), 1, Some(Immediate::Signed)),
+    (Opcode::FConst64, Some(Bank::Float), 1, Some(Immediate::Unsigned)),
+    (Opcode::Xmov, Some(Bank::Integer), 2, None),
+    (Opcode::Fmov, Some(Bank::Float), 2, None),
+    (Opcode::Xadd64, Some(Bank::Integer), 3, None),
+    (Opcode::Ret, None, 0, None),
+];
+
+/// The file this crate wrote names the bank each directive placed into.
+///
+/// The claim the byte comparison cannot make. A round trip compares an
+/// emitter against itself: a machine that read an opcode tag as a family
+/// writes the wrong instruction on both sides of the trip and the two files
+/// match. `FConst64` and `Vconst128` both place one constant into one
+/// register and both carry an unsigned immediate, so swapping them leaves
+/// every byte assertion in this file satisfied and changes which register
+/// file the guest's value lands in.
+///
+/// What tells them apart is the registry, which answers `floats(1)` for one
+/// and `vectors(1)` for the other. So the file is decoded, each opcode is
+/// asked what it names, and the answer is held against what the fixture set
+/// out to write.
+#[test]
+fn the_file_names_the_bank_each_directive_placed_into() {
+    let program = loaded(&written());
+    let held = steps(&program, 0);
+    assert_eq!(
+        held.len(),
+        INTENDED.len(),
+        "the file holds a different number of instructions than the fixture \
+         directed"
+    );
+
+    for (step, (opcode, bank, named, carried)) in held.iter().zip(INTENDED) {
+        assert_eq!(
+            step.opcode, opcode,
+            "the file spells an instruction the fixture did not direct"
+        );
+
+        let slots = banks(step.opcode);
+        let declared: Vec<Bank> =
+            slots.slots().iter().flatten().copied().collect();
+        assert_eq!(
+            declared.len(),
+            named,
+            "{opcode:?} names {} registers where the fixture placed {named}",
+            declared.len()
+        );
+        for held_bank in &declared {
+            assert_eq!(
+                Some(*held_bank),
+                bank,
+                "{opcode:?} names the {held_bank:?} file where the fixture \
+                 placed into {bank:?}, so the value reaches a register file \
+                 the directive did not name"
+            );
+        }
+
+        assert_eq!(
+            immediate(step.opcode),
+            carried,
+            "{opcode:?} carries a different immediate rule than the fixture \
+             wrote it under, so a value the guest reads back is filled above \
+             its field the other way"
+        );
+    }
+}
+
+/// A slot the registry names no register in carries no register.
+///
+/// The other half of what the registry answers. `Banks` says which of the
+/// six slots hold register numbers, and the ones it leaves empty are not
+/// registers at all: a `PackedU6` shift carries its amount in the third slot
+/// as a number, and an instruction naming two registers leaves four slots
+/// unused. An emitter that wrote a live register number into one of those
+/// would hand a decoder a number to read as a register, and every byte
+/// assertion in this file would still hold.
+#[test]
+fn a_slot_the_registry_names_no_register_in_carries_none() {
+    let program = loaded(&written());
+
+    for step in steps(&program, 0) {
+        let slots = banks(step.opcode);
+        for (at, (held, declared)) in
+            step.regs.iter().zip(slots.slots()).enumerate()
+        {
+            if declared.is_none() {
+                assert_eq!(
+                    *held,
+                    0,
+                    "{:?} leaves slot {at} naming no register and the file \
+                     carries {held} there, which a reader that trusted the \
+                     slot count would read as a register",
+                    step.opcode
+                );
+            }
+        }
+    }
 }

@@ -53,8 +53,8 @@ use ::polytime_core::portable::decode::MemoryHelper;
 use ::polytime_core::{
     Result,
     capability::{
-        Arch, Cache, Capabilities, Endian, Ground, Instructions, Ordering,
-        Windows,
+        Arch, Cache, Capabilities, Context, Endian, Ground, Instructions,
+        Ordering, Windows,
     },
     environment::Environment,
     machine::{Emitter, Machine},
@@ -521,6 +521,7 @@ impl<
             timing: None,
             instruction_limit: None,
             bounded_loops: false,
+            context: Context::None,
             requires: &[],
             design: None,
             windows: Windows {

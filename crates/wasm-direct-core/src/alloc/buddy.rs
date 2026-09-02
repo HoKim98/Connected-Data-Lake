@@ -200,7 +200,7 @@ mod tests {
         expected = "assertion failed: size > 0 && size.is_power_of_two()"
     )]
     #[test]
-    fn block_order_non_power_of_two_rounds_up() {
+    fn block_order_refuses_a_non_power_of_two() {
         let _ = block_order(3);
     }
 

@@ -52,11 +52,13 @@ use crate::{
         INDEX_ADDRESS_OFFSET, INDEX_ALIGNMENT, INDEX_ENTRY_BYTES, INDEX_SYMBOL,
         INDIRECT_SYMBOL, LINEAR_MEMORY_BASE_SYMBOL, LINKER_ARGUMENTS,
         LINKER_PROGRAM, MANIFEST_ALIGNMENT, MANIFEST_LENGTH_KIND,
-        MANIFEST_POINTER_KIND, MANIFEST_SYMBOL_PREFIX, OBJECT_EXTENSION,
+        DISPATCH_TABLE_SYMBOL, MANIFEST_POINTER_KIND, MANIFEST_SYMBOL_PREFIX,
+        OBJECT_EXTENSION,
         RECORD_SYMBOL_PREFIX, REFUSE_FIRST, REFUSE_SECOND, REFUSED_SYMBOL,
         REGISTER_FILE_ALIGNMENT, REGISTER_FILE_SYMBOL, RELOCATION_ABSOLUTE,
-        RELOCATION_ENTERED, RELOCATION_GOT_RELATIVE, RELOCATION_RELATIVE,
-        RETURN_FRAME, RETURN_TO_CALLER, SYMBOL_SEPARATOR, TEXT_ALIGNMENT,
+        RELOCATION_ENTERED, RELOCATION_RELATIVE,
+        RELOCATION_TLS_GENERAL_DYNAMIC, RETURN_FRAME, RETURN_TO_CALLER,
+        SYMBOL_SEPARATOR, TEXT_ALIGNMENT, TLS_RESOLVER_SYMBOL,
     },
     stub::{Patch, Reach, Stub},
 };
@@ -100,7 +102,7 @@ pub(crate) struct Image<'a> {
 /// Writes one compiled image out as a shared object.
 ///
 /// The order is the one the object writer requires: a relocation may only name
-/// a symbol that is already defined, so every body, every stub and the register
+/// a symbol that stands defined, so every body, every stub and the register
 /// file are laid down before the first call site is bound.
 #[::tracing::instrument(
     name = "polytime_write_object",
@@ -254,27 +256,44 @@ pub(crate) fn write(
     }
 
     let data = object.section_id(StandardSection::Data);
+    // The register file is one per thread. Two guests entered at once through
+    // one file would write each other's banks and the guest stack pointer they
+    // share from the first instruction on, so the file lives in thread storage
+    // and the loader answers its address in the calling thread.
     let file = object.add_symbol(Symbol {
         name: REGISTER_FILE_SYMBOL.as_bytes().to_vec(),
         value: 0,
         size: 0,
-        kind: SymbolKind::Data,
+        kind: SymbolKind::Tls,
         scope: SymbolScope::Dynamic,
         weak: false,
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    let stood = object.add_symbol_data(
-        file,
-        data,
-        &vec![0_u8; self::register_file_bytes(image.options)?],
-        REGISTER_FILE_ALIGNMENT,
-    );
+    let thread = object.section_id(StandardSection::UninitializedTls);
+    let Some(width) = u64::try_from_usize(self::register_file_bytes(
+        image.options,
+    )?) else {
+        bail!(InvalidData, "a register file wider than this host addresses")
+    };
+    object.add_symbol_bss(file, thread, width, REGISTER_FILE_ALIGNMENT);
+
+    let resolver = object.add_symbol(Symbol {
+        name: TLS_RESOLVER_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Text,
+        scope: SymbolScope::Dynamic,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+
     let memory = object.add_symbol(Symbol {
         name: LINEAR_MEMORY_BASE_SYMBOL.as_bytes().to_vec(),
         value: 0,
         size: 0,
-        kind: SymbolKind::Data,
+        kind: SymbolKind::Tls,
         scope: SymbolScope::Dynamic,
         weak: false,
         section: SymbolSection::Undefined,
@@ -290,12 +309,33 @@ pub(crate) fn write(
         section: SymbolSection::Undefined,
         flags: SymbolFlags::None,
     });
-    for (slot, symbol) in [
-        (image.options.host_dispatch_slot, host),
-        (image.options.indirect_dispatch_slot, dispatcher),
-    ] {
-        let Some(offset) = self::slot_offset(stood, slot) else {
-            bail!(InvalidData, "a dispatch slot past the register file")
+
+    // Both dispatch pointers name code, and code stands at one address for the
+    // whole process, so one pair serves every thread and each entry carries it
+    // into that thread's own file.
+    let pair = object.add_symbol(Symbol {
+        name: DISPATCH_TABLE_SYMBOL.as_bytes().to_vec(),
+        value: 0,
+        size: 0,
+        kind: SymbolKind::Data,
+        scope: SymbolScope::Compilation,
+        weak: false,
+        section: SymbolSection::Undefined,
+        flags: SymbolFlags::None,
+    });
+    let word = u64::from(WORD_BYTES);
+    let stood = object.add_symbol_data(
+        pair,
+        data,
+        &vec![0_u8; usize::from(WORD_BYTES) * 2],
+        REGISTER_FILE_ALIGNMENT,
+    );
+    for (index, symbol) in [host, dispatcher].into_iter().enumerate() {
+        let Some(offset) = u64::try_from_usize(index)
+            .and_then(|index| index.checked_mul(word))
+            .and_then(|at| stood.checked_add(at))
+        else {
+            bail!(InvalidData, "a dispatch pair past the data it sits in")
         };
         self::bind(&mut object, data, offset, symbol, RELOCATION_ABSOLUTE, 0)?;
     }
@@ -405,6 +445,8 @@ pub(crate) fn write(
                 refusal,
                 file,
                 memory,
+                resolver,
+                pair,
             )?;
         }
     }
@@ -471,12 +513,6 @@ fn named(work: &Work) -> Option<(&str, &str)> {
         .ok()?
         .split_once(SYMBOL_SEPARATOR)?;
     (!namespace.is_empty() && !name.is_empty()).then_some((namespace, name))
-}
-
-/// Answers where one slot of a placed register file sits in its section.
-#[inline]
-fn slot_offset(base: u64, slot: u32) -> Option<u64> {
-    base.checked_add(u64::from(slot).checked_mul(u64::from(WORD_BYTES))?)
 }
 
 /// Answers how many bytes one guest register file occupies.
@@ -623,17 +659,31 @@ fn patch(
     refusal: SymbolId,
     file: SymbolId,
     memory: SymbolId,
+    resolver: SymbolId,
+    pair: SymbolId,
 ) -> Result<()> {
     for &Patch { offset, reach } in &stub.patches {
         let Some(at) = base.checked_add(offset) else {
             bail!(InvalidData, "an entry point reaches past its own section")
         };
+        let mut addend = CALL_DISPLACEMENT;
         let (symbol, kind) = match reach {
-            Reach::File => (file, RELOCATION_RELATIVE),
+            Reach::File => (file, RELOCATION_TLS_GENERAL_DYNAMIC),
+            Reach::Resolver => (resolver, RELOCATION_ENTERED),
+            Reach::Dispatch(index) => {
+                let Some(shifted) = i64::from(index)
+                    .checked_mul(i64::from(WORD_BYTES))
+                    .and_then(|at| addend.checked_add(at))
+                else {
+                    bail!(InvalidData, "a dispatch word past the pair")
+                };
+                addend = shifted;
+                (pair, RELOCATION_RELATIVE)
+            }
             Reach::Manifest => {
                 bail!(InvalidData, "an entry point reaches a manifest")
             }
-            Reach::MemoryBase => (memory, RELOCATION_GOT_RELATIVE),
+            Reach::MemoryBase => (memory, RELOCATION_TLS_GENERAL_DYNAMIC),
             Reach::Index => {
                 bail!(InvalidData, "an entry point reaches the record index")
             }
@@ -642,7 +692,7 @@ fn patch(
                 RELOCATION_ENTERED,
             ),
         };
-        self::bind(object, section, at, symbol, kind, CALL_DISPLACEMENT)?;
+        self::bind(object, section, at, symbol, kind, addend)?;
     }
     Ok(())
 }

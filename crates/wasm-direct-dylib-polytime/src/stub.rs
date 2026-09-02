@@ -55,12 +55,20 @@ use crate::consts::{
 /// Two, because a stub addresses exactly two things it cannot see: the one
 /// register file every body of this image is entered with, and the body of a
 /// record. Everything else a stub names (a guest register slot, the base of
-/// linear memory, a status word) is a number this crate already knows and
+/// linear memory, a status word) is a number this crate knows and
 /// writes straight into the instruction.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Reach {
-    /// The guest register file, addressed relative to the next instruction.
+    /// The descriptor of the guest register file, which is one per thread.
     File,
+    /// The resolver that turns a thread-local descriptor into an address.
+    Resolver,
+    /// One word of the pair of dispatch pointers, which is one per process.
+    ///
+    /// The word is named by its place in the pair, because a relocation names
+    /// a symbol and the pair is one symbol: which of its two words an
+    /// instruction reads is the distance added to it.
+    Dispatch(u8),
     /// The bytes of one work's manifest.
     Manifest,
     /// The global-offset entry holding the base of the guest's memory.
@@ -299,30 +307,87 @@ impl Stub {
         self.code.extend_from_slice(&0_i32.to_le_bytes());
     }
 
-    /// Reads one word through a global-offset entry into a host register.
+    /// Names one thread-local and calls the loader to place it.
     ///
-    /// The field is left empty and a [`Patch`] records where it sits, exactly
-    /// as [`Self::address_symbol`] does. What differs is that this reaches a
-    /// symbol another binary defines, so what the loader writes into the entry
-    /// is the symbol's address, and a distance is what the linker writes for a
-    /// symbol of this object.
-    fn address_symbol_indirect(&mut self, into: u8, reach: Reach) {
-        self.prefix(true, into, 0, 0);
-        self.code.push(0x8b);
-        self.operands(MODRM_INDEXED, into, MODRM_RELATIVE);
+    /// A module opened after the program starts reaches a thread-local through
+    /// a descriptor and a call, which is the one sequence such a module may
+    /// use: the address a thread-local stands at is the calling thread's, and
+    /// no distance the linker writes can name it. The answer arrives in
+    /// [`SCRATCH`].
+    ///
+    /// Sixteen bytes in the shape the loader expects, with the two prefixes
+    /// that make it that shape rather than two ordinary instructions.
+    fn resolve_thread_local(&mut self, reach: Reach) {
+        self.code.extend_from_slice(&[0x66, 0x48, 0x8d, 0x3d]);
         self.patches.push(Patch {
             offset: self.here(),
             reach,
         });
         self.code.extend_from_slice(&0_i32.to_le_bytes());
+        self.code.extend_from_slice(&[0x66, 0x66, 0x48, 0xe8]);
+        self.patches.push(Patch {
+            offset: self.here(),
+            reach: Reach::Resolver,
+        });
+        self.code.extend_from_slice(&0_i32.to_le_bytes());
     }
 
-    /// Replaces an address in a host register with the word it points at.
-    #[inline]
-    fn dereference(&mut self, register: u8) {
-        self.prefix(true, register, 0, register);
+    /// Carries the process's two dispatch pointers into this thread's file.
+    ///
+    /// The file a thread is entered with begins as zeroes, so the two
+    /// addresses a body reaches a host operation and a computed call through
+    /// are placed on every entry. They come from one pair of words the loader
+    /// filled, because both name code and code stands at one address for the
+    /// whole process.
+    fn load_dispatch(&mut self, options: NativeMachineOptions) -> Result<()> {
+        for (slot, index) in [
+            (options.host_dispatch_slot, 0),
+            (options.indirect_dispatch_slot, 1),
+        ] {
+            self.read_dispatch(index);
+            self.store_slot(slot, SCRATCH)?;
+        }
+        Ok(())
+    }
+
+    /// Reads one word of the process's dispatch pair into [`SCRATCH`].
+    fn read_dispatch(&mut self, index: u8) {
+        self.prefix(true, SCRATCH, 0, 0);
         self.code.push(0x8b);
-        self.operands(MODRM_INDEXED, register, register);
+        self.operands(MODRM_INDEXED, SCRATCH, MODRM_RELATIVE);
+        self.patches.push(Patch {
+            offset: self.here(),
+            reach: Reach::Dispatch(index),
+        });
+        self.code.extend_from_slice(&0_i32.to_le_bytes());
+    }
+
+    /// Writes one host register into a slot of the file by its number.
+    fn store_slot(&mut self, slot: u32, from: u8) -> Result<()> {
+        let Some(displacement) = slot
+            .try_to_i32()
+            .and_then(|slot| slot.checked_mul(i32::from(WORD_BYTES)))
+        else {
+            bail!(InvalidInput, "a file slot no displacement reaches")
+        };
+        self.prefix(true, from, 0, FILE);
+        self.code.push(0x89);
+        self.operands(MODRM_WIDE, from, FILE);
+        self.code.extend_from_slice(&displacement.to_le_bytes());
+        Ok(())
+    }
+
+    /// Reads the word one host register points at into another.
+    ///
+    /// A one-byte displacement of zero rather than none, because the form with
+    /// no displacement spells something else for two of the sixteen registers
+    /// and the caller chooses which register carries the address.
+    #[inline]
+    fn read_through(&mut self, into: u8, from: u8) {
+        self.prefix(true, into, 0, from);
+        self.code.push(0x8b);
+        self.operands(MODRM_SHORT, into, from);
+        self.code.push(0);
     }
 
     /// Compares two host registers.
@@ -493,9 +558,9 @@ pub(crate) fn manifest_pointer() -> Stub {
 
 /// Emits the reader that answers how long one work's manifest is.
 ///
-/// The length is a number this crate already knows, so it is placed rather
+/// The length is a number this crate knows, so it is placed and not
 /// than read from anywhere: a length fetched through a symbol would be a
-/// second copy of a fact the manifest's own bytes already fix.
+/// second copy of a fact the manifest's own bytes fix.
 pub(crate) fn manifest_length(bytes: u32) -> Stub {
     let mut stub = Stub::default();
     stub.place(SCRATCH, bytes);
@@ -586,7 +651,7 @@ pub(crate) fn indirect(
 /// one role. [`Role::Alloc`] has to place the guest's own layout record
 /// somewhere the guest can write it before it can ask the work to allocate
 /// itself, and that somewhere is the guest heap; every other role is handed a
-/// pointer that already exists.
+/// pointer that stands.
 pub(crate) fn entry(
     role: Role,
     record: u32,
@@ -610,14 +675,23 @@ pub(crate) fn entry(
     stub.push(ENTRY_SAVED_SCRATCH);
     stub.push(ENTRY_SAVED_FRAME);
     stub.copy(ENTRY_SAVED_ARGUMENT, FILE);
-    stub.address_symbol(FILE, Reach::File);
-    // The base of the guest's memory is the host's to choose, so it is read
-    // and not written in: the first instruction reaches the entry the loader
-    // filled with the symbol's address, and the second reads the address the
-    // host mapped at. A number placed here instead would be this binary's
-    // promise about another binary's mapping.
-    stub.address_symbol_indirect(MEMORY, Reach::MemoryBase);
-    stub.dereference(MEMORY);
+    // The register file is one per thread, so its address is the calling
+    // thread's and the loader answers it. Two guests running at once would
+    // otherwise enter through one file and write each other's registers, the
+    // guest stack pointer among them, from the first instruction on.
+    // The base of the guest's memory is the mapping this thread made, so the
+    // loader answers where that thread's word stands. Its address is kept in a
+    // callee-saved register across the second resolution, because the resolver
+    // is a call and every caller-saved register is its to use.
+    stub.resolve_thread_local(Reach::MemoryBase);
+    stub.copy(ENTRY_SAVED_SCRATCH, SCRATCH);
+    stub.resolve_thread_local(Reach::File);
+    stub.copy(FILE, SCRATCH);
+    stub.read_through(MEMORY, ENTRY_SAVED_SCRATCH);
+    // The two dispatch pointers reach code, and code stands at one address for
+    // every thread, so they are one per process and each entry carries them
+    // into the thread's own file.
+    stub.load_dispatch(options)?;
     stub.place(SCRATCH, stack);
     stub.store_register(GUEST_STACK_POINTER, SCRATCH);
 
@@ -741,19 +815,33 @@ mod tests {
         for role in ::polyasm_format::work::Work::roles() {
             let stub = entry(role, 7, 9, 0xffff_0000, options)
                 .expect("the roles are all spelled");
+            // Both thread-local reads come before anything else, because the
+            // resolver is a call and the registers a body is entered with are
+            // its to clobber.
             assert_eq!(
-                stub.patches.first().map(|patch| patch.reach),
-                Some(Reach::File)
+                stub.patches
+                    .iter()
+                    .take(4)
+                    .map(|patch| patch.reach)
+                    .collect::<Vec<Reach>>(),
+                [
+                    Reach::MemoryBase,
+                    Reach::Resolver,
+                    Reach::File,
+                    Reach::Resolver,
+                ],
             );
             let records: Vec<u32> = stub
                 .patches
                 .iter()
                 .filter_map(|patch| match patch.reach {
                     Reach::Record(record) => Some(record),
-                    Reach::File
+                    Reach::Dispatch(_)
+                    | Reach::File
                     | Reach::Index
                     | Reach::Manifest
-                    | Reach::MemoryBase => None,
+                    | Reach::MemoryBase
+                    | Reach::Resolver => None,
                 })
                 .collect();
             let wanted: Vec<u32> = match role {

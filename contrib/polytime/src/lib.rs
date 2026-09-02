@@ -25,7 +25,7 @@
 //! `Runtime::default()` is the baseline that moves nothing and checks nothing,
 //! the measurement every other combination has to beat. Building up from it is
 //! [`Runtime::with_frontend`] and its three siblings, each of which answers a
-//! `Runtime` of a *different type*: the combination is not a field that was
+//! `Runtime` of a *different type*: the combination is not a field to
 //! set, it is the type the compiler now holds, and a combination that does not
 //! fit together fails to compile rather than failing to run.
 //!
@@ -91,8 +91,8 @@ use ::polytime_core::{
 /// translates nothing, checks nothing, reaches nothing and moves no record
 /// off the default machine. That is a runnable baseline and not an error
 /// state, which is what lets a caller assemble a combination one
-/// [`Runtime::with_frontend`] at a time from something that already
-/// type-checks.
+/// [`Runtime::with_frontend`] at a time from something that
+/// type-checks on its own.
 ///
 /// `Copy` and `Clone` are derived because a combination is a description and
 /// not a resource: nothing here owns a buffer, a mapping or a file, so
@@ -159,7 +159,7 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
     /// program counter belongs), so a walk over it reaches nothing a real
     ///
     /// It is a method of `Runtime` and not a free function because reading a
-    /// `.poly` is the whole of what this crate was asked to do. It carries no
+    /// `.poly` is the whole of what this crate does. It carries no
     /// bound on the four boundaries, since a container is a container before
     /// any of them is chosen: a caller may read an image to inspect it and
     /// never reach it at all.
@@ -203,7 +203,7 @@ impl<F, G, B, L> Runtime<F, G, B, L> {
     /// Answers the same combination with a different execution strategy.
     ///
     /// The answer is a `Runtime` of a different type, which is the point: a
-    /// strategy is not a field that was reassigned, it is part of the name of
+    /// strategy is not a field to reassign, it is part of the name of
     /// the combination, so swapping it renames the whole thing and the
     /// compiler rechecks that the four still fit together.
     #[inline]
@@ -283,7 +283,7 @@ where
 
     /// Makes whatever `reach` names runnable on one machine.
     ///
-    /// The IR is taken already translated and already rewritten, because a
+    /// The IR is taken translated and rewritten, because a
     /// caller that reaches record by record (which is what a lazy backend is)
     /// must not retranslate the program on every entry. [`Runtime::run`] is the
     /// whole path for a caller that enters once.
@@ -479,7 +479,7 @@ impl RuntimeImage {
     /// Answers every byte range of the image a store may not write.
     ///
     /// Borrowed from the linker's answer, which is the only place that knows:
-    /// read-only-ness is a property of the section a datum was laid out from
+    /// read-only-ness is a property of the section a datum belongs to
     /// and is lost once the image is one flat vector.
     #[inline]
     pub fn read_only(&self) -> &[::core::ops::Range<usize>] {
@@ -499,7 +499,7 @@ impl RuntimeImage {
 
 /// The refusal this crate raises where a container does not hold together.
 ///
-/// It carries no record and no program counter because nothing has been
+/// It carries no record and no program counter because no body is
 /// entered yet: a container that does not decode fails before any body has a
 /// counter to name, and inventing one would put a location in a report that
 /// no instruction ever occupied.
@@ -616,7 +616,7 @@ where
     /// Answers this module bound to a host that serves every import.
     ///
     /// The check is here and not at the call, because a guest that reaches an
-    /// unserved operation has already run part of itself: refusing at binding
+    /// unserved operation runs part of itself first: refusing at binding
     /// time is what makes "this host serves this module" a fact the type
     /// carries, with no hope left for each call to test.
     pub fn with_host<T>(self, host: T) -> PortableResult<RuntimeWorkModule<T>>
@@ -716,7 +716,7 @@ where
     ///
     /// The allocation is made here and never grown, because the guest
     /// addresses it by offset from a fixed base: a memory that moved would
-    /// invalidate every pointer the guest already holds.
+    /// invalidate every pointer the guest holds.
     pub fn instantiate(&self) -> PortableResult<RuntimeWork<H>> {
         let instance =
             RuntimeInstance::new(self.image.clone(), self.host.clone())?;
@@ -742,8 +742,8 @@ struct RuntimeInstance<H> {
     /// The backend every record of this instance is entered through.
     ///
     /// Held rather than named at the call, because which backend ran a guest
-    /// is a property of the instance: a work whose start role was stepped and
-    /// whose poll role was compiled would report two lanes under one name.
+    /// is a property of the instance: a work whose start role steps and
+    /// whose poll role compiles reports two lanes under one name.
     #[cfg(feature = "runtime-interpreter")]
     backend: ::polytime_backend_interpret::InterpretBackend,
 
@@ -777,8 +777,8 @@ where
     ///
     /// The allocation is exactly the pages the header asks for, because
     /// [`::polytime_machine_host::fixed::MemoryLayout`] refuses an allocation
-    /// that is not: a guest whose memory is larger than it declared would
-    /// address bytes its own bounds checks were computed without.
+    /// that is not: a guest whose memory is larger than it declares
+    /// addresses bytes its own bounds checks leave out.
     fn new(
         image: ::alloc::sync::Arc<RuntimeImage>,
         host: H,
@@ -872,7 +872,7 @@ where
     ///
     /// The refusal is the whole of what the absent feature costs: a module
     /// still decodes, a manifest still reads, and only entering a body says
-    /// that the lane it needs was never built.
+    /// that the lane it needs is absent.
     #[cfg(not(feature = "runtime-interpreter"))]
     fn invoke_record(
         &mut self,
@@ -930,7 +930,7 @@ pub struct RuntimeWork<H>
 where
     H: ::polytime_machine_host::Host + ::polytime_machine_host::PortableHost,
 {
-    /// Whether the guest's deallocate role has already been run.
+    /// Whether the guest's deallocate role is run.
     ///
     /// A guest that deallocated twice would return one allocation to its own
     /// allocator twice, so this is remembered rather than re-derived.
@@ -939,11 +939,11 @@ where
     /// The record the guest's own allocator answers an allocation from.
     heap_alloc: u32,
 
-    /// Whether the host has been told the work is over.
+    /// Whether the host holds word that the work is over.
     ///
-    /// A provider that has been finalised has given up its authority over the
-    /// guest's memory, and telling it twice would be a second revocation of
-    /// something it no longer holds.
+    /// A finalised provider gives up its authority over the
+    /// guest's memory, and telling it twice is a second revocation of
+    /// something outside its hold.
     host_finalized: bool,
 
     /// The guest running this work.
@@ -1057,7 +1057,7 @@ where
     /// cannot ask the guest for a block that does not hold it. The answer is
     /// the guest address and the host pointer together, because the guest
     /// stores the first and the host writes through the second, and reading
-    /// one back from the other would repeat the resolution this already did.
+    /// one back from the other would repeat the resolution this one makes.
     pub fn alloc_uninit<V>(&mut self) -> PortableResult<(u32, *mut V)> {
         let size = u32::try_from(::core::mem::size_of::<V>())
             .map_err(|_| refusal(ErrorKind::NumericOverflow))?;
@@ -1131,11 +1131,11 @@ where
         unsafe { self.layout.params_unchecked(self.state_phy) }
     }
 
-    /// Drives one already-started future one step further.
+    /// Drives one started future one step further.
     ///
     /// A poll before a start traps rather than starting for the caller: a
-    /// future that was polled without being started is a caller's error, and
-    /// starting it here would hide which of the two ran.
+    /// future polled without being started is a caller's error, and
+    /// starting it here hides which of the two runs.
     pub fn poll(&mut self) -> ::wasm_direct_core::dylib::abi::GuestPoll {
         match self.lifecycle {
             Lifecycle::Pending => self.enter(Role::Poll),
@@ -1155,14 +1155,14 @@ where
     /// Answers the host address of the guest's return slot.
     #[inline]
     pub fn ret(&self) -> *const ::core::ffi::c_void {
-        // SAFETY: as in `params`, the layout was validated against the whole
-        // state block before this work was answered to a caller.
+        // SAFETY: as in `params`, the layout holds against the whole
+        // state block, checked before this work reaches a caller.
         unsafe { self.layout.ret_unchecked(self.state_phy) }
     }
 
     /// Enters the future for the first time.
     ///
-    /// A start on a work that already finished starts it again, because a
+    /// A start on a work that reaches its end starts it again, because a
     /// ready future that is started once more is a new invocation of the same
     /// work; a start on one that is still pending answers pending without
     /// re-entering, because entering twice would run the body twice.
@@ -1286,7 +1286,7 @@ where
 /// Asks the guest's own allocator for one block, and resolves it.
 ///
 /// The guest allocates its own memory because only the guest knows where its
-/// allocator has already placed things; a host that carved the block out
+/// allocator places things; a host that carved the block out
 /// itself would hand back an address the guest believes is free.
 #[cfg(feature = "runtime-portable")]
 fn allocate<H>(
@@ -1481,7 +1481,7 @@ where
         Self::params(self)
     }
 
-    /// Drives one already-started future one step further.
+    /// Drives one started future one step further.
     #[inline]
     fn poll(&mut self) -> ::wasm_direct_core::dylib::abi::GuestPoll {
         Self::poll(self)

@@ -12,4 +12,4 @@
 //! The module stands although it is empty because the workspace convention
 //! places every `const` in exactly one file per crate. A constant that
 //! appears in this crate later appears here, so a reader looking for one
-//! never has to establish that the file was simply never written.
+//! never has to ask whether the file simply goes unwritten.

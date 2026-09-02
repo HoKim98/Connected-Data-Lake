@@ -214,7 +214,7 @@ pub struct PolytimeEngineBuilder {
 
     /// Which lowering a guest of this engine is emitted by.
     ///
-    /// One lowering answers this today: the route through `polytime-jit` went
+    /// One lowering answers this: the route through `polytime-jit` went
     /// with that crate, and `polytime-machine-host` carries the emission that
     /// is left. The flag stays because the question it asks is a run-time one,
     /// a second lowering is linked in beside the first and selected without

@@ -82,6 +82,14 @@ pub(crate) const CORE_IDS: &[Id] = &[
 /// that exists, or an unqualified run fails where the command line is read.
 pub(crate) const DEFAULT_EMITTER: Emitter = Emitter::MachineHost;
 
+/// What the pair of dispatch pointers is named in the object.
+///
+/// The register file is one per thread and these two are one per process: a
+/// host operation and a computed call reach code, and code stands at one
+/// address for every thread that runs it. They sit in ordinary data the loader
+/// fills, and each entry point copies them into the thread's own file.
+pub(crate) const DISPATCH_TABLE_SYMBOL: &str = ".guest.shim.dispatch";
+
 /// The first host register a stub keeps a value in across a guest call.
 ///
 /// One. It is caller-saved, so a stub owes it to nobody, and no body this
@@ -216,7 +224,7 @@ pub(crate) const INDEX_WORD_SCALE: u8 = 3;
 ///
 /// Eleven. It, [`INDIRECT_LOW`], [`INDIRECT_PROBE`] and [`INDIRECT_INDEX`] are
 /// all caller-saved and all outside the argument the shim is handed, so the
-/// search costs the body that reached it nothing beyond what it had already
+/// search costs the body that reached it nothing beyond what it had
 /// spilled.
 pub(crate) const INDIRECT_HIGH: u8 = 11;
 
@@ -326,7 +334,7 @@ pub(crate) const MACHINE_HOST_CODE_BYTES_PER_DIRECTIVE: usize =
 /// and grows nothing, so the whole image's code buffer is sized before the
 /// walk starts and a record that runs past its share fails the walk rather
 /// than reallocating. Four kibibytes is the order one record of the guests
-/// measured here already compiles to, and being generous costs address space
+/// measured here compiles to, and being generous costs address space
 /// rather than time: the buffer is written from its start, so pages past what
 /// is emitted are never touched.
 pub(crate) const MACHINE_HOST_CODE_BYTES_PER_RECORD: usize = 1 << 12;
@@ -508,19 +516,18 @@ pub(crate) const RELOCATION_ABSOLUTE: u32 = 1;
 /// through a stub where it has to.
 pub(crate) const RELOCATION_ENTERED: u32 = 4;
 
-/// The relocation that writes the distance to a symbol's global-offset entry.
-///
-/// Nine, which is this host's `R_X86_64_GOTPCREL`. It is how a shared object
-/// reaches a symbol another binary defines: the entry holds the address and
-/// the instruction reaches the entry, so nothing of the library moves when the
-/// host places the symbol somewhere else.
-pub(crate) const RELOCATION_GOT_RELATIVE: u32 = 9;
-
 /// The relocation that writes a distance from the field to a symbol.
 ///
 /// Two, which is this host's `R_X86_64_PC32`. It is what an address formed
 /// relative to the instruction is bound by.
 pub(crate) const RELOCATION_RELATIVE: u32 = 2;
+
+/// The relocation that names one thread-local symbol's descriptor.
+///
+/// Nineteen, which is this host's `R_X86_64_TLSGD`. A module opened after the
+/// program starts reaches a thread-local through a descriptor and a call, so
+/// this names the descriptor and [`RELOCATION_ENTERED`] names the call.
+pub(crate) const RELOCATION_TLS_GENERAL_DYNAMIC: u32 = 19;
 
 /// The byte one body gives the frame register back with.
 ///
@@ -588,3 +595,10 @@ pub(crate) const TEST_MEMORY_BYTES: usize = 16;
 /// Sixteen, this host's instruction fetch granularity, so a body never begins
 /// in the middle of a fetch line.
 pub(crate) const TEXT_ALIGNMENT: u64 = 16;
+
+/// What resolves one thread-local address at run time.
+///
+/// The dynamic loader answers this, so a library naming it needs nothing of a
+/// C library. It takes the descriptor a `R_X86_64_TLSGD` relocation named and
+/// answers the address that thread-local stands at in the calling thread.
+pub(crate) const TLS_RESOLVER_SYMBOL: &str = "__tls_get_addr";

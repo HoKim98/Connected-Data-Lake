@@ -3,7 +3,7 @@
 //! Transplanted from `polytime-host`, which left the workspace. Its seat is
 //! this crate because this is the boundary it describes: every reader of it
 //! (the engine here, `hello-world-runner` and the `indis26-lakehouse-q6` pair)
-//! reaches PolyASM through this crate already, so the ABI lives with the
+//! reaches PolyASM through this crate, so the ABI lives with the
 //! boundary rather than in a crate above it that only this side used.
 
 use polyasm_format::{

@@ -74,13 +74,21 @@ printf '=== english: past tense ===\n'
 timeout 120 grep -rnIE '\b(was|were|had been|has been|have been|used to be|became|existed|turned out|at one point|in practice|historically|has ever|have ever)\b' $EX "$@" || true
 printf 'english_tense\t%s\n\n' "$(timeout 120 grep -rnIE '\b(was|were|had been|has been|have been|used to be|became|existed|turned out|at one point|in practice|historically|has ever|have ever)\b' $EX "$@" | wc -l)"
 
+printf '=== korean: temporal reference ===\n'
+timeout 120 grep -rnIE '(지금보다|지금은|지금 상태|오늘|앞으로|이제|여전히|아직|더 이상|종전|기존의|앞선|이번에|한동안|당분간)' $EX "$@" || true
+printf 'korean_temporal\t%s\n\n' "$(timeout 120 grep -rnIE '(지금보다|지금은|지금 상태|오늘|앞으로|이제|여전히|아직|더 이상|종전|기존의|앞선|이번에|한동안|당분간)' $EX "$@" | wc -l)"
+
+printf '=== english: temporal reference ===\n'
+timeout 120 grep -rnIE "\\b(today|for now|right now|currently|at present|no longer|still does|already|so far|going forward|from now on|the old |the former )\\b" $EX "$@" || true
+printf 'english_temporal\t%s\n\n' "$(timeout 120 grep -rnIE "\\b(today|for now|right now|currently|at present|no longer|still does|already|so far|going forward|from now on|the old |the former )\\b" $EX "$@" | wc -l)"
+
 printf '=== provenance: findings and counts as narrative ===\n'
 timeout 120 grep -rnIE '(자리가 (있었|서 있었)|하고 있었다|되고 있었다|있던 것|그런 날이|본보기다|증거다|확인했다|세었다|정확하다)' $EX "$@" || true
 printf 'provenance\t%s\n\n' "$(timeout 120 grep -rnIE '(자리가 (있었|서 있었)|하고 있었다|되고 있었다|있던 것|그런 날이|본보기다|증거다|확인했다|세었다|정확하다)' $EX "$@" | wc -l)"
 
 printf '=== forbidden words ===\n'
-timeout 120 grep -rnIE '(회차|지시|하명|구간|질문창|다음|남은|이어서|그다음)' $EX "$@" || true
-printf 'forbidden\t%s\n\n' "$(timeout 120 grep -rnIE '(회차|지시|하명|구간|질문창|다음|남은|이어서|그다음)' $EX "$@" | wc -l)"
+timeout 120 grep -rnIE '(회차|지시|하명|구간|질문창|다음|남은|이어서|그다음|이번 턴|한 턴|매 턴|턴마다|턴을|턴에|라운드|이번 몫|한 바퀴)' $EX "$@" || true
+printf 'forbidden\t%s\n\n' "$(timeout 120 grep -rnIE '(회차|지시|하명|구간|질문창|다음|남은|이어서|그다음|이번 턴|한 턴|매 턴|턴마다|턴을|턴에|라운드|이번 몫|한 바퀴)' $EX "$@" | wc -l)"
 
 printf '=== self reference and appraisal ===\n'
 timeout 120 grep -rnIE '(내가 |우리(가|는|의) |이 문서(는|가|에)|앞서 |값지다|훌륭|중요한 것은|주목할|명심|잊지 마)' $EX "$@" || true

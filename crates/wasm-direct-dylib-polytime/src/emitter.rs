@@ -22,7 +22,7 @@ use crate::consts::DEFAULT_EMITTER;
 ///
 /// A closed set, because a spelling nothing implements
 /// has to be refused when the command line is read and not when a guest is
-/// already half compiled.
+/// half compiled.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "clap", derive(::clap::ValueEnum))]
 pub enum Emitter {
@@ -60,7 +60,7 @@ impl Emitter {
     ///
     /// Written out rather than derived from the variant, because it is the
     /// public spelling of a command-line value: renaming the variant must not
-    /// silently rename the flag a benchmark script already sets.
+    /// silently rename the flag a benchmark script sets.
     #[inline]
     pub const fn name(self) -> &'static str {
         match self {
