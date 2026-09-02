@@ -8,7 +8,11 @@
 //! reads a clock.
 
 use polyasm_format::executable::Opcode;
-use polytime_core::capability::{Arch, Ground, Ordering};
+use polytime_core::{
+    capability::{Arch, Ground, Ordering},
+    environment::Environment,
+    placement::Placed,
+};
 use polytime_machine_gpu::{GpuMachine, GpuMachineOptions, Machine};
 use wasm_direct_core::primitive::Primitive;
 
@@ -208,7 +212,7 @@ fn the_refusals_this_target_owes_are_each_refused_by_name() {
         "the constant form is declined rather than refused"
     );
     assert!(
-        machine.emit_call_foreign(1, 0).is_err(),
+        machine.emit_call_foreign(1, Placed::Machine(0)).is_err(),
         "a record placed elsewhere is reached by a launch this machine has \
          no way to spell from inside a kernel"
     );

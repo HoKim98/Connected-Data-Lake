@@ -69,8 +69,8 @@ impl RecordShape {
 pub struct ImageShape {
     /// Data objects the image carries.
     pub data: u32,
-    /// The record the image is entered through, if it names one.
-    pub entry: u32,
+    /// The record the image is entered through, absent where it names none.
+    pub entry: Option<u32>,
     /// Host operations the image imports, one record each however many
     /// call sites name them.
     pub imports: Vec<String>,

@@ -602,19 +602,21 @@ impl RegionExecutor for NativeRegionExecutor {
             context.memory.as_slice().as_ptr() as usize,
             region.block(),
         )?;
-        let values = &values[..count];
+        let Some(values) = values.get(..count) else {
+            return unsupported(region.block());
+        };
         match function.signature.returns.as_slice() {
             [] => {
                 // SAFETY: admission above proves the void-result platform ABI
                 // and all-u64 parameter arity.
-                unsafe { invoke_void(cached.code.as_ptr().cast(), values) };
+                unsafe { invoke_void(cached.code.as_ptr().cast(), values) }?;
                 Ok(0)
             }
             [result] => {
                 // SAFETY: admission above proves the u64-result platform ABI
                 // and all-u64 parameter arity.
                 let value =
-                    unsafe { invoke_u64(cached.code.as_ptr().cast(), values) };
+                    unsafe { invoke_u64(cached.code.as_ptr().cast(), values) }?;
                 let Some(slot) = out.first_mut() else {
                     return unsupported(region.block());
                 };

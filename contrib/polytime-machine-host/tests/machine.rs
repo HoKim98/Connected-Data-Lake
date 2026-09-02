@@ -7,7 +7,7 @@
 use polyasm_format::{executable::Opcode, syscall::Id};
 use polytime_core::capability::{Arch, Ground};
 use polytime_machine_host::{
-    HostMachine, HostMachineOptions, Machine, NoopMachine, Step, StepKind,
+    Environment, HostMachine, HostMachineOptions, Machine, Step, StepKind,
     scenario::{Named, Program, Scenario},
     step::STEP_BYTES,
 };
@@ -473,7 +473,7 @@ fn one_body_alone_builds_the_same_record_it_does_in_company() {
 
 /// Answers what any machine answers for one record, naming no machine.
 fn through_the_boundary<const REGISTERS: usize>(
-    machine: &mut impl Machine<REGISTERS>,
+    machine: &mut impl Machine,
     record: u32,
 ) -> u32 {
     machine.registers().fill(u64::MAX);
@@ -496,7 +496,7 @@ fn the_no_op_machine_and_this_one_are_reached_the_same_way() {
     let record = program.record("copy-one-word").expect("it is there");
     assert_eq!(through_the_boundary(&mut machine, record), 1);
 
-    let mut nothing = NoopMachine::<REGISTERS>::default();
+    let mut nothing = ();
     assert_eq!(through_the_boundary(&mut nothing, record), 0);
     assert!(nothing.linear().is_empty());
 }
@@ -507,7 +507,7 @@ fn the_no_op_machine_and_this_one_are_reached_the_same_way() {
 /// lowering one step at a time, and what each step becomes is the machine's
 /// to decide. Nothing here spells a step for the machine.
 fn direct<const REGISTERS: usize>(
-    machine: &mut impl Machine<REGISTERS>,
+    machine: &mut impl Machine,
     record: u32,
 ) -> usize {
     machine.open(record).expect("the record opens");
@@ -699,6 +699,6 @@ fn what_this_machine_can_be_asked_for_is_polyasm_and_not_the_host() {
     assert_eq!(capabilities.held_registers, REGISTERS as u32);
     assert_eq!(capabilities.word_bytes, 8);
     assert_eq!(capabilities.timing, None);
-    assert!(!capabilities.design.synthesised);
+    assert!(capabilities.design.is_none());
     assert!(capabilities.checked().is_ok());
 }

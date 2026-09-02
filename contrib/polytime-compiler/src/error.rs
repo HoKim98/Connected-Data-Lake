@@ -1,4 +1,5 @@
 use core::fmt;
+use ::wasm_direct_core::primitive::{Primitive};
 
 /// A compiler error category.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -73,6 +74,34 @@ impl Error {
     #[inline]
     pub const fn at_instruction(mut self, instruction: u32) -> Self {
         self.instruction = Some(instruction);
+        self
+    }
+
+    /// Attaches a function index counted by a walk rather than named by the IR.
+    ///
+    /// A walk counts in [`usize`] while a diagnostic names a function in
+    /// [`u32`], and a position the narrower width cannot name is better
+    /// reported as no position than as the wrong one, which is what the
+    /// `Option` field already says.
+    #[inline]
+    pub const fn at_function_index(mut self, function: usize) -> Self {
+        self.function = u32::try_from_usize(function);
+        self
+    }
+
+    /// Attaches a basic-block index counted by a walk rather than named by the
+    /// IR. See [`Self::at_function_index`] for why it may answer none.
+    #[inline]
+    pub const fn at_block_index(mut self, block: usize) -> Self {
+        self.block = u32::try_from_usize(block);
+        self
+    }
+
+    /// Attaches an instruction index counted by a walk rather than named by
+    /// the IR. See [`Self::at_function_index`] for why it may answer none.
+    #[inline]
+    pub const fn at_instruction_index(mut self, instruction: usize) -> Self {
+        self.instruction = u32::try_from_usize(instruction);
         self
     }
 

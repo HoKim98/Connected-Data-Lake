@@ -37,9 +37,13 @@
 use ::polytime_core::{
     Result,
     capability::{Arch, Capabilities, Ground, Instructions, Ordering, Windows},
+    environment::Environment,
     machine::Machine,
 };
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{Primitive, ShortPrimitive},
+};
 
 use crate::{
     consts::REGISTERS as CONVENTION, emit, options::DpuMachineOptions,
@@ -68,13 +72,27 @@ pub struct DpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
 impl<'a, const REGISTERS: usize, const RECORDS: usize>
     DpuMachine<'a, REGISTERS, RECORDS>
 {
+    /// `REGISTERS` in the width every directive and capability states it in.
+    ///
+    /// A register number is thirty-two bits wherever this machine writes or
+    /// answers one, so the narrowing is spelled once here rather than at each
+    /// of the twenty places that need the file's width.
+    #[inline]
+    fn held_registers() -> u32 {
+        // SAFETY: `REGISTERS` is the length of the `[u64; REGISTERS]` array
+        // this machine holds inline, so a file wider than `u32::MAX` would be
+        // an object of more than thirty-two gibibytes held by value and
+        // cannot be instantiated.
+        unsafe { u32::from_usize_unchecked(REGISTERS) }
+    }
+
     /// Reads a machine that writes into `object` and spells what `options`
     /// asks for.
     pub fn new(
         object: &'a mut [u8],
         options: DpuMachineOptions,
     ) -> Result<Self> {
-        if REGISTERS > CONVENTION as usize {
+        if REGISTERS > CONVENTION.to_usize() {
             bail!(
                 InvalidInput,
                 "this convention leaves {CONVENTION} registers to a guest \
@@ -101,13 +119,13 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
     /// Answers the assembly emitted so far.
     #[inline]
     pub fn emitted(&self) -> &[u8] {
-        &self.object[..self.emitted]
+        self.object.get(..self.emitted).unwrap_or_default()
     }
 
     /// Answers every record that was emitted, in the order it was emitted.
     #[inline]
     pub fn records(&self) -> &[u32] {
-        &self.opened[..self.opened_count]
+        self.opened.get(..self.opened_count).unwrap_or_default()
     }
 
     /// Answers the policy this machine spells by.
@@ -130,10 +148,19 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             ..
         } = self;
         let before = *emitted;
-        let mut sink = Sink::new(&mut object[before..]);
-        emit::table(&mut sink, options, &opened[..*opened_count])?;
-        *emitted += sink.written();
-        Ok(*emitted - before)
+        let (Some(rest), Some(records)) =
+            (object.get_mut(before..), opened.get(..*opened_count))
+        else {
+            bail!(StorageFull, "the object buffer is already full")
+        };
+        let mut sink = Sink::new(rest);
+        emit::table(&mut sink, options, records)?;
+        let written = sink.written();
+        let Some(after) = before.checked_add(written) else {
+            bail!(StorageFull, "the object buffer wrapped its own length")
+        };
+        *emitted = after;
+        Ok(written)
     }
 
     /// Writes one instruction of the record being emitted.
@@ -150,14 +177,20 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             options,
             ..
         } = self;
-        let mut sink = Sink::new(&mut object[*emitted..]);
+        let Some(rest) = object.get_mut(*emitted..) else {
+            bail!(StorageFull, "the object buffer is already full")
+        };
+        let mut sink = Sink::new(rest);
         write(&mut sink, options)?;
-        *emitted += sink.written();
+        let Some(after) = emitted.checked_add(sink.written()) else {
+            bail!(StorageFull, "the object buffer wrapped its own length")
+        };
+        *emitted = after;
         Ok(())
     }
 }
 
-impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
+impl<const REGISTERS: usize, const RECORDS: usize> Environment
     for DpuMachine<'_, REGISTERS, RECORDS>
 {
     /// Answers what a data-path unit can do, and what this machine spells.
@@ -180,7 +213,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
             arch: Arch::Aarch64,
             ground: Ground::Bare,
             heap: false,
-            held_registers: REGISTERS as u32,
+            held_registers: Self::held_registers(),
             instructions: Instructions {
                 bulk_memory: false,
                 floating: false,
@@ -198,7 +231,13 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
                 stack_base: 0,
                 stack_bytes: u64::from(self.options.frame_bytes),
                 read_only_bytes: 0,
-                max_access_bytes: ::core::mem::size_of::<u64>() as u32,
+                max_access_bytes: {
+                    // SAFETY: the widest access this machine builds a test at
+                    // is one register, and `size_of::<u64>()` is eight.
+                    unsafe {
+                        u32::from_usize_unchecked(::core::mem::size_of::<u64>())
+                    }
+                },
                 call_depth_limit: 0,
             },
             ..Capabilities::DPU
@@ -218,7 +257,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
     /// Answers one register file, which a unit of many threads does not have
     /// one of.
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -250,6 +289,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
              call in this process"
         )
     }
+}
+
+impl<const REGISTERS: usize, const RECORDS: usize> Machine
+    for DpuMachine<'_, REGISTERS, RECORDS>
+{
+    /// The width of the register file this machine holds.
+    ///
+    /// The machine's own parameter, so the file it hands out through
+    /// [`Environment::registers`] and the width stated here are one value
+    /// and cannot drift apart.
+    const REGISTERS: usize = REGISTERS;
 
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "dpu_open",
@@ -272,9 +322,15 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
             options,
             ..
         } = self;
-        let mut sink = Sink::new(&mut object[*emitted..]);
+        let Some(rest) = object.get_mut(*emitted..) else {
+            bail!(StorageFull, "the object buffer is already full")
+        };
+        let mut sink = Sink::new(rest);
         emit::open(&mut sink, options, record)?;
-        *emitted += sink.written();
+        let Some(after) = emitted.checked_add(sink.written()) else {
+            bail!(StorageFull, "the object buffer wrapped its own length")
+        };
+        *emitted = after;
         self.open = Some(record);
         Ok(())
     }
@@ -289,24 +345,39 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
             options,
             ..
         } = self;
-        let mut sink = Sink::new(&mut object[*emitted..]);
+        let Some(rest) = object.get_mut(*emitted..) else {
+            bail!(StorageFull, "the object buffer is already full")
+        };
+        let mut sink = Sink::new(rest);
         emit::close(&mut sink, options, record)?;
-        *emitted += sink.written();
-        self.opened[self.opened_count] = record;
-        self.opened_count += 1;
-        Ok(self.emitted - self.opened_at)
+        let Some(after) = emitted.checked_add(sink.written()) else {
+            bail!(StorageFull, "the object buffer wrapped its own length")
+        };
+        *emitted = after;
+        let Some(slot) = self.opened.get_mut(self.opened_count) else {
+            bail!(OutOfMemory, "this machine holds no further record")
+        };
+        *slot = record;
+        let Some(opened) = self.opened_count.checked_add(1) else {
+            bail!(OutOfMemory, "this machine holds no further record")
+        };
+        self.opened_count = opened;
+        let Some(bytes) = self.emitted.checked_sub(self.opened_at) else {
+            bail!(InvalidInput, "a record closed before it was opened")
+        };
+        Ok(bytes)
     }
 
     #[inline]
     fn emit_const(&mut self, register: u8, value: u64) -> Result<()> {
-        emit::admits(REGISTERS as u32, register)?;
+        emit::admits(Self::held_registers(), register)?;
         self.write(|sink, _| emit::constant(sink, register, value))
     }
 
     #[inline]
     fn emit_move(&mut self, into: u8, from: u8) -> Result<()> {
-        emit::admits(REGISTERS as u32, into)?;
-        emit::admits(REGISTERS as u32, from)?;
+        emit::admits(Self::held_registers(), into)?;
+        emit::admits(Self::held_registers(), from)?;
         self.write(|sink, _| emit::moved(sink, into, from))
     }
 
@@ -319,7 +390,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
         right: u8,
     ) -> Result<()> {
         for register in [into, left, right] {
-            emit::admits(REGISTERS as u32, register)?;
+            emit::admits(Self::held_registers(), register)?;
         }
         let shape = emit::operation(operation)?;
         self.write(|sink, _| emit::binary(sink, shape, into, left, right))
@@ -332,8 +403,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
         left: u8,
         immediate: i64,
     ) -> Result<()> {
-        emit::admits(REGISTERS as u32, into)?;
-        emit::admits(REGISTERS as u32, left)?;
+        emit::admits(Self::held_registers(), into)?;
+        emit::admits(Self::held_registers(), left)?;
         let shape = emit::operation(operation)?;
         self.write(|sink, _| {
             emit::binary_constant(sink, shape, into, left, immediate)
@@ -347,8 +418,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
         base: u8,
         offset: i64,
     ) -> Result<()> {
-        emit::admits(REGISTERS as u32, into)?;
-        emit::admits(REGISTERS as u32, base)?;
+        emit::admits(Self::held_registers(), into)?;
+        emit::admits(Self::held_registers(), base)?;
         let shape = emit::access(operation)?;
         if !shape.load {
             bail!(Unsupported, "a store tag reached a load directive")
@@ -363,8 +434,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
         base: u8,
         offset: i64,
     ) -> Result<()> {
-        emit::admits(REGISTERS as u32, from)?;
-        emit::admits(REGISTERS as u32, base)?;
+        emit::admits(Self::held_registers(), from)?;
+        emit::admits(Self::held_registers(), base)?;
         let shape = emit::access(operation)?;
         if shape.load {
             bail!(Unsupported, "a load tag reached a store directive")
@@ -386,9 +457,9 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
         target: u32,
     ) -> Result<()> {
         let shape = emit::comparison(operation)?;
-        emit::admits(REGISTERS as u32, left)?;
+        emit::admits(Self::held_registers(), left)?;
         if shape.second {
-            emit::admits(REGISTERS as u32, right)?;
+            emit::admits(Self::held_registers(), right)?;
         }
         self.write(|sink, options| {
             emit::branch(sink, options, shape, left, right, immediate, target)
@@ -402,7 +473,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
 
     #[inline]
     fn emit_frame_pointer(&mut self, into: u8) -> Result<()> {
-        emit::admits(REGISTERS as u32, into)?;
+        emit::admits(Self::held_registers(), into)?;
         self.write(|sink, _| emit::frame_pointer(sink, into))
     }
 
@@ -419,7 +490,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
     /// two the same thing, and this target has one.
     #[inline]
     fn emit_call_indirect(&mut self, register: u8) -> Result<()> {
-        emit::admits(REGISTERS as u32, register)?;
+        emit::admits(Self::held_registers(), register)?;
         self.write(|sink, options| emit::call_indirect(sink, options, register))
     }
 
@@ -477,8 +548,8 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
 
     #[inline]
     fn emit_unary(&mut self, operation: u32, into: u8, from: u8) -> Result<()> {
-        emit::admits(REGISTERS as u32, into)?;
-        emit::admits(REGISTERS as u32, from)?;
+        emit::admits(Self::held_registers(), into)?;
+        emit::admits(Self::held_registers(), from)?;
         self.write(|sink, _| emit::unary(sink, operation, into, from))
     }
 
@@ -538,7 +609,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
         operand: u8,
     ) -> Result<()> {
         for register in [into, base, operand] {
-            emit::admits(REGISTERS as u32, register)?;
+            emit::admits(Self::held_registers(), register)?;
         }
         self.write(|sink, _| emit::atomic(sink, operation, into, base, operand))
     }

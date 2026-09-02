@@ -1,10 +1,11 @@
 use crate::{
     error::{Error, ErrorKind, Result},
     graph::{
-        BasicBlock, BlockId, Function, Instruction, Module, Operand, Register,
+        BasicBlock, Function, Instruction, Module, Operand, Register,
         Signature, Terminator, ValueType,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 macro_rules! signature_integer_types {
     (32) => {
@@ -25,7 +26,7 @@ pub(super) fn function(function: &Function) -> Result<()> {
     if function.blocks.is_empty() {
         return Err(Error::new(ErrorKind::InvalidControlFlow));
     }
-    if function.entry as usize >= function.blocks.len() {
+    if function.entry.to_usize() >= function.blocks.len() {
         return Err(Error::new(ErrorKind::InvalidEntry));
     }
     if function.signature.params.len() > function.registers.len()
@@ -36,14 +37,14 @@ pub(super) fn function(function: &Function) -> Result<()> {
     }
     for (block_index, block) in function.blocks.iter().enumerate() {
         validate_block(function, block)
-            .map_err(|error| error.at_block(block_index as BlockId))?;
+            .map_err(|error| error.at_block_index(block_index))?;
         let mut invalid_successor = false;
         block.terminator.visit_successors(|successor| {
-            invalid_successor |= successor as usize >= function.blocks.len();
+            invalid_successor |= successor.to_usize() >= function.blocks.len();
         });
         if invalid_successor {
             return Err(Error::new(ErrorKind::InvalidControlFlow)
-                .at_block(block_index as BlockId));
+                .at_block_index(block_index));
         }
     }
     Ok(())
@@ -55,21 +56,21 @@ fn validate_block(function: &Function, block: &BasicBlock) -> Result<()> {
     {
         let mut invalid = false;
         instruction.visit_inputs(|register| {
-            invalid |= register as usize >= function.registers.len();
+            invalid |= register.to_usize() >= function.registers.len();
         });
         instruction.visit_outputs(|register| {
-            invalid |= register as usize >= function.registers.len();
+            invalid |= register.to_usize() >= function.registers.len();
         });
         if invalid {
             return Err(Error::new(ErrorKind::InvalidRegister)
-                .at_instruction(instruction_index as u32));
+                .at_instruction_index(instruction_index));
         }
         instruction_types(function, instruction)
-            .map_err(|error| error.at_instruction(instruction_index as u32))?;
+            .map_err(|error| error.at_instruction_index(instruction_index))?;
     }
     let mut invalid = false;
     block.terminator.visit_inputs(|register| {
-        invalid |= register as usize >= function.registers.len();
+        invalid |= register.to_usize() >= function.registers.len();
     });
     if invalid {
         return Err(Error::new(ErrorKind::InvalidRegister));
@@ -78,14 +79,14 @@ fn validate_block(function: &Function, block: &BasicBlock) -> Result<()> {
         && (registers.len() != function.signature.returns.len()
             || registers.iter().zip(&function.signature.returns).any(
                 |(&register, &expected)| {
-                    function.registers[register as usize] != expected
+                    function.registers[register.to_usize()] != expected
                 },
             ))
     {
         return Err(Error::new(ErrorKind::InvalidSignature));
     }
     if let Terminator::Branch { condition, .. } = &block.terminator
-        && function.registers[*condition as usize].is_float()
+        && function.registers[condition.to_usize()].is_float()
     {
         return Err(Error::new(ErrorKind::InvalidSignature));
     }
@@ -99,7 +100,7 @@ pub(crate) fn store_types(
 ) -> Result<ValueType> {
     let ty = function
         .registers
-        .get(src as usize)
+        .get(src.to_usize())
         .copied()
         .ok_or(Error::new(ErrorKind::InvalidRegister))?;
     if width.bytes() > ty.width() / 8
@@ -131,7 +132,7 @@ pub(crate) fn module_call_types(
 ) -> Result<()> {
     let signature = &module
         .functions
-        .get(callee as usize)
+        .get(callee.to_usize())
         .ok_or(Error::new(ErrorKind::InvalidSignature))?
         .signature;
     validate_call_signature(function, signature, args, results)
@@ -149,12 +150,12 @@ fn validate_call_signature(
             .iter()
             .zip(&signature.params)
             .all(|(&register, &expected)| {
-                function.registers.get(register as usize).copied()
+                function.registers.get(register.to_usize()).copied()
                     == Some(expected)
             })
         && results.iter().zip(&signature.returns).all(
             |(&register, &expected)| {
-                function.registers.get(register as usize).copied()
+                function.registers.get(register.to_usize()).copied()
                     == Some(expected)
             },
         );
@@ -175,7 +176,7 @@ pub(crate) fn syscall_types(
     let valid_args = args.len() == syscall.parameters().len()
         && args.iter().zip(syscall.parameters()).all(
             |(&register, &expected)| {
-                function.registers.get(register as usize).copied()
+                function.registers.get(register.to_usize()).copied()
                     == ValueType::try_from(expected).ok()
             },
         );
@@ -183,7 +184,7 @@ pub(crate) fn syscall_types(
         return Err(Error::new(ErrorKind::InvalidSignature));
     };
     if !valid_args
-        || function.registers.get(result as usize).copied()
+        || function.registers.get(result.to_usize()).copied()
             != ValueType::try_from(syscall.result()).ok()
     {
         return Err(Error::new(ErrorKind::InvalidSignature));
@@ -196,7 +197,7 @@ pub(crate) fn instruction_types(
     instruction: &Instruction,
 ) -> Result<()> {
     let register_type =
-        |register: Register| function.registers[register as usize];
+        |register: Register| function.registers[register.to_usize()];
     let operand_type = |operand: Operand| match operand {
         Operand::Register(register) => register_type(register),
         Operand::Immediate(value) => value.value_type(),

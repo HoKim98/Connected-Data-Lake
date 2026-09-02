@@ -19,7 +19,7 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
-use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
+use ::polytime_core::{Result, capability::Capabilities, environment::Environment, machine::Machine};
 use ::wasm_direct_core::error::bail;
 
 /// One directive a backend issued.
@@ -373,9 +373,7 @@ impl<const REGISTERS: usize> Default for RecordingMachine<REGISTERS> {
     }
 }
 
-impl<const REGISTERS: usize> Machine<REGISTERS>
-    for RecordingMachine<REGISTERS>
-{
+impl<const REGISTERS: usize> Environment for RecordingMachine<REGISTERS> {
     #[inline]
     fn capabilities(&self) -> Capabilities {
         self.capabilities
@@ -387,7 +385,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     }
 
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -406,6 +404,15 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     ) -> Result<usize> {
         Ok(0)
     }
+}
+
+impl<const REGISTERS: usize> Machine for RecordingMachine<REGISTERS> {
+    /// The width of the register file this machine holds.
+    ///
+    /// The machine's own parameter, so the file it hands out through
+    /// [`Environment::registers`] and the width stated here are one value
+    /// and cannot drift apart.
+    const REGISTERS: usize = REGISTERS;
 
     fn open(&mut self, record: u32) -> Result<()> {
         if self.open.is_some() {

@@ -45,7 +45,9 @@ impl Encoder {
             payload.byte(0);
             payload.u16(path_len);
             payload.u32(contents_len);
-            debug_assert_eq!(payload.0.len() - start, SOURCE_HEADER_SIZE);
+            if payload.0.len().checked_sub(start) != Some(SOURCE_HEADER_SIZE) {
+                return Err(Error::module(ErrorKind::InvalidSection));
+            }
             payload.bytes(source.path().as_bytes());
             payload.bytes(source.contents());
         }
@@ -111,7 +113,9 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     writer.u32(function.source().unwrap_or(u32::MAX));
     writer.u32(debug_scope_count);
     writer.u32(debug_variable_count);
-    debug_assert_eq!(writer.0.len() - start, FUNCTION_HEADER_SIZE);
+    if writer.0.len().checked_sub(start) != Some(FUNCTION_HEADER_SIZE) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     writer.bytes(function.name().as_bytes());
     for &ty in function.params() {
         writer.byte(ty as u8);
@@ -127,7 +131,9 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         writer.u16(instruction.src0);
         writer.u16(instruction.src1);
         writer.i64(instruction.immediate);
-        debug_assert_eq!(writer.0.len() - start, INSTRUCTION_SIZE);
+        if writer.0.len().checked_sub(start) != Some(INSTRUCTION_SIZE) {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
     }
     for scope in function.always_scopes() {
         let start = writer.0.len();
@@ -136,7 +142,9 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         writer.u32(scope.block());
         writer.u32(scope.instruction());
         writer.u32(scope.capabilities());
-        debug_assert_eq!(writer.0.len() - start, ALWAYS_SCOPE_SIZE);
+        if writer.0.len().checked_sub(start) != Some(ALWAYS_SCOPE_SIZE) {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
     }
     for hint in function.hints() {
         let start = writer.0.len();
@@ -145,7 +153,9 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         writer.u32(hint.start);
         writer.u32(hint.end);
         writer.u64(hint.value);
-        debug_assert_eq!(writer.0.len() - start, HINT_SIZE);
+        if writer.0.len().checked_sub(start) != Some(HINT_SIZE) {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
     }
     for location in function.locations() {
         let start = writer.0.len();
@@ -153,12 +163,16 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         writer.u32(location.source);
         writer.u32(location.line);
         writer.u32(location.column);
-        debug_assert_eq!(writer.0.len() - start, LOCATION_SIZE);
+        if writer.0.len().checked_sub(start) != Some(LOCATION_SIZE) {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
     }
     for scope in function.debug_scopes() {
         let start = writer.0.len();
         writer.u32(scope.parent().unwrap_or(u32::MAX));
-        debug_assert_eq!(writer.0.len() - start, DEBUG_SCOPE_SIZE);
+        if writer.0.len().checked_sub(start) != Some(DEBUG_SCOPE_SIZE) {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
     }
     for variable in function.debug_variables() {
         let name_len = u16::try_from(variable.name().len())
@@ -175,16 +189,20 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
         writer.u32(variable.scope());
         writer.u32(variable.local());
         writer.u32(0);
-        debug_assert_eq!(writer.0.len() - start, DEBUG_VARIABLE_HEADER_SIZE);
+        if writer.0.len().checked_sub(start) != Some(DEBUG_VARIABLE_HEADER_SIZE) {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
         writer.bytes(variable.name().as_bytes());
         for projection in variable.projections() {
-            encode_debug_projection(writer, projection);
+            encode_debug_projection(writer, projection)?;
         }
         for range in variable.ranges() {
             let start = writer.0.len();
             writer.u32(range.start);
             writer.u32(range.end);
-            debug_assert_eq!(writer.0.len() - start, DEBUG_RANGE_SIZE);
+            if writer.0.len().checked_sub(start) != Some(DEBUG_RANGE_SIZE) {
+                return Err(Error::module(ErrorKind::InvalidSection));
+            }
         }
     }
     Ok(())
@@ -193,14 +211,14 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
 /// Writes one debug projection into its fixed-size record.
 ///
 /// Unused fields are written as explicit zeros rather than skipped, because the
-/// record is fixed-width and the decoder refuses a nonzero there. The
-/// `debug_assert_eq!` on the written length is what keeps this in step with
-/// `DEBUG_PROJECTION_SIZE` -- the two are used by different code paths and
-/// nothing else would catch them diverging.
-///
-/// Infallible, unlike the rest of the encoder: every variant fits its fields by
-/// construction, so there is no limit to exceed.
-fn encode_debug_projection(writer: &mut Writer, projection: &DebugProjection) {
+/// record is fixed-width and the decoder refuses a nonzero there. The written
+/// length is checked against `DEBUG_PROJECTION_SIZE` before the record is
+/// accepted -- the two are used by different code paths and nothing else would
+/// catch them diverging.
+fn encode_debug_projection(
+    writer: &mut Writer,
+    projection: &DebugProjection,
+) -> Result<()> {
     let (tag, flags, value0, value1) = match projection {
         DebugProjection::Deref => (0, 0, 0, 0),
         DebugProjection::Field(field) => (1, 0, *field, 0),
@@ -224,7 +242,10 @@ fn encode_debug_projection(writer: &mut Writer, projection: &DebugProjection) {
     writer.u32(value0);
     writer.u32(value1);
     writer.u32(0);
-    debug_assert_eq!(writer.0.len() - start, DEBUG_PROJECTION_SIZE);
+    if writer.0.len().checked_sub(start) != Some(DEBUG_PROJECTION_SIZE) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
+    Ok(())
 }
 
 little_endian_writer! {

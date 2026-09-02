@@ -54,16 +54,27 @@ impl ResultRegister {
     }
 
     /// Reads this result out of the register file the call left behind.
+    ///
+    /// A `Result` even though [`ResultRegister::of`] already refused every
+    /// width that has no register to be read from: the bank arrives as a
+    /// const-generic array whose length this function does not fix, so a
+    /// caller with no result register at all is a case the signature has to
+    /// answer rather than one a comment can rule out.
     pub fn read<const INTEGER: usize, const FLOAT: usize>(
         self,
         registers: &[u64; INTEGER],
         floating: &[u64; FLOAT],
-    ) -> u64 {
-        match self {
-            Self::None => 0,
-            Self::Float(ty) => canonical_argument(ty, floating[0]),
-            Self::Integer(ty) => canonical_argument(ty, registers[0]),
-        }
+    ) -> Result<u64> {
+        let (ty, bank) = match self {
+            Self::None => return Ok(0),
+            Self::Float(ty) => (ty, floating.first()),
+            Self::Integer(ty) => (ty, registers.first()),
+        };
+        bank.copied()
+            .and_then(|value| canonical_argument(ty, value))
+            .ok_or_else(|| {
+                failure(ErrorKind::InvalidArgument, u32::MAX, u32::MAX)
+            })
     }
 }
 
@@ -100,9 +111,24 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
                         entry,
                     ));
                 }
-                registers[next_integer] =
-                    canonical_argument(param.ty(), argument);
-                next_integer += 1;
+                let slot =
+                    registers.get_mut(next_integer).ok_or_else(|| {
+                        failure(
+                            ErrorKind::InvalidArgument,
+                            function.record,
+                            entry,
+                        )
+                    })?;
+                *slot = canonical_argument(param.ty(), argument).ok_or_else(
+                    || {
+                        failure(
+                            ErrorKind::InvalidArgument,
+                            function.record,
+                            entry,
+                        )
+                    },
+                )?;
+                next_integer = next_integer.saturating_add(1);
             }
             AbiType::F16 | AbiType::F32 | AbiType::F64 => {
                 if next_float == FLOAT_ARGUMENT_REGISTERS {
@@ -112,8 +138,19 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
                         entry,
                     ));
                 }
-                floating[next_float] = canonical_argument(param.ty(), argument);
-                next_float += 1;
+                let slot = floating.get_mut(next_float).ok_or_else(|| {
+                    failure(ErrorKind::InvalidArgument, function.record, entry)
+                })?;
+                *slot = canonical_argument(param.ty(), argument).ok_or_else(
+                    || {
+                        failure(
+                            ErrorKind::InvalidArgument,
+                            function.record,
+                            entry,
+                        )
+                    },
+                )?;
+                next_float = next_float.saturating_add(1);
             }
             AbiType::I128 | AbiType::F128 => {
                 return Err(failure(
@@ -127,14 +164,21 @@ pub fn initialize_arguments<const INTEGER: usize, const FLOAT: usize>(
     Ok(())
 }
 
+/// Narrows one argument or result to the width its declared type names.
+///
+/// Answers nothing for the 128-bit widths, which name no single register and
+/// so have no canonical form here. That is absence rather than a refusal
+/// because every caller is already refusing those widths for a reason of its
+/// own -- an unsupported signature, an invalid module -- and each is better
+/// placed than this function to say which.
 #[inline]
-pub fn canonical_argument(ty: AbiType, argument: u64) -> u64 {
+pub fn canonical_argument(ty: AbiType, argument: u64) -> Option<u64> {
     match ty {
-        AbiType::I8 => argument as u8 as u64,
-        AbiType::I16 | AbiType::F16 => argument as u16 as u64,
-        AbiType::I32 | AbiType::F32 => argument as u32 as u64,
-        AbiType::I64 | AbiType::F64 => argument,
-        AbiType::I128 | AbiType::F128 => unreachable!(),
+        AbiType::I8 => Some(argument as u8 as u64),
+        AbiType::I16 | AbiType::F16 => Some(argument as u16 as u64),
+        AbiType::I32 | AbiType::F32 => Some(argument as u32 as u64),
+        AbiType::I64 | AbiType::F64 => Some(argument),
+        AbiType::I128 | AbiType::F128 => None,
     }
 }
 

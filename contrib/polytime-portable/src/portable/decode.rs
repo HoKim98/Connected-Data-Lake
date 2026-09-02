@@ -14,7 +14,7 @@ use polyasm_format::{
 };
 
 use crate::{
-    consts::BUCKET_SHIFT,
+    consts::{ACCESS_GROUP, BUCKET_SHIFT, FIRST_ACCESS},
     error::{Error, ErrorKind, Result},
     portable::{abi::REGISTER_SET_WIDTH, link::RawFunction},
 };
@@ -155,7 +155,7 @@ impl Program {
             if instruction.pc > pc {
                 return None;
             }
-            index += 1;
+            index = index.checked_add(1)?;
         }
         None
     }
@@ -246,7 +246,7 @@ pub const fn primary_index(opcode: Opcode) -> Option<u32> {
     if tag < first || tag > last {
         None
     } else {
-        Some((tag - first) as u32)
+        Some(tag.wrapping_sub(first) as u32)
     }
 }
 
@@ -254,11 +254,11 @@ pub const fn primary_index(opcode: Opcode) -> Option<u32> {
 pub const fn secondary_index(opcode: Opcode) -> Option<u32> {
     let tag = opcode.tag();
     let first = Opcode::Trap.tag();
-    let last = Opcode::AtomicLoadI8.tag() - 1;
+    let last = Opcode::AtomicLoadI8.tag().wrapping_sub(1);
     if tag < first || tag > last {
         None
     } else {
-        Some((tag - first) as u32)
+        Some(tag.wrapping_sub(first) as u32)
     }
 }
 
@@ -280,7 +280,8 @@ pub fn decode(functions: &[RawFunction]) -> Result<Program> {
         decode_function(function, &mut instructions)?;
         let count = u32::try_from(instructions.len())
             .map_err(|_| invalid(function.record, function.start))?
-            - first;
+            .checked_sub(first)
+            .ok_or_else(|| invalid(function.record, function.start))?;
         // The linked extent has to name a 32-bit code range even though the
         // decoded body, not the range, is what the machine now fetches from.
         function
@@ -298,15 +299,11 @@ pub fn decode(functions: &[RawFunction]) -> Result<Program> {
             start: function.start,
         });
     }
-    // Every later step -- the flat binary search, the per-function range and
-    // the target resolution -- reads the flat vector as one strictly
-    // ascending program counter sequence. A linked image that is not one is
-    // rejected here rather than silently searched.
-    if instructions.windows(2).any(|pair| pair[0].pc >= pair[1].pc) {
-        let pc = instructions
-            .windows(2)
-            .find(|pair| pair[0].pc >= pair[1].pc)
-            .map_or(0, |pair| pair[1].pc);
+    let disordered = instructions.windows(2).find_map(|pair| match pair {
+        [first, second] if first.pc >= second.pc => Some(second.pc),
+        _ => None,
+    });
+    if let Some(pc) = disordered {
         return Err(invalid(u32::MAX, pc));
     }
     let by_record = record_index(&decoded)?;
@@ -339,7 +336,9 @@ fn record_index(functions: &[Function]) -> Result<Vec<Option<u32>>> {
     for (index, function) in functions.iter().enumerate() {
         let index = u32::try_from(index)
             .map_err(|_| invalid(function.record, function.start))?;
-        let slot = &mut table[function.record as usize];
+        let slot = table
+            .get_mut(function.record as usize)
+            .ok_or_else(|| invalid(function.record, function.start))?;
         if slot.is_none() {
             *slot = Some(index);
         }
@@ -357,7 +356,9 @@ fn buckets(instructions: &[Instruction]) -> Result<Vec<u32>> {
         Some(instruction) => instruction.pc,
         None => return Ok(Vec::new()),
     };
-    let count = (last >> BUCKET_SHIFT) as usize + 2;
+    let count = ((last >> BUCKET_SHIFT) as usize)
+        .checked_add(2)
+        .ok_or_else(|| invalid(u32::MAX, last))?;
     let mut buckets = Vec::new();
     buckets
         .try_reserve_exact(count)
@@ -369,7 +370,9 @@ fn buckets(instructions: &[Instruction]) -> Result<Vec<u32>> {
             .get(index as usize)
             .is_some_and(|instruction| instruction.pc < base)
         {
-            index += 1;
+            index = index
+                .checked_add(1)
+                .ok_or_else(|| invalid(u32::MAX, last))?;
         }
         buckets.push(index);
     }
@@ -432,7 +435,11 @@ fn decode_instruction(
             instruction.immediate = i64::from(cursor.target(pc)?);
         }
         OperandLayout::RegistersTarget(registers) => {
-            for register in &mut instruction.regs[..usize::from(registers)] {
+            let named = instruction
+                .regs
+                .get_mut(..usize::from(registers))
+                .ok_or_else(|| invalid(cursor.function, pc))?;
+            for register in named {
                 *register = cursor.reg()?;
             }
             instruction.immediate = i64::from(cursor.target(pc)?);
@@ -590,7 +597,7 @@ fn decode_primary_address(
     opcode: u32,
     instruction: &mut Instruction,
 ) -> Result<()> {
-    let local = (opcode - 128) % 10;
+    let local = opcode.wrapping_sub(FIRST_ACCESS) % ACCESS_GROUP;
     let compact = opcode >= 148;
     if local < 6 {
         instruction.regs[0] = cursor.reg()?;
@@ -712,9 +719,14 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
         .collect();
     for function in &program.functions {
         let first = function.first as usize;
-        let last = first + function.count as usize;
+        let last = first
+            .checked_add(function.count as usize)
+            .ok_or_else(|| invalid(function.record, function.start))?;
         for slot in first..last {
-            let instruction = &program.instructions[slot];
+            let instruction = program
+                .instructions
+                .get(slot)
+                .ok_or_else(|| invalid(function.record, function.start))?;
             let record = function.record;
             let pc = instruction.pc;
             let target = u32::try_from(instruction.immediate).ok();
@@ -758,7 +770,10 @@ fn resolve_targets(program: &mut Program) -> Result<()> {
                 }
             }
             let next = index_of(instruction.next);
-            let instruction = &mut program.instructions[slot];
+            let instruction = program
+                .instructions
+                .get_mut(slot)
+                .ok_or_else(|| invalid(record, pc))?;
             instruction.next_index = next;
             instruction.target_index = resolved;
             instruction.targets = arms;
@@ -818,22 +833,39 @@ impl<'a> Cursor<'a> {
 
     #[inline]
     fn byte(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
+        let [byte] = self.chunk()?;
+        Ok(byte)
+    }
+
+    /// Consumes exactly `N` bytes and answers them as a fixed array.
+    ///
+    /// The width is a type parameter rather than a length argument, so the
+    /// step from the taken slice to the array the little-endian constructors
+    /// want is proved by the signature. Each of the six widths used to assert
+    /// that step after the fact, at the one place a short read would have
+    /// been reported as a broken invariant rather than as a truncated image.
+    #[inline]
+    fn chunk<const N: usize>(&mut self) -> Result<[u8; N]> {
+        let pc = self.pc();
+        self.take(N)?
+            .first_chunk::<N>()
+            .copied()
+            .ok_or_else(|| invalid(self.function, pc))
     }
 
     #[inline]
     fn i16(&mut self) -> Result<i16> {
-        Ok(i16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+        Ok(i16::from_le_bytes(self.chunk()?))
     }
 
     #[inline]
     fn i32(&mut self) -> Result<i32> {
-        Ok(i32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+        Ok(i32::from_le_bytes(self.chunk()?))
     }
 
     #[inline]
     fn i64(&mut self) -> Result<i64> {
-        Ok(i64::from_le_bytes(self.take(8)?.try_into().unwrap()))
+        Ok(i64::from_le_bytes(self.chunk()?))
     }
 
     #[inline]
@@ -880,17 +912,17 @@ impl<'a> Cursor<'a> {
 
     #[inline]
     fn u16(&mut self) -> Result<u16> {
-        Ok(u16::from_le_bytes(self.take(2)?.try_into().unwrap()))
+        Ok(u16::from_le_bytes(self.chunk()?))
     }
 
     #[inline]
     fn u32(&mut self) -> Result<u32> {
-        Ok(u32::from_le_bytes(self.take(4)?.try_into().unwrap()))
+        Ok(u32::from_le_bytes(self.chunk()?))
     }
 
     #[inline]
     fn u128(&mut self) -> Result<u128> {
-        Ok(u128::from_le_bytes(self.take(16)?.try_into().unwrap()))
+        Ok(u128::from_le_bytes(self.chunk()?))
     }
 }
 
@@ -984,10 +1016,14 @@ impl IrProgram for Program {
             return None;
         }
         let instruction =
-            self.instructions.get((function.first + index) as usize)?;
+            self.instructions.get(
+                function.first.checked_add(index)? as usize,
+            )?;
         let mut registers = [0_u8; ::polyasm_format::ir::STEP_REGISTERS];
         let held = registers.len().min(instruction.regs.len());
-        registers[..held].copy_from_slice(&instruction.regs[..held]);
+        registers
+            .get_mut(..held)?
+            .copy_from_slice(instruction.regs.get(..held)?);
         Some(IrStep {
             opcode: instruction.opcode,
             registers,
@@ -1013,7 +1049,9 @@ impl IrProgram for Program {
             return None;
         }
         let instruction =
-            self.instructions.get((function.first + index) as usize)?;
+            self.instructions.get(
+                function.first.checked_add(index)? as usize,
+            )?;
         if !::polyasm_format::transfer::calls_direct(instruction.opcode) {
             return None;
         }
@@ -1086,8 +1124,10 @@ impl IrProgram for Program {
         if index >= function.count {
             return 0;
         }
-        let Some(instruction) =
-            self.instructions.get((function.first + index) as usize)
+        let Some(instruction) = function
+            .first
+            .checked_add(index)
+            .and_then(|slot| self.instructions.get(slot as usize))
         else {
             return 0;
         };

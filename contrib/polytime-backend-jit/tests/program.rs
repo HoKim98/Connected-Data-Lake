@@ -55,11 +55,11 @@ fn guest() -> Vec<u8> {
 /// Answers what one walk asked a machine for.
 fn counted(bytes: Option<&[u8]>, ir: Option<&Bodies>) -> (u32, u32, u32) {
     let backend = JitBackend::default();
-    let mut counting = Counting::<REGISTERS>::new(Capabilities::NATIVE);
+    let mut counting = Counting::new(Capabilities::NATIVE);
     let plugin = &();
     match (bytes, ir) {
         (Some(bytes), None) => {
-            Backend::<REGISTERS>::reach::<(), _, _>(
+            Backend::reach::<_, _>(
                 &backend,
                 bytes,
                 Reach::Loaded,
@@ -69,7 +69,7 @@ fn counted(bytes: Option<&[u8]>, ir: Option<&Bodies>) -> (u32, u32, u32) {
             .expect("a walk that will not fail");
         }
         (None, Some(bodies)) => {
-            Backend::<REGISTERS>::reach_ir(
+            Backend::reach_ir(
                 &backend,
                 bodies,
                 Reach::Loaded,

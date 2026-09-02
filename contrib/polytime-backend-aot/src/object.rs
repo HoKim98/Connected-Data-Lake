@@ -8,7 +8,7 @@
 //! host trampoline.
 
 use ::polytime_core::Result;
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
 /// The object magic.
 pub const MAGIC: [u8; 4] = *b"PAOT";
@@ -181,8 +181,17 @@ pub fn write(
     writer.bytes(&MAGIC)?;
     writer.u16(version)?;
     writer.u16(0)?;
-    writer.u32(records.len() as u32)?;
-    writer.u32(edges.len() as u32)?;
+    let (Some(record_count), Some(edge_count)) = (
+        u32::try_from_usize(records.len()),
+        u32::try_from_usize(edges.len()),
+    ) else {
+        bail!(
+            StorageFull,
+            "the table names more records or edges than its header can count"
+        )
+    };
+    writer.u32(record_count)?;
+    writer.u32(edge_count)?;
     writer.u32(code_bytes)?;
     writer.u32(code_start)?;
     for entry in records {

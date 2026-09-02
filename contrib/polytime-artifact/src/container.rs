@@ -91,7 +91,7 @@ mod tests {
     }
 
     fn executable_section() -> Section {
-        let mut image = Image::new(0);
+        let mut image = Image::new(Some(0));
         image.push_function(ExecutableFunction::defined(
             "entry",
             Linkage::Export,
@@ -133,7 +133,7 @@ mod tests {
     fn accepts_transitional_section_only_payloads_without_guessing() {
         let section = executable_section();
         let bytes = encode_container(
-            Header::new(1, 0, 1, 0),
+            Header::new(1, Some(0), 1, 0),
             &[],
             ::core::slice::from_ref(&section),
         )
@@ -148,7 +148,7 @@ mod tests {
     fn rejects_section_only_payloads_claiming_absent_sources() {
         let section = executable_section();
         let bytes = encode_container(
-            Header::new(1, 0, 1, 1),
+            Header::new(1, Some(0), 1, 1),
             &[],
             ::core::slice::from_ref(&section),
         )

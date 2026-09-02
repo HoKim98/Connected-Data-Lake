@@ -13,7 +13,7 @@ use ::polytime_backend_jit::{Backend, JitBackend, Machine, Placed};
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Ground},
-    consts::NO_MACHINE,
+    environment::Environment,
     placement::FirstFit,
 };
 
@@ -28,7 +28,7 @@ struct Wrote {
     /// The records it was told to enter directly.
     calls: Vec<u32>,
     /// The records it was told to reach on another machine, and where.
-    foreign: Vec<(u32, u32)>,
+    foreign: Vec<(u32, Placed)>,
 }
 
 /// A machine that writes nothing down but what it was asked for.
@@ -52,7 +52,7 @@ impl Noted {
     }
 }
 
-impl Machine<REGISTERS> for Noted {
+impl Environment for Noted {
     fn capabilities(&self) -> Capabilities {
         self.capabilities
     }
@@ -61,7 +61,7 @@ impl Machine<REGISTERS> for Noted {
         &mut self.linear
     }
 
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -77,6 +77,15 @@ impl Machine<REGISTERS> for Noted {
     ) -> Result<usize> {
         Ok(0)
     }
+}
+
+impl Machine for Noted {
+    /// The width of the register file this machine holds.
+    ///
+    /// The machine's own parameter, so the file it hands out through
+    /// [`Environment::registers`] and the width stated here are one value
+    /// and cannot drift apart.
+    const REGISTERS: usize = REGISTERS;
 
     fn open(&mut self, record: u32) -> Result<()> {
         self.wrote.records.push(record);
@@ -163,7 +172,11 @@ impl Machine<REGISTERS> for Noted {
         Ok(())
     }
 
-    fn emit_call_foreign(&mut self, record: u32, machine: u32) -> Result<()> {
+    fn emit_call_foreign(
+        &mut self,
+        record: u32,
+        machine: Placed,
+    ) -> Result<()> {
         self.wrote.foreign.push((record, machine));
         Ok(())
     }
@@ -293,9 +306,8 @@ fn each_record_lands_where_it_can_be_spelled() {
     let mut placed = [Placed::Interpreted; 8];
     let backend = JitBackend::default();
     {
-        let mut machines: [&mut dyn Machine<REGISTERS>; 2] =
-            [&mut first, &mut second];
-        let opened = Backend::<REGISTERS>::place(
+        let mut machines: [&mut Noted; 2] = [&mut first, &mut second];
+        let opened = Backend::place(
             &backend,
             &bodies,
             ::polytime_backend_jit::Reach::Loaded,
@@ -321,9 +333,8 @@ fn a_call_across_machines_becomes_the_seam() {
     let mut placed = [Placed::Interpreted; 8];
     let backend = JitBackend::default();
     {
-        let mut machines: [&mut dyn Machine<REGISTERS>; 2] =
-            [&mut first, &mut second];
-        Backend::<REGISTERS>::place(
+        let mut machines: [&mut Noted; 2] = [&mut first, &mut second];
+        Backend::place(
             &backend,
             &bodies,
             ::polytime_backend_jit::Reach::Entered(entry),
@@ -336,7 +347,7 @@ fn a_call_across_machines_becomes_the_seam() {
     }
     assert_eq!(first.wrote.records, vec![entry]);
     assert!(first.wrote.calls.is_empty());
-    assert_eq!(first.wrote.foreign, vec![(other, 1)]);
+    assert_eq!(first.wrote.foreign, vec![(other, Placed::Machine(1))]);
 }
 
 /// A record no machine will take is interpreted, and the call says so.
@@ -348,8 +359,8 @@ fn a_record_no_machine_takes_is_left_to_the_interpreter() {
     let mut placed = [Placed::Interpreted; 8];
     let backend = JitBackend::default();
     {
-        let mut machines: [&mut dyn Machine<REGISTERS>; 1] = [&mut only];
-        Backend::<REGISTERS>::place(
+        let mut machines: [&mut Noted; 1] = [&mut only];
+        Backend::place(
             &backend,
             &bodies,
             ::polytime_backend_jit::Reach::Entered(entry),
@@ -361,5 +372,5 @@ fn a_record_no_machine_takes_is_left_to_the_interpreter() {
         .expect("a placement that will not fail");
     }
     assert_eq!(placed[other as usize], Placed::Interpreted);
-    assert_eq!(only.wrote.foreign, vec![(other, NO_MACHINE)]);
+    assert_eq!(only.wrote.foreign, vec![(other, Placed::Interpreted)]);
 }

@@ -352,6 +352,7 @@ source ── Frontend ──▶ Program ── Plugin ──▶ Placement ─�
 - **모든 crate 가 `src/consts.rs` 와 `src/global.rs` 를 갖는다.** 담을 것이 없는 crate 에서는 비어 있음을 모듈 문서가 말한다. `const` 의 집은 `src/consts.rs`, `static` 의 집은 `src/global.rs` 이고, vis → 알파벳 순으로 정렬하며 항목 사이에 빈 줄이 하나 있고 각각이 무엇이며 왜 그 값을 갖는지를 문서화한다. **정렬 단위는 속성과 항목을 묶은 블록이다.**
 - 구현체 옵션은 각 crate 의 clap struct 로 `long` + `env` + 기본값을 갖고, **기본값은 `crate::consts::_` 를 가리킨다.** 튜닝 값도 상수이고 상수의 집은 `consts.rs` 다.
 - `cfg` 분기의 유일한 자리는 `polytime-runtime` 의 feature/noop 선택이다.
+- **panic 은 polyasm 과 polytime 어디에도 자리가 없다.** `unwrap`, `expect`, `panic!`, `unreachable!`, `todo!`, `unimplemented!`, 그리고 덫이 되는 색인과 슬라이싱은 전부 실패를 값으로 답하는 형태가 된다. 실패는 호출자가 읽는 `Result` 이고, 색인은 `get` 이며, 타입이 이미 배제한 경우도 `Result` 로 답한다. 시험 코드는 단언을 그대로 쓴다.
 - 오류는 `wasm-direct-core` 의 `Result` / `error!` / `bail!` 로 나른다. 로그는 `tracing` 이며 `tracing` 과 `tracing-debug` feature 로 gate 한다.
 - 의존은 `{ workspace = true }` 이고 `path` 의 자리는 워크스페이스 루트다. 각 crate 가 자기 `[features]` 에 `default = []` 를 적는다.
 - 줄 주석의 유일한 자리는 `// SAFETY:` 이며, `unsafe` 블록마다 왜 안전한지를 그 자리에 적는다.
@@ -361,9 +362,11 @@ source ── Frontend ──▶ Program ── Plugin ──▶ Placement ─�
 
 - **`0` 과 `MAX` 는 그냥 수다.** `NO_STEP = u32::MAX`, `NO_INDEX`, `page_bytes = 0`, `LINK_REGISTER_SENTINEL` 처럼 어떤 값을 "없음"으로 읽는 관습은 동반 플래그와 같은 결함이다. 그 값이 진짜로 나올 수 있는 자리에서는 구분이 사라지고, 확인하지 않은 경로는 센티널을 데이터로 다루며, 산술 한 번이 조용히 유효한 값을 없음으로 바꾼다. 없음은 `Option<T>` 이고, 열린 집합은 열거형이다. 센티널은 **바이트코드 인코딩이 요구할 때만** 존재하며, 디코드 경계에서 `Option` 이 되어 경계 안쪽에 머문다.
 
+  **상수의 이름은 값이 무엇을 뜻하는지 말한다.** `ZERO`, `ONE` 처럼 값을 그대로 읽은 이름은 리터럴 금지를 만족하는 대신 피해 가며, 문서 주석이 이미 옳은 이름을 담고 있는 경우가 대부분이다. `b'0'` 은 `ASCII_DIGIT_ZERO` 이고, `LANGUAGE_NONE: &str = ""` 은 `Option<&str>` 이다. 판단선은 하나다. 필드마다 값이 정직하게 읽히는 빈 집계와 빈 비트 집합은 그 자체로 값이므로 상수로 남고, "여기 아무것도 없다" 를 뜻하려고 고른 값은 부재이므로 `Option<T>` 가 된다.
+
   **`as`, `::MAX`, `::MIN`, `0`, 그리고 이름 없는 리터럴은 영구 감시 대상이다.** 규칙은 한 번 훑고 끝나는 종류를 넘어선다. 새 코드가 들어올 때마다 다시 들어오며, 실제로 이 저장소에서 규칙을 적은 지 한 시간 안에 조정자 자신이 `u64::MAX` 를 지시했다. **어떤 작업이든 그 다섯을 훑는 것이 포함된다.** 리터럴은 그 값이 왜 그 값인지를 이름과 문서가 말하는 `consts.rs` 의 상수가 되고, 남는 것은 그 자리에서만 뜻을 갖는 색인과 길이뿐이다.
 
-- **수치 변환은 `wasm_direct_core::primitive::Primitive` 를 지난다.** 결과가 무엇인지 이름이 말하는 형태를 쓴다. 변환이 타입으로 이미 무손실인 자리는 `ShortPrimitive::to_usize` 와 `BigPrimitive::from_usize` 가 답한다. 두 trait 의 경계가 곧 손실이 없다는 증명이므로 그 자리에서 `Option` 을 답하는 것은 있지도 않은 실패를 지어내는 일이다. 좁아질 수 있는 자리는 `try_to_usize` 와 `try_from_usize` 가 `Option` 을 답하고 호출자가 그 경우를 다룬다. 포화가 옳은 자리에만 `to_usize_or_max` 를 쓰고, `to_u64`·`to_signed`·`to_unsigned` 처럼 폭이나 부호가 정해진 자리에는 그 이름들을 쓴다. `as` 는 어디에도 등장할 자리가 없고 우회로도 없다. 한 글자가 잘라내기와 부호 재해석과 포화 손실을 모두 덮는데 그 셋은 서로 다른 결정이며, `u64` 를 `u32` 로 `as` 하는 코드는 자르겠다고 말한 적 없이 자른다. **경계에서 값을 잃을지 여부는 호출자가 이름으로 밝힌다.**
+- **수치 변환은 `wasm_direct_core::primitive::Primitive` 를 지난다.** 결과가 무엇인지 이름이 말하는 형태를 쓴다. 변환이 타입으로 이미 무손실인 자리는 `ShortPrimitive::to_usize` 와 `BigPrimitive::from_usize` 가 답한다. 두 trait 의 경계가 곧 손실이 없다는 증명이므로 그 자리에서 `Option` 을 답하는 것은 있지도 않은 실패를 지어내는 일이다. 좁아질 수 있는 자리는 `try_to_usize` 와 `try_from_usize` 가 `Option` 을 답하고 호출자가 그 경우를 다룬다. 경계가 구성으로 이미 증명된 자리는 `to_usize_unchecked` 와 `from_usize_unchecked` 를 `unsafe` 블록 안에서 쓰고 `// SAFETY:` 한 줄이 무엇이 증명하는지 적는다. 증명된 경계를 `Result` 로 바꾸면 호출자가 지어낸 실패를 끝까지 나르게 된다. 포화가 옳은 자리에만 `to_usize_or_max` 를 쓰고, `to_u64`·`to_signed`·`to_unsigned` 처럼 폭이나 부호가 정해진 자리에는 그 이름들을 쓴다. `as` 는 어디에도 등장할 자리가 없고 우회로도 없다. 한 글자가 잘라내기와 부호 재해석과 포화 손실을 모두 덮는데 그 셋은 서로 다른 결정이며, `u64` 를 `u32` 로 `as` 하는 코드는 자르겠다고 말한 적 없이 자른다. **경계에서 값을 잃을지 여부는 호출자가 이름으로 밝힌다.**
 
 - **`impl` 안의 메소드 사이에는 빈 줄이 하나 있다.** 두 메소드가 붙어 있으면 어디서 하나가 끝나고 다음이 시작하는지를 문서 주석의 위치가 결정하고, 정렬과 삽입은 속성을 엉뚱한 항목 위에 올려놓는다. `use` 와 `mod <ident>;` 는 목록이므로 묶여 있다.
 

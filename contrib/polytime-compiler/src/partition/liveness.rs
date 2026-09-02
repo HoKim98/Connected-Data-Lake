@@ -5,6 +5,7 @@ use crate::{
     error::Result,
     graph::{BlockId, Function, Register},
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 pub(super) struct Liveness {
     defined: Vec<Vec<bool>>,
@@ -26,17 +27,17 @@ impl Liveness {
         for (block, source) in function.blocks.iter().enumerate() {
             for instruction in &source.instructions {
                 instruction.visit_inputs(|register| {
-                    let register = register as usize;
+                    let register = register.to_usize();
                     if !defined[block][register] {
                         used[block][register] = true;
                     }
                 });
                 instruction.visit_outputs(|register| {
-                    defined[block][register as usize] = true;
+                    defined[block][register.to_usize()] = true;
                 });
             }
             source.terminator.visit_inputs(|register| {
-                let register = register as usize;
+                let register = register.to_usize();
                 terminator_inputs[block][register] = true;
                 if !defined[block][register] {
                     used[block][register] = true;
@@ -54,7 +55,7 @@ impl Liveness {
                 }
                 let mut output = vec![false; registers];
                 for &successor in report.cfg().successors(block as BlockId) {
-                    union(&mut output, &live_in[successor as usize]);
+                    union(&mut output, &live_in[successor.to_usize()]);
                 }
                 let mut input = used[block].clone();
                 for register in 0..registers {
@@ -79,11 +80,11 @@ impl Liveness {
 
     #[inline]
     pub(super) fn inputs(&self, block: BlockId) -> &[bool] {
-        &self.live_in[block as usize]
+        &self.live_in[block.to_usize()]
     }
 
     pub(super) fn outputs(&self, block: BlockId) -> Vec<bool> {
-        let block = block as usize;
+        let block = block.to_usize();
         self.defined[block]
             .iter()
             .zip(&self.live_out[block])

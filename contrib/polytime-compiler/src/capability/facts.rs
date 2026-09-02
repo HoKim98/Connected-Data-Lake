@@ -11,6 +11,8 @@ use crate::{
         signed_integer_division_operators,
     },
 };
+use ::wasm_direct_core::primitive::{U64Primitive};
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 pub(super) const BACKEND_NATIVE: u8 = 1 << 0;
 pub(super) const BACKEND_RUST: u8 = 1 << 1;
@@ -180,7 +182,7 @@ impl InstructionFacts {
                 facts.backends = memory_backends(
                     *address,
                     width.bytes()
-                        == function.registers[*src as usize].width() / 8,
+                        == function.registers[src.to_usize()].width() / 8,
                 );
             }
             Instruction::Atomic { address, .. } => {
@@ -330,13 +332,13 @@ pub(super) fn validate_native_memory(
                 memory_pages
                     .filter(|&pages| pages != 0)
                     .ok_or(Error::new(ErrorKind::InvalidMemory))?,
-            ) * ::polyasm::PAGE_SIZE as u64;
+            ) * ::polyasm::PAGE_SIZE.to_u64();
             let upper_bound = match memory_address_class!(address) {
                 MemoryAddressClass::Bounded(upper_bound) => upper_bound,
                 MemoryAddressClass::Stack | MemoryAddressClass::Unbounded => {
                     return Err(Error::new(ErrorKind::InvalidMemory)
-                        .at_block(block as u32)
-                        .at_instruction(instruction as u32));
+                        .at_block_index(block)
+                        .at_instruction_index(instruction));
                 }
             };
             if upper_bound
@@ -344,8 +346,8 @@ pub(super) fn validate_native_memory(
                 .is_none_or(|end| end > memory_bytes)
             {
                 return Err(Error::new(ErrorKind::InvalidMemory)
-                    .at_block(block as u32)
-                    .at_instruction(instruction as u32));
+                    .at_block_index(block)
+                    .at_instruction_index(instruction));
             }
         }
     }
@@ -356,7 +358,7 @@ pub(super) fn validate_static_memory_upper(
     function: &Function,
     memory_pages: u32,
 ) -> Vec<Error> {
-    let memory_bytes = u64::from(memory_pages) * ::polyasm::PAGE_SIZE as u64;
+    let memory_bytes = u64::from(memory_pages) * ::polyasm::PAGE_SIZE.to_u64();
     let mut errors = Vec::new();
     for (block, source) in function.blocks.iter().enumerate() {
         for (instruction, operation) in source.instructions.iter().enumerate() {
@@ -374,8 +376,8 @@ pub(super) fn validate_static_memory_upper(
                 MemoryAddressClass::Unbounded => {
                     errors.push(
                         Error::new(ErrorKind::InvalidMemory)
-                            .at_block(block as u32)
-                            .at_instruction(instruction as u32),
+                            .at_block_index(block)
+                            .at_instruction_index(instruction),
                     );
                     continue;
                 }
@@ -386,8 +388,8 @@ pub(super) fn validate_static_memory_upper(
             {
                 errors.push(
                     Error::new(ErrorKind::InvalidMemory)
-                        .at_block(block as u32)
-                        .at_instruction(instruction as u32),
+                        .at_block_index(block)
+                        .at_instruction_index(instruction),
                 );
             }
         }

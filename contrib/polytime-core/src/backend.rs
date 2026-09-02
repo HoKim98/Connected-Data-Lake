@@ -24,7 +24,7 @@ use crate::{
     capability::Capabilities,
     machine::Machine,
     placement::{Placed, Placement},
-    plugin::Plugin,
+    plugin::Guard,
 };
 
 /// The moment a backend is asked to make a body runnable.
@@ -60,7 +60,7 @@ pub struct Extent {
 }
 
 /// An execution environment PolyASM can be reached through.
-pub trait Backend<const REGISTERS: usize> {
+pub trait Backend {
     /// Names how this backend reaches a body -- not what it reaches it on.
     ///
     /// A backend is hardware-neutral, so it has no target to name.
@@ -77,7 +77,7 @@ pub trait Backend<const REGISTERS: usize> {
     /// so nothing here pins `P`; a caller of this half names it. Whatever the
     /// plugin stage rewrote, it rewrote before this was called: what reaches
     /// here is already the transformed program.
-    fn extent<P, G>(
+    fn extent<G>(
         &self,
         program: &[u8],
         reach: Reach,
@@ -85,12 +85,11 @@ pub trait Backend<const REGISTERS: usize> {
         capabilities: &Capabilities,
     ) -> Result<Extent>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized;
+        G: Guard + ?Sized;
 
     /// Makes whatever `reach` names runnable, and answers how many records
     /// were opened.
-    fn reach<P, G, M>(
+    fn reach<G, M>(
         &self,
         program: &[u8],
         reach: Reach,
@@ -98,9 +97,8 @@ pub trait Backend<const REGISTERS: usize> {
         machine: &mut M,
     ) -> Result<usize>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized;
+        G: Guard + ?Sized,
+        M: Machine + ?Sized;
 
     /// Answers exactly what [`Self::reach_ir`] would ask of a machine.
     ///
@@ -117,7 +115,7 @@ pub trait Backend<const REGISTERS: usize> {
     ) -> Result<Extent>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         let Some(encoded) = program.encoded() else {
             bail!(
@@ -126,7 +124,7 @@ pub trait Backend<const REGISTERS: usize> {
                  that has no bytes"
             )
         };
-        self.extent::<P, G>(encoded, reach, plugin, capabilities)
+        self.extent::<G>(encoded, reach, plugin, capabilities)
     }
 
     /// Makes whatever `reach` names runnable, from the IR rather than bytes.
@@ -150,8 +148,8 @@ pub trait Backend<const REGISTERS: usize> {
     ) -> Result<usize>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
         let Some(encoded) = program.encoded() else {
             bail!(
@@ -160,7 +158,7 @@ pub trait Backend<const REGISTERS: usize> {
                  that has no bytes"
             )
         };
-        self.reach::<P, G, M>(encoded, reach, plugin, machine)
+        self.reach::<G, M>(encoded, reach, plugin, machine)
     }
 
     /// Makes one program runnable across several machines at once.
@@ -180,7 +178,7 @@ pub trait Backend<const REGISTERS: usize> {
     /// `machines` is a slice of one type rather than of trait objects, and
     /// `M` is `?Sized`, so a caller holding one kind of machine is walked
     /// with no vtable at all and a caller holding several spells the slice
-    /// `&mut [&mut dyn Machine<REGISTERS>]` itself. Storing several
+    /// `&mut [&mut dyn Machine]` itself. Storing several
     /// implementations together is the caller's choice, not this signature's.
     ///
     /// The default refuses. Spreading one program over several machines is a
@@ -199,9 +197,9 @@ pub trait Backend<const REGISTERS: usize> {
     ) -> Result<usize>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
         L: Placement + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        M: Machine + ?Sized,
     {
         let _ = (program, reach, plugin, placement, machines, placed);
         bail!(
@@ -219,7 +217,7 @@ pub trait Backend<const REGISTERS: usize> {
 /// already the empty program, the identity of plugin chaining, and the
 /// placement that moves nothing, so naming a `NoopBackend` beside them would
 /// be inventing a second spelling for what `()` already means.
-impl<const REGISTERS: usize> Backend<REGISTERS> for () {
+impl Backend for () {
     /// Names itself `"noop"`, so a log or a report that prints the assembled
     /// backend shows that none was turned on rather than showing nothing.
     #[inline]
@@ -234,7 +232,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for () {
     /// this backend will never write, and the reservation is the expensive
     /// part.
     #[inline]
-    fn extent<P, G>(
+    fn extent<G>(
         &self,
         _program: &[u8],
         _reach: Reach,
@@ -242,8 +240,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for () {
         _capabilities: &Capabilities,
     ) -> Result<Extent>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         Ok(Extent::default())
     }
@@ -255,7 +252,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for () {
     /// and still walks its program, and the refusal lands where the guest
     /// is actually entered.
     #[inline]
-    fn reach<P, G, M>(
+    fn reach<G, M>(
         &self,
         _program: &[u8],
         _reach: Reach,
@@ -263,9 +260,8 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for () {
         _machine: &mut M,
     ) -> Result<usize>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
         Ok(0)
     }
@@ -282,9 +278,9 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for () {
 /// for. A borrow that inherited a default would answer differently from the
 /// backend it borrows -- one that overrode `place` to spread a program over
 /// several machines would refuse through the borrow and succeed without it.
-impl<const REGISTERS: usize, T> Backend<REGISTERS> for &mut T
+impl<T> Backend for &mut T
 where
-    T: Backend<REGISTERS> + ?Sized,
+    T: Backend + ?Sized,
 {
     /// Forwards to the value borrowed. The trait requires this method, so the
     /// borrowed implementation always defines one and there is no default this
@@ -298,7 +294,7 @@ where
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn extent<P, G>(
+    fn extent<G>(
         &self,
         program: &[u8],
         reach: Reach,
@@ -306,17 +302,16 @@ where
         capabilities: &Capabilities,
     ) -> Result<Extent>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
-        (**self).extent::<P, G>(program, reach, plugin, capabilities)
+        (**self).extent::<G>(program, reach, plugin, capabilities)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn reach<P, G, M>(
+    fn reach<G, M>(
         &self,
         program: &[u8],
         reach: Reach,
@@ -324,11 +319,10 @@ where
         machine: &mut M,
     ) -> Result<usize>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
-        (**self).reach::<P, G, M>(program, reach, plugin, machine)
+        (**self).reach::<G, M>(program, reach, plugin, machine)
     }
 
     /// Forwarded rather than inherited. The trait supplies a default for this
@@ -345,7 +339,7 @@ where
     ) -> Result<Extent>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         (**self).extent_ir::<P, G>(program, reach, plugin, capabilities)
     }
@@ -364,8 +358,8 @@ where
     ) -> Result<usize>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
         (**self).reach_ir::<P, G, M>(program, reach, plugin, machine)
     }
@@ -386,9 +380,9 @@ where
     ) -> Result<usize>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
         L: Placement + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        M: Machine + ?Sized,
     {
         (**self).place::<P, G, L, M>(
             program, reach, plugin, placement, machines, placed,
@@ -400,9 +394,9 @@ where
 ///
 /// The other half of keeping `dyn` to storage, forwarding total for the same
 /// reason as the borrow above.
-impl<const REGISTERS: usize, T> Backend<REGISTERS> for Box<T>
+impl<T> Backend for Box<T>
 where
-    T: Backend<REGISTERS> + ?Sized,
+    T: Backend + ?Sized,
 {
     /// Forwards to the value borrowed. The trait requires this method, so the
     /// borrowed implementation always defines one and there is no default this
@@ -416,7 +410,7 @@ where
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn extent<P, G>(
+    fn extent<G>(
         &self,
         program: &[u8],
         reach: Reach,
@@ -424,17 +418,16 @@ where
         capabilities: &Capabilities,
     ) -> Result<Extent>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
-        (**self).extent::<P, G>(program, reach, plugin, capabilities)
+        (**self).extent::<G>(program, reach, plugin, capabilities)
     }
 
     /// Forwards to the value borrowed. The trait requires this method, so the
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn reach<P, G, M>(
+    fn reach<G, M>(
         &self,
         program: &[u8],
         reach: Reach,
@@ -442,11 +435,10 @@ where
         machine: &mut M,
     ) -> Result<usize>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
-        (**self).reach::<P, G, M>(program, reach, plugin, machine)
+        (**self).reach::<G, M>(program, reach, plugin, machine)
     }
 
     /// Forwarded rather than inherited. The trait supplies a default for this
@@ -463,7 +455,7 @@ where
     ) -> Result<Extent>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         (**self).extent_ir::<P, G>(program, reach, plugin, capabilities)
     }
@@ -482,8 +474,8 @@ where
     ) -> Result<usize>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
         (**self).reach_ir::<P, G, M>(program, reach, plugin, machine)
     }
@@ -504,9 +496,9 @@ where
     ) -> Result<usize>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
         L: Placement + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        M: Machine + ?Sized,
     {
         (**self).place::<P, G, L, M>(
             program, reach, plugin, placement, machines, placed,

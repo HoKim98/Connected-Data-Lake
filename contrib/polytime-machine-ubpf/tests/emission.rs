@@ -39,7 +39,7 @@ fn tag(opcode: Opcode) -> u32 {
 }
 
 /// Issues one directive of every kind both machines answer for.
-fn direct<const WIDE: usize>(machine: &mut impl Machine<WIDE>) {
+fn direct(machine: &mut impl Machine) {
     machine.open(0).expect("the record opens");
     machine.emit_const(1, 42).expect("a narrow constant");
     machine.emit_const(2, 1 << 40).expect("a wide constant");

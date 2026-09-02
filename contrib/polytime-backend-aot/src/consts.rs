@@ -37,10 +37,16 @@ pub const OBJECT_VERSION: u16 = 1;
 
 /// Records one image may carry.
 ///
-/// Four thousand ninety-six bounds the index a caller has to size before the
-/// first record is opened, and is far past what any guest in this tree
-/// carries, so the ceiling refuses a malformed image rather than a real one.
-pub const RECORD_CAPACITY: u32 = 4096;
+/// Sixty-five thousand five hundred and thirty-six bounds the index a caller
+/// has to size before the first record is opened. Four thousand ninety-six
+/// stood here first and was described as far past what any guest in this tree
+/// carries, which the guests disprove: `demo-guest-epipe-fs` defines 4217
+/// records of the 4228 its image names, and `demo-guest-yield` defines 5582 of
+/// 5588, so the old ceiling refused both before a single record was opened.
+/// This one is above every guest measured here by an order of magnitude while
+/// still being a ceiling, so a malformed image is refused and a real one is
+/// not.
+pub const RECORD_CAPACITY: u32 = 65_536;
 
 /// Bytes of scratch one record's compilation is given.
 ///

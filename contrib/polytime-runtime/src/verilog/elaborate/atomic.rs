@@ -310,7 +310,9 @@ pub(super) fn validate_module(module: &Module) -> Result<AtomicImplementation> {
         ("wait_cycles", NetKind::Reg, Some(16)),
         ("write_enable", NetKind::Reg, None),
     ] {
-        let declaration = declaration(module, name).unwrap();
+        let Some(declaration) = declaration(module, name) else {
+            return Err(invalid());
+        };
         if declaration.kind != kind
             || declaration.range.as_ref().and_then(range_width) != width
             || !declaration.attributes.is_empty()

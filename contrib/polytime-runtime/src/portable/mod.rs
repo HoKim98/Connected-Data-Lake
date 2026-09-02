@@ -40,6 +40,11 @@ use crate::{
     fixed::FixedMemory,
 };
 
+#[cfg(test)]
+use ::polyasm::{Module, Opcode, SectionKind};
+#[cfg(test)]
+use ::polyasm_format::executable;
+
 /// A verified, numerically linked PolyASM execution image.
 #[derive(Clone, Debug)]
 pub struct PortableArtifact {
@@ -312,7 +317,7 @@ impl PortableArtifact {
         args: &[u64],
         limits: Limits,
         validated: &mut bool,
-    ) -> Result<(u64, u64)>
+    ) -> Result<(u64, Option<u64>)>
     where
         M: FixedMemory,
         H: crate::Host,
@@ -592,7 +597,11 @@ where
         skip(self, args),
         err(Display),
     ))]
-    fn run(&mut self, entry: u32, args: &[u64]) -> Result<(u64, u64)> {
+    fn run(
+        &mut self,
+        entry: u32,
+        args: &[u64],
+    ) -> Result<(u64, Option<u64>)> {
         #[cfg(feature = "runtime-jit")]
         {
             let compiled = *self
@@ -785,7 +794,7 @@ fn retire<M, H>(
     entry: u32,
     _args: &[u64],
     _limits: Limits,
-) -> Result<(u64, u64)>
+) -> Result<(u64, Option<u64>)>
 where
     M: FixedMemory,
     H: PortableHost,
@@ -802,7 +811,7 @@ fn retire<M, H>(
     entry: u32,
     args: &[u64],
     limits: Limits,
-) -> Result<(u64, u64)>
+) -> Result<(u64, Option<u64>)>
 where
     M: FixedMemory,
     H: PortableHost,
@@ -848,9 +857,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{
-        Interpreter, Value, memory::LinearMemory, syscall::UnsupportedHost,
-    };
+    use crate::memory::LinearMemory;
 
     fn explicit_function(
         name: &str,
@@ -941,7 +948,7 @@ mod tests {
             })
         }));
 
-        let mut image = Image::new(0);
+        let mut image = Image::new(Some(0));
         image.push_function(ExecutableFunction::defined(
             "entry",
             Linkage::Export,
@@ -1000,10 +1007,16 @@ mod tests {
         assert_eq!(&artifact.data[4..8], &42_u32.to_le_bytes());
         assert_eq!(&artifact.data[8..12], &4_u32.to_le_bytes());
 
-        let memory = LinearMemory::new(1).unwrap();
-        let mut interpreter =
-            Interpreter::with_parts(&module, memory, UnsupportedHost).unwrap();
-        assert_eq!(interpreter.invoke_entry(&[]), Ok(Some(Value::u32(42))));
+        #[cfg(feature = "runtime-interpreter")]
+        {
+            let mut instance = artifact
+                .instantiate(
+                    LinearMemory::new(1).unwrap(),
+                    UnsupportedPortableHost,
+                )
+                .unwrap();
+            assert_eq!(instance.invoke_entry(&[]).unwrap(), 42);
+        }
     }
 
     /// The image every preparation test below is keyed against.
@@ -1025,7 +1038,7 @@ mod tests {
                 vec![Instruction::portable_fallback(index)],
             ));
         }
-        let mut image = Image::new(0);
+        let mut image = Image::new(Some(0));
         let mut body = Vec::new();
         for _ in 0..8 {
             body.push(
@@ -1083,6 +1096,7 @@ mod tests {
         assert!(prepared.entry(1).is_none(), "and not by the record");
     }
 
+    #[cfg(feature = "runtime-interpreter")]
     #[test]
     fn domain_fallback_executes_a_mixed_float_integer_signature() {
         let mut module = Module::new(1);
@@ -1103,7 +1117,7 @@ mod tests {
             ],
             vec![Instruction::portable_fallback(0)],
         ));
-        let mut image = Image::new(0);
+        let mut image = Image::new(Some(0));
         image.push_function(ExecutableFunction::defined(
             "entry",
             Linkage::Export,
@@ -1131,21 +1145,22 @@ mod tests {
             Vec::new(),
         ));
         module.push_section(executable::encode(&image).unwrap());
-        let mut interpreter = Interpreter::with_parts(
-            &module,
-            LinearMemory::new(1).unwrap(),
-            UnsupportedHost,
-        )
-        .unwrap();
+        let mut instance = PortableArtifact::for_domain(&module)
+            .unwrap()
+            .unwrap()
+            .instantiate(LinearMemory::new(1).unwrap(), UnsupportedPortableHost)
+            .unwrap();
 
         assert_eq!(
-            interpreter.invoke_entry(&[
-                Value::f32(1.25),
-                Value::u32(0xfeed_beef),
-                Value::f64(-9.5),
-                Value::i64(-17),
-            ]),
-            Ok(Some(Value::f64(-9.5)))
+            instance
+                .invoke_entry(&[
+                    u64::from(1.25_f32.to_bits()),
+                    0xfeed_beef,
+                    (-9.5_f64).to_bits(),
+                    u64::from_ne_bytes((-17_i64).to_ne_bytes()),
+                ])
+                .unwrap(),
+            (-9.5_f64).to_bits(),
         );
     }
 }

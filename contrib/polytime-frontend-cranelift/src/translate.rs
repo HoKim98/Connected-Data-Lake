@@ -9,10 +9,16 @@ use ::polyasm_format::{
     },
 };
 use ::polytime_core::{Result, frontend::Frontend, ir::Image as ProgramImage};
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{Primitive, ShortPrimitive},
+};
 
 pub use crate::consts::{DEFAULT_REGISTERS, LANGUAGE};
-use crate::{build, lower, lower::wire, options::Options, shape::Shape};
+use crate::{
+    build, lower, lower::wire, options::Options, shape::Shape,
+    source::Record,
+};
 
 /// A frontend that raises one source unit through Cranelift and answers
 /// PolyASM.
@@ -49,14 +55,19 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
         let unit = crate::source::read(source)?;
         let isa = build::target(&self.options)?;
         let mut order: Vec<usize> = (0..unit.records().len()).collect();
-        order.sort_by_key(|index| unit.records()[*index].name());
+        order.sort_by_key(|index| unit.records().get(*index).map(Record::name));
         let mut placed = ::alloc::vec![0_usize; order.len()];
         for (slot, index) in order.iter().enumerate() {
-            placed[*index] = slot;
+            let Some(held) = placed.get_mut(*index) else {
+                bail!(InvalidData, "a record was ordered into no slot")
+            };
+            *held = slot;
         }
-        let mut image = Image::new(self.options.entry_record);
+        let mut image = Image::new(Some(self.options.entry_record));
         for index in &order {
-            let record = &unit.records()[*index];
+            let Some(record) = unit.records().get(*index) else {
+                bail!(InvalidData, "a record was ordered that is not there")
+            };
             let function = build::raise(
                 &unit,
                 record,
@@ -68,13 +79,19 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
             let mut relocations = Vec::with_capacity(answer.relocations.len());
             for relocation in &answer.relocations {
                 let target =
-                    match placed.get(relocation.target_index() as usize) {
+                    match placed.get(relocation.target_index().to_usize()) {
                         Some(target) => *target,
                         None => bail!(
                             InvalidData,
                             "a call names a record the unit never declared"
                         ),
                     };
+                let Some(target) = u32::try_from_usize(target) else {
+                    bail!(
+                        InvalidData,
+                        "a unit names more records than an ordinal can count"
+                    )
+                };
                 relocations.push(Relocation::new(
                     relocation.offset(),
                     relocation.place_offset(),
@@ -82,7 +99,7 @@ impl<const REGISTERS: usize> CraneliftFrontend<REGISTERS> {
                     relocation.target(),
                     relocation.name(),
                     relocation.addend(),
-                    target as u32,
+                    target,
                     relocation.target_offset(),
                 ));
             }
@@ -131,8 +148,8 @@ impl<const REGISTERS: usize> Frontend for CraneliftFrontend<REGISTERS> {
     type Output = ProgramImage;
 
     #[inline]
-    fn language(&self) -> &str {
-        LANGUAGE
+    fn language(&self) -> Option<&str> {
+        Some(LANGUAGE)
     }
 
     /// Answers the PolyASM program one source unit means.

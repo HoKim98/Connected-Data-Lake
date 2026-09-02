@@ -34,7 +34,7 @@ impl Iterator for Arguments<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let pointer = *self.pointers.get(self.index)?;
-        self.index += 1;
+        self.index = self.index.saturating_add(1);
         if pointer.is_null() {
             return Some(Err(Error::from_kind(ErrorKind::InvalidData)));
         }
@@ -48,7 +48,7 @@ impl Iterator for Arguments<'_> {
 
     #[inline]
     fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.pointers.len() - self.index;
+        let remaining = self.pointers.len().saturating_sub(self.index);
         (remaining, Some(remaining))
     }
 }

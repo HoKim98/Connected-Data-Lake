@@ -66,7 +66,8 @@ impl<'code, 'context> Machine<'code, 'context> {
             &location,
             instruction.immediate as i64 as u64,
             width,
-        );
+            pc,
+        )?;
         self.pc = pc + 1;
         Ok(())
     }
@@ -85,7 +86,7 @@ impl<'code, 'context> Machine<'code, 'context> {
         let value = self.read(instruction.src, pc)?;
         let location =
             self.memory_location(base, instruction.offset, width, pc)?;
-        self.write_location(&location, value, width);
+        self.write_location(&location, value, width, pc)?;
         self.pc = pc + 1;
         Ok(())
     }
@@ -148,7 +149,7 @@ impl<'code, 'context> Machine<'code, 'context> {
                 return Err(self.error(ErrorKind::UnsupportedInstruction, pc));
             }
         };
-        self.write_location(&location, next, width);
+        self.write_location(&location, next, width, pc)?;
         if let Some(output) = output {
             self.write(output, previous, pc)?;
         }
@@ -209,43 +210,96 @@ impl<'code, 'context> Machine<'code, 'context> {
         Err(self.error(ErrorKind::MemoryOutOfBounds, pc))
     }
 
+    /// Reads the bytes one placed access names.
+    ///
+    /// The range came from [`Self::memory_location`], which admitted it
+    /// against the same bounds; it is looked up rather than indexed anyway,
+    /// because a range that outran its region is an out-of-bounds access and
+    /// this is the layer that reports one.
     fn read_location(
         &self,
         location: &MemoryLocation,
         pc: usize,
     ) -> Result<u64> {
-        match location {
-            MemoryLocation::Guest(range) => Ok(isa::read_bytes(
-                &self.context.memory.as_slice()[range.clone()],
-            )),
+        let bytes = match location {
+            MemoryLocation::Guest(range) => self
+                .context
+                .memory
+                .as_slice()
+                .get(range.clone())
+                .ok_or_else(|| {
+                    self.error(ErrorKind::MemoryOutOfBounds, pc)
+                })?,
             MemoryLocation::Stack(range) => {
-                if self.stack_initialized[range.clone()]
+                if self
+                    .stack_initialized
+                    .get(range.clone())
+                    .ok_or_else(|| {
+                        self.error(ErrorKind::MemoryOutOfBounds, pc)
+                    })?
                     .iter()
                     .any(|initialized| !initialized)
                 {
                     return Err(self.error(ErrorKind::MemoryOutOfBounds, pc));
                 }
-                Ok(isa::read_bytes(&self.stack[range.clone()]))
+                self.stack.get(range.clone()).ok_or_else(|| {
+                    self.error(ErrorKind::MemoryOutOfBounds, pc)
+                })?
             }
-        }
+        };
+        isa::read_bytes(bytes)
+            .ok_or_else(|| self.error(ErrorKind::MemoryOutOfBounds, pc))
     }
 
+    /// Writes the low `width` bytes of a value at one placed access.
+    ///
+    /// Answers a result for the same reason [`Self::read_location`] does: a
+    /// width or a range the region cannot hold is an out-of-bounds access,
+    /// and a store that silently wrote nothing would leave the guest reading
+    /// a stale cell it believes it just filled.
     fn write_location(
         &mut self,
         location: &MemoryLocation,
         value: u64,
         width: usize,
-    ) {
-        let bytes = &value.to_le_bytes()[..width];
+        pc: usize,
+    ) -> Result<()> {
+        let encoded = value.to_le_bytes();
+        let bytes = encoded
+            .get(..width)
+            .ok_or_else(|| self.error(ErrorKind::MemoryOutOfBounds, pc))?;
         match location {
             MemoryLocation::Guest(range) => {
-                self.context.memory.as_mut_slice()[range.clone()]
-                    .copy_from_slice(bytes);
+                let slot = self
+                    .context
+                    .memory
+                    .as_mut_slice()
+                    .get_mut(range.clone())
+                    .ok_or_else(|| {
+                        Machine::fault(ErrorKind::MemoryOutOfBounds, pc)
+                    })?;
+                if slot.len() != bytes.len() {
+                    return Err(self.error(ErrorKind::MemoryOutOfBounds, pc));
+                }
+                slot.copy_from_slice(bytes);
             }
             MemoryLocation::Stack(range) => {
-                self.stack[range.clone()].copy_from_slice(bytes);
-                self.stack_initialized[range.clone()].fill(true);
+                let slot =
+                    self.stack.get_mut(range.clone()).ok_or_else(|| {
+                        Machine::fault(ErrorKind::MemoryOutOfBounds, pc)
+                    })?;
+                if slot.len() != bytes.len() {
+                    return Err(self.error(ErrorKind::MemoryOutOfBounds, pc));
+                }
+                slot.copy_from_slice(bytes);
+                self.stack_initialized
+                    .get_mut(range.clone())
+                    .ok_or_else(|| {
+                        Machine::fault(ErrorKind::MemoryOutOfBounds, pc)
+                    })?
+                    .fill(true);
             }
         }
+        Ok(())
     }
 }

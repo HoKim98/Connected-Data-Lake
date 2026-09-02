@@ -90,6 +90,36 @@ impl StepKind {
             _ => return None,
         })
     }
+
+    /// Spells one step kind, which is the inverse of [`StepKind::from_byte`].
+    ///
+    /// Written as a match rather than a discriminant cast, so the two
+    /// directions of the spelling sit beside each other and neither can drift
+    /// without the other.
+    pub const fn to_byte(self) -> u8 {
+        match self {
+            Self::Const => 1,
+            Self::Move => 2,
+            Self::Binary => 3,
+            Self::Load => 4,
+            Self::Store => 5,
+            Self::Jump => 6,
+            Self::Branch => 7,
+            Self::Call => 8,
+            Self::CallIndirect => 9,
+            Self::HostCall => 10,
+            Self::FrameOpen => 11,
+            Self::FrameClose => 12,
+            Self::Return => 13,
+            Self::Unary => 14,
+            Self::Memory => 15,
+            Self::Vector => 16,
+            Self::Atomic => 17,
+            Self::Trap => 18,
+            Self::FramePointer => 19,
+            Self::BinaryConstant => 20,
+        }
+    }
 }
 
 /// One entry of the emitted step table.
@@ -131,40 +161,92 @@ impl Step {
     }
 
     /// Writes this step into `code` and answers what it took.
+    ///
+    /// The entry is built as one fixed-width array and copied whole, so the
+    /// arity of the spelling and [`STEP_BYTES`] are checked against each other
+    /// by the compiler rather than by a bound test at each field.
     pub fn write(&self, code: &mut [u8]) -> Result<usize> {
+        let [aux_0, aux_1, aux_2, aux_3] = self.aux.to_le_bytes();
+        let [
+            immediate_0,
+            immediate_1,
+            immediate_2,
+            immediate_3,
+            immediate_4,
+            immediate_5,
+            immediate_6,
+            immediate_7,
+        ] = self.immediate.to_le_bytes();
+        let entry: [u8; STEP_BYTES] = [
+            self.kind.to_byte(),
+            self.into,
+            self.left,
+            self.right,
+            aux_0,
+            aux_1,
+            aux_2,
+            aux_3,
+            immediate_0,
+            immediate_1,
+            immediate_2,
+            immediate_3,
+            immediate_4,
+            immediate_5,
+            immediate_6,
+            immediate_7,
+        ];
         let cell = code.get_mut(..STEP_BYTES).ok_or_else(|| {
             error!(StorageFull, "the code buffer holds no further step")
         })?;
-        cell[0] = self.kind as u8;
-        cell[1] = self.into;
-        cell[2] = self.left;
-        cell[3] = self.right;
-        cell[4..8].copy_from_slice(&self.aux.to_le_bytes());
-        cell[8..STEP_BYTES].copy_from_slice(&self.immediate.to_le_bytes());
+        cell.copy_from_slice(&entry);
         Ok(STEP_BYTES)
     }
 
     /// Reads the step one table entry carries.
     pub fn read(code: &[u8]) -> Result<Self> {
-        let cell = code.get(..STEP_BYTES).ok_or_else(|| {
-            error!(InvalidData, "the table ends inside a step")
-        })?;
-        let Some(kind) = StepKind::from_byte(cell[0]) else {
-            bail!(InvalidData, "no step is spelled {}", cell[0])
-        };
-        let Ok(aux) = <[u8; 4]>::try_from(&cell[4..8]) else {
-            bail!(InvalidData, "a step carries no width")
-        };
-        let Ok(immediate) = <[u8; 8]>::try_from(&cell[8..STEP_BYTES]) else {
-            bail!(InvalidData, "a step carries no immediate")
+        let entry: [u8; STEP_BYTES] = code
+            .get(..STEP_BYTES)
+            .and_then(|cell| <[u8; STEP_BYTES]>::try_from(cell).ok())
+            .ok_or_else(|| {
+                error!(InvalidData, "the table ends inside a step")
+            })?;
+        let [
+            spelling,
+            into,
+            left,
+            right,
+            aux_0,
+            aux_1,
+            aux_2,
+            aux_3,
+            immediate_0,
+            immediate_1,
+            immediate_2,
+            immediate_3,
+            immediate_4,
+            immediate_5,
+            immediate_6,
+            immediate_7,
+        ] = entry;
+        let Some(kind) = StepKind::from_byte(spelling) else {
+            bail!(InvalidData, "no step is spelled {spelling}")
         };
         Ok(Self {
-            aux: u32::from_le_bytes(aux),
-            immediate: u64::from_le_bytes(immediate),
-            into: cell[1],
+            aux: u32::from_le_bytes([aux_0, aux_1, aux_2, aux_3]),
+            immediate: u64::from_le_bytes([
+                immediate_0,
+                immediate_1,
+                immediate_2,
+                immediate_3,
+                immediate_4,
+                immediate_5,
+                immediate_6,
+                immediate_7,
+            ]),
+            into,
             kind,
-            left: cell[2],
-            right: cell[3],
+            left,
+            right,
         })
     }
 

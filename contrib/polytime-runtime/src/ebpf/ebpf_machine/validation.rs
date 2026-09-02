@@ -11,25 +11,33 @@ use crate::{
     error::{Error, ErrorKind, Result},
 };
 
+/// Decodes the instruction at one program counter.
+///
+/// The whole eight-byte word is taken in one lookup and destructured, so a
+/// counter past the end of the code, or a multiplication that outran `usize`,
+/// is answered as a refusal rather than reached as an access. The array
+/// pattern also holds [`INSTRUCTION_BYTES`] against the fields it is split
+/// into, which makes a changed width a build failure rather than a misread
+/// immediate.
 pub(super) fn decode(
     code: &[u8],
     pc: usize,
     block: u32,
 ) -> Result<Instruction> {
-    let start = pc
-        .checked_mul(INSTRUCTION_BYTES)
-        .filter(|&start| start + INSTRUCTION_BYTES <= code.len())
-        .ok_or_else(|| Error::new(ErrorKind::Trap, u32::MAX, block))?;
-    let registers = code[start + 1];
+    let refused =
+        || Error::new(ErrorKind::Trap, crate::consts::NO_LOCATION, block);
+    let start = pc.checked_mul(INSTRUCTION_BYTES).ok_or_else(refused)?;
+    let end = start.checked_add(INSTRUCTION_BYTES).ok_or_else(refused)?;
+    let word: [u8; INSTRUCTION_BYTES] = code
+        .get(start..end)
+        .and_then(|window| window.try_into().ok())
+        .ok_or_else(refused)?;
+    let [opcode, registers, offset_low, offset_high, immediate @ ..] = word;
     Ok(Instruction {
-        code: code[start],
+        code: opcode,
         dst: registers & 0x0f,
-        immediate: i32::from_le_bytes(
-            code[start + 4..start + 8].try_into().unwrap(),
-        ),
-        offset: i16::from_le_bytes(
-            code[start + 2..start + 4].try_into().unwrap(),
-        ),
+        immediate: i32::from_le_bytes(immediate),
+        offset: i16::from_le_bytes([offset_low, offset_high]),
         src: registers >> 4,
     })
 }

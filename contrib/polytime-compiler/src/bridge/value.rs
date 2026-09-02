@@ -15,6 +15,7 @@ use crate::{
         ValueType,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
 pub(super) fn load(
     function: &Function,
@@ -23,8 +24,8 @@ pub(super) fn load(
     cursor: &mut FuncCursor<'_>,
 ) -> Value {
     cursor.ins().stack_load(
-        clif_type(function.registers[register as usize]),
-        slots[register as usize],
+        clif_type(function.registers[register.to_usize()]),
+        slots[register.to_usize()],
         0,
     )
 }
@@ -35,7 +36,7 @@ pub(super) fn store(
     slots: &[StackSlot],
     cursor: &mut FuncCursor<'_>,
 ) {
-    cursor.ins().stack_store(value, slots[register as usize], 0);
+    cursor.ins().stack_store(value, slots[register.to_usize()], 0);
 }
 
 pub(super) fn operand(
@@ -62,7 +63,7 @@ pub(super) fn immediate(
         Immediate::U32(value) => {
             cursor.ins().iconst(types::I32, i64::from(value))
         }
-        Immediate::U64(value) => cursor.ins().iconst(types::I64, value as i64),
+        Immediate::U64(value) => cursor.ins().iconst(types::I64, value.to_i64()),
         Immediate::F32(value) => {
             cursor.ins().f32const(Ieee32::with_bits(value))
         }

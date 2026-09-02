@@ -7,6 +7,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{BasicBlock, Function, Instruction, Module, Register, Terminator},
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 /// Builds an execution-only module in which every verifiably closed direct
 /// call between acyclic CFGs is expanded into its caller CFG.
@@ -22,7 +23,7 @@ pub fn specialize_closed_calls(module: &Module) -> Result<Module> {
     }
     if module
         .entry
-        .is_some_and(|entry| entry as usize >= module.functions.len())
+        .is_some_and(|entry| entry.to_usize() >= module.functions.len())
     {
         return Err(Error::new(ErrorKind::InvalidEntry));
     }
@@ -32,11 +33,16 @@ pub fn specialize_closed_calls(module: &Module) -> Result<Module> {
     };
     let mut functions = Vec::with_capacity(module.functions.len());
     for function in 0..module.functions.len() {
-        functions.push(
-            specializer
-                .specialize(function)?
-                .unwrap_or_else(|| module.functions[function].clone()),
-        );
+        let specialized = specializer.specialize(function)?;
+        let kept = match specialized {
+            Some(specialized) => specialized,
+            None => module
+                .functions
+                .get(function)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidEntry))?
+                .clone(),
+        };
+        functions.push(kept);
     }
     let changed = functions != module.functions;
     Ok(Module {
@@ -61,55 +67,81 @@ struct Specializer<'module> {
 }
 
 impl Specializer<'_> {
+    /// Records one function's specialization state.
+    ///
+    /// Every write to the state vector goes through here, so the position a
+    /// walk produced is checked against the vector once instead of at each of
+    /// the dozen places a function is ruled out.
+    fn mark(&mut self, function: usize, state: State) -> Result<()> {
+        let slot = self
+            .states
+            .get_mut(function)
+            .ok_or_else(|| Error::new(ErrorKind::InvalidEntry))?;
+        *slot = state;
+        Ok(())
+    }
+
+    /// Records that one function cannot be closed, and answers that absence.
+    ///
+    /// The two statements are paired at every site that gives up, so pairing
+    /// them here is what keeps a refusal from leaving the state vector saying
+    /// the function is still being visited.
+    fn unavailable(&mut self, function: usize) -> Result<Option<Function>> {
+        self.mark(function, State::Unavailable)?;
+        Ok(None)
+    }
+
     fn specialize(&mut self, function: usize) -> Result<Option<Function>> {
-        match &self.states[function] {
+        let state = self
+            .states
+            .get(function)
+            .ok_or_else(|| Error::new(ErrorKind::InvalidEntry))?;
+        match state {
             State::Ready(function) => return Ok(Some(function.clone())),
             State::Unavailable | State::Visiting => return Ok(None),
             State::Pending => {}
         }
-        self.states[function] = State::Visiting;
-        let source = self.module.functions[function].clone();
+        self.mark(function, State::Visiting)?;
+        let source = self
+            .module
+            .functions
+            .get(function)
+            .ok_or_else(|| Error::new(ErrorKind::InvalidEntry))?
+            .clone();
         if FunctionAnalyzer
             .analyze(&source, AnalysisHints::default())
             .is_err()
         {
-            self.states[function] = State::Unavailable;
-            return Ok(None);
+            return self.unavailable(function);
         }
         if has_portable_fallback(&source) {
-            self.states[function] = State::Unavailable;
-            return Ok(None);
+            return self.unavailable(function);
         }
         if has_cycle(&source) {
-            self.states[function] = State::Unavailable;
-            return Ok(None);
+            return self.unavailable(function);
         }
 
         let calls = reachable_calls(&source)?;
         if calls.is_empty() {
-            self.states[function] = State::Ready(source.clone());
+            self.mark(function, State::Ready(source.clone()))?;
             return Ok(Some(source));
         }
         let mut callees = Vec::with_capacity(calls.len());
         let mut capability_ceiling = source.capability_ceiling();
         for callee in calls {
-            let Some(target) = self.module.functions.get(callee as usize)
+            let Some(target) = self.module.functions.get(callee.to_usize())
             else {
-                self.states[function] = State::Unavailable;
-                return Ok(None);
+                return self.unavailable(function);
             };
             if source.verified_call_signature(callee) != Some(&target.signature)
             {
-                self.states[function] = State::Unavailable;
-                return Ok(None);
+                return self.unavailable(function);
             }
-            let Some(target) = self.specialize(callee as usize)? else {
-                self.states[function] = State::Unavailable;
-                return Ok(None);
+            let Some(target) = self.specialize(callee.to_usize())? else {
+                return self.unavailable(function);
             };
             if has_calls(&target) || has_portable_fallback(&target) {
-                self.states[function] = State::Unavailable;
-                return Ok(None);
+                return self.unavailable(function);
             }
             capability_ceiling &= target.capability_ceiling();
             callees.push((callee, target));
@@ -120,17 +152,14 @@ impl Specializer<'_> {
             let Some((_, target)) =
                 callees.iter().find(|(candidate, _)| *candidate == callee)
             else {
-                self.states[function] = State::Unavailable;
-                return Ok(None);
+                return self.unavailable(function);
             };
             if expand_call(&mut expanded, block, instruction, target).is_err() {
-                self.states[function] = State::Unavailable;
-                return Ok(None);
+                return self.unavailable(function);
             }
         }
         if has_calls(&expanded) || has_portable_fallback(&expanded) {
-            self.states[function] = State::Unavailable;
-            return Ok(None);
+            return self.unavailable(function);
         }
         let callable_kind = expanded.callable_kind();
         let Ok(normalized) = crate::normalize::normalize(
@@ -139,17 +168,15 @@ impl Specializer<'_> {
             expanded.blocks,
             expanded.entry,
         ) else {
-            self.states[function] = State::Unavailable;
-            return Ok(None);
+            return self.unavailable(function);
         };
         let Some(entry) = normalized
             .block_map
-            .get(expanded.entry as usize)
+            .get(expanded.entry.to_usize())
             .copied()
             .flatten()
         else {
-            self.states[function] = State::Unavailable;
-            return Ok(None);
+            return self.unavailable(function);
         };
         let mut expanded = Function::from_verified_parts(
             expanded.name,
@@ -166,10 +193,9 @@ impl Specializer<'_> {
             .analyze(&expanded, AnalysisHints::default())
             .is_err()
         {
-            self.states[function] = State::Unavailable;
-            return Ok(None);
+            return self.unavailable(function);
         }
-        self.states[function] = State::Ready(expanded.clone());
+        self.mark(function, State::Ready(expanded.clone()))?;
         Ok(Some(expanded))
     }
 }
@@ -179,14 +205,16 @@ fn reachable_calls(function: &Function) -> Result<Vec<u32>> {
     let mut visited = vec![false; function.blocks.len()];
     let mut pending = vec![function.entry];
     while let Some(block) = pending.pop() {
-        let block = block as usize;
+        let block = block.to_usize();
         let Some(source) = function.blocks.get(block) else {
             return Err(Error::new(ErrorKind::InvalidControlFlow));
         };
-        if visited[block] {
+        let Some(seen) = visited.get_mut(block) else {
+            return Err(Error::new(ErrorKind::InvalidControlFlow));
+        };
+        if ::core::mem::replace(seen, true) {
             continue;
         }
-        visited[block] = true;
         for instruction in &source.instructions {
             if let Instruction::Call { function, .. } = instruction
                 && !calls.contains(function)
@@ -245,13 +273,21 @@ fn expand_call(
         .checked_add(callee.entry)
         .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
 
-    let mut prefix = source.instructions[..instruction].to_vec();
+    let mut prefix = source
+        .instructions
+        .get(..instruction)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidControlFlow))?
+        .to_vec();
     prefix.extend(
         args.iter()
             .zip(&registers)
             .map(|(&src, &dst)| Instruction::Move { dst, src }),
     );
-    function.blocks[block] = BasicBlock {
+    let slot = function
+        .blocks
+        .get_mut(block)
+        .ok_or_else(|| Error::new(ErrorKind::InvalidControlFlow))?;
+    *slot = BasicBlock {
         branch_likelihood: None,
         instructions: prefix,
         terminator: Terminator::Jump(callee_entry),
@@ -265,7 +301,7 @@ fn expand_call(
             .map(|instruction| {
                 instruction.try_map_registers(|register| {
                     registers
-                        .get(register as usize)
+                        .get(register.to_usize())
                         .copied()
                         .ok_or(Error::new(ErrorKind::InvalidRegister))
                 })
@@ -278,7 +314,7 @@ fn expand_call(
                 }
                 for (&src, &dst) in returns.iter().zip(&results) {
                     let src = registers
-                        .get(src as usize)
+                        .get(src.to_usize())
                         .copied()
                         .ok_or(Error::new(ErrorKind::InvalidRegister))?;
                     instructions.push(Instruction::Move { dst, src });
@@ -296,7 +332,7 @@ fn expand_call(
                 when_false,
             } => Terminator::Branch {
                 condition: registers
-                    .get(*condition as usize)
+                    .get(condition.to_usize())
                     .copied()
                     .ok_or(Error::new(ErrorKind::InvalidRegister))?,
                 when_true: remap_block(
@@ -324,7 +360,11 @@ fn expand_call(
     }
     function.blocks.push(BasicBlock {
         branch_likelihood: source.branch_likelihood,
-        instructions: source.instructions[instruction + 1..].to_vec(),
+        instructions: instruction
+            .checked_add(1)
+            .and_then(|next| source.instructions.get(next..))
+            .ok_or_else(|| Error::new(ErrorKind::InvalidControlFlow))?
+            .to_vec(),
         terminator: source.terminator,
         loop_bound: None,
     });
@@ -332,7 +372,7 @@ fn expand_call(
 }
 
 fn remap_block(base: u32, block: u32, blocks: usize) -> Result<u32> {
-    if block as usize >= blocks {
+    if block.to_usize() >= blocks {
         return Err(Error::new(ErrorKind::InvalidControlFlow));
     }
     base.checked_add(block)
@@ -343,12 +383,11 @@ fn next_call(function: &Function) -> Option<(usize, usize, u32)> {
     let mut visited = vec![false; function.blocks.len()];
     let mut pending = vec![function.entry];
     while let Some(block) = pending.pop() {
-        let block = block as usize;
+        let block = block.to_usize();
         let body = function.blocks.get(block)?;
-        if visited[block] {
+        if ::core::mem::replace(visited.get_mut(block)?, true) {
             continue;
         }
-        visited[block] = true;
         for (instruction, opcode) in body.instructions.iter().enumerate() {
             if let Instruction::Call { function, .. } = opcode {
                 return Some((block, instruction, *function));
@@ -369,7 +408,7 @@ fn has_portable_fallback(function: &Function) -> bool {
     let mut visited = vec![false; function.blocks.len()];
     let mut pending = vec![function.entry];
     while let Some(block) = pending.pop() {
-        let block = block as usize;
+        let block = block.to_usize();
         let Some(source) = function.blocks.get(block) else {
             return true;
         };
@@ -394,7 +433,7 @@ fn has_cycle(function: &Function) -> bool {
         function.blocks[block]
             .terminator
             .visit_successors(|successor| {
-                let successor = successor as usize;
+                let successor = successor.to_usize();
                 cycle |= successor >= colors.len()
                     || colors[successor] == 1
                     || colors[successor] == 0
@@ -405,8 +444,8 @@ fn has_cycle(function: &Function) -> bool {
     }
 
     let mut colors = vec![0_u8; function.blocks.len()];
-    function.entry as usize >= function.blocks.len()
-        || visit(function, function.entry as usize, &mut colors)
+    function.entry.to_usize() >= function.blocks.len()
+        || visit(function, function.entry.to_usize(), &mut colors)
 }
 
 #[cfg(test)]

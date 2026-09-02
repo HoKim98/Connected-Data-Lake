@@ -19,6 +19,7 @@ use ::polytime_core::{
         Capabilities, Design as VerilogDesign, Instructions as Available,
         Timing,
     },
+    environment::Environment,
     machine::Machine,
 };
 use ::wasm_direct_core::error::{bail, error};
@@ -321,7 +322,7 @@ impl<'a, const REGISTERS: usize> VerilogMachine<'a, REGISTERS> {
         }
         let mut answers = [0; HOST_CALL_WIDTH];
         let given = descriptor.returns().len();
-        let answered = Machine::call(
+        let answered = Environment::call(
             self,
             u32::from(id),
             &arguments[..taken],
@@ -505,7 +506,7 @@ const fn relates(shape: Comparison, left: u64, right: u64) -> bool {
     }
 }
 
-impl<const REGISTERS: usize> Machine<REGISTERS>
+impl<const REGISTERS: usize> Environment
     for VerilogMachine<'_, REGISTERS>
 {
     /// Answers what this design can be asked for.
@@ -524,13 +525,13 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
         let scalar = self.options.instruction_cycles as u32;
         let memory = scalar + self.options.memory_cycles as u32;
         Capabilities {
-            design: VerilogDesign {
+            design: Some(VerilogDesign {
                 address_bits: self.options.address_bits,
                 data_bits: self.options.register_bits,
                 memory_latency: self.options.memory_cycles as u32,
                 reset_low: !self.options.reset_active_high,
-                ..Capabilities::VERILOG.design
-            },
+                ..Capabilities::VERILOG.design.unwrap_or_default()
+            }),
             held_registers: REGISTERS as u32,
             instructions: Available {
                 fused_branch: false,
@@ -567,7 +568,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     }
 
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -649,6 +650,17 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
             id => bail!(Unsupported, "this design serves no {id:?}"),
         }
     }
+}
+
+impl<const REGISTERS: usize> Machine
+    for VerilogMachine<'_, REGISTERS>
+{
+    /// The width of the register file this machine holds.
+    ///
+    /// The machine's own parameter, so the file it hands out through
+    /// [`Environment::registers`] and the width stated here are one value
+    /// and cannot drift apart.
+    const REGISTERS: usize = REGISTERS;
 
     /// Opens one record for emission.
     ///

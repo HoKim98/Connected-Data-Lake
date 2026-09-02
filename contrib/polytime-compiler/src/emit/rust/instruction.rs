@@ -20,6 +20,7 @@ use crate::{
         Terminator, UnaryOperator, ValueType,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 pub(super) fn emit_instruction(
     module: &Module,
@@ -56,7 +57,7 @@ pub(super) fn emit_instruction(
                 UnaryOperator::Neg if ty.is_float() => format!("-r{src}"),
                 UnaryOperator::Neg => format!("r{src}.wrapping_neg()"),
                 UnaryOperator::Reinterpret(_) => {
-                    match (function.registers[*src as usize], *ty) {
+                    match (function.registers[src.to_usize()], *ty) {
                         (ValueType::F32, ValueType::U32)
                         | (ValueType::F64, ValueType::U64) => {
                             format!("r{src}.to_bits()")
@@ -100,7 +101,7 @@ pub(super) fn emit_instruction(
             writeln!(
                 output,
                 "                r{dst} = u32::from({expression}) as {};",
-                rust_type(function.registers[*dst as usize])
+                rust_type(function.registers[dst.to_usize()])
             )
             .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
         }
@@ -160,7 +161,7 @@ pub(super) fn emit_instruction(
             validate_module_call_types(
                 module, function, *callee, args, results,
             )?;
-            let callee_index = *callee as usize;
+            let callee_index = callee.to_usize();
             output.push_str("                ");
             match results.as_slice() {
                 [] => {}
@@ -200,7 +201,7 @@ pub(super) fn emit_instruction(
                 output,
                 "                r{dst} = {} as {};",
                 module.memory_pages,
-                rust_type(function.registers[*dst as usize])
+                rust_type(function.registers[dst.to_usize()])
             )
             .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
         }

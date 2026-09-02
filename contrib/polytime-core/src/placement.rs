@@ -61,8 +61,10 @@ use crate::capability::{Capabilities, Ground};
 /// nothing in it asked for that.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Demands {
-    /// The record these demands were read from.
-    pub record: u32,
+    /// The record these demands were read from, and `None` where nothing was
+    /// read: the empty set of demands names no record, because a record
+    /// ordinal that stood for "no record" would be a sentinel.
+    pub record: Option<u32>,
     /// Whether any step is a floating one.
     pub floating: bool,
     /// Whether any step is a vector one.
@@ -102,7 +104,7 @@ pub struct Demands {
 impl Demands {
     /// The demands of a record that asks for nothing beyond arithmetic.
     pub const NONE: Self = Self {
-        record: 0,
+        record: None,
         floating: false,
         vector: false,
         atomic: false,
@@ -148,8 +150,10 @@ impl Demands {
         if self.host_call && matches!(capabilities.ground, Ground::Bare) {
             return false;
         }
-        if self.indirect_call && capabilities.design.synthesised {
-            return false;
+        if let Some(design) = capabilities.design {
+            if self.indirect_call && design.synthesised {
+                return false;
+            }
         }
         if self.widest_access > capabilities.windows.max_access_bytes
             && capabilities.windows.max_access_bytes != 0

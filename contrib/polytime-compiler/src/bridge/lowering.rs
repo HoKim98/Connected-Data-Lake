@@ -28,6 +28,7 @@ use crate::{
         for_each_atomic_rmw_operator,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(crate) enum GuestMemory {
@@ -98,7 +99,7 @@ pub(super) fn lower_graph(
     let blocks: Vec<_> = (0..function.blocks.len())
         .map(|_| clif.dfg.make_block())
         .collect();
-    let entry = blocks[function.entry as usize];
+    let entry = blocks[function.entry.to_usize()];
     let param_types = clif
         .signature
         .params
@@ -127,10 +128,10 @@ pub(super) fn lower_graph(
             3,
         ))
     });
-    let mut order = vec![function.entry as usize];
+    let mut order = vec![function.entry.to_usize()];
     order.extend(
         (0..function.blocks.len())
-            .filter(|&block| block != function.entry as usize),
+            .filter(|&block| block != function.entry.to_usize()),
     );
     {
         let mut cursor = FuncCursor::new(&mut clif);
@@ -194,8 +195,8 @@ pub(super) fn lower_graph(
             lower_instruction(&lowering, instruction, &mut cursor).map_err(
                 |error| {
                     error
-                        .at_block(block_index as u32)
-                        .at_instruction(instruction_index as u32)
+                        .at_block_index(block_index)
+                        .at_instruction_index(instruction_index)
                 },
             )?;
         }
@@ -211,7 +212,7 @@ pub(super) fn lower_graph(
             &slots,
             &mut cursor,
         )
-        .map_err(|error| error.at_block(block_index as u32))?;
+        .map_err(|error| error.at_block_index(block_index))?;
     }
     Ok(clif)
 }
@@ -296,7 +297,7 @@ fn register_types(
         .map(|&register| {
             function
                 .registers
-                .get(register as usize)
+                .get(register.to_usize())
                 .copied()
                 .ok_or(Error::new(ErrorKind::InvalidRegister))
         })
@@ -327,11 +328,11 @@ fn mark_cold_blocks(
         } else {
             (*when_false, *when_true)
         };
-        hot[likely as usize] = true;
-        cold[unlikely as usize] = true;
+        hot[likely.to_usize()] = true;
+        cold[unlikely.to_usize()] = true;
     }
     for (block, (&cold, hot)) in cold.iter().zip(hot).enumerate() {
-        if cold && !hot && block != function.entry as usize {
+        if cold && !hot && block != function.entry.to_usize() {
             clif.layout.set_cold(blocks[block]);
         }
     }
@@ -513,7 +514,7 @@ fn lower_instruction(
             address,
             src,
         } => {
-            let ty = function.registers[*src as usize];
+            let ty = function.registers[src.to_usize()];
             if width.bytes() != ty.width() / 8 {
                 return Err(Error::new(ErrorKind::UnsupportedOpcode));
             }
@@ -529,7 +530,7 @@ fn lower_instruction(
             );
         }
         Instruction::MemorySize { dst } => {
-            let ty = function.registers[*dst as usize];
+            let ty = function.registers[dst.to_usize()];
             let value = cursor
                 .ins()
                 .iconst(clif_type(ty), i64::from(lowering.memory_pages));
@@ -560,7 +561,7 @@ fn lower_instruction(
             } else {
                 let source = narrow_integer(
                     load(function, *src, slots, cursor),
-                    function.registers[*src as usize],
+                    function.registers[src.to_usize()],
                     value_type,
                     cursor,
                 )?;
@@ -570,7 +571,7 @@ fn lower_instruction(
                             .ok_or(Error::new(ErrorKind::InvalidSignature))?;
                         let expected = narrow_integer(
                             load(function, expected, slots, cursor),
-                            function.registers[expected as usize],
+                            function.registers[expected.to_usize()],
                             value_type,
                             cursor,
                         )?;
@@ -597,7 +598,7 @@ fn lower_instruction(
                 let old = widen_integer(
                     old,
                     value_type,
-                    function.registers[*dst as usize],
+                    function.registers[dst.to_usize()],
                     cursor,
                 )?;
                 store(*dst, old, slots, cursor);
@@ -757,7 +758,7 @@ fn lower_terminator(
             cursor.ins().return_(&values);
         }
         Terminator::Jump(target) => {
-            cursor.ins().jump(blocks[*target as usize], &[]);
+            cursor.ins().jump(blocks[target.to_usize()], &[]);
         }
         Terminator::Branch {
             condition,
@@ -769,9 +770,9 @@ fn lower_terminator(
                 cursor.ins().icmp_imm(IntCC::NotEqual, condition, 0);
             cursor.ins().brif(
                 condition,
-                blocks[*when_true as usize],
+                blocks[when_true.to_usize()],
                 &[],
-                blocks[*when_false as usize],
+                blocks[when_false.to_usize()],
                 &[],
             );
         }
@@ -792,7 +793,7 @@ fn guest_address(
     cursor: &mut FuncCursor<'_>,
 ) -> Result<(Value, i32)> {
     let memory_len = u64::from(lowering.memory_pages)
-        .checked_mul(::polyasm::PAGE_SIZE as u64)
+        .checked_mul(::polyasm::PAGE_SIZE.to_u64())
         .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
     match address {
         MemoryAddress::Fixed(address) => {
@@ -815,7 +816,7 @@ fn guest_address(
                 .ok_or(Error::new(ErrorKind::InvalidMemory))?;
             let value =
                 load(lowering.function, register, lowering.slots, cursor);
-            let value = match lowering.function.registers[register as usize] {
+            let value = match lowering.function.registers[register.to_usize()] {
                 ValueType::I32 | ValueType::U32 => {
                     cursor.ins().uextend(types::I64, value)
                 }
@@ -844,7 +845,7 @@ fn guest_address(
                 let in_range = cursor.ins().icmp_imm(
                     IntCC::UnsignedGreaterThanOrEqual,
                     value,
-                    magnitude as i64,
+                    magnitude.to_i64(),
                 );
                 cursor.ins().trapz(in_range, trap);
                 cursor.ins().iadd_imm(value, i64::from(offset))
@@ -855,7 +856,7 @@ fn guest_address(
             let in_bounds = cursor.ins().icmp_imm(
                 IntCC::UnsignedLessThanOrEqual,
                 end,
-                memory_len as i64,
+                memory_len.to_i64(),
             );
             cursor.ins().trapz(in_bounds, trap);
             Ok((cursor.ins().iadd(memory_base, effective), 0))

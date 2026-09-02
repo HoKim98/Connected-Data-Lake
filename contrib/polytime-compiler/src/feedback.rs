@@ -16,6 +16,7 @@ use crate::{
     target::Target,
     telemetry::MetricStream,
 };
+use ::wasm_direct_core::primitive::ShortPrimitive;
 
 /// Maximum bytes in one declared identity name.
 pub const MODULE_ID_BYTES: usize = 128;
@@ -108,8 +109,9 @@ const fn admits_name_byte(byte: u8) -> bool {
 /// at all has no identity.
 pub fn module_artifact_id(module: &::polyasm::Module) -> Option<ModuleId> {
     let functions = module.functions();
-    if let Some(id) = functions
-        .get(module.entry() as usize)
+    if let Some(id) = module
+        .entry()
+        .and_then(|entry| functions.get(entry.to_usize()))
         .and_then(|function| ModuleId::new(function.name()))
     {
         return Some(id);
@@ -711,6 +713,7 @@ mod tests {
             RuntimeFeedbackError, RuntimeHintFeedback, WorkloadGeometry,
         },
     };
+    use ::wasm_direct_core::primitive::U64Primitive;
 
     #[test]
     fn measured_snapshot_preserves_exact_identity_epoch_and_zero_counters() {
@@ -1252,7 +1255,7 @@ mod tests {
         let mut feedback = RuntimeHintFeedback::new();
         let mut environment = PlacementEnvironment::local();
         let samples = (0..=MAX_RUNTIME_SAMPLES_PER_EPOCH)
-            .map(|sequence| sample(sequence as u64 + 1, 7, 1))
+            .map(|sequence| sample(sequence.to_u64() + 1, 7, 1))
             .collect();
         let error = feedback
             .ingest(
@@ -1270,7 +1273,7 @@ mod tests {
     #[test]
     fn rejects_a_new_profile_when_the_bounded_table_is_full() {
         let mut function = Function::new("bounded", Signature::default());
-        function.runtime_hints = (0..=MAX_RUNTIME_PROFILES as u64).collect();
+        function.runtime_hints = (0..=MAX_RUNTIME_PROFILES.to_u64()).collect();
         let graph = Module {
             functions: vec![function],
             ..Module::default()
@@ -1278,7 +1281,7 @@ mod tests {
         let mut feedback = RuntimeHintFeedback::new();
         let mut environment = PlacementEnvironment::local();
         let initial = (0..MAX_RUNTIME_PROFILES)
-            .map(|key| sample(key as u64 + 1, key as u64, 1))
+            .map(|key| sample(key.to_u64() + 1, key.to_u64(), 1))
             .collect();
         feedback
             .ingest(&mut environment, &mut Samples(initial), &graph, &model())
@@ -1292,7 +1295,7 @@ mod tests {
                 &mut environment,
                 &mut Samples(vec![sample(
                     1_000,
-                    MAX_RUNTIME_PROFILES as u64,
+                    MAX_RUNTIME_PROFILES.to_u64(),
                     2,
                 )]),
                 &graph,

@@ -13,6 +13,7 @@ use crate::{
     partition::GraphPlan,
     placement::{DemandRoot, DemandRootProvenance, FunctionPlacement},
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub(super) enum RootMode {
@@ -34,7 +35,7 @@ pub(super) fn normalize_roots(
     let mut roots = Vec::<DemandRoot>::new();
     for root in normalized {
         if root.invocations_per_query == 0
-            || root.function as usize >= module.functions.len()
+            || root.function.to_usize() >= module.functions.len()
             || (root.provenance == DemandRootProvenance::EntryOnce
                 && module.entry != Some(root.function))
             || !valid_root_provenance(root, workload, mode)?
@@ -141,8 +142,10 @@ pub fn validate_measured_root_counters(
     }
     let mut invocations = vec![0_u128; module.functions.len()];
     for root in roots {
-        invocations[root.function as usize] = invocations
-            [root.function as usize]
+        let slot = invocations
+            .get_mut(root.function.to_usize())
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+        *slot = slot
             .checked_add(u128::from(root.invocations_per_query))
             .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
     }
@@ -161,7 +164,7 @@ pub fn validate_measured_root_counters(
                 .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
             let block = function
                 .blocks
-                .get(region.block() as usize)
+                .get(region.block().to_usize())
                 .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
             for instruction in &block.instructions {
                 let Instruction::Call { function, .. } = instruction else {
@@ -188,7 +191,11 @@ pub fn validate_measured_root_counters(
             .ok()
             .and_then(|index| counters.get(index))
             .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
-        if u128::from(entry.visits) != invocations[function] {
+        let counted = invocations
+            .get(function)
+            .copied()
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+        if u128::from(entry.visits) != counted {
             return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint));
         }
     }
@@ -209,19 +216,26 @@ pub(super) fn transitive_invocation_demand(
     let mut reachable = vec![false; count];
     let mut pending = roots
         .iter()
-        .map(|root| root.function as usize)
+        .map(|root| root.function.to_usize())
         .collect::<Vec<_>>();
     while let Some(caller) = pending.pop() {
-        if reachable[caller] {
+        let seen = reachable
+            .get_mut(caller)
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+        if ::core::mem::replace(seen, true) {
             continue;
         }
-        reachable[caller] = true;
-        let source = &module.functions[caller];
-        let placement = &functions[caller];
+        let source = module
+            .functions
+            .get(caller)
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+        let placement = functions
+            .get(caller)
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
         for region in placement.graph.regions() {
-            let block = source.blocks.get(region.block() as usize).ok_or(
+            let block = source.blocks.get(region.block().to_usize()).ok_or(
                 Error::new(ErrorKind::InvalidControlFlow)
-                    .at_function(caller as u32)
+                    .at_function_index(caller)
                     .at_block(region.block()),
             )?;
             for instruction in &block.instructions {
@@ -236,7 +250,10 @@ pub(super) fn transitive_invocation_demand(
                         ErrorKind::UnmodeledGlobalConstraint,
                     ));
                 }
-                if let Some((_, multiplier)) = edges[caller]
+                let outgoing = edges
+                    .get_mut(caller)
+                    .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+                if let Some((_, multiplier)) = outgoing
                     .iter_mut()
                     .find(|(existing, _)| *existing == callee)
                 {
@@ -244,21 +261,27 @@ pub(super) fn transitive_invocation_demand(
                         .checked_add(region.visits())
                         .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
                 } else {
-                    edges[caller].push((callee, region.visits()));
+                    outgoing.push((callee, region.visits()));
                 }
                 pending.push(callee);
             }
         }
-        edges[caller].sort_unstable_by_key(|(callee, _)| *callee);
+        edges
+            .get_mut(caller)
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?
+            .sort_unstable_by_key(|(callee, _)| *callee);
     }
     let mut indegree = vec![0_usize; count];
     for (caller, callees) in edges.iter().enumerate() {
-        if !reachable[caller] {
+        if !reachable.get(caller).copied().unwrap_or_default() {
             continue;
         }
         for &(callee, _) in callees {
-            if reachable[callee] {
-                indegree[callee] = indegree[callee]
+            if reachable.get(callee).copied().unwrap_or_default() {
+                let slot = indegree.get_mut(callee).ok_or(Error::new(
+                    ErrorKind::UnmodeledGlobalConstraint,
+                ))?;
+                *slot = slot
                     .checked_add(1)
                     .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
             }
@@ -266,36 +289,57 @@ pub(super) fn transitive_invocation_demand(
     }
     let mut demand = vec![0_u128; count];
     for root in roots {
-        demand[root.function as usize] = demand[root.function as usize]
-            .checked_add(
-                u128::from(root.invocations_per_query)
-                    .checked_mul(u128::from(queries))
-                    .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?,
-            )
+        let visits = u128::from(root.invocations_per_query)
+            .checked_mul(u128::from(queries))
+            .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
+        let slot = demand
+            .get_mut(root.function.to_usize())
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+        *slot = slot
+            .checked_add(visits)
             .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
     }
     let mut processed = vec![false; count];
     let reachable_count = reachable.iter().filter(|&&value| value).count();
     for _ in 0..reachable_count {
         let Some(function) = (0..count).find(|&function| {
-            reachable[function]
-                && !processed[function]
-                && indegree[function] == 0
+            reachable.get(function).copied().unwrap_or_default()
+                && !processed.get(function).copied().unwrap_or(true)
+                && indegree.get(function) == Some(&0)
         }) else {
             return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint));
         };
-        processed[function] = true;
-        for &(callee, multiplier) in &edges[function] {
-            if !reachable[callee] {
+        let slot = processed
+            .get_mut(function)
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+        *slot = true;
+        let outgoing = edges
+            .get(function)
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?
+            .clone();
+        let source = demand
+            .get(function)
+            .copied()
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+        for (callee, multiplier) in outgoing {
+            if !reachable.get(callee).copied().unwrap_or_default() {
                 continue;
             }
-            let calls = demand[function]
+            let calls = source
                 .checked_mul(multiplier)
                 .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
-            demand[callee] = demand[callee]
+            let slot = demand
+                .get_mut(callee)
+                .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+            *slot = slot
                 .checked_add(calls)
                 .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
-            indegree[callee] -= 1;
+            let slot = indegree
+                .get_mut(callee)
+                .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+            *slot = slot
+                .checked_sub(1)
+                .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
         }
     }
     Ok(demand)
@@ -308,17 +352,19 @@ pub(super) fn transitive_function_reachability(
     let mut reachable = vec![false; module.functions.len()];
     let mut pending = roots
         .iter()
-        .map(|root| root.function as usize)
+        .map(|root| root.function.to_usize())
         .collect::<Vec<_>>();
     while let Some(function) = pending.pop() {
         let source = module
             .functions
             .get(function)
             .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
-        if reachable[function] {
+        let seen = reachable
+            .get_mut(function)
+            .ok_or(Error::new(ErrorKind::UnmodeledGlobalConstraint))?;
+        if ::core::mem::replace(seen, true) {
             continue;
         }
-        reachable[function] = true;
         for block in &source.blocks {
             for instruction in &block.instructions {
                 let Instruction::Call { function, .. } = instruction else {

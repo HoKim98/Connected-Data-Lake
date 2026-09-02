@@ -293,8 +293,10 @@ impl Timing {
 
 /// What a design needs stated before it can be built.
 ///
-/// Only a machine that is compiled to hardware answers these; everything else
-/// leaves them zero. They are here rather than in the Verilog crate because a
+/// Only a machine that is compiled to hardware answers these; every other
+/// machine answers no design at all, which is why
+/// [`Capabilities::design`] is an `Option` rather than a value whose fields
+/// all read zero. They are here rather than in the Verilog crate because a
 /// backend deciding how wide to make a step needs them, and a backend may not
 /// name a hardware crate.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash)]
@@ -320,27 +322,14 @@ pub struct Design {
     /// Whether the design is reset on the clock edge rather than
     /// asynchronously.
     pub reset_synchronous: bool,
-    /// Picoseconds in one clock period, or zero where no target is fixed.
-    pub clock_period_ps: u32,
+    /// Picoseconds in one clock period, and `None` where no target is fixed.
+    pub clock_period_ps: Option<u32>,
     /// How many entries the design's own state table may hold before it must
-    /// be split, or zero for no bound.
-    pub state_ceiling: u32,
+    /// be split, and `None` where the design states no bound.
+    pub state_ceiling: Option<u32>,
 }
 
 impl Design {
-    /// A machine that is run rather than built.
-    pub const NONE: Self = Self {
-        synthesised: false,
-        address_bits: 0,
-        data_bits: 0,
-        memory_ports: 0,
-        memory_latency: 0,
-        reset_low: false,
-        reset_synchronous: false,
-        clock_period_ps: 0,
-        state_ceiling: 0,
-    };
-
     /// Cycles the design takes to reach a datum, counting its own latency.
     #[inline]
     pub const fn reach(&self) -> u32 {
@@ -475,8 +464,8 @@ pub struct Capabilities {
     /// proof that the number means something.
     pub timing: Option<Timing>,
     /// What a design needs stated, where this machine is built rather than
-    /// run.
-    pub design: Design,
+    /// run, and `None` where it is run.
+    pub design: Option<Design>,
     /// Where the guest's memory is, which is what a check reads to decide
     /// whether an access needs a test.
     pub windows: Windows,
@@ -547,7 +536,7 @@ impl Capabilities {
         inline_copy_bytes: 0,
         held_registers: 10,
         timing: None,
-        design: Design::NONE,
+        design: None,
         windows: Windows::EMPTY,
         instruction_limit: None,
         bounded_loops: false,
@@ -583,7 +572,7 @@ impl Capabilities {
         inline_copy_bytes: 64,
         held_registers: 29,
         timing: None,
-        design: Design::NONE,
+        design: None,
         windows: Windows::EMPTY,
         instruction_limit: None,
         bounded_loops: false,
@@ -622,7 +611,7 @@ impl Capabilities {
         inline_copy_bytes: 16,
         held_registers: 32,
         timing: None,
-        design: Design::NONE,
+        design: None,
         windows: Windows::EMPTY,
         instruction_limit: None,
         bounded_loops: false,
@@ -668,7 +657,7 @@ impl Capabilities {
             atomic: 20,
             host: 0,
         }),
-        design: Design::NONE,
+        design: None,
         windows: Windows::EMPTY,
         instruction_limit: None,
         bounded_loops: false,
@@ -733,7 +722,7 @@ impl Capabilities {
         inline_copy_bytes: 64,
         held_registers: 32,
         timing: None,
-        design: Design::NONE,
+        design: None,
         windows: Windows::EMPTY,
         instruction_limit: None,
         bounded_loops: false,
@@ -783,7 +772,7 @@ impl Capabilities {
             atomic: 0,
             host: 4,
         }),
-        design: Design {
+        design: Some(Design {
             synthesised: true,
             address_bits: 32,
             data_bits: 64,
@@ -791,9 +780,9 @@ impl Capabilities {
             memory_latency: 1,
             reset_low: true,
             reset_synchronous: true,
-            clock_period_ps: 0,
-            state_ceiling: 0,
-        },
+            clock_period_ps: None,
+            state_ceiling: None,
+        }),
         windows: Windows::EMPTY,
         instruction_limit: None,
         bounded_loops: false,
@@ -832,7 +821,7 @@ impl Capabilities {
         inline_copy_bytes: 0,
         held_registers: 0,
         timing: None,
-        design: Design::NONE,
+        design: None,
         windows: Windows::EMPTY,
         instruction_limit: None,
         bounded_loops: false,
@@ -1010,7 +999,7 @@ impl Default for Capabilities {
             inline_copy_bytes: 0,
             held_registers: 0,
             timing: None,
-            design: Design::NONE,
+            design: None,
             windows: Windows::EMPTY,
             instruction_limit: None,
             bounded_loops: false,

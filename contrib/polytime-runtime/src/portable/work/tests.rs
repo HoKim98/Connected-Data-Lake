@@ -35,14 +35,14 @@ use super::*;
 #[cfg(feature = "compiler-graph")]
 use crate::{
     ActivationTelemetrySample, ExecutionIdentity, FallbackEngine,
-    RegionTelemetrySample, publish_lane_measurements,
+    RegionTelemetrySample, consts::TEST_WORK_DEMAND, publish_lane_measurements,
 };
 use crate::{
-    PortableGuestMemory,
+    Limits, PortableGuestMemory,
     consts::{
         ALLOC_EVENT, DEALLOC_EVENT, DROP_EVENT, FINALIZE_CANCELLED_EVENT,
         FINALIZE_READY_EVENT, HEAP_DEALLOC_EVENT, POLL_EVENT, START_EVENT,
-        TEST_WORK_DEMAND, WORK_ID,
+        WORK_ID,
     },
 };
 
@@ -399,7 +399,7 @@ fn event_return(value: u8, result: u8) -> Vec<u8> {
 }
 
 fn artifact() -> Vec<u8> {
-    let mut image = Image::new(u32::MAX);
+    let mut image = Image::new(None);
     image.push_function(defined("a-heap-alloc", 2, 1, constant(64)));
     image.push_function(defined("b-heap-dealloc", 3, 0, vec![1]));
     image.push_function(defined("c-work-alloc", 1, 1, store_layout()));
@@ -564,7 +564,7 @@ fn pending_hybrid_artifact() -> Vec<u8> {
 }
 
 fn counting_artifact(state_virt: i16) -> Vec<u8> {
-    let mut image = Image::new(u32::MAX);
+    let mut image = Image::new(None);
     image.push_function(defined("a-heap-alloc", 2, 1, constant(64)));
     image.push_function(defined("b-heap-dealloc", 3, 0, {
         let mut code = event(HEAP_DEALLOC_EVENT);
@@ -671,7 +671,7 @@ fn multiple_work_artifact() -> (Vec<u8>, Vec<(u32, u8)>) {
     let mut identities = [0x0000_0001, 0x0000_0002, 0x0000_0003, 0x8000_0001];
     identities.sort_unstable();
 
-    let mut image = Image::new(u32::MAX);
+    let mut image = Image::new(None);
     image.push_function(defined("00-heap-alloc", 2, 1, constant(64)));
     image.push_function(defined("01-heap-dealloc", 3, 0, vec![1]));
     let mut lifecycle = Table::new(0, 1);
@@ -821,12 +821,10 @@ fn work_only_artifact_has_no_ordinary_invokable_entry() {
     let events = Rc::new(RefCell::new(Vec::new()));
     let host = CountingHost { events, trap: None };
     let mut instance = artifact.instantiate(memory, host).unwrap();
+    instance.set_limits(Limits::default());
 
     assert_eq!(
-        instance
-            .invoke_entry(&[], Limits::default())
-            .unwrap_err()
-            .kind(),
+        instance.invoke_entry(&[]).unwrap_err().kind(),
         ErrorKind::InvalidModule
     );
 }

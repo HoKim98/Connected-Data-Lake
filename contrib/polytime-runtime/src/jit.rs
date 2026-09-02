@@ -8,7 +8,10 @@ use polytime_compiler::{
     graph::Instruction as GraphInstruction, lower_module,
     native::NativeAotCompiler, target::NativeArchitecture,
 };
-use wasm_direct_core::buf::{Buf, BufMut};
+use wasm_direct_core::{
+    buf::{Buf, BufMut},
+    primitive::Primitive,
+};
 
 use crate::{
     error::{Error, ErrorKind, Result},
@@ -16,6 +19,13 @@ use crate::{
     virtual_memory::{ExecutableMemory, VirtualMemory},
 };
 
+/// Calls a compiled body through the platform C ABI at one of the arities
+/// this lane supports.
+///
+/// The arity is a run-time length, so the arm that no `$count` matches is a
+/// real answer rather than an impossibility: an arity this lane has no
+/// transmuted signature for is refused, not called with a signature that does
+/// not describe it.
 macro_rules! invoke {
     (
         $result:ty, $pointer:expr, $arity:expr, $values:expr;
@@ -27,10 +37,14 @@ macro_rules! invoke {
                     let function: unsafe extern "C" fn(
                         $(invoke!(@type $index)),*
                     ) -> $result = ::core::mem::transmute($pointer);
-                    function($(($values)[$index]),*)
+                    Ok(function($(($values)[$index]),*))
                 }
             )*
-            _ => unreachable!(),
+            _ => Err(Error::new(
+                ErrorKind::InvalidArgument,
+                crate::consts::NO_LOCATION,
+                crate::consts::NO_LOCATION,
+            )),
         }
     };
     (@type $index:tt) => {
@@ -38,12 +52,19 @@ macro_rules! invoke {
     };
 }
 
+/// Defines one arity-dispatching invoker for a compiled body's result type.
 macro_rules! define_invoker {
     ($name:ident -> $result:ty) => {
+        /// Calls a compiled body whose result is this invoker's result type.
+        ///
+        /// # Safety
+        ///
+        /// `pointer` names executable code compiled for exactly this result
+        /// type and an all-`u64` parameter ABI, and stays mapped for the call.
         pub(crate) unsafe fn $name(
             pointer: *const u8,
             values: &[u64],
-        ) -> $result {
+        ) -> Result<$result> {
             // SAFETY: the caller proves that `pointer` uses this exact result
             // and the matching all-u64 parameter ABI.
             unsafe {
@@ -77,9 +98,12 @@ pub struct JitFunction {
 impl JitFunction {
     /// Compiles one pure 64-bit-integer function for the current host.
     pub fn compile(module: &::polyasm::Module, function: u32) -> Result<Self> {
+        let index = function
+            .try_to_usize()
+            .ok_or_else(|| Error::new(ErrorKind::InvalidModule, function, 0))?;
         let source = module
             .functions()
-            .get(function as usize)
+            .get(index)
             .ok_or_else(|| Error::new(ErrorKind::InvalidModule, function, 0))?;
         let Some(result) = source.result() else {
             return Err(Error::new(
@@ -104,7 +128,10 @@ impl JitFunction {
 
         let graph = lower_module(module)
             .map_err(|_| Error::new(ErrorKind::InvalidModule, function, 0))?;
-        let graph_function = &graph.functions[function as usize];
+        let graph_function = graph
+            .functions
+            .get(index)
+            .ok_or_else(|| Error::new(ErrorKind::InvalidModule, function, 0))?;
         if graph_function.blocks.iter().any(|block| {
             block.instructions.iter().any(|instruction| {
                 matches!(
@@ -128,7 +155,7 @@ impl JitFunction {
 
         let artifact = NativeAotCompiler::new()
             .with_memory_pages(module.memory_pages())
-            .compile(graph_function, host_architecture())
+            .compile(graph_function, host_architecture()?)
             .map_err(|_| {
                 Error::new(ErrorKind::UnsupportedInstruction, function, 0)
             })?;
@@ -169,17 +196,34 @@ impl JitFunction {
             *dst = value.bits();
         }
         let ptr = self.code.as_ptr().cast::<u8>();
+        let passed = values.get(..args.len()).ok_or_else(|| {
+            Error::new(
+                ErrorKind::InvalidArgument,
+                crate::consts::NO_LOCATION,
+                crate::consts::NO_LOCATION,
+            )
+        })?;
 
         // SAFETY: `compile` accepts only relocation-free functions with an
         // all-u64-compatible platform ABI and keeps executable code alive.
-        let result = unsafe { invoke_u64(ptr, &values[..args.len()]) };
+        let result = unsafe { invoke_u64(ptr, passed) }?;
         Ok(Value::from_bits(self.result, result))
     }
 }
 
-fn host_architecture() -> NativeArchitecture {
-    NativeArchitecture::current()
-        .unwrap_or_else(|| unreachable!("unsupported JIT host"))
+/// Returns the architecture this host compiles for.
+///
+/// A host the compiler has no architecture for is refused rather than
+/// assumed: the answer decides which machine code is emitted, and emitting
+/// for the wrong one is not a failure any later check catches.
+fn host_architecture() -> Result<NativeArchitecture> {
+    NativeArchitecture::current().ok_or_else(|| {
+        Error::new(
+            ErrorKind::UnsupportedInstruction,
+            crate::consts::NO_LOCATION,
+            crate::consts::NO_LOCATION,
+        )
+    })
 }
 
 #[cfg(test)]

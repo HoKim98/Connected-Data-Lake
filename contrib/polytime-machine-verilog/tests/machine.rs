@@ -19,7 +19,7 @@ use polytime_machine_host::{
     step::STEP_BYTES,
 };
 use polytime_machine_verilog::{
-    Machine, NoopMachine, VerilogMachine, VerilogMachineOptions, decode::fields,
+    Machine, VerilogMachine, VerilogMachineOptions, decode::fields,
 };
 
 /// How much room an emitted design is given.
@@ -334,7 +334,7 @@ fn a_host_call_answers_into_the_slice_it_was_given_or_refuses() {
 
 /// Answers what any machine answers for one record, naming no machine.
 fn through_the_boundary<const REGISTERS: usize>(
-    machine: &mut impl Machine<REGISTERS>,
+    machine: &mut impl Machine,
     record: u32,
 ) -> u32 {
     machine.enter(record).expect("the record runs")
@@ -356,7 +356,7 @@ fn the_no_op_machine_and_this_design_are_reached_the_same_way() {
     let record = program.record("copy-one-word").expect("it is there");
     assert_eq!(through_the_boundary(&mut machine, record), 1);
 
-    let mut nothing = NoopMachine::<REGISTERS>::default();
+    let mut nothing = ();
     assert_eq!(through_the_boundary(&mut nothing, record), 0);
     assert!(nothing.linear().is_empty());
 }
@@ -375,8 +375,8 @@ fn tag(opcode: Opcode) -> u32 {
 }
 
 /// Issues one directive of every kind, as a backend walking a record does.
-fn direct<const WIDE: usize>(
-    machine: &mut impl Machine<WIDE>,
+fn direct(
+    machine: &mut impl Machine,
     record: u32,
 ) -> usize {
     machine.open(record).expect("the record opens");
@@ -426,10 +426,10 @@ fn arms(text: &str) -> usize {
 /// immediate must materialise the immediate first, and a compare-and-branch
 /// must compare into a register the branch then reads. Both are the walk's
 /// business, which is exactly what keeps them out of the machine.
-fn walk<const WIDE: usize>(
+fn walk(
     program: &Program,
     record: u32,
-    machine: &mut impl Machine<WIDE>,
+    machine: &mut impl Machine,
 ) -> usize {
     let body = program.bodies()[record as usize];
     let start = body[0] as usize;
@@ -869,10 +869,11 @@ fn what_this_design_can_be_asked_for_is_what_it_was_parameterised_with() {
     assert_eq!(capabilities.page_bytes, None);
     assert_eq!(capabilities.pointer_width, 32);
     assert_eq!(capabilities.word_bytes, 4);
-    assert_eq!(capabilities.design.address_bits, 24);
-    assert_eq!(capabilities.design.data_bits, 32);
-    assert!(capabilities.design.synthesised);
-    assert!(capabilities.design.reset_low != options().reset_active_high);
+    let design = capabilities.design.expect("a built machine states a design");
+    assert_eq!(design.address_bits, 24);
+    assert_eq!(design.data_bits, 32);
+    assert!(design.synthesised);
+    assert!(design.reset_low != options().reset_active_high);
     let timing = capabilities.timing.expect("a design states its cycles");
     assert_eq!(
         timing.scalar,

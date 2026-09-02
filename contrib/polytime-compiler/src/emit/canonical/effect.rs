@@ -19,6 +19,7 @@ use crate::{
         MemoryUpperBound, MemoryWidth, ValueType, for_each_atomic_rmw_operator,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 macro_rules! claim_group_value {
     ($clif:expr, $value:expr, $group:expr, $used:expr, $error:ident) => {{
@@ -586,9 +587,9 @@ fn memory_proof(
 ) -> Option<MemoryUpperBound> {
     let instruction = source
         .blocks
-        .get(block as usize)?
+        .get(block.to_usize())?
         .instructions
-        .get(instruction as usize)?;
+        .get(instruction.to_usize())?;
     match instruction {
         Instruction::Load {
             address: MemoryAddress::Register { upper_bound, .. },

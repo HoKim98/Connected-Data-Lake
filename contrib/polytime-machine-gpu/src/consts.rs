@@ -74,6 +74,12 @@ pub const THREADS: u32 = 256;
 /// live that no guest register named.
 pub(crate) const ADDRESS: &str = "%addr";
 
+/// The byte one decimal digit is spelled from.
+///
+/// ASCII `0`, which every digit `0..10` is added to, because the sink spells
+/// a number into bytes rather than through a formatter that would allocate.
+pub(crate) const ASCII_DIGIT_ZERO: u8 = b'0';
+
 /// The register the linear window's base address is held in.
 ///
 /// Loaded once from the function's own parameter, because a body is handed a
@@ -86,18 +92,18 @@ pub(crate) const BASE: &str = "%base";
 /// nests except the braces a call opens.
 pub(crate) const BODY: u32 = 1;
 
+/// The base every number the sink spells is spelled in.
+///
+/// Ten, because PTX writes its immediates and its register numbers in
+/// decimal, so the sink has one radix and never takes it as an argument.
+pub(crate) const DECIMAL_RADIX: u64 = 10;
+
 /// How many characters the widest number the sink spells takes.
 ///
 /// Twenty, which is the decimal width of `u64::MAX`. Every number is spelled
 /// into a stack buffer of this size, which is what keeps the writer free of a
 /// heap.
 pub(crate) const DIGITS: usize = 20;
-
-/// The base every number the sink spells is spelled in.
-///
-/// Ten, because PTX writes its immediates and its register numbers in
-/// decimal, so the sink has one radix and never takes it as an argument.
-pub(crate) const DECIMAL_RADIX: u64 = 10;
 
 /// The register a shift amount is narrowed into.
 ///

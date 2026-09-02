@@ -23,6 +23,7 @@ use self::{
     validation::validate_module,
 };
 use crate::{emit::binary::push_u32_leb, error::Result, graph::Module};
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 define_canonical_module! {
     visibility = private;
@@ -92,7 +93,7 @@ impl WasmEmitter {
         emit_memory_section(module, &mut output)?;
         if let Some(entry) = module.entry {
             emit_entry_section(entry, &mut output)?;
-            let signature = &module.functions[entry as usize].signature;
+            let signature = &module.functions[entry.to_usize()].signature;
             if signature.params.is_empty() && signature.returns.is_empty() {
                 emit_start_section(entry, &mut output)?;
             }

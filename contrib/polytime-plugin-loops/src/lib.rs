@@ -67,6 +67,7 @@ use ::polyasm_format::ir::{Attributes, Program};
 pub use ::polytime_core::plugin::{Guard, Plugin, Refusal};
 use ::polytime_core::{Result, capability::Capabilities};
 use ::std::string::String;
+use ::wasm_direct_core::primitive::ShortPrimitive;
 
 /// The check that reads a record's transfers and answers whether it loops.
 ///
@@ -212,10 +213,10 @@ impl LoopsPlugin {
                 return false;
             }
             let written = ir.table(record, index, &mut arms);
-            if written > arms.len() {
+            let Some(written_arms) = arms.get(..written) else {
                 return false;
-            }
-            for arm in &arms[..written] {
+            };
+            for arm in written_arms {
                 if arm.is_some_and(|arm| Self::closes_a_loop(arm, index)) {
                     return false;
                 }
@@ -297,7 +298,7 @@ impl<Ir: Program + ?Sized> Plugin<Ir> for LoopsPlugin {
         }
         for record in 0..records {
             let bounded = self.bounded(ir, record);
-            if let Some(slot) = proved.get_mut(record as usize) {
+            if let Some(slot) = proved.get_mut(record.to_usize()) {
                 *slot = bounded;
             }
         }

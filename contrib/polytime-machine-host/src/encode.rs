@@ -184,13 +184,13 @@ impl<'a> Assembler<'a> {
     /// Answers the code written so far.
     #[inline]
     pub fn code(&self) -> &[u8] {
-        &self.code[..self.written]
+        self.code.get(..self.written).unwrap_or_default()
     }
 
     /// Answers the map of what was written so far.
     #[inline]
     pub fn map(&self) -> &[Entry] {
-        &self.map[..self.entries]
+        self.map.get(..self.entries).unwrap_or_default()
     }
 
     /// Answers where the next instruction will begin.
@@ -214,7 +214,8 @@ impl<'a> Assembler<'a> {
     /// Answers where one directed step's first instruction begins.
     #[inline]
     pub fn step_at(&self, first: u32, step: u32) -> Option<u32> {
-        self.map[first as usize..self.entries]
+        self.map
+            .get(usize::try_from(first).ok()?..self.entries)?
             .iter()
             .find(|entry| entry.step == step)
             .map(|entry| entry.offset)

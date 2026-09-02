@@ -4,12 +4,16 @@ use polyasm_format::executable::{
     AtomicOperation, AtomicSpelling, ByteOrder, Opcode,
 };
 
+use ::wasm_direct_core::primitive::ShortPrimitive;
+
 use super::{
-    ErrorKind, FixedMemory, Instruction, PortableHost, Result, primary_index,
-    secondary_index,
+    ErrorKind, FixedMemory, Instruction, PortableHost, Result,
     state::{Machine, POINTER_BYTES, failure},
 };
-use crate::consts::{ACCESS_BYTES, FLOAT32_BYTES};
+use crate::consts::{
+    ACCESS_BYTES, ACCESS_GROUP, BIG_ENDIAN_LOCAL_BIAS, FIRST_ACCESS,
+    FLOAT32_BYTES,
+};
 
 impl<'a, M, H> Machine<'a, M, H>
 where
@@ -26,16 +30,24 @@ where
     ///
     /// The address is computed before either side runs, so an out-of-bounds
     /// access is refused without having read or written anything.
+    ///
+    /// The width table is read through `get` rather than indexed. The position
+    /// is already folded into the table's own length by the remainder above,
+    /// so the absent arm is dead and the compiler drops the test; what it
+    /// buys is that the fold and the table agree by construction instead of
+    /// by a reader trusting that they do.
     #[inline]
     pub(super) fn memory(
         &mut self,
+        opcode: u32,
         instruction: &Instruction,
         function: u32,
     ) -> Result<()> {
-        let opcode = primary_index(instruction.opcode).unwrap();
-        let local = (opcode - 128) % 10;
-        let len = ACCESS_BYTES[local as usize];
-        let address = self.address(instruction, len, function)?;
+        let local = opcode.wrapping_sub(FIRST_ACCESS) % ACCESS_GROUP;
+        let len = ACCESS_BYTES.get(local.to_usize()).copied().ok_or_else(
+            || failure(ErrorKind::InvalidModule, function, instruction.pc),
+        )?;
+        let address = self.address(opcode, instruction, len, function)?;
         let register = instruction.regs[0];
         if local < 6 {
             let value = self.memory.load_little(
@@ -44,7 +56,7 @@ where
                 function,
                 instruction.pc,
             )?;
-            self.extend(register, local, value);
+            self.extend(register, local, value, function, instruction.pc)?;
         } else {
             self.memory.store_little(
                 address,
@@ -67,11 +79,12 @@ where
     #[inline]
     fn address(
         &self,
+        opcode: u32,
         instruction: &Instruction,
         len: usize,
         function: u32,
     ) -> Result<u64> {
-        match primary_index(instruction.opcode).unwrap() {
+        match opcode {
             128..=137 => self.offset_address(instruction, function),
             138..=147 => self.based_address(instruction, function),
             148..=157 => self.wasm_address(instruction, len, function),
@@ -216,40 +229,70 @@ where
     ///
     /// The narrow signed forms extend through the signed type of their own
     /// width, so a loaded `0xff` at byte width reaches the register as `-1`
-    /// and not as 255. The `unreachable!` arm is sound because the caller
-    /// derived `local` from the opcode's position in a block of ten and
-    /// only passes loads here.
-    fn extend(&mut self, register: u8, local: u32, value: u64) {
+    /// and not as 255.
+    ///
+    /// Both callers derive `local` from an access opcode's position within its
+    /// block, and both pass only loads, so the refusing arm is dead. It is a
+    /// refusal rather than a claim of impossibility because that is the only
+    /// form a reader can check, and it sits off the path every load takes.
+    #[inline]
+    fn extend(
+        &mut self,
+        register: u8,
+        local: u32,
+        value: u64,
+        function: u32,
+        pc: u32,
+    ) -> Result<()> {
         match local {
             0 | 2 | 4 => self.set32(register, value as u32),
             1 => self.set32(register, (value as u8 as i8 as i32) as u32),
             3 => self.set32(register, (value as u16 as i16 as i32) as u32),
             5 => self.set64(register, value),
-            _ => unreachable!(),
+            _ => {
+                return Err(failure(
+                    ErrorKind::UnsupportedInstruction,
+                    function,
+                    pc,
+                ));
+            }
         }
+        Ok(())
     }
 
     /// Performs the extended access group -- the float and atomic accesses that
     /// do not fit the primary table's block of ten.
+    /// The three addressing modes carry the same value register and the same
+    /// widths; only the address they resolve from differs.
     pub(super) fn extended_o32(
         &mut self,
+        operation: u32,
         instruction: &Instruction,
         function: u32,
     ) -> Result<()> {
-        let operation = secondary_index(instruction.opcode).unwrap();
         let len = match operation {
             13 | 14 | 17 => 2,
             15 | 18 | 20 | 22 | 24 | 26 | 28 | 30 | 32 | 34 => 4,
             16 | 19 | 21 | 23 | 25 | 27 | 29 | 31 | 33 | 35 => 8,
-            _ => unreachable!(),
+            _ => {
+                return Err(failure(
+                    ErrorKind::UnsupportedInstruction,
+                    function,
+                    instruction.pc,
+                ));
+            }
         };
-        // The three addressing modes carry the same value register and the
-        // same widths; only the address they resolve from differs.
         let address = match operation {
             13..=27 => self.offset_address(instruction, function)?,
             28..=31 => self.based_address(instruction, function)?,
             32..=35 => self.wasm_address(instruction, len, function)?,
-            _ => unreachable!(),
+            _ => {
+                return Err(failure(
+                    ErrorKind::UnsupportedInstruction,
+                    function,
+                    instruction.pc,
+                ));
+            }
         };
         match operation {
             13..=16 => {
@@ -259,9 +302,13 @@ where
                     function,
                     instruction.pc,
                 )?;
-                // The big-endian suite drops the byte-wide accesses, so its
-                // first opcode extends exactly like the third ordinary one.
-                self.extend(instruction.regs[0], operation - 11, value);
+                self.extend(
+                    instruction.regs[0],
+                    operation.wrapping_sub(BIG_ENDIAN_LOCAL_BIAS),
+                    value,
+                    function,
+                    instruction.pc,
+                )?;
             }
             17..=19 => self.memory.store_big(
                 address,
@@ -302,7 +349,13 @@ where
                 function,
                 instruction.pc,
             )?,
-            _ => unreachable!(),
+            _ => {
+                return Err(failure(
+                    ErrorKind::UnsupportedInstruction,
+                    function,
+                    instruction.pc,
+                ));
+            }
         }
         Ok(())
     }
@@ -312,6 +365,14 @@ where
     /// The operation, the width and the byte order come back out of the same
     /// `polyasm-format` table the emitter encoded the instruction from, so
     /// this executor cannot name an access the emitter never wrote.
+    ///
+    /// A fence names no memory and so no register and no order of its own: it
+    /// orders the accesses around it and performs none, which is why it
+    /// leaves before any operand is read.
+    ///
+    /// Every atomic but the store leaves the value it observed in its
+    /// destination, zero-extended: sign extension is an ordinary instruction
+    /// and never part of an atomic.
     pub(super) fn atomic(
         &mut self,
         instruction: &Instruction,
@@ -320,8 +381,6 @@ where
         let opcode = instruction.opcode;
         let pc = instruction.pc;
         if opcode == Opcode::AtomicFence {
-            // A fence names no memory and so no register and no order of its
-            // own: it orders the accesses around it and performs none.
             fence(Ordering::SeqCst);
             return Ok(());
         }
@@ -362,9 +421,6 @@ where
                 address, len, operation, expected, operand, function, pc,
             )?,
         };
-        // Every atomic but the store leaves the value it observed in its
-        // destination, zero-extended: sign extension is an ordinary
-        // instruction and never part of an atomic.
         self.set64(destination, observed);
         Ok(())
     }
@@ -411,5 +467,7 @@ fn checked_bound(
 /// either into a plausible-looking address.
 #[inline]
 fn add_signed(value: u64, offset: i64) -> Option<u64> {
-    u64::try_from(i128::from(value) + i128::from(offset)).ok()
+    i128::from(value)
+        .checked_add(i128::from(offset))
+        .and_then(|address| u64::try_from(address).ok())
 }

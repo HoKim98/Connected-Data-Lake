@@ -67,7 +67,7 @@ pub trait PortableHost {
         drop(buffer);
         let range = request.memory();
         let offset = range.start as u64;
-        let len = (range.end - range.start) as u64;
+        let len = range.len() as u64;
         let (id, args, arity) = match &request {
             SyscallRequest::Edma {
                 endpoint,
@@ -91,7 +91,10 @@ pub trait PortableHost {
                 (id, [*pipe, offset, len, 0], 3)
             }
         };
-        self.call(id, &args[..arity], memory, function, pc)
+        let args = args.get(..arity).ok_or_else(|| {
+            failure(ErrorKind::InvalidArgument, function, pc)
+        })?;
+        self.call(id, args, memory, function, pc)
     }
 }
 
@@ -120,7 +123,7 @@ fn transfer_request<const ID: u8>(
     offset: usize,
     len: usize,
 ) -> SyscallRequest {
-    let memory = offset..offset + len;
+    let memory = offset..offset.saturating_add(len);
     let operation = transfer_syscall(ID);
     if ID < 2 {
         SyscallRequest::Edma {
@@ -399,7 +402,7 @@ where
 {
     let transfer = Transfer::new(id, args, memory.len(), function, pc)?;
     let range = transfer.request.memory();
-    let len = range.end - range.start;
+    let len = range.len();
     let transferred = if transfer.guest_writes {
         let bytes = memory.write(range.start as u64, len, function, pc)?;
         host.syscall(
@@ -477,28 +480,47 @@ impl Transfer {
             return Err(failure(ErrorKind::InvalidArgument, function, pc));
         }
         let (operation, endpoint, remote_offset, offset, len, guest_writes) =
-            match id {
-                Id::EdmaRead => (
+            match (id, args) {
+                (
+                    Id::EdmaRead,
+                    &[endpoint, remote_offset, offset, len, ..],
+                ) => (
                     Syscall::EdmaRead,
-                    args[0],
-                    args[1],
-                    args[2],
-                    args[3],
+                    endpoint,
+                    remote_offset,
+                    offset,
+                    len,
                     true,
                 ),
-                Id::EdmaWrite => (
+                (
+                    Id::EdmaWrite,
+                    &[endpoint, remote_offset, offset, len, ..],
+                ) => (
                     Syscall::EdmaWrite,
-                    args[0],
-                    args[1],
-                    args[2],
-                    args[3],
+                    endpoint,
+                    remote_offset,
+                    offset,
+                    len,
                     false,
                 ),
-                Id::EpipeReceive => {
-                    (Syscall::EpipeReceive, args[0], 0, args[1], args[2], true)
+                (Id::EpipeReceive, &[pipe, offset, len, ..]) => {
+                    (Syscall::EpipeReceive, pipe, 0, offset, len, true)
                 }
-                Id::EpipeSend => {
-                    (Syscall::EpipeSend, args[0], 0, args[1], args[2], false)
+                (Id::EpipeSend, &[pipe, offset, len, ..]) => {
+                    (Syscall::EpipeSend, pipe, 0, offset, len, false)
+                }
+                (
+                    Id::EdmaRead
+                    | Id::EdmaWrite
+                    | Id::EpipeReceive
+                    | Id::EpipeSend,
+                    _,
+                ) => {
+                    return Err(failure(
+                        ErrorKind::InvalidArgument,
+                        function,
+                        pc,
+                    ));
                 }
                 _ => {
                     return Err(failure(

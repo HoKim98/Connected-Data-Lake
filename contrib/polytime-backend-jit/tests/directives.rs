@@ -13,9 +13,9 @@ use ::polytime_analysis::{
     shape,
 };
 use ::polytime_backend_jit::{
-    Backend, Capabilities, Guard, JitBackend, JitOptions, Plugin, Reach,
+    Backend, Capabilities, Guard, JitBackend, JitOptions, Reach,
 };
-use ::polytime_core::capability::Instructions;
+use ::polytime_core::{capability::Instructions, plugin::Plugin};
 
 const REGISTERS: usize = 32;
 
@@ -73,7 +73,7 @@ fn direct_with<G: Plugin<()> + ?Sized>(
     let mut machine =
         RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
     let opened = backend
-        .reach::<(), _, _>(
+        .reach::<_, _>(
             &scenario.program,
             Reach::Entered(record),
             plugin,
@@ -95,7 +95,7 @@ fn nothing_is_opened_until_something_is_entered() {
         RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
 
     let opened = backend
-        .reach::<(), _, _>(&scenario.program, Reach::Loaded, &(), &mut machine)
+        .reach::<_, _>(&scenario.program, Reach::Loaded, &(), &mut machine)
         .expect("the backend refused a load it should answer");
 
     assert_eq!(opened, 0, "a lazy backend opened a body at load");
@@ -113,7 +113,7 @@ fn asking_for_the_entry_at_load_opens_the_entry_and_nothing_else() {
         RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
 
     let opened = backend
-        .reach::<(), _, _>(&scenario.program, Reach::Loaded, &(), &mut machine)
+        .reach::<_, _>(&scenario.program, Reach::Loaded, &(), &mut machine)
         .expect("the backend refused a load it should answer");
 
     assert_eq!(opened, 1);
@@ -137,7 +137,7 @@ fn what_the_extent_answers_is_what_the_walk_does() {
         let record = record_of(&scenario, scenario.name);
         let backend = JitBackend::default();
         let reach = Reach::Entered(record);
-        let extent = Backend::<REGISTERS>::extent::<(), _>(
+        let extent = Backend::extent::<_>(
             &backend,
             &scenario.program,
             reach,
@@ -148,7 +148,7 @@ fn what_the_extent_answers_is_what_the_walk_does() {
         let mut machine =
             RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
         backend
-            .reach::<(), _, _>(&scenario.program, reach, &(), &mut machine)
+            .reach::<_, _>(&scenario.program, reach, &(), &mut machine)
             .expect("the backend refused a body it should direct");
 
         assert_eq!(extent.records, 1, "{}", scenario.name);
@@ -172,7 +172,7 @@ fn every_transfer_names_a_step_that_was_directed() {
         let mut machine =
             RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
         backend
-            .reach::<(), _, _>(
+            .reach::<_, _>(
                 &scenario.program,
                 Reach::Entered(record),
                 &(),
@@ -406,7 +406,7 @@ fn a_machine_that_folds_no_immediate_is_given_two_directives() {
     let backend = JitBackend::default();
     let mut machine = RecordingMachine::<REGISTERS>::new(unfolding(), 0);
     backend
-        .reach::<(), _, _>(&program, Reach::Entered(record), &(), &mut machine)
+        .reach::<_, _>(&program, Reach::Entered(record), &(), &mut machine)
         .expect("the backend refused a body it can materialise for");
 
     let body = machine.record(record).expect("no such record");
@@ -436,7 +436,7 @@ fn the_extent_counts_both_directives_a_materialised_constant_takes() {
     let backend = JitBackend::default();
     let reach = Reach::Entered(record);
 
-    let folding = Backend::<REGISTERS>::extent::<(), _>(
+    let folding = Backend::extent::<_>(
         &backend,
         &program,
         reach,
@@ -444,7 +444,7 @@ fn the_extent_counts_both_directives_a_materialised_constant_takes() {
         &Capabilities::NATIVE,
     )
     .expect("the backend would not measure a folding machine");
-    let materialising = Backend::<REGISTERS>::extent::<(), _>(
+    let materialising = Backend::extent::<_>(
         &backend,
         &program,
         reach,
@@ -461,7 +461,7 @@ fn the_extent_counts_both_directives_a_materialised_constant_takes() {
 
     let mut machine = RecordingMachine::<REGISTERS>::new(unfolding(), 0);
     backend
-        .reach::<(), _, _>(&program, reach, &(), &mut machine)
+        .reach::<_, _>(&program, reach, &(), &mut machine)
         .expect("the backend refused a body it can materialise for");
     assert_eq!(materialising.directives, machine.directives().len() as u32,);
 }
@@ -475,7 +475,7 @@ fn a_counter_cannot_be_spelled_by_a_machine_that_folds_no_immediate() {
 
     assert!(
         backend
-            .reach::<(), _, _>(
+            .reach::<_, _>(
                 &scenario.program,
                 Reach::Entered(record),
                 &(),
@@ -509,7 +509,7 @@ fn a_check_that_admits_no_record_opens_none() {
     let mut machine =
         RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
     let opened = backend
-        .reach::<(), _, _>(
+        .reach::<_, _>(
             &scenario.program,
             Reach::Entered(record),
             &Closed,
@@ -571,7 +571,7 @@ fn a_refusal_still_costs_what_the_extent_said_it_would() {
     let record = record_of(&scenario, "copy-one-word");
     let backend = JitBackend::default();
     let reach = Reach::Entered(record);
-    let extent = Backend::<REGISTERS>::extent::<(), _>(
+    let extent = Backend::extent::<_>(
         &backend,
         &scenario.program,
         reach,
@@ -582,7 +582,7 @@ fn a_refusal_still_costs_what_the_extent_said_it_would() {
     let mut machine =
         RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
     backend
-        .reach::<(), _, _>(&scenario.program, reach, &Guarded, &mut machine)
+        .reach::<_, _>(&scenario.program, reach, &Guarded, &mut machine)
         .expect("the backend refused a guarded body");
 
     assert_eq!(extent.directives, machine.directives().len() as u32);
@@ -590,7 +590,7 @@ fn a_refusal_still_costs_what_the_extent_said_it_would() {
 
 #[test]
 fn the_backend_names_how_it_reaches_a_body_and_not_what_it_reaches_it_on() {
-    assert_eq!(Backend::<REGISTERS>::name(&JitBackend::default()), "lazy",);
+    assert_eq!(Backend::name(&JitBackend::default()), "lazy",);
 }
 
 /// Builds a one-record guest out of the steps a test names.
@@ -608,7 +608,7 @@ fn directives_of(program: &[u8]) -> Vec<Directive> {
     let mut machine =
         RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
     backend
-        .reach::<(), _, _>(program, Reach::Entered(0), &(), &mut machine)
+        .reach::<_, _>(program, Reach::Entered(0), &(), &mut machine)
         .expect("the backend refused a body it should direct");
     machine.record(0).expect("no such record").to_vec()
 }
@@ -720,7 +720,7 @@ fn every_call_reaches_a_record_the_program_names() {
         let mut machine =
             RecordingMachine::<REGISTERS>::new(Capabilities::NATIVE, 0);
         backend
-            .reach::<(), _, _>(
+            .reach::<_, _>(
                 &scenario.program,
                 Reach::Entered(record),
                 &(),
@@ -775,12 +775,12 @@ fn a_register_past_the_end_of_the_file_is_refused() {
 
     let mut wide = RecordingMachine::<32>::new(Capabilities::NATIVE, 0);
     backend
-        .reach::<(), _, _>(&program, Reach::Entered(0), &(), &mut wide)
+        .reach::<_, _>(&program, Reach::Entered(0), &(), &mut wide)
         .expect("a file of thirty-two holds register nine");
 
     let mut narrow = RecordingMachine::<8>::new(Capabilities::NATIVE, 0);
     assert!(
-        Backend::<8>::reach::<(), _, _>(
+        Backend::<8>::reach::<_, _>(
             &backend,
             &program,
             Reach::Entered(0),
@@ -800,7 +800,7 @@ fn the_file_a_machine_carries_is_checked_before_anything_is_directed() {
     });
     let backend = JitBackend::default();
     let mut narrow = RecordingMachine::<8>::new(Capabilities::NATIVE, 0);
-    let refused = Backend::<8>::reach::<(), _, _>(
+    let refused = Backend::<8>::reach::<_, _>(
         &backend,
         &program,
         Reach::Entered(0),

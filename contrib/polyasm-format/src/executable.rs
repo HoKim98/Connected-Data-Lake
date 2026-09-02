@@ -447,26 +447,36 @@ impl<'a> Iterator for Instructions<'a> {
             return None;
         }
         let start = self.position;
-        let opcode = Opcode::from_tag(u16::from_le_bytes(
-            self.bytes[start..start + 2].try_into().unwrap(),
-        ))
-        .unwrap();
-        let operands_len = u16::from_le_bytes(
-            self.bytes[start + 2..start + 4].try_into().unwrap(),
-        ) as usize;
-        let advance = u16::from_le_bytes(
-            self.bytes[start + 4..start + 6].try_into().unwrap(),
-        );
-        let operand_offset = u16::from_le_bytes(
-            self.bytes[start + 6..start + 8].try_into().unwrap(),
-        );
-        let operands_start = start + FRAME_HEADER_BYTES;
-        self.position = operands_start + operands_len;
+        let operands_start = start.checked_add(FRAME_HEADER_BYTES)?;
+        let header: [u8; FRAME_HEADER_BYTES] = self
+            .bytes
+            .get(start..operands_start)
+            .and_then(|header| <[u8; FRAME_HEADER_BYTES]>::try_from(header).ok())?;
+        let [
+            tag_low,
+            tag_high,
+            length_low,
+            length_high,
+            advance_low,
+            advance_high,
+            offset_low,
+            offset_high,
+            _reserved_low,
+            _reserved_high,
+        ] = header;
+        let opcode = Opcode::from_tag(u16::from_le_bytes([tag_low, tag_high]))?;
+        let operands_len =
+            usize::from(u16::from_le_bytes([length_low, length_high]));
+        let advance = u16::from_le_bytes([advance_low, advance_high]);
+        let operand_offset = u16::from_le_bytes([offset_low, offset_high]);
+        let end = operands_start.checked_add(operands_len)?;
+        let operands = self.bytes.get(operands_start..end)?;
+        self.position = end;
         Some(Instruction {
             advance,
             opcode,
             operand_offset,
-            operands: &self.bytes[operands_start..self.position],
+            operands,
         })
     }
 }
@@ -674,14 +684,14 @@ impl Data {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Image {
     data: Vec<Data>,
-    entry: u32,
+    entry: Option<u32>,
     functions: Vec<Function>,
 }
 
 impl Image {
     /// Creates an empty executable image with one entry record index.
     #[inline]
-    pub const fn new(entry: u32) -> Self {
+    pub const fn new(entry: Option<u32>) -> Self {
         Self {
             data: Vec::new(),
             entry,
@@ -699,8 +709,15 @@ impl Image {
         self.functions.push(function)
     }
 
+    /// Answers the record a run begins at, absent where this image names no
+    /// entry.
+    ///
+    /// An `Option` rather than [`NO_ENTRY`], which is the encoding's spelling
+    /// and stops at the codec: every reader of this is about to index the
+    /// function table by what it answers, and a reserved ordinal handed to
+    /// one of them is a lookup into whatever sits at the end of the table.
     #[inline]
-    pub const fn entry(&self) -> u32 {
+    pub const fn entry(&self) -> Option<u32> {
         self.entry
     }
 
@@ -734,8 +751,10 @@ pub fn encode(image: &Image) -> Result<Section> {
     writer.u16(0);
     writer.u32(function_count);
     writer.u32(data_count);
-    writer.u32(image.entry());
-    debug_assert_eq!(writer.0.len(), HEADER_BYTES);
+    writer.u32(image.entry().unwrap_or(NO_ENTRY));
+    if writer.0.len() != HEADER_BYTES {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     for (record, function) in image.functions().iter().enumerate() {
         encode_function(&mut writer, function, record)?;
     }
@@ -778,6 +797,7 @@ pub fn decode(section: &Section) -> Result<Image> {
     let function_count = cursor.count(MAX_EXECUTABLE_FUNCTIONS)?;
     let data_count = cursor.count(MAX_EXECUTABLE_DATA)?;
     let entry = cursor.u32()?;
+    let entry = (entry != NO_ENTRY).then_some(entry);
     let mut functions = Vec::with_capacity(function_count);
     for record in 0..function_count {
         functions.push(decode_function(&mut cursor, record)?);
@@ -828,10 +848,12 @@ fn encode_function(
     writer.u32(function.code_size());
     writer.u32(relocation_count);
     writer.u16(function.syscall_id().map_or(NO_SYSCALL_ID, u16::from));
-    debug_assert_eq!(writer.0.len() - start, FUNCTION_HEADER_BYTES);
+    if writer.0.len().checked_sub(start) != Some(FUNCTION_HEADER_BYTES) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     writer.bytes(function.name().as_bytes());
     for param in function.params().iter().chain(function.returns()) {
-        encode_param(writer, *param);
+        encode_param(writer, *param)?;
     }
     writer.bytes(function.code());
     for relocation in function.relocations() {
@@ -932,7 +954,9 @@ fn encode_data(writer: &mut Writer, data: &Data) -> Result<()> {
     writer.u32(data.alignment());
     writer.u32(bytes_len);
     writer.u32(relocation_count);
-    debug_assert_eq!(writer.0.len() - start, DATA_HEADER_BYTES);
+    if writer.0.len().checked_sub(start) != Some(DATA_HEADER_BYTES) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     writer.bytes(data.name().as_bytes());
     writer.bytes(data.bytes());
     for relocation in data.relocations() {
@@ -966,14 +990,17 @@ fn decode_data(cursor: &mut Cursor<'_>) -> Result<Data> {
     })
 }
 
-fn encode_param(writer: &mut Writer, param: AbiParam) {
+fn encode_param(writer: &mut Writer, param: AbiParam) -> Result<()> {
     let start = writer.0.len();
     writer.byte(param.ty() as u8);
     writer.byte(param.extension() as u8);
     writer.byte(param.purpose() as u8);
     writer.byte(0);
     writer.u32(param.struct_size());
-    debug_assert_eq!(writer.0.len() - start, ABI_PARAM_BYTES);
+    if writer.0.len().checked_sub(start) != Some(ABI_PARAM_BYTES) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
+    Ok(())
 }
 
 fn decode_params(
@@ -1016,7 +1043,9 @@ fn encode_relocation(
     writer.i64(relocation.addend());
     writer.u32(relocation.target_offset());
     writer.u32(relocation.target_index());
-    debug_assert_eq!(writer.0.len() - start, RELOCATION_HEADER_BYTES);
+    if writer.0.len().checked_sub(start) != Some(RELOCATION_HEADER_BYTES) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     writer.bytes(relocation.name().as_bytes());
     Ok(())
 }
@@ -1076,7 +1105,8 @@ fn operand_len(opcode: Opcode, operands: &[u8]) -> Result<usize> {
         OperandLayout::JumpTable => {
             let count = operands
                 .get(1..5)
-                .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+                .and_then(|bytes| <[u8; 4]>::try_from(bytes).ok())
+                .map(u32::from_le_bytes)
                 .filter(|count| *count != 0)
                 .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
             5_usize
@@ -1104,7 +1134,8 @@ fn operand_len(opcode: Opcode, operands: &[u8]) -> Result<usize> {
         OperandLayout::FourRegisters => 4,
         OperandLayout::Atomic if opcode == Opcode::AtomicFence => 0,
         OperandLayout::Atomic => {
-            let operation = AtomicOperation::from_opcode(opcode).unwrap();
+            let operation = AtomicOperation::from_opcode(opcode)
+                .ok_or_else(|| Error::module(ErrorKind::InvalidType))?;
             5 + usize::from(operation.names_destination())
                 + usize::from(operation.names_source())
         }
@@ -1135,8 +1166,8 @@ fn verify(image: &Image) -> Result<()> {
     {
         return Err(Error::module(ErrorKind::LimitExceeded));
     }
-    if image.entry != NO_ENTRY {
-        let entry = usize::try_from(image.entry)
+    if let Some(named) = image.entry {
+        let entry = usize::try_from(named)
             .map_err(|_| Error::module(ErrorKind::InvalidEntry))?;
         if image
             .functions
@@ -1210,31 +1241,47 @@ fn verify_frames(bytes: &[u8], code_size: u32) -> Result<()> {
     let mut position = 0;
     let mut virtual_size = 0_u32;
     while position < bytes.len() {
-        let header = bytes
-            .get(position..position + FRAME_HEADER_BYTES)
+        let operands_start = position
+            .checked_add(FRAME_HEADER_BYTES)
             .ok_or_else(|| Error::module(ErrorKind::UnexpectedEnd))?;
-        let opcode = Opcode::from_tag(u16::from_le_bytes(
-            header[0..2].try_into().unwrap(),
-        ))
-        .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
+        let header: [u8; FRAME_HEADER_BYTES] = bytes
+            .get(position..operands_start)
+            .and_then(|header| {
+                <[u8; FRAME_HEADER_BYTES]>::try_from(header).ok()
+            })
+            .ok_or_else(|| Error::module(ErrorKind::UnexpectedEnd))?;
+        let [
+            tag_low,
+            tag_high,
+            length_low,
+            length_high,
+            advance_low,
+            advance_high,
+            offset_low,
+            offset_high,
+            reserved_low,
+            reserved_high,
+        ] = header;
+        let opcode = Opcode::from_tag(u16::from_le_bytes([tag_low, tag_high]))
+            .ok_or_else(|| Error::module(ErrorKind::InvalidSection))?;
         let operands_len =
-            u16::from_le_bytes(header[2..4].try_into().unwrap()) as usize;
-        let advance = u16::from_le_bytes(header[4..6].try_into().unwrap());
-        let operand_offset =
-            u16::from_le_bytes(header[6..8].try_into().unwrap());
-        if header[8..10] != [0, 0] {
+            usize::from(u16::from_le_bytes([length_low, length_high]));
+        let advance = u16::from_le_bytes([advance_low, advance_high]);
+        let operand_offset = u16::from_le_bytes([offset_low, offset_high]);
+        if [reserved_low, reserved_high] != [0, 0] {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
-        let end = position
-            .checked_add(FRAME_HEADER_BYTES)
-            .and_then(|end| end.checked_add(operands_len))
+        let end = operands_start
+            .checked_add(operands_len)
             .filter(|end| *end <= bytes.len())
             .ok_or_else(|| Error::module(ErrorKind::UnexpectedEnd))?;
-        let operands = &bytes[position + FRAME_HEADER_BYTES..end];
+        let operands = bytes
+            .get(operands_start..end)
+            .ok_or_else(|| Error::module(ErrorKind::UnexpectedEnd))?;
         if operand_len(opcode, operands)? != operands_len
             || advance == 0
-            || usize::from(operand_offset) + operands_len
-                != usize::from(advance)
+            || usize::from(operand_offset).checked_add(operands_len)
+                != Some(usize::from(advance))
         {
             return Err(Error::module(ErrorKind::InvalidSection));
         }
@@ -1391,7 +1438,7 @@ mod tests {
             InstructionRecord::new(Opcode::Ret, 1, 1, vec![]).unwrap(),
         ])
         .unwrap();
-        let mut image = Image::new(0);
+        let mut image = Image::new(Some(0));
         image.push_function(Function::defined(
             "entry",
             Linkage::Export,

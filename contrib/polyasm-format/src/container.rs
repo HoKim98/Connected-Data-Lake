@@ -17,7 +17,7 @@ use crate::{
 /// Domain-independent fields in a v6 `.poly` header.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct Header {
-    entry: u32,
+    entry: Option<u32>,
     function_count: u32,
     memory_pages: u32,
     source_count: u32,
@@ -28,7 +28,7 @@ impl Header {
     #[inline]
     pub const fn new(
         memory_pages: u32,
-        entry: u32,
+        entry: Option<u32>,
         function_count: u32,
         source_count: u32,
     ) -> Self {
@@ -40,9 +40,15 @@ impl Header {
         }
     }
 
-    /// Returns the domain entry index.
+    /// Answers the record a run begins at, absent where the image names no
+    /// entry.
+    ///
+    /// An `Option` rather than the wire's reserved ordinal: [`NO_ENTRY`] is
+    /// the **encoding's** spelling of absence and this is the decoded side of
+    /// it, so a reader here cannot forget the comparison and treat the
+    /// reserved value as a record ordinal it can index by.
     #[inline]
-    pub const fn entry(self) -> u32 {
+    pub const fn entry(self) -> Option<u32> {
         self.entry
     }
 
@@ -123,10 +129,12 @@ pub fn encode_container(
     output.u16(HAS_SECTIONS);
     output.u32(payload_len);
     output.u32(header.memory_pages);
-    output.u32(header.entry);
+    output.u32(header.entry.unwrap_or(NO_ENTRY));
     output.u32(header.function_count);
     output.u32(header.source_count);
-    debug_assert_eq!(output.0.len(), CONTAINER_HEADER_SIZE);
+    if output.0.len() != CONTAINER_HEADER_SIZE {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     output.bytes(&payload);
     Ok(output.0)
 }
@@ -150,9 +158,17 @@ pub fn decode_container(bytes: &[u8]) -> Result<View<'_>> {
         return Err(Error::at_offset(ErrorKind::InvalidHeader, 6));
     }
     let payload_len = cursor.len()?;
-    let header =
-        Header::new(cursor.u32()?, cursor.u32()?, cursor.u32()?, cursor.u32()?);
-    debug_assert_eq!(cursor.position(), CONTAINER_HEADER_SIZE);
+    let memory_pages = cursor.u32()?;
+    let entry = cursor.u32()?;
+    let header = Header::new(
+        memory_pages,
+        (entry != NO_ENTRY).then_some(entry),
+        cursor.u32()?,
+        cursor.u32()?,
+    );
+    if cursor.position() != CONTAINER_HEADER_SIZE {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     let payload = cursor.take(payload_len)?;
     if cursor.remaining() != 0 {
         return Err(cursor.error(ErrorKind::TrailingData));
@@ -186,7 +202,9 @@ pub fn encode_sections(sections: &[Section]) -> Result<Vec<u8>> {
         writer.u16(section.kind());
         writer.u16(section.version());
         writer.u32(len);
-        debug_assert_eq!(writer.0.len() - start, SECTION_HEADER_SIZE);
+        if writer.0.len().checked_sub(start) != Some(SECTION_HEADER_SIZE) {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
         writer.bytes(section.contents());
     }
     Ok(writer.0)
@@ -259,7 +277,7 @@ mod tests {
 
     #[test]
     fn full_container_and_unknown_sections_round_trip() {
-        let header = Header::new(2, 3, 4, 5);
+        let header = Header::new(2, Some(3), 4, 5);
         let bytes = encode_container(header, &[7, 8], &sections()).unwrap();
         let view = decode_container(&bytes).unwrap();
 
@@ -273,7 +291,8 @@ mod tests {
 
     #[test]
     fn truncated_and_trailing_bytes_fail_closed() {
-        let bytes = encode_container(Header::new(1, 0, 0, 0), &[], &sections())
+        let bytes =
+            encode_container(Header::new(1, Some(0), 0, 0), &[], &sections())
             .unwrap();
         assert_eq!(
             decode_container(&bytes[..bytes.len() - 1])

@@ -3,7 +3,9 @@ extern crate alloc;
 use alloc::string::String;
 use core::fmt::Write;
 
-use crate::{Module, Opcode, SectionKind, UNUSED_REGISTER, ValueType};
+use crate::{
+    ByteOrder, Module, Opcode, SectionKind, UNUSED_REGISTER, ValueType,
+};
 
 /// Produces a deterministic, AI-readable PolyASM disassembly.
 #[cfg_attr(feature = "tracing", ::tracing::instrument(
@@ -11,13 +13,47 @@ use crate::{Module, Opcode, SectionKind, UNUSED_REGISTER, ValueType};
     level = tracing::Level::INFO,
     skip(module),
 ))]
+/// How a byte order is spelled in a disassembly, including its absence.
+///
+/// [`Opcode::byte_order`] answers an `Option`, and an opcode that names no
+/// order is a real answer about a module this is being asked to describe. A
+/// disassembly that unwrapped it would abort on the module instead of
+/// describing it, which is the opposite of what a dump is for.
+struct Ordered(Option<ByteOrder>);
+
+impl ::core::fmt::Display for Ordered {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        match self.0 {
+            None => f.write_str("none"),
+            Some(order) => write!(f, "{order:?}"),
+        }
+    }
+}
+
+/// How an absent entry is spelled in a disassembly.
+///
+/// A disassembly is read by a person, so absence needs a word rather than the
+/// reserved ordinal the container carries: printing `4294967295` asks the
+/// reader to know what that number means, and it is the number this tree is
+/// removing everywhere else.
+struct Named(Option<u32>);
+
+impl ::core::fmt::Display for Named {
+    fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
+        match self.0 {
+            None => f.write_str("none"),
+            Some(entry) => write!(f, "{entry}"),
+        }
+    }
+}
+
 pub fn disassemble(module: &Module) -> String {
     let mut output = String::new();
     let _ = writeln!(
         output,
         "poly.module memory={} entry={} functions={} sources={}",
         module.memory_pages(),
-        module.entry(),
+        Named(module.entry()),
         module.functions().len(),
         module.sources().len(),
     );
@@ -33,7 +69,7 @@ pub fn disassemble(module: &Module) -> String {
                         crate::executable::ISA_VERSION,
                         crate::executable::ABI_VERSION,
                         crate::executable::RELOCATION_VERSION,
-                        image.entry(),
+                        Named(image.entry()),
                         image.functions().len(),
                         image.data().len(),
                     );
@@ -104,11 +140,9 @@ pub fn disassemble(module: &Module) -> String {
             {
                 locations.next();
             }
-            while locations
-                .peek()
-                .is_some_and(|location| location.pc == pc as u32)
+            while let Some(location) = locations
+                .next_if(|location| location.pc == pc as u32)
             {
-                let location = locations.next().unwrap();
                 let _ = writeln!(
                     output,
                     "  .loc source={} line={} column={}",
@@ -152,9 +186,9 @@ pub fn disassemble(module: &Module) -> String {
                     register(&mut output, instruction.src0);
                     let _ = write!(
                         output,
-                        " {} order={:?}",
+                        " {} order={}",
                         type_name(instruction.ty),
-                        instruction.opcode.byte_order().unwrap(),
+                        Ordered(instruction.opcode.byte_order()),
                     );
                 }
                 Opcode::Add

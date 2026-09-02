@@ -43,6 +43,7 @@
 //! Anything said is said through `tracing`, behind the `tracing` and
 //! `tracing-debug` features. Nothing here prints.
 
+#![feature(const_trait_impl)]
 #![no_std]
 
 extern crate std;

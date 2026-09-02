@@ -98,7 +98,7 @@ fn record<'a>(image: &'a ImageShape, name: &str) -> &'a RecordShape {
 
 #[test]
 fn the_frontend_names_the_language_it_accepts() {
-    assert_eq!(LlvmFrontend::default().language(), "llvm-ir");
+    assert_eq!(LlvmFrontend::default().language(), Some("llvm-ir"));
 }
 
 #[test]
@@ -275,7 +275,11 @@ fn an_emitted_image_links_and_decodes_the_way_a_loader_reads_it() {
     let linked = link(&sections, view.header()).expect("the image links");
     let program = decode(&linked.functions).expect("the image decodes");
 
-    assert_eq!(view.header().entry(), 0, "the named record is the entry");
+    assert_eq!(
+        view.header().entry(),
+        Some(0),
+        "the named record is the entry"
+    );
     assert!(linked.entry.is_some(), "the entry was placed");
     assert!(
         program.function_by_record(0).is_some(),

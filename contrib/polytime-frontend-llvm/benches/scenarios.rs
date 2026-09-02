@@ -9,8 +9,6 @@ use ::polytime_frontend_llvm::{
     Frontend, LlvmFrontend, options::LlvmFrontendOptions,
 };
 
-const IMAGE_BYTES: usize = 4 * 1024 * 1024;
-
 const SCENARIOS: &[(&str, &str)] = &[
     (
         "empty-body",
@@ -60,12 +58,11 @@ const SCENARIOS: &[(&str, &str)] = &[
 
 fn scenarios(criterion: &mut Criterion) {
     let frontend = LlvmFrontend::new(LlvmFrontendOptions::default());
-    let mut image = vec![0_u8; IMAGE_BYTES];
     let mut group = criterion.benchmark_group("translate");
     for (name, source) in SCENARIOS {
         group.bench_function(*name, |bencher| {
             bencher.iter(|| {
-                let _ = frontend.translate(source.as_bytes(), &mut image);
+                let _ = frontend.translate(source.as_bytes());
             })
         });
     }

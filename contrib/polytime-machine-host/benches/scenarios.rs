@@ -4,7 +4,7 @@ use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
 use polytime_machine_host::{
-    HostMachine, HostMachineOptions, Machine, scenario::Program,
+    Environment, HostMachine, HostMachineOptions, Machine, scenario::Program,
 };
 
 /// How wide a register file the benchmarked machine carries.

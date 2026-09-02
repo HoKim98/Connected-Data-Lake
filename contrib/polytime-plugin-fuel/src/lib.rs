@@ -172,10 +172,10 @@ impl FuelPlugin {
             if self.depth_admitted(*depth) {
                 continue;
             }
-            if written == refused.len() {
+            let Some(slot) = refused.get_mut(written) else {
                 break;
-            }
-            refused[written] = index;
+            };
+            *slot = index;
             written += 1;
         }
         written

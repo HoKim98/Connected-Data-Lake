@@ -192,7 +192,7 @@ pub fn image<const REGISTERS: usize, const CODE: usize, const STEPS: usize>(
             options.entry
         )
     }
-    let mut built = Image::new(options.entry);
+    let mut built = Image::new(Some(options.entry));
     for ordinal in 0..declared {
         built.push_function(record(machine, options, ordinal)?);
     }

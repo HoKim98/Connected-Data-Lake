@@ -51,6 +51,7 @@ use ::polytime_core::{
         Arch, Cache, Capabilities, Endian, Ground, Instructions, Ordering,
         Windows,
     },
+    environment::Environment,
     machine::Machine,
 };
 use ::polytime_portable::portable::decode::MemoryHelper;
@@ -754,7 +755,7 @@ impl<
     const CODE: usize,
     const RECORDS: usize,
     const STEPS: usize,
-> Machine<REGISTERS> for WasmMachine<REGISTERS, CODE, RECORDS, STEPS>
+> Environment for WasmMachine<REGISTERS, CODE, RECORDS, STEPS>
 {
     /// Answers what WebAssembly is, rather than what would be convenient.
     ///
@@ -804,7 +805,7 @@ impl<
             timing: None,
             instruction_limit: None,
             bounded_loops: false,
-            design: ::polytime_core::capability::Design::NONE,
+            design: None,
             windows: Windows {
                 linear_bytes: self.options.pages() * u64::from(PAGE_BYTES),
                 stack_base: self.options.stack_base,
@@ -825,7 +826,7 @@ impl<
     }
 
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -855,6 +856,21 @@ impl<
             "this machine writes WebAssembly and serves no host call"
         )
     }
+}
+
+impl<
+    const REGISTERS: usize,
+    const CODE: usize,
+    const RECORDS: usize,
+    const STEPS: usize,
+> Machine for WasmMachine<REGISTERS, CODE, RECORDS, STEPS>
+{
+    /// The width of the register file this machine holds.
+    ///
+    /// The machine's own parameter, so the file it hands out through
+    /// [`Environment::registers`] and the width stated here are one value
+    /// and cannot drift apart.
+    const REGISTERS: usize = REGISTERS;
 
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "wasm_open",
@@ -1162,11 +1178,22 @@ impl<
     /// The registers are already where a PolyASM call leaves them, because
     /// they are module globals the runtime can read.
     #[inline]
-    fn emit_call_foreign(&mut self, record: u32, machine: u32) -> Result<()> {
+    fn emit_call_foreign(
+        &mut self,
+        record: u32,
+        machine: ::polytime_core::placement::Placed,
+    ) -> Result<()> {
+        let machine = match machine.machine() {
+            None => u64::from(crate::consts::FOREIGN_INTERPRETED),
+            Some(index) => index as u64,
+        };
+        let Ok(machine) = i64::try_from(machine) else {
+            bail!(InvalidInput, "a machine index wider than the seam spells")
+        };
         self.put(OP_I32_CONST)?;
         self.put_signed(i64::from(record))?;
         self.put(OP_I32_CONST)?;
-        self.put_signed(i64::from(machine))?;
+        self.put_signed(machine)?;
         self.put_indexed(OP_CALL, FUNCTION_FOREIGN)
     }
 

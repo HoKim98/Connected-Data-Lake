@@ -1,4 +1,5 @@
 use ::polytime_portable::portable::abi::initialize_arguments;
+use ::wasm_direct_core::primitive::ShortPrimitive;
 
 use super::{
     ErrorKind, FixedMemory, Instruction, Limits, Memory, PortableHost, Program,
@@ -8,6 +9,7 @@ use super::{
         ResultRegister, STACK_POINTER, failure, target,
     },
 };
+use crate::consts::{FIRST_BRANCH_IMMEDIATE, FIRST_CALL};
 
 impl<'a, M, H> Machine<'a, M, H>
 where
@@ -121,8 +123,9 @@ where
             self.ip = instruction.next_index;
             if self.execute(function, instruction)? {
                 self.memory.check_identity(function, instruction.pc)?;
-                let result =
-                    self.result_register.read(&self.registers, &self.floating);
+                let result = self
+                    .result_register
+                    .read(&self.registers, &self.floating)?;
                 return Ok((result, self.fuel));
             }
         }
@@ -137,6 +140,12 @@ where
     /// An opcode outside the primary table is routed to the extended decoder
     /// rather than refused, which is what keeps the primary dispatch a
     /// dense jump table instead of a table with holes in it.
+    ///
+    /// The primary ordinal is read once here and handed to every group it
+    /// dispatches into. Each group used to recover it for itself, which cost
+    /// a second tag comparison per instruction retired and left each group
+    /// holding an `Option` it could only answer by trapping; the ordinal a
+    /// group receives is instead one this match has already bounded.
     fn execute(
         &mut self,
         function: u32,
@@ -162,7 +171,7 @@ where
                     })?);
                 self.call_depth = self.call_depth.saturating_sub(1);
             }
-            2..=6 => self.call(instruction, function)?,
+            2..=6 => self.call(opcode, instruction, function)?,
             7 => {
                 self.call_indirect(instruction.regs[0], instruction, function)?
             }
@@ -199,18 +208,28 @@ where
                 }
             }
             64 => {
-                let index = (self.get32(instruction.regs[0]) as usize)
-                    .min(instruction.targets.len() - 1);
-                self.ip = Some(instruction.targets[index]);
+                let index = self.get32(instruction.regs[0]).to_usize();
+                let arm = instruction
+                    .targets
+                    .get(index)
+                    .or_else(|| instruction.targets.last())
+                    .ok_or_else(|| {
+                        failure(
+                            ErrorKind::InvalidModule,
+                            function,
+                            instruction.pc,
+                        )
+                    })?;
+                self.ip = Some(*arm);
             }
             65 => {
                 self.set64(instruction.regs[0], self.get64(instruction.regs[1]))
             }
             66 => self.set64(instruction.regs[0], 0),
             67 => self.set64(instruction.regs[0], 1),
-            68..=71 => self.constant(instruction),
-            72..=127 => self.arithmetic(instruction, function)?,
-            128..=167 => self.memory(instruction, function)?,
+            68..=71 => self.constant(opcode, instruction, function)?,
+            72..=127 => self.arithmetic(opcode, instruction, function)?,
+            128..=167 => self.memory(opcode, instruction, function)?,
             168 => self.push_frame(function, instruction.pc)?,
             169 => self.pop_frame(function, instruction.pc)?,
             170 => self.push_frame_save(instruction, function)?,
@@ -221,8 +240,8 @@ where
             173 => {
                 self.stack_free(instruction.aux, function, instruction.pc)?
             }
-            174..=181 => self.convert(instruction),
-            182..=219 => self.integer(instruction, function)?,
+            174..=181 => self.convert(opcode, instruction, function)?,
+            182..=219 => self.integer(opcode, instruction, function)?,
             _ => {
                 return Err(failure(
                     ErrorKind::UnsupportedInstruction,
@@ -241,7 +260,12 @@ where
     /// otherwise clobber `r1` before reading it. The arity comes from the
     /// opcode rather than from the callee's signature, so the copy is
     /// exactly as wide as the call site declared.
-    fn call(&mut self, instruction: &Instruction, function: u32) -> Result<()> {
+    fn call(
+        &mut self,
+        opcode: u32,
+        instruction: &Instruction,
+        function: u32,
+    ) -> Result<()> {
         self.enter_call(function, instruction.pc)?;
         let values = [
             self.get64(instruction.regs[0]),
@@ -249,12 +273,15 @@ where
             self.get64(instruction.regs[2]),
             self.get64(instruction.regs[3]),
         ];
-        let arity =
-            usize::try_from(primary_index(instruction.opcode).unwrap() - 2)
-                .map_err(|_| {
-                    failure(ErrorKind::InvalidModule, function, instruction.pc)
-                })?;
-        self.registers[..arity].copy_from_slice(&values[..arity]);
+        let arity = opcode.wrapping_sub(FIRST_CALL).to_usize();
+        let sources = values.get(..arity).ok_or_else(|| {
+            failure(ErrorKind::InvalidModule, function, instruction.pc)
+        })?;
+        let destinations =
+            self.registers.get_mut(..arity).ok_or_else(|| {
+                failure(ErrorKind::InvalidModule, function, instruction.pc)
+            })?;
+        destinations.copy_from_slice(sources);
         self.lr = instruction.next;
         self.ip = Some(target(instruction, function)?);
         Ok(())
@@ -292,7 +319,9 @@ where
         {
             return Err(failure(ErrorKind::CallDepthExceeded, function, pc));
         }
-        self.call_depth += 1;
+        self.call_depth = self.call_depth.checked_add(1).ok_or_else(|| {
+            failure(ErrorKind::CallDepthExceeded, function, pc)
+        })?;
         Ok(())
     }
 
@@ -300,17 +329,34 @@ where
     ///
     /// Each narrow form extends through the signed type of its own width, so a
     /// small negative constant reaches the register as a full 64-bit negative
-    /// rather than as a small positive. The `unreachable!` arm is sound because
-    /// the caller dispatched on exactly these four opcodes.
-    fn constant(&mut self, instruction: &Instruction) {
-        let value = match primary_index(instruction.opcode).unwrap() {
+    /// rather than as a small positive.
+    ///
+    /// The final arm answers a refusal rather than claiming it cannot be
+    /// reached. The caller dispatches on exactly these four ordinals, so the
+    /// arm is dead on every path this crate has; a claim in a comment is not
+    /// something a reader can check, and a refusal costs nothing on the path
+    /// that is taken.
+    fn constant(
+        &mut self,
+        opcode: u32,
+        instruction: &Instruction,
+        function: u32,
+    ) -> Result<()> {
+        let value = match opcode {
             68 => i64::from(instruction.immediate as i8),
             69 => i64::from(instruction.immediate as i16),
             70 => i64::from(instruction.immediate as i32),
             71 => instruction.immediate,
-            _ => unreachable!(),
+            _ => {
+                return Err(failure(
+                    ErrorKind::UnsupportedInstruction,
+                    function,
+                    instruction.pc,
+                ));
+            }
         };
         self.set64(instruction.regs[0], value as u64);
+        Ok(())
     }
 
     /// Evaluates a register-against-register branch condition.
@@ -353,11 +399,16 @@ where
     /// adding a comparison means extending the range rather than editing
     /// arms.
     ///
+    /// Each subtraction wraps rather than borrowing, because the caller's
+    /// match arm has already put the ordinal above the value being taken off
+    /// it; wrapping is the spelling that says so without a check whose other
+    /// side cannot be reached.
+    ///
     /// The narrow forms sign- or zero-extend according to whether the
     /// comparison is signed, which is what makes `-1` as a narrow signed
     /// immediate compare equal to a register holding all ones.
     fn branch_immediate(&self, opcode: u32, register: u8, bits: u32) -> bool {
-        let pair = (opcode - 24) / 2;
+        let pair = opcode.wrapping_sub(FIRST_BRANCH_IMMEDIATE) / 2;
         let narrow = opcode.is_multiple_of(2);
         if pair < 10 {
             if pair < 6 {
@@ -371,9 +422,13 @@ where
             }
             let a = self.get32(register);
             let b = if narrow { u32::from(bits as u8) } else { bits };
-            return compare_unsigned(pair - 6, u64::from(a), u64::from(b));
+            return compare_unsigned(
+                pair.wrapping_sub(6),
+                u64::from(a),
+                u64::from(b),
+            );
         }
-        let pair = pair - 10;
+        let pair = pair.wrapping_sub(10);
         if pair < 6 {
             let a = self.get64(register) as i64;
             let b = if narrow {
@@ -389,7 +444,7 @@ where
             } else {
                 u64::from(bits)
             };
-            compare_unsigned(pair - 6, a, b)
+            compare_unsigned(pair.wrapping_sub(6), a, b)
         }
     }
 

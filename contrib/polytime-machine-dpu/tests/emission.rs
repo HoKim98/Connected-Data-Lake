@@ -7,8 +7,13 @@
 //! here. No assertion reads a clock.
 
 use polyasm_format::executable::Opcode;
-use polytime_core::capability::{Arch, Ground, Ordering};
+use polytime_core::{
+    capability::{Arch, Ground, Ordering},
+    environment::Environment,
+    placement::Placed,
+};
 use polytime_machine_dpu::{DpuMachine, DpuMachineOptions, Machine};
+use wasm_direct_core::primitive::Primitive;
 
 /// How wide a register file the emitted body carries.
 const REGISTERS: usize = 16;
@@ -265,11 +270,13 @@ fn the_refusals_this_target_owes_are_each_refused_by_name() {
         "the constant form is declined rather than refused"
     );
     assert!(
-        machine.emit_call_foreign(1, 0).is_err(),
+        machine.emit_call_foreign(1, Placed::Machine(0)).is_err(),
         "reaching a record placed elsewhere is the loader's arrangement"
     );
     assert!(
-        machine.emit_const(REGISTERS as u8, 1).is_err(),
+        machine
+            .emit_const(u8::try_from_usize(REGISTERS).unwrap(), 1)
+            .is_err(),
         "a register past the file is refused"
     );
     assert!(
@@ -319,7 +326,10 @@ fn what_this_machine_offers_is_what_a_placement_reads() {
     assert!(!capabilities.heap);
     assert_eq!(capabilities.windows.linear_bytes, 0);
     assert_eq!(capabilities.windows.stack_bytes, 4096);
-    assert_eq!(capabilities.held_registers, REGISTERS as u32);
+    assert_eq!(
+        capabilities.held_registers,
+        u32::try_from_usize(REGISTERS).unwrap()
+    );
     assert!(capabilities.checked().is_ok());
 }
 

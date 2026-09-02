@@ -15,6 +15,7 @@ use crate::{
         ValueType, integer_division_operators,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 pub(crate) fn validate_program(
     function: &Function,
@@ -114,7 +115,7 @@ fn validate_definitions(
                     && cfg
                         .predecessors(block as u32)
                         .iter()
-                        .all(|&predecessor| completed[predecessor as usize])
+                        .all(|&predecessor| completed[predecessor.to_usize()])
             })
             .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
         let predecessors = cfg.predecessors(block_index as u32);
@@ -136,27 +137,27 @@ fn validate_definitions(
         {
             let mut invalid = false;
             instruction.visit_inputs(|register| {
-                invalid |= !defined[register as usize];
+                invalid |= !defined[register.to_usize()];
             });
             if invalid {
                 let kind = flavor.definition_error();
                 return Err(Error::new(kind)
-                    .at_block(block_index as u32)
-                    .at_instruction(instruction_index as u32));
+                    .at_block_index(block_index)
+                    .at_instruction_index(instruction_index));
             }
             validate_instruction_memory(instruction, &mut stack, flavor)
                 .map_err(|error| {
                     error
-                        .at_block(block_index as u32)
-                        .at_instruction(instruction_index as u32)
+                        .at_block_index(block_index)
+                        .at_instruction_index(instruction_index)
                 })?;
             instruction.visit_outputs(|register| {
-                defined[register as usize] = true;
+                defined[register.to_usize()] = true;
             });
         }
         let mut invalid = false;
         block.terminator.visit_inputs(|register| {
-            invalid |= !defined[register as usize];
+            invalid |= !defined[register.to_usize()];
         });
         if invalid || matches!(block.terminator, Terminator::Unreachable) {
             return Err(Error::new(if invalid {
@@ -164,7 +165,7 @@ fn validate_definitions(
             } else {
                 ErrorKind::UnsupportedOpcode
             })
-            .at_block(block_index as u32));
+            .at_block_index(block_index));
         }
         register_out[block_index] = defined;
         stack_out[block_index] = stack;
@@ -181,10 +182,10 @@ fn intersect(
     let (&first, rest) = predecessors
         .split_first()
         .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
-    let mut output = states[first as usize].clone();
+    let mut output = states[first.to_usize()].clone();
     for &predecessor in rest {
         for (value, &incoming) in
-            output.iter_mut().zip(&states[predecessor as usize])
+            output.iter_mut().zip(&states[predecessor.to_usize()])
         {
             *value &= incoming;
         }
@@ -229,7 +230,7 @@ fn validate_instruction_memory(
     };
     let width = usize::from(width.bytes());
     let offset = isize::from(offset);
-    if offset >= 0 || offset % width as isize != 0 {
+    if offset >= 0 || offset % width.to_isize() != 0 {
         return Err(Error::new(ErrorKind::InvalidMemory));
     }
     let start = STACK_BYTES

@@ -126,12 +126,11 @@ pub(super) fn validate_main_items(
             ("atomic_step", NetKind::Reg, Some(32)),
             ("atomic_width64", NetKind::Reg, None),
         ] {
+            let Some(declared) = declaration(module, control) else {
+                return Err(invalid());
+            };
             if declaration_count(module, control) != 1
-                || !plain_declaration(
-                    declaration(module, control).unwrap(),
-                    kind,
-                    width,
-                )
+                || !plain_declaration(declared, kind, width)
             {
                 return Err(invalid());
             }

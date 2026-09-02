@@ -16,20 +16,3 @@
 /// home.
 pub const DEFAULT_MACHINE: u16 = 0;
 
-/// The name the frontend that reads nothing answers.
-///
-/// The empty string, because a frontend that accepts no language must not
-/// claim one, and no source unit is written in a language with no name. A
-/// caller that dispatches on [`crate::frontend::Frontend::language`] therefore
-/// never routes a unit to the frontend that would discard it.
-pub const LANGUAGE_NONE: &str = "";
-
-/// The machine index that names no machine at all.
-///
-/// `u32::MAX`, which no offer can reach: a caller holds its machines in a
-/// slice, and a slice of four thousand million machines is not a thing anyone
-/// has. It is what a cross-machine call carries where the callee was placed
-/// nowhere -- that is, where it is interpreted -- so a machine writing that
-/// seam can tell "elsewhere on a device" from "nowhere, stepped by the
-/// runtime" without a second directive.
-pub const NO_MACHINE: u32 = u32::MAX;

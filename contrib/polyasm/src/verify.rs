@@ -2,7 +2,7 @@ extern crate alloc;
 
 use alloc::{vec, vec::Vec};
 
-use polyasm_format::{container::NO_ENTRY, work};
+use polyasm_format::work;
 
 use crate::{
     AlwaysScope, AlwaysScopeKind, Function, HintKind, INSTRUCTION_SIZE,
@@ -45,10 +45,9 @@ pub fn verify(module: &Module) -> Result<()> {
         .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
     let has_work =
         work::decode_for_module(module.sections(), function_count)?.is_some();
-    let valid_entry = if module.entry() == NO_ENTRY {
-        has_work
-    } else {
-        (module.entry() as usize) < module.functions().len()
+    let valid_entry = match module.entry() {
+        None => has_work,
+        Some(entry) => (entry as usize) < module.functions().len(),
     };
     if module.functions().is_empty() || !valid_entry {
         return Err(Error::module(ErrorKind::InvalidEntry));
@@ -143,8 +142,15 @@ fn verify_function(
             instruction,
         )?;
     }
+    let Some(last) = function.code().last() else {
+        return Err(Error::instruction(
+            ErrorKind::InvalidInstruction,
+            function_index,
+            0,
+        ));
+    };
     if !matches!(
-        function.code().last().unwrap().opcode,
+        last.opcode,
         Opcode::Branch
             | Opcode::PortableFallback
             | Opcode::Return
@@ -304,7 +310,7 @@ fn verify_portable_fallbacks(module: &Module) -> Result<()> {
             && function.params().is_empty()
             && function.registers().is_empty()
             && function.result().is_none()
-            && module.entry() as usize != index
+            && module.entry() != Some(index as u32)
             && !has_domain_caller(module, index as u32);
         if !signature_matches && !opaque_internal {
             return Err(error(ErrorKind::InvalidType));
@@ -1099,7 +1105,7 @@ mod tests {
                 Instruction::return_(ValueType::I32, 0),
             ],
         ));
-        module.set_entry(1);
+        module.set_entry(Some(1));
         assert!(verify(&module).is_ok());
     }
 
@@ -1140,7 +1146,7 @@ mod tests {
         let mut table = Table::new(0, 0);
         table.push(Work::new(7, 0, 0, 0, 0, 0, vec![]));
         module.push_section(work::encode(&table).unwrap());
-        module.set_entry(u32::MAX);
+        module.set_entry(None);
         module
     }
 
@@ -1156,7 +1162,7 @@ mod tests {
         assert_eq!(crate::decode(&encoded).unwrap(), module);
 
         let mut out_of_range = module.clone();
-        out_of_range.set_entry(1);
+        out_of_range.set_entry(Some(1));
         assert_eq!(
             verify(&out_of_range).unwrap_err().kind(),
             ErrorKind::InvalidEntry
@@ -1170,7 +1176,7 @@ mod tests {
             vec![],
             vec![Instruction::return_void()],
         ));
-        ordinary.set_entry(u32::MAX);
+        ordinary.set_entry(None);
         assert_eq!(
             verify(&ordinary).unwrap_err().kind(),
             ErrorKind::InvalidEntry

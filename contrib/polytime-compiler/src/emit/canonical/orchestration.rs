@@ -27,6 +27,7 @@ use crate::{
         BasicBlock, Function, Instruction, Signature, Terminator, ValueType,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 pub(super) fn reconstruct(
     source: &Function,
@@ -47,7 +48,7 @@ pub(super) fn reconstruct(
     let entry = decode_entry(clif, abi, &block_ids)?;
     let block_count = block_ids
         .iter()
-        .map(|(_, block)| *block as usize)
+        .map(|(_, block)| block.to_usize())
         .max()
         .and_then(|block| block.checked_add(1))
         .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
@@ -65,7 +66,7 @@ pub(super) fn reconstruct(
             &registers,
             memory_pages,
         )?;
-        if blocks[block_id as usize].replace(decoded).is_some() {
+        if blocks[block_id.to_usize()].replace(decoded).is_some() {
             return Err(Error::new(ErrorKind::InvalidControlFlow));
         }
     }
@@ -276,7 +277,7 @@ fn decode_group(
         }
         return Ok(());
     }
-    if index as usize != instructions.len() || terminator.is_some() {
+    if index.to_usize() != instructions.len() || terminator.is_some() {
         return Err(Error::new(ErrorKind::InvalidControlFlow));
     }
     let instruction = match kind {

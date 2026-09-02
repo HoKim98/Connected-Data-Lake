@@ -13,6 +13,14 @@ use ::polyasm_format::syscall;
 
 use crate::scenario::{Named, Scenario};
 
+/// How many numbers one body descriptor carries.
+///
+/// Three: the byte the record's frames start at, how many bytes they take,
+/// and the virtual size its program counters advance over. A caller hands
+/// this machine a table of them, so the arity is part of the boundary rather
+/// than an implementation detail.
+pub const BODY_WORDS: usize = 3;
+
 /// The host register the guest register file is entered through.
 ///
 /// Seven is `rdi`, the first integer argument in the host calling
@@ -310,6 +318,13 @@ pub(crate) const DESTINATION: u8 = 6;
 /// inner loop a compare and a branch and nothing else.
 pub(crate) const EXTENT: u8 = 3;
 
+/// How a comparison answers when it does not hold.
+///
+/// Zero. Every comparison this machine executes answers into a guest
+/// register, and a branch reads the same register back, so the two ends of
+/// that agreement are spelled once here rather than at each end.
+pub(crate) const FALSE: u64 = 0;
+
 /// The fewest registers a cache can hold and still spell every step.
 ///
 /// A step that reads two registers and writes a third needs three at once:
@@ -328,14 +343,11 @@ pub(crate) const FLOOR: usize = 3;
 /// the scenario table names.
 pub(crate) const LIMIT: u8 = 1;
 
-/// The guest register number that no cache slot holds.
+/// The bytes one byte-wide guest access touches.
 ///
-/// A slot's occupant is stored as the guest register number itself, so the
-/// empty state needs a `u16` that no guest register can take. `u16::MAX` is
-/// that value: the format's register limit is orders of magnitude below it.
-/// An in-band sentinel keeps a slot two bytes wide and keeps the occupancy
-/// test a plain comparison.
-pub(crate) const NOBODY: u16 = u16::MAX;
+/// One. PolyASM spells a byte load and a byte store as their own opcodes, so
+/// the width is fixed by the instruction rather than read off an operand.
+pub(crate) const NARROW_ACCESS_BYTES: usize = 1;
 
 /// The guest register an inner loop keeps its byte offset in.
 ///
@@ -345,12 +357,34 @@ pub(crate) const NOBODY: u16 = u16::MAX;
 /// between.
 pub(crate) const OFFSET: u8 = 2;
 
+/// The guest register a record answers through.
+///
+/// Zero, the first of the calling convention's registers: a record that
+/// returns leaves its answer there and this machine reads it from there, so a
+/// return is a read of one named register rather than of an arbitrary one.
+pub(crate) const RETURNED: u8 = 0;
+
 /// The guest register a scenario's reading cursor lives in.
 ///
 /// Held one below [`DESTINATION`] so a copy's two cursors are adjacent
 /// register numbers, which keeps the emitted body's register operands
 /// readable when the encoding is being checked by hand.
 pub(crate) const SOURCE: u8 = 5;
+
+/// The widest register list one decoded instruction names.
+///
+/// Three, which is the widest operand layout PolyASM spells: a destination
+/// and two sources. Every instruction this machine executes is read into a
+/// list of this width, so a layout naming a fourth register fails to decode
+/// rather than being silently truncated.
+pub(crate) const STEP_REGISTERS: usize = 3;
+
+/// How a comparison answers when it holds.
+///
+/// One, and not "any nonzero": a comparison this machine executes writes
+/// exactly this value, so a guest reading the register back sees one of two
+/// values rather than one of `2^64`.
+pub(crate) const TRUE: u64 = 1;
 
 /// The guest register one copied or stored word passes through.
 ///

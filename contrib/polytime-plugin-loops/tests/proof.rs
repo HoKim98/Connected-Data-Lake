@@ -17,6 +17,7 @@ use ::polytime_core::{
     plugin::{ChainPlugin, Guard, Plugin},
 };
 use ::polytime_plugin_loops::{LoopsPlugin, consts};
+use ::wasm_direct_core::primitive::{Primitive, ShortPrimitive};
 
 /// A program built out of exactly the transfers a test means to state.
 ///
@@ -52,7 +53,8 @@ impl Built {
                             immediate: 0,
                             auxiliary: 0,
                             target: *target,
-                            pc: index as u32,
+                            pc: u32::try_from_usize(index)
+                                .expect("a fixture is shorter than an ordinal"),
                         })
                         .collect()
                 })
@@ -63,7 +65,7 @@ impl Built {
 
     /// Writes a claim onto one record, as an image's producer would.
     fn claiming(mut self, record: u32, claim: Attributes) -> Self {
-        self.claims[record as usize] = claim;
+        self.claims[record.to_usize()] = claim;
         self
     }
 }
@@ -74,15 +76,18 @@ impl Program for Built {
     }
 
     fn records(&self) -> u32 {
-        self.records.len() as u32
+        u32::try_from_usize(self.records.len())
+            .expect("a fixture is shorter than an ordinal")
     }
 
     fn record(&self, ordinal: u32) -> Option<Record> {
-        self.records.get(ordinal as usize).map(|steps| Record {
+        self.records.get(ordinal.to_usize()).map(|steps| Record {
             ordinal,
-            steps: steps.len() as u32,
+            steps: u32::try_from_usize(steps.len())
+                .expect("a fixture is shorter than an ordinal"),
             pc: 0,
-            code_size: steps.len() as u32,
+            code_size: u32::try_from_usize(steps.len())
+                .expect("a fixture is shorter than an ordinal"),
         })
     }
 
@@ -92,21 +97,22 @@ impl Program for Built {
 
     fn attributes(&self, record: u32) -> Attributes {
         self.claims
-            .get(record as usize)
+            .get(record.to_usize())
             .copied()
             .unwrap_or(Attributes::NONE)
     }
 
     fn steps(&self, record: u32) -> u32 {
-        self.records
-            .get(record as usize)
-            .map_or(0, |steps| steps.len() as u32)
+        self.records.get(record.to_usize()).map_or(0, |steps| {
+            u32::try_from_usize(steps.len())
+                .expect("a fixture is shorter than an ordinal")
+        })
     }
 
     fn step(&self, record: u32, index: u32) -> Option<Step> {
         self.records
-            .get(record as usize)
-            .and_then(|steps| steps.get(index as usize))
+            .get(record.to_usize())
+            .and_then(|steps| steps.get(index.to_usize()))
             .copied()
     }
 

@@ -180,10 +180,7 @@ impl Bodies {
         let decoded = decode::decode(&linked.functions)?;
         let mut opened = Self {
             data: linked.data.clone(),
-            entry: match view.header().entry() {
-                container::NO_ENTRY => None,
-                entry => Some(entry),
-            },
+            entry: view.header().entry(),
             ..Default::default()
         };
         for raw in &linked.functions {

@@ -4,6 +4,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{Function, Signature, ValueType},
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 /// First eBPF register carrying a closed-region parameter.
 pub const USER_EBPF_FIRST_PARAMETER_REGISTER: u8 = 1;
@@ -77,7 +78,7 @@ impl UserEbpfAbi {
     /// Returns the number of scalar parameters.
     #[inline]
     pub const fn parameter_count(&self) -> usize {
-        self.parameter_count as usize
+        self.parameter_count.to_usize()
     }
 
     /// Returns the optional physical result register and scalar type.

@@ -89,7 +89,7 @@ pub fn decode(bytes: &[u8]) -> Result<Module> {
             5 => memory_pages = Some(decode_memory(&mut payload)?),
             8 => set_entry(&mut entry, payload.read_u32()?)?,
             10 => bodies = Some(decode_code(&mut payload)?),
-            _ => unreachable!(),
+            _ => return invalid(),
         }
         if !payload.is_empty() {
             return invalid();

@@ -84,10 +84,13 @@ impl Bodies {
                         "a jump table carries more arms than one read holds"
                     )
                 }
-                for arm in &mut arms[..written] {
+                for arm in arms.iter_mut().take(written) {
                     *arm = program_target(*arm, first, steps);
                 }
-                let table = opened.push_table(&arms[..written]);
+                let Some(spelled) = arms.get(..written) else {
+                    bail!(InvalidData, "a jump table outran the read that holds it")
+                };
+                let table = opened.push_table(spelled);
                 if let Some(callee) = program.callee(ordinal, index) {
                     calls.push((opened.step_count(), callee));
                 }
@@ -300,7 +303,7 @@ impl Program for Bodies {
         };
         let read = Bodies::table(self, step);
         let written = read.len().min(arms.len());
-        for (slot, arm) in arms[..written].iter_mut().zip(&read[..written]) {
+        for (slot, arm) in arms.iter_mut().zip(read).take(written) {
             *slot = local_target(*arm, body.first, body.count);
         }
         written

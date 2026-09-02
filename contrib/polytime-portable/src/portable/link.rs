@@ -6,7 +6,7 @@ use core::ops::Range;
 use polyasm_format::{
     Header, Section, SectionKind,
     executable::{
-        self, AbiParam, Image, NO_ENTRY, Relocation, RelocationKind,
+        self, AbiParam, Image, Relocation, RelocationKind,
         RelocationTarget,
     },
     syscall::{self, Id},
@@ -121,7 +121,10 @@ fn link_image(
             continue;
         }
         code_len = align(code_len, function.alignment())?;
-        function_starts[record] = Some(code_len);
+        let slot = function_starts
+            .get_mut(record)
+            .ok_or_else(|| invalid(record as u32))?;
+        *slot = Some(code_len);
         code_len = code_len
             .checked_add(function.code_size())
             .ok_or_else(|| overflow(record as u32))?;
@@ -153,7 +156,9 @@ fn link_image(
         .try_reserve_exact(image.functions().len())
         .map_err(|_| invalid(u32::MAX))?;
     for (record, function) in image.functions().iter().enumerate() {
-        let Some(start) = function_starts[record] else {
+        let Some(start) =
+            function_starts.get(record).copied().flatten()
+        else {
             continue;
         };
         let mut code = function.code().to_vec();
@@ -187,14 +192,20 @@ fn link_image(
     data.resize(data_len as usize, 0);
     let mut read_only = Vec::new();
     for (record, object) in image.data().iter().enumerate() {
-        let start = data_starts[record];
+        let start = data_starts
+            .get(record)
+            .copied()
+            .ok_or_else(|| invalid(record as u32))?;
         let start_usize = start as usize;
         let end = start_usize
             .checked_add(object.bytes().len())
             .ok_or_else(|| overflow(record as u32))?;
-        data[start_usize..end].copy_from_slice(object.bytes());
+        let placed = data
+            .get_mut(start_usize..end)
+            .ok_or_else(|| invalid(record as u32))?;
+        placed.copy_from_slice(object.bytes());
         relocate(
-            &mut data[start_usize..end],
+            placed,
             object.relocations(),
             start,
             &function_starts,
@@ -216,17 +227,17 @@ fn link_image(
         read_only.push(protected);
     }
 
-    let entry = if image.entry() == NO_ENTRY && allow_absent_entry {
-        None
-    } else {
-        Some(
-            usize::try_from(image.entry())
+    let entry = match image.entry() {
+        None if allow_absent_entry => None,
+        None => return Err(invalid(u32::MAX)),
+        Some(record) => Some(
+            usize::try_from(record)
                 .ok()
                 .and_then(|record| {
                     function_starts.get(record).copied().flatten()
                 })
-                .ok_or_else(|| invalid(image.entry()))?,
-        )
+                .ok_or_else(|| invalid(record))?,
+        ),
     };
     let mut imports = Vec::new();
     for function in image.functions() {
@@ -341,7 +352,10 @@ fn relocate(
                     .ok_or_else(|| invalid(record))?;
                 addressed.push(start);
                 if matches!(site, RelocationSite::Data) {
-                    pointers.push((origin + offset as u32, start));
+                    let place = origin
+                        .checked_add(offset as u32)
+                        .ok_or_else(|| overflow(record))?;
+                    pointers.push((place, start));
                 }
                 start
                     .checked_add(relocation.target_offset())
@@ -363,7 +377,9 @@ fn relocate(
                 if relocation.kind() != RelocationKind::HostCall8 {
                     return Err(invalid(record));
                 }
-                bytes[offset] = id;
+                let slot =
+                    bytes.get_mut(offset).ok_or_else(|| invalid(record))?;
+                *slot = id;
                 continue;
             }
             RelocationTarget::FunctionOffset => base
@@ -378,29 +394,43 @@ fn relocate(
                 let value = u32::try_from(target)
                     .map_err(|_| overflow(record))?
                     .to_le_bytes();
-                bytes[offset..end].copy_from_slice(&value);
+                place_bytes(bytes, offset, end, &value, record)?;
             }
             RelocationKind::Absolute64 if width == 4 => {
                 let value = u32::try_from(target)
                     .map_err(|_| overflow(record))?
                     .to_le_bytes();
-                bytes[offset..end].copy_from_slice(&value);
+                place_bytes(bytes, offset, end, &value, record)?;
             }
             RelocationKind::Absolute64 => {
-                bytes[offset..end].copy_from_slice(&target.to_le_bytes());
+                place_bytes(
+                    bytes,
+                    offset,
+                    end,
+                    &target.to_le_bytes(),
+                    record,
+                )?;
             }
             RelocationKind::PcRelative32 => {
                 let place = base
                     .checked_add(relocation.place_offset())
                     .ok_or_else(|| overflow(record))?;
-                let encoded =
-                    i32::from_le_bytes(bytes[offset..end].try_into().unwrap());
-                let relative = i128::from(target) - i128::from(place)
-                    + i128::from(encoded);
+                let Ok(encoded) = bytes
+                    .get(offset..end)
+                    .ok_or(())
+                    .and_then(|held| held.try_into().map_err(|_| ()))
+                    .map(i32::from_le_bytes)
+                else {
+                    return Err(invalid(record));
+                };
+                let relative = i128::from(target)
+                    .checked_sub(i128::from(place))
+                    .and_then(|value| value.checked_add(i128::from(encoded)))
+                    .ok_or_else(|| overflow(record))?;
                 let value = i32::try_from(relative)
                     .map_err(|_| overflow(record))?
                     .to_le_bytes();
-                bytes[offset..end].copy_from_slice(&value);
+                place_bytes(bytes, offset, end, &value, record)?;
             }
             RelocationKind::HostCall8 => return Err(invalid(record)),
         }
@@ -478,17 +508,16 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
         // no object owns. Placing the strictest first leaves every later
         // start already aligned, so the extent is one unbroken run of object
         // bytes and the only padding is the tail that reaches the page.
-        let mut order: Vec<usize> = (0..image.data().len())
-            .filter(|record| {
-                let data = &image.data()[*record];
+        let mut order: Vec<(u32, usize)> = image
+            .data()
+            .iter()
+            .enumerate()
+            .filter(|(_, data)| {
                 !data.is_writable() && !data.bytes().is_empty()
             })
+            .map(|(record, data)| (data.alignment(), record))
             .collect();
-        order.sort_by(|left, right| {
-            image.data()[*right]
-                .alignment()
-                .cmp(&image.data()[*left].alignment())
-        });
+        order.sort_by(|left, right| right.0.cmp(&left.0));
         // The extent begins at byte zero. The first byte belongs to no
         // object -- it is the null reservation -- and a page is the smallest
         // thing a host can refuse, so the reservation shares the extent's
@@ -505,25 +534,35 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
         // bytes are not its contents until they are relocated, and two that
         // start alike can end apart.
         let mut distinct: Vec<(u64, usize)> = Vec::new();
-        for record in order {
-            let data = &image.data()[record];
+        for (_, record) in order {
+            let data = image
+                .data()
+                .get(record)
+                .ok_or_else(|| invalid(record as u32))?;
             let bytes = data.bytes();
             let digest = fingerprint(bytes, data.alignment());
             let shared = data.relocations().is_empty().then(|| {
                 distinct.iter().copied().find_map(|(seen, at)| {
-                    let other = &image.data()[at];
+                    let other = image.data().get(at)?;
+                    let start = data_starts.get(at).copied()?;
                     (seen == digest
                         && other.alignment() == data.alignment()
                         && other.bytes() == bytes)
-                        .then_some(data_starts[at])
+                        .then_some(start)
                 })
             });
-            if let Some(Some(at)) = shared {
-                data_starts[record] = at;
+            if let Some(at) = shared.flatten() {
+                let slot = data_starts
+                    .get_mut(record)
+                    .ok_or_else(|| invalid(record as u32))?;
+                *slot = at;
                 continue;
             }
             data_len = align(data_len, data.alignment())?;
-            data_starts[record] = data_len;
+            let slot = data_starts
+                .get_mut(record)
+                .ok_or_else(|| invalid(record as u32))?;
+            *slot = data_len;
             let len = u32::try_from(bytes.len())
                 .map_err(|_| invalid(record as u32))?;
             data_len = data_len
@@ -539,7 +578,10 @@ fn place(image: &Image, group: bool) -> Result<Placement> {
             continue;
         }
         data_len = align(data_len, data.alignment())?;
-        data_starts[record] = data_len;
+        let slot = data_starts
+            .get_mut(record)
+            .ok_or_else(|| invalid(record as u32))?;
+        *slot = data_len;
         data_len = data_len
             .checked_add(
                 u32::try_from(data.bytes().len())
@@ -580,6 +622,25 @@ fn align(value: u32, alignment: u32) -> Result<u32> {
         .ok_or_else(|| overflow(u32::MAX))
 }
 
+/// Writes one relocated value into the place the relocation named.
+///
+/// The range is resolved through `get_mut` rather than indexed, and the value
+/// is narrowed to the place's own width, so a relocation whose place is
+/// shorter than its value is refused in one function rather than at each of
+/// the four kinds that write.
+fn place_bytes(
+    bytes: &mut [u8],
+    offset: usize,
+    end: usize,
+    value: &[u8],
+    record: u32,
+) -> Result<()> {
+    let place = bytes.get_mut(offset..end).ok_or_else(|| invalid(record))?;
+    let value = value.get(..place.len()).ok_or_else(|| invalid(record))?;
+    place.copy_from_slice(value);
+    Ok(())
+}
+
 #[inline]
 fn invalid(record: u32) -> Error {
     Error::new(ErrorKind::InvalidModule, record, u32::MAX)
@@ -614,7 +675,7 @@ mod tests {
 
     fn image(name: &str, addend: i64) -> Image {
         let (stream, immediate) = constant_stream();
-        let mut image = Image::new(0);
+        let mut image = Image::new(Some(0));
         image.push_function(Function::defined(
             "entry",
             Linkage::Export,
@@ -657,7 +718,7 @@ mod tests {
 
     #[test]
     fn absent_entry_requires_lifecycle_authority() {
-        let mut image = Image::new(u32::MAX);
+        let mut image = Image::new(None);
         image.push_function(Function::defined(
             "role",
             Linkage::Local,
@@ -714,7 +775,7 @@ mod tests {
     #[test]
     fn executable_absolute_code_relocations_preserve_the_next_instruction() {
         let (stream, immediate) = constant_stream();
-        let mut image = Image::new(0);
+        let mut image = Image::new(Some(0));
         image.push_function(Function::defined(
             "entry",
             Linkage::Export,
@@ -801,7 +862,7 @@ mod tests {
         // them. An indirect call through such a table is exactly what a guest
         // built on trait objects performs, so the linker reports every
         // function start a relocation resolved to, from either site.
-        let mut image = Image::new(0);
+        let mut image = Image::new(Some(0));
         let body = InstructionStream::new(&[InstructionRecord::new(
             Opcode::Ret,
             1,
@@ -852,7 +913,7 @@ mod tests {
     #[test]
     fn initialized_data_symbols_never_alias_the_null_pointer() {
         let (stream, immediate) = constant_stream();
-        let mut image = Image::new(0);
+        let mut image = Image::new(Some(0));
         image.push_function(Function::defined(
             "entry",
             Linkage::Export,
@@ -898,14 +959,14 @@ mod tests {
         let section = executable::encode(&image("audit", 0)).unwrap();
 
         assert!(
-            link(::core::slice::from_ref(&section), Header::new(1, 1, 1, 0))
+            link(::core::slice::from_ref(&section), Header::new(1, Some(1), 1, 0))
                 .is_err()
         );
         assert!(
-            link(::core::slice::from_ref(&section), Header::new(1, 0, 2, 0))
+            link(::core::slice::from_ref(&section), Header::new(1, Some(0), 2, 0))
                 .is_err()
         );
-        assert!(link(&[section], Header::new(1, 0, 1, 0)).is_ok());
+        assert!(link(&[section], Header::new(1, Some(0), 1, 0)).is_ok());
     }
 
     #[test]
@@ -916,7 +977,7 @@ mod tests {
             AbiParam::normal(ScalarType::F64),
             AbiParam::normal(ScalarType::I64),
         ];
-        let mut image = Image::new(0);
+        let mut image = Image::new(Some(0));
         image.push_function(Function::defined(
             "entry",
             Linkage::Export,
@@ -936,7 +997,7 @@ mod tests {
         ));
         let section = executable::encode(&image).unwrap();
 
-        let linked = link(&[section], Header::new(1, 0, 1, 0)).unwrap();
+        let linked = link(&[section], Header::new(1, Some(0), 1, 0)).unwrap();
 
         assert_eq!(linked.functions[0].params, params);
     }

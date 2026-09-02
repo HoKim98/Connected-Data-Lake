@@ -26,9 +26,13 @@ use ::polyasm_format::executable::{Opcode, OperandLayout};
 use ::polytime_core::{
     Result,
     capability::{Arch, Capabilities, Instructions, Ordering, Windows},
+    environment::Environment,
     machine::Machine,
 };
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{Primitive, ShortPrimitive, U64Primitive, UnsignedPrimitive},
+};
 
 use crate::consts::{
     ALU32, ALU64, ATOMIC_CMPXCHG, ATOMIC_FETCH, ATOMIC_XCHG, CALL_PSEUDO,
@@ -39,9 +43,7 @@ use crate::consts::{
     OP_XOR, SIGNED, SIZE_B, SIZE_DW, SIZE_H, SIZE_W, SOURCE_IMMEDIATE,
     SOURCE_REGISTER, STX,
 };
-pub use crate::consts::{
-    CALL_DEPTH_LIMIT, INSTRUCTION_BYTES, MAX_STACK_BYTES,
-};
+pub use crate::consts::{CALL_DEPTH_LIMIT, INSTRUCTION_BYTES, MAX_STACK_BYTES};
 
 /// One eBPF instruction word.
 ///
@@ -277,9 +279,9 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
             .opened()
             .iter()
             .find(|opened| opened.record == record)?;
-        let first = opened.first as usize;
+        let first = opened.first.to_usize();
         self.instructions()
-            .get(first..first + opened.count as usize)
+            .get(first..first + opened.count.to_usize())
     }
 
     /// Answers the policy this machine spells by.
@@ -311,7 +313,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
     /// mis-spelled.
     #[inline]
     const fn scratch(&self) -> Option<u8> {
-        if REGISTERS < FRAME_POINTER as usize {
+        if REGISTERS < FRAME_POINTER.to_usize() {
             Some(FRAME_POINTER - 1)
         } else {
             None
@@ -320,7 +322,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
 
     /// Refuses a guest register eBPF has nowhere to put.
     fn holds(&self, register: u8) -> Result<u8> {
-        if register as usize >= REGISTERS {
+        if register.to_usize() >= REGISTERS {
             bail!(
                 InvalidInput,
                 "a directive names guest register {register}, past a file of \
@@ -358,14 +360,16 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
         if self.written == STEPS {
             bail!(OutOfMemory, "this machine holds no further instruction")
         }
-        if self.written as u32 >= self.options.instruction_limit {
+        if self.written >= self.options.instruction_limit.to_usize() {
             bail!(
                 OutOfMemory,
                 "this program passed the verifier's limit of {} instructions",
                 self.options.instruction_limit
             )
         }
-        let at = self.written as u32;
+        let Some(at) = u32::try_from_usize(self.written) else {
+            bail!(OutOfMemory, "this machine wrote past what a step can count")
+        };
         self.code[self.written] = insn;
         self.written += 1;
         Ok(at)
@@ -669,7 +673,7 @@ impl<const REGISTERS: usize, const STEPS: usize> BpfMachine<REGISTERS, STEPS> {
     }
 }
 
-impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
+impl<const REGISTERS: usize, const STEPS: usize> Environment
     for BpfMachine<REGISTERS, STEPS>
 {
     /// Answers what eBPF genuinely cannot do, rather than what is convenient.
@@ -712,7 +716,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
                 stack_base: 0,
                 stack_bytes: u64::from(self.options.stack_bytes),
                 read_only_bytes: 0,
-                max_access_bytes: ::core::mem::size_of::<u64>() as u32,
+                max_access_bytes: {
+                    // SAFETY: the widest access eBPF builds a test at is one
+                    // register, and `size_of::<u64>()` is eight.
+                    unsafe {
+                        u32::from_usize_unchecked(::core::mem::size_of::<u64>())
+                    }
+                },
                 call_depth_limit: CALL_DEPTH_LIMIT,
             },
             ..Capabilities::BPF
@@ -731,7 +741,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
     }
 
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -761,6 +771,17 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
             "this machine emits eBPF and serves no host call"
         )
     }
+}
+
+impl<const REGISTERS: usize, const STEPS: usize> Machine
+    for BpfMachine<REGISTERS, STEPS>
+{
+    /// The width of the register file this machine holds.
+    ///
+    /// The machine's own parameter, so the file it hands out through
+    /// [`Environment::registers`] and the width stated here are one value
+    /// and cannot drift apart.
+    const REGISTERS: usize = REGISTERS;
 
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "ebpf_open",
@@ -775,7 +796,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
         if self.opened_count == STEPS {
             bail!(OutOfMemory, "this machine holds no further record")
         }
-        if REGISTERS > FRAME_POINTER as usize {
+        if REGISTERS > FRAME_POINTER.to_usize() {
             bail!(
                 InvalidInput,
                 "eBPF holds {FRAME_POINTER} writable registers and was asked \
@@ -806,7 +827,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
         for index in 0..self.fixup_count {
             let fixup = self.fixups[index];
             let Some(landing) =
-                self.labels.get(fixup.step as usize).copied().flatten()
+                self.labels.get(fixup.step.to_usize()).copied().flatten()
             else {
                 bail!(
                     InvalidData,
@@ -822,18 +843,25 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
                      displacement spells"
                 )
             };
-            self.code[fixup.at as usize].offset = distance;
+            self.code[fixup.at.to_usize()].offset = distance;
         }
-        let count = (self.written - self.record_slot) as u32;
+        let (Some(count), Some(first)) = (
+            self.written
+                .checked_sub(self.record_slot)
+                .and_then(u32::try_from_usize),
+            u32::try_from_usize(self.record_slot),
+        ) else {
+            bail!(OutOfMemory, "this machine wrote past what a step can count")
+        };
         self.opened[self.opened_count] = Opened {
             record,
-            first: self.record_slot as u32,
+            first,
             count,
             frame_bytes: self.frame_peak,
         };
         self.opened_count += 1;
         self.fixup_count = 0;
-        Ok(count as usize * INSTRUCTION_BYTES)
+        Ok(count.to_usize() * INSTRUCTION_BYTES)
     }
 
     /// Writes a constant as a move where it fits and as a wide load where not.
@@ -845,7 +873,7 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
     /// to prefer.
     fn emit_const(&mut self, register: u8, value: u64) -> Result<()> {
         let register = self.holds(register)?;
-        let signed = value as i64;
+        let signed = value.to_i64();
         if let Ok(narrow) = i32::try_from(signed) {
             self.write(Insn::new(
                 ALU64 | OP_MOV | SOURCE_IMMEDIATE,
@@ -856,14 +884,21 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
             ))?;
             return self.stepped();
         }
-        self.write(Insn::new(
-            LD | MODE_IMM | SIZE_DW,
-            register,
-            0,
-            0,
-            value as u32 as i32,
-        ))?;
-        self.write(Insn::new(0, 0, 0, 0, (value >> 32) as u32 as i32))?;
+        // SAFETY: masking a `u64` to the low `u32::BITS` bits, and
+        // shifting one right by `u32::BITS`, each leave a value below
+        // `2^32`, so each half is a `u32` exactly.
+        let (low, high) = unsafe {
+            (
+                u32::from_usize_unchecked(
+                    (value & u64::from(u32::MAX)).to_usize(),
+                )
+                .to_signed(),
+                u32::from_usize_unchecked((value >> u32::BITS).to_usize())
+                    .to_signed(),
+            )
+        };
+        self.write(Insn::new(LD | MODE_IMM | SIZE_DW, register, 0, 0, low))?;
+        self.write(Insn::new(0, 0, 0, 0, high))?;
         self.stepped()
     }
 
@@ -1120,10 +1155,13 @@ impl<const REGISTERS: usize, const STEPS: usize> Machine<REGISTERS>
                 self.steps
             )
         }
-        let Some(slot) = self.labels.get_mut(step as usize) else {
+        let Some(slot) = self.labels.get_mut(step.to_usize()) else {
             bail!(OutOfMemory, "this machine holds no further landing")
         };
-        *slot = Some(self.written as u32);
+        let Some(at) = u32::try_from_usize(self.written) else {
+            bail!(OutOfMemory, "this machine wrote past what a step can count")
+        };
+        *slot = Some(at);
         Ok(())
     }
 

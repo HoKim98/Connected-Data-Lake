@@ -8,6 +8,7 @@ mod plan_transaction;
 mod test_support;
 
 use alloc::{string::String, vec::Vec};
+use core::num::NonZeroU32;
 
 use ::polytime_portable::limits::Limits;
 use polytime_compiler::{
@@ -459,7 +460,7 @@ pub struct HybridExecutor<
     preparations: ::alloc::sync::Arc<[RegionPreparation]>,
     rollback_buffer: Vec<u8>,
     /// `(function, block)` to preparation index, replacing a linear scan.
-    preparation_slots: Vec<Vec<u32>>,
+    preparation_slots: Vec<Vec<Option<NonZeroU32>>>,
     portable_host_validated: bool,
     #[cfg(feature = "runtime-jit")]
     portable_frame: ::polytime_jit::portable::native::Frame,
@@ -475,45 +476,64 @@ pub struct HybridExecutor<
     visit_pool: Vec<Vec<u64>>,
     /// Zeroed measured-demand counters and their `(function, block)` index.
     counter_template: Vec<MeasuredRegionCounter>,
-    counter_slots: Vec<Vec<u32>>,
+    counter_slots: Vec<Vec<Option<NonZeroU32>>>,
     regions: R,
     source_graph: GraphModule,
 }
 
 /// Builds a `(function, block)` lookup table over one region-keyed sequence.
+///
+/// A slot holds its index **counted from one**, so that the absent slot is
+/// the niche `None` of a [`NonZeroU32`] rather than a reserved number. That
+/// keeps a row at four bytes per block -- which is what matters here, since
+/// these tables are read on the invocation path and are sized by the module's
+/// largest block ordinal rather than by the number of regions -- while making
+/// the absent case one the type carries instead of one every reader has to
+/// remember to compare for.
 fn build_slots<T>(
     functions: usize,
     items: &[T],
     key: impl Fn(&T) -> (u32, u32),
-) -> Vec<Vec<u32>> {
+) -> Vec<Vec<Option<NonZeroU32>>> {
     let mut slots = ::alloc::vec![Vec::new(); functions];
     for (index, item) in items.iter().enumerate() {
         let (function, block) = key(item);
         let Some(row) = slots.get_mut(function as usize) else {
             continue;
         };
+        let Ok(index) = u32::try_from(index) else {
+            continue;
+        };
+        let Some(counted) = index.checked_add(1).and_then(NonZeroU32::new)
+        else {
+            continue;
+        };
         let block = block as usize;
         if row.len() <= block {
-            row.resize(block + 1, u32::MAX);
+            row.resize(block + 1, None);
         }
-        row[block] = index as u32;
+        let Some(slot) = row.get_mut(block) else {
+            continue;
+        };
+        *slot = Some(counted);
     }
     slots
 }
 
-/// Reads back a `(function, block)` slot built by [`build_slots`], treating
-/// `u32::MAX` as absent.
+/// Reads back a `(function, block)` slot built by [`build_slots`].
 ///
-/// The sentinel rather than an `Option<u32>` keeps a row at four bytes per
-/// block, which matters because these tables are indexed on the invocation path
-/// and are sized by the module's largest block ordinal rather than by the
-/// number of regions.
-fn slot_of(slots: &[Vec<u32>], function: u32, block: u32) -> Option<usize> {
-    let index = *slots
-        .get(function as usize)?
-        .get(block as usize)
-        .filter(|index| **index != u32::MAX)?;
-    Some(index as usize)
+/// The stored value is counted from one, so this is where it becomes the
+/// index the caller wanted. A row that was never widened to this block, and a
+/// block no region claimed, both answer `None` -- and neither can be
+/// confused with region zero, which is what a reserved number here could not
+/// promise.
+fn slot_of(
+    slots: &[Vec<Option<NonZeroU32>>],
+    function: u32,
+    block: u32,
+) -> Option<usize> {
+    let counted = (*slots.get(function as usize)?.get(block as usize)?)?;
+    Some(counted.get() as usize - 1)
 }
 
 /// One function's planned regions, their wasm fallbacks, and whether each was

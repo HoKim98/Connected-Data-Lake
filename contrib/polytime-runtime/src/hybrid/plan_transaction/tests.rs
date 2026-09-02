@@ -242,7 +242,7 @@ fn zero_demand_kernel_selection_is_retained_but_never_prepared_or_run() {
             Instruction::return_(ValueType::U32, 0),
         ],
     ));
-    let mut image = Image::new(0);
+    let mut image = Image::new(Some(0));
     image.push_function(ExecutableFunction::defined(
         "portable",
         Linkage::Export,

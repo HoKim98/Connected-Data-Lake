@@ -33,7 +33,9 @@ fn protect_read_only(layout: MemoryLayout, read_only: &[Range<usize>]) -> bool {
     if !layout.is_reserved() || read_only.len() != 1 {
         return false;
     }
-    let range = &read_only[0];
+    let Some(range) = read_only.first() else {
+        return false;
+    };
     let alignment = crate::portable::link::PROTECT_ALIGNMENT as usize;
     if !range.start.is_multiple_of(alignment)
         || !range.end.is_multiple_of(alignment)
@@ -477,7 +479,12 @@ where
         if clear {
             bytes.fill(0);
         }
-        bytes[..initialized.len()].copy_from_slice(initialized);
+        let head = bytes
+            .get_mut(..initialized.len())
+            .ok_or_else(|| {
+                failure(ErrorKind::MemoryUnavailable, u32::MAX, u32::MAX)
+            })?;
+        head.copy_from_slice(initialized);
         let read_only_enforced = protect_read_only(layout, read_only);
 
         // A domain carrying no linked PolyASM image runs no portable code and
@@ -670,11 +677,19 @@ where
         }
         let mut value = [0; mem::size_of::<u64>()];
         match len {
-            1 => value[0] = bytes[0],
-            2 => value[..2].copy_from_slice(&bytes[..2]),
-            4 => value[..4].copy_from_slice(&bytes[..4]),
-            8 => value.copy_from_slice(&bytes[..8]),
-            _ => value[..len].copy_from_slice(bytes),
+            1 => copy_head::<1>(&mut value, bytes, function, pc)?,
+            2 => copy_head::<2>(&mut value, bytes, function, pc)?,
+            4 => copy_head::<4>(&mut value, bytes, function, pc)?,
+            8 => copy_head::<8>(&mut value, bytes, function, pc)?,
+            _ => {
+                let head = value.get_mut(..len).filter(|head| {
+                    head.len() == bytes.len()
+                });
+                head.ok_or_else(|| {
+                    failure(ErrorKind::InvalidArgument, function, pc)
+                })?
+                .copy_from_slice(bytes);
+            }
         }
         Ok(u64::from_le_bytes(value))
     }
@@ -691,7 +706,14 @@ where
             return Err(failure(ErrorKind::InvalidArgument, function, pc));
         }
         let mut value = [0; mem::size_of::<u64>()];
-        value[mem::size_of::<u64>() - len..].copy_from_slice(bytes);
+        let tail = mem::size_of::<u64>()
+            .checked_sub(len)
+            .and_then(|start| value.get_mut(start..))
+            .filter(|tail| tail.len() == bytes.len())
+            .ok_or_else(|| {
+                failure(ErrorKind::InvalidArgument, function, pc)
+            })?;
+        tail.copy_from_slice(bytes);
         Ok(u64::from_be_bytes(value))
     }
 
@@ -710,11 +732,18 @@ where
         let bytes = value.to_le_bytes();
         let slot = self.write(address, len, function, pc)?;
         match len {
-            1 => slot[0] = bytes[0],
-            2 => slot[..2].copy_from_slice(&bytes[..2]),
-            4 => slot[..4].copy_from_slice(&bytes[..4]),
-            8 => slot.copy_from_slice(&bytes),
-            _ => slot.copy_from_slice(&bytes[..len]),
+            1 => copy_head::<1>(slot, &bytes, function, pc)?,
+            2 => copy_head::<2>(slot, &bytes, function, pc)?,
+            4 => copy_head::<4>(slot, &bytes, function, pc)?,
+            8 => copy_head::<8>(slot, &bytes, function, pc)?,
+            _ => {
+                let head = bytes.get(..len).filter(|head| {
+                    head.len() == slot.len()
+                });
+                slot.copy_from_slice(head.ok_or_else(|| {
+                    failure(ErrorKind::InvalidArgument, function, pc)
+                })?);
+            }
         }
         Ok(())
     }
@@ -731,8 +760,17 @@ where
             return Err(failure(ErrorKind::InvalidArgument, function, pc));
         }
         let bytes = value.to_be_bytes();
-        self.write(address, len, function, pc)?
-            .copy_from_slice(&bytes[mem::size_of::<u64>() - len..]);
+        let tail = mem::size_of::<u64>()
+            .checked_sub(len)
+            .and_then(|start| bytes.get(start..))
+            .ok_or_else(|| {
+                failure(ErrorKind::InvalidArgument, function, pc)
+            })?;
+        let slot = self.write(address, len, function, pc)?;
+        if slot.len() != tail.len() {
+            return Err(failure(ErrorKind::InvalidArgument, function, pc));
+        }
+        slot.copy_from_slice(tail);
         Ok(())
     }
 
@@ -765,13 +803,24 @@ where
                         pc,
                     ));
                 }
-                self.linear.as_mut_slice()[range].as_mut_ptr()
+                self.linear
+                    .as_mut_slice()
+                    .get_mut(range)
+                    .ok_or_else(|| {
+                        failure(ErrorKind::MemoryOutOfBounds, function, pc)
+                    })?
+                    .as_mut_ptr()
             }
             Region::Stack(range) => {
                 if write {
                     self.stack_dirty = self.stack_dirty.min(range.start);
                 }
-                self.stack[range].as_mut_ptr()
+                self.stack
+                    .get_mut(range)
+                    .ok_or_else(|| {
+                        failure(ErrorKind::MemoryOutOfBounds, function, pc)
+                    })?
+                    .as_mut_ptr()
             }
         };
         Ok(slot)
@@ -787,7 +836,10 @@ where
         let index = self
             .read_only
             .partition_point(|item| item.start < range.end);
-        index > 0 && self.read_only[index - 1].end > range.start
+        index
+            .checked_sub(1)
+            .and_then(|index| self.read_only.get(index))
+            .is_some_and(|item| item.end > range.start)
     }
 
     #[inline]
@@ -886,18 +938,22 @@ where
         pc: u32,
     ) -> Result<&[u8]> {
         let linear = self.linear.as_slice();
-        if let Some(range) = offset_range(address, len, linear.len()) {
-            return Ok(&linear[range]);
+        if let Some(range) = offset_range(address, len, linear.len())
+            && let Some(held) = linear.get(range)
+        {
+            return Ok(held);
         }
         if let Some(offset) = address.checked_sub(self.linear_base())
             && let Some(range) = offset_range(offset, len, linear.len())
+            && let Some(held) = linear.get(range)
         {
-            return Ok(&linear[range]);
+            return Ok(held);
         }
         if let Some(offset) = address.checked_sub(PORTABLE_STACK_BASE)
             && let Some(range) = offset_range(offset, len, self.stack.len())
+            && let Some(held) = self.stack.get(range)
         {
-            return Ok(&self.stack[range]);
+            return Ok(held);
         }
         Err(failure(ErrorKind::MemoryOutOfBounds, function, pc))
     }
@@ -914,7 +970,9 @@ where
             && let Some(range) = offset_range(offset, len, self.stack.len())
         {
             self.stack_dirty = self.stack_dirty.min(range.start);
-            return Ok(&mut self.stack[range]);
+            return self.stack.get_mut(range).ok_or_else(|| {
+                failure(ErrorKind::MemoryOutOfBounds, function, pc)
+            });
         }
         match self.region(address, len, function, pc)? {
             Region::Linear(range) => {
@@ -925,11 +983,15 @@ where
                         pc,
                     ));
                 }
-                Ok(&mut self.linear.as_mut_slice()[range])
+                self.linear.as_mut_slice().get_mut(range).ok_or_else(|| {
+                    failure(ErrorKind::MemoryOutOfBounds, function, pc)
+                })
             }
             Region::Stack(range) => {
                 self.stack_dirty = self.stack_dirty.min(range.start);
-                Ok(&mut self.stack[range])
+                self.stack.get_mut(range).ok_or_else(|| {
+                    failure(ErrorKind::MemoryOutOfBounds, function, pc)
+                })
             }
         }
     }
@@ -938,6 +1000,32 @@ where
 enum Region {
     Linear(Range<usize>),
     Stack(Range<usize>),
+}
+
+/// Copies a fixed-width prefix from one byte run into another.
+///
+/// The width is a type parameter, so each of the four ordinary access widths
+/// lowers to one move of a known size rather than to a call whose length is
+/// only known at run time. A run too short for the width answers a refusal:
+/// the callers derive both lengths from the same access, so the refusal is
+/// dead, and it is a refusal rather than a claim because that is the form a
+/// reader can check.
+#[inline]
+fn copy_head<const N: usize>(
+    destination: &mut [u8],
+    source: &[u8],
+    function: u32,
+    pc: u32,
+) -> Result<()> {
+    let source = source.first_chunk::<N>().ok_or_else(|| {
+        failure(ErrorKind::InvalidArgument, function, pc)
+    })?;
+    let destination =
+        destination.first_chunk_mut::<N>().ok_or_else(|| {
+            failure(ErrorKind::InvalidArgument, function, pc)
+        })?;
+    *destination = *source;
+    Ok(())
 }
 
 #[inline]

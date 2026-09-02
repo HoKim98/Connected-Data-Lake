@@ -7,7 +7,7 @@
 use ::polytime_core::Result;
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
 
-use crate::consts::{DECIMAL_RADIX, DIGITS};
+use crate::consts::{DECIMAL_RADIX, DIGITS, ASCII_DIGIT_ZERO};
 
 /// One appending writer over a buffer the caller owns.
 pub struct Sink<'a> {
@@ -40,22 +40,30 @@ impl<'a> Sink<'a> {
         let mut position = DIGITS;
         let mut rest = value;
         loop {
-            position -= 1;
-            // SAFETY: a remainder modulo `DECIMAL_RADIX` is below the
-            // radix, and the radix is ten, so the digit is one of `0..10`
-            // and every one of them is a `u8`.
-            let digit = unsafe {
-                u8::from_usize_unchecked(
-                    (rest % DECIMAL_RADIX).to_usize_unchecked(),
-                )
+            let Some(next) = position.checked_sub(1) else {
+                bail!(StorageFull, "a number is wider than its spelling")
             };
-            digits[position] = b'0' + digit;
+            position = next;
+            let Some(digit) = u8::try_from_usize(
+                (rest % DECIMAL_RADIX).to_usize_or_max(),
+            ) else {
+                bail!(InvalidInput, "a decimal digit is not a digit")
+            };
+            let (Some(slot), Some(spelled)) =
+                (digits.get_mut(position), ASCII_DIGIT_ZERO.checked_add(digit))
+            else {
+                bail!(InvalidInput, "a decimal digit has no spelling")
+            };
+            *slot = spelled;
             rest /= DECIMAL_RADIX;
             if rest == 0 {
                 break;
             }
         }
-        self.raw(&digits[position..])
+        let Some(spelled) = digits.get(position..) else {
+            bail!(StorageFull, "a number is wider than its spelling")
+        };
+        self.raw(spelled)
     }
 
     /// Appends one signed decimal number.
@@ -104,11 +112,13 @@ impl<'a> Sink<'a> {
     }
 
     fn raw(&mut self, bytes: &[u8]) -> Result<()> {
-        let end = self.written + bytes.len();
-        if end > self.bytes.len() {
+        let Some(end) = self.written.checked_add(bytes.len()) else {
             bail!(StorageFull, "the object buffer is too small")
-        }
-        self.bytes[self.written..end].copy_from_slice(bytes);
+        };
+        let Some(room) = self.bytes.get_mut(self.written..end) else {
+            bail!(StorageFull, "the object buffer is too small")
+        };
+        room.copy_from_slice(bytes);
         self.written = end;
         Ok(())
     }

@@ -6,6 +6,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{BlockId, Function},
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 pub(super) fn conservative_visits(
     function: &Function,
@@ -16,7 +17,7 @@ pub(super) fn conservative_visits(
     let mut loops = Vec::<(BlockId, BlockId, Vec<bool>, u64)>::new();
     let mut bounded_latches = vec![false; function.blocks.len()];
     for &(from, header) in cfg.back_edges() {
-        let Some(bound) = function.blocks[from as usize]
+        let Some(bound) = function.blocks[from.to_usize()]
             .loop_bound
             .filter(|&bound| bound != 0)
         else {
@@ -24,7 +25,7 @@ pub(super) fn conservative_visits(
                 Error::new(ErrorKind::InvalidControlFlow).at_block(from)
             );
         };
-        if bounded_latches[from as usize]
+        if bounded_latches[from.to_usize()]
             || !dominates(
                 cfg,
                 function.entry,
@@ -37,7 +38,7 @@ pub(super) fn conservative_visits(
                 Error::new(ErrorKind::UnmodeledGlobalConstraint).at_block(from)
             );
         }
-        bounded_latches[from as usize] = true;
+        bounded_latches[from.to_usize()] = true;
         let members =
             natural_loop_members!(from, header, cfg, function.blocks.len());
         for (block, &member) in members.iter().enumerate() {
@@ -51,7 +52,7 @@ pub(super) fn conservative_visits(
                 )
             {
                 return Err(Error::new(ErrorKind::UnmodeledGlobalConstraint)
-                    .at_block(block as BlockId));
+                    .at_block_index(block));
             }
         }
         loops.push((from, header, members, bound));
@@ -101,7 +102,7 @@ pub(super) fn conservative_visits(
                         );
                     visits.checked_mul(multiplier).ok_or(
                         Error::new(ErrorKind::ArithmeticOverflow)
-                            .at_block(block as BlockId),
+                            .at_block_index(block),
                     )
                 } else {
                     Ok(visits)
@@ -124,15 +125,15 @@ fn escapes_without_latch(
     let mut seen = vec![false; members.len()];
     let mut stack = vec![block];
     while let Some(current) = stack.pop() {
-        if current == latch || seen[current as usize] {
+        if current == latch || seen[current.to_usize()] {
             continue;
         }
-        seen[current as usize] = true;
+        seen[current.to_usize()] = true;
         for &successor in cfg.successors(current) {
-            if !members[successor as usize] {
+            if !members[successor.to_usize()] {
                 return true;
             }
-            if successor != latch && !seen[successor as usize] {
+            if successor != latch && !seen[successor.to_usize()] {
                 stack.push(successor);
             }
         }
@@ -153,10 +154,10 @@ fn dominates(
     let mut seen = vec![false; block_count];
     let mut stack = vec![entry];
     while let Some(current) = stack.pop() {
-        if current == dominator || seen[current as usize] {
+        if current == dominator || seen[current.to_usize()] {
             continue;
         }
-        seen[current as usize] = true;
+        seen[current.to_usize()] = true;
         if current == block {
             return false;
         }

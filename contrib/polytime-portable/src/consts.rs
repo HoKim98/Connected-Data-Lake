@@ -188,6 +188,14 @@ pub const PROTECT_ALIGNMENT: u32 = 4_096;
     pub const WRITE: usize = 64;
 }
 
+/// How many opcodes one ordinary access block holds.
+///
+/// Ten: six loads then four stores, and every addressing mode repeats the
+/// same block. Folding an access ordinal by this figure names its position
+/// inside whichever mode it belongs to, which is the position the width and
+/// the direction are both read off.
+pub(crate) const ACCESS_GROUP: u32 = 10;
+
 /// The host alignment one indivisible access of the widest PolyASM atomic width
 /// needs, and therefore the alignment both memory bases already carry.
 ///
@@ -276,6 +284,13 @@ pub(crate) const BUCKET_SHIFT: u32 = 6;
     /// invisible.
     pub(crate) const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;
 }
+
+/// The first primary ordinal of the ordinary access group.
+///
+/// The four addressing modes follow contiguously from here, each an
+/// [`ACCESS_GROUP`]-wide block, so an access's distance from this ordinal
+/// names its mode and its position together.
+pub(crate) const FIRST_ACCESS: u32 = 128;
 
 /// The bytes reserved at guest address zero so that no object can be placed
 /// there.

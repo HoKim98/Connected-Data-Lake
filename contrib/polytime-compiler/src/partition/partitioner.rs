@@ -14,6 +14,7 @@ use crate::{
         model::{GraphPlan, Region},
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 /// Partitions a CFG into closed block subgraphs and places each independently.
 #[derive(Copy, Clone, Debug, Default)]
@@ -192,7 +193,7 @@ impl GraphPartitioner {
                 report,
                 placement,
                 terminator: source.terminator.clone(),
-                visits: visits[block as usize],
+                visits: visits[block.to_usize()],
             });
         }
         Ok(GraphPlan {

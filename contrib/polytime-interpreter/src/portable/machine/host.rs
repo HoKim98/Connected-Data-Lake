@@ -5,6 +5,9 @@ use super::{
     state::{Machine, failure},
     syscall,
 };
+use crate::consts::{
+    EPIPE_ARGUMENTS, HOST_CALL_ARGUMENTS, RESULT_REGISTER,
+};
 
 impl<'a, M, H> Machine<'a, M, H>
 where
@@ -34,8 +37,16 @@ where
             ));
         }
         if matches!(id, Id::EpipeReceive | Id::EpipeSend) {
-            let args =
-                [self.registers[0], self.registers[1], self.registers[2]];
+            let args = *self
+                .registers
+                .first_chunk::<EPIPE_ARGUMENTS>()
+                .ok_or_else(|| {
+                    failure(
+                        ErrorKind::InvalidModule,
+                        function,
+                        instruction.pc,
+                    )
+                })?;
             let result = self.host.call(
                 id,
                 &args,
@@ -44,29 +55,29 @@ where
                 instruction.pc,
             )?;
             self.memory.check_identity(function, instruction.pc)?;
-            self.set64(0, result);
+            self.set64(RESULT_REGISTER, result);
             return Ok(());
         }
         let descriptor = syscall::by_id(id as u8).ok_or_else(|| {
             failure(ErrorKind::UnsupportedSyscall, function, instruction.pc)
         })?;
-        if descriptor.params().len() > 8 || descriptor.returns().len() > 1 {
+        if descriptor.params().len() > HOST_CALL_ARGUMENTS
+            || descriptor.returns().len() > 1
+        {
             return Err(failure(
                 ErrorKind::InvalidModule,
                 function,
                 instruction.pc,
             ));
         }
-        let mut args = [0; 8];
+        let mut args = [0; HOST_CALL_ARGUMENTS];
         let count = descriptor.params().len();
         for (index, param) in descriptor.params().iter().enumerate() {
-            args[index] = match param.ty() {
+            let ty = match param.ty() {
                 ty @ (AbiType::I8
                 | AbiType::I16
                 | AbiType::I32
-                | AbiType::I64) => {
-                    canonical_argument(ty, self.registers[index])
-                }
+                | AbiType::I64) => ty,
                 _ => {
                     return Err(failure(
                         ErrorKind::InvalidModule,
@@ -75,10 +86,27 @@ where
                     ));
                 }
             };
+            let register =
+                self.registers.get(index).copied().ok_or_else(|| {
+                    failure(
+                        ErrorKind::InvalidModule,
+                        function,
+                        instruction.pc,
+                    )
+                })?;
+            let slot = args.get_mut(index).ok_or_else(|| {
+                failure(ErrorKind::InvalidModule, function, instruction.pc)
+            })?;
+            *slot = canonical_argument(ty, register).ok_or_else(|| {
+                failure(ErrorKind::InvalidModule, function, instruction.pc)
+            })?;
         }
+        let passed = args.get(..count).ok_or_else(|| {
+            failure(ErrorKind::InvalidModule, function, instruction.pc)
+        })?;
         let result = self.host.call(
             id,
-            &args[..count],
+            passed,
             self.memory,
             function,
             instruction.pc,
@@ -86,11 +114,18 @@ where
         self.memory.check_identity(function, instruction.pc)?;
         if let Some(result_type) = descriptor.returns().first() {
             match result_type.ty() {
-                AbiType::I8 | AbiType::I16 | AbiType::I32 => self.set32(
-                    0,
-                    canonical_argument(result_type.ty(), result) as u32,
-                ),
-                AbiType::I64 => self.set64(0, result),
+                AbiType::I8 | AbiType::I16 | AbiType::I32 => {
+                    let value = canonical_argument(result_type.ty(), result)
+                        .ok_or_else(|| {
+                            failure(
+                                ErrorKind::InvalidModule,
+                                function,
+                                instruction.pc,
+                            )
+                        })?;
+                    self.set32(RESULT_REGISTER, value as u32);
+                }
+                AbiType::I64 => self.set64(RESULT_REGISTER, result),
                 _ => {
                     return Err(failure(
                         ErrorKind::InvalidModule,

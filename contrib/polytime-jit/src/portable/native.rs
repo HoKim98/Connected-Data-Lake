@@ -1103,8 +1103,8 @@ pub unsafe fn call<
     memory: &mut Memory<M>,
     host: &mut H,
     args: &[u64; MAX_ENTRY_ARGUMENTS],
-    #[cfg(feature = "guard-fuel")] fuel: u64,
-) -> Result<(u64, u64)>
+    #[cfg(feature = "guard-fuel")] fuel: Option<u64>,
+) -> Result<(u64, Option<u64>)>
 where
     M: FixedMemory,
     H: PortableHost,
@@ -1134,7 +1134,7 @@ where
     }
     #[cfg(feature = "guard-fuel")]
     {
-        registers.fuel = fuel;
+        registers.fuel = fuel.unwrap_or(crate::consts::NO_FUEL_CEILING);
     }
     #[cfg(feature = "guard-call-depth")]
     {
@@ -1195,7 +1195,7 @@ impl<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>
         memory: &mut Memory<M>,
         host: *mut (),
         host_slot: *mut *mut (),
-        fuel: u64,
+        fuel: Option<u64>,
     ) -> Self
     where
         M: FixedMemory,
@@ -1216,7 +1216,7 @@ impl<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>
             stack_len,
             reset_floor: stack_len.saturating_sub(window),
             stack_pointer: memory.stack_pointer(),
-            fuel,
+            fuel: fuel.unwrap_or(crate::consts::NO_FUEL_CEILING),
             mask: entry.masks[0],
             arguments: entry.arguments,
             result_register: entry.result_register,
@@ -1282,10 +1282,9 @@ impl<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>
             }
         }
         if i64::from(status) == lower::STATUS_OK {
-            Some(
-                self.result_register
-                    .read(&registers.integer, &registers.floating),
-            )
+            self.result_register
+                .read(&registers.integer, &registers.floating)
+                .ok()
         } else {
             None
         }
@@ -1298,7 +1297,7 @@ fn finish<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>(
     record: u32,
     entry: u32,
     result_register: ResultRegister,
-) -> Result<(u64, u64)> {
+) -> Result<(u64, Option<u64>)> {
     let pc = ::core::cfg_select! {
         feature = "guard-stat" => registers.fault_pc as u32,
         _ => 0_u32,
@@ -1309,7 +1308,7 @@ fn finish<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>(
     };
     match i64::from(status) {
         lower::STATUS_OK => Ok((
-            result_register.read(&registers.integer, &registers.floating),
+            result_register.read(&registers.integer, &registers.floating)?,
             fuel_of(registers),
         )),
         lower::STATUS_MEMORY_OUT_OF_BOUNDS => {
@@ -1371,7 +1370,7 @@ pub fn enter<
     entry: u32,
     args: &[u64],
     limits: Limits,
-) -> Result<(u64, u64)>
+) -> Result<(u64, Option<u64>)>
 where
     M: FixedMemory,
     H: PortableHost,
@@ -1522,7 +1521,7 @@ where
     // has no remainder worth reporting: neither lane can exhaust it, so it is
     // handed back exactly as it arrived.
     Ok((
-        result_register.read(&registers.integer, &registers.floating),
+        result_register.read(&registers.integer, &registers.floating)?,
         fuel_of(&registers),
     ))
 }
@@ -1540,15 +1539,28 @@ fn fault_kind<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>(
     }
 }
 
+/// Returns the fuel a compiled body left unspent, or `None` when nothing
+/// metered it.
+///
+/// The saturated ceiling this lane loads for an unmetered call is not a
+/// remainder any caller may thread onward, and a build without the fuel guard
+/// has no remainder at all; both answer `None` so that neither is mistaken for
+/// a budget of that size.
 #[inline(always)]
 fn fuel_of<const INTEGER: usize, const FLOAT: usize, const VECTOR: usize>(
     registers: &Registers<INTEGER, FLOAT, VECTOR>,
-) -> u64 {
+) -> Option<u64> {
     ::core::cfg_select! {
-        feature = "guard-fuel" => registers.fuel,
+        feature = "guard-fuel" => {
+            if registers.fuel == crate::consts::NO_FUEL_CEILING {
+                None
+            } else {
+                Some(registers.fuel)
+            }
+        }
         _ => {
             let _ = registers;
-            0
+            None
         }
     }
 }

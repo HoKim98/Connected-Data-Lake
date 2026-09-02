@@ -164,10 +164,7 @@ impl Image {
 
         let mut image = Self {
             constants,
-            entry: match header.entry() {
-                ::polyasm_format::container::NO_ENTRY => None,
-                entry => Some(entry),
-            },
+            entry: header.entry(),
             ..Self::default()
         };
         for held in &raw {
@@ -183,7 +180,11 @@ impl Image {
             };
             let count = function.count;
             for step in 0..count {
-                let Some(decoded) = program.at(function.first + step) else {
+                let Some(decoded) = function
+                    .first
+                    .checked_add(step)
+                    .and_then(|at| program.at(at))
+                else {
                     bail!(InvalidData, "a record names a step it has not got");
                 };
                 let mut registers = [0_u8; STEP_REGISTERS];
@@ -294,7 +295,7 @@ impl Program for Image {
             return None;
         }
         let index = usize::try_from(index).ok()?;
-        self.steps.get(first + index).copied()
+        self.steps.get(first.checked_add(index)?).copied()
     }
 
     /// Answers the record one call step enters.
@@ -311,7 +312,7 @@ impl Program for Image {
             return None;
         }
         let index = usize::try_from(index).ok()?;
-        self.callees.get(first + index).copied().flatten()
+        self.callees.get(first.checked_add(index)?).copied().flatten()
     }
 
     /// Refuses to replace a step.
@@ -362,11 +363,19 @@ impl Program for Image {
         let Ok(index) = usize::try_from(index) else {
             return 0;
         };
-        let Some(held) = self.tables.get(first + index) else {
+        let Some(held) = first
+            .checked_add(index)
+            .and_then(|offset| self.tables.get(offset))
+        else {
             return 0;
         };
         let taken = held.len().min(arms.len());
-        arms[..taken].copy_from_slice(&held[..taken]);
+        let (Some(destination), Some(source)) =
+            (arms.get_mut(..taken), held.get(..taken))
+        else {
+            return 0;
+        };
+        destination.copy_from_slice(source);
         held.len()
     }
 

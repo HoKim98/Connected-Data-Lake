@@ -10,6 +10,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{BlockId, Function},
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 macro_rules! matches_board_cycles {
     ($hint:expr, $board:expr; $first:ident $(, $rest:ident)* $(,)?) => {
@@ -86,7 +87,18 @@ impl MachineClockHint {
     /// Returns the cycle count for an instruction class.
     #[inline]
     pub const fn cycles(&self, class: InstructionClass) -> Option<u16> {
-        self.cycles[class as usize]
+        let [constant, integer, float, compare, memory, atomic, control, call] =
+            self.cycles;
+        match class {
+            InstructionClass::Constant => constant,
+            InstructionClass::Integer => integer,
+            InstructionClass::Float => float,
+            InstructionClass::Compare => compare,
+            InstructionClass::Memory => memory,
+            InstructionClass::Atomic => atomic,
+            InstructionClass::Control => control,
+            InstructionClass::Call => call,
+        }
     }
 
     /// Sets the cycle count for an instruction class.
@@ -96,7 +108,19 @@ impl MachineClockHint {
         class: InstructionClass,
         cycles: u16,
     ) -> Self {
-        self.cycles[class as usize] = Some(cycles);
+        let [constant, integer, float, compare, memory, atomic, control, call] =
+            &mut self.cycles;
+        let slot = match class {
+            InstructionClass::Constant => constant,
+            InstructionClass::Integer => integer,
+            InstructionClass::Float => float,
+            InstructionClass::Compare => compare,
+            InstructionClass::Memory => memory,
+            InstructionClass::Atomic => atomic,
+            InstructionClass::Control => control,
+            InstructionClass::Call => call,
+        };
+        *slot = Some(cycles);
         self
     }
 }
@@ -135,7 +159,7 @@ pub(super) fn static_bound(
     };
     let mut multipliers = vec![1_u64; function.blocks.len()];
     for &(from, header) in cfg.back_edges() {
-        let Some(bound) = function.blocks[from as usize]
+        let Some(bound) = function.blocks[from.to_usize()]
             .loop_bound
             .filter(|&bound| bound != 0)
         else {

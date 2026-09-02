@@ -20,6 +20,7 @@ use crate::{
         UnaryOperator, ValueType,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
 /// Lowers the executable `polyasm` bytecode model into compiler CFGs.
 #[inline]
@@ -63,7 +64,7 @@ pub fn lower_module_with_block_starts(
                 Some(module.memory_pages()),
                 Some(&call_contracts),
             )
-            .map_err(|error| error.at_function(index as u32))?,
+            .map_err(|error| error.at_function_index(index))?,
         );
     }
     let debug = rust_debug_source(module, &lowered)?;
@@ -71,7 +72,7 @@ pub fn lower_module_with_block_starts(
     Ok((
         Module {
             functions: lowered.into_iter().map(|item| item.function).collect(),
-            entry: lowered_module_entry(module.entry()),
+            entry: module.entry(),
             memory_pages: module.memory_pages(),
             debug,
         },
@@ -79,17 +80,12 @@ pub fn lower_module_with_block_starts(
     ))
 }
 
-#[inline]
-const fn lowered_module_entry(entry: u32) -> Option<u32> {
-    if entry == u32::MAX { None } else { Some(entry) }
-}
-
 fn retained_block_starts(lowered: &LoweredFunction) -> Vec<u32> {
     let mut starts = vec![0_u32; lowered.function.blocks.len()];
     for (block, &start) in lowered.starts.iter().enumerate() {
         if let Some(retained) = lowered.block_map.get(block).copied().flatten()
         {
-            starts[retained as usize] = start;
+            starts[retained.to_usize()] = start;
         }
     }
     starts
@@ -142,7 +138,7 @@ fn lower_function_with_memory(
     let starts = block_starts(function)?;
     let range_entries = analyze_ranges(function, &starts, memory_pages)?;
     let memory_bytes = memory_pages.and_then(|pages| {
-        u64::from(pages).checked_mul(::polyasm::PAGE_SIZE as u64)
+        u64::from(pages).checked_mul(::polyasm::PAGE_SIZE.to_u64())
     });
     let block_for_pc = |pc: u32| {
         starts
@@ -157,7 +153,7 @@ fn lower_function_with_memory(
             .get(block_index + 1)
             .copied()
             .unwrap_or(function.code().len() as u32);
-        let code = &function.code()[start as usize..end as usize];
+        let code = &function.code()[start.to_usize()..end as usize];
         let last = code
             .last()
             .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
@@ -309,7 +305,7 @@ fn lower_function_with_memory(
                 register: variable
                     .register()
                     .and_then(|register| {
-                        normalized.register_map.get(register as usize)
+                        normalized.register_map.get(register.to_usize())
                     })
                     .copied()
                     .flatten(),
@@ -410,7 +406,7 @@ fn remap_debug_ranges(
             let Some(block) = block_map.get(original).copied().flatten() else {
                 continue;
             };
-            let block = block as usize;
+            let block = block.to_usize();
             let base = *bases
                 .get(block)
                 .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
@@ -522,7 +518,7 @@ fn block_starts(function: &::polyasm::Function) -> Result<Vec<u32>> {
     starts.dedup();
     if starts
         .last()
-        .is_some_and(|&start| start as usize >= function.code().len())
+        .is_some_and(|&start| start.to_usize() >= function.code().len())
     {
         return Err(Error::new(ErrorKind::InvalidControlFlow));
     }
@@ -534,12 +530,16 @@ fn rust_debug_source(
     functions: &[LoweredFunction],
 ) -> Result<Option<DebugSource>> {
     let source = module
-        .functions()
-        .get(module.entry() as usize)
+        .entry()
+        .and_then(|entry| module.functions().get(entry.to_usize()))
         .and_then(::polyasm::Function::source)
         .filter(|&source| {
-            module.sources()[source as usize].language()
-                == ::polyasm::SourceLanguage::Rust
+            module
+                .sources()
+                .get(source.to_usize())
+                .is_some_and(|source| {
+                    source.language() == ::polyasm::SourceLanguage::Rust
+                })
         })
         .or_else(|| {
             module
@@ -553,7 +553,10 @@ fn rust_debug_source(
     let Some(source) = source else {
         return Ok(None);
     };
-    let rust = module.sources()[source as usize].contents().to_vec();
+    let Some(rust) = module.sources().get(source.to_usize()) else {
+        return Ok(None);
+    };
+    let rust = rust.contents().to_vec();
     let mut mappings = Vec::new();
     for (function_index, (bytecode, lowered)) in
         module.functions().iter().zip(functions).enumerate()
@@ -575,8 +578,8 @@ fn rust_debug_source(
                 continue;
             };
             let instruction = location.pc - starts[original_block];
-            if instruction as usize
-                > graph.blocks[block as usize].instructions.len()
+            if instruction.to_usize()
+                > graph.blocks[block.to_usize()].instructions.len()
             {
                 return Err(Error::new(ErrorKind::InvalidControlFlow));
             }
@@ -614,7 +617,7 @@ fn source_offset(source: &[u8], line: u32, column: u32) -> Result<u32> {
         current_line += 1;
     }
     let offset = start
-        .checked_add(column.saturating_sub(1) as usize)
+        .checked_add(column.saturating_sub(1).to_usize())
         .filter(|&offset| offset < source.len())
         .ok_or(Error::new(ErrorKind::InvalidEntry))?;
     u32::try_from(offset).map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))
@@ -649,7 +652,7 @@ fn lower_hints(
                     );
                 }
                 ::polyasm::HintKind::Compiler
-                    if function.code()[end as usize - 1].opcode
+                    if function.code()[end.to_usize() - 1].opcode
                         == ::polyasm::Opcode::BranchIf
                         && end - 1 < hint.end =>
                 {
@@ -715,11 +718,11 @@ fn fold_exact_definition(
     };
     let ty = *function
         .registers()
-        .get(source.dst as usize)
+        .get(source.dst.to_usize())
         .ok_or(Error::new(ErrorKind::InvalidRegister))?;
     Ok(Instruction::Const {
         dst: source.dst,
-        value: immediate(ValueType::try_from(ty)?, value as i64),
+        value: immediate(ValueType::try_from(ty)?, value.to_i64()),
     })
 }
 
@@ -745,7 +748,7 @@ fn lower_instruction(
         lhs: register_operand(instruction.src0),
         rhs: exact_register(ranges, instruction.src1).map_or_else(
             || register_operand(instruction.src1),
-            |bits| Operand::Immediate(immediate(ty, bits as i64)),
+            |bits| Operand::Immediate(immediate(ty, bits.to_i64())),
         ),
     };
     let compare = |operator| Instruction::Compare {
@@ -899,11 +902,11 @@ fn lower_instruction(
             expected: None,
         },
         P::Call => {
-            let count = instruction.src1 as usize;
-            let end = (instruction.src0 as usize)
+            let count = instruction.src1.to_usize();
+            let end = (instruction.src0.to_usize())
                 .checked_add(count)
                 .ok_or(Error::new(ErrorKind::InvalidRegister))?;
-            let args = (instruction.src0 as usize..end)
+            let args = (instruction.src0.to_usize()..end)
                 .map(|register| register as u16)
                 .collect();
             let results = if instruction.dst == ::polyasm::UNUSED_REGISTER {
@@ -919,14 +922,14 @@ fn lower_instruction(
             }
         }
         P::Syscall => {
-            let count = instruction.src1 as usize;
-            let end = (instruction.src0 as usize)
+            let count = instruction.src1.to_usize();
+            let end = (instruction.src0.to_usize())
                 .checked_add(count)
                 .ok_or(Error::new(ErrorKind::InvalidRegister))?;
             Instruction::Syscall {
                 number: u16::try_from(instruction.immediate)
                     .map_err(|_| Error::new(ErrorKind::InvalidImmediate))?,
-                args: (instruction.src0 as usize..end)
+                args: (instruction.src0.to_usize()..end)
                     .map(|register| register as u16)
                     .collect(),
                 results: if instruction.dst == ::polyasm::UNUSED_REGISTER {
@@ -958,11 +961,11 @@ fn lower_instruction(
 fn immediate(ty: ValueType, bits: i64) -> Immediate {
     match ty {
         ValueType::F32 => Immediate::F32(bits as u32),
-        ValueType::F64 => Immediate::F64(bits as u64),
+        ValueType::F64 => Immediate::F64(bits.to_u64()),
         ValueType::I32 => Immediate::I32(bits as i32),
         ValueType::I64 => Immediate::I64(bits),
         ValueType::U32 => Immediate::U32(bits as u32),
-        ValueType::U64 => Immediate::U64(bits as u64),
+        ValueType::U64 => Immediate::U64(bits.to_u64()),
     }
 }
 

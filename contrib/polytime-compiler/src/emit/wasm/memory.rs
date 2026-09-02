@@ -10,6 +10,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{Function, MemoryAddress, MemoryWidth, ValueType},
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
 macro_rules! wasm_integer_carrier {
     ($carrier:expr, $i32:expr, $i64:expr) => {
@@ -73,7 +74,7 @@ pub(super) fn emit_address(
         MemoryAddress::Fixed(offset) => emit_i32_const(offset as i32, output),
         MemoryAddress::Register { base, offset, .. } => {
             emit_local_get(u32::from(base), output);
-            match function.registers[base as usize] {
+            match function.registers[base.to_usize()] {
                 ValueType::I32 | ValueType::U32 => output.push(0xad),
                 ValueType::I64 | ValueType::U64 => {}
                 ValueType::F32 | ValueType::F64 => {
@@ -87,18 +88,18 @@ pub(super) fn emit_address(
                 emit_i64_const((u64::MAX - magnitude) as i64, output);
                 output.push(0x56);
             } else {
-                emit_i64_const(magnitude as i64, output);
+                emit_i64_const(magnitude.to_i64(), output);
                 output.push(0x54);
             }
             emit_trap_if(output);
             emit_local_get(address_local, output);
-            emit_i64_const(magnitude as i64, output);
+            emit_i64_const(magnitude.to_i64(), output);
             output.push(if offset >= 0 { 0x7c } else { 0x7d });
             emit_local_tee(address_local, output);
             let maximum = memory_bytes
                 .checked_sub(u64::from(width.bytes()))
                 .ok_or(Error::new(ErrorKind::InvalidMemory))?;
-            emit_i64_const(maximum as i64, output);
+            emit_i64_const(maximum.to_i64(), output);
             output.push(0x56);
             emit_trap_if(output);
             emit_local_get(address_local, output);

@@ -70,12 +70,12 @@ pub(super) fn emit_function(
             )
             .map_err(|error| {
                 error
-                    .at_block(block_index as u32)
-                    .at_instruction(instruction_index as u32)
+                    .at_block_index(block_index)
+                    .at_instruction_index(instruction_index)
             })?;
         }
         emit_terminator(function, &block.terminator, pc, &mut output)
-            .map_err(|error| error.at_block(block_index as u32))?;
+            .map_err(|error| error.at_block_index(block_index))?;
         output.push(0x0b);
     }
     output.extend_from_slice(&[0x00, 0x0b, 0x0b, 0x00, 0x0b]);

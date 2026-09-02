@@ -13,7 +13,10 @@
 use std::{io::Write, process::Command};
 
 use ::polyasm_format::executable::Opcode;
-use ::polytime_core::{capability::Arch, machine::Machine};
+use ::polytime_core::{
+    capability::Arch, environment::Environment, machine::Machine,
+    placement::Placed,
+};
 use ::polytime_machine_wasm::{WasmMachine, WasmMachineOptions};
 
 /// The guest register file every fixture directs against.
@@ -142,7 +145,7 @@ fn a_record_on_another_machine_is_reached_through_an_import() {
     let mut machine = machine(WasmMachineOptions::wasm32());
     machine.open(0).expect("a record opened");
     machine
-        .emit_call_foreign(3, 1)
+        .emit_call_foreign(3, Placed::Machine(1))
         .expect("a foreign call was written");
     machine.emit_return().expect("a return was written");
     machine.close().expect("a record closed");

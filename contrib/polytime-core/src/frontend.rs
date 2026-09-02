@@ -24,7 +24,6 @@ use ::alloc::boxed::Box;
 use ::polyasm_format::ir::Program;
 
 use crate::Result;
-pub use crate::consts::LANGUAGE_NONE;
 
 /// One source language, and the only thing that produces PolyASM.
 ///
@@ -55,8 +54,10 @@ pub trait Frontend {
     ///
     /// A string rather than an enum because the set of languages is open --
     /// a frontend added out of tree names itself here without this crate
-    /// having to learn about it first.
-    fn language(&self) -> &str;
+    /// having to learn about it first. `None` is the frontend that accepts no
+    /// language at all, so a caller dispatching on the name never routes a
+    /// source unit to a frontend that would discard it.
+    fn language(&self) -> Option<&str>;
 
     /// Answers the PolyASM program one source unit means.
     ///
@@ -81,12 +82,12 @@ impl Frontend for () {
     /// program as the unit type.
     type Output = ();
 
-    /// Answers [`LANGUAGE_NONE`], because a frontend that accepts no language
-    /// must not claim one -- a caller matching on the name would otherwise
-    /// route a source unit to a frontend that will discard it.
+    /// Answers `None`, because a frontend that accepts no language must not
+    /// claim one -- a caller matching on the name would otherwise route a
+    /// source unit to a frontend that will discard it.
     #[inline]
-    fn language(&self) -> &str {
-        LANGUAGE_NONE
+    fn language(&self) -> Option<&str> {
+        None
     }
 
     /// Answers the empty program rather than refusing, so that a pipeline
@@ -114,7 +115,7 @@ impl<T: Frontend + ?Sized> Frontend for &T {
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn language(&self) -> &str {
+    fn language(&self) -> Option<&str> {
         (**self).language()
     }
 
@@ -140,7 +141,7 @@ impl<T: Frontend + ?Sized> Frontend for &mut T {
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn language(&self) -> &str {
+    fn language(&self) -> Option<&str> {
         (**self).language()
     }
 
@@ -167,7 +168,7 @@ impl<T: Frontend + ?Sized> Frontend for Box<T> {
     /// borrowed implementation always defines one and there is no default this
     /// could accidentally inherit.
     #[inline]
-    fn language(&self) -> &str {
+    fn language(&self) -> Option<&str> {
         (**self).language()
     }
 

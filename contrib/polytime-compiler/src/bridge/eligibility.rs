@@ -44,8 +44,8 @@ pub(crate) fn validate_llvm_eligibility(function: &Function) -> Result<()> {
             };
             if !valid {
                 return Err(Error::new(ErrorKind::InvalidImmediate)
-                    .at_block(block_index as u32)
-                    .at_instruction(instruction_index as u32));
+                    .at_block_index(block_index)
+                    .at_instruction_index(instruction_index));
             }
         }
     }

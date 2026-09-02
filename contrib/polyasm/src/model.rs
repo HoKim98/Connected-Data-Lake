@@ -517,7 +517,7 @@ impl Function {
 /// A self-contained executable PolyASM bytecode module.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Module {
-    entry: u32,
+    entry: Option<u32>,
     functions: Vec<Function>,
     memory_pages: u32,
     sections: Vec<Section>,
@@ -529,7 +529,7 @@ impl Module {
     #[inline]
     pub const fn new(memory_pages: u32) -> Self {
         Self {
-            entry: 0,
+            entry: Some(0),
             functions: Vec::new(),
             memory_pages,
             sections: Vec::new(),
@@ -537,9 +537,16 @@ impl Module {
         }
     }
 
-    /// Returns the entry function index.
+    /// Answers the function a run begins at, absent where this module names
+    /// no entry and is a library.
+    ///
+    /// An `Option` rather than the container's reserved ordinal: every reader
+    /// of this indexes [`Module::functions`] by what it answers, and a
+    /// reserved ordinal handed to one of them is a lookup past the end of
+    /// that table. A new module names function zero, which is what it named
+    /// before this was an `Option`.
     #[inline]
-    pub const fn entry(&self) -> u32 {
+    pub const fn entry(&self) -> Option<u32> {
         self.entry
     }
 
@@ -591,9 +598,9 @@ impl Module {
         &self.sections
     }
 
-    /// Sets the entry function index.
+    /// Names the function a run begins at, or none to make this a library.
     #[inline]
-    pub fn set_entry(&mut self, entry: u32) {
+    pub fn set_entry(&mut self, entry: Option<u32>) {
         self.entry = entry
     }
 

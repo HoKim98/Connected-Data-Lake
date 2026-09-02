@@ -318,7 +318,7 @@ impl Guest {
             counters.push(pcs);
         }
 
-        let mut image = Image::new(position[self.entry] as u32);
+        let mut image = Image::new(Some(position[self.entry] as u32));
         for (placed, written) in order.iter().enumerate() {
             let (name, body) = &self.records[*written];
             let pcs = &counters[placed];
@@ -367,7 +367,7 @@ impl Guest {
         };
         let header = Header::new(
             1,
-            position[self.entry] as u32,
+            Some(position[self.entry] as u32),
             self.records.len() as u32,
             0,
         );

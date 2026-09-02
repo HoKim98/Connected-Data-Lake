@@ -20,6 +20,7 @@ use crate::{
     },
     target::{NativeArchitecture, Target},
 };
+use ::wasm_direct_core::primitive::{U64Primitive};
 
 pub(super) fn graph_assignments(graphs: &[GraphPlan]) -> Vec<RegionAssignment> {
     graphs
@@ -587,7 +588,7 @@ fn fingerprint_optional_id(hash: &mut u64, id: Option<ModuleId>) {
 }
 
 fn fingerprint_str(hash: &mut u64, value: &str) {
-    fingerprint_absorb(hash, &(value.len() as u64).to_le_bytes());
+    fingerprint_absorb(hash, &(value.len().to_u64()).to_le_bytes());
     fingerprint_absorb(hash, value.as_bytes());
 }
 

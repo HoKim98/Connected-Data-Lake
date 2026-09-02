@@ -42,7 +42,9 @@ pub fn encode(image: &Image) -> Result<Section> {
     writer.u32(function_count);
     writer.u32(data_count);
     writer.u32(image.entry());
-    debug_assert_eq!(writer.0.len(), INTERCHANGE_HEADER_SIZE);
+    if writer.0.len() != INTERCHANGE_HEADER_SIZE {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     for function in image.functions() {
         encode_function(&mut writer, function)?;
     }
@@ -75,7 +77,9 @@ pub fn encode_atomic(instruction: AtomicInstruction) -> Result<Vec<u8>> {
             writer.byte(source);
         }
     }
-    debug_assert_eq!(writer.0.len(), instruction.encoded_len());
+    if writer.0.len() != instruction.encoded_len() {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     Ok(writer.0)
 }
 
@@ -97,10 +101,12 @@ fn encode_function(writer: &mut Writer, function: &Function) -> Result<()> {
     writer.u32(code_len);
     writer.u32(relocation_count);
     writer.u16(function.syscall_id().map_or(NO_SYSCALL_ID, u16::from));
-    debug_assert_eq!(writer.0.len() - start, FUNCTION_HEADER_SIZE);
+    if writer.0.len().checked_sub(start) != Some(FUNCTION_HEADER_SIZE) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     writer.bytes(function.name().as_bytes());
     for param in function.params().iter().chain(function.returns()) {
-        encode_param(writer, *param);
+        encode_param(writer, *param)?;
     }
     writer.bytes(function.code());
     for relocation in function.relocations() {
@@ -123,7 +129,9 @@ fn encode_data(writer: &mut Writer, data: &Data) -> Result<()> {
     writer.u32(data.alignment());
     writer.u32(bytes_len);
     writer.u32(relocation_count);
-    debug_assert_eq!(writer.0.len() - start, DATA_HEADER_SIZE);
+    if writer.0.len().checked_sub(start) != Some(DATA_HEADER_SIZE) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     writer.bytes(data.name().as_bytes());
     writer.bytes(data.bytes());
     for relocation in data.relocations() {
@@ -132,14 +140,17 @@ fn encode_data(writer: &mut Writer, data: &Data) -> Result<()> {
     Ok(())
 }
 
-fn encode_param(writer: &mut Writer, param: AbiParam) {
+fn encode_param(writer: &mut Writer, param: AbiParam) -> Result<()> {
     let start = writer.0.len();
     writer.byte(param.ty() as u8);
     writer.byte(param.extension() as u8);
     writer.byte(param.purpose() as u8);
     writer.byte(0);
     writer.u32(param.struct_size());
-    debug_assert_eq!(writer.0.len() - start, ABI_PARAM_SIZE);
+    if writer.0.len().checked_sub(start) != Some(ABI_PARAM_SIZE) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
+    Ok(())
 }
 
 fn encode_relocation(
@@ -155,7 +166,9 @@ fn encode_relocation(
     writer.i64(relocation.addend());
     writer.u32(relocation.target_offset());
     writer.u32(relocation.target_index());
-    debug_assert_eq!(writer.0.len() - start, RELOCATION_HEADER_SIZE);
+    if writer.0.len().checked_sub(start) != Some(RELOCATION_HEADER_SIZE) {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     writer.bytes(relocation.name().as_bytes());
     Ok(())
 }

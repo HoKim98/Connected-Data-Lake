@@ -19,6 +19,7 @@ use crate::{
     graph::{Function, Terminator, ValueType},
     target::Target,
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 macro_rules! reject_capabilities {
     (
@@ -187,7 +188,7 @@ impl FunctionAnalyzer {
                 if let Some(clock) = machine_clock {
                     clock::charge(
                         &mut block_cycles,
-                        block_index as usize,
+                        block_index.to_usize(),
                         clock.cycles(facts.class),
                     )?;
                 }
@@ -226,13 +227,13 @@ impl FunctionAnalyzer {
         }
 
         let unbounded_loop = cfg.back_edges().iter().any(|(from, _)| {
-            function.blocks[*from as usize]
+            function.blocks[from.to_usize()]
                 .loop_bound
                 .is_none_or(|bound| bound == 0)
         });
         let straight_line = cfg.reachable_blocks() == 1
             && matches!(
-                function.blocks[function.entry as usize].terminator,
+                function.blocks[function.entry.to_usize()].terminator,
                 Terminator::PortableFallback { .. }
                     | Terminator::Return(_)
                     | Terminator::Unreachable

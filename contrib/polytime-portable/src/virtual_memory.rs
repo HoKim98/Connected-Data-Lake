@@ -227,10 +227,10 @@ impl VirtualMemory {
                     0,
                 )
             };
-            if syscall_error(result).is_some() {
+            if let Err(error) = syscall_result(result) {
                 // SAFETY: no reference into the mapping has escaped.
                 unsafe { unmap(ptr, len) };
-                return Err(syscall_result(result).unwrap_err());
+                return Err(error);
             }
         }
         Ok(Self { len, locked, ptr })
@@ -405,7 +405,9 @@ const fn syscall_number(syscall: Syscall) -> usize {
 
 #[inline]
 fn syscall_error(result: isize) -> Option<i32> {
-    (-4095..0).contains(&result).then_some((-result) as i32)
+    (-4095..0)
+        .contains(&result)
+        .then_some(result.wrapping_neg() as i32)
 }
 
 fn syscall_pointer(result: isize) -> Result<NonNull<MaybeUninit<u8>>> {

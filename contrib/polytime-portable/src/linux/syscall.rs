@@ -90,7 +90,7 @@ pub unsafe fn call(number: usize, arguments: [usize; 6]) -> isize {
 #[inline]
 pub fn decode(result: isize) -> Result<usize> {
     if (-4_095..0).contains(&result) {
-        Err(Error::from_kind(error_kind((-result) as usize)))
+        Err(Error::from_kind(error_kind(result.unsigned_abs())))
     } else {
         Ok(result as usize)
     }

@@ -63,9 +63,9 @@ mod enabled {
         for (index, function) in module.functions.iter().enumerate() {
             let clif = CraneliftBridge
                 .lower(function, module.memory_pages)
-                .map_err(|error| error.at_function(index as u32))?;
+                .map_err(|error| error.at_function_index(index))?;
             emit_function(index, function, &clif, &mut output)
-                .map_err(|error| error.at_function(index as u32))?;
+                .map_err(|error| error.at_function_index(index))?;
         }
         Ok(output)
     }

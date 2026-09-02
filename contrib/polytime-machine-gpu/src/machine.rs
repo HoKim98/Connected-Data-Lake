@@ -48,6 +48,7 @@ use ::polytime_core::{
     capability::{
         Arch, Cache, Capabilities, Ground, Instructions, Ordering, Windows,
     },
+    environment::Environment,
     machine::Machine,
 };
 use ::wasm_direct_core::{error::bail, primitive::Primitive};
@@ -91,6 +92,20 @@ pub struct GpuMachine<'a, const REGISTERS: usize, const RECORDS: usize> {
 impl<'a, const REGISTERS: usize, const RECORDS: usize>
     GpuMachine<'a, REGISTERS, RECORDS>
 {
+    /// `REGISTERS` in the width every directive and capability states it in.
+    ///
+    /// A register number is thirty-two bits wherever this machine writes or
+    /// answers one, so the narrowing is spelled once here rather than at each
+    /// place that needs the file's width.
+    #[inline]
+    fn held_registers() -> u32 {
+        // SAFETY: `REGISTERS` is the length of the `[u64; REGISTERS]` array
+        // this machine holds inline, so a file wider than `u32::MAX` would be
+        // an object of more than thirty-two gibibytes held by value and
+        // cannot be instantiated.
+        unsafe { u32::from_usize_unchecked(REGISTERS) }
+    }
+
     /// Reads a machine that writes into `object` and spells what `options`
     /// asks for.
     ///
@@ -120,13 +135,13 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
     /// Answers the PTX emitted so far.
     #[inline]
     pub fn emitted(&self) -> &[u8] {
-        &self.object[..self.emitted]
+        self.object.get(..self.emitted).unwrap_or_default()
     }
 
     /// Answers every record that was emitted, in the order it was emitted.
     #[inline]
     pub fn records(&self) -> &[Emitted] {
-        &self.opened[..self.opened_count]
+        self.opened.get(..self.opened_count).unwrap_or_default()
     }
 
     /// Answers the policy this machine spells by.
@@ -157,10 +172,17 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             ..
         } = self;
         let before = *emitted;
-        let mut sink = Sink::new(&mut object[before..]);
+        let Some(rest) = object.get_mut(before..) else {
+            bail!(StorageFull, "the object buffer is already full")
+        };
+        let mut sink = Sink::new(rest);
         emit::entry(&mut sink, options, records)?;
-        *emitted += sink.written();
-        Ok(*emitted - before)
+        let written = sink.written();
+        let Some(after) = before.checked_add(written) else {
+            bail!(StorageFull, "the object buffer wrapped its own length")
+        };
+        *emitted = after;
+        Ok(written)
     }
 
     /// Writes one instruction of the record being emitted.
@@ -177,14 +199,20 @@ impl<'a, const REGISTERS: usize, const RECORDS: usize>
             options,
             ..
         } = self;
-        let mut sink = Sink::new(&mut object[*emitted..]);
+        let Some(rest) = object.get_mut(*emitted..) else {
+            bail!(StorageFull, "the object buffer is already full")
+        };
+        let mut sink = Sink::new(rest);
         write(&mut sink, options)?;
-        *emitted += sink.written();
+        let Some(after) = emitted.checked_add(sink.written()) else {
+            bail!(StorageFull, "the object buffer wrapped its own length")
+        };
+        *emitted = after;
         Ok(())
     }
 }
 
-impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
+impl<const REGISTERS: usize, const RECORDS: usize> Environment
     for GpuMachine<'_, REGISTERS, RECORDS>
 {
     /// Answers what a GPU can do, and what it cannot be asked for here.
@@ -211,14 +239,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
             arch: Arch::Nvptx64,
             ground: Ground::Bare,
             heap: false,
-            held_registers: const {
-                match u32::try_from_usize(REGISTERS) {
-                    Some(registers) => registers,
-                    None => panic!(
-                        "the guest register file is wider than a capability states"
-                    ),
-                }
-            },
+            held_registers: Self::held_registers(),
             instructions: Instructions {
                 bulk_memory: false,
                 floating: true,
@@ -266,7 +287,7 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
     /// because a caller staging arguments before a launch means the entry's
     /// arguments, and that is one file.
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -293,6 +314,17 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
             "a running kernel cannot ask its launcher for anything"
         )
     }
+}
+
+impl<const REGISTERS: usize, const RECORDS: usize> Machine
+    for GpuMachine<'_, REGISTERS, RECORDS>
+{
+    /// The width of the register file this machine holds.
+    ///
+    /// The machine's own parameter, so the file it hands out through
+    /// [`Environment::registers`] and the width stated here are one value
+    /// and cannot drift apart.
+    const REGISTERS: usize = REGISTERS;
 
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "gpu_open",
@@ -309,27 +341,22 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
         }
         self.opened_at = self.emitted;
         self.frame_bytes = 0;
+        let held_registers = Self::held_registers();
         let Self {
             emitted,
             object,
             options,
             ..
         } = self;
-        let mut sink = Sink::new(&mut object[*emitted..]);
-        emit::open(
-            &mut sink,
-            options,
-            record,
-            const {
-                match u32::try_from_usize(REGISTERS) {
-                    Some(registers) => registers,
-                    None => panic!(
-                        "the guest register file is wider than a directive states"
-                    ),
-                }
-            },
-        )?;
-        *emitted += sink.written();
+        let Some(rest) = object.get_mut(*emitted..) else {
+            bail!(StorageFull, "the object buffer is already full")
+        };
+        let mut sink = Sink::new(rest);
+        emit::open(&mut sink, options, record, held_registers)?;
+        let Some(after) = emitted.checked_add(sink.written()) else {
+            bail!(StorageFull, "the object buffer wrapped its own length")
+        };
+        *emitted = after;
         self.open = Some(record);
         Ok(())
     }
@@ -341,10 +368,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
         let Self {
             emitted, object, ..
         } = self;
-        let mut sink = Sink::new(&mut object[*emitted..]);
+        let Some(rest) = object.get_mut(*emitted..) else {
+            bail!(StorageFull, "the object buffer is already full")
+        };
+        let mut sink = Sink::new(rest);
         emit::close(&mut sink)?;
-        *emitted += sink.written();
-        let bytes = self.emitted - self.opened_at;
+        let Some(after) = emitted.checked_add(sink.written()) else {
+            bail!(StorageFull, "the object buffer wrapped its own length")
+        };
+        *emitted = after;
+        let Some(bytes) = self.emitted.checked_sub(self.opened_at) else {
+            bail!(InvalidInput, "a record closed before it was opened")
+        };
         let (Some(bytes_emitted), Some(first)) = (
             u32::try_from_usize(bytes),
             u32::try_from_usize(self.opened_at),
@@ -354,12 +389,18 @@ impl<const REGISTERS: usize, const RECORDS: usize> Machine<REGISTERS>
                 "a record was emitted past what its table can name"
             )
         };
-        self.opened[self.opened_count] = Emitted {
+        let Some(slot) = self.opened.get_mut(self.opened_count) else {
+            bail!(OutOfMemory, "this machine holds no further record")
+        };
+        *slot = Emitted {
             bytes: bytes_emitted,
             first,
             record,
         };
-        self.opened_count += 1;
+        let Some(opened) = self.opened_count.checked_add(1) else {
+            bail!(OutOfMemory, "this machine holds no further record")
+        };
+        self.opened_count = opened;
         Ok(bytes)
     }
 

@@ -39,6 +39,7 @@ use crate::{
     },
     target::Target,
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 /// Defines the rooted candidate-graph entry points. They differ only in root
 /// provenance and in whether the partition binds one exact serialized guest
@@ -100,7 +101,7 @@ fn can_defer_unreachable_function(
     let Some(latch) = error.block() else {
         return false;
     };
-    let Some(block) = function.blocks.get(latch as usize) else {
+    let Some(block) = function.blocks.get(latch.to_usize()) else {
         return false;
     };
     if block.loop_bound.is_some_and(|bound| bound != 0) {
@@ -124,7 +125,7 @@ fn can_defer_unreachable_function(
 
 fn explicit_roots_entry(module: &Module) -> Result<u32> {
     match module.entry {
-        Some(entry) if (entry as usize) < module.functions.len() => Ok(entry),
+        Some(entry) if (entry.to_usize()) < module.functions.len() => Ok(entry),
         None => Ok(u32::MAX),
         Some(_) => Err(Error::new(ErrorKind::InvalidEntry)),
     }
@@ -410,7 +411,7 @@ impl GlobalPlacementEvidence {
         &self,
         assignments: &[RegionAssignment],
     ) -> bool {
-        if self.regions as usize != assignments.len() {
+        if self.regions.to_usize() != assignments.len() {
             return false;
         }
         let mut activations: Vec<(ActivationIdentity, AdditiveCost)> =
@@ -851,7 +852,7 @@ impl GuestPlacementPlanner {
     {
         let entry = module
             .entry
-            .filter(|&entry| (entry as usize) < module.functions.len())
+            .filter(|&entry| (entry.to_usize()) < module.functions.len())
             .ok_or(crate::error::Error::new(ErrorKind::InvalidEntry))?;
         self.plan_with_constraints_and_roots(
             module,
@@ -939,7 +940,7 @@ impl GuestPlacementPlanner {
     {
         let entry = module
             .entry
-            .filter(|&entry| (entry as usize) < module.functions.len())
+            .filter(|&entry| (entry.to_usize()) < module.functions.len())
             .ok_or(crate::error::Error::new(ErrorKind::InvalidEntry))?;
         self.plan_with_constraints_and_roots_mode(
             module,
@@ -1124,7 +1125,7 @@ impl GuestPlacementPlanner {
             let graph = match graph {
                 Ok(graph) => graph,
                 Err(error)
-                    if !reachable[function as usize]
+                    if !reachable[function.to_usize()]
                         && can_defer_unreachable_function(
                             source,
                             hints,

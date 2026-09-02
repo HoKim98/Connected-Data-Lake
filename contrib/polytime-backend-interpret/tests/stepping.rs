@@ -51,7 +51,7 @@ impl Default for Lent {
     }
 }
 
-impl Environment<REGISTERS> for Lent {
+impl Environment for Lent {
     fn capabilities(&self) -> Capabilities {
         Capabilities {
             windows: Windows {
@@ -70,7 +70,7 @@ impl Environment<REGISTERS> for Lent {
         &mut self.linear
     }
 
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 

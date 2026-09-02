@@ -15,8 +15,8 @@ extern crate alloc;
 use alloc::vec::Vec;
 
 use ::polyasm_format::{
-    executable::{Opcode, OperandLayout},
-    ir::{Attributes, Program},
+    executable::{Opcode, OperandLayout, REGISTER_SET_WIDTH},
+    ir::Attributes,
 };
 use ::polytime_analysis::{
     Bodies, passes,
@@ -25,10 +25,10 @@ use ::polytime_analysis::{
 use ::polytime_core::{
     Result,
     capability::Capabilities,
-    consts::NO_MACHINE,
+    environment::Environment,
     machine::Machine,
     placement::{Demands, Placed},
-    plugin::{Guard, Plugin, Refusal},
+    plugin::{Guard, Refusal},
 };
 use ::wasm_direct_core::error::bail;
 
@@ -421,7 +421,7 @@ const fn constant(opcode: Opcode) -> bool {
 /// reservation after it open the frame once, and a release and the pop after
 /// it close it once. Folding them here is what keeps a machine from having to
 /// guess whether a push it was given will be followed by a reservation.
-pub fn plan<P, G>(
+pub fn plan<G>(
     bodies: &Bodies,
     body: &Body,
     options: &JitOptions,
@@ -430,8 +430,7 @@ pub fn plan<P, G>(
     plan: &mut Vec<(u32, Shape)>,
 ) -> Result<()>
 where
-    P: Program + ?Sized,
-    G: Plugin<P> + ?Sized,
+    G: Guard + ?Sized,
 {
     plan.clear();
     let live: Vec<u32> = bodies.steps()[Bodies::range(body)]
@@ -449,7 +448,7 @@ where
             .checked_sub(1)
             .and_then(|at| live.get(at))
             .map(|index| &bodies.steps()[*index as usize]);
-        let shape = shape_of::<P, G>(
+        let shape = shape_of::<G>(
             step,
             previous,
             next,
@@ -463,7 +462,7 @@ where
     Ok(())
 }
 
-fn shape_of<P, G>(
+fn shape_of<G>(
     step: &Step,
     previous: Option<&Step>,
     next: Option<&Step>,
@@ -473,8 +472,7 @@ fn shape_of<P, G>(
     record: u32,
 ) -> Result<Shape>
 where
-    P: Program + ?Sized,
-    G: Plugin<P> + ?Sized,
+    G: Guard + ?Sized,
 {
     if !plugin.admits_opcode(u32::from(step.opcode.tag())) {
         plugin.refuse(record, step.pc, Refusal::Opcode)?;
@@ -594,7 +592,7 @@ where
     skip(bodies, body, options, plugin, machine, scratch),
     err(Display),
 ))]
-pub fn direct<const REGISTERS: usize, M, P, G>(
+pub fn direct<M, G>(
     bodies: &Bodies,
     body: &Body,
     options: &JitOptions,
@@ -605,12 +603,11 @@ pub fn direct<const REGISTERS: usize, M, P, G>(
     here: usize,
 ) -> Result<u32>
 where
-    M: Machine<REGISTERS> + ?Sized,
-    P: Program + ?Sized,
-    G: Plugin<P> + ?Sized,
+    M: Machine + ?Sized,
+    G: Guard + ?Sized,
 {
     let capabilities = machine.capabilities();
-    plan::<P, G>(bodies, body, options, plugin, &capabilities, scratch)?;
+    plan::<G>(bodies, body, options, plugin, &capabilities, scratch)?;
     let mut ordinals = Vec::new();
     let mut ordinal = 0_u32;
     for (index, shape) in scratch.iter() {
@@ -631,7 +628,7 @@ where
     let mut directives = 0_u32;
     for (position, (index, shape)) in scratch.iter().enumerate() {
         let step = &bodies.steps()[*index as usize];
-        held::<REGISTERS>(step)?;
+        held(step, M::REGISTERS)?;
         if step.landed {
             machine.emit_label(ordinals[position].1)?;
             directives += 1;
@@ -693,11 +690,14 @@ where
             Shape::Call => {
                 let record = entered(bodies, step)?;
                 match placed.get(record as usize) {
-                    Some(Placed::Machine(there)) if *there != here => {
-                        machine.emit_call_foreign(record, *there as u32)?
+                    Some(&elsewhere @ Placed::Machine(there))
+                        if there != here =>
+                    {
+                        machine.emit_call_foreign(record, elsewhere)?
                     }
-                    Some(Placed::Interpreted) => {
-                        machine.emit_call_foreign(record, NO_MACHINE)?
+                    Some(&Placed::Interpreted) => {
+                        machine
+                            .emit_call_foreign(record, Placed::Interpreted)?
                     }
                     _ => machine.emit_call(record)?,
                 }
@@ -767,7 +767,7 @@ where
     G: Guard + ?Sized,
 {
     let mut answer = Demands {
-        record: body.record,
+        record: Some(body.record),
         requested,
         proven: plugin.proven(body.record),
         ..Demands::NONE
@@ -819,11 +819,11 @@ where
 /// whose length is the whole point of `REGISTERS` being on the trait. The
 /// unnamed slots of a schema decode as register zero, so this over-checks
 /// that one register and nothing else.
-fn held<const REGISTERS: usize>(step: &Step) -> Result<()> {
+fn held(step: &Step, registers: usize) -> Result<()> {
     if step
         .regs
         .iter()
-        .any(|register| usize::from(*register) >= REGISTERS)
+        .any(|register| usize::from(*register) >= registers)
     {
         bail!(
             InvalidInput,
@@ -841,17 +841,17 @@ fn held<const REGISTERS: usize>(step: &Step) -> Result<()> {
 /// what the walk does rather than a second description of it kept in step by
 /// hand.
 #[derive(Copy, Clone, Debug)]
-pub struct Counting<const REGISTERS: usize> {
+pub struct Counting {
     capabilities: Capabilities,
     directives: u32,
     linear: [u8; 0],
-    registers: [u64; REGISTERS],
+    registers: [u64; REGISTER_SET_WIDTH],
     widest: u32,
     records: u32,
     opened: u32,
 }
 
-impl<const REGISTERS: usize> Counting<REGISTERS> {
+impl Counting {
     /// Reads a counter that answers what `capabilities` says.
     #[inline]
     pub const fn new(capabilities: Capabilities) -> Self {
@@ -859,7 +859,7 @@ impl<const REGISTERS: usize> Counting<REGISTERS> {
             capabilities,
             directives: 0,
             linear: [],
-            registers: [0; REGISTERS],
+            registers: [0; REGISTER_SET_WIDTH],
             widest: 0,
             records: 0,
             opened: 0,
@@ -884,15 +884,16 @@ impl<const REGISTERS: usize> Counting<REGISTERS> {
         self.widest
     }
 
+    /// Counts one directive against the record that is open.
     #[inline]
     fn one(&mut self) -> Result<()> {
-        self.directives += 1;
-        self.opened += 1;
+        self.directives = self.directives.saturating_add(1);
+        self.opened = self.opened.saturating_add(1);
         Ok(())
     }
 }
 
-impl<const REGISTERS: usize> Machine<REGISTERS> for Counting<REGISTERS> {
+impl Environment for Counting {
     #[inline]
     fn capabilities(&self) -> Capabilities {
         self.capabilities
@@ -904,7 +905,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS> for Counting<REGISTERS> {
     }
 
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -922,6 +923,15 @@ impl<const REGISTERS: usize> Machine<REGISTERS> for Counting<REGISTERS> {
     ) -> Result<usize> {
         bail!(Unsupported, "a counter runs nothing")
     }
+}
+
+impl Machine for Counting {
+    /// The PolyASM register set, because a counter refuses nothing.
+    ///
+    /// The spec's own width, so counting a walk never declines a step a real
+    /// machine would have taken; a narrower file here would make the count
+    /// depend on this type rather than on the program being counted.
+    const REGISTERS: usize = REGISTER_SET_WIDTH;
 
     #[inline]
     fn open(&mut self, _record: u32) -> Result<()> {

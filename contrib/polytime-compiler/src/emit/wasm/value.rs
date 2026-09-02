@@ -10,6 +10,7 @@ use crate::{
         Operand, ValueType,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
 macro_rules! wasm_storage_type {
     ($ty:expr) => {
@@ -26,7 +27,7 @@ pub(super) fn emit_immediate(value: Immediate, output: &mut Vec<u8>) {
         Immediate::I32(value) => emit_i32_const(value, output),
         Immediate::I64(value) => emit_i64_const(value, output),
         Immediate::U32(value) => emit_i32_const(value as i32, output),
-        Immediate::U64(value) => emit_i64_const(value as i64, output),
+        Immediate::U64(value) => emit_i64_const(value.to_i64(), output),
         Immediate::F32(value) => {
             output.push(0x43);
             output.extend_from_slice(&value.to_le_bytes());
@@ -68,7 +69,7 @@ pub(super) fn emit_condition(
     output: &mut Vec<u8>,
 ) -> Result<()> {
     emit_local_get(u32::from(register), output);
-    match function.registers[register as usize] {
+    match function.registers[register.to_usize()] {
         ValueType::I32 | ValueType::U32 => {}
         ValueType::I64 | ValueType::U64 => {
             emit_i64_const(0, output);

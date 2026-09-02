@@ -1,3 +1,4 @@
+#![feature(const_trait_impl)]
 #![no_std]
 
 pub use crate::consts::{
@@ -75,7 +76,11 @@ macro_rules! little_endian_cursor {
     (@accessor byte) => {
         #[inline]
         fn byte(&mut self) -> Result<u8> {
-            Ok(self.take(1)?[0])
+            let byte = self.take(1)?.first().copied();
+            match byte {
+                Some(byte) => Ok(byte),
+                None => Err(self.error(ErrorKind::UnexpectedEnd)),
+            }
         }
     };
     (@accessor count) => {
@@ -107,9 +112,12 @@ macro_rules! little_endian_cursor {
     (@integer $integer:ident, $size:literal) => {
         #[inline]
         fn $integer(&mut self) -> Result<$integer> {
-            Ok($integer::from_le_bytes(
-                self.take($size)?.try_into().unwrap(),
-            ))
+            let bytes: ::core::option::Option<[u8; $size]> =
+                self.take($size)?.try_into().ok();
+            match bytes {
+                Some(bytes) => Ok($integer::from_le_bytes(bytes)),
+                None => Err(self.error(ErrorKind::UnexpectedEnd)),
+            }
         }
     };
 }

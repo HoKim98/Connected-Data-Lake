@@ -17,12 +17,17 @@ use ::polyasm_format::{
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Ground, Instructions as Available},
+    environment::Environment,
     machine::Machine,
 };
-use ::wasm_direct_core::error::{bail, error};
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::Primitive,
+};
 
-pub use crate::consts::HOST_CALL_WIDTH;
+pub use crate::consts::{BODY_WORDS, HOST_CALL_WIDTH};
 use crate::{
+    consts::{FALSE, NARROW_ACCESS_BYTES, RETURNED, STEP_REGISTERS, TRUE},
     options::HostMachineOptions,
     step::{Step, StepKind},
 };
@@ -33,7 +38,7 @@ use crate::{
 /// bytes they take, and the virtual size its program counters advance over --
 /// so a machine is handed a table of them without either side naming a type
 /// the other owns.
-pub type Body = [u32; 3];
+pub type Body = [u32; BODY_WORDS];
 
 /// What one executed instruction decided about what runs next.
 enum Flow {
@@ -52,7 +57,7 @@ struct Fields {
     /// The signed immediate an opcode carries beside its registers.
     immediate: i64,
     /// The registers the opcode named, in the order its layout names them.
-    regs: [u8; 3],
+    regs: [u8; STEP_REGISTERS],
     /// The program counter a control transfer resolved to.
     target: u32,
 }
@@ -97,7 +102,8 @@ impl<'a> Operands<'a> {
     /// One byte, the narrowest read the operand encoding uses.
     #[inline]
     fn byte(&mut self) -> Result<u8> {
-        Ok(self.take(1)?[0])
+        let byte = self.take(1)?.first().copied();
+        byte.ok_or_else(|| error!(InvalidData, "operand list ended early"))
     }
 
     /// A register name, which is one byte.
@@ -288,10 +294,11 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
         options: HostMachineOptions,
     ) -> Result<Self> {
         for body in bodies {
-            let end = usize::try_from(body[0])
+            let [first, length, _code_size] = *body;
+            let end = usize::try_from(first)
                 .ok()
                 .and_then(|start| {
-                    start.checked_add(usize::try_from(body[1]).ok()?)
+                    start.checked_add(usize::try_from(length).ok()?)
                 })
                 .ok_or_else(|| error!(InvalidInput, "a body overflowed"))?;
             if end > code.len() {
@@ -317,7 +324,7 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
     /// Answers the step table emitted so far.
     #[inline]
     pub fn emitted(&self) -> &[u8] {
-        &self.object[..self.emitted]
+        self.object.get(..self.emitted).unwrap_or_default()
     }
 
     /// Appends one step of the record being emitted.
@@ -325,8 +332,13 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
         if self.opened.is_none() {
             bail!(InvalidInput, "no record is open for emission")
         }
-        let written = step.write(&mut self.object[self.emitted..])?;
-        self.emitted += written;
+        let room = self.object.get_mut(self.emitted..).ok_or_else(|| {
+            error!(StorageFull, "the step table holds no further step")
+        })?;
+        let written = step.write(room)?;
+        self.emitted = self.emitted.checked_add(written).ok_or_else(|| {
+            error!(StorageFull, "the step table wrapped its own length")
+        })?;
         Ok(())
     }
 
@@ -362,9 +374,18 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
             .ok()
             .and_then(|record| self.bodies.get(record))
             .ok_or_else(|| error!(NotFound, "no record {record}"))?;
-        let start = body[0] as usize;
-        let end = start + body[1] as usize;
-        Ok((&self.code[start..end], body[2]))
+        let [first, length, code_size] = *body;
+        let start = usize::try_from(first)
+            .map_err(|_| error!(NotFound, "no record {record}"))?;
+        let end = usize::try_from(length)
+            .ok()
+            .and_then(|length| start.checked_add(length))
+            .ok_or_else(|| error!(NotFound, "no record {record}"))?;
+        let code = self
+            .code
+            .get(start..end)
+            .ok_or_else(|| error!(NotFound, "no record {record}"))?;
+        Ok((code, code_size))
     }
 
     /// Reads one guest register, or fails if the image named one this machine
@@ -456,18 +477,32 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
         let mut arguments = [0; HOST_CALL_WIDTH];
         let taken = descriptor.params().len();
         for index in 0..taken {
-            arguments[index] = self.register(index as u8)?;
+            let name = u8::try_from_usize(index).ok_or_else(|| {
+                error!(Unsupported, "a host call takes more than a register")
+            })?;
+            let value = self.register(name)?;
+            let slot = arguments.get_mut(index).ok_or_else(|| {
+                error!(Unsupported, "a host call takes more than this holds")
+            })?;
+            *slot = value;
         }
         let mut answers = [0; HOST_CALL_WIDTH];
         let given = descriptor.returns().len();
-        let answered = Machine::call(
-            self,
-            u32::from(id),
-            &arguments[..taken],
-            &mut answers[..given],
-        )?;
+        let (Some(given_arguments), Some(room)) =
+            (arguments.get(..taken), answers.get_mut(..given))
+        else {
+            bail!(Unsupported, "a host call is wider than this machine holds")
+        };
+        let answered =
+            Environment::call(self, u32::from(id), given_arguments, room)?;
         for index in 0..answered {
-            self.set_register(index as u8, answers[index])?;
+            let name = u8::try_from_usize(index).ok_or_else(|| {
+                error!(Unsupported, "a host call answers more than a register")
+            })?;
+            let value = answers.get(index).copied().ok_or_else(|| {
+                error!(Unsupported, "a host call answered past what it holds")
+            })?;
+            self.set_register(name, value)?;
         }
         Ok(Flow::Next(next))
     }
@@ -489,14 +524,14 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
         let [first, second, third] = fields.regs;
         match frame.opcode() {
             Opcode::Nop => Ok(Flow::Next(next)),
-            Opcode::Ret => Ok(Flow::Halt(self.register(0)? as u32)),
+            Opcode::Ret => Ok(Flow::Halt(self.register(RETURNED)? as u32)),
             Opcode::Trap => bail!(Interrupted, "the record trapped"),
             Opcode::Xzero => {
-                self.set_register(first, 0)?;
+                self.set_register(first, FALSE)?;
                 Ok(Flow::Next(next))
             }
             Opcode::Xone => {
-                self.set_register(first, 1)?;
+                self.set_register(first, TRUE)?;
                 Ok(Flow::Next(next))
             }
             Opcode::Xmov => {
@@ -534,11 +569,11 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
             }
             Opcode::Jump => Ok(Flow::Next(fields.target)),
             Opcode::BrIf => {
-                let taken = self.register(first)? != 0;
+                let taken = self.register(first)? != FALSE;
                 Ok(Flow::Next(if taken { fields.target } else { next }))
             }
             Opcode::BrIfNot => {
-                let taken = self.register(first)? == 0;
+                let taken = self.register(first)? == FALSE;
                 Ok(Flow::Next(if taken { fields.target } else { next }))
             }
             Opcode::BrIfXult64 => {
@@ -559,7 +594,11 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
                 Ok(Flow::Next(next))
             }
             Opcode::XLoad8U32O32 => {
-                let value = u64::from(self.cell(fields, 1)?[0]);
+                let cell = self.cell(fields, NARROW_ACCESS_BYTES)?;
+                let byte = cell.first().copied().ok_or_else(|| {
+                    error!(InvalidData, "a load read a partial cell")
+                })?;
+                let value = u64::from(byte);
                 self.set_register(first, value)?;
                 Ok(Flow::Next(next))
             }
@@ -571,7 +610,11 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
             }
             Opcode::XStore8O32 => {
                 let value = self.register(first)? as u8;
-                self.cell_mut(fields, 1)?[0] = value;
+                let cell = self.cell_mut(fields, NARROW_ACCESS_BYTES)?;
+                let slot = cell.first_mut().ok_or_else(|| {
+                    error!(InvalidData, "a store reached a partial cell")
+                })?;
+                *slot = value;
                 Ok(Flow::Next(next))
             }
             Opcode::StackAlloc32 => {
@@ -607,7 +650,7 @@ impl<'a, const REGISTERS: usize> HostMachine<'a, REGISTERS> {
     }
 }
 
-impl<const REGISTERS: usize> Machine<REGISTERS> for HostMachine<'_, REGISTERS> {
+impl<const REGISTERS: usize> Environment for HostMachine<'_, REGISTERS> {
     /// Answers what this machine can be asked for.
     ///
     /// This host runs a record by interpreting PolyASM rather than by
@@ -648,7 +691,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS> for HostMachine<'_, REGISTERS> {
     /// The register file as a fixed array, so its width is the trait's
     /// parameter and not a runtime length a caller could get wrong.
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -749,12 +792,18 @@ impl<const REGISTERS: usize> Machine<REGISTERS> for HostMachine<'_, REGISTERS> {
         }
         match descriptor.id() {
             Id::RuntimeCurrentId => {
-                answers[0] = u64::from(self.options.identity);
+                let slot = answers.first_mut().ok_or_else(|| {
+                    error!(InvalidInput, "{} answers one value", descriptor.name())
+                })?;
+                *slot = u64::from(self.options.identity);
                 Ok(1)
             }
             Id::RuntimeCurrentWake | Id::RuntimeWake => Ok(0),
             Id::TimeSleepRaw => {
-                answers[0] = 0;
+                let slot = answers.first_mut().ok_or_else(|| {
+                    error!(InvalidInput, "{} answers one value", descriptor.name())
+                })?;
+                *slot = 0;
                 Ok(1)
             }
             Id::RuntimeAbort => {
@@ -763,6 +812,15 @@ impl<const REGISTERS: usize> Machine<REGISTERS> for HostMachine<'_, REGISTERS> {
             id => bail!(Unsupported, "this machine serves no {id:?}"),
         }
     }
+}
+
+impl<const REGISTERS: usize> Machine for HostMachine<'_, REGISTERS> {
+    /// The width of the register file this machine holds.
+    ///
+    /// The machine's own parameter, so the file it hands out through
+    /// [`Environment::registers`] and the width stated here are one value
+    /// and cannot drift apart.
+    const REGISTERS: usize = REGISTERS;
 
     /// Opens one record for emission.
     ///

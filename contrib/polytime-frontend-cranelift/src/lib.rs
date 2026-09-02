@@ -21,6 +21,7 @@
 //! Nothing here prints, and every tuning choice is an [`Options`] field
 //! rather than a literal.
 
+#![feature(const_trait_impl)]
 #![no_std]
 
 extern crate alloc;

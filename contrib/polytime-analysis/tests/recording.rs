@@ -6,7 +6,9 @@
 //! and it keeps each record's directives apart from every other record's.
 
 use ::polytime_analysis::recording::{Directive, RecordingMachine};
-use ::polytime_core::{capability::Capabilities, machine::Machine};
+use ::polytime_core::{
+    capability::Capabilities, environment::Environment, machine::Machine,
+};
 
 const REGISTERS: usize = 32;
 

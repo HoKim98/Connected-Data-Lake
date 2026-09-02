@@ -11,7 +11,10 @@
 
 use ::polyasm_format::executable::{AtomicOperation, Opcode, OperandLayout};
 use ::polytime_core::Result;
-use ::wasm_direct_core::error::{bail, error};
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::SignedPrimitive,
+};
 
 use crate::{
     consts::{
@@ -454,7 +457,7 @@ pub fn binary_constant(
     let folds = matches!(shape.mnemonic, "add" | "sub")
         && (0..=IMMEDIATE_CEILING).contains(&immediate);
     if !folds {
-        constant(sink, SCRATCH, immediate as u64)?;
+        constant(sink, SCRATCH, immediate.to_unsigned())?;
         return binary(sink, shape, into, left, SCRATCH);
     }
     sink.indent(BODY)?;
@@ -464,7 +467,7 @@ pub fn binary_constant(
     sink.text(", ")?;
     operand(sink, left, shape.wide)?;
     sink.text(", #")?;
-    sink.decimal(immediate as u64)?;
+    sink.decimal(immediate.to_unsigned())?;
     sink.newline()
 }
 
@@ -541,10 +544,10 @@ pub fn branch(
         operand(sink, right, shape.wide)?;
     } else if shape.immediate && (0..=IMMEDIATE_CEILING).contains(&immediate) {
         sink.text("#")?;
-        sink.decimal(immediate as u64)?;
+        sink.decimal(immediate.to_unsigned())?;
     } else if shape.immediate {
         sink.newline()?;
-        constant(sink, SECOND, immediate as u64)?;
+        constant(sink, SECOND, immediate.to_unsigned())?;
         sink.indent(BODY)?;
         sink.text("cmp ")?;
         operand(sink, left, shape.wide)?;

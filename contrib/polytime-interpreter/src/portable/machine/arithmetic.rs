@@ -1,6 +1,5 @@
 use super::{
-    ErrorKind, FixedMemory, Instruction, PortableHost, Result, primary_index,
-    secondary_index,
+    ErrorKind, FixedMemory, Instruction, PortableHost, Result, secondary_index,
     state::{Machine, address, failure},
 };
 
@@ -22,13 +21,13 @@ where
     /// semantics for an over-wide shift are the masked ones, not a trap.
     pub(super) fn arithmetic(
         &mut self,
+        opcode: u32,
         instruction: &Instruction,
-        _function: u32,
+        function: u32,
     ) -> Result<()> {
         let [dst, src1, src2, src3, ..] = instruction.regs;
         let a32 = self.get32(src1);
         let a64 = self.get64(src1);
-        let opcode = primary_index(instruction.opcode).unwrap();
         match opcode {
             108 => self.set32(dst, a32.wrapping_shl(u32::from(src2))),
             109 => self
@@ -127,7 +126,13 @@ where
             125 => self.set32(dst, u32::from((a32 as i32) <= (b32 as i32))),
             126 => self.set32(dst, u32::from(a32 < b32)),
             127 => self.set32(dst, u32::from(a32 <= b32)),
-            _ => unreachable!(),
+            _ => {
+                return Err(failure(
+                    ErrorKind::UnsupportedInstruction,
+                    function,
+                    instruction.pc,
+                ));
+            }
         }
         Ok(())
     }
@@ -141,6 +146,7 @@ where
     /// one.
     pub(super) fn integer(
         &mut self,
+        opcode: u32,
         instruction: &Instruction,
         function: u32,
     ) -> Result<()> {
@@ -149,7 +155,7 @@ where
         let b32 = self.get32(src2);
         let a64 = self.get64(src1);
         let b64 = self.get64(src2);
-        match primary_index(instruction.opcode).unwrap() {
+        match opcode {
             182 => self.set32(
                 dst,
                 checked_div_i32(
@@ -260,7 +266,13 @@ where
                 };
                 self.set64(dst, value);
             }
-            _ => unreachable!(),
+            _ => {
+                return Err(failure(
+                    ErrorKind::UnsupportedInstruction,
+                    function,
+                    instruction.pc,
+                ));
+            }
         }
         Ok(())
     }
@@ -272,6 +284,10 @@ where
     /// reading them as an ordinary instruction would take the wrong fields
     /// -- the layout is the fact that decides, and it comes from the format
     /// rather than from a range check written here.
+    ///
+    /// The two high-half multiplies widen both operands before multiplying,
+    /// and the widened product of two 64-bit values is always inside the
+    /// 128-bit type, so the multiplication wraps in spelling only.
     pub(super) fn extended(
         &mut self,
         instruction: &Instruction,
@@ -282,7 +298,15 @@ where
         {
             return self.atomic(instruction, function);
         }
-        match secondary_index(instruction.opcode).unwrap() {
+        let operation =
+            secondary_index(instruction.opcode).ok_or_else(|| {
+                failure(
+                    ErrorKind::UnsupportedInstruction,
+                    function,
+                    instruction.pc,
+                )
+            })?;
+        match operation {
             0 => {
                 return Err(failure(ErrorKind::Trap, function, instruction.pc));
             }
@@ -328,15 +352,19 @@ where
                 self.set64(instruction.regs[0], value);
             }
             9 => {
-                let value =
-                    ((i128::from(self.get64(instruction.regs[1]) as i64)
-                        * i128::from(self.get64(instruction.regs[2]) as i64))
-                        >> 64) as i64;
+                let value = (i128::from(
+                    self.get64(instruction.regs[1]) as i64,
+                )
+                .wrapping_mul(i128::from(
+                    self.get64(instruction.regs[2]) as i64,
+                )) >> 64) as i64;
                 self.set64(instruction.regs[0], value as u64);
             }
             10 => {
-                let value = ((u128::from(self.get64(instruction.regs[1]))
-                    * u128::from(self.get64(instruction.regs[2])))
+                let value = (u128::from(self.get64(instruction.regs[1]))
+                    .wrapping_mul(u128::from(
+                        self.get64(instruction.regs[2]),
+                    ))
                     >> 64) as u64;
                 self.set64(instruction.regs[0], value);
             }
@@ -356,7 +384,7 @@ where
                     u64::MAX
                 },
             ),
-            13..=35 => self.extended_o32(instruction, function)?,
+            13..=35 => self.extended_o32(operation, instruction, function)?,
             42
             | 44..=89
             | 91
@@ -368,7 +396,7 @@ where
             | 110
             | 112..=116
             | 118..=123
-            | 126..=128 => self.float(instruction, function)?,
+            | 126..=128 => self.float(operation, instruction, function)?,
             306 => {
                 let [dst_lo, dst_hi, lhs_lo, lhs_hi, rhs_lo, rhs_hi] =
                     instruction.regs;

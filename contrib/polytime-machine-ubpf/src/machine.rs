@@ -19,6 +19,7 @@ use ::polyasm_format::syscall::{self, Id};
 use ::polytime_core::{
     Result,
     capability::{Arch, Capabilities, Ground, Instructions, Ordering, Windows},
+    environment::Environment,
     machine::Machine,
 };
 use ::polytime_machine_ebpf::{
@@ -165,7 +166,14 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         let address = self.cell(base, offset, bytes)?;
         let mut value = 0;
         for index in 0..bytes as usize {
-            value |= u64::from(self.linear[address + index]) << (index * 8);
+            let byte = address
+                .checked_add(index)
+                .and_then(|at| self.linear.get(at))
+                .copied()
+                .ok_or_else(|| {
+                    error!(InvalidData, "a load reached past the window")
+                })?;
+            value |= u64::from(byte) << (index * 8);
         }
         Ok(value)
     }
@@ -181,7 +189,13 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     ) -> Result<()> {
         let address = self.cell(base, offset, bytes)?;
         for index in 0..bytes as usize {
-            self.linear[address + index] = (value >> (index * 8)) as u8;
+            let slot = address
+                .checked_add(index)
+                .and_then(|at| self.linear.get_mut(at))
+                .ok_or_else(|| {
+                    error!(InvalidData, "a store reached past the window")
+                })?;
+            *slot = (value >> (index * 8)) as u8;
         }
         Ok(())
     }
@@ -218,25 +232,43 @@ impl<'a, const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
         let mut arguments = [0; HOST_CALL_WIDTH];
         let taken = id.params().len();
         for index in 0..taken {
-            arguments[index] = self.read(index as u8 + 1)?;
+            let name = u8::try_from(index)
+                .ok()
+                .and_then(|index| index.checked_add(1))
+                .ok_or_else(|| {
+                    error!(Unsupported, "a helper takes more than a register")
+                })?;
+            let value = self.read(name)?;
+            let slot = arguments.get_mut(index).ok_or_else(|| {
+                error!(Unsupported, "a helper takes more than this holds")
+            })?;
+            *slot = value;
         }
         let mut answers = [0; HOST_CALL_WIDTH];
         let given = id.returns().len();
-        let answered = Machine::call(
+        let (Some(given_arguments), Some(room)) =
+            (arguments.get(..taken), answers.get_mut(..given))
+        else {
+            bail!(Unsupported, "a helper is wider than this machine holds")
+        };
+        let answered = Environment::call(
             self,
             u32::from(id.id() as u8),
-            &arguments[..taken],
-            &mut answers[..given],
+            given_arguments,
+            room,
         )?;
         if answered != 0 {
-            self.write(STATUS, answers[0])?;
+            let answer = answers.first().copied().ok_or_else(|| {
+                error!(InvalidData, "a helper answered past what it holds")
+            })?;
+            self.write(STATUS, answer)?;
         }
         Ok(())
     }
 }
 
 impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
-    Machine<REGISTERS> for UbpfMachine<'_, REGISTERS, STEPS, DEPTH>
+    Environment for UbpfMachine<'_, REGISTERS, STEPS, DEPTH>
 {
     /// Answers what userspace BPF can do, which is the same instruction set
     /// under none of the verifier's restrictions.
@@ -295,7 +327,7 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
     }
 
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -346,7 +378,10 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                         )
                     }
                     let entered = self.called(slot as u32)?;
-                    self.returns[depth] = Return {
+                    let frame = self.returns.get_mut(depth).ok_or_else(|| {
+                        error!(StorageFull, "a run called past its frames")
+                    })?;
+                    *frame = Return {
                         pointer: self.pointer,
                         slot: slot as u32 + 1,
                     };
@@ -372,8 +407,11 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
                         return Ok(self.read(STATUS)? as u32);
                     }
                     depth -= 1;
-                    self.pointer = self.returns[depth].pointer;
-                    slot = self.returns[depth].slot as usize;
+                    let frame = self.returns.get(depth).copied().ok_or_else(
+                        || error!(StorageFull, "a run left a frame it has not"),
+                    )?;
+                    self.pointer = frame.pointer;
+                    slot = frame.slot as usize;
                     continue;
                 }
                 Shape::Load { width } => {
@@ -473,6 +511,17 @@ impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
             id => bail!(Unsupported, "this runtime serves no {id:?}"),
         }
     }
+}
+
+impl<const REGISTERS: usize, const STEPS: usize, const DEPTH: usize>
+    Machine for UbpfMachine<'_, REGISTERS, STEPS, DEPTH>
+{
+    /// The width of the register file this machine holds.
+    ///
+    /// The machine's own parameter, so the file it hands out through
+    /// [`Environment::registers`] and the width stated here are one value
+    /// and cannot drift apart.
+    const REGISTERS: usize = REGISTERS;
 
     #[inline]
     fn open(&mut self, record: u32) -> Result<()> {

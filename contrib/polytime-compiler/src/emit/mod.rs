@@ -30,7 +30,7 @@ macro_rules! define_canonical_module {
                         source.memory_pages,
                     )
                     .map_err(|error| {
-                        error.at_function(function_index as u32)
+                        error.at_function_index(function_index)
                     })?;
                     functions.push(canonical.function().clone());
                 }

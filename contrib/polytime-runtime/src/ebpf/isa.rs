@@ -45,18 +45,18 @@ pub(super) fn alu(instruction: Instruction, lhs: u64, rhs: u64) -> Option<u64> {
         BPF_ADD => lhs.wrapping_add(rhs),
         0x10 => lhs.wrapping_sub(rhs),
         0x20 => lhs.wrapping_mul(rhs),
-        BPF_DIV if signed => signed_div(lhs, rhs, bits),
+        BPF_DIV if signed => signed_div(lhs, rhs, bits)?,
         BPF_DIV if normalize(rhs, bits) == 0 => 0,
-        BPF_DIV => normalize(lhs, bits) / normalize(rhs, bits),
+        BPF_DIV => normalize(lhs, bits).checked_div(normalize(rhs, bits))?,
         BPF_OR => lhs | rhs,
         BPF_AND => lhs & rhs,
-        0x60 => shift(lhs, rhs, bits, true, false),
-        0x70 => shift(lhs, rhs, bits, false, false),
-        BPF_MOD if signed => signed_mod(lhs, rhs, bits),
+        0x60 => shift(lhs, rhs, bits, true, false)?,
+        0x70 => shift(lhs, rhs, bits, false, false)?,
+        BPF_MOD if signed => signed_mod(lhs, rhs, bits)?,
         BPF_MOD if normalize(rhs, bits) == 0 => lhs,
-        BPF_MOD => normalize(lhs, bits) % normalize(rhs, bits),
+        BPF_MOD => normalize(lhs, bits).checked_rem(normalize(rhs, bits))?,
         BPF_XOR => lhs ^ rhs,
-        0xc0 => shift(lhs, rhs, bits, false, true),
+        0xc0 => shift(lhs, rhs, bits, false, true)?,
         _ => return None,
     };
     Some(normalize(value, bits))
@@ -98,10 +98,15 @@ pub(super) fn memory_width(code: u8, prefix: u8) -> Option<usize> {
     }
 }
 
-pub(super) fn read_bytes(bytes: &[u8]) -> u64 {
+/// Reads up to eight little-endian bytes as one 64-bit value.
+///
+/// A slice wider than a `u64` has no such value, so the width is answered
+/// rather than truncated: a caller that computed the width wrongly is told
+/// so instead of being handed the low eight bytes of what it asked for.
+pub(super) fn read_bytes(bytes: &[u8]) -> Option<u64> {
     let mut value = [0; mem::size_of::<u64>()];
-    value[..bytes.len()].copy_from_slice(bytes);
-    u64::from_le_bytes(value)
+    value.get_mut(..bytes.len())?.copy_from_slice(bytes);
+    Some(u64::from_le_bytes(value))
 }
 
 pub(super) fn sign_extend(value: u64, bits: u8) -> Option<u64> {
@@ -114,6 +119,11 @@ pub(super) fn sign_extend(value: u64, bits: u8) -> Option<u64> {
     }
 }
 
+/// Applies one eBPF byte-order operation at the width its immediate names.
+///
+/// Both the operation code and the width come from the encoded instruction,
+/// so a width no byte-order operation is defined at is answered rather than
+/// swapped at some other width.
 fn endian(code: u8, width: i32, value: u64) -> Option<u64> {
     let value = match width {
         16 => u64::from(value as u16),
@@ -123,12 +133,12 @@ fn endian(code: u8, width: i32, value: u64) -> Option<u64> {
     };
     match code {
         0xd4 => Some(value),
-        0xd7 | 0xdc => Some(match width {
-            16 => u64::from((value as u16).swap_bytes()),
-            32 => u64::from((value as u32).swap_bytes()),
-            64 => value.swap_bytes(),
-            _ => unreachable!(),
-        }),
+        0xd7 | 0xdc => match width {
+            16 => Some(u64::from((value as u16).swap_bytes())),
+            32 => Some(u64::from((value as u32).swap_bytes())),
+            64 => Some(value.swap_bytes()),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -150,24 +160,29 @@ fn normalize(value: u64, bits: u8) -> u64 {
     }
 }
 
+/// Shifts a value at one operand width, masking the amount as eBPF does.
+///
+/// The width decides both the mask and the register semantics, and a width
+/// this instruction set has no shift for is answered rather than shifted at
+/// whichever width happens to fall through.
 fn shift(
     value: u64,
     amount: u64,
     bits: u8,
     left: bool,
     arithmetic: bool,
-) -> u64 {
-    let amount = (amount & u64::from(bits - 1)) as u32;
+) -> Option<u64> {
+    let amount = (amount & u64::from(bits.checked_sub(1)?)) as u32;
     match (bits, left, arithmetic) {
-        (32, true, _) => u64::from((value as u32).wrapping_shl(amount)),
+        (32, true, _) => Some(u64::from((value as u32).wrapping_shl(amount))),
         (32, false, true) => {
-            u64::from(((value as u32 as i32) >> amount) as u32)
+            Some(u64::from(((value as u32 as i32) >> amount) as u32))
         }
-        (32, false, false) => u64::from((value as u32) >> amount),
-        (64, true, _) => value.wrapping_shl(amount),
-        (64, false, true) => ((value as i64) >> amount) as u64,
-        (64, false, false) => value >> amount,
-        _ => unreachable!(),
+        (32, false, false) => Some(u64::from((value as u32) >> amount)),
+        (64, true, _) => Some(value.wrapping_shl(amount)),
+        (64, false, true) => Some(((value as i64) >> amount) as u64),
+        (64, false, false) => Some(value >> amount),
+        _ => None,
     }
 }
 
@@ -179,47 +194,55 @@ fn signed(value: u64, bits: u8) -> i64 {
     }
 }
 
-fn signed_div(lhs: u64, rhs: u64, bits: u8) -> u64 {
+/// Divides two values as signed integers at one operand width.
+///
+/// A zero divisor answers zero, which is what eBPF defines rather than a
+/// fault; a width with no signed division answers `None`.
+fn signed_div(lhs: u64, rhs: u64, bits: u8) -> Option<u64> {
     match bits {
         32 => {
             let (lhs, rhs) = (lhs as u32 as i32, rhs as u32 as i32);
             if rhs == 0 {
-                0
+                Some(0)
             } else {
-                u64::from(lhs.wrapping_div(rhs) as u32)
+                Some(u64::from(lhs.wrapping_div(rhs) as u32))
             }
         }
         64 => {
             let (lhs, rhs) = (lhs as i64, rhs as i64);
             if rhs == 0 {
-                0
+                Some(0)
             } else {
-                lhs.wrapping_div(rhs) as u64
+                Some(lhs.wrapping_div(rhs) as u64)
             }
         }
-        _ => unreachable!(),
+        _ => None,
     }
 }
 
-fn signed_mod(lhs: u64, rhs: u64, bits: u8) -> u64 {
+/// Takes the signed remainder of two values at one operand width.
+///
+/// A zero divisor answers the dividend, which is what eBPF defines rather
+/// than a fault; a width with no signed remainder answers `None`.
+fn signed_mod(lhs: u64, rhs: u64, bits: u8) -> Option<u64> {
     match bits {
         32 => {
             let (lhs, rhs) = (lhs as u32 as i32, rhs as u32 as i32);
             if rhs == 0 {
-                u64::from(lhs as u32)
+                Some(u64::from(lhs as u32))
             } else {
-                u64::from(lhs.wrapping_rem(rhs) as u32)
+                Some(u64::from(lhs.wrapping_rem(rhs) as u32))
             }
         }
         64 => {
             let (lhs, rhs) = (lhs as i64, rhs as i64);
             if rhs == 0 {
-                lhs as u64
+                Some(lhs as u64)
             } else {
-                lhs.wrapping_rem(rhs) as u64
+                Some(lhs.wrapping_rem(rhs) as u64)
             }
         }
-        _ => unreachable!(),
+        _ => None,
     }
 }
 

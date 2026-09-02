@@ -20,7 +20,10 @@ use ::cranelift_codegen::{
 };
 use ::cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use ::polytime_core::Result;
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{Primitive, U64Primitive},
+};
 
 pub use crate::consts::{RECORD_NAMESPACE, WORD};
 use crate::{
@@ -146,11 +149,17 @@ impl<'a> Raiser<'a> {
                 bail!(InvalidInput, "a call named a record nothing declares")
             }
         };
+        let Some(ordinal) = u32::try_from_usize(index) else {
+            bail!(
+                InvalidInput,
+                "a unit names more records than an ordinal can"
+            )
+        };
         let signature = self.builder.func.import_signature(signature());
         let name = self.builder.func.declare_imported_user_function(
             UserExternalName {
                 namespace: RECORD_NAMESPACE,
-                index: index as u32,
+                index: ordinal,
             },
         );
         Ok(self.builder.func.import_function(ExtFuncData {
@@ -272,7 +281,7 @@ impl<'a> Raiser<'a> {
         let carry = self.builder.ins().icmp_imm(
             IntCC::UnsignedLessThan,
             current,
-            count as i64,
+            count.to_i64(),
         );
         self.builder.ins().brif(carry, inner, &[], exit, &[]);
 
@@ -366,7 +375,11 @@ impl<'a> Raiser<'a> {
                 let reference = self.callee(callee)?;
                 let argument = self.read(*argument)?;
                 let call = self.builder.ins().call(reference, &[argument]);
-                let answer = self.builder.inst_results(call)[0];
+                let Some(answer) =
+                    self.builder.inst_results(call).first().copied()
+                else {
+                    bail!(InvalidData, "a call answered nothing")
+                };
                 self.write(*destination, answer)
             }
             Statement::Repeat { count, body } => self.repeat(*count, body),
@@ -397,8 +410,14 @@ pub fn raise(
     options: &Options,
     isa: &dyn ::cranelift_codegen::isa::TargetIsa,
 ) -> Result<Function> {
+    let Some(ordinal) = u32::try_from_usize(index) else {
+        bail!(
+            InvalidInput,
+            "a unit names more records than an ordinal can"
+        )
+    };
     let mut function = Function::with_name_signature(
-        UserFuncName::user(RECORD_NAMESPACE, index as u32),
+        UserFuncName::user(RECORD_NAMESPACE, ordinal),
         signature(),
     );
     let mut context = FunctionBuilderContext::new();
@@ -408,7 +427,10 @@ pub fn raise(
         let entry = builder.create_block();
         builder.append_block_params_for_function_params(entry);
         builder.switch_to_block(entry);
-        let parameter = builder.block_params(entry)[0];
+        let Some(parameter) = builder.block_params(entry).first().copied()
+        else {
+            bail!(InvalidData, "a record takes no window parameter")
+        };
         let mut locals = Vec::with_capacity(record.locals());
         for _ in 0..record.locals() {
             locals.push(builder.declare_var(WORD));

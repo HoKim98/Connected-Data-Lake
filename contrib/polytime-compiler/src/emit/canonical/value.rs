@@ -12,6 +12,8 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{Immediate, Operand, ValueType},
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
+use ::wasm_direct_core::primitive::{UnsignedPrimitive};
 
 macro_rules! canonical_operand_sources {
     ($opcode:expr, stack_load => $stack_load:expr, immediate => $immediate:expr) => {
@@ -128,7 +130,7 @@ pub(super) fn immediate_as(
         }
         (Immediate::I64(value), ValueType::I64) => Ok(Immediate::I64(value)),
         (Immediate::I64(value), ValueType::U64) => {
-            Ok(Immediate::U64(value as u64))
+            Ok(Immediate::U64(value.to_u64()))
         }
         (Immediate::F32(value), ValueType::F32) => Ok(Immediate::F32(value)),
         (Immediate::F64(value), ValueType::F64) => Ok(Immediate::F64(value)),
@@ -141,10 +143,10 @@ pub(super) const fn immediate_from_u32(
     ty: ValueType,
 ) -> Result<Immediate> {
     match ty {
-        ValueType::I32 => Ok(Immediate::I32(value as i32)),
-        ValueType::I64 => Ok(Immediate::I64(value as i64)),
+        ValueType::I32 => Ok(Immediate::I32(value.to_signed())),
+        ValueType::I64 => Ok(Immediate::I64(value.to_i64())),
         ValueType::U32 => Ok(Immediate::U32(value)),
-        ValueType::U64 => Ok(Immediate::U64(value as u64)),
+        ValueType::U64 => Ok(Immediate::U64(value.to_u64())),
         ValueType::F32 | ValueType::F64 => {
             Err(Error::new(ErrorKind::InvalidSignature))
         }
@@ -230,7 +232,7 @@ pub(super) fn register_ty(
     register: u16,
 ) -> Result<ValueType> {
     registers
-        .get(register as usize)
+        .get(register.to_usize())
         .copied()
         .ok_or(Error::new(ErrorKind::InvalidRegister))
 }

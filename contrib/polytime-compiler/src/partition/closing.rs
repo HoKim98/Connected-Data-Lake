@@ -8,6 +8,7 @@ use crate::{
     },
     partition::liveness::registers,
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 struct RegisterMap<'a> {
     source: &'a [ValueType],
@@ -25,18 +26,18 @@ impl<'a> RegisterMap<'a> {
     }
 
     fn insert(&mut self, register: Register) -> Result<Register> {
-        if let Some(mapped) = self.mapped[register as usize] {
+        if let Some(mapped) = self.mapped[register.to_usize()] {
             return Ok(mapped);
         }
         let mapped = Register::try_from(self.types.len())
             .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
-        self.types.push(self.source[register as usize]);
-        self.mapped[register as usize] = Some(mapped);
+        self.types.push(self.source[register.to_usize()]);
+        self.mapped[register.to_usize()] = Some(mapped);
         Ok(mapped)
     }
 
     fn get(&self, register: Register) -> Result<Register> {
-        self.mapped[register as usize]
+        self.mapped[register.to_usize()]
             .ok_or(Error::new(ErrorKind::InvalidControlFlow))
     }
 }
@@ -47,7 +48,7 @@ pub(super) fn close_region(
     inputs: &[bool],
     outputs: &[bool],
 ) -> Result<Function> {
-    let source = &function.blocks[block as usize];
+    let source = &function.blocks[block.to_usize()];
     let input_registers = registers(inputs);
     let output_registers = registers(outputs);
     let mut map = RegisterMap::new(&function.registers);
@@ -57,7 +58,7 @@ pub(super) fn close_region(
     let mut defined = vec![false; function.registers.len()];
     for instruction in &source.instructions {
         instruction.visit_outputs(|register| {
-            defined[register as usize] = true;
+            defined[register.to_usize()] = true;
         });
     }
     for (register, defined) in defined.into_iter().enumerate() {
@@ -82,11 +83,11 @@ pub(super) fn close_region(
     let signature = Signature {
         params: input_registers
             .iter()
-            .map(|&register| function.registers[register as usize])
+            .map(|&register| function.registers[register.to_usize()])
             .collect(),
         returns: output_registers
             .iter()
-            .map(|&register| function.registers[register as usize])
+            .map(|&register| function.registers[register.to_usize()])
             .collect(),
     };
     let terminator = match source.terminator {

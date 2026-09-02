@@ -69,10 +69,23 @@ pub const SCRATCH: u8 = 20;
 /// step here that needs a second register of its own.
 pub const SECOND: u8 = 21;
 
+/// The byte one decimal digit is spelled from.
+///
+/// ASCII `0`, which every digit `0..10` is added to, because the sink spells
+/// a number into bytes rather than through a formatter that would allocate.
+pub(crate) const ASCII_DIGIT_ZERO: u8 = b'0';
+
 /// How deep one instruction inside a procedure is indented.
 ///
 /// One level, which is what an assembler reads as the body of a label.
 pub(crate) const BODY: u32 = 1;
+
+/// The base every number the sink spells is spelled in.
+///
+/// Ten, because the assembly this machine writes states its immediates and
+/// its register numbers in decimal, so the sink has one radix and never takes
+/// it as an argument.
+pub(crate) const DECIMAL_RADIX: u64 = 10;
 
 /// How many characters the widest number the sink spells takes.
 ///

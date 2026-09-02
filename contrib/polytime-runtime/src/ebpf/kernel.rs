@@ -279,13 +279,13 @@ mod build_contract_tests {
             }
             let mut attribute = [0_u8; BPF_ATTRIBUTE_BYTES];
             let mut log = vec![0_u8; VERIFIER_LOG_BYTES];
-            write_u32(&mut attribute, 0, program_type(kind));
-            write_u32(&mut attribute, 4, (code.len() / 8) as u32);
-            write_u64(&mut attribute, 8, code.as_ptr() as usize as u64);
-            write_u64(&mut attribute, 16, LICENSE.as_ptr() as usize as u64);
-            write_u32(&mut attribute, 24, 1);
-            write_u32(&mut attribute, 28, log.len() as u32);
-            write_u64(&mut attribute, 32, log.as_mut_ptr() as usize as u64);
+            if fill_load_attribute(&mut attribute, kind, code, &mut log)
+                .is_none()
+            {
+                return Err(LoadFailure {
+                    verifier_rejected: false,
+                });
+            }
             let descriptor = unsafe {
                 syscall3(
                     SYS_BPF,
@@ -308,12 +308,13 @@ mod build_contract_tests {
             let input = [0_u8; 64];
             let mut output = [0_u8; 64];
             let mut attribute = [0_u8; BPF_ATTRIBUTE_BYTES];
-            write_u32(&mut attribute, 0, descriptor as u32);
-            write_u32(&mut attribute, 8, input.len() as u32);
-            write_u32(&mut attribute, 12, output.len() as u32);
-            write_u64(&mut attribute, 16, input.as_ptr() as usize as u64);
-            write_u64(&mut attribute, 24, output.as_mut_ptr() as usize as u64);
-            write_u32(&mut attribute, 32, 1);
+            fill_run_attribute(
+                &mut attribute,
+                descriptor,
+                &input,
+                &mut output,
+            )
+            .ok_or(())?;
             let result = unsafe {
                 syscall3(
                     SYS_BPF,
@@ -322,7 +323,51 @@ mod build_contract_tests {
                     attribute.len(),
                 )
             };
-            (result == 0).then(|| read_u32(&attribute, 4)).ok_or(())
+            (result == 0)
+                .then(|| read_u32(&attribute, 4))
+                .flatten()
+                .ok_or(())
+        }
+
+        /// Fills the load attribute block the `BPF_PROG_LOAD` call reads.
+        ///
+        /// Answers `None` where the block is narrower than the fields the
+        /// loader names, or where a length outruns the `u32` the kernel
+        /// reads it as. Both are refusals of this loader rather than of the
+        /// program, which is why the caller reports them as infrastructure
+        /// and not as a verifier rejection.
+        fn fill_load_attribute(
+            attribute: &mut [u8],
+            kind: EbpfProgramKind,
+            code: &[u8],
+            log: &mut [u8],
+        ) -> Option<()> {
+            write_u32(attribute, 0, program_type(kind))?;
+            write_u32(attribute, 4, u32::try_from(code.len() / 8).ok()?)?;
+            write_u64(attribute, 8, code.as_ptr() as usize as u64)?;
+            write_u64(attribute, 16, LICENSE.as_ptr() as usize as u64)?;
+            write_u32(attribute, 24, 1)?;
+            write_u32(attribute, 28, u32::try_from(log.len()).ok()?)?;
+            write_u64(attribute, 32, log.as_mut_ptr() as usize as u64)?;
+            Some(())
+        }
+
+        /// Fills the run attribute block the `BPF_PROG_TEST_RUN` call reads.
+        ///
+        /// Answers `None` on the same terms as [`fill_load_attribute`].
+        fn fill_run_attribute(
+            attribute: &mut [u8],
+            descriptor: i32,
+            input: &[u8],
+            output: &mut [u8],
+        ) -> Option<()> {
+            write_u32(attribute, 0, descriptor as u32)?;
+            write_u32(attribute, 8, u32::try_from(input.len()).ok()?)?;
+            write_u32(attribute, 12, u32::try_from(output.len()).ok()?)?;
+            write_u64(attribute, 16, input.as_ptr() as usize as u64)?;
+            write_u64(attribute, 24, output.as_mut_ptr() as usize as u64)?;
+            write_u32(attribute, 32, 1)?;
+            Some(())
         }
 
         const fn program_type(kind: EbpfProgramKind) -> u32 {
@@ -332,19 +377,49 @@ mod build_contract_tests {
             }
         }
 
+        /// Writes one little-endian `u32` field of an attribute block.
+        ///
+        /// Answers `None` where the block does not reach the field, so a
+        /// block sized for an older kernel's structure is refused rather than
+        /// partly filled.
         #[inline]
-        fn write_u32(buffer: &mut [u8], offset: usize, value: u32) {
-            buffer[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        fn write_u32(
+            buffer: &mut [u8],
+            offset: usize,
+            value: u32,
+        ) -> Option<()> {
+            let end = offset.checked_add(4)?;
+            buffer
+                .get_mut(offset..end)?
+                .copy_from_slice(&value.to_le_bytes());
+            Some(())
         }
 
+        /// Writes one little-endian `u64` field of an attribute block.
+        ///
+        /// Answers `None` on the same terms as [`write_u32`].
         #[inline]
-        fn write_u64(buffer: &mut [u8], offset: usize, value: u64) {
-            buffer[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        fn write_u64(
+            buffer: &mut [u8],
+            offset: usize,
+            value: u64,
+        ) -> Option<()> {
+            let end = offset.checked_add(8)?;
+            buffer
+                .get_mut(offset..end)?
+                .copy_from_slice(&value.to_le_bytes());
+            Some(())
         }
 
+        /// Reads one little-endian `u32` field back out of an attribute block.
+        ///
+        /// Answers `None` on the same terms as [`write_u32`].
         #[inline]
-        fn read_u32(buffer: &[u8], offset: usize) -> u32 {
-            u32::from_le_bytes(buffer[offset..offset + 4].try_into().unwrap())
+        fn read_u32(buffer: &[u8], offset: usize) -> Option<u32> {
+            let end = offset.checked_add(4)?;
+            let field: [u8; 4] =
+                buffer.get(offset..end).and_then(|f| f.try_into().ok())?;
+            Some(u32::from_le_bytes(field))
         }
 
         #[inline]

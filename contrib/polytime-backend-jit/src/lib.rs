@@ -40,7 +40,7 @@ pub use ::polytime_core::{
     capability::Capabilities,
     machine::Machine,
     placement::{Placed, Placement},
-    plugin::{Guard, Plugin, Refusal},
+    plugin::{Guard, Refusal},
 };
 use ::wasm_direct_core::error::bail;
 
@@ -77,7 +77,7 @@ impl JitBackend {
     }
 
     /// Opens every record `reach` names, and answers how many that was.
-    fn walk<const REGISTERS: usize, M, P, G>(
+    fn walk<M, G>(
         &self,
         bodies: &Bodies,
         reach: Reach,
@@ -85,9 +85,8 @@ impl JitBackend {
         machine: &mut M,
     ) -> Result<usize>
     where
-        M: Machine<REGISTERS> + ?Sized,
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        M: Machine + ?Sized,
+        G: Guard + ?Sized,
     {
         let entry = bodies.entry();
         let mut scratch = Vec::new();
@@ -129,7 +128,7 @@ impl JitBackend {
     /// them -- so it travels beside the plugin's own verdict rather than in
     /// place of it, and a policy that cannot tell them apart cannot be
     /// written.
-    fn spread<const REGISTERS: usize, P, G, L, M>(
+    fn spread<P, G, L, M>(
         &self,
         program: &P,
         bodies: &Bodies,
@@ -141,9 +140,9 @@ impl JitBackend {
     ) -> Result<usize>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
         L: Placement + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        M: Machine + ?Sized,
     {
         let offers: Vec<Capabilities> = machines
             .iter()
@@ -203,7 +202,7 @@ impl JitBackend {
     }
 }
 
-impl<const REGISTERS: usize> Backend<REGISTERS> for JitBackend {
+impl Backend for JitBackend {
     /// Names how this backend reaches a body, not what it reaches it on.
     #[inline]
     fn name(&self) -> &str {
@@ -221,7 +220,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for JitBackend {
         skip(self, program, plugin, capabilities),
         err(Display),
     ))]
-    fn extent<P, G>(
+    fn extent<G>(
         &self,
         program: &[u8],
         reach: Reach,
@@ -229,12 +228,11 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for JitBackend {
         capabilities: &Capabilities,
     ) -> Result<Extent>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         let mut metrics = Metrics::default();
         let bodies = shape(program, &self.options.shape, &mut metrics)?;
-        let mut counting = Counting::<REGISTERS>::new(*capabilities);
+        let mut counting = Counting::new(*capabilities);
         self.walk(&bodies, reach, plugin, &mut counting)?;
         Ok(Extent {
             records: counting.records(),
@@ -251,7 +249,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for JitBackend {
         skip(self, program, plugin, machine),
         err(Display),
     ))]
-    fn reach<P, G, M>(
+    fn reach<G, M>(
         &self,
         program: &[u8],
         reach: Reach,
@@ -259,9 +257,8 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for JitBackend {
         machine: &mut M,
     ) -> Result<usize>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
         let mut metrics = Metrics::default();
         let bodies = shape(program, &self.options.shape, &mut metrics)?;
@@ -285,11 +282,11 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for JitBackend {
     ) -> Result<Extent>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         let mut metrics = Metrics::default();
         let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;
-        let mut counting = Counting::<REGISTERS>::new(*capabilities);
+        let mut counting = Counting::new(*capabilities);
         self.walk(&bodies, reach, plugin, &mut counting)?;
         Ok(Extent {
             records: counting.records(),
@@ -321,8 +318,8 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for JitBackend {
     ) -> Result<usize>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
         let mut metrics = Metrics::default();
         let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;
@@ -348,9 +345,9 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for JitBackend {
     ) -> Result<usize>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
         L: Placement + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        M: Machine + ?Sized,
     {
         let mut metrics = Metrics::default();
         let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;

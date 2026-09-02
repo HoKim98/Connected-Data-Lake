@@ -24,11 +24,11 @@
 //! read of a guest register inside one run cost nothing.
 
 use ::polyasm_format::executable::Opcode;
-use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
+use ::polytime_core::{Result, capability::Capabilities, environment::Environment, machine::Machine};
 use ::wasm_direct_core::error::{bail, error};
 
 use crate::{
-    consts::{FLOOR, NOBODY},
+    consts::FLOOR,
     encode::{Assembler, Condition, Entry, HELD, Kind, SCRATCH, Width},
     options::NativeMachineOptions,
 };
@@ -102,13 +102,26 @@ pub fn comparison(opcode: Opcode) -> Option<(Condition, bool, bool)> {
     })
 }
 
+/// One guest register a host register is currently standing for.
+///
+/// The two facts travel together because neither means anything without the
+/// other: a slot that holds nothing has nothing to write back, so the whole
+/// pair is one [`Option`] rather than a value beside a flag.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+struct Held {
+    /// Whether the host register was written since it was loaded.
+    dirty: bool,
+
+    /// The guest register the host register stands for.
+    guest: u8,
+}
+
 /// The host registers a guest register is held in, while a run lasts.
 #[derive(Copy, Clone, Debug)]
 struct Cache {
-    guest: [u16; HELD.len()],
-    dirty: [bool; HELD.len()],
     held: usize,
     next: usize,
+    slots: [Option<Held>; HELD.len()],
 }
 
 impl Cache {
@@ -123,8 +136,6 @@ impl Cache {
     /// not a request this code could grant.
     const fn new(held: usize) -> Self {
         Self {
-            guest: [NOBODY; HELD.len()],
-            dirty: [false; HELD.len()],
             held: if held < FLOOR {
                 FLOOR
             } else if held > HELD.len() {
@@ -133,7 +144,25 @@ impl Cache {
                 held
             },
             next: 0,
+            slots: [None; HELD.len()],
         }
+    }
+
+    /// Answers the host register one cache slot stands for.
+    ///
+    /// The table is a fixed array and every slot this cache names is inside
+    /// it, so a slot past its end is a refusal rather than a trap.
+    fn host(slot: usize) -> Result<u8> {
+        HELD.get(slot)
+            .copied()
+            .ok_or_else(|| error!(StorageFull, "no host register holds {slot}"))
+    }
+
+    /// Answers one cache slot for writing.
+    fn slot_mut(&mut self, slot: usize) -> Result<&mut Option<Held>> {
+        self.slots
+            .get_mut(slot)
+            .ok_or_else(|| error!(StorageFull, "this cache has no slot {slot}"))
     }
 
     /// Finds which host register currently holds a guest register.
@@ -146,9 +175,10 @@ impl Cache {
     /// capabilities excluded are never found and therefore never allocated.
     #[inline]
     fn slot_of(&self, guest: u8) -> Option<usize> {
-        self.guest[..self.held]
+        self.slots
+            .get(..self.held)?
             .iter()
-            .position(|held| *held == u16::from(guest))
+            .position(|slot| slot.is_some_and(|held| held.guest == guest))
     }
 
     /// Finds a slot for a guest register, evicting one if it must.
@@ -169,22 +199,25 @@ impl Cache {
         assembler: &mut Assembler<'_>,
     ) -> Result<usize> {
         let free = (0..self.held).find(|slot| {
-            self.guest[*slot] == NOBODY && pinned & (1 << slot) == 0
+            self.slots.get(*slot).is_some_and(Option::is_none)
+                && pinned & (1 << slot) == 0
         });
         if let Some(slot) = free {
             return Ok(slot);
         }
         for _ in 0..self.held {
             let slot = self.next % self.held;
-            self.next = (self.next + 1) % self.held;
+            self.next = self.next.wrapping_add(1) % self.held;
             if pinned & (1 << slot) != 0 {
                 continue;
             }
-            if self.dirty[slot] && self.guest[slot] != NOBODY {
-                assembler.file_store(HELD[slot], self.guest[slot] as u8)?;
+            let host = Self::host(slot)?;
+            let taken = self.slot_mut(slot)?.take();
+            if let Some(held) = taken
+                && held.dirty
+            {
+                assembler.file_store(host, held.guest)?;
             }
-            self.guest[slot] = NOBODY;
-            self.dirty[slot] = false;
             return Ok(slot);
         }
         bail!(StorageFull, "every held register is pinned at once")
@@ -205,13 +238,16 @@ impl Cache {
         assembler: &mut Assembler<'_>,
     ) -> Result<(u8, u32)> {
         if let Some(slot) = self.slot_of(guest) {
-            return Ok((HELD[slot], 1 << slot));
+            return Ok((Self::host(slot)?, 1 << slot));
         }
         let slot = self.allocate(pinned, assembler)?;
-        assembler.file_load(HELD[slot], guest)?;
-        self.guest[slot] = u16::from(guest);
-        self.dirty[slot] = false;
-        Ok((HELD[slot], 1 << slot))
+        let host = Self::host(slot)?;
+        assembler.file_load(host, guest)?;
+        *self.slot_mut(slot)? = Some(Held {
+            dirty: false,
+            guest,
+        });
+        Ok((host, 1 << slot))
     }
 
     /// Gets a host register to write a guest register into.
@@ -225,14 +261,12 @@ impl Cache {
         pinned: u32,
         assembler: &mut Assembler<'_>,
     ) -> Result<u8> {
-        if let Some(slot) = self.slot_of(guest) {
-            self.dirty[slot] = true;
-            return Ok(HELD[slot]);
-        }
-        let slot = self.allocate(pinned, assembler)?;
-        self.guest[slot] = u16::from(guest);
-        self.dirty[slot] = true;
-        Ok(HELD[slot])
+        let slot = match self.slot_of(guest) {
+            Some(slot) => slot,
+            None => self.allocate(pinned, assembler)?,
+        };
+        *self.slot_mut(slot)? = Some(Held { dirty: true, guest });
+        Self::host(slot)
     }
 
     /// Writes every dirty slot back to the register file and empties the cache.
@@ -246,11 +280,12 @@ impl Cache {
     /// register pays nothing at the spill.
     fn spill(&mut self, assembler: &mut Assembler<'_>) -> Result<()> {
         for (slot, host) in HELD.iter().enumerate().take(self.held) {
-            if self.dirty[slot] && self.guest[slot] != NOBODY {
-                assembler.file_store(*host, self.guest[slot] as u8)?;
+            let taken = self.slots.get_mut(slot).and_then(Option::take);
+            if let Some(held) = taken
+                && held.dirty
+            {
+                assembler.file_store(*host, held.guest)?;
             }
-            self.guest[slot] = NOBODY;
-            self.dirty[slot] = false;
         }
         Ok(())
     }
@@ -372,7 +407,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
     /// Answers every record that was emitted.
     #[inline]
     pub fn placed(&self) -> &[Placed] {
-        &self.placed[..self.placed_len]
+        self.placed.get(..self.placed_len).unwrap_or_default()
     }
 
     /// Answers where one record was placed.
@@ -409,10 +444,15 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
     ))]
     pub fn link(&mut self) -> Result<usize> {
         for index in 0..self.pending_len {
-            let pending = self.pending[index];
-            let Some(placed) = self.placed[..self.placed_len]
-                .iter()
-                .find(|placed| placed.record == pending.record)
+            let Some(pending) = self.pending.get(index).copied() else {
+                bail!(NotFound, "the pending table has no entry {index}")
+            };
+            let Some(placed) = self
+                .placed
+                .get(..self.placed_len)
+                .and_then(|placed| {
+                    placed.iter().find(|placed| placed.record == pending.record)
+                })
             else {
                 bail!(
                     NotFound,
@@ -420,7 +460,12 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
                 )
             };
             let target = i64::from(placed.code);
-            let entry = self.assembler.map()[pending.entry as usize];
+            let Some(entry) = usize::try_from(pending.entry)
+                .ok()
+                .and_then(|entry| self.assembler.map().get(entry).copied())
+            else {
+                bail!(NotFound, "a body enters through no written instruction")
+            };
             let after = i64::from(entry.offset) + i64::from(entry.length);
             let Ok(distance) = i32::try_from(target - after) else {
                 bail!(InvalidData, "a body reaches further than a call can")
@@ -477,7 +522,7 @@ impl<'a, const REGISTERS: usize> NativeMachine<'a, REGISTERS> {
     }
 }
 
-impl<const REGISTERS: usize> Machine<REGISTERS>
+impl<const REGISTERS: usize> Environment
     for NativeMachine<'_, REGISTERS>
 {
     /// Answers what the caller declared when the machine was built.
@@ -503,7 +548,7 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
     /// registers only within a step run, and the file is where they live
     /// between.
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -539,6 +584,17 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
             "a host call is reached through the file, not through this"
         )
     }
+}
+
+impl<const REGISTERS: usize> Machine
+    for NativeMachine<'_, REGISTERS>
+{
+    /// The width of the register file this machine holds.
+    ///
+    /// The machine's own parameter, so the file it hands out through
+    /// [`Environment::registers`] and the width stated here are one value
+    /// and cannot drift apart.
+    const REGISTERS: usize = REGISTERS;
 
     /// Begins a body, recording where its code and map start.
     ///
@@ -585,7 +641,12 @@ impl<const REGISTERS: usize> Machine<REGISTERS>
             bail!(InvalidInput, "a record closed with none open")
         };
         for index in map..self.assembler.entries() {
-            let entry = self.assembler.map()[index as usize];
+            let Some(entry) = usize::try_from(index)
+                .ok()
+                .and_then(|index| self.assembler.map().get(index).copied())
+            else {
+                bail!(NotFound, "a record ends past what was written")
+            };
             if !matches!(entry.kind, Kind::Branch | Kind::Jump) {
                 continue;
             }

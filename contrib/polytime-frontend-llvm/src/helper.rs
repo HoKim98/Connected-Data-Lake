@@ -8,9 +8,10 @@
 
 use ::polyasm_format::executable::Opcode;
 use ::polytime_core::Result;
+use ::polytime_machine_polyasm::Body;
 use ::wasm_direct_core::error::bail;
 
-use crate::{emit::Body, options::LlvmFrontendOptions};
+use crate::options::LlvmFrontendOptions;
 
 /// The four bulk memory operations a PolyASM image may define for itself.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

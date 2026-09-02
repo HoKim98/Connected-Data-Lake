@@ -17,6 +17,7 @@ use crate::{
         Terminator, UnaryOperator, ValueType,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 #[test]
 fn emits_import_free_fixed_memory_module() {
@@ -401,7 +402,7 @@ fn emits_import_free_internal_syscall_metadata() {
         let (len, encoded) = read_u32_leb(&bytes[offset..]);
         offset += encoded;
         assert_ne!(section, 2, "syscalls must not become Wasm imports");
-        offset += len as usize;
+        offset += len.to_usize();
     }
     validate_with_wasm_tools(&bytes);
 }
@@ -480,7 +481,7 @@ fn section_ids(bytes: &[u8]) -> Vec<u8> {
         output.push(bytes[offset]);
         offset += 1;
         let (length, encoded) = read_u32_leb(&bytes[offset..]);
-        offset += encoded + length as usize;
+        offset += encoded + length.to_usize();
         assert!(offset <= bytes.len(), "Wasm section exceeds artifact");
     }
     output

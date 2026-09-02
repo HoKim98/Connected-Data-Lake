@@ -3,10 +3,14 @@ use core::{
     marker::{Destruct, PhantomData},
 };
 
-use crate::property::{
-    Always, Architecture, ClockDelta, ClockEq, ClockOrd, ClockSchedule,
-    CompilerEvidence, CompilerStaticClockEvidence, Proof, StaticClock,
-    StaticClockArchitecture, StaticClockProof, compare_schedules,
+use crate::{
+    error::{Error, ErrorKind},
+    property::{
+        Always, Architecture, ClockDelta, ClockEq, ClockOrd, ClockSchedule,
+        CompilerEvidence, CompilerStaticClockEvidence, Proof, StaticClock,
+        StaticClockArchitecture, StaticClockProof, compare_schedules,
+    },
+    result::Result,
 };
 
 /// A runtime observation of `ticks / clock_hz` seconds.
@@ -425,7 +429,13 @@ where
 /// The PolyASM compiler erases this marker and emits one direct call edge to
 /// the selected body; the rejected body is never lowered. An ordinary Rust
 /// target has no authoritative normalized timing graph, so reaching this
-/// marker there panics instead of guessing.
+/// marker there answers `InvalidProof` rather than guessing -- the selection
+/// is the compiler's to make, and a target that cannot make it says so.
+///
+/// # Errors
+///
+/// Answers `Err` on every target but PolyASM, where no authoritative
+/// normalized timing graph exists to select by.
 #[cfg_attr(
     target_abi = "polyasm",
     rustc_diagnostic_item = "polyasm_invoke_static_faster_on"
@@ -434,7 +444,7 @@ where
 pub fn invoke_static_faster_on<Lhs, Rhs, Arch, Output>(
     _lhs: Lhs,
     _rhs: Rhs,
-) -> Output
+) -> Result<Output>
 where
     Lhs: FnOnce() -> Output + Always<StaticClock, Arch>,
     Rhs: FnOnce() -> Output + Always<StaticClock, Arch>,
@@ -445,9 +455,7 @@ where
             loop {}
         },
         _ => {
-            panic!(
-                "invoke_static_faster_on requires compiler-owned PolyASM timing selection"
-            )
+            Err(Error::module(ErrorKind::InvalidProof))
         }
     }
 }
@@ -670,16 +678,18 @@ mod tests {
 
     /// On a host without PolyASM's own timing, the selection must fail closed
     /// rather than pick a side. A guess here would be a placement decision made
-    /// with no evidence behind it, which is worse than refusing -- so the panic
-    /// is the specified behaviour and the test pins its message.
+    /// with no evidence behind it, which is worse than refusing -- so the
+    /// refusal is the specified behaviour and the test pins the kind it
+    /// answers.
     #[test]
-    #[should_panic(
-        expected = "invoke_static_faster_on requires compiler-owned PolyASM timing selection"
-    )]
     fn architecture_relative_selection_never_guesses_on_an_ordinary_host() {
-        let _ = invoke_static_faster_on::<_, _, arch::Current, _>(
+        let answer = invoke_static_faster_on::<_, _, arch::Current, _>(
             fast_value as fn() -> u32,
             slow_value as fn() -> u32,
+        );
+        assert_eq!(
+            answer.expect_err("an ordinary host cannot select").kind(),
+            ErrorKind::InvalidProof,
         );
     }
 

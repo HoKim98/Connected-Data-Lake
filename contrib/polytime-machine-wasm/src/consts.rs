@@ -12,6 +12,16 @@
 //! reads comes from `polyasm-format`, which is where the bytecode
 //! specification lives.
 
+/// How the interpreted placement is spelled in a foreign-call handshake.
+///
+/// The seam import takes two `i32`s, so the machine the callee was placed on
+/// has to be a number by the time it is written, and a record the placement
+/// left to the runtime has no machine index to carry. `u32::MAX` is that
+/// spelling. It is the **encoding's** and stops here: the trait carries a
+/// [`::polytime_core::placement::Placed`], and this is the one line that
+/// turns the interpreted variant into the number the import reads.
+pub const FOREIGN_INTERPRETED: u32 = u32::MAX;
+
 /// How wide an address a module is written against by default.
 ///
 /// Thirty-two, which is `wasm32`: the architecture every engine carries, and

@@ -1,11 +1,12 @@
 use core::ops::{Add, Div, Mul, Neg, Sub};
 
 use super::{
-    ErrorKind, FixedMemory, Instruction, PortableHost, Result, secondary_index,
+    ErrorKind, FixedMemory, Instruction, PortableHost, Result,
     state::{Machine, failure},
 };
 use crate::consts::{
-    CONVERSIONS, FIRST_INTEGER_FROM_FLOAT, FIRST_SATURATING_FROM_FLOAT,
+    CONVERSIONS, FIRST_DOUBLE_COMPARE, FIRST_INTEGER_FROM_FLOAT,
+    FIRST_SATURATING_FROM_FLOAT, FIRST_SINGLE_COMPARE,
 };
 
 impl<M, H> Machine<'_, M, H>
@@ -18,13 +19,17 @@ where
     /// Every operand is a float-bank slot but the ones the opcode itself
     /// names in the integer bank, and an `f32` occupies a slot's low half,
     /// exactly where a single-precision load and constant leave one.
+    ///
+    /// The four comparison orderings repeat once per width, so the width
+    /// chooses the bank and the distance from that width's first ordinal
+    /// chooses the ordering.
     pub(super) fn float(
         &mut self,
+        operation: u32,
         instruction: &Instruction,
         function: u32,
     ) -> Result<()> {
         let [dst, src1, src2, src3, ..] = instruction.regs;
-        let operation = secondary_index(instruction.opcode).unwrap();
         match operation {
             42 => self.set_float_bits64(dst, self.float_bits64(src1)),
             44 => self.set32(dst, self.float_bits32(src1)),
@@ -34,21 +39,26 @@ where
             48 => self.set_float_bits32(dst, instruction.aux),
             49 => self.set_float_bits64(dst, instruction.immediate as u64),
             50..=57 => {
-                // The four orderings repeat once per width, so the width
-                // chooses the bank and the remainder chooses the ordering.
-                let ordered = if operation < 54 {
+                let ordered = if operation < FIRST_DOUBLE_COMPARE {
                     compare(
-                        operation - 50,
+                        operation.wrapping_sub(FIRST_SINGLE_COMPARE),
                         self.float32(src1),
                         self.float32(src2),
                     )
                 } else {
                     compare(
-                        operation - 54,
+                        operation.wrapping_sub(FIRST_DOUBLE_COMPARE),
                         self.float64(src1),
                         self.float64(src2),
                     )
-                };
+                }
+                .ok_or_else(|| {
+                    failure(
+                        ErrorKind::UnsupportedInstruction,
+                        function,
+                        instruction.pc,
+                    )
+                })?;
                 self.set32(dst, u32::from(ordered));
             }
             58 => {
@@ -69,7 +79,9 @@ where
             67 => self.set_float64(dst, f64::from(self.get32(src1))),
             68 => self.set_float64(dst, self.get64(src1) as i64 as f64),
             69 => self.set_float64(dst, self.get64(src1) as f64),
-            70..=85 => self.integer_from_float(instruction, function)?,
+            70..=85 => {
+                self.integer_from_float(operation, instruction, function)?
+            }
             86 => self.binary32(instruction, f32::copysign),
             87 => self.binary64(instruction, f64::copysign),
             88 => self.binary32(instruction, Add::add),
@@ -98,7 +110,13 @@ where
             126 => self.unary64(instruction, Float::sqrt),
             127 => self.unary64(instruction, Neg::neg),
             128 => self.unary64(instruction, f64::abs),
-            _ => unreachable!(),
+            _ => {
+                return Err(failure(
+                    ErrorKind::UnsupportedInstruction,
+                    function,
+                    instruction.pc,
+                ));
+            }
         }
         Ok(())
     }
@@ -110,13 +128,17 @@ where
     /// group, and the second group saturates exactly where the first traps.
     /// Every source widens to `f64` first, which is exact for an `f32` and
     /// lets one bound table decide both source widths.
+    ///
+    /// A NaN names no integer at all and a magnitude outside the bounds names
+    /// none of this width; both fail the one way, in the trapping group only.
     fn integer_from_float(
         &mut self,
+        operation: u32,
         instruction: &Instruction,
         function: u32,
     ) -> Result<()> {
-        let operation = secondary_index(instruction.opcode).unwrap();
-        let index = (operation - FIRST_INTEGER_FROM_FLOAT) % CONVERSIONS;
+        let index =
+            operation.wrapping_sub(FIRST_INTEGER_FROM_FLOAT) % CONVERSIONS;
         let signed = index.is_multiple_of(2);
         let wide = index >= CONVERSIONS / 2;
         let [dst, src, ..] = instruction.regs;
@@ -127,8 +149,6 @@ where
         };
         if operation < FIRST_SATURATING_FROM_FLOAT {
             let (low, high) = conversion_bounds(signed, wide);
-            // A NaN names no integer at all and a magnitude outside the
-            // bounds names none of this width; both fail the one way.
             if value.is_nan() || value.trunc() <= low || value.trunc() >= high {
                 return Err(failure(
                     ErrorKind::NumericOverflow,
@@ -216,17 +236,23 @@ const fn conversion_bounds(signed: bool, wide: bool) -> (f64, f64) {
     }
 }
 
-/// Answers one of the four orderings a float comparison opcode names.
-fn compare<T>(operation: u32, a: T, b: T) -> bool
+/// Answers one of the four orderings a float comparison opcode names, or
+/// nothing where the position names no ordering.
+///
+/// An `Option` rather than a fifth ordering: the caller derives the position
+/// from an ordinal its own dispatch has already bounded, so the absent answer
+/// is unreachable there, and saying so as absence keeps the decision with the
+/// caller that has the instruction to report.
+fn compare<T>(operation: u32, a: T, b: T) -> Option<bool>
 where
     T: PartialOrd,
 {
     match operation {
-        0 => a == b,
-        1 => a != b,
-        2 => a < b,
-        3 => a <= b,
-        _ => unreachable!(),
+        0 => Some(a == b),
+        1 => Some(a != b),
+        2 => Some(a < b),
+        3 => Some(a <= b),
+        _ => None,
     }
 }
 

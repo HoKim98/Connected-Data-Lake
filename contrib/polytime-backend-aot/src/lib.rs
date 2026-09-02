@@ -43,11 +43,15 @@ pub use ::polytime_core::{
     Result,
     backend::{Backend, Extent, Reach},
     capability::Capabilities,
-    machine::{Machine, NoopMachine},
+    environment::Environment,
+    machine::Machine,
     placement::{Placed as PlacedOn, Placement},
-    plugin::Plugin,
+    plugin::Guard,
 };
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{
+    error::bail,
+    primitive::{Primitive, ShortPrimitive},
+};
 
 /// The ahead-of-time backend over the generator it is built on.
 ///
@@ -55,10 +59,7 @@ use ::wasm_direct_core::error::bail;
 /// is the same generator's work, asked for every record instead of one.
 pub type AheadOfTime = AotBackend<JitBackend>;
 
-use self::{
-    object::Edge,
-    options::AotBackendOptions,
-};
+use self::{object::Edge, options::AotBackendOptions};
 
 /// The ahead-of-time implementation of the PolyASM-to-runnable boundary.
 ///
@@ -111,9 +112,15 @@ impl<J> AotBackend<J> {
             if function.linkage() == Linkage::Import {
                 continue;
             }
-            defined.push(record as u32);
+            let Some(ordinal) = u32::try_from_usize(record) else {
+                bail!(
+                    StorageFull,
+                    "the image names more records than an ordinal can count"
+                )
+            };
+            defined.push(ordinal);
         }
-        if defined.len() > self.options.record_capacity as usize {
+        if defined.len() > self.options.record_capacity.to_usize() {
             bail!(
                 StorageFull,
                 "the image names {} records and {} are allowed",
@@ -135,6 +142,12 @@ impl<J> AotBackend<J> {
             if function.linkage() == Linkage::Import {
                 continue;
             }
+            let Some(caller) = u32::try_from_usize(record) else {
+                bail!(
+                    StorageFull,
+                    "the image names more records than an ordinal can count"
+                )
+            };
             for relocation in function.relocations() {
                 let callee = match relocation.target() {
                     RelocationTarget::Function
@@ -149,7 +162,7 @@ impl<J> AotBackend<J> {
                     | RelocationTarget::FunctionOffset => continue,
                 };
                 edges.push(Edge {
-                    caller: record as u32,
+                    caller,
                     callee,
                     site: relocation.place_offset(),
                 });
@@ -187,9 +200,9 @@ impl<J> AotBackend<J> {
     }
 }
 
-impl<J, const REGISTERS: usize> Backend<REGISTERS> for AotBackend<J>
+impl<J> Backend for AotBackend<J>
 where
-    J: Backend<REGISTERS>,
+    J: Backend,
 {
     /// Names how this backend reaches a body, not what it reaches it on.
     #[inline]
@@ -202,7 +215,7 @@ where
     /// The sum over every record, because that is what the walk opens. The
     /// widest is a maximum rather than a sum: a caller sizing one record's
     /// scratch needs the largest body and not the total.
-    fn extent<P, G>(
+    fn extent<G>(
         &self,
         program: &[u8],
         reach: Reach,
@@ -210,8 +223,7 @@ where
         capabilities: &Capabilities,
     ) -> Result<Extent>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         let mut total = Extent::default();
         if !matches!(reach, Reach::Loaded) {
@@ -219,7 +231,7 @@ where
         }
         let image = decode_image(program)?;
         for record in self.defined(&image)? {
-            let extent = self.jit.extent::<P, G>(
+            let extent = self.jit.extent::<G>(
                 program,
                 Reach::Entered(record),
                 plugin,
@@ -228,7 +240,7 @@ where
             total.records = total.records.saturating_add(extent.records);
             total.directives =
                 total.directives.saturating_add(extent.directives);
-            total.widest = total.widest.max(extent.widest);
+            total.widest = Ord::max(total.widest, extent.widest);
         }
         Ok(total)
     }
@@ -240,7 +252,7 @@ where
     /// asymmetry is the definition of eagerness rather than an optimisation:
     /// a caller that enters a record after this ran finds a body already
     /// there.
-    fn reach<P, G, M>(
+    fn reach<G, M>(
         &self,
         program: &[u8],
         reach: Reach,
@@ -248,9 +260,8 @@ where
         machine: &mut M,
     ) -> Result<usize>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
         if !matches!(reach, Reach::Loaded) {
             return Ok(0);
@@ -258,7 +269,7 @@ where
         let image = decode_image(program)?;
         let mut opened = 0;
         for record in self.defined(&image)? {
-            opened += self.jit.reach::<P, G, M>(
+            opened += self.jit.reach::<G, M>(
                 program,
                 Reach::Entered(record),
                 plugin,
@@ -278,7 +289,7 @@ where
     ) -> Result<Extent>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         let mut total = Extent::default();
         if !matches!(reach, Reach::Loaded) {
@@ -294,7 +305,7 @@ where
             total.records = total.records.saturating_add(extent.records);
             total.directives =
                 total.directives.saturating_add(extent.directives);
-            total.widest = total.widest.max(extent.widest);
+            total.widest = Ord::max(total.widest, extent.widest);
         }
         Ok(total)
     }
@@ -313,8 +324,8 @@ where
     ) -> Result<usize>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
         if !matches!(reach, Reach::Loaded) {
             return Ok(0);
@@ -348,9 +359,9 @@ where
     ) -> Result<usize>
     where
         P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
         L: Placement + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        M: Machine + ?Sized,
     {
         if !matches!(reach, Reach::Loaded) {
             return Ok(0);
@@ -384,7 +395,7 @@ impl<J> AotBackend<J> {
             }
             ordinals.push(ordinal);
         }
-        if ordinals.len() > self.options.record_capacity as usize {
+        if ordinals.len() > self.options.record_capacity.to_usize() {
             bail!(
                 StorageFull,
                 "the program names {} records and {} are allowed",

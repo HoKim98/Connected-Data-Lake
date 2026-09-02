@@ -7,6 +7,7 @@ use alloc::{format, string::String, vec, vec::Vec};
 use crate::graph::{
     DebugProjection, DebugVariable, Function, Module, Register,
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 /// One function's verified structural register identifiers.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -43,7 +44,7 @@ impl RegisterNames {
                 candidate.register != selected.register
                     && candidate.name == selected.name
                     && uses
-                        .get(candidate.register as usize)
+                        .get(candidate.register.to_usize())
                         .is_some_and(|uses| covers(candidate, uses))
             });
             names[register] = Some(if collides {
@@ -143,19 +144,19 @@ fn register_uses(function: &Function) -> Vec<Vec<u32>> {
     for block in &function.blocks {
         for instruction in &block.instructions {
             instruction.visit_inputs(|register| {
-                if let Some(uses) = uses.get_mut(register as usize) {
+                if let Some(uses) = uses.get_mut(register.to_usize()) {
                     uses.push(pc);
                 }
             });
             instruction.visit_outputs(|register| {
-                if let Some(uses) = uses.get_mut(register as usize) {
+                if let Some(uses) = uses.get_mut(register.to_usize()) {
                     uses.push(pc);
                 }
             });
             pc += 1;
         }
         block.terminator.visit_inputs(|register| {
-            if let Some(uses) = uses.get_mut(register as usize) {
+            if let Some(uses) = uses.get_mut(register.to_usize()) {
                 uses.push(pc);
             }
         });

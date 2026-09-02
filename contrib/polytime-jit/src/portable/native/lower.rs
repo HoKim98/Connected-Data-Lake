@@ -40,6 +40,7 @@ use cranelift_codegen::{
     },
     isa::OwnedTargetIsa,
 };
+use ::wasm_direct_core::primitive::Primitive;
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use polyasm_format::executable::{AtomicOperation, Opcode, ScalarType};
 
@@ -1133,9 +1134,13 @@ impl<'a, G: Guard + ?Sized> Lowering<'a, G> {
                         *slot = value;
                     }
                 };
-            if let Some((local, _)) = displacing(opcode) {
+            if let Some((local, _)) = displacing(opcode)
+                && let Some(bytes) = local
+                    .try_to_usize()
+                    .and_then(|local| ACCESS_BYTES.get(local))
+                    .copied()
+            {
                 let base = read(regs[1], &state);
-                let bytes = ACCESS_BYTES[local as usize];
                 let key = match base {
                     Track::Slot(offset) => offset
                         .checked_add(instruction.immediate)
@@ -3828,8 +3833,13 @@ impl<'a, G: Guard + ?Sized> Lowering<'a, G> {
             // so taking `regs[0]` as the base would address a store through
             // the value it is writing.
             _ if displacing(instruction.opcode).is_some() => {
-                let (local, based) = displacing(instruction.opcode).unwrap();
-                let bytes = ACCESS_BYTES[local as usize];
+                let (local, based) = displacing(instruction.opcode)
+                    .ok_or_else(|| refused(self.record, pc))?;
+                let bytes = local
+                    .try_to_usize()
+                    .and_then(|local| ACCESS_BYTES.get(local))
+                    .copied()
+                    .ok_or_else(|| refused(self.record, pc))?;
                 // A `z` address refuses a null base before the displacement
                 // is even added: that is the addressing mode's own trap
                 // rather than a window check, and a base of zero displaced

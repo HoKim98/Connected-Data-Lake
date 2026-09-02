@@ -24,7 +24,6 @@
 
 pub mod analysis;
 mod consts;
-pub mod emit;
 mod global;
 pub mod helper;
 pub mod ir;
@@ -57,6 +56,7 @@ use ::polyasm_format::{
     syscall,
 };
 pub use ::polytime_core::{Result, frontend::Frontend};
+use ::polytime_machine_polyasm::Body;
 use ::polytime_portable::portable::abi::INTEGER_ARGUMENT_REGISTERS;
 use ::wasm_direct_core::error::bail;
 
@@ -393,7 +393,7 @@ impl LlvmFrontend {
                             ::tracing::warn!("stubbed {name}");
                             let _ = error;
                             let mut stub =
-                                emit::Body::new(self.options.operand_offset);
+                                Body::new(self.options.operand_offset);
                             stub.nullary(
                                 ::polyasm_format::executable::Opcode::Trap,
                             )?;
@@ -496,15 +496,16 @@ impl LlvmFrontend {
     /// Answers the record index the image is entered through.
     ///
     /// An image whose entry names nothing is emitted without one, which is what
-    /// a library of records is rather than an error.
-    fn entry(&self, index_of: &HashMap<String, u32>) -> u32 {
+    /// a library of records is rather than an error, so the answer is absent
+    /// rather than a reserved ordinal a reader could index the table by.
+    fn entry(&self, index_of: &HashMap<String, u32>) -> Option<u32> {
         if let Some(named) = index_of.get(&self.options.entry).copied() {
-            return named;
+            return Some(named);
         }
         if index_of.is_empty() {
-            return u32::MAX;
+            return None;
         }
-        FIRST_RECORD
+        Some(FIRST_RECORD)
     }
 }
 
@@ -518,8 +519,8 @@ impl Frontend for LlvmFrontend {
 
     #[inline]
     /// Names the language this frontend accepts.
-    fn language(&self) -> &str {
-        "llvm-ir"
+    fn language(&self) -> Option<&str> {
+        Some("llvm-ir")
     }
 
     #[cfg_attr(feature = "tracing", ::tracing::instrument(

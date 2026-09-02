@@ -14,7 +14,9 @@
 use ::polyasm_format::executable::{
     Instruction, InstructionRecord, InstructionStream, Opcode,
 };
-use ::polytime_core::{capability::Arch, machine::Machine};
+use ::polytime_core::{
+    capability::Arch, environment::Environment, machine::Machine,
+};
 use ::polytime_machine_polyasm::{
     Frame, PolyasmMachine, PolyasmMachineOptions,
 };

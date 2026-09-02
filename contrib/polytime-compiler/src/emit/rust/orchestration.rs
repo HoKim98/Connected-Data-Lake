@@ -15,6 +15,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{Function, Instruction, Module, ValueType},
 };
+use ::wasm_direct_core::primitive::ShortPrimitive;
 
 pub(super) fn emit_structural(
     module: &Module,
@@ -23,7 +24,7 @@ pub(super) fn emit_structural(
     if module.functions.is_empty() {
         return Err(Error::new(ErrorKind::EmptyModule));
     }
-    let memory_len = (module.memory_pages as usize)
+    let memory_len = (module.memory_pages.to_usize())
         .checked_mul(65_536)
         .ok_or(Error::new(ErrorKind::ArithmeticOverflow))?;
     let mut output = format!(
@@ -44,7 +45,7 @@ pub(super) fn emit_structural(
     for (function_index, function) in module.functions.iter().enumerate() {
         FunctionAnalyzer
             .analyze(function, AnalysisHints::default())
-            .map_err(|error| error.at_function(function_index as u32))?;
+            .map_err(|error| error.at_function_index(function_index))?;
         emit_function(
             module,
             &host_functions,
@@ -83,7 +84,7 @@ fn host_functions(module: &Module) -> Result<Vec<bool>> {
                     continue;
                 };
                 let callee = required
-                    .get(*function as usize)
+                    .get(function.to_usize())
                     .copied()
                     .ok_or(Error::new(ErrorKind::InvalidSignature))?;
                 if callee {
@@ -108,10 +109,10 @@ fn emit_entry(
         module.entry.ok_or(Error::new(ErrorKind::InvalidEntry))?;
     let function = module
         .functions
-        .get(function_index as usize)
+        .get(function_index.to_usize())
         .ok_or(Error::new(ErrorKind::InvalidEntry))?;
     let host = host_functions
-        .get(function_index as usize)
+        .get(function_index.to_usize())
         .copied()
         .ok_or(Error::new(ErrorKind::InvalidEntry))?;
     writeln!(output, "pub const POLYASM_ENTRY: u32 = {function_index};\n")
@@ -224,9 +225,9 @@ fn emit_function(
             )
             .map_err(|error| {
                 error
-                    .at_function(function_index as u32)
-                    .at_block(block_index as u32)
-                    .at_instruction(instruction_index as u32)
+                    .at_function_index(function_index)
+                    .at_block_index(block_index)
+                    .at_instruction_index(instruction_index)
             })?;
         }
         emit_terminator(&block.terminator, output)?;

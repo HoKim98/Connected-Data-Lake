@@ -149,7 +149,7 @@ impl Table {
         self.works
             .binary_search_by_key(&id, Work::id)
             .ok()
-            .map(|index| &self.works[index])
+            .and_then(|index| self.works.get(index))
     }
 
     /// Appends one work in strictly increasing numeric identity order.
@@ -206,7 +206,9 @@ pub fn encode(table: &Table) -> Result<Section> {
     writer.u32(table.heap_alloc);
     writer.u32(table.heap_dealloc);
     writer.u32(work_count);
-    debug_assert_eq!(writer.0.len(), WORK_TABLE_HEADER_SIZE);
+    if writer.0.len() != WORK_TABLE_HEADER_SIZE {
+        return Err(Error::module(ErrorKind::InvalidSection));
+    }
     for work in &table.works {
         let manifest_len = u32::try_from(work.manifest.len())
             .map_err(|_| Error::module(ErrorKind::LimitExceeded))?;
@@ -218,7 +220,9 @@ pub fn encode(table: &Table) -> Result<Section> {
         writer.u32(work.drop);
         writer.u32(work.dealloc);
         writer.u32(manifest_len);
-        debug_assert_eq!(writer.0.len() - start, WORK_HEADER_SIZE);
+        if writer.0.len().checked_sub(start) != Some(WORK_HEADER_SIZE) {
+            return Err(Error::module(ErrorKind::InvalidSection));
+        }
         writer.bytes(&work.manifest);
     }
     Ok(Section::standardized(

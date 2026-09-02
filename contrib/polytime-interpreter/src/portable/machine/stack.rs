@@ -1,7 +1,13 @@
+use ::polytime_portable::error::Error;
+use ::wasm_direct_core::primitive::U64Primitive;
+
 use super::{
     ErrorKind, FixedMemory, Instruction, PORTABLE_STACK_BASE,
     PORTABLE_STACK_BYTES, PortableHost, Result,
     state::{Machine, POINTER_BYTES, STACK_POINTER, failure},
+};
+use crate::consts::{
+    SAVED_REGISTERS, SAVED_REGISTER_BASE, SAVED_SLOT_BYTES,
 };
 
 impl<'a, M, H> Machine<'a, M, H>
@@ -20,7 +26,7 @@ where
     pub(super) fn push_frame(&mut self, function: u32, pc: u32) -> Result<()> {
         self.push(u64::from(self.lr), function, pc)?;
         self.push(self.fp, function, pc)?;
-        self.fp = self.registers[STACK_POINTER];
+        self.fp = self.stack_pointer(function, pc)?;
         Ok(())
     }
 
@@ -58,38 +64,50 @@ where
         let full = amount.checked_add((2 * POINTER_BYTES) as u64).ok_or_else(
             || failure(ErrorKind::NumericOverflow, function, instruction.pc),
         )?;
-        let old_sp = self.registers[STACK_POINTER];
+        let old_sp = self.stack_pointer(function, instruction.pc)?;
         let new_sp = old_sp.checked_sub(full).ok_or_else(|| {
             failure(ErrorKind::MemoryOutOfBounds, function, instruction.pc)
         })?;
         self.set_sp(new_sp, function, instruction.pc)?;
+        let link_slot = old_sp
+            .checked_sub(POINTER_BYTES.to_u64())
+            .ok_or_else(|| bounds(function, instruction.pc))?;
+        let frame_slot = link_slot
+            .checked_sub(POINTER_BYTES.to_u64())
+            .ok_or_else(|| bounds(function, instruction.pc))?;
         self.memory.store_little(
-            old_sp - POINTER_BYTES as u64,
+            link_slot,
             POINTER_BYTES,
             u64::from(self.lr),
             function,
             instruction.pc,
         )?;
         self.memory.store_little(
-            old_sp - (2 * POINTER_BYTES) as u64,
+            frame_slot,
             POINTER_BYTES,
             self.fp,
             function,
             instruction.pc,
         )?;
-        self.fp = new_sp + amount;
+        self.fp = new_sp
+            .checked_add(amount)
+            .ok_or_else(|| bounds(function, instruction.pc))?;
         let mut offset = amount;
-        for bit in 0..16 {
+        for bit in 0..SAVED_REGISTERS {
             if instruction.aux & (1 << bit) == 0 {
                 continue;
             }
-            offset = offset.checked_sub(8).ok_or_else(|| {
-                failure(ErrorKind::InvalidModule, function, instruction.pc)
-            })?;
+            offset = offset.checked_sub(SAVED_SLOT_BYTES.to_u64()).ok_or_else(
+                || failure(ErrorKind::InvalidModule, function, instruction.pc),
+            )?;
+            let slot = new_sp
+                .checked_add(offset)
+                .ok_or_else(|| bounds(function, instruction.pc))?;
+            let value = self.saved_register(bit, function, instruction.pc)?;
             self.memory.store_little(
-                new_sp + offset,
-                8,
-                self.registers[16 + bit],
+                slot,
+                SAVED_SLOT_BYTES,
+                value,
                 function,
                 instruction.pc,
             )?;
@@ -117,19 +135,24 @@ where
         function: u32,
     ) -> Result<()> {
         let mut offset = instruction.immediate as u64;
-        for bit in 0..16 {
+        for bit in 0..SAVED_REGISTERS {
             if instruction.aux & (1 << bit) == 0 {
                 continue;
             }
-            offset = offset.checked_sub(8).ok_or_else(|| {
-                failure(ErrorKind::InvalidModule, function, instruction.pc)
-            })?;
-            self.registers[16 + bit] = self.memory.load_little(
-                self.registers[STACK_POINTER] + offset,
-                8,
+            offset = offset.checked_sub(SAVED_SLOT_BYTES.to_u64()).ok_or_else(
+                || failure(ErrorKind::InvalidModule, function, instruction.pc),
+            )?;
+            let slot = self
+                .stack_pointer(function, instruction.pc)?
+                .checked_add(offset)
+                .ok_or_else(|| bounds(function, instruction.pc))?;
+            let value = self.memory.load_little(
+                slot,
+                SAVED_SLOT_BYTES,
                 function,
                 instruction.pc,
             )?;
+            self.set_saved_register(bit, value, function, instruction.pc)?;
         }
         self.pop_frame(function, instruction.pc)
     }
@@ -146,11 +169,10 @@ where
         function: u32,
         pc: u32,
     ) -> Result<()> {
-        let sp = self.registers[STACK_POINTER]
+        let sp = self
+            .stack_pointer(function, pc)?
             .checked_sub(u64::from(amount))
-            .ok_or_else(|| {
-                failure(ErrorKind::MemoryOutOfBounds, function, pc)
-            })?;
+            .ok_or_else(|| bounds(function, pc))?;
         self.set_sp(sp, function, pc)
     }
 
@@ -163,11 +185,10 @@ where
         function: u32,
         pc: u32,
     ) -> Result<()> {
-        let sp = self.registers[STACK_POINTER]
+        let sp = self
+            .stack_pointer(function, pc)?
             .checked_add(u64::from(amount))
-            .ok_or_else(|| {
-                failure(ErrorKind::MemoryOutOfBounds, function, pc)
-            })?;
+            .ok_or_else(|| bounds(function, pc))?;
         self.set_sp(sp, function, pc)
     }
 
@@ -178,9 +199,12 @@ where
     /// because [`Machine::set_sp`] refuses anything past the stack's top.
     #[inline]
     fn pop(&mut self, function: u32, pc: u32) -> Result<u64> {
-        let sp = self.registers[STACK_POINTER];
+        let sp = self.stack_pointer(function, pc)?;
         let value = self.memory.load_little(sp, POINTER_BYTES, function, pc)?;
-        self.set_sp(sp + POINTER_BYTES as u64, function, pc)?;
+        let next = sp
+            .checked_add(POINTER_BYTES.to_u64())
+            .ok_or_else(|| bounds(function, pc))?;
+        self.set_sp(next, function, pc)?;
         Ok(value)
     }
 
@@ -192,11 +216,10 @@ where
     /// pointer already lowered, which is safe because the slot is inside
     /// the stack and holds no live value.
     fn push(&mut self, value: u64, function: u32, pc: u32) -> Result<()> {
-        let sp = self.registers[STACK_POINTER]
-            .checked_sub(POINTER_BYTES as u64)
-            .ok_or_else(|| {
-                failure(ErrorKind::MemoryOutOfBounds, function, pc)
-            })?;
+        let sp = self
+            .stack_pointer(function, pc)?
+            .checked_sub(POINTER_BYTES.to_u64())
+            .ok_or_else(|| bounds(function, pc))?;
         self.set_sp(sp, function, pc)?;
         self.memory
             .store_little(sp, POINTER_BYTES, value, function, pc)
@@ -210,11 +233,70 @@ where
     /// its last slot -- excluding it would refuse the state the guest
     /// starts in.
     fn set_sp(&mut self, sp: u64, function: u32, pc: u32) -> Result<()> {
-        let end = PORTABLE_STACK_BASE + PORTABLE_STACK_BYTES as u64;
+        let end = PORTABLE_STACK_BASE
+            .checked_add(PORTABLE_STACK_BYTES.to_u64())
+            .ok_or_else(|| bounds(function, pc))?;
         if !(PORTABLE_STACK_BASE..=end).contains(&sp) {
-            return Err(failure(ErrorKind::MemoryOutOfBounds, function, pc));
+            return Err(bounds(function, pc));
         }
-        self.registers[STACK_POINTER] = sp;
+        let slot = self
+            .registers
+            .get_mut(STACK_POINTER)
+            .ok_or_else(|| bounds(function, pc))?;
+        *slot = sp;
         Ok(())
     }
+
+    /// Reads the guest stack pointer out of the register file.
+    ///
+    /// Every stack operation reads it through here rather than indexing the
+    /// bank, so the one place the pointer's slot is named is also the one
+    /// place a register file too short to hold it is refused.
+    #[inline]
+    fn stack_pointer(&self, function: u32, pc: u32) -> Result<u64> {
+        self.registers
+            .get(STACK_POINTER)
+            .copied()
+            .ok_or_else(|| bounds(function, pc))
+    }
+
+    /// Reads the callee-saved register one mask bit names.
+    ///
+    /// The saved set begins at [`SAVED_REGISTER_BASE`] and runs
+    /// [`SAVED_REGISTERS`] wide, so a bit's position and a register's name are
+    /// the same fact; resolving it here keeps that correspondence in one
+    /// place for the spill and the reload alike.
+    #[inline]
+    fn saved_register(&self, bit: usize, function: u32, pc: u32) -> Result<u64> {
+        SAVED_REGISTER_BASE
+            .checked_add(bit)
+            .and_then(|index| self.registers.get(index).copied())
+            .ok_or_else(|| failure(ErrorKind::InvalidModule, function, pc))
+    }
+
+    /// Writes that same register, resolved the same way.
+    #[inline]
+    fn set_saved_register(
+        &mut self,
+        bit: usize,
+        value: u64,
+        function: u32,
+        pc: u32,
+    ) -> Result<()> {
+        let slot = SAVED_REGISTER_BASE
+            .checked_add(bit)
+            .and_then(|index| self.registers.get_mut(index))
+            .ok_or_else(|| failure(ErrorKind::InvalidModule, function, pc))?;
+        *slot = value;
+        Ok(())
+    }
+}
+
+/// The refusal every stack operation raises when an address leaves the stack.
+///
+/// One helper rather than the same three-argument construction at a dozen
+/// call sites, so a bound that moves is reported the one way.
+#[inline]
+fn bounds(function: u32, pc: u32) -> Error {
+    failure(ErrorKind::MemoryOutOfBounds, function, pc)
 }

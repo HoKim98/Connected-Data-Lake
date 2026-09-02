@@ -1,49 +1,67 @@
 //! The half of a machine that is state rather than emission.
 //!
-//! [`crate::machine::Machine`] answers two different questions with one trait.
-//! Four of its methods are about a running guest -- the memory it addresses,
-//! the registers it holds, entering a body, and reaching the host -- and the
-//! rest are about writing instructions. A compiling backend needs both. An
-//! interpreting one needs only the first four, because it issues no directive
-//! at all: it reads a step and performs it.
+//! A machine answers two different questions. One half is a running guest --
+//! the memory it addresses, the registers it holds, entering a body, and
+//! reaching the host -- and the other half is writing instructions. This
+//! trait is the first half under its own name, and
+//! [`crate::machine::Machine`] is this trait plus the second.
 //!
-//! This trait is that half, named so that the claim can be checked rather than
-//! asserted. A backend written against [`Environment`] *cannot* emit, because
-//! there is no `emit_*` in scope for it to call, and a reader can see that
-//! from the signature instead of by auditing the body.
+//! A backend written against [`Environment`] *cannot* emit, because there is
+//! no `emit_*` in scope for it to call, and a reader sees that from the
+//! signature instead of by auditing the body. That is the whole reason the
+//! name exists: an interpreter reads a step and performs it, and the type it
+//! is handed says so.
 //!
-//! # Why it is a view and not a supertrait
+//! # Why this is the supertrait and not a view of `Machine`
 //!
-//! Every machine already implements the whole of
-//! [`crate::machine::Machine`], and splitting that trait in two would make
-//! every one of them two implementations for no gain to any of them. The
-//! blanket implementation below gives the narrower name to everything that has
-//! the wider one, at no cost and with nothing to keep in step by hand.
+//! The direction is `Machine: Environment` and not the reverse. A machine
+//! that only selected and finished would be a `&self` interface, and no
+//! signature on it could hand out linear memory; the state would then have
+//! nowhere to live and every implementor would have to be written twice. With
+//! the state as the supertrait, a machine is an environment that also emits,
+//! `capabilities` is declared here and inherited there -- declaring it on both
+//! would make every call site ambiguous -- and an interpreting backend names
+//! this trait alone.
 //!
-//! It follows that an interpreter takes its environment by generic parameter
-//! rather than as `&mut dyn Environment`: `dyn Machine` satisfies this trait,
-//! and one trait object does not coerce into another. `&mut M where M:
-//! Environment<REGISTERS> + ?Sized` is the spelling that accepts a
-//! `&mut dyn Machine` and an environment that is no machine at all, and it
-//! stays dynamic in the only sense that matters -- the caller chose the type.
+//! [`Environment::registers`] answers a slice rather than a fixed-size array
+//! because the width is a property of the machine and
+//! [`crate::machine::Machine::REGISTERS`] is the single statement of it. An
+//! environment that is no machine at all -- a stepper holding its own file --
+//! still answers the file it has, and a caller that needs the width asks the
+//! machine for it.
 
-use crate::{Result, capability::Capabilities, machine::Machine};
+use ::alloc::boxed::Box;
+
+use crate::{Result, capability::Capabilities};
 
 /// Where a guest's state lives while it runs.
-pub trait Environment<const REGISTERS: usize> {
+pub trait Environment {
     /// Answers what this environment can do.
+    ///
+    /// Declared here and nowhere else. A machine inherits it, so a backend
+    /// that reads capabilities before it walks asks the same method whether it
+    /// holds a machine or only an environment, and no call site has two
+    /// candidates to choose between.
     fn capabilities(&self) -> Capabilities;
 
     /// Answers the linear memory the guest addresses.
     fn linear(&mut self) -> &mut [u8];
 
     /// Answers the guest register file.
-    fn registers(&mut self) -> &mut [u64; REGISTERS];
+    ///
+    /// A slice, because the width is the machine's property and
+    /// [`crate::machine::Machine::REGISTERS`] is where it is stated. Spelling
+    /// it as an array here would put the same number in two places and let
+    /// them disagree.
+    fn registers(&mut self) -> &mut [u64];
 
     /// Enters one record and answers the status it returned.
     fn enter(&mut self, record: u32) -> Result<u32>;
 
     /// Answers the host call one guest syscall names.
+    ///
+    /// The answer is written into `answers` and its length returned, so an
+    /// environment without a heap can serve one.
     fn call(
         &mut self,
         ordinal: u32,
@@ -52,47 +70,88 @@ pub trait Environment<const REGISTERS: usize> {
     ) -> Result<usize>;
 }
 
-impl<const REGISTERS: usize, T> Environment<REGISTERS> for T
-where
-    T: Machine<REGISTERS> + ?Sized,
-{
-    /// Forwards to the machine's own answer.
-    ///
-    /// Spelled `Machine::capabilities(self)` rather than `self.capabilities()`
-    /// because the latter resolves back into this very implementation and
-    /// recurses forever. Every method below is written the same way for the
-    /// same reason.
+/// The environment that holds nothing.
+///
+/// The unit type is already the empty program, the identity of plugin
+/// chaining, the placement that moves nothing and the machine that emits
+/// nothing; it is this too, so a runtime assembled without an environment
+/// names `()` rather than asking with a `cfg` whether one exists.
+impl Environment for () {
+    /// The empty capability set, so a backend that reads capabilities before
+    /// walking finds nothing it may use and takes its most conservative path.
     #[inline]
     fn capabilities(&self) -> Capabilities {
-        Machine::capabilities(self)
+        Capabilities::default()
     }
 
-    /// Forwards to the machine's linear memory unchanged; the environment view
-    /// narrows what can be reached, never what it means.
+    /// A zero-length memory, so every guest address is out of bounds. A
+    /// nonempty buffer would let a guest's stores appear to succeed.
     #[inline]
     fn linear(&mut self) -> &mut [u8] {
-        Machine::linear(self)
+        &mut []
     }
 
-    /// Forwards to the machine's register file. `REGISTERS` matches by
-    /// construction, since the blanket implementation is parameterised on the
-    /// same constant the machine is.
+    /// An empty register file, which is the file of a machine whose
+    /// [`crate::machine::Machine::REGISTERS`] is zero.
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
-        Machine::registers(self)
+    fn registers(&mut self) -> &mut [u64] {
+        &mut []
     }
 
-    /// Forwards the entry. An interpreting backend reaches a body through this
-    /// rather than through the machine, which is what lets it be written
-    /// without `emit_*` in scope.
+    /// Answers status zero without running anything.
+    ///
+    /// This is the one place the absence of a machine is observable: a caller
+    /// that entered a record and got a success back has run no guest code.
+    #[inline]
+    fn enter(&mut self, _record: u32) -> Result<u32> {
+        Ok(0)
+    }
+
+    /// Writes no answers and reports a length of zero, since there is no host
+    /// behind this environment to have answered.
+    #[inline]
+    fn call(
+        &mut self,
+        _ordinal: u32,
+        _arguments: &[u64],
+        _answers: &mut [u64],
+    ) -> Result<usize> {
+        Ok(0)
+    }
+}
+
+/// An exclusive borrow is the environment it borrows.
+///
+/// This and the boxed implementation below are what keep `dyn` a means of
+/// storage rather than one of passing: a runtime holding unlike environments
+/// together stores them as trait objects and still hands each one on by
+/// generic parameter.
+impl<T: Environment + ?Sized> Environment for &mut T {
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn capabilities(&self) -> Capabilities {
+        (**self).capabilities()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn linear(&mut self) -> &mut [u8] {
+        (**self).linear()
+    }
+
+    /// Forwards to the value borrowed.
+    #[inline]
+    fn registers(&mut self) -> &mut [u64] {
+        (**self).registers()
+    }
+
+    /// Forwards to the value borrowed.
     #[inline]
     fn enter(&mut self, record: u32) -> Result<u32> {
-        Machine::enter(self, record)
+        (**self).enter(record)
     }
 
-    /// Forwards the host call, answers buffer and all, so an environment
-    /// inherits the machine's no-allocation contract rather than restating
-    /// it.
+    /// Forwards to the value borrowed.
     #[inline]
     fn call(
         &mut self,
@@ -100,6 +159,48 @@ where
         arguments: &[u64],
         answers: &mut [u64],
     ) -> Result<usize> {
-        Machine::call(self, ordinal, arguments, answers)
+        (**self).call(ordinal, arguments, answers)
+    }
+}
+
+/// An owned box is the environment it holds.
+///
+/// The other half of keeping `dyn` to storage: an environment chosen at run
+/// time is held as `Box<dyn Environment>` and still passed on by generic
+/// parameter.
+impl<T: Environment + ?Sized> Environment for Box<T> {
+    /// Forwards to the value held.
+    #[inline]
+    fn capabilities(&self) -> Capabilities {
+        (**self).capabilities()
+    }
+
+    /// Forwards to the value held.
+    #[inline]
+    fn linear(&mut self) -> &mut [u8] {
+        (**self).linear()
+    }
+
+    /// Forwards to the value held.
+    #[inline]
+    fn registers(&mut self) -> &mut [u64] {
+        (**self).registers()
+    }
+
+    /// Forwards to the value held.
+    #[inline]
+    fn enter(&mut self, record: u32) -> Result<u32> {
+        (**self).enter(record)
+    }
+
+    /// Forwards to the value held.
+    #[inline]
+    fn call(
+        &mut self,
+        ordinal: u32,
+        arguments: &[u64],
+        answers: &mut [u64],
+    ) -> Result<usize> {
+        (**self).call(ordinal, arguments, answers)
     }
 }

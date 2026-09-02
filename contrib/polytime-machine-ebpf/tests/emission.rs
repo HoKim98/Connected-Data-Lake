@@ -8,10 +8,14 @@
 //! the frame -- and nothing here names a harness or a workload.
 
 use ::polyasm_format::executable::Opcode;
-use ::polytime_core::capability::{Arch, Ground};
+use ::polytime_core::{
+    capability::{Arch, Ground},
+    environment::Environment,
+};
 use ::polytime_machine_ebpf::{
     BpfMachine, BpfMachineOptions, Insn, MAX_STACK_BYTES, Machine,
 };
+use ::wasm_direct_core::primitive::UnsignedPrimitive;
 
 /// A machine whose guest file leaves eBPF a register to stage in.
 type Narrow = BpfMachine<8, 256>;
@@ -62,7 +66,7 @@ fn writes_a_wide_constant_as_the_two_slots_the_kernel_reads() {
     let written = machine.instructions();
     assert_eq!(written.len(), 2);
     assert_eq!(written[0].opcode, 0x18);
-    assert_eq!(written[0].immediate, 0x89ab_cdef_u32 as i32);
+    assert_eq!(written[0].immediate, 0x89ab_cdef_u32.to_signed());
     assert_eq!(written[1].opcode, 0);
     assert_eq!(written[1].immediate, 0x0123_4567);
 }

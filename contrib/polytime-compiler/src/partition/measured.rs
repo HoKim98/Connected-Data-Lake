@@ -77,7 +77,7 @@ pub(crate) fn apply_function_invocation_demand(
         for region in &mut graph.regions {
             region.visits = region.visits.checked_mul(invocations).ok_or(
                 Error::new(ErrorKind::ArithmeticOverflow)
-                    .at_function(function as u32)
+                    .at_function_index(function)
                     .at_block(region.block),
             )?;
         }

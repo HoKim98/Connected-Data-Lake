@@ -348,7 +348,7 @@ where
         ..
     } = instruction
     else {
-        unreachable!("atomic is called only for atomic instructions");
+        return Err(failure(ErrorKind::UnsupportedInstruction, pc));
     };
     let (order, operator, width, address) =
         (*order, *operator, *width, *address);
@@ -367,18 +367,27 @@ where
         .checked_add(bytes)
         .filter(|&end| end <= memory.len())
         .ok_or_else(|| failure(ErrorKind::MemoryOutOfBounds, pc))?;
-    let slot = &mut memory.as_mut_slice()[start..end];
+    let slot = memory
+        .as_mut_slice()
+        .get_mut(start..end)
+        .ok_or_else(|| failure(ErrorKind::MemoryOutOfBounds, pc))?;
     let previous = if bytes == 4 {
-        let slot: [u8; 4] = slot.try_into().unwrap();
+        let word: [u8; 4] = slot
+            .as_ref()
+            .try_into()
+            .map_err(|_| failure(ErrorKind::MemoryOutOfBounds, pc))?;
         match order {
-            ::polyasm::ByteOrder::Little => u32::from_le_bytes(slot) as u64,
-            ::polyasm::ByteOrder::Big => u32::from_be_bytes(slot) as u64,
+            ::polyasm::ByteOrder::Little => u32::from_le_bytes(word) as u64,
+            ::polyasm::ByteOrder::Big => u32::from_be_bytes(word) as u64,
         }
     } else {
-        let slot: [u8; 8] = slot.try_into().unwrap();
+        let word: [u8; 8] = slot
+            .as_ref()
+            .try_into()
+            .map_err(|_| failure(ErrorKind::MemoryOutOfBounds, pc))?;
         match order {
-            ::polyasm::ByteOrder::Little => u64::from_le_bytes(slot),
-            ::polyasm::ByteOrder::Big => u64::from_be_bytes(slot),
+            ::polyasm::ByteOrder::Little => u64::from_le_bytes(word),
+            ::polyasm::ByteOrder::Big => u64::from_be_bytes(word),
         }
     };
     let mask = if bytes == 4 {

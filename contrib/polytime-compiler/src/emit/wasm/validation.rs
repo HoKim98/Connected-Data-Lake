@@ -10,6 +10,7 @@ use crate::{
         Module, ValueType,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 pub(super) fn validate_module(module: &Module) -> Result<()> {
     if module.functions.is_empty() {
@@ -21,14 +22,14 @@ pub(super) fn validate_module(module: &Module) -> Result<()> {
     if let Some(entry) = module.entry {
         module
             .functions
-            .get(entry as usize)
+            .get(entry.to_usize())
             .ok_or(Error::new(ErrorKind::InvalidEntry))?;
     }
     let memory_bytes = u64::from(module.memory_pages) << 16;
     for (function_index, function) in module.functions.iter().enumerate() {
         FunctionAnalyzer
             .analyze(function, AnalysisHints::default())
-            .map_err(|error| error.at_function(function_index as u32))?;
+            .map_err(|error| error.at_function_index(function_index))?;
         for (block_index, block) in function.blocks.iter().enumerate() {
             for (instruction_index, instruction) in
                 block.instructions.iter().enumerate()
@@ -41,9 +42,9 @@ pub(super) fn validate_module(module: &Module) -> Result<()> {
                 )
                 .map_err(|error| {
                     error
-                        .at_function(function_index as u32)
-                        .at_block(block_index as u32)
-                        .at_instruction(instruction_index as u32)
+                        .at_function_index(function_index)
+                        .at_block_index(block_index)
+                        .at_instruction_index(instruction_index)
                 })?;
             }
         }
@@ -95,14 +96,14 @@ fn validate_instruction(
             } else {
                 src
             };
-            let ty = function.registers.get(*value as usize).copied();
+            let ty = function.registers.get(value.to_usize()).copied();
             let source = if operator.reads_source() {
-                function.registers.get(*src as usize).copied()
+                function.registers.get(src.to_usize()).copied()
             } else {
                 ty
             };
             let expected_ty = expected
-                .and_then(|register| function.registers.get(register as usize))
+                .and_then(|register| function.registers.get(register.to_usize()))
                 .copied();
             let expected_valid = match operator {
                 AtomicOperator::CompareExchange => expected_ty == ty,

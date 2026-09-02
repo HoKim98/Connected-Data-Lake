@@ -49,11 +49,11 @@ use ::polyasm_format::executable::{
 use ::polytime_core::{
     Result,
     capability::{Capabilities, Instructions},
+    environment::Environment,
     machine::Machine,
 };
 use ::wasm_direct_core::error::bail;
 
-pub use crate::consts::NO_STEP;
 use crate::consts::SCRATCH;
 
 /// One instruction this machine wrote, described the way the format asks.
@@ -102,11 +102,18 @@ pub struct Fixup {
 }
 
 impl Fixup {
-    /// The note that names nothing.
+    /// The note a slot holds before anything is written into it.
+    ///
+    /// Zero in every field, like [`Called::EMPTY`] and [`Opened::EMPTY`]: the
+    /// arena is fixed and `fixup_count` says how much of it is live, so a
+    /// slot past the count is never read and needs no value meaning
+    /// "absent". A reserved ordinal here would be one, and anything that
+    /// walked the array rather than the count would read it as a step this
+    /// record transfers to.
     pub const EMPTY: Self = Self {
         at: 0,
         origin: 0,
-        step: NO_STEP,
+        step: 0,
     };
 }
 
@@ -183,7 +190,14 @@ pub struct PolyasmMachine<
     options: crate::options::PolyasmMachineOptions,
     code: [u8; CODE],
     frames: [Frame; STEPS],
-    labels: [u32; STEPS],
+    /// The program counter each directed step of the open record landed on.
+    ///
+    /// `None` until [`PolyasmMachine::emit_label`] marks the step, because a
+    /// counter of zero is a landing a real step takes -- the first step of
+    /// every record takes it -- so a reserved ordinal here would be a
+    /// landing this machine could not tell from an unmarked step, and one
+    /// addition on a target would turn a real landing into an unmarked one.
+    labels: [Option<u32>; STEPS],
     fixups: [Fixup; STEPS],
     relocations: [Called; STEPS],
     opened: [Opened; STEPS],
@@ -220,7 +234,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             options,
             code: [0; CODE],
             frames: [Frame::EMPTY; STEPS],
-            labels: [NO_STEP; STEPS],
+            labels: [None; STEPS],
             fixups: [Fixup::EMPTY; STEPS],
             relocations: [Called::EMPTY; STEPS],
             opened: [Opened::EMPTY; STEPS],
@@ -242,32 +256,33 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     /// Answers every operand byte written, in the order it was written.
     #[inline]
     pub fn bytes(&self) -> &[u8] {
-        &self.code[..self.written]
+        self.code.get(..self.written).unwrap_or(&[])
     }
 
     /// Answers every instruction written, in the order it was written.
     #[inline]
     pub fn frames(&self) -> &[Frame] {
-        &self.frames[..self.frame_count]
+        self.frames.get(..self.frame_count).unwrap_or(&[])
     }
 
     /// Answers every call whose distance a linker still owes.
     #[inline]
     pub fn relocations(&self) -> &[Called] {
-        &self.relocations[..self.relocation_count]
+        self.relocations.get(..self.relocation_count).unwrap_or(&[])
     }
 
     /// Answers every record that was opened, in the order it was opened.
     #[inline]
     pub fn opened(&self) -> &[Opened] {
-        &self.opened[..self.opened_count]
+        self.opened.get(..self.opened_count).unwrap_or(&[])
     }
 
     /// Answers one instruction's operand bytes.
     #[inline]
     pub fn operands(&self, frame: &Frame) -> &[u8] {
         let start = frame.operands as usize;
-        &self.code[start..start + frame.operand_len as usize]
+        let end = start.saturating_add(frame.operand_len as usize);
+        self.code.get(start..end).unwrap_or(&[])
     }
 
     /// Answers one record's instructions.
@@ -315,17 +330,17 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         if self.open.is_none() {
             bail!(InvalidInput, "a directive arrived with no record open")
         }
-        if self.frame_count == STEPS {
-            bail!(OutOfMemory, "this machine holds no further instruction")
-        }
         let start = self.written;
-        let end = start + operands.len();
-        if end > CODE {
+        let end = start.saturating_add(operands.len());
+        let Some(room) = self.code.get_mut(start..end) else {
             bail!(OutOfMemory, "this machine holds no further operand byte")
-        }
-        self.code[start..end].copy_from_slice(operands);
+        };
+        room.copy_from_slice(operands);
         let advance = Self::operand_offset() + operands.len() as u16;
-        self.frames[self.frame_count] = Frame {
+        let Some(slot) = self.frames.get_mut(self.frame_count) else {
+            bail!(OutOfMemory, "this machine holds no further instruction")
+        };
+        *slot = Frame {
             opcode,
             advance,
             operand_offset: Self::operand_offset(),
@@ -350,10 +365,10 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     }
 
     fn note(&mut self, at: usize, origin: u32, step: u32) -> Result<()> {
-        if self.fixup_count == STEPS {
+        let Some(slot) = self.fixups.get_mut(self.fixup_count) else {
             bail!(OutOfMemory, "this machine holds no further transfer")
-        }
-        self.fixups[self.fixup_count] = Fixup {
+        };
+        *slot = Fixup {
             at: at as u32,
             origin,
             step,
@@ -465,7 +480,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
 }
 
 impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
-    Machine<REGISTERS> for PolyasmMachine<REGISTERS, CODE, STEPS>
+    Environment for PolyasmMachine<REGISTERS, CODE, STEPS>
 {
     /// Answers what PolyASM can be spelled, not what a host can do.
     ///
@@ -495,7 +510,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
     }
 
     #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
+    fn registers(&mut self) -> &mut [u64] {
         &mut self.registers
     }
 
@@ -526,6 +541,17 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             "this machine emits PolyASM bytecode and serves no host call"
         )
     }
+}
+
+impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
+    Machine for PolyasmMachine<REGISTERS, CODE, STEPS>
+{
+    /// The width of the register file this machine holds.
+    ///
+    /// The machine's own parameter, so the file it hands out through
+    /// [`Environment::registers`] and the width stated here are one value
+    /// and cannot drift apart.
+    const REGISTERS: usize = REGISTERS;
 
     #[cfg_attr(feature = "tracing", ::tracing::instrument(
         name = "polyasm_open",
@@ -546,7 +572,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         self.fixup_count = 0;
         self.steps = 0;
         self.pc = 0;
-        self.labels = [NO_STEP; STEPS];
+        self.labels = [None; STEPS];
         Ok(())
     }
 
@@ -565,12 +591,11 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
             bail!(InvalidInput, "a record closed with none open")
         };
         for index in 0..self.fixup_count {
-            let fixup = self.fixups[index];
-            let Some(landing) = self
-                .labels
-                .get(fixup.step as usize)
-                .copied()
-                .filter(|landing| *landing != NO_STEP)
+            let Some(fixup) = self.fixups.get(index).copied() else {
+                bail!(InvalidData, "a transfer was noted at no slot at all")
+            };
+            let Some(landing) =
+                self.labels.get(fixup.step as usize).copied().flatten()
             else {
                 bail!(
                     InvalidData,
@@ -586,10 +611,21 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
                 )
             };
             let at = fixup.at as usize;
-            self.code[at..at + 4].copy_from_slice(&distance.to_le_bytes());
+            let distance = distance.to_le_bytes();
+            let end = at.saturating_add(distance.len());
+            let Some(room) = self.code.get_mut(at..end) else {
+                bail!(
+                    InvalidData,
+                    "a transfer names bytes this machine never wrote"
+                )
+            };
+            room.copy_from_slice(&distance);
         }
         let bytes = self.written - self.record_byte;
-        self.opened[self.opened_count] = Opened {
+        let Some(slot) = self.opened.get_mut(self.opened_count) else {
+            bail!(OutOfMemory, "this machine holds no further record")
+        };
+        *slot = Opened {
             record,
             first: self.record_frame as u32,
             count: (self.frame_count - self.record_frame) as u32,
@@ -845,7 +881,7 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         let Some(slot) = self.labels.get_mut(step as usize) else {
             bail!(OutOfMemory, "this machine holds no further landing")
         };
-        *slot = self.pc;
+        *slot = Some(self.pc);
         Ok(())
     }
 
@@ -1012,19 +1048,28 @@ impl<const REGISTERS: usize, const CODE: usize, const STEPS: usize>
         };
         let mut scratch = [0_u8; SCRATCH];
         let mut len = 0;
-        if atomic.names_destination() {
-            scratch[len] = into;
+        let spelled = atomic
+            .names_destination()
+            .then_some(into)
+            .into_iter()
+            .chain(::core::iter::once(base))
+            .chain(0_i32.to_le_bytes())
+            .chain(atomic.names_source().then_some(operand));
+        for byte in spelled {
+            let Some(slot) = scratch.get_mut(len) else {
+                bail!(
+                    OutOfMemory,
+                    "an atomic step names more operand bytes than this \
+                     machine holds scratch for"
+                )
+            };
+            *slot = byte;
             len += 1;
         }
-        scratch[len] = base;
-        len += 1;
-        scratch[len..len + 4].copy_from_slice(&0_i32.to_le_bytes());
-        len += 4;
-        if atomic.names_source() {
-            scratch[len] = operand;
-            len += 1;
-        }
-        self.write(opcode, &scratch[..len])?;
+        let Some(written) = scratch.get(..len) else {
+            bail!(OutOfMemory, "an atomic step outran this machine's scratch")
+        };
+        self.write(opcode, written)?;
         self.stepped()
     }
 

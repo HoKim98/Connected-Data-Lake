@@ -344,7 +344,7 @@ pub struct Program {
 impl Program {
     /// Builds one program out of the named bodies given.
     pub fn build(scenarios: &[Named]) -> Result<Self> {
-        let mut image = Image::new(0);
+        let mut image = Image::new(Some(0));
         let mut bodies = Vec::new();
         let mut code = Vec::new();
         let mut reach = 0;
@@ -378,7 +378,7 @@ impl Program {
         let header = Header::new(
             u32::try_from(pages)
                 .map_err(|_| error!(OutOfMemory, "too many pages"))?,
-            0,
+            Some(0),
             functions,
             0,
         );

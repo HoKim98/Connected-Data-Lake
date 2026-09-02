@@ -49,12 +49,6 @@ impl FpgaBoard {
         cycles: [u16; INSTRUCTION_CLASS_COUNT],
         atomic: AtomicImplementation,
     ) -> Self {
-        assert!(clock_hz != 0);
-        let mut index = 0;
-        while index < cycles.len() {
-            assert!(cycles[index] != 0);
-            index += 1;
-        }
         Self {
             atomic,
             clock_hz,
@@ -77,9 +71,24 @@ impl FpgaBoard {
     }
 
     /// Returns the cycle count for one instruction class.
+    ///
+    /// The table is destructured rather than indexed, so the arity of
+    /// [`InstructionClass`] and the width of the table are checked against
+    /// each other by the compiler instead of by a bound test that could fail.
     #[inline]
     pub const fn cycles(&self, class: InstructionClass) -> u16 {
-        self.cycles[class as usize]
+        let [constant, integer, float, compare, memory, atomic, control, call] =
+            self.cycles;
+        match class {
+            InstructionClass::Constant => constant,
+            InstructionClass::Integer => integer,
+            InstructionClass::Float => float,
+            InstructionClass::Compare => compare,
+            InstructionClass::Memory => memory,
+            InstructionClass::Atomic => atomic,
+            InstructionClass::Control => control,
+            InstructionClass::Call => call,
+        }
     }
 
     /// Returns the complete timing table in stable instruction-class order.

@@ -10,6 +10,7 @@ use crate::{
         MemoryAddress, MemoryWidth, Operand, Signature, Terminator, ValueType,
     },
 };
+use ::wasm_direct_core::primitive::{U64Primitive};
 
 #[test]
 fn emits_raw_exit_stream() {
@@ -308,7 +309,7 @@ fn proof_rejects_every_instruction_the_emitter_cannot_encode() {
             ty: ValueType::U64,
             dst: 0,
             lhs: Operand::Immediate(Immediate::U64(1)),
-            rhs: Operand::Immediate(Immediate::U64(i32::MAX as u64 + 1)),
+            rhs: Operand::Immediate(Immediate::U64(i32::MAX.to_u64() + 1)),
         }],
         Terminator::Return(vec![0]),
     ));

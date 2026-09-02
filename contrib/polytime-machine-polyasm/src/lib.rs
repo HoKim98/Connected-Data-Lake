@@ -74,7 +74,7 @@ pub use ::polytime_core::{Result, capability::Capabilities, machine::Machine};
 pub use self::{
     body::{Body, Emitted},
     consts::{
-        ENTRY_RECORD, MEMORY_PAGES, NO_STEP, OPERAND_OFFSET, RECORD_ALIGNMENT,
+        ENTRY_RECORD, MEMORY_PAGES, OPERAND_OFFSET, RECORD_ALIGNMENT,
         RECORD_NAME_BYTES,
     },
     emit::{Called, Fixup, Frame, Opened, PolyasmMachine},

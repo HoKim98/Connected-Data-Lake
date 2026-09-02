@@ -8,14 +8,16 @@
 //! of them; the machine turns each directive into instructions this silicon
 //! runs.
 //!
-//! Emission and execution are named together here and can be taken apart.
-//! Four methods below are a running guest's state -- its memory, its
-//! registers, entering a body and reaching the host -- and the rest write
-//! instructions. A backend that interprets needs the first four and none of
-//! the rest, which is why [`crate::environment::Environment`] exists: it is
-//! that half under its own name, implemented for every machine, so an
-//! interpreting backend can take it and be unable to emit rather than merely
-//! choosing not to.
+//! Emission and execution are named apart. A running guest's state -- its
+//! memory, its registers, entering a body and reaching the host -- is
+//! [`crate::environment::Environment`], and this trait is that trait plus
+//! emission: `Machine: Environment`, in that direction. A backend that
+//! interprets takes the supertrait and is *unable* to emit rather than merely
+//! choosing not to, and a machine is written once rather than twice.
+//!
+//! `capabilities` is declared on the supertrait alone and inherited here.
+//! Declaring it on both would leave every call site with two candidates and
+//! no rule for choosing.
 //!
 //! This trait names no allocator: a machine may be hardware, and hardware has
 //! no heap. Every answer is written into a caller's slice and its length
@@ -23,16 +25,16 @@
 
 use ::alloc::boxed::Box;
 
-use crate::Result;
+use crate::{Result, environment::Environment, placement::Placed};
 
 /// One machine: the guest state it holds, the bodies it runs, and the
 /// instructions it writes.
 ///
-/// `REGISTERS` is a trait parameter rather than something a method answers,
-/// because the register file is a fixed-size array in the signatures below --
-/// a machine asked its width at run time could not hand out
-/// `&mut [u64; REGISTERS]`. It sits on the trait and on no method, which is
-/// what keeps the trait object-safe.
+/// [`Self::REGISTERS`] is an associated constant rather than a parameter,
+/// because the width is a fact the machine answers and not one a caller
+/// supplies. That costs object-safety, which costs nothing here: `dyn` is a
+/// means of storage in this crate and never one of passing, and a set of
+/// unlike machines is a tuple whose members are each monomorphised.
 ///
 /// The emit directives take PolyASM opcode tags as plain `u32` rather than a
 /// decoded enum, so this crate never owns a second spelling of the instruction
@@ -41,32 +43,18 @@ use crate::Result;
 ///
 /// No method allocates. A machine may be hardware and hardware has no heap, so
 /// every answer is written into a caller's slice and its length returned.
-pub trait Machine<const REGISTERS: usize> {
-    /// Answers what this machine can do.
+pub trait Machine: Environment {
+    /// How many registers this machine's file has.
     ///
-    /// Asked once, before anything is emitted, so a backend branches on a
-    /// value rather than on a virtual call in a loop.
-    fn capabilities(&self) -> crate::capability::Capabilities;
+    /// An associated constant and not a parameter of the trait, because
+    /// the width is the machine's own property: a caller that could pass
+    /// a number could pass the wrong one and nothing would check it. It
+    /// is the single statement of the length
+    /// [`Environment::registers`] answers, and it comes from the spec --
+    /// `polyasm_format`'s register set width, or the count the silicon
+    /// actually has, eleven for eBPF.
+    const REGISTERS: usize;
 
-    /// Answers the linear memory the guest addresses.
-    fn linear(&mut self) -> &mut [u8];
-
-    /// Answers the guest register file.
-    fn registers(&mut self) -> &mut [u64; REGISTERS];
-
-    /// Enters one record and answers the status it returned.
-    fn enter(&mut self, record: u32) -> Result<u32>;
-
-    /// Answers the host call one guest syscall names.
-    ///
-    /// The answer is written into `answers` and its length returned, so a
-    /// machine without a heap can serve one.
-    fn call(
-        &mut self,
-        ordinal: u32,
-        arguments: &[u64],
-        answers: &mut [u64],
-    ) -> Result<usize>;
     /// Opens one record for emission.
     ///
     /// A backend walks PolyASM and directs the lowering; each directive below
@@ -186,8 +174,15 @@ pub trait Machine<const REGISTERS: usize> {
     /// machine holds may call one it does not. Nothing about that call is
     /// this machine's to perform -- it cannot enter a kernel program or a
     /// synthesised design -- so what it emits is a handshake with whatever
-    /// owns both machines, carrying the record and the index of the machine
-    /// the placement put it on.
+    /// owns both machines, carrying the record and where the placement put
+    /// it.
+    ///
+    /// The placement crosses as a [`Placed`] rather than as a machine index,
+    /// because "nowhere, stepped by the runtime" is one of its answers and a
+    /// reserved index is not a way to say it: a machine that forgot to
+    /// compare would emit a handshake naming a machine that does not exist.
+    /// A machine whose seam is a number spells the interpreted case itself,
+    /// at the point where it writes bytes.
     ///
     /// The registers are not marshalled and must not be: PolyASM passes its
     /// arguments and its answer in the register file, and the file is shared
@@ -197,7 +192,11 @@ pub trait Machine<const REGISTERS: usize> {
     /// another is not wrong to have no answer here, and a refusal at the site
     /// that asked is better than a call that silently entered the wrong body.
     #[inline]
-    fn emit_call_foreign(&mut self, record: u32, machine: u32) -> Result<()> {
+    fn emit_call_foreign(
+        &mut self,
+        record: u32,
+        machine: Placed,
+    ) -> Result<()> {
         let _ = (record, machine);
         ::wasm_direct_core::error::bail!(
             Unsupported,
@@ -275,75 +274,19 @@ pub trait Machine<const REGISTERS: usize> {
     fn emit_return(&mut self) -> Result<()>;
 }
 
-/// The machine that runs nothing.
+/// The machine that emits nothing.
 ///
-/// It carries its own file and memory so that a runtime assembled without a
-/// machine still type-checks and still refuses to run a guest.
-#[derive(Clone, Debug)]
-pub struct NoopMachine<const REGISTERS: usize> {
-    linear: [u8; 0],
-    registers: [u64; REGISTERS],
-}
-
-impl<const REGISTERS: usize> Default for NoopMachine<REGISTERS> {
-    /// Zeroes the register file and leaves the linear memory empty.
-    ///
-    /// The only state this machine could have, which is why it is `Default`
-    /// rather than a `new` taking arguments.
-    #[inline]
-    fn default() -> Self {
-        Self {
-            linear: [],
-            registers: [0; REGISTERS],
-        }
-    }
-}
-
-impl<const REGISTERS: usize> Machine<REGISTERS> for NoopMachine<REGISTERS> {
-    /// The empty capability set, so a backend that reads capabilities before
-    /// walking finds nothing it may use and takes its most conservative path.
-    /// Claiming anything here would invite a backend to emit for a machine that
-    /// writes nothing.
-    #[inline]
-    fn capabilities(&self) -> crate::capability::Capabilities {
-        crate::capability::Capabilities::default()
-    }
-
-    /// A zero-length memory, so every guest address is out of bounds. That is
-    /// the correct answer for a machine that runs nothing -- a nonempty
-    /// buffer would let a guest's stores appear to succeed.
-    #[inline]
-    fn linear(&mut self) -> &mut [u8] {
-        &mut self.linear
-    }
-
-    /// The real array, so the file is the right width for `REGISTERS`. A
-    /// backend may read and write it; nothing ever executes against it.
-    #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
-        &mut self.registers
-    }
-
-    /// Answers status zero without running anything.
-    ///
-    /// This is the one place the absence of a machine is observable: a caller
-    /// that entered a record and got a success back has run no guest code.
-    #[inline]
-    fn enter(&mut self, _record: u32) -> Result<u32> {
-        Ok(0)
-    }
-
-    /// Writes no answers and reports a length of zero, since there is no host
-    /// behind this machine to have answered.
-    #[inline]
-    fn call(
-        &mut self,
-        _ordinal: u32,
-        _arguments: &[u64],
-        _answers: &mut [u64],
-    ) -> Result<usize> {
-        Ok(0)
-    }
+/// The unit type is that machine. It is already the empty program, the
+/// identity of plugin chaining and the placement that moves nothing, so a
+/// runtime assembled without a machine names `()` rather than a second
+/// spelling of the same idea; its state half is
+/// [`crate::environment::Environment`] for `()`, which holds no memory and
+/// no registers.
+impl Machine for () {
+    /// No registers at all, which is the file a machine that runs
+    /// nothing has. A width borrowed from some real machine would
+    /// promise a register file that nothing here can hold.
+    const REGISTERS: usize = 0;
 
     /// Opens nothing. Accepted rather than refused so that a backend can walk a
     /// whole program against this machine, which is what makes it usable as the
@@ -676,54 +619,10 @@ impl<const REGISTERS: usize> Machine<REGISTERS> for NoopMachine<REGISTERS> {
 /// A borrow that inherited a default would answer differently from the machine
 /// it borrows -- a machine that overrode `emit_call_foreign` would silently
 /// refuse through the borrow.
-impl<const REGISTERS: usize, T> Machine<REGISTERS> for &mut T
-where
-    T: Machine<REGISTERS> + ?Sized,
-{
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn capabilities(&self) -> crate::capability::Capabilities {
-        (**self).capabilities()
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn linear(&mut self) -> &mut [u8] {
-        (**self).linear()
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
-        (**self).registers()
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn enter(&mut self, record: u32) -> Result<u32> {
-        (**self).enter(record)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn call(
-        &mut self,
-        ordinal: u32,
-        arguments: &[u64],
-        answers: &mut [u64],
-    ) -> Result<usize> {
-        (**self).call(ordinal, arguments, answers)
-    }
+impl<T: Machine + ?Sized> Machine for &mut T {
+    /// The borrowed machine's own width, so a borrow and the value
+    /// it borrows answer the same file length.
+    const REGISTERS: usize = T::REGISTERS;
 
     /// Forwards to the value borrowed. The trait requires this method, so the
     /// borrowed implementation always defines one and there is no default this
@@ -873,7 +772,11 @@ where
     /// default while the value it wraps answers its own override -- the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn emit_call_foreign(&mut self, record: u32, machine: u32) -> Result<()> {
+    fn emit_call_foreign(
+        &mut self,
+        record: u32,
+        machine: Placed,
+    ) -> Result<()> {
         (**self).emit_call_foreign(record, machine)
     }
 
@@ -989,54 +892,10 @@ where
 /// afterwards without unwrapping it at every boundary.
 ///
 /// Forwarding is total for the same reason as the borrow above.
-impl<const REGISTERS: usize, T> Machine<REGISTERS> for Box<T>
-where
-    T: Machine<REGISTERS> + ?Sized,
-{
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn capabilities(&self) -> crate::capability::Capabilities {
-        (**self).capabilities()
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn linear(&mut self) -> &mut [u8] {
-        (**self).linear()
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn registers(&mut self) -> &mut [u64; REGISTERS] {
-        (**self).registers()
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn enter(&mut self, record: u32) -> Result<u32> {
-        (**self).enter(record)
-    }
-
-    /// Forwards to the value borrowed. The trait requires this method, so the
-    /// borrowed implementation always defines one and there is no default this
-    /// could accidentally inherit.
-    #[inline]
-    fn call(
-        &mut self,
-        ordinal: u32,
-        arguments: &[u64],
-        answers: &mut [u64],
-    ) -> Result<usize> {
-        (**self).call(ordinal, arguments, answers)
-    }
+impl<T: Machine + ?Sized> Machine for Box<T> {
+    /// The held machine's own width, so a box and the value it holds
+    /// answer the same file length.
+    const REGISTERS: usize = T::REGISTERS;
 
     /// Forwards to the value borrowed. The trait requires this method, so the
     /// borrowed implementation always defines one and there is no default this
@@ -1186,7 +1045,11 @@ where
     /// default while the value it wraps answers its own override -- the borrow
     /// and the borrowed would disagree.
     #[inline]
-    fn emit_call_foreign(&mut self, record: u32, machine: u32) -> Result<()> {
+    fn emit_call_foreign(
+        &mut self,
+        record: u32,
+        machine: Placed,
+    ) -> Result<()> {
         (**self).emit_call_foreign(record, machine)
     }
 

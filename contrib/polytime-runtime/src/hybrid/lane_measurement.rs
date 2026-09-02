@@ -269,11 +269,21 @@ where
         let remaining = self.measure_unreached();
         let mut pass = self.measurement.take().ok_or_else(invalid_module)?;
         remaining?;
-        for (_, _, index) in pass.pending.iter().rev() {
-            pass.measurements.remove(*index);
+        let mut dropped = ::alloc::vec![false; pass.measurements.len()];
+        for (_, _, index) in pass.pending.iter() {
+            let Some(slot) = dropped.get_mut(*index) else {
+                return Err(invalid_module());
+            };
+            *slot = true;
+        }
+        let mut measurements = Vec::with_capacity(pass.measurements.len());
+        for (index, measurement) in pass.measurements.into_iter().enumerate() {
+            if !dropped.get(index).copied().unwrap_or_default() {
+                measurements.push(measurement);
+            }
         }
         Ok(LaneMeasurements {
-            measurements: pass.measurements,
+            measurements,
             unavailable: pass
                 .probed
                 .into_iter()
@@ -391,7 +401,15 @@ where
         }) else {
             return Ok(());
         };
-        let (_, _, index) = pass.pending.remove(entry);
+        let Some(&(_, _, index)) = pass.pending.get(entry) else {
+            return Err(invalid_module());
+        };
+        let mut seen = 0_usize;
+        pass.pending.retain(|_| {
+            let keep = seen != entry;
+            seen = seen.saturating_add(1);
+            keep
+        });
         let measurement = pass
             .measurements
             .get_mut(index)

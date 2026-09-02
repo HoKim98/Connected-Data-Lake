@@ -67,14 +67,14 @@ pub struct Ran {
     skip(bodies, environment, options),
     err(Display),
 ))]
-pub fn run<const REGISTERS: usize, E>(
+pub fn run<E>(
     bodies: &Bodies,
     record: u32,
     environment: &mut E,
     options: &InterpretOptions,
 ) -> Result<Ran>
 where
-    E: Environment<REGISTERS> + ?Sized,
+    E: Environment + ?Sized,
 {
     let windows = environment.capabilities().windows;
     let mut stack = windows.stack_base.saturating_add(windows.stack_bytes);
@@ -100,7 +100,7 @@ where
             index += 1;
             continue;
         }
-        match taken::<REGISTERS, E>(
+        match taken::<E>(
             bodies,
             step,
             environment,
@@ -192,7 +192,7 @@ fn landing(bodies: &Bodies, body: &Body, target: u32) -> Result<u32> {
 }
 
 /// Performs one step and answers where the run goes next.
-fn taken<const REGISTERS: usize, E>(
+fn taken<E>(
     bodies: &Bodies,
     step: &Step,
     environment: &mut E,
@@ -200,28 +200,28 @@ fn taken<const REGISTERS: usize, E>(
     stack: &mut u64,
 ) -> Result<Next>
 where
-    E: Environment<REGISTERS> + ?Sized,
+    E: Environment + ?Sized,
 {
-    held::<REGISTERS>(step)?;
+    held(step, environment.registers().len())?;
     if let Some(access) = passes::access(step.opcode) {
         let width = u32::from(access.width);
-        let base = read::<REGISTERS, E>(environment, step.regs[1]);
+        let base = read(environment, step.regs[1])?;
         let at = base.wrapping_add(step.immediate as u64);
         if access.load {
-            let value = load::<REGISTERS, E>(environment, at, width)?;
+            let value = load::<E>(environment, at, width)?;
             let value = if access.signed {
                 sign_extended(value, width)
             } else {
                 value
             };
-            write::<REGISTERS, E>(environment, step.regs[0], value);
+            write(environment, step.regs[0], value)?;
         } else {
-            let value = read::<REGISTERS, E>(environment, step.regs[0]);
-            store::<REGISTERS, E>(environment, at, width, value)?;
+            let value = read(environment, step.regs[0])?;
+            store::<E>(environment, at, width, value)?;
         }
         return Ok(Next::Onward);
     }
-    if let Some(answer) = branched::<REGISTERS, E>(step, environment)? {
+    if let Some(answer) = branched::<E>(step, environment)? {
         return Ok(answer);
     }
     Ok(match step.opcode {
@@ -234,10 +234,10 @@ where
         | Opcode::Call3
         | Opcode::Call4 => Next::Enter(record_of(bodies, step)?),
         Opcode::CallIndirect => {
-            Next::Enter(read::<REGISTERS, E>(environment, step.regs[0]) as u32)
+            Next::Enter(read(environment, step.regs[0])? as u32)
         }
         Opcode::CallIndirectHost => {
-            host::<REGISTERS, E>(environment, step.aux, options)?;
+            host::<E>(environment, step.aux, options)?;
             Next::Onward
         }
         Opcode::Trap => bail!(
@@ -255,11 +255,11 @@ where
             Next::Onward
         }
         Opcode::XmovFp => {
-            write::<REGISTERS, E>(environment, step.regs[0], *stack);
+            write(environment, step.regs[0], *stack)?;
             Next::Onward
         }
         opcode => {
-            performed::<REGISTERS, E>(opcode, step, environment)?;
+            performed::<E>(opcode, step, environment)?;
             Next::Onward
         }
     })
@@ -281,20 +281,20 @@ fn record_of(bodies: &Bodies, step: &Step) -> Result<u32> {
 }
 
 /// Answers where a branch goes, or `None` where this step is not one.
-fn branched<const REGISTERS: usize, E>(
+fn branched<E>(
     step: &Step,
     environment: &mut E,
 ) -> Result<Option<Next>>
 where
-    E: Environment<REGISTERS> + ?Sized,
+    E: Environment + ?Sized,
 {
     if !step.branches() {
         return Ok(None);
     }
-    let left = read::<REGISTERS, E>(environment, step.regs[0]);
+    let left = read(environment, step.regs[0])?;
     let right = match step.opcode.operand_layout() {
         OperandLayout::TwoRegistersTarget => {
-            read::<REGISTERS, E>(environment, step.regs[1])
+            read(environment, step.regs[1])?
         }
         OperandLayout::RegisterImmediate8Target
         | OperandLayout::RegisterImmediate32Target => immediate(step) as u64,
@@ -451,26 +451,26 @@ const fn immediate(step: &Step) -> i64 {
 }
 
 /// Performs one arithmetic, logical or constant-placing step.
-fn performed<const REGISTERS: usize, E>(
+fn performed<E>(
     opcode: Opcode,
     step: &Step,
     environment: &mut E,
 ) -> Result<()>
 where
-    E: Environment<REGISTERS> + ?Sized,
+    E: Environment + ?Sized,
 {
     if let Some(value) = placed(opcode, step) {
-        write::<REGISTERS, E>(environment, step.regs[0], value);
+        write(environment, step.regs[0], value)?;
         return Ok(());
     }
     if opcode == Opcode::Xmov {
-        let value = read::<REGISTERS, E>(environment, step.regs[1]);
-        write::<REGISTERS, E>(environment, step.regs[0], value);
+        let value = read(environment, step.regs[1])?;
+        write(environment, step.regs[0], value)?;
         return Ok(());
     }
-    let left = read::<REGISTERS, E>(environment, step.regs[1]);
+    let left = read(environment, step.regs[1])?;
     if let Some(answer) = single(opcode, left) {
-        write::<REGISTERS, E>(environment, step.regs[0], answer);
+        write(environment, step.regs[0], answer)?;
         return Ok(());
     }
     let folds = matches!(
@@ -482,7 +482,7 @@ where
     let right = if folds {
         immediate(step) as u64
     } else {
-        read::<REGISTERS, E>(environment, step.regs[2])
+        read(environment, step.regs[2])?
     };
     let Some(answer) = paired(opcode, left, right) else {
         bail!(
@@ -491,7 +491,7 @@ where
              register file and PolyASM names two"
         )
     };
-    write::<REGISTERS, E>(environment, step.regs[0], answer);
+    write(environment, step.regs[0], answer)?;
     Ok(())
 }
 
@@ -713,56 +713,86 @@ const fn paired(opcode: Opcode, left: u64, right: u64) -> Option<u64> {
 }
 
 /// Hands one host call the registers the calling convention passes in.
-fn host<const REGISTERS: usize, E>(
+fn host<E>(
     environment: &mut E,
     ordinal: u32,
     options: &InterpretOptions,
 ) -> Result<()>
 where
-    E: Environment<REGISTERS> + ?Sized,
+    E: Environment + ?Sized,
 {
-    let held = (options.host_arguments as usize).min(REGISTERS);
+    let registers = environment.registers().len();
+    let held = (options.host_arguments as usize).min(registers);
     let mut arguments = [0_u64; 16];
     let held = held.min(arguments.len());
-    for index in 0..held {
-        arguments[index] = environment.registers()[index];
+    for (slot, value) in
+        arguments.iter_mut().zip(environment.registers().iter()).take(held)
+    {
+        *slot = *value;
     }
     let mut answers = [0_u64; 16];
     let written =
         environment.call(ordinal, &arguments[..held], &mut answers)?;
-    for index in 0..written.min(REGISTERS).min(answers.len()) {
-        environment.registers()[index] = answers[index];
+    for (slot, value) in environment
+        .registers()
+        .iter_mut()
+        .zip(answers.iter())
+        .take(written.min(registers))
+    {
+        *slot = *value;
     }
     Ok(())
 }
 
 /// Reads one guest register.
-fn read<const REGISTERS: usize, E>(environment: &mut E, register: u8) -> u64
+///
+/// Answers a `Result` because the file is a slice: [`held`] refuses a step
+/// naming a register past its end before anything reads one, and this is what
+/// says so at the point of the read rather than trusting that it ran.
+fn read<E>(environment: &mut E, register: u8) -> Result<u64>
 where
-    E: Environment<REGISTERS> + ?Sized,
+    E: Environment + ?Sized,
 {
-    environment.registers()[usize::from(register)]
+    let Some(value) = environment.registers().get(usize::from(register))
+    else {
+        bail!(
+            InvalidInput,
+            "a step reads register {register}, which is past the end of the \
+             file this environment carries"
+        )
+    };
+    Ok(*value)
 }
 
 /// Writes one guest register.
-fn write<const REGISTERS: usize, E>(
-    environment: &mut E,
-    register: u8,
-    value: u64,
-) where
-    E: Environment<REGISTERS> + ?Sized,
+///
+/// Answers a `Result` for the same reason [`read`] does: a slice has no
+/// compile-time width, so the one register that is out of range is refused
+/// rather than trapping the process.
+fn write<E>(environment: &mut E, register: u8, value: u64) -> Result<()>
+where
+    E: Environment + ?Sized,
 {
-    environment.registers()[usize::from(register)] = value;
+    let Some(slot) = environment.registers().get_mut(usize::from(register))
+    else {
+        bail!(
+            InvalidInput,
+            "a step writes register {register}, which is past the end of the \
+             file this environment carries"
+        )
+    };
+    *slot = value;
+    Ok(())
 }
 
 /// Reads `width` bytes of linear memory, little end first.
-fn load<const REGISTERS: usize, E>(
+fn load<E>(
     environment: &mut E,
     at: u64,
     width: u32,
 ) -> Result<u64>
 where
-    E: Environment<REGISTERS> + ?Sized,
+    E: Environment + ?Sized,
 {
     let linear = environment.linear();
     let at = at as usize;
@@ -781,14 +811,14 @@ where
 }
 
 /// Writes `width` bytes of linear memory, little end first.
-fn store<const REGISTERS: usize, E>(
+fn store<E>(
     environment: &mut E,
     at: u64,
     width: u32,
     value: u64,
 ) -> Result<()>
 where
-    E: Environment<REGISTERS> + ?Sized,
+    E: Environment + ?Sized,
 {
     let linear = environment.linear();
     let at = at as usize;
@@ -816,11 +846,11 @@ const fn sign_extended(value: u64, width: u32) -> u64 {
 }
 
 /// Refuses a step naming a register the file does not carry.
-fn held<const REGISTERS: usize>(step: &Step) -> Result<()> {
+fn held(step: &Step, registers: usize) -> Result<()> {
     if step
         .regs
         .iter()
-        .any(|register| usize::from(*register) >= REGISTERS)
+        .any(|register| usize::from(*register) >= registers)
     {
         bail!(
             InvalidInput,

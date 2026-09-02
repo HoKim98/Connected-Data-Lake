@@ -15,18 +15,12 @@ use crate::{
         MemoryWidth, Signature, Terminator, ValueType,
     },
     lower::{
-        explicit_function, lower_function, lower_module, lowered_module_entry,
+        explicit_function, lower_function, lower_module,
         source_callable_kind,
     },
     placement::{ExecutionLane, GuestPlacementPlanner},
     target::Target,
 };
-
-#[test]
-fn absent_wire_entry_lowers_to_no_graph_entry() {
-    assert_eq!(lowered_module_entry(0), Some(0));
-    assert_eq!(lowered_module_entry(u32::MAX), None);
-}
 
 fn lower(
     function: ::polyasm::Function,

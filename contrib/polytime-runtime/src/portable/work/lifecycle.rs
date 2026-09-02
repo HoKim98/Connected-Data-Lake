@@ -13,6 +13,7 @@ use crate::portable::work::{
     Role, Vec, Work, WorkEngine, WorkHost, c_void, invalid, numeric_overflow,
     ptr,
 };
+use ::wasm_direct_core::primitive::Primitive;
 
 /// One allocated fixed-memory guest work implementing `GuestWorkHandle`.
 pub struct PolytimeWork<H>
@@ -996,25 +997,29 @@ where
         NO_LOCATION,
         NO_LOCATION,
     )?;
-    let mut wire = [0; GUEST_LAYOUT_BYTES];
-    wire.copy_from_slice(bytes);
-    Ok(wire)
+    bytes.try_into().map_err(|_| invalid())
 }
 
 pub(super) fn decode_layout(
     bytes: &[u8; GUEST_LAYOUT_BYTES],
 ) -> Result<GuestFutureLayout> {
-    let field = |index: usize| {
-        let start = index * size_of::<u32>();
-        let end = start + size_of::<u32>();
-        u32::from_le_bytes(bytes[start..end].try_into().unwrap()) as usize
+    let field = |index: usize| -> Result<usize> {
+        let start =
+            index.checked_mul(size_of::<u32>()).ok_or_else(invalid)?;
+        let end =
+            start.checked_add(size_of::<u32>()).ok_or_else(invalid)?;
+        let word: [u8; size_of::<u32>()] = bytes
+            .get(start..end)
+            .and_then(|window| window.try_into().ok())
+            .ok_or_else(invalid)?;
+        u32::from_le_bytes(word).try_to_usize().ok_or_else(invalid)
     };
-    let future =
-        Layout::from_size_align(field(0), field(1)).map_err(|_| invalid())?;
-    let params =
-        Layout::from_size_align(field(2), field(3)).map_err(|_| invalid())?;
-    let ret =
-        Layout::from_size_align(field(4), field(5)).map_err(|_| invalid())?;
+    let future = Layout::from_size_align(field(0)?, field(1)?)
+        .map_err(|_| invalid())?;
+    let params = Layout::from_size_align(field(2)?, field(3)?)
+        .map_err(|_| invalid())?;
+    let ret = Layout::from_size_align(field(4)?, field(5)?)
+        .map_err(|_| invalid())?;
     let layout = GuestFutureLayout::new(future, params, ret);
     let _ = layout.validate().map_err(|_| invalid())?;
     Ok(layout)

@@ -9,6 +9,7 @@ use crate::{
         Terminator, UnaryOperator, ValueType, integer_division_operators,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 pub(crate) struct NormalizedGraph {
     pub(crate) block_map: Vec<Option<BlockId>>,
@@ -42,20 +43,24 @@ fn reachable_blocks(
     blocks: &[BasicBlock],
     entry: BlockId,
 ) -> Result<Vec<bool>> {
-    if entry as usize >= blocks.len() {
+    if entry.to_usize() >= blocks.len() {
         return Err(Error::new(ErrorKind::InvalidEntry));
     }
     let mut reachable = vec![false; blocks.len()];
     let mut pending = vec![entry];
     while let Some(block) = pending.pop() {
-        let block = block as usize;
-        if reachable[block] {
+        let block = block.to_usize();
+        let (Some(seen), Some(body)) =
+            (reachable.get_mut(block), blocks.get(block))
+        else {
+            return Err(Error::new(ErrorKind::InvalidControlFlow));
+        };
+        if ::core::mem::replace(seen, true) {
             continue;
         }
-        reachable[block] = true;
         let mut invalid = false;
-        blocks[block].terminator.visit_successors(|successor| {
-            invalid |= successor as usize >= blocks.len();
+        body.terminator.visit_successors(|successor| {
+            invalid |= successor.to_usize() >= blocks.len();
             if !invalid {
                 pending.push(successor);
             }
@@ -76,27 +81,39 @@ fn eliminate_dead_definitions(
     loop {
         let mut changed = false;
         for block in (0..blocks.len()).rev() {
-            if !reachable[block] {
+            if !reachable.get(block).copied().unwrap_or_default() {
                 continue;
             }
             let output =
                 successor_liveness(blocks, reachable, &live_in, block)?;
-            let (input, _) = block_liveness(&blocks[block], output);
-            changed |= input != live_in[block];
-            live_in[block] = input;
+            let body = blocks
+                .get(block)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidControlFlow))?;
+            let (input, _) = block_liveness(body, output)?;
+            let slot = live_in
+                .get_mut(block)
+                .ok_or_else(|| Error::new(ErrorKind::InvalidRegister))?;
+            changed |= input != *slot;
+            *slot = input;
         }
         if !changed {
             break;
         }
     }
     for block in 0..blocks.len() {
-        if !reachable[block] {
+        if !reachable.get(block).copied().unwrap_or_default() {
             continue;
         }
         let output = successor_liveness(blocks, reachable, &live_in, block)?;
-        let (_, retained) = block_liveness(&blocks[block], output);
+        let body = blocks
+            .get(block)
+            .ok_or_else(|| Error::new(ErrorKind::InvalidControlFlow))?;
+        let (_, retained) = block_liveness(body, output)?;
+        let body = blocks
+            .get_mut(block)
+            .ok_or_else(|| Error::new(ErrorKind::InvalidControlFlow))?;
         for (instruction, retained) in
-            blocks[block].instructions.iter_mut().zip(retained)
+            body.instructions.iter_mut().zip(retained)
         {
             if !retained {
                 *instruction = Instruction::Nop;
@@ -112,16 +129,21 @@ fn successor_liveness(
     live_in: &[Vec<bool>],
     block: usize,
 ) -> Result<Vec<bool>> {
-    let registers = live_in[block].len();
-    let mut output = vec![false; registers];
+    let (Some(entry), Some(body)) = (live_in.get(block), blocks.get(block))
+    else {
+        return Err(Error::new(ErrorKind::InvalidControlFlow));
+    };
+    let mut output = vec![false; entry.len()];
     let mut invalid = false;
-    blocks[block].terminator.visit_successors(|successor| {
-        let successor = successor as usize;
-        if successor >= blocks.len() || !reachable[successor] {
+    body.terminator.visit_successors(|successor| {
+        let successor = successor.to_usize();
+        let (Some(true), Some(live)) =
+            (reachable.get(successor).copied(), live_in.get(successor))
+        else {
             invalid = true;
             return;
-        }
-        union(&mut output, &live_in[successor]);
+        };
+        union(&mut output, live);
     });
     if invalid {
         return Err(Error::new(ErrorKind::InvalidControlFlow));
@@ -129,30 +151,62 @@ fn successor_liveness(
     Ok(output)
 }
 
+/// Answers one block's live-in set and which of its instructions survive.
+///
+/// A `Result` because a register the block names outside the declared file is
+/// a malformed function rather than a register that happens to be dead: the
+/// visitors hand each name to a set sized by the declaration, and a name the
+/// set has no slot for is refused instead of being dropped silently.
 fn block_liveness(
     block: &BasicBlock,
     mut live: Vec<bool>,
-) -> (Vec<bool>, Vec<bool>) {
+) -> Result<(Vec<bool>, Vec<bool>)> {
+    let mut invalid = false;
     block.terminator.visit_inputs(|register| {
-        live[register as usize] = true;
+        invalid |= !set_live(&mut live, register, true);
     });
     let mut retained = vec![false; block.instructions.len()];
     for (index, instruction) in block.instructions.iter().enumerate().rev() {
         let mut output_live = false;
         instruction.visit_outputs(|register| {
-            output_live |= live[register as usize];
+            match live.get(register.to_usize()) {
+                Some(slot) => output_live |= *slot,
+                None => invalid = true,
+            }
         });
         if !is_removable(instruction) || output_live {
-            retained[index] = true;
+            match retained.get_mut(index) {
+                Some(slot) => *slot = true,
+                None => invalid = true,
+            }
             instruction.visit_outputs(|register| {
-                live[register as usize] = false;
+                invalid |= !set_live(&mut live, register, false);
             });
             instruction.visit_inputs(|register| {
-                live[register as usize] = true;
+                invalid |= !set_live(&mut live, register, true);
             });
         }
     }
-    (live, retained)
+    if invalid {
+        return Err(Error::new(ErrorKind::InvalidRegister));
+    }
+    Ok((live, retained))
+}
+
+/// Writes one register's liveness, answering whether the file had that slot.
+///
+/// A free function rather than a closure because the visitors that call it
+/// each borrow the surrounding failure flag, and a closure holding the same
+/// flag would keep a borrow alive across all of them.
+#[inline]
+fn set_live(live: &mut [bool], register: Register, value: bool) -> bool {
+    match live.get_mut(register.to_usize()) {
+        Some(slot) => {
+            *slot = value;
+            true
+        }
+        None => false,
+    }
 }
 
 fn is_removable(instruction: &Instruction) -> bool {
@@ -218,7 +272,7 @@ fn remap_blocks(
 ) -> Result<Terminator> {
     let block = |block: BlockId| {
         block_map
-            .get(block as usize)
+            .get(block.to_usize())
             .copied()
             .flatten()
             .ok_or(Error::new(ErrorKind::InvalidControlFlow))
@@ -253,14 +307,14 @@ fn compact_registers(
     for block in blocks.iter() {
         for instruction in &block.instructions {
             instruction.visit_inputs(|register| {
-                used[register as usize] = true;
+                used[register.to_usize()] = true;
             });
             instruction.visit_outputs(|register| {
-                used[register as usize] = true;
+                used[register.to_usize()] = true;
             });
         }
         block.terminator.visit_inputs(|register| {
-            used[register as usize] = true;
+            used[register.to_usize()] = true;
         });
     }
     let mut map = vec![0; registers.len()];
@@ -276,7 +330,7 @@ fn compact_registers(
     for block in blocks {
         for instruction in &mut block.instructions {
             *instruction = instruction.try_map_registers(|register| {
-                map.get(register as usize)
+                map.get(register.to_usize())
                     .copied()
                     .ok_or(Error::new(ErrorKind::InvalidRegister))
             })?;
@@ -295,11 +349,11 @@ fn remap_terminator_registers(terminator: &mut Terminator, map: &[Register]) {
     match terminator {
         Terminator::Return(registers) => {
             for register in registers {
-                *register = map[*register as usize];
+                *register = map[register.to_usize()];
             }
         }
         Terminator::Branch { condition, .. } => {
-            *condition = map[*condition as usize];
+            *condition = map[condition.to_usize()];
         }
         Terminator::Jump(_)
         | Terminator::PortableFallback { .. }

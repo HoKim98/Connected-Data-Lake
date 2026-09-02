@@ -75,43 +75,38 @@ impl Emitter {
     }
 }
 
-/// Re-envelopes one artifact into the payload layout the machine side reads.
+/// Reads one `.poly` file the whole way down to the records a walk directs.
 ///
-/// A `.poly` the toolchain produced carries its source records ahead of the
-/// section table, and `polytime-artifact` is the one reader in this tree that
-/// resolves both that layout and the one whose payload is the section table
-/// alone. Everything on the machine side -- `polytime-backend-aot`'s
-/// container reader, `polytime-analysis`'s and `polytime-core`'s -- reads the
-/// payload as a section table and nothing else, so an artifact with source
-/// records is refused at its first four bytes.
+/// Four steps and no shortcut, which is the path `polytime-machine-polyasm`'s
+/// own load tests assert: the envelope, the section table, the linker and the
+/// instruction decoder. The envelope and the section table are read by
+/// `polytime-artifact`, because a toolchain artifact carries its source
+/// records ahead of the section table and that crate is the one reader in this
+/// tree that resolves both layouts; the linker and the decoder are read
+/// straight from `polytime-portable`.
 ///
-/// So the artifact is handed over in the layout that side accepts rather than
-/// that side being changed: the sections are exactly the ones the measured
-/// route compiles, and the header is restated with no source records because
-/// the domain this re-encodes is empty.
+/// The two steps that were missing are the ones that matter. Decoding the
+/// executable section alone answers an [`::polyasm_format::executable::Image`]
+/// whose relocations are unapplied and whose bodies still address records by
+/// symbol, so every call in a real guest names nothing. `link` applies them
+/// and answers the linked bodies, and `decode` turns those into the record
+/// table a walk indexes. A guest of any size is refused at its first call
+/// site without them, which is why re-enveloping the container and stopping at
+/// the executable section could read only images that had no calls.
 #[cfg(feature = "runtime-jit")]
-fn as_section_payload(
+fn linked_program(
     bytes: &[u8],
-) -> ::wasm_direct_core::result::Result<::alloc::vec::Vec<u8>> {
-    let Ok(container) = ::polytime_artifact::decode(bytes) else {
-        ::wasm_direct_core::error::bail!(
-            InvalidData,
-            "the artifact is not a v6 container this tree reads"
-        )
-    };
-    let header = ::polyasm_format::Header::new(
-        container.header.memory_pages(),
-        container.header.entry(),
-        container.header.function_count(),
-        0,
-    );
-    match ::polyasm_format::encode_container(header, &[], &container.sections) {
-        Err(error) => ::wasm_direct_core::error::bail!(
-            InvalidData,
-            "the artifact does not re-envelope: {error}"
-        ),
-        Ok(program) => Ok(program),
-    }
+) -> ::wasm_direct_core::result::Result<
+    ::polytime_portable::portable::decode::Program,
+> {
+    let ::polytime_artifact::ExecutableContainer { header, sections } =
+        ::polytime_host::map_result(::polytime_artifact::decode(bytes))?;
+    let linked = ::polytime_host::map_result(
+        ::polytime_portable::portable::link::link(&sections, header),
+    )?;
+    ::polytime_host::map_result(
+        ::polytime_portable::portable::decode::decode(&linked.functions),
+    )
 }
 
 /// Emits one `.poly` through `polytime-machine-host`'s own lowering.
@@ -131,9 +126,8 @@ pub(crate) fn compile_shared_object(
     exported: &[::alloc::string::String],
 ) -> ::wasm_direct_core::result::Result<()> {
     use ::alloc::vec;
-    use ::polytime_backend_aot::{
-        AheadOfTime, Backend, Capabilities, Reach, decode_image,
-    };
+    use ::polyasm_format::ir::Program;
+    use ::polytime_backend_aot::{AheadOfTime, Backend, Capabilities, Reach};
     use ::polytime_machine_host::{
         NativeMachine,
         encode::Entry,
@@ -147,17 +141,22 @@ pub(crate) fn compile_shared_object(
         MACHINE_HOST_PENDING_ENTRIES_PER_RECORD, MACHINE_HOST_REGISTERS,
     };
 
-    let bytes = self::as_section_payload(&::std::fs::read(poly)?)?;
+    let program = self::linked_program(&::std::fs::read(poly)?)?;
+    let mut defined = 0_usize;
+    for ordinal in 0..Program::records(&program) {
+        if Program::record(&program, ordinal).is_some() {
+            defined += 1;
+        }
+    }
+    let lent = defined.max(1);
     let backend = AheadOfTime::default();
-    let image = decode_image(&bytes)?;
-    let defined = backend.defined(&image)?.len().max(1);
 
-    let mut code = vec![0_u8; defined * MACHINE_HOST_CODE_BYTES_PER_RECORD];
+    let mut code = vec![0_u8; lent * MACHINE_HOST_CODE_BYTES_PER_RECORD];
     let mut map =
-        vec![Entry::EMPTY; defined * MACHINE_HOST_MAP_ENTRIES_PER_RECORD];
-    let mut placed = vec![Placed::EMPTY; defined];
+        vec![Entry::EMPTY; lent * MACHINE_HOST_MAP_ENTRIES_PER_RECORD];
+    let mut placed = vec![Placed::EMPTY; lent];
     let mut pending =
-        vec![Pending::EMPTY; defined * MACHINE_HOST_PENDING_ENTRIES_PER_RECORD];
+        vec![Pending::EMPTY; lent * MACHINE_HOST_PENDING_ENTRIES_PER_RECORD];
     let mut linear = ::alloc::vec::Vec::new();
     let mut machine = NativeMachine::<MACHINE_HOST_REGISTERS>::new(
         NativeMachineOptions::default(),
@@ -169,13 +168,8 @@ pub(crate) fn compile_shared_object(
         &mut linear,
     );
 
-    let opened = Backend::<MACHINE_HOST_REGISTERS>::reach::<(), (), _>(
-        &backend,
-        &bytes,
-        Reach::Loaded,
-        &(),
-        &mut machine,
-    )?;
+    let opened =
+        backend.reach_ir(&program, Reach::Loaded, &(), &mut machine)?;
     let linked = machine.link()?;
     let emitted = machine.code().len();
     let bodies = machine.placed().len();

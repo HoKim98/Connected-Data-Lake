@@ -6,6 +6,7 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::Module,
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 define_canonical_module! {
     visibility = pub(super);
@@ -22,7 +23,7 @@ pub(super) fn validate_typed_debug(
     for (function_index, function) in module.functions.iter().enumerate() {
         let error = || {
             Error::new(ErrorKind::InvalidEntry)
-                .at_function(function_index as u32)
+                .at_function_index(function_index)
         };
         if require_profile && function.debug_scopes.is_empty() {
             return Err(error());
@@ -31,7 +32,7 @@ pub(super) fn validate_typed_debug(
             match (scope_index, scope.parent) {
                 (0, None) => {}
                 (0, Some(_)) | (_, None) => return Err(error()),
-                (_, Some(parent)) if parent as usize >= scope_index => {
+                (_, Some(parent)) if parent.to_usize() >= scope_index => {
                     return Err(error());
                 }
                 _ => {}
@@ -48,9 +49,9 @@ pub(super) fn validate_typed_debug(
             })?;
         for variable in &function.debug_variables {
             if variable.name.is_empty()
-                || variable.scope as usize >= function.debug_scopes.len()
+                || variable.scope.to_usize() >= function.debug_scopes.len()
                 || variable.register.is_some_and(|register| {
-                    register as usize >= function.registers.len()
+                    register.to_usize() >= function.registers.len()
                 })
                 || variable.ranges.is_empty()
             {

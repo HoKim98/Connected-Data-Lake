@@ -1,6 +1,7 @@
 extern crate alloc;
 
 use alloc::{boxed::Box, string::String, vec::Vec};
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 pub use polyasm::ByteOrder;
 
@@ -1050,7 +1051,7 @@ impl Function {
         self.call_contracts_valid()
             .then_some(())
             .and(self.call_contracts.as_deref())
-            .and_then(|contracts| contracts.get(function as usize))
+            .and_then(|contracts| contracts.get(function.to_usize()))
     }
 
     fn has_calls(&self) -> bool {

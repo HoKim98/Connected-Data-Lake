@@ -32,7 +32,8 @@ mod sink;
 
 pub use ::polytime_core::{
     Result,
-    machine::{Machine, NoopMachine},
+    environment::Environment,
+    machine::Machine,
 };
 
 pub use self::{machine::VerilogMachine, options::VerilogMachineOptions};

@@ -13,6 +13,7 @@ use crate::{
     },
     target::Target,
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
 macro_rules! ptx_shift_operators {
     () => {
@@ -69,7 +70,7 @@ impl PtxEmitter {
         if function.registers.iter().any(|ty| ty.is_float()) {
             return Err(Error::new(ErrorKind::UnsupportedOpcode));
         }
-        let block = &function.blocks[function.entry as usize];
+        let block = &function.blocks[function.entry.to_usize()];
         let returns = returns(block)?;
         let mut output =
             String::from(".version 8.0\n.target sm_70\n.address_size 64\n\n");
@@ -83,7 +84,7 @@ impl PtxEmitter {
                 write!(
                     &mut output,
                     ".param .{} result_{index}",
-                    ptx_bits(function.registers[register as usize])?
+                    ptx_bits(function.registers[register.to_usize()])?
                 )
                 .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
             }
@@ -135,14 +136,14 @@ impl PtxEmitter {
             block.instructions.iter().enumerate()
         {
             emit_ptx_instruction(function, instruction, &mut output).map_err(
-                |error| error.at_instruction(instruction_index as u32),
+                |error| error.at_instruction_index(instruction_index),
             )?;
         }
         for (index, &register) in returns.iter().enumerate() {
             writeln!(
                 &mut output,
                 "    st.param.{} [result_{index}], %r{register};",
-                ptx_bits(function.registers[register as usize])?
+                ptx_bits(function.registers[register.to_usize()])?
             )
             .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
         }
@@ -160,7 +161,7 @@ impl P4Emitter {
         if function.registers.iter().any(|ty| ty.is_float()) {
             return Err(Error::new(ErrorKind::UnsupportedOpcode));
         }
-        let block = &function.blocks[function.entry as usize];
+        let block = &function.blocks[function.entry.to_usize()];
         let _ = returns(block)?;
         let mut output = String::from("#include <core.p4>\n\n");
         output.push_str("struct polyasm_metadata_t {\n");
@@ -182,7 +183,7 @@ impl P4Emitter {
             }
             let (dst, expression) =
                 pure_expression(function, instruction, Flavor::P4).map_err(
-                    |error| error.at_instruction(instruction_index as u32),
+                    |error| error.at_instruction_index(instruction_index),
                 )?;
             writeln!(&mut output, "        meta.r{dst} = {expression};")
                 .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
@@ -202,7 +203,7 @@ enum Backend {
 
 fn emit_c(function: &Function) -> Result<String> {
     validate_pure(function, Backend::Dpa)?;
-    let block = &function.blocks[function.entry as usize];
+    let block = &function.blocks[function.entry.to_usize()];
     let returns = returns(block)?;
     let mut output = String::from("#include <stdint.h>\n");
     emit_c_helpers(&mut output)?;
@@ -217,7 +218,7 @@ fn emit_c(function: &Function) -> Result<String> {
     for (index, &register) in returns.iter().enumerate() {
         parameters.push(format!(
             "{} *out_{index}",
-            c_type(function.registers[register as usize])
+            c_type(function.registers[register.to_usize()])
         ));
     }
     output.push_str(&parameters.join(", "));
@@ -243,7 +244,7 @@ fn emit_c(function: &Function) -> Result<String> {
         }
         let (dst, expression) =
             pure_expression(function, instruction, Flavor::C).map_err(
-                |error| error.at_instruction(instruction_index as u32),
+                |error| error.at_instruction_index(instruction_index),
             )?;
         writeln!(&mut output, "    r{dst} = {expression};")
             .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
@@ -431,7 +432,7 @@ fn pure_expression(
                 format!("({lhs} {symbol} {rhs})")
             };
             let expression = if flavor == Flavor::P4 {
-                let result = function.registers[*dst as usize];
+                let result = function.registers[dst.to_usize()];
                 let width = result.width();
                 format!(
                     "{}<{width}>({comparison} ? {width}w1 : {width}w0)",
@@ -485,7 +486,7 @@ fn emit_ptx_instruction(
             writeln!(
                 output,
                 "    mov.b{} %r{dst}, %r{src};",
-                function.registers[*dst as usize].width()
+                function.registers[dst.to_usize()].width()
             )
             .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
         }
@@ -556,7 +557,7 @@ fn emit_ptx_instruction(
             writeln!(
                 output,
                 "    selp.{} %r{dst}, 1, 0, {predicate};",
-                ptx_bits(function.registers[*dst as usize])?
+                ptx_bits(function.registers[dst.to_usize()])?
             )
             .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
         }
@@ -570,7 +571,7 @@ fn emit_ptx_instruction(
             writeln!(
                 output,
                 "    setp.ne.u{} %p{dst}, %r{condition}, 0;",
-                function.registers[*condition as usize].width()
+                function.registers[condition.to_usize()].width()
             )
             .map_err(|_| Error::new(ErrorKind::ArithmeticOverflow))?;
             writeln!(
@@ -682,7 +683,7 @@ fn validate_pure_body(function: &Function, backend: Backend) -> Result<()> {
     {
         return Err(Error::new(ErrorKind::UnsupportedOpcode));
     }
-    let block = &function.blocks[function.entry as usize];
+    let block = &function.blocks[function.entry.to_usize()];
     let mut defined = vec![false; function.registers.len()];
     let mut scratch = String::new();
     defined[..function.signature.params.len()].fill(true);
@@ -691,14 +692,14 @@ fn validate_pure_body(function: &Function, backend: Backend) -> Result<()> {
     {
         let mut invalid = false;
         instruction.visit_inputs(|register| {
-            invalid |= !defined[register as usize];
+            invalid |= !defined[register.to_usize()];
         });
         if invalid {
             return Err(Error::new(ErrorKind::InvalidRegister)
-                .at_instruction(instruction_index as u32));
+                .at_instruction_index(instruction_index));
         }
         validate_backend_instruction(instruction, backend)
-            .map_err(|error| error.at_instruction(instruction_index as u32))?;
+            .map_err(|error| error.at_instruction_index(instruction_index))?;
         match backend {
             Backend::Cuda => Ok(()),
             Backend::Dpa if !matches!(instruction, Instruction::Nop) => {
@@ -713,21 +714,21 @@ fn validate_pure_body(function: &Function, backend: Backend) -> Result<()> {
             }
             Backend::Dpa | Backend::P4 => Ok(()),
         }
-        .map_err(|error| error.at_instruction(instruction_index as u32))?;
+        .map_err(|error| error.at_instruction_index(instruction_index))?;
         let mut duplicate = false;
         instruction.visit_outputs(|register| {
-            duplicate |= defined[register as usize];
-            defined[register as usize] = true;
+            duplicate |= defined[register.to_usize()];
+            defined[register.to_usize()] = true;
         });
         if duplicate {
             return Err(Error::new(ErrorKind::DuplicateDefinition)
-                .at_instruction(instruction_index as u32));
+                .at_instruction_index(instruction_index));
         }
     }
     let return_registers = returns(block)?;
     if return_registers
         .iter()
-        .any(|&register| !defined[register as usize])
+        .any(|&register| !defined[register.to_usize()])
     {
         return Err(Error::new(ErrorKind::InvalidRegister));
     }
@@ -842,7 +843,7 @@ fn accelerator_immediate(value: Immediate, flavor: Flavor) -> Result<String> {
             Ok(format!("0x{:08x}U", value as u32))
         }
         (Immediate::I64(value), Flavor::C) => {
-            Ok(format!("0x{:016x}ULL", value as u64))
+            Ok(format!("0x{:016x}ULL", value.to_u64()))
         }
         (Immediate::U32(value), Flavor::C) => Ok(format!("0x{value:08x}U")),
         (Immediate::U64(value), Flavor::C) => Ok(format!("0x{value:016x}ULL")),
@@ -850,7 +851,7 @@ fn accelerator_immediate(value: Immediate, flavor: Flavor) -> Result<String> {
             Ok(format!("int<32>(32w0x{:08x})", value as u32))
         }
         (Immediate::I64(value), Flavor::P4) => {
-            Ok(format!("int<64>(64w0x{:016x})", value as u64))
+            Ok(format!("int<64>(64w0x{:016x})", value.to_u64()))
         }
         (Immediate::U32(value), Flavor::P4) => Ok(format!("32w0x{value:08x}")),
         (Immediate::U64(value), Flavor::P4) => Ok(format!("64w0x{value:016x}")),
@@ -918,7 +919,7 @@ fn ptx_operand(operand: Operand) -> Result<String> {
 fn ptx_immediate(value: Immediate) -> Result<String> {
     match value {
         Immediate::I32(value) => Ok(format!("0x{:08x}", value as u32)),
-        Immediate::I64(value) => Ok(format!("0x{:016x}", value as u64)),
+        Immediate::I64(value) => Ok(format!("0x{:016x}", value.to_u64())),
         Immediate::U32(value) => Ok(format!("0x{value:08x}")),
         Immediate::U64(value) => Ok(format!("0x{value:016x}")),
         Immediate::F32(_) | Immediate::F64(_) => {
@@ -930,7 +931,7 @@ fn ptx_immediate(value: Immediate) -> Result<String> {
 fn immediate_bits(value: Immediate) -> Result<u64> {
     match value {
         Immediate::I32(value) => Ok(u64::from(value as u32)),
-        Immediate::I64(value) => Ok(value as u64),
+        Immediate::I64(value) => Ok(value.to_u64()),
         Immediate::U32(value) => Ok(u64::from(value)),
         Immediate::U64(value) => Ok(value),
         Immediate::F32(_) | Immediate::F64(_) => {

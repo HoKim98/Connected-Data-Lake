@@ -67,7 +67,13 @@ impl SyscallRequest {
         {
             return Err(Error::new(ErrorKind::InvalidArgument, function, pc));
         }
-        let value = |index: usize| args[index].as_u64(function, pc);
+        let value = |index: usize| {
+            args.get(index)
+                .ok_or_else(|| {
+                    Error::new(ErrorKind::InvalidArgument, function, pc)
+                })
+                .and_then(|value| value.as_u64(function, pc))
+        };
         let (offset, len) = syscall.memory_parameters();
         let memory = memory_range(
             value(offset)?,
@@ -100,8 +106,7 @@ impl SyscallRequest {
     /// Returns the requested transfer length.
     #[inline]
     pub fn len(&self) -> usize {
-        let memory = self.memory();
-        memory.end - memory.start
+        self.memory().len()
     }
 
     /// Returns the validated guest-memory range.

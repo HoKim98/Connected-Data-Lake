@@ -22,6 +22,7 @@ use crate::{
         UnaryOperator,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 pub(super) fn lower_program(
     function: &Function,
@@ -54,8 +55,8 @@ where
             emit(function, instruction, &mut instructions).map_err(
                 |error| {
                     error
-                        .at_block(block_index as u32)
-                        .at_instruction(instruction_index as u32)
+                        .at_block_index(block_index)
+                        .at_instruction_index(instruction_index)
                 },
             )?;
         }
@@ -65,11 +66,11 @@ where
             &mut instructions,
             &mut fixups,
         )
-        .map_err(|error| error.at_block(block_index as u32))?;
+        .map_err(|error| error.at_block_index(block_index))?;
     }
     for (instruction, target) in fixups {
         let target = *block_offsets
-            .get(target as usize)
+            .get(target.to_usize())
             .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
         let relative = i64::try_from(target)
             .ok()
@@ -183,7 +184,7 @@ fn emit_instruction(
         Instruction::Move { dst, src } => {
             let ty = *function
                 .registers
-                .get(*dst as usize)
+                .get(dst.to_usize())
                 .ok_or(Error::new(ErrorKind::InvalidRegister))?;
             emit_mov_register(register(*dst)?, register(*src)?, ty, output)?;
         }

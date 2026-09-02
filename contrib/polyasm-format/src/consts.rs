@@ -13,6 +13,8 @@
 //! re-exported from the module that owns its subject, so the public paths are
 //! unchanged.
 
+use wasm_direct_core::primitive::ShortPrimitive;
+
 use crate::executable::{AbiParam, Extension, Opcode, Purpose, ScalarType};
 #[cfg(any(feature = "compiler-private", test))]
 use crate::interchange::AtomicAccess;
@@ -188,7 +190,7 @@ pub const LAST_ATOMIC_OPCODE: Opcode = Opcode::AtomicFence;
 pub const LINK_REGISTER_SENTINEL: u32 = u32::MAX;
 
 /// Maximum data objects in one canonical executable section.
-pub const MAX_EXECUTABLE_DATA: usize = u16::MAX as usize;
+pub const MAX_EXECUTABLE_DATA: usize = u16::MAX.to_usize();
 
 /// Maximum functions in one canonical executable section.
 pub const MAX_EXECUTABLE_FUNCTIONS: usize = u16::MAX as usize;

@@ -60,7 +60,7 @@ pub use ::polytime_core::{
     capability::Capabilities,
     environment::Environment,
     machine::Machine,
-    plugin::Plugin,
+    plugin::Guard,
 };
 use ::wasm_direct_core::error::bail;
 
@@ -100,14 +100,14 @@ impl InterpretBackend {
         skip(self, program, environment),
         err(Display),
     ))]
-    pub fn perform<const REGISTERS: usize, E>(
+    pub fn perform<E>(
         &self,
         program: &(impl Program + ?Sized),
         reach: Reach,
         environment: &mut E,
     ) -> Result<Ran>
     where
-        E: Environment<REGISTERS> + ?Sized,
+        E: Environment + ?Sized,
     {
         let mut metrics = Metrics::default();
         let bodies = shape_ir(program, &self.options.shape, &mut metrics)?;
@@ -122,11 +122,11 @@ impl InterpretBackend {
             },
             Reach::Entered(record) => record,
         };
-        run::<REGISTERS, E>(&bodies, record, environment, &self.options)
+        run::<E>(&bodies, record, environment, &self.options)
     }
 }
 
-impl<const REGISTERS: usize> Backend<REGISTERS> for InterpretBackend {
+impl Backend for InterpretBackend {
     /// Names how this backend reaches a body, not what it reaches it on.
     #[inline]
     fn name(&self) -> &str {
@@ -141,7 +141,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for InterpretBackend {
     /// backend answers a count it has to keep in step with its own walk; this
     /// one has no walk to keep in step with.
     #[inline]
-    fn extent<P, G>(
+    fn extent<G>(
         &self,
         _program: &[u8],
         _reach: Reach,
@@ -149,8 +149,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for InterpretBackend {
         _capabilities: &Capabilities,
     ) -> Result<Extent>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         Ok(Extent::default())
     }
@@ -168,7 +167,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for InterpretBackend {
         skip(self, program, machine),
         err(Display),
     ))]
-    fn reach<P, G, M>(
+    fn reach<G, M>(
         &self,
         program: &[u8],
         reach: Reach,
@@ -176,9 +175,8 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for InterpretBackend {
         machine: &mut M,
     ) -> Result<usize>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
         let mut metrics = Metrics::default();
         let bodies = shape(program, &self.options.shape, &mut metrics)?;
@@ -193,7 +191,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for InterpretBackend {
             },
             Reach::Entered(record) => record,
         };
-        let ran = run::<REGISTERS, M>(&bodies, record, machine, &self.options)?;
+        let ran = run::<M>(&bodies, record, machine, &self.options)?;
         if ran.steps == 0 {
             bail!(InvalidData, "a run took no step at all")
         }

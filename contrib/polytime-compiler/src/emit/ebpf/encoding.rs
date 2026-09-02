@@ -10,6 +10,7 @@ use crate::{
         ValueType, integer_division_operators,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
 macro_rules! ebpf_shift_operators {
     () => {
@@ -278,7 +279,7 @@ pub(super) fn emit_atomic(
             ));
             emit_byte_order(dst, width, order, output);
             let branch = output.len();
-            let retry = i16::try_from(retry as isize - branch as isize - 1)
+            let retry = i16::try_from(retry.to_isize() - branch as isize - 1)
                 .map_err(|_| Error::new(ErrorKind::InvalidControlFlow))?;
             output.push(insn(
                 jump_class(ty)? | BPF_JNE | BPF_X,
@@ -489,9 +490,9 @@ pub(super) fn emit_load_immediate(
                 dst,
                 0,
                 0,
-                value as u64 as u32 as i32,
+                value.to_u64() as u32 as i32,
             ));
-            output.push(insn(0, 0, 0, 0, ((value as u64) >> 32) as u32 as i32));
+            output.push(insn(0, 0, 0, 0, ((value.to_u64()) >> 32) as u32 as i32));
         }
         Immediate::U32(value) => {
             emit_mov_immediate(dst, value as i32, ValueType::U32, output)?;
@@ -555,7 +556,7 @@ fn immediate_i32(value: Immediate) -> Result<i32> {
         Immediate::U32(value) => Ok(value as i32),
         Immediate::U64(value) => {
             let immediate = value as u32 as i32;
-            if immediate as i64 as u64 == value {
+            if immediate.to_i64().to_u64() == value {
                 Ok(immediate)
             } else {
                 Err(Error::new(ErrorKind::InvalidImmediate))

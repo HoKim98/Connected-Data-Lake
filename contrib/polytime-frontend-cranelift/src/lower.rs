@@ -17,9 +17,13 @@ use ::polyasm_format::executable::{
     PACKED_REGISTER_MASK, Relocation, RelocationKind, RelocationTarget,
 };
 use ::polytime_core::Result;
-use ::wasm_direct_core::error::bail;
+use ::wasm_direct_core::{
+    error::{bail, error},
+    primitive::{Primitive, ShortPrimitive},
+};
 
 pub use crate::consts::{OPCODE_ADVANCE, OPERAND_OFFSET, REGISTER_LIMIT};
+use crate::consts::TARGET_BYTES;
 use crate::{build::record_of, options::Options};
 
 /// Answers a wire-format refusal in the failure vocabulary every crate here
@@ -58,7 +62,10 @@ struct Emitted {
 }
 
 fn packed(destination: u8, left: u8, right: u8) -> [u8; 2] {
-    let mask = PACKED_REGISTER_MASK as u8;
+    // SAFETY: `PACKED_REGISTER_MASK` is the low `PACKED_REGISTER_BITS` bits
+    // and `PACKED_REGISTER_BITS` is five, so the mask is thirty-one.
+    let mask =
+        unsafe { u8::from_usize_unchecked(PACKED_REGISTER_MASK.to_usize()) };
     let bits = u16::from(destination & mask)
         | (u16::from(left & mask) << PACKED_REGISTER_BITS)
         | (u16::from(right & mask) << (2 * PACKED_REGISTER_BITS));
@@ -80,7 +87,7 @@ fn ranges(function: &Function) -> Result<(LiveRanges, LoopSpans)> {
         live.entry(value)
             .and_modify(|range| {
                 range.0 = range.0.min(at);
-                range.1 = range.1.max(at);
+                range.1 = Ord::max(range.1, at);
             })
             .or_insert((at, at));
     };
@@ -184,7 +191,13 @@ fn allocate<const REGISTERS: usize>(
             };
             if free {
                 *held = Some((value, range.1));
-                chosen = Some(register as u8);
+                chosen = u8::try_from_usize(register);
+                if chosen.is_none() {
+                    bail!(
+                        InvalidData,
+                        "a register file wider than a register number was walked"
+                    )
+                }
                 break;
             }
         }
@@ -218,7 +231,11 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
 
     #[inline]
     fn scratch(&self, index: u8) -> u8 {
-        (REGISTERS as u8) - 1 - index
+        // SAFETY: an emitter is built only after `allocate` refused every
+        // `REGISTERS` above `REGISTER_LIMIT`, which is thirty-two because
+        // that is all `PACKED_REGISTER_BITS` can name.
+        let registers = unsafe { u8::from_usize_unchecked(REGISTERS) };
+        registers.wrapping_sub(1).wrapping_sub(index)
     }
 
     #[inline]
@@ -306,7 +323,10 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         )
                     }
                     let scratch = self.scratch(0);
-                    let (destination, source) = pending[0];
+                    let Some((destination, source)) = pending.first().copied()
+                    else {
+                        bail!(InvalidData, "a cycle of edge moves is empty")
+                    };
                     self.push(Opcode::Xmov, vec![scratch, source]);
                     for entry in pending.iter_mut() {
                         if entry.1 == source {
@@ -344,7 +364,7 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
             }
         }
         self.moves(&pairs)?;
-        Ok(destination.as_u32() as usize)
+        Ok(destination.as_u32().to_usize())
     }
 
     fn compare(
@@ -456,29 +476,36 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
     ) -> Result<()> {
         let data = self.function.dfg.insts[instruction];
         let results = self.function.dfg.inst_results(instruction);
+        let answered = || {
+            results
+                .first()
+                .copied()
+                .ok_or_else(|| error!(InvalidData, "a step answers nothing"))
+        };
         match data {
             InstructionData::UnaryImm {
                 opcode: ClifOpcode::Iconst,
                 imm,
             } => {
-                let destination = self.register(results[0])?;
+                let destination = self.register(answered()?)?;
                 self.constant(destination, imm.bits());
                 Ok(())
             }
             InstructionData::Unary { opcode, arg } => {
-                let destination = self.register(results[0])?;
+                let destination = self.register(answered()?)?;
                 let from = self.register(arg)?;
                 let source = self.function.dfg.value_type(arg);
                 self.extend(opcode, source, destination, from)
             }
             InstructionData::Binary { opcode, args } => {
-                let destination = self.register(results[0])?;
-                let left = self.register(args[0])?;
-                let right = self.register(args[1])?;
+                let destination = self.register(answered()?)?;
+                let [left_value, right_value] = args;
+                let left = self.register(left_value)?;
+                let right = self.register(right_value)?;
                 self.binary(opcode, destination, left, right)
             }
             InstructionData::BinaryImm64 { opcode, arg, imm } => {
-                let destination = self.register(results[0])?;
+                let destination = self.register(answered()?)?;
                 let left = self.register(arg)?;
                 let scratch = self.scratch(1);
                 self.immediate(scratch, imm.bits());
@@ -496,17 +523,20 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 self.binary(opcode, destination, left, scratch)
             }
             InstructionData::IntCompare { args, cond, .. } => {
-                let destination = self.register(results[0])?;
-                let wide = self.function.dfg.value_type(args[0]) == types::I64;
+                let destination = self.register(answered()?)?;
+                let [first, second] = args;
+                let wide = self.function.dfg.value_type(first) == types::I64;
                 let (opcode, swap) = self.compare(cond, wide)?;
-                let left = self.register(args[if swap { 1 } else { 0 }])?;
-                let right = self.register(args[if swap { 0 } else { 1 }])?;
+                let (left_value, right_value) =
+                    if swap { (second, first) } else { (first, second) };
+                let left = self.register(left_value)?;
+                let right = self.register(right_value)?;
                 let operands = packed(destination, left, right).to_vec();
                 self.push(opcode, operands);
                 Ok(())
             }
             InstructionData::IntCompareImm { arg, cond, imm, .. } => {
-                let destination = self.register(results[0])?;
+                let destination = self.register(answered()?)?;
                 let wide = self.function.dfg.value_type(arg) == types::I64;
                 let (opcode, swap) = self.compare(cond, wide)?;
                 let scratch = self.scratch(1);
@@ -527,9 +557,9 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 offset,
                 ..
             } => {
-                let destination = self.register(results[0])?;
-                let wide =
-                    self.function.dfg.value_type(results[0]) == types::I64;
+                let answer = answered()?;
+                let destination = self.register(answer)?;
+                let wide = self.function.dfg.value_type(answer) == types::I64;
                 let lowered = self.access(opcode, wide)?;
                 let address = self.register(arg)?;
                 let mut operands = vec![destination, address];
@@ -544,10 +574,12 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 offset,
                 ..
             } => {
-                let wide = self.function.dfg.value_type(args[0]) == types::I64;
+                let [source_value, address_value] = args;
+                let wide =
+                    self.function.dfg.value_type(source_value) == types::I64;
                 let lowered = self.access(opcode, wide)?;
-                let source = self.register(args[0])?;
-                let address = self.register(args[1])?;
+                let source = self.register(source_value)?;
+                let address = self.register(address_value)?;
                 let mut operands = vec![address];
                 let displacement: i32 = offset.into();
                 operands.extend_from_slice(&displacement.to_le_bytes());
@@ -556,7 +588,11 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 Ok(())
             }
             InstructionData::Call { args, func_ref, .. } => {
-                let external = &self.function.dfg.ext_funcs[func_ref].name;
+                let Some(external) =
+                    self.function.dfg.ext_funcs.get(func_ref).map(|ext| &ext.name)
+                else {
+                    bail!(Unsupported, "a call names no external function")
+                };
                 let record = match record_of(self.function, external) {
                     Some(record) => record,
                     None => bail!(
@@ -571,7 +607,10 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                         "a call carries an arity PolyASM has no spelling for"
                     )
                 }
-                let argument = self.register(arguments[0])?;
+                let Some(first) = arguments.first().copied() else {
+                    bail!(Unsupported, "a call carries no argument")
+                };
+                let argument = self.register(first)?;
                 let answer = self.options.result_register;
                 let mut operands = vec![argument];
                 operands.extend_from_slice(&0_i32.to_le_bytes());
@@ -598,7 +637,8 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                 let mut operands = vec![condition];
                 operands.extend_from_slice(&0_i32.to_le_bytes());
                 self.push_target(Opcode::BrIf, operands, usize::MAX, 1);
-                let otherwise = self.edge(&blocks[1])?;
+                let [then_call, else_call] = &blocks;
+                let otherwise = self.edge(else_call)?;
                 self.push_target(
                     Opcode::Jump,
                     0_i32.to_le_bytes().to_vec(),
@@ -606,14 +646,17 @@ impl<'a, const REGISTERS: usize> Emitter<'a, REGISTERS> {
                     0,
                 );
                 let resume = self.label(self.emitted.len());
-                let then = self.edge(&blocks[0])?;
+                let then = self.edge(then_call)?;
                 self.push_target(
                     Opcode::Jump,
                     0_i32.to_le_bytes().to_vec(),
                     then,
                     0,
                 );
-                self.emitted[taken].label = Some(resume);
+                let Some(step) = self.emitted.get_mut(taken) else {
+                    bail!(InvalidData, "a branch was never written down")
+                };
+                step.label = Some(resume);
                 Ok(())
             }
             InstructionData::MultiAry {
@@ -680,7 +723,11 @@ pub fn lower<const REGISTERS: usize>(
 
     for block in function.layout.blocks() {
         let at = emitter.emitted.len();
-        emitter.labels[block.as_u32() as usize] = Some(at);
+        let Some(label) = emitter.labels.get_mut(block.as_u32().to_usize())
+        else {
+            bail!(InvalidData, "a block names a landing there is no room for")
+        };
+        *label = Some(at);
         for instruction in function.layout.block_insts(block) {
             emitter.instruction(instruction)?;
         }
@@ -694,9 +741,10 @@ pub fn lower<const REGISTERS: usize>(
     let mut pc = 0_u32;
     for entry in &emitted {
         pcs.push(pc);
-        pc = pc.saturating_add(u32::from(
-            OPCODE_ADVANCE + entry.operands.len() as u16,
-        ));
+        let Some(operands) = u16::try_from_usize(entry.operands.len()) else {
+            bail!(InvalidData, "a step names more operands than it can count")
+        };
+        pc = pc.saturating_add(u32::from(OPCODE_ADVANCE + operands));
     }
     pcs.push(pc);
 
@@ -709,14 +757,22 @@ pub fn lower<const REGISTERS: usize>(
                 calls.push((index, field, record))
             }
             (Some(field), None, Some(label)) => {
-                let target = match labels.get(label).copied().flatten() {
-                    Some(target) => pcs[target],
+                let target = match labels
+                    .get(label)
+                    .copied()
+                    .flatten()
+                    .and_then(|target| pcs.get(target).copied())
+                {
+                    Some(target) => target,
                     None => bail!(
                         InvalidData,
                         "a branch named a place that was never emitted"
                     ),
                 };
-                let displacement = i64::from(target) - i64::from(pcs[index]);
+                let Some(here) = pcs.get(index).copied() else {
+                    bail!(InvalidData, "a branch sits at no program counter")
+                };
+                let displacement = i64::from(target) - i64::from(here);
                 let displacement = match i32::try_from(displacement) {
                     Ok(displacement) => displacement,
                     Err(_) => bail!(
@@ -724,12 +780,20 @@ pub fn lower<const REGISTERS: usize>(
                         "a branch reaches past a PolyASM target"
                     ),
                 };
-                operands[field..field + 4]
-                    .copy_from_slice(&displacement.to_le_bytes());
+                let Some(room) = field
+                    .checked_add(TARGET_BYTES)
+                    .and_then(|end| operands.get_mut(field..end))
+                else {
+                    bail!(InvalidData, "a branch names an operand it has not")
+                };
+                room.copy_from_slice(&displacement.to_le_bytes());
             }
             _ => {}
         }
-        let advance = OPCODE_ADVANCE + operands.len() as u16;
+        let Some(operand_count) = u16::try_from_usize(operands.len()) else {
+            bail!(InvalidData, "a step names more operands than it can count")
+        };
+        let advance = OPCODE_ADVANCE + operand_count;
         records.push(wire(InstructionRecord::new(
             entry.opcode,
             advance,
@@ -745,9 +809,12 @@ pub fn lower<const REGISTERS: usize>(
             Some(offset) => offset,
             None => bail!(InvalidData, "a call names an operand off the wire"),
         };
+        let Some(here) = pcs.get(index).copied() else {
+            bail!(InvalidData, "a call sits at no program counter")
+        };
         relocations.push(Relocation::new(
             offset,
-            pcs[index],
+            here,
             RelocationKind::PcRelative32,
             RelocationTarget::Function,
             "",

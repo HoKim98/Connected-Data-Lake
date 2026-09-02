@@ -653,7 +653,7 @@ fn host_call_canonicalizes_descriptor_widths_in_both_directions() {
             AbiType::I16,
             u64::MAX
         ),
-        u16::MAX as u64,
+        Some(u16::MAX as u64),
     );
 }
 

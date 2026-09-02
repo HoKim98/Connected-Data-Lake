@@ -16,7 +16,7 @@ use ::polyasm_format::{
     },
 };
 use ::polytime_backend_aot::{
-    AotBackend, Backend, NoopMachine, Reach, options::AotBackendOptions,
+    AotBackend, Backend, Reach, options::AotBackendOptions,
 };
 
 /// The register file width every record here is walked against.
@@ -25,7 +25,7 @@ const REGISTERS: usize = 32;
 const WIDTHS: &[u32] = &[1, 8, 64, 512];
 
 fn chain(records: u32) -> Vec<u8> {
-    let mut image = Image::new(u32::MAX);
+    let mut image = Image::new(None);
     for record in 0..records {
         let name = format!("record{record:06}");
         let calls = record + 1 < records;
@@ -71,13 +71,13 @@ fn chain(records: u32) -> Vec<u8> {
     }
     let section = encode_executable(&image).expect("the image encodes");
     let sections: [Section; 1] = [section];
-    let header = Header::new(1, u32::MAX, records, 0);
+    let header = Header::new(1, None, records, 0);
     encode_container(header, &[], &sections).expect("the container encodes")
 }
 
 fn scenarios(criterion: &mut Criterion) {
     let backend = AotBackend::new((), AotBackendOptions::default());
-    let mut machine = NoopMachine::<REGISTERS>::default();
+    let mut machine = ();
     let mut group = criterion.benchmark_group("reach");
     for records in WIDTHS {
         let program = chain(*records);

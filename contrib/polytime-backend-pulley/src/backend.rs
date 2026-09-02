@@ -10,7 +10,7 @@
 //! What is left for the trait to carry, then, is the one decision an
 //! interpreter still shares with every compiler: whether the body is admitted
 //! at all. [`PulleyBackend::reach`] walks the shaped program and puts every
-//! question a [`Plugin`] answers to it, refuses what the check refuses, and
+//! question a [`Guard`] answers to it, refuses what the check refuses, and
 //! answers that it opened no record. A caller that wants the body *run* asks
 //! [`crate::interpret::Interpreter`] for it, which is outside this trait
 //! because the trait has no method that would carry it.
@@ -27,7 +27,7 @@ use ::polytime_core::{
     backend::{Backend, Extent, Reach},
     capability::Capabilities,
     machine::Machine,
-    plugin::{Plugin, Refusal},
+    plugin::{Guard, Refusal},
 };
 use ::wasm_direct_core::error::bail;
 
@@ -83,10 +83,9 @@ impl PulleyBackend {
         skip(self, bodies, plugin),
         err(Display),
     ))]
-    fn admit<P, G>(&self, bodies: &Bodies, plugin: &G) -> Result<()>
+    fn admit<G>(&self, bodies: &Bodies, plugin: &G) -> Result<()>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         for body in bodies.bodies() {
             if !plugin.admits_record(body.record) {
@@ -102,22 +101,21 @@ impl PulleyBackend {
                 if !step.live {
                     continue;
                 }
-                self.admit_step::<P, G>(body.record, step, plugin)?;
+                self.admit_step::<G>(body.record, step, plugin)?;
             }
             plugin.settled(body.record)?;
         }
         Ok(())
     }
 
-    fn admit_step<P, G>(
+    fn admit_step<G>(
         &self,
         record: u32,
         step: &Step,
         plugin: &G,
     ) -> Result<()>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         let tag = u32::from(step.opcode.tag());
         if !plugin.admits_opcode(tag) {
@@ -160,7 +158,7 @@ fn divides(step: &Step) -> bool {
     )
 }
 
-impl<const REGISTERS: usize> Backend<REGISTERS> for PulleyBackend {
+impl Backend for PulleyBackend {
     /// Names how a body is reached here, which is by stepping it.
     #[inline]
     fn name(&self) -> &str {
@@ -175,7 +173,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for PulleyBackend {
     /// A caller sizing a heapless machine against this environment learns
     /// that it needs no room, which is the truth.
     #[inline]
-    fn extent<P, G>(
+    fn extent<G>(
         &self,
         _program: &[u8],
         _reach: Reach,
@@ -183,8 +181,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for PulleyBackend {
         _capabilities: &Capabilities,
     ) -> Result<Extent>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
+        G: Guard + ?Sized,
     {
         Ok(Extent::default())
     }
@@ -201,7 +198,7 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for PulleyBackend {
         err(Display),
     ))]
     #[inline]
-    fn reach<P, G, M>(
+    fn reach<G, M>(
         &self,
         program: &[u8],
         _reach: Reach,
@@ -209,12 +206,11 @@ impl<const REGISTERS: usize> Backend<REGISTERS> for PulleyBackend {
         _machine: &mut M,
     ) -> Result<usize>
     where
-        P: Program + ?Sized,
-        G: Plugin<P> + ?Sized,
-        M: Machine<REGISTERS> + ?Sized,
+        G: Guard + ?Sized,
+        M: Machine + ?Sized,
     {
         let (bodies, _metrics) = self.open(program)?;
-        self.admit::<P, G>(&bodies, plugin)?;
+        self.admit::<G>(&bodies, plugin)?;
         Ok(0)
     }
 }

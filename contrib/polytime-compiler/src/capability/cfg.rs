@@ -6,6 +6,7 @@ use crate::{
     error::Result,
     graph::{BlockId, Function},
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 macro_rules! natural_loop_members {
     ($from:expr, $header:expr, $cfg:expr, $block_count:expr) => {{
@@ -13,8 +14,8 @@ macro_rules! natural_loop_members {
         let header = $header;
         let cfg = $cfg;
         let mut members = ::alloc::vec![false; $block_count];
-        members[header as usize] = true;
-        members[from as usize] = true;
+        members[header.to_usize()] = true;
+        members[from.to_usize()] = true;
         let mut stack = if from == header {
             ::alloc::vec::Vec::new()
         } else {
@@ -22,8 +23,8 @@ macro_rules! natural_loop_members {
         };
         while let Some(block) = stack.pop() {
             for &predecessor in cfg.predecessors(block) {
-                if !members[predecessor as usize] {
-                    members[predecessor as usize] = true;
+                if !members[predecessor.to_usize()] {
+                    members[predecessor.to_usize()] = true;
                     stack.push(predecessor);
                 }
             }
@@ -53,13 +54,13 @@ impl FunctionCfg {
     /// Returns whether a block is reachable from the entry.
     #[inline]
     pub fn is_reachable(&self, block: BlockId) -> bool {
-        self.reachable.get(block as usize).copied().unwrap_or(false)
+        self.reachable.get(block.to_usize()).copied().unwrap_or(false)
     }
 
     /// Returns predecessor blocks.
     #[inline]
     pub fn predecessors(&self, block: BlockId) -> &[BlockId] {
-        &self.predecessors[block as usize]
+        &self.predecessors[block.to_usize()]
     }
 
     /// Returns the number of reachable blocks.
@@ -74,7 +75,7 @@ impl FunctionCfg {
     /// Returns successor blocks.
     #[inline]
     pub fn successors(&self, block: BlockId) -> &[BlockId] {
-        &self.successors[block as usize]
+        &self.successors[block.to_usize()]
     }
 }
 
@@ -85,17 +86,17 @@ pub(super) fn build(function: &Function) -> Result<FunctionCfg> {
     for (block_index, block) in function.blocks.iter().enumerate() {
         block.terminator.visit_successors(|successor| {
             successors[block_index].push(successor);
-            predecessors[successor as usize].push(block_index as BlockId);
+            predecessors[successor.to_usize()].push(block_index as BlockId);
         });
     }
     let mut reachable = vec![false; num_blocks];
     let mut stack = vec![function.entry];
     while let Some(block) = stack.pop() {
-        if reachable[block as usize] {
+        if reachable[block.to_usize()] {
             continue;
         }
-        reachable[block as usize] = true;
-        stack.extend(successors[block as usize].iter().copied());
+        reachable[block.to_usize()] = true;
+        stack.extend(successors[block.to_usize()].iter().copied());
     }
     let mut colors = vec![0_u8; num_blocks];
     let mut back_edges = Vec::new();
@@ -123,15 +124,15 @@ fn find_back_edges(
     colors: &mut [u8],
     back_edges: &mut Vec<(BlockId, BlockId)>,
 ) {
-    colors[block as usize] = 1;
-    for &successor in &successors[block as usize] {
-        match colors[successor as usize] {
+    colors[block.to_usize()] = 1;
+    for &successor in &successors[block.to_usize()] {
+        match colors[successor.to_usize()] {
             0 => find_back_edges(successor, successors, colors, back_edges),
             1 => back_edges.push((block, successor)),
             _ => {}
         }
     }
-    colors[block as usize] = 2;
+    colors[block.to_usize()] = 2;
 }
 
 #[cfg(test)]

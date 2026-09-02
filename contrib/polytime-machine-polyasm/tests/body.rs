@@ -39,7 +39,7 @@ fn body() -> Body {
 /// this road and the one a directed machine takes: a frontend knows what its
 /// records are called and does not need one synthesised.
 fn file(records: Vec<(&str, Emitted)>) -> Vec<u8> {
-    let mut built = Image::new(0);
+    let mut built = Image::new(Some(0));
     for (name, emitted) in records {
         built.push_function(Function::defined(
             name,
@@ -164,7 +164,7 @@ fn a_host_call_carries_the_relocation_the_loader_reads_it_through() {
     let entry = entry.finish().expect("the body closed");
 
     assert_eq!(entry.relocations.len(), 1);
-    let mut built = Image::new(0);
+    let mut built = Image::new(Some(0));
     built.push_function(Function::defined(
         "Aentry",
         Linkage::Export,

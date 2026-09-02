@@ -18,6 +18,7 @@ use crate::{
         Terminator, UnaryOperator, signed_integer_division_operators,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
 
 const FPGA_LINEAR_MEMORY_BYTES: u32 = ::polyasm::PAGE_SIZE as u32;
 
@@ -132,7 +133,7 @@ impl VerilogEmitter {
         if report.static_cycles() != Some(static_cycles) {
             return Err(Error::new(ErrorKind::MissingMachineClock));
         }
-        let block = &function.blocks[function.entry as usize];
+        let block = &function.blocks[function.entry.to_usize()];
         let returns = verilog_returns!(&block.terminator);
         let module_name = format!(
             "polyasm_{}_{}",
@@ -160,7 +161,7 @@ impl VerilogEmitter {
             ports.push(format!("input wire [{}:0] in_{index}", ty.width() - 1));
         }
         for (index, &register) in returns.iter().enumerate() {
-            let ty = function.registers[register as usize];
+            let ty = function.registers[register.to_usize()];
             ports.push(format!(
                 "output wire [{}:0] out_{index}",
                 ty.width() - 1
@@ -206,14 +207,14 @@ impl VerilogEmitter {
         {
             if let Some((dst, expression)) =
                 lower_ssa_instruction(instruction, &mut defined).map_err(
-                    |error| error.at_instruction(instruction_index as u32),
+                    |error| error.at_instruction_index(instruction_index),
                 )?
             {
                 emitln!(&mut output, "assign r{dst} = {expression};")?;
             }
         }
         for (index, &register) in returns.iter().enumerate() {
-            if !defined[register as usize] {
+            if !defined[register.to_usize()] {
                 return Err(Error::new(ErrorKind::InvalidRegister));
             }
             emitln!(&mut output, "assign out_{index} = r{register};")?;
@@ -233,7 +234,7 @@ impl VerilogEmitter {
 pub(crate) fn validate_program(function: &Function) -> Result<()> {
     let block = function
         .blocks
-        .get(function.entry as usize)
+        .get(function.entry.to_usize())
         .ok_or(Error::new(ErrorKind::InvalidControlFlow))?;
     let returns = verilog_returns!(&block.terminator);
     let mut defined = vec![false; function.registers.len()];
@@ -242,9 +243,9 @@ pub(crate) fn validate_program(function: &Function) -> Result<()> {
         block.instructions.iter().enumerate()
     {
         validate_ssa_instruction(function, instruction, &mut defined)
-            .map_err(|error| error.at_instruction(instruction_index as u32))?;
+            .map_err(|error| error.at_instruction_index(instruction_index))?;
     }
-    if returns.iter().any(|&register| !defined[register as usize]) {
+    if returns.iter().any(|&register| !defined[register.to_usize()]) {
         return Err(Error::new(ErrorKind::InvalidRegister));
     }
     Ok(())
@@ -279,10 +280,10 @@ fn validate_ssa_instruction(
         }
         _ => verilog_instruction(instruction)?.0,
     };
-    if defined[dst as usize] {
+    if defined[dst.to_usize()] {
         return Err(Error::new(ErrorKind::DuplicateDefinition));
     }
-    defined[dst as usize] = true;
+    defined[dst.to_usize()] = true;
     Ok(())
 }
 
@@ -295,10 +296,10 @@ fn lower_ssa_instruction(
     }
     ensure_ssa_inputs(instruction, defined)?;
     let (dst, expression) = verilog_instruction(instruction)?;
-    if defined[dst as usize] {
+    if defined[dst.to_usize()] {
         return Err(Error::new(ErrorKind::DuplicateDefinition));
     }
-    defined[dst as usize] = true;
+    defined[dst.to_usize()] = true;
     Ok(Some((dst, expression)))
 }
 
@@ -336,7 +337,7 @@ fn validate_atomic(
     } else {
         src
     };
-    let ty = function.registers[value as usize];
+    let ty = function.registers[value.to_usize()];
     if !matches!(
         ty,
         crate::graph::ValueType::U32 | crate::graph::ValueType::U64
@@ -353,7 +354,7 @@ fn ensure_ssa_inputs(
 ) -> Result<()> {
     let mut invalid = false;
     instruction.visit_inputs(|register| {
-        invalid |= !defined[register as usize];
+        invalid |= !defined[register.to_usize()];
     });
     if invalid {
         Err(Error::new(ErrorKind::InvalidRegister))
@@ -485,7 +486,7 @@ fn verilog_operand(operand: Operand) -> Result<String> {
 fn verilog_immediate(value: Immediate) -> Result<String> {
     match value {
         Immediate::I32(value) => Ok(format!("32'h{:08x}", value as u32)),
-        Immediate::I64(value) => Ok(format!("64'h{:016x}", value as u64)),
+        Immediate::I64(value) => Ok(format!("64'h{:016x}", value.to_u64())),
         Immediate::U32(value) => Ok(format!("32'h{value:08x}")),
         Immediate::U64(value) => Ok(format!("64'h{value:016x}")),
         Immediate::F32(_) | Immediate::F64(_) => {
@@ -518,7 +519,7 @@ fn validate_divisor(operator: BinaryOperator, rhs: Operand) -> Result<()> {
 }
 
 fn static_cycles(function: &Function, clock: MachineClockHint) -> Result<u64> {
-    let block = &function.blocks[function.entry as usize];
+    let block = &function.blocks[function.entry.to_usize()];
     let mut total = 0_u64;
     for instruction in &block.instructions {
         let class = match instruction {
@@ -591,7 +592,7 @@ fn emit_atomic_function(
         ports.push(format!("input wire [{}:0] in_{index}", ty.width() - 1));
     }
     for (index, &register) in returns.iter().enumerate() {
-        let ty = function.registers[register as usize];
+        let ty = function.registers[register.to_usize()];
         ports.push(format!("output wire [{}:0] out_{index}", ty.width() - 1));
     }
     ports.push(String::from("output reg ready"));
@@ -619,7 +620,7 @@ fn emit_atomic_function(
         if let Instruction::Atomic { operator, dst, .. } = instruction
             && operator.defines_destination()
         {
-            atomic_destinations[*dst as usize] = true;
+            atomic_destinations[dst.to_usize()] = true;
         }
     }
     for (register, &ty) in function.registers.iter().enumerate() {
@@ -639,18 +640,18 @@ fn emit_atomic_function(
         if matches!(instruction, Instruction::Atomic { .. }) {
             validate_ssa_instruction(function, instruction, &mut defined)
                 .map_err(|error| {
-                    error.at_instruction(instruction_index as u32)
+                    error.at_instruction_index(instruction_index)
                 })?;
         } else if let Some((dst, expression)) =
             lower_ssa_instruction(instruction, &mut defined).map_err(
-                |error| error.at_instruction(instruction_index as u32),
+                |error| error.at_instruction_index(instruction_index),
             )?
         {
             emitln!(&mut output, "assign r{dst} = {expression};")?;
         }
     }
     for (index, &register) in returns.iter().enumerate() {
-        if !defined[register as usize] {
+        if !defined[register.to_usize()] {
             return Err(Error::new(ErrorKind::InvalidRegister));
         }
         emitln!(&mut output, "assign out_{index} = r{register};")?;

@@ -5,6 +5,7 @@ use alloc::{vec, vec::Vec};
 
 #[cfg(feature = "cranelift")]
 use crate::target::NativeArchitecture;
+use ::wasm_direct_core::primitive::{U64Primitive};
 
 pub(crate) const ELF_HEADER_SIZE: usize = 64;
 pub(crate) const SECTION_HEADER_SIZE: usize = 64;
@@ -61,12 +62,12 @@ pub(crate) fn write_section(
     writer.u32(section.ty);
     writer.u64(section.flags);
     writer.u64(0);
-    writer.u64(section.offset as u64);
-    writer.u64(section.size as u64);
+    writer.u64(section.offset.to_u64());
+    writer.u64(section.size.to_u64());
     writer.u32(section.link);
     writer.u32(section.info);
-    writer.u64(section.alignment as u64);
-    writer.u64(section.entry_size as u64);
+    writer.u64(section.alignment.to_u64());
+    writer.u64(section.entry_size.to_u64());
 }
 
 #[inline]
@@ -128,7 +129,7 @@ pub(crate) fn write_header(
     header.u32(1);
     header.u64(0);
     header.u64(0);
-    header.u64(sections as u64);
+    header.u64(sections.to_u64());
     header.u32(0);
     header.u16(ELF_HEADER_SIZE as u16);
     header.u16(0);
@@ -150,7 +151,7 @@ pub(crate) fn write_function_symbol(
     symbol.bytes(&[0x12, 0]);
     symbol.u16(section);
     symbol.u64(0);
-    symbol.u64(size as u64);
+    symbol.u64(size.to_u64());
 }
 
 macro_rules! elf64_sections {

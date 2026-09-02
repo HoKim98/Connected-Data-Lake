@@ -395,7 +395,12 @@ impl<'module, M: GuestMemory, H: Host + ?Sized> Machine<'module, '_, M, H> {
             0x29 | 0x31 | 0x33 | 0x35 => Scalar::I64(bits),
             0x2a => Scalar::F32(bits as u32),
             0x2b => Scalar::F64(bits),
-            _ => unreachable!(),
+            _ => {
+                return Err(error(
+                    ErrorKind::UnsupportedInstruction,
+                    frame.function,
+                ));
+            }
         });
         Ok(())
     }

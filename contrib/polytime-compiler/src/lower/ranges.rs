@@ -6,6 +6,9 @@ use crate::{
     error::{Error, ErrorKind, Result},
     graph::{MemoryAddress, MemoryUpperBound},
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive, U64Primitive};
+use ::wasm_direct_core::primitive::{BigPrimitive, Primitive, SignedPrimitive, UnsignedPrimitive};
+use crate::consts::{BITS_PER_BYTE, LATTICE_BITS};
 
 const MAX_RANGE_CELLS: usize = 4_194_304;
 
@@ -19,7 +22,7 @@ pub(super) struct ValueRange {
 impl ValueRange {
     #[inline]
     fn exact(ty: ::polyasm::ValueType, value: u64) -> Self {
-        let bits = ty.bytes() as u8 * 8;
+        let bits = value_bits(ty);
         let value = value & value_mask(bits);
         Self {
             bits,
@@ -30,7 +33,7 @@ impl ValueRange {
 
     #[inline]
     fn top(ty: ::polyasm::ValueType) -> Self {
-        let bits = ty.bytes() as u8 * 8;
+        let bits = value_bits(ty);
         Self {
             bits,
             min: 0,
@@ -46,7 +49,7 @@ impl ValueRange {
     fn join(self, incoming: Self, widen: bool) -> Self {
         debug_assert_eq!(self.bits, incoming.bits);
         let mut min = self.min.min(incoming.min);
-        let mut max = self.max.max(incoming.max);
+        let mut max = Ord::max(self.max, incoming.max);
         if widen {
             if min < self.min {
                 min = 0;
@@ -69,7 +72,7 @@ pub(super) fn exact_register(
     register: u16,
 ) -> Option<u64> {
     ranges
-        .and_then(|ranges| ranges.get(register as usize))
+        .and_then(|ranges| ranges.get(register.to_usize()))
         .copied()
         .filter(|range| range.is_exact())
         .map(|range| range.min)
@@ -106,11 +109,11 @@ pub(super) fn analyze_ranges(
             .as_ref()
             .ok_or(Error::new(ErrorKind::InvalidControlFlow))?
             .clone();
-        let start = starts[block] as usize;
+        let start = starts[block].to_usize();
         let end = starts
             .get(block + 1)
             .copied()
-            .map_or(function.code().len(), |end| end as usize);
+            .map_or(function.code().len(), |end| end.to_usize());
         for instruction in &function.code()[start..end] {
             transfer_ranges(function, instruction, &mut output, memory_pages)?;
         }
@@ -142,7 +145,7 @@ fn range_successors(
         .get(block + 1)
         .copied()
         .unwrap_or(function.code().len() as u32);
-    let instruction = &function.code()[end as usize - 1];
+    let instruction = &function.code()[end.to_usize() - 1];
     let target = |pc: i64| {
         u32::try_from(pc)
             .ok()
@@ -204,21 +207,21 @@ pub(super) fn transfer_ranges(
 
     let read = |register: u16| {
         ranges
-            .get(register as usize)
+            .get(register.to_usize())
             .copied()
             .ok_or(Error::new(ErrorKind::InvalidRegister))
     };
     let result = match instruction.opcode {
         P::Const => Some(ValueRange::exact(
             instruction.ty,
-            instruction.immediate as u64,
+            instruction.immediate.to_u64(),
         )),
         P::Move => Some(read(instruction.src0)?),
         P::Neg | P::Not => {
             Some(unary_range(instruction.opcode, read(instruction.src0)?))
         }
         P::ReinterpretLittle | P::ReinterpretBig => Some(ValueRange {
-            bits: instruction.ty.bytes() as u8 * 8,
+            bits: value_bits(instruction.ty),
             ..read(instruction.src0)?
         }),
         P::Add
@@ -246,7 +249,7 @@ pub(super) fn transfer_ranges(
             instruction.ty,
             *function
                 .registers()
-                .get(instruction.dst as usize)
+                .get(instruction.dst.to_usize())
                 .ok_or(Error::new(ErrorKind::InvalidRegister))?,
             read(instruction.src0)?,
             read(instruction.src1)?,
@@ -285,7 +288,7 @@ pub(super) fn transfer_ranges(
         | P::Call
         | P::Syscall => {
             (instruction.dst != ::polyasm::UNUSED_REGISTER).then(|| {
-                ValueRange::top(function.registers()[instruction.dst as usize])
+                ValueRange::top(function.registers()[instruction.dst.to_usize()])
             })
         }
         P::MemorySize => Some(memory_pages.map_or_else(
@@ -310,7 +313,7 @@ pub(super) fn transfer_ranges(
     };
     if let Some(result) = result {
         let output = ranges
-            .get_mut(instruction.dst as usize)
+            .get_mut(instruction.dst.to_usize())
             .ok_or(Error::new(ErrorKind::InvalidRegister))?;
         *output = result;
     }
@@ -340,8 +343,8 @@ fn unary_range(opcode: ::polyasm::Opcode, input: ValueRange) -> ValueRange {
         ::polyasm::Opcode::Neg if input.min != 0 => {
             let modulus = 1_u128 << input.bits;
             ValueRange {
-                min: (modulus - u128::from(input.max)) as u64,
-                max: (modulus - u128::from(input.min)) as u64,
+                min: wrapped(modulus - u128::from(input.max), mask),
+                max: wrapped(modulus - u128::from(input.min), mask),
                 ..input
             }
         }
@@ -370,10 +373,15 @@ fn binary_range(
     }
     let mask = u128::from(value_mask(lhs.bits));
     let bounded = |min: u128, max: u128| {
-        (max <= mask).then_some(ValueRange {
+        if max > mask {
+            return None;
+        }
+        let min = min.try_to_usize().map(u64::from_usize)?;
+        let max = max.try_to_usize().map(u64::from_usize)?;
+        Some(ValueRange {
             bits: lhs.bits,
-            min: min as u64,
-            max: max as u64,
+            min,
+            max,
         })
     };
     match opcode {
@@ -407,11 +415,11 @@ fn binary_range(
             bounded(0, u128::from(lhs.max.min(rhs.max - 1)))
         }
         ::polyasm::Opcode::ShiftLeft if rhs.is_exact() => {
-            let shift = (rhs.min as u32) & u32::from(lhs.bits - 1);
+            let shift = shift_amount(rhs.min, lhs.bits);
             bounded(u128::from(lhs.min) << shift, u128::from(lhs.max) << shift)
         }
         ::polyasm::Opcode::ShiftRight if rhs.is_exact() && !ty.is_signed() => {
-            let shift = (rhs.min as u32) & u32::from(lhs.bits - 1);
+            let shift = shift_amount(rhs.min, lhs.bits);
             bounded(u128::from(lhs.min >> shift), u128::from(lhs.max >> shift))
         }
         _ => None,
@@ -428,12 +436,12 @@ fn compare_range(
 ) -> ValueRange {
     if !lhs.is_exact() || !rhs.is_exact() || operand_ty.is_float() {
         return ValueRange {
-            bits: result_ty.bytes() as u8 * 8,
+            bits: value_bits(result_ty),
             min: 0,
             max: 1,
         };
     }
-    let bits = operand_ty.bytes() as u8 * 8;
+    let bits = value_bits(operand_ty);
     let value = match opcode {
         ::polyasm::Opcode::CompareEq => lhs.min == rhs.min,
         ::polyasm::Opcode::CompareNe => lhs.min != rhs.min,
@@ -464,9 +472,9 @@ fn exact_binary(
     lhs: u64,
     rhs: u64,
 ) -> Option<u64> {
-    let bits = ty.bytes() as u8 * 8;
+    let bits = value_bits(ty);
     let mask = value_mask(bits);
-    let shift = (rhs as u32) & u32::from(bits - 1);
+    let shift = shift_amount(rhs, bits);
     let value = match opcode {
         ::polyasm::Opcode::Add => lhs.wrapping_add(rhs),
         ::polyasm::Opcode::And => lhs & rhs,
@@ -476,7 +484,8 @@ fn exact_binary(
         ::polyasm::Opcode::Sub => lhs.wrapping_sub(rhs),
         ::polyasm::Opcode::Xor => lhs ^ rhs,
         ::polyasm::Opcode::ShiftRight if ty.is_signed() => {
-            signed_value(lhs, bits).wrapping_shr(shift) as u64
+            let shifted = signed_value(lhs, bits).wrapping_shr(shift);
+            u64::from_usize(shifted.try_to_isize()?.to_unsigned())
         }
         ::polyasm::Opcode::ShiftRight => lhs.wrapping_shr(shift),
         ::polyasm::Opcode::Div | ::polyasm::Opcode::Rem if rhs == 0 => {
@@ -489,7 +498,7 @@ fn exact_binary(
             if lhs == minimum && rhs == -1 {
                 return None;
             }
-            (lhs / rhs) as u64
+            wrapped(u128::from_isize((lhs / rhs).to_isize_or_max()), mask)
         }
         ::polyasm::Opcode::Rem if ty.is_signed() => {
             let lhs = signed_value(lhs, bits);
@@ -498,7 +507,7 @@ fn exact_binary(
             if lhs == minimum && rhs == -1 {
                 0
             } else {
-                (lhs % rhs) as u64
+                wrapped(u128::from_isize((lhs % rhs).to_isize_or_max()), mask)
             }
         }
         ::polyasm::Opcode::Div => lhs / rhs,
@@ -508,12 +517,36 @@ fn exact_binary(
     Some(value & mask)
 }
 
+/// The width in bits this lattice tracks a value of `ty` at.
+///
+/// `ValueType::bytes` reaches sixty-four for `V512`, so the product with
+/// [`BITS_PER_BYTE`] reaches five hundred and twelve and does not fit the `u8`
+/// this lattice counts bits in -- the previous spelling wrapped it to zero,
+/// which made [`ValueRange::top`] answer *exactly zero* for every vector type
+/// instead of answering "unknown", and a lattice whose top is a constant
+/// proves things that are not true. A range here is a pair of [`u64`] bounds
+/// and cannot describe anything wider, so a wider type is tracked at the
+/// widest width those bounds have, where the range spans everything and
+/// proves nothing.
+#[inline]
+fn value_bits(ty: ::polyasm::ValueType) -> u8 {
+    match u8::try_from_usize(ty.bytes().saturating_mul(BITS_PER_BYTE)) {
+        Some(bits) if bits <= LATTICE_BITS => bits,
+        _ => LATTICE_BITS,
+    }
+}
+
 #[inline]
 fn signed_value(value: u64, bits: u8) -> i128 {
     if bits == 32 {
-        value as u32 as i32 as i128
+        // SAFETY: masking to the low `u32::BITS` bits leaves a value below
+        // `2^32`, which is a `u32` exactly.
+        let narrow = unsafe {
+            u32::from_usize_unchecked((value & u64::from(u32::MAX)).to_usize())
+        };
+        i128::from(narrow.to_signed())
     } else {
-        value as i64 as i128
+        i128::from(value.to_i64())
     }
 }
 
@@ -551,13 +584,13 @@ pub(super) fn memory_address(
     let (Some(ranges), Some(memory_bytes)) = (ranges, memory_bytes) else {
         return fallback();
     };
-    let Some(base) = ranges.get(instruction.src0 as usize).copied() else {
+    let Some(base) = ranges.get(instruction.src0.to_usize()).copied() else {
         return Err(Error::new(ErrorKind::InvalidRegister));
     };
     let Some((min, max)) = effective_range(base, instruction.immediate) else {
         return fallback();
     };
-    let width = instruction.ty.bytes() as u64;
+    let width = instruction.ty.bytes().to_u64();
     let atomic = instruction.opcode.is_atomic();
     let bounded = max
         .checked_add(width)
@@ -587,7 +620,7 @@ pub(super) fn memory_address(
 
 fn effective_range(range: ValueRange, offset: i64) -> Option<(u64, u64)> {
     if offset >= 0 {
-        let offset = offset as u64;
+        let offset = offset.to_u64();
         Some((
             range.min.checked_add(offset)?,
             range.max.checked_add(offset)?,

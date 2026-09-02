@@ -21,6 +21,7 @@ use crate::{
     feedback::ModuleId,
     target::Target,
 };
+use ::wasm_direct_core::primitive::{BigPrimitive, Primitive};
 
 const NANOS_PER_SECOND: u128 = 1_000_000_000;
 
@@ -1003,10 +1004,11 @@ fn static_clock_prediction(
     let Some(nanoseconds) = schedule.nanoseconds_ceil() else {
         return Err(Error::new(ErrorKind::ArithmeticOverflow));
     };
-    if nanoseconds > u128::from(u64::MAX) {
+    let Some(nanoseconds) = nanoseconds.try_to_usize().map(u64::from_usize)
+    else {
         return Err(Error::new(ErrorKind::ArithmeticOverflow));
-    }
-    predicted.execute.ns_per_query = nanoseconds as u64;
+    };
+    predicted.execute.ns_per_query = nanoseconds;
     Ok(predicted)
 }
 

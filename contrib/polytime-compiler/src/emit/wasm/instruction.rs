@@ -21,6 +21,7 @@ use crate::{
         UnaryOperator, ValueType,
     },
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 macro_rules! emit_internal_marker {
     ($output:expr, $markers:expr, |$offset:ident| $marker:expr, $results:expr) => {{
@@ -92,7 +93,7 @@ pub(super) fn emit_instruction(
                 (UnaryOperator::Reinterpret(_), _) => {
                     emit_local_get(u32::from(*src), output);
                     output.push(
-                        match (function.registers[*src as usize], *ty) {
+                        match (function.registers[src.to_usize()], *ty) {
                             (ValueType::F32, ValueType::U32) => 0xbc,
                             (ValueType::F64, ValueType::U64) => 0xbd,
                             (ValueType::U32, ValueType::F32) => 0xbe,
@@ -183,7 +184,7 @@ pub(super) fn emit_instruction(
             address,
             src,
         } => {
-            let ty = function.registers[*src as usize];
+            let ty = function.registers[src.to_usize()];
             if *order == ByteOrder::Little || *width == MemoryWidth::U8 {
                 emit_address(
                     function,
@@ -228,7 +229,7 @@ pub(super) fn emit_instruction(
         }
         Instruction::MemorySize { dst } => {
             output.extend_from_slice(&[0x3f, 0x00]);
-            match function.registers[*dst as usize] {
+            match function.registers[dst.to_usize()] {
                 ValueType::I32 | ValueType::U32 => {}
                 ValueType::I64 | ValueType::U64 => output.push(0xad),
                 ValueType::F32 | ValueType::F64 => {

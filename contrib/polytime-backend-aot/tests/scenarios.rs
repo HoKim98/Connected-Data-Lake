@@ -31,6 +31,7 @@ use ::polytime_machine_host::{
     native::{Pending, Placed},
     options::NativeMachineOptions,
 };
+use ::wasm_direct_core::primitive::Primitive;
 
 /// The register file width every record here is walked against.
 ///
@@ -132,7 +133,7 @@ fn program() -> Vec<u8> {
             Opcode::CallIndirectHost,
             3,
             2,
-            vec![host.id() as u8],
+            vec![host.id().to_byte()],
         )
         .expect("a host call frames"),
         InstructionRecord::new(Opcode::Ret, 2, 2, Vec::new())
@@ -143,7 +144,7 @@ fn program() -> Vec<u8> {
             .expect("a return frames"),
     ];
 
-    let mut image = Image::new(ALPHA);
+    let mut image = Image::new(Some(ALPHA));
     image.push_function(defined(
         "alpha",
         alpha_body,
@@ -161,7 +162,7 @@ fn program() -> Vec<u8> {
             RelocationKind::HostCall8,
             RelocationTarget::Syscall,
             host.name().into(),
-            host.id() as u32,
+            u32::from(host.id().to_byte()),
         )),
     ));
     image.push_function(defined("gamma", gamma_body, None));
@@ -170,12 +171,18 @@ fn program() -> Vec<u8> {
         CallingConvention::SystemV,
         host.params().to_vec(),
         host.returns().to_vec(),
-        host.id() as u8,
+        host.id().to_byte(),
     ));
 
     let section = encode_executable(&image).expect("the image encodes");
     let sections: [Section; 1] = [section];
-    let header = Header::new(1, ALPHA, image.functions().len() as u32, 0);
+    let header = Header::new(
+        1,
+        Some(ALPHA),
+        u32::try_from_usize(image.functions().len())
+            .expect("a fixture is shorter than an ordinal"),
+        0,
+    );
     encode_container(header, &[], &sections).expect("the container encodes")
 }
 

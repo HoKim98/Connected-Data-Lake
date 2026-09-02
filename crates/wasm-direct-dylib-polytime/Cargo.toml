@@ -46,7 +46,9 @@ runtime-jit = [
     "dep:polytime-artifact",
     "dep:polytime-backend-aot",
     "dep:polytime-machine-host",
+    "dep:polytime-portable",
     "polytime-host/runtime-jit",
+    "polytime-portable?/runtime-jit",
     "polytime-runtime/runtime-jit",
 ]
 
@@ -62,6 +64,7 @@ polytime-artifact = { workspace = true, optional = true }
 polytime-backend-aot = { workspace = true, optional = true }
 polytime-host = { workspace = true, features = ["epipe-runtime", "host-linux"] }
 polytime-machine-host = { workspace = true, optional = true }
+polytime-portable = { workspace = true, optional = true }
 polytime-runtime = { workspace = true, features = ["runtime-portable"] }
 serde = { workspace = true }
 serde-json = { workspace = true, features = ["alloc"] }

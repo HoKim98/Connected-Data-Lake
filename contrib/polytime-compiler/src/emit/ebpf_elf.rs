@@ -9,6 +9,7 @@ use crate::{
     },
     emit::ebpf::EbpfProgramKind,
 };
+use ::wasm_direct_core::primitive::{ShortPrimitive};
 
 /// Wraps a relocation-free eBPF stream in a loader-compatible ELF64 object.
 pub(super) fn object(kind: EbpfProgramKind, code: &[u8]) -> Vec<u8> {
@@ -66,7 +67,7 @@ fn btf() -> Vec<u8> {
     const STRINGS: &[u8] = b"\0int\0polyasm_fn\0";
     const TYPE_BYTES: u32 = 40;
     let mut output =
-        Vec::with_capacity(24 + TYPE_BYTES as usize + STRINGS.len());
+        Vec::with_capacity(24 + TYPE_BYTES.to_usize() + STRINGS.len());
     let mut writer = PushWriter(&mut output);
     writer.u16(0xeb9f);
     writer.bytes(&[1, 0]);
